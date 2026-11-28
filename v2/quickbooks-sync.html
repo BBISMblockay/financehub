@@ -1,6 +1,6 @@
 <!doctype html>
-<!-- QuickBooks sync. Not in the menu yet: it is opened by its address until
-     it joins the Accounting tabs. Signed-in and finance-gated like every
+<!-- QuickBooks sync. An Accounting tab since 2026-11-28 (it lives in the
+     strip's More dropdown); it keeps its own address. Signed-in and finance-gated like every
      Accounting page. The logic is quickbooks-sync.js, which adds no write
      path of its own: it runs the same preview, approval and send calls On
      Deck and Transactions already make, one entry after another. -->
@@ -167,7 +167,7 @@
   if (!session) { window.location.href = '/pages/login.html?next=' + encodeURIComponent(window.location.pathname + window.location.search); return; }
   const page = window.SiloQuickBooksSync.mount({ db, config: cfg });
   await page.refresh();
-  window.SiloChrome?.mount({ appEl: '#silo-app', active: 'finance/month-end', user: { email: session.user.email },
+  window.SiloChrome?.mount({ appEl: '#silo-app', active: 'finance/qbo-sync', user: { email: session.user.email },
     crumbs: ['Finance', 'Accounting', 'QuickBooks sync'], supabaseClient: db });
 })();
 </script>
