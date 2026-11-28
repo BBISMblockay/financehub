@@ -102,9 +102,14 @@ test('standard workspaces surface Insights and the proven Marketing pages only',
     // marketing is its audience), so it now shows on any role.
     'reports/ad-studio',
     'reports/seo',
+    // Affiliate Studio returned to the sidebar 2026-11-28 as its own Marketing
+    // row, on both profiles: the Studio is a product every workspace can run,
+    // and the row carries the exec gate OR an affiliate_program_managers
+    // grant, with every write re-checked by RLS.
+    'marketing/affiliates',
   ]);
-  // Affiliate Studio is reachable by URL only for now (2026-11-10).
-  assert.ok(!ids.includes('marketing/affiliates'));
+  // Affiliate Studio is back in the sidebar (2026-11-28), gated as above.
+  assert.ok(ids.includes('marketing/affiliates'));
   assert.ok(!sections.some((section) => section.section === 'Reports'));
   assert.ok(!sections.some((section) => section.section === 'Sales'));
   assert.ok(!ids.includes('reports/library'));

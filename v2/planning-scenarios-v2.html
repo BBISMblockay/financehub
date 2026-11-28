@@ -92,6 +92,7 @@
       background:var(--bcn-surface); color:var(--bcn-ink); }
     @media print { .no-print { display:none !important; } .sc-scroll { max-height:none; overflow:visible; } }
   </style>
+  <link rel="stylesheet" href="projections-suite.css" />
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
   <script src="v2-shell.js" defer></script>
@@ -106,7 +107,6 @@
         <div class="bcn-header-title">
           <h1>Scenario planning</h1>
           <span class="bcn-pill bcn-pill--accent" id="sc-period">—</span>
-          <span class="bcn-pill" title="Not in the sidebar yet.">TESTING</span>
         </div>
         <div class="bcn-header-sub bcn-header-sub--trimmed">
           Plan × mix ÷ price = units to buy · every assumption starts filled from your own history ·
@@ -331,6 +331,7 @@
 </div>
 
 <script src="nav-config.js"></script>
+<script src="projections-suite.js"></script>
 <script src="silo-chrome.js"></script>
 <script>
 /* ---- DEMO MODE ---------------------------------------------------------
@@ -519,7 +520,7 @@
       window.SiloChrome?.mount({
         appEl: '#silo-app', active: 'planning/scenarios',
         user: { email: user?.email, role: '' },
-        crumbs: ['Planning', 'Scenario planning'],
+        crumbs: ['Finance', 'Planning scenarios'],
         supabaseClient: db,
       });
     } catch (e) { console.warn('chrome did not mount', e); }
