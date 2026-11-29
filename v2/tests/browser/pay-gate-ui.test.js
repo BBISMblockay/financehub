@@ -13,9 +13,35 @@
 //     is a lost customer;
 //   * a failed RPC leaves the page exactly as it was. A pay wall is a
 //     commercial rule, not a permission, so it fails open.
+//
+// Mutations (each must fail at least one assertion):
+//   PAY_GATE_MUTATION=shared-inert  clear() releases `inert` without owning it
+//   PAY_GATE_MUTATION=stale-wall    a failed re-read leaves the old wall up
 const assert = require('node:assert/strict');
 const { startSuite } = require('../lib/harness');
 const { tables } = require('../lib/payments-fixtures');
+
+// Each mutation breaks one guard in the REAL module, served broken to the
+// browser. `inert` is shared with the chrome's workspace-changed notice, and
+// the gate fails OPEN; both are invisible until the exact sequence happens.
+const MUTATIONS = {
+  'shared-inert': [
+    "  if (appEl?.hasAttribute(OWN_INERT)) {\n    appEl.removeAttribute('inert');\n    appEl.removeAttribute(OWN_INERT);\n  }",
+    "  appEl?.removeAttribute('inert');",
+  ],
+  'stale-wall': [
+    'try { ent = await read(db); } catch (_) { clear(appEl); return; }',
+    'try { ent = await read(db); } catch (_) { return; }',
+  ],
+};
+const MUT = process.env.PAY_GATE_MUTATION || '';
+assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
+const transform = (rel, source) => {
+  if (!MUT || !rel.endsWith('/billing-gate.js')) return source;
+  const [from, to] = MUTATIONS[MUT];
+  assert.ok(source.includes(from), `mutation ${MUT}: pattern missing`);
+  return source.split(from).join(to);
+};
 
 const ent = (over) => ({
   state: 'not_required', locked: false, required: false,
@@ -29,7 +55,7 @@ const ent = (over) => ({
 const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stringify(e)) });
 
 (async () => {
-  const suite = await startSuite();
+  const suite = await startSuite({ transform });
   let passed = 0;
   async function check(name, fn) { await fn(); passed++; console.log('PASS ' + name); }
   try {
@@ -127,6 +153,51 @@ const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stri
       assert.equal(await broken.locator('[data-silo-billing-lock]').count(), 0);
       assert.equal(await broken.locator('[data-silo-trial-banner]').count(), 0);
       assert.equal(await broken.locator('#silo-app[inert]').count(), 0);
+    });
+
+    // ── The inert lock is shared with the chrome ────────────────────────────
+    // silo-chrome.js sets inert behind its "workspace changed in another tab"
+    // notice. Both it and this gate re-read on visibilitychange, so a trial
+    // pass firing after that notice must not hand the frozen page back.
+    const switched = await suite.open('/v2/tasks.html', tables(), {
+      rpc: rpcFor(ent({ state: 'trialing', required: true, days_left: 5 })),
+      ready: () => !!document.querySelector('[data-silo-trial-banner]'),
+    });
+    await check('a workspace switch in another tab keeps the page frozen through a trial pass', async () => {
+      // The real path: the server's active company moves on, then the tab is
+      // shown again, which wakes BOTH the chrome's reconciliation and this
+      // gate's re-read.
+      await switched.evaluate(() => {
+        window.__FIXTURE_SERVER_COMPANY__ = { id: 'other-company', title: 'Another Workspace' };
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await switched.waitForSelector('.silo-company-changed', { timeout: 5000 });
+      // Give the gate's own async pass time to land after the notice.
+      await switched.waitForTimeout(400);
+      assert.equal(await switched.locator('.silo-company-changed').isVisible(), true);
+      assert.equal(await switched.locator('#silo-app[inert]').count(), 1,
+        'the trial pass released a lock it does not own, unfreezing a stale workspace');
+    });
+
+    // ── A failed refresh must not leave a paid workspace walled ─────────────
+    const recovered = await suite.open('/v2/tasks.html', tables(), {
+      rpc: {
+        billing_entitlement: new Function(`return window.__ENT_FAIL__
+          ? { __error: { message: 'boom', code: '42883' } }
+          : { state: 'locked', locked: true, required: true, days_left: 0,
+              trial_ends_at: null, subscription_status: null, needs_attention: false }`),
+      },
+      ready: () => !!document.querySelector('[data-silo-billing-lock]'),
+    });
+    await check('a wall drawn earlier comes down when the next read fails, rather than stranding a payer', async () => {
+      assert.equal(await recovered.locator('[data-silo-billing-lock]').isVisible(), true);
+      await recovered.evaluate(() => {
+        window.__ENT_FAIL__ = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await recovered.waitForSelector('[data-silo-billing-lock]', { state: 'detached', timeout: 5000 });
+      assert.equal(await recovered.locator('#silo-app[inert]').count(), 0,
+        'inert survived the wall it belonged to');
     });
 
     console.log(`\n${passed} pay gate UI checks passed`);

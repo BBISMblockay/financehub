@@ -40,6 +40,13 @@ const OPEN_WHILE_LOCKED = new Set([
 const MODAL_FROM_DAYS = 2;        // the last two days of a trial get a modal
 const DISMISS_KEY = 'silo:trial:modal-dismissed';
 
+// `inert` on the app is a SHARED lock: silo-chrome.js also sets it behind its
+// "workspace changed in another tab" notice, to stop a page loaded for the old
+// workspace being used. This marker records that the attribute is OURS, so
+// clearing a billing lock can never hand keyboard and screen-reader focus back
+// to a page the chrome deliberately froze.
+const OWN_INERT = 'data-silo-lock-inert';
+
 function esc(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -164,7 +171,12 @@ function renderLock(appEl) {
     </div>`);
   // inert keeps keyboard focus and screen readers off the page underneath,
   // not just the mouse — the same thing the workspace-changed notice does.
-  appEl?.setAttribute('inert', '');
+  // Claimed only if nobody else holds it, and marked as ours either way so
+  // clear() knows whether it may let go.
+  if (appEl && !appEl.hasAttribute('inert')) {
+    appEl.setAttribute('inert', '');
+    appEl.setAttribute(OWN_INERT, '');
+  }
   document.body.appendChild(lock);
   lock.querySelector('a').focus();
 }
@@ -173,7 +185,12 @@ function clear(appEl) {
   document.querySelector('[data-silo-billing-lock]')?.remove();
   document.querySelector('[data-silo-trial-modal]')?.remove();
   appEl?.querySelector('[data-silo-trial-banner]')?.remove();
-  appEl?.removeAttribute('inert');
+  // Only ours to release. If the chrome's workspace-changed notice set it,
+  // the page stays frozen behind that notice where it belongs.
+  if (appEl?.hasAttribute(OWN_INERT)) {
+    appEl.removeAttribute('inert');
+    appEl.removeAttribute(OWN_INERT);
+  }
 }
 
 async function read(db) {
@@ -188,9 +205,13 @@ export async function applyBillingGate({ db, appEl } = {}) {
   const main = appEl.querySelector('.silo-main') || appEl;
 
   async function pass() {
+    // Fails open, by design — and a failure has to UNDO a wall drawn by an
+    // earlier pass, not just decline to draw one. Someone who was locked,
+    // paid in another tab and came back while the RPC is briefly failing must
+    // not be left staring at a stale wall until they reload.
     let ent;
-    try { ent = await read(db); } catch (_) { return; }   // fails open, by design
-    if (!ent || typeof ent !== 'object') return;
+    try { ent = await read(db); } catch (_) { clear(appEl); return; }
+    if (!ent || typeof ent !== 'object') { clear(appEl); return; }
 
     const state = ent.state;
     if (state === 'locked' && !OPEN_WHILE_LOCKED.has(pageName())) {
