@@ -122,6 +122,32 @@ async function customerFor(company: string, profile: any): Promise<string> {
   return customer.id;
 }
 
+// Stripe refuses a trial_end that is less than 48 hours away.
+const MIN_TRIAL_SECONDS = 48 * 3600;
+
+// The company's OWN remaining trial, as an absolute instant. Checkout is given
+// that, never `trial_period_days: 7`: a workspace subscribing on day 3 of its
+// seven free days must still be billed on day 7, or waiting would buy ten free
+// days. billing_trial_end_for_checkout() returns null for an exempt company
+// and for a window that has already passed.
+//
+// Inside the last 48 hours the trial is DROPPED and the card is charged now.
+// Stripe would refuse the session otherwise, and a refused checkout at the
+// exact moment someone is trying to pay is worse than two days unbilled. It is
+// also what keeps a resumed session honest: any trial this passes is at least
+// two days from ending, while a checkout claim lives ten minutes, so no replay
+// can carry a lapsed trial.
+//
+// A trial that cannot be READ is treated as no trial: never a free week on the
+// strength of a failed query, and never a blocked payment either.
+async function trialEndForCheckout(company: string): Promise<number | null> {
+  const { data, error } = await db.rpc('billing_trial_end_for_checkout', { p_company: company });
+  if (error || !data) return null;
+  const at = Math.floor(new Date(String(data)).getTime() / 1000);
+  if (!Number.isFinite(at)) return null;
+  return at - Math.floor(Date.now() / 1000) >= MIN_TRIAL_SECONDS ? at : null;
+}
+
 async function checkout(company: string, profile: any, userId: string, body: any) {
   const planKey = String(body?.plan_key ?? '').trim();
   if (!planKey) throw new Error('plan_key is required');
@@ -255,7 +281,8 @@ async function checkout(company: string, profile: any, userId: string, body: any
   // `claimed` and `takeover` both create -- and a takeover deliberately reuses
   // the DEAD attempt's id, so the key below replays whatever that attempt left
   // at Stripe instead of opening a second session.
-  let session = await createSession(company, userId, plan, customer, quantity, claim.attempt_id);
+  const trialEnd = await trialEndForCheckout(company);
+  let session = await createSession(company, userId, plan, customer, quantity, claim.attempt_id, trialEnd);
 
   // A freshly created session is always `open`. Anything else means Stripe
   // REPLAYED an earlier response under the same key -- which is exactly what a
@@ -270,7 +297,7 @@ async function checkout(company: string, profile: any, userId: string, body: any
     // only now established. Rotating before this point would have been the
     // double-charge.
     const attempt = await rotateAttempt(company, claim.attempt_id);
-    session = await createSession(company, userId, plan, customer, quantity, attempt);
+    session = await createSession(company, userId, plan, customer, quantity, attempt, trialEnd);
     claim = { ...claim, attempt_id: attempt };
   }
 
@@ -295,7 +322,7 @@ async function checkout(company: string, profile: any, userId: string, body: any
 
 function createSession(
   company: string, userId: string, plan: any, customer: string,
-  quantity: number, attemptId: string,
+  quantity: number, attemptId: string, trialEnd: number | null = null,
 ) {
   return stripe.checkout.sessions.create({
     mode: 'subscription',
@@ -306,6 +333,9 @@ function createSession(
     client_reference_id: company,
     subscription_data: {
       metadata: { silo_company_entity_id: company, silo_started_by: userId },
+      // Omitted entirely when there is no trial left to honour -- a null here
+      // is a Stripe argument error, not "no trial".
+      ...(trialEnd ? { trial_end: trialEnd } : {}),
     },
   }, {
     // Scoped to the ATTEMPT, never to the company. A company-scoped key would

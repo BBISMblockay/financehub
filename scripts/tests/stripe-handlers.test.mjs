@@ -43,6 +43,16 @@ import * as subState from '../../supabase/functions/stripe-billing/subscription-
 
 const mutation = process.env.STRIPE_HANDLER_MUTATION || '';
 const MUTATIONS = {
+  // The tempting shorthand for a seven-day trial, which restarts the clock at
+  // checkout and hands a free week to anyone who waits out the first one.
+  'billing-fresh-trial-days': (s) => s.replace(
+    '      ...(trialEnd ? { trial_end: trialEnd } : {}),',
+    '      trial_period_days: 7,'),
+  // A trial end sent whatever Stripe will accept: inside 48 hours Stripe
+  // refuses the session, so the person trying to pay cannot.
+  'billing-trial-unbounded': (s) => s.replace(
+    '  return at - Math.floor(Date.now() / 1000) >= MIN_TRIAL_SECONDS ? at : null;',
+    '  return at;'),
   'webhook-trusts-payload': (s) => s.replace(
     'const invoice = await stripe.invoices.retrieve(route.objectId, opts);',
     'const invoice = event.data.object;'),
@@ -673,6 +683,8 @@ async function billingFixture(over = {}) {
     gates: { is_owner_admin_of_active_company: over.ownerAdmin ?? true },
     rpcs: {
       stripe_begin_checkout: null, stripe_sync_subscription: null, stripe_sync_billing_invoice: null,
+      // The pay gate's trial end. Null = exempt, or the window has passed.
+      billing_trial_end_for_checkout: over.trialEnd ?? null,
       ...claimRpcs(over.claims ?? checkoutClaims()),
       ...over.rpcs,
     },
@@ -692,6 +704,36 @@ await test('billing: only an owner-admin may change the subscription', async () 
   const out = await f.request({ body: { action: 'checkout', plan_key: 'growth' } });
   assert.equal(out.status, 403);
   assert.equal(f.stripe.calls.length, 0);
+});
+
+await test('billing: checkout hands Stripe the company\'s own trial end, not a fresh seven days', async () => {
+  // Day 3 of 7: the subscription must still bill on day 7.
+  const ends = new Date(Date.now() + 4 * 86400_000).toISOString();
+  const f = await billingFixture({ trialEnd: ends });
+  await f.request({ body: { action: 'checkout', plan_key: 'growth' } });
+  const create = f.stripe.calls.find((c) => c.path === 'checkout.sessions.create');
+  assert.equal(create.args[0].subscription_data.trial_end,
+    Math.floor(new Date(ends).getTime() / 1000),
+    'the absolute trial end was not passed through');
+  assert.equal(create.args[0].subscription_data.trial_period_days, undefined,
+    'a fresh seven-day trial would restart the clock');
+});
+
+await test('billing: the last two days of a trial check out with no trial at all', async () => {
+  // Stripe refuses a trial_end under 48 hours away; a refused checkout at the
+  // moment someone is paying is the worse failure.
+  const f = await billingFixture({ trialEnd: new Date(Date.now() + 3600_000).toISOString() });
+  await f.request({ body: { action: 'checkout', plan_key: 'growth' } });
+  const create = f.stripe.calls.find((c) => c.path === 'checkout.sessions.create');
+  assert.equal('trial_end' in create.args[0].subscription_data, false,
+    'a trial Stripe would refuse was sent anyway');
+});
+
+await test('billing: an exempt company is charged immediately', async () => {
+  const f = await billingFixture({ trialEnd: null });
+  await f.request({ body: { action: 'checkout', plan_key: 'growth' } });
+  const create = f.stripe.calls.find((c) => c.path === 'checkout.sessions.create');
+  assert.equal('trial_end' in create.args[0].subscription_data, false);
 });
 
 await test('billing: seats count ACTIVE members, not membership rows', async () => {
