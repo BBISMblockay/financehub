@@ -47,6 +47,17 @@ const DISMISS_KEY = 'silo:trial:modal-dismissed';
 // to a page the chrome deliberately froze.
 const OWN_INERT = 'data-silo-lock-inert';
 
+// The chrome's workspace-changed notice. While it is up the page is SUPERSEDED:
+// it was built for a workspace that is no longer active, so it stays frozen and
+// this gate draws nothing over it, whichever of the two locks went up first.
+const SUPERSEDED = '.silo-company-changed';
+function superseded() { return !!document.querySelector(SUPERSEDED); }
+
+// Both overlays here sit BELOW that notice (which is z-index 10000), so if the
+// two ever coexist for a moment — the entitlement read can land before the
+// chrome's own reconciliation does — the one telling them to reload is the one
+// they can act on. The next pass takes ours down.
+
 function esc(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -120,7 +131,7 @@ function renderModal(ent) {
   if (document.querySelector('[data-silo-trial-modal]')) return;
   const modal = node(`
     <div data-silo-trial-modal role="alertdialog" aria-modal="true" aria-labelledby="siloTrialTitle"
-         style="position:fixed; inset:0; z-index:10001; display:flex; align-items:center;
+         style="position:fixed; inset:0; z-index:9998; display:flex; align-items:center;
                 justify-content:center; padding:16px; background:rgba(15,17,23,.55);">
       <div class="bcn-card" style="max-width:420px; width:100%;">
         <div class="bcn-card-body">
@@ -151,7 +162,7 @@ function renderLock(appEl) {
   if (document.querySelector('[data-silo-billing-lock]')) return;
   const lock = node(`
     <div data-silo-billing-lock role="alertdialog" aria-modal="true" aria-labelledby="siloLockTitle"
-         style="position:fixed; inset:0; z-index:10002; display:flex; align-items:center;
+         style="position:fixed; inset:0; z-index:9999; display:flex; align-items:center;
                 justify-content:center; padding:16px; background:rgba(15,17,23,.72);">
       <div class="bcn-card" style="max-width:440px; width:100%;">
         <div class="bcn-card-body">
@@ -185,11 +196,13 @@ function clear(appEl) {
   document.querySelector('[data-silo-billing-lock]')?.remove();
   document.querySelector('[data-silo-trial-modal]')?.remove();
   appEl?.querySelector('[data-silo-trial-banner]')?.remove();
-  // Only ours to release. If the chrome's workspace-changed notice set it,
-  // the page stays frozen behind that notice where it belongs.
+  // Only ours to release, and only while nothing else needs the page frozen.
+  // Both orders matter: the chrome may have set `inert` before this gate (so
+  // the marker is absent) or put its notice up over a billing wall that had
+  // already set it (so the marker is present but the page must stay frozen).
   if (appEl?.hasAttribute(OWN_INERT)) {
-    appEl.removeAttribute('inert');
     appEl.removeAttribute(OWN_INERT);
+    if (!superseded()) appEl.removeAttribute('inert');
   }
 }
 
@@ -205,6 +218,12 @@ export async function applyBillingGate({ db, appEl } = {}) {
   const main = appEl.querySelector('.silo-main') || appEl;
 
   async function pass() {
+    // A page the chrome has superseded is not a billing surface any more: the
+    // entitlement answer belongs to whichever workspace is now active, not to
+    // the one this page was built for. Take our own drawing down, leave the
+    // notice as the only thing on screen, and leave the page frozen.
+    if (superseded()) { clear(appEl); return; }
+
     // Fails open, by design — and a failure has to UNDO a wall drawn by an
     // earlier pass, not just decline to draw one. Someone who was locked,
     // paid in another tab and came back while the RPC is briefly failing must

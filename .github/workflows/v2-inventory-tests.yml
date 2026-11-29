@@ -251,7 +251,7 @@ jobs:
       - name: Pay gate guards (mutations)
         run: |
           set -u
-          for m in shared-inert stale-wall; do
+          for m in shared-inert own-inert-anyway stale-wall; do
             out="$(PAY_GATE_MUTATION="$m" node v2/tests/browser/pay-gate-ui.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

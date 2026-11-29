@@ -15,8 +15,10 @@
 //     commercial rule, not a permission, so it fails open.
 //
 // Mutations (each must fail at least one assertion):
-//   PAY_GATE_MUTATION=shared-inert  clear() releases `inert` without owning it
-//   PAY_GATE_MUTATION=stale-wall    a failed re-read leaves the old wall up
+//   PAY_GATE_MUTATION=shared-inert      clear() releases `inert` without owning it
+//   PAY_GATE_MUTATION=own-inert-anyway  it releases its own `inert` even behind
+//                                       the chrome's workspace-changed notice
+//   PAY_GATE_MUTATION=stale-wall        a failed re-read leaves the old wall up
 const assert = require('node:assert/strict');
 const { startSuite } = require('../lib/harness');
 const { tables } = require('../lib/payments-fixtures');
@@ -26,8 +28,12 @@ const { tables } = require('../lib/payments-fixtures');
 // the gate fails OPEN; both are invisible until the exact sequence happens.
 const MUTATIONS = {
   'shared-inert': [
-    "  if (appEl?.hasAttribute(OWN_INERT)) {\n    appEl.removeAttribute('inert');\n    appEl.removeAttribute(OWN_INERT);\n  }",
+    "  if (appEl?.hasAttribute(OWN_INERT)) {\n    appEl.removeAttribute(OWN_INERT);\n    if (!superseded()) appEl.removeAttribute('inert');\n  }",
     "  appEl?.removeAttribute('inert');",
+  ],
+  'own-inert-anyway': [
+    '    appEl.removeAttribute(OWN_INERT);\n    if (!superseded()) appEl.removeAttribute(\'inert\');',
+    "    appEl.removeAttribute(OWN_INERT);\n    appEl.removeAttribute('inert');",
   ],
   'stale-wall': [
     'try { ent = await read(db); } catch (_) { clear(appEl); return; }',
@@ -177,6 +183,40 @@ const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stri
       assert.equal(await switched.locator('.silo-company-changed').isVisible(), true);
       assert.equal(await switched.locator('#silo-app[inert]').count(), 1,
         'the trial pass released a lock it does not own, unfreezing a stale workspace');
+    });
+
+    // The reverse order: the billing wall set `inert` FIRST, and the chrome's
+    // notice then goes up over it. Ownership alone is not enough here — the
+    // gate holds the marker, so it must defer to the notice instead.
+    const lockedThenSwitched = await suite.open('/v2/tasks.html', tables(), {
+      rpc: rpcFor(ent({ state: 'locked', locked: true, required: true, days_left: 0 })),
+      ready: () => !!document.querySelector('[data-silo-billing-lock]'),
+    });
+    await check('a workspace switch over an existing billing wall still freezes the page', async () => {
+      assert.equal(await lockedThenSwitched.locator('#silo-app[inert]').count(), 1);
+      await lockedThenSwitched.evaluate(() => {
+        window.__FIXTURE_SERVER_COMPANY__ = { id: 'other-company', title: 'Another Workspace' };
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await lockedThenSwitched.waitForSelector('.silo-company-changed', { timeout: 5000 });
+      // A second wake, now that the notice is definitely up: this is the pass
+      // that reaches clear() holding the marker, which is the whole hazard.
+      // Without it the gate's first read can land before the notice and the
+      // check would pass for the wrong reason.
+      await lockedThenSwitched.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await lockedThenSwitched.waitForTimeout(400);
+      assert.equal(await lockedThenSwitched.locator('#silo-app[inert]').count(), 1,
+        'the billing pass released its own lock while the stale-workspace notice was up');
+      // The notice is the one thing left to act on, so it must be the thing a
+      // click actually lands on even if the wall is still up for a moment.
+      assert.equal(await lockedThenSwitched.locator('.silo-company-changed').isVisible(), true);
+      const hit = await lockedThenSwitched.evaluate(() => {
+        const btn = document.querySelector('.silo-company-changed [data-silo-action="reload-for-company"]');
+        const r = btn.getBoundingClientRect();
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!at && !!at.closest('.silo-company-changed');
+      });
+      assert.equal(hit, true, 'the billing overlay covers the Reload button the notice offers');
     });
 
     // ── A failed refresh must not leave a paid workspace walled ─────────────
