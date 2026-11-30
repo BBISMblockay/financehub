@@ -13,7 +13,7 @@
 # The compliance webhooks below are the reason this file exists: the Dev
 # Dashboard has no UI field for them, and Shopify's review requires all three.
 
-client_id = "REPLACE_WITH_PUBLIC_APP_CLIENT_ID"
+client_id = "b845ac64ecab18926ae2f7e6b0e4b367"
 name = "SILO"
 handle = "silo"
 application_url = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-app-install"
