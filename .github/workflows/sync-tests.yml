@@ -490,6 +490,8 @@ on:
       - 'supabase/migrations/*forecast_candidate_ledger.sql'
       - 'supabase/migrations/*stripe_billing_and_connect.sql'
       - 'supabase/migrations/*ai_credit_billing.sql'
+      - 'supabase/migrations/*billing_usage_invoicing.sql'
+      - 'supabase/functions/billing-usage-post/**'
       - 'supabase/functions/stripe-webhook/**'
       - 'supabase/functions/stripe-invoice/**'
       - 'supabase/functions/stripe-connect/**'
@@ -2788,6 +2790,58 @@ jobs:
             echo "--- $m ---"
             if PAY_GATE_MUTATION="$m" node scripts/tests/pay-gate-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Usage billed monthly on the card. The arithmetic is small; what earns
+      # the job is that a day cannot be billed twice however often the night is
+      # retried, that no micro is lost between micros metered and cents billed,
+      # and that the recorder works every figure out itself rather than
+      # believing its caller -- the three ways this becomes a wrong charge.
+      - name: Execute usage invoicing regressions
+        run: node scripts/tests/billing-usage-database.test.mjs
+
+      - name: Each usage invoicing guard, removed one at a time, must break it
+        run: |
+          set -u
+          # Keep this list in step with the BILLING_USAGE_MUTATION allowlist at
+          # the top of the suite.
+          for m in no-carry today-billable replay-updates record-trusts-caller \
+                   ceiling-forgives postings-client-writable \
+                   due-ignores-subscription one-line out-of-order \
+                   trust-caller-status; do
+            echo "--- $m ---"
+            out="$(BILLING_USAGE_MUTATION="$m" node scripts/tests/billing-usage-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The night that puts a day on the invoice: the seam between Stripe and
+      # the database, where a charge can go missing or happen twice.
+      - name: Execute the nightly usage posting regressions
+        run: node scripts/tests/billing-usage-post-edge.test.mjs
+
+      - name: Each usage posting guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in no-auth no-idempotency record-on-failure charge-held carry-on-error; do
+            echo "--- $m ---"
+            out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
               exit 1
             fi
             echo "$m failed the suite, as it must"

@@ -1,0 +1,289 @@
+// The nightly run that puts a workspace's usage on its Stripe invoice.
+//
+// Executed as the real handler, with Stripe and the database doubled. What is
+// checked here is the seam between them, because that is where a charge can go
+// missing or happen twice:
+//
+//   * nothing but the service credential may invoke it -- this endpoint
+//     charges customers, so an owner's own JWT is not enough;
+//   * a day Stripe accepted is written down with the item id Stripe returned,
+//     and a day Stripe refused is NOT written down, which is what makes the
+//     next night pick it up again;
+//   * the same workspace, day and line always sends Stripe the same
+//     idempotency key, so a retry inside its window returns the original item
+//     rather than adding a second one;
+//   * a 'held' or 'nothing_to_post' day never reaches Stripe at all;
+//   * recording that fails AFTER Stripe accepted is reported as its own thing,
+//     because that is the one state where the figures are in Stripe and not in
+//     SILO and a person has to look;
+//   * a workspace that is not eligible is a skip, not a failure.
+//
+// Mutations (each must make a specific assertion fail):
+//   USAGE_POST_MUTATION=no-auth            (any caller may invoke it)
+//   USAGE_POST_MUTATION=no-idempotency     (Stripe gets no idempotency key)
+//   USAGE_POST_MUTATION=record-on-failure  (a day Stripe refused is written down)
+//   USAGE_POST_MUTATION=charge-held        (a held day is charged anyway)
+//   USAGE_POST_MUTATION=carry-on-error     (a failed day does not stop the run)
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held', 'carry-on-error'];
+const mutation = process.env.USAGE_POST_MUTATION || '';
+assert.ok(MUTATIONS.includes(mutation), `Unknown usage post mutation: ${mutation}`);
+
+const SRC = new URL('../../supabase/functions/billing-usage-post/handler.mjs', import.meta.url);
+let source = await readFile(SRC, 'utf8');
+const bend = (from, to) => {
+  assert.ok(source.includes(from), `mutation ${mutation}: pattern missing`);
+  source = source.split(from).join(to);
+};
+
+if (mutation === 'no-auth') {
+  bend(`if (!serviceKey || (!exact && !(claimedRole(token) === 'service_role'
+        && await verifyServiceToken(token).catch(() => false)))) {
+      return json({ error: 'unauthorized' }, 401);
+    }`, '');
+}
+if (mutation === 'no-idempotency') {
+  bend("'idempotency-key': `silo-usage-${due.company}-${line.line}-${day}`,", '');
+}
+if (mutation === 'record-on-failure') {
+  bend("      return { ...out, error: `stripe_invoiceitem_failed_${res.status || 0}`, detail };",
+       '      invoiceItem = null;');
+}
+if (mutation === 'charge-held') {
+  bend("if (line.status === 'posted') {", 'if (true) {');
+}
+if (mutation === 'carry-on-error') {
+  bend(`        if (result.error) {
+          return json({ ok: false, company: input.company, posted }, 502);
+        }`, '');
+}
+
+// Loaded from source so a mutation applies to the real file's text.
+const { createHandler } = await import(
+  'data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+
+const SERVICE_KEY = 'service-key-for-tests';
+const CO = '11111111-2222-3333-4444-555555555555';
+
+let passed = 0;
+const test = async (name, fn) => { await fn(); passed += 1; console.log(`PASS ${name}`); };
+
+// ── The doubles ──────────────────────────────────────────────────────────────
+// `due` is a queue: each call to billing_usage_next_due answers the next entry,
+// the way the real function walks forward as days are written down.
+function makeDb({ due = [], recordFails = false } = {}) {
+  const calls = { due: 0, record: [] };
+  const queue = [...due];
+  return {
+    calls,
+    rpc: async (name, args) => {
+      if (name === 'billing_usage_next_due') {
+        calls.due += 1;
+        const next = queue.shift();
+        return { data: next ?? { company: CO, eligible: true, stripe_customer_id: 'cus_x', due: [] },
+                 error: null };
+      }
+      if (name === 'billing_usage_record') {
+        calls.record.push(args);
+        if (recordFails) return { data: null, error: { message: 'out of order' } };
+        return { data: { recorded: true, repeated: false }, error: null };
+      }
+      throw new Error(`unexpected rpc ${name}`);
+    },
+  };
+}
+
+function makeStripe({ fail = false, status = 402 } = {}) {
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ url, headers: init.headers, body: new URLSearchParams(init.body) });
+    if (fail) {
+      return { ok: false, status, text: async () => '{"error":{"message":"card_declined"}}' };
+    }
+    return { ok: true, status: 200, json: async () => ({ id: `ii_${calls.length}` }) };
+  };
+  return { calls, fetcher };
+}
+
+const eligible = (lines) => ({
+  company: CO, eligible: true, stripe_customer_id: 'cus_x', timezone: 'UTC', due: lines,
+});
+const aDay = (over) => ({
+  line: 'ai', usage_date: '2026-11-18', micros: 15000, carried_micros: 0,
+  cents: 1, remainder_micros: 5000, status: 'posted', currency: 'usd',
+  period_start: '2026-11-01T00:00:00Z', period_end: '2026-12-01T00:00:00Z', ...over,
+});
+
+const call = (handler, body, auth = `Bearer ${SERVICE_KEY}`) => handler(new Request(
+  'https://silo.test/billing-usage-post',
+  { method: 'POST', headers: auth ? { authorization: auth } : {}, body: JSON.stringify(body) }));
+
+const build = (opts = {}) => {
+  const db = makeDb(opts.db);
+  const stripe = makeStripe(opts.stripe);
+  const handler = createHandler({
+    createDb: () => db, serviceKey: SERVICE_KEY, stripeKey: 'sk_test', fetcher: stripe.fetcher,
+  });
+  return { db, stripe, handler };
+};
+
+// ── 1. Only the service credential ───────────────────────────────────────────
+await test('an owner’s own token cannot start a charge', async () => {
+  const { handler, stripe } = build({ db: { due: [eligible([aDay()])] } });
+  // A real, well-formed user JWT: role 'authenticated', which must not pass.
+  const userJwt = ['x', Buffer.from(JSON.stringify({ role: 'authenticated', sub: 'u1' }))
+    .toString('base64url'), 'y'].join('.');
+  const res = await call(handler, { company: CO }, `Bearer ${userJwt}`);
+  assert.equal(res.status, 401, 'a user token must not be able to bill a customer');
+  assert.equal(stripe.calls.length, 0);
+});
+
+await test('a token that merely claims service_role is not believed', async () => {
+  const claimed = ['x', Buffer.from(JSON.stringify({ role: 'service_role' }))
+    .toString('base64url'), 'y'].join('.');
+  const db = makeDb({ due: [eligible([aDay()])] });
+  const stripe = makeStripe();
+  // verifyServiceToken left at its default: the auth server says no.
+  const handler = createHandler({
+    createDb: () => db, serviceKey: SERVICE_KEY, stripeKey: 'sk_test', fetcher: stripe.fetcher,
+  });
+  const res = await call(handler, { company: CO }, `Bearer ${claimed}`);
+  assert.equal(res.status, 401, 'the claim in a token is not evidence of anything');
+  assert.equal(stripe.calls.length, 0);
+});
+
+// ── 2. A day that is billed ──────────────────────────────────────────────────
+await test('a due day becomes one Stripe line and is written down with its item id', async () => {
+  const { handler, db, stripe } = build({ db: { due: [eligible([aDay()])] } });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+
+  assert.equal(stripe.calls.length, 1, 'one day, one line');
+  const sent = stripe.calls[0];
+  assert.equal(sent.url, 'https://api.stripe.com/v1/invoiceitems');
+  assert.equal(sent.body.get('customer'), 'cus_x');
+  assert.equal(sent.body.get('amount'), '1', 'the cents the database worked out, not the micros');
+  assert.equal(sent.body.get('currency'), 'usd');
+  assert.match(sent.body.get('description'), /SILO AI usage — 2026-11-18/);
+  assert.equal(sent.body.get('metadata[silo_usage_date]'), '2026-11-18');
+
+  assert.equal(db.calls.record.length, 1);
+  assert.equal(db.calls.record[0].p_invoice_item, 'ii_1', 'the id Stripe returned, not one we made up');
+  assert.equal(db.calls.record[0].p_status, 'posted');
+  assert.equal(db.calls.record[0].p_day, '2026-11-18');
+});
+
+await test('the same workspace, day and line always carries the same idempotency key', async () => {
+  const { handler, stripe } = build({ db: { due: [eligible([aDay()]), eligible([aDay()])] } });
+  await call(handler, { company: CO });
+  const { handler: h2, stripe: s2 } = build({ db: { due: [eligible([aDay()])] } });
+  await call(h2, { company: CO });
+  const key = stripe.calls[0].headers['idempotency-key'];
+  assert.equal(key, `silo-usage-${CO}-ai-2026-11-18`);
+  assert.equal(s2.calls[0].headers['idempotency-key'], key,
+    'a different key on a retry is how one day becomes two charges');
+});
+
+// ── 3. A day that is not ─────────────────────────────────────────────────────
+await test('a day Stripe refuses is not written down, so tomorrow tries it again', async () => {
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([aDay()])] }, stripe: { fail: true, status: 402 },
+  });
+  const res = await call(handler, { company: CO });
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.ok, false);
+  assert.match(body.posted[0].error, /stripe_invoiceitem_failed_402/);
+  assert.equal(db.calls.record.length, 0,
+    'writing the day down would retire it, and the usage would never be billed');
+  assert.equal(stripe.calls.length, 1, 'one attempt per night, not a retry loop');
+});
+
+await test('a held day and an empty day never reach Stripe', async () => {
+  const { handler, db, stripe } = build({ db: { due: [eligible([
+    { ...aDay(), line: 'affiliate_studio', status: 'held', cents: 0, remainder_micros: 82731031 },
+    { ...aDay(), status: 'nothing_to_post', cents: 0, remainder_micros: 1400 },
+  ])] } });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.equal(stripe.calls.length, 0, 'a held day is a day that waits, not a day that is charged');
+  assert.deepEqual(db.calls.record.map((r) => r.p_status), ['held', 'nothing_to_post']);
+  assert.equal(db.calls.record[0].p_invoice_item, null);
+  assert.match(db.calls.record[0].p_note, /ceiling/);
+});
+
+await test('a recording that fails after Stripe accepted is reported as exactly that', async () => {
+  const { handler, stripe } = build({
+    db: { due: [eligible([aDay()])], recordFails: true },
+  });
+  const res = await call(handler, { company: CO });
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.posted[0].error, 'record_failed_after_stripe');
+  assert.equal(body.posted[0].stripe_invoice_item_id, 'ii_1',
+    'the item id has to be in the answer, or nobody can find what Stripe is holding');
+  assert.equal(stripe.calls.length, 1);
+});
+
+// ── 4. Nothing to do ─────────────────────────────────────────────────────────
+await test('a workspace that is not switched on is a skip, not a failure', async () => {
+  const { handler, stripe } = build({ db: { due: [
+    { company: CO, eligible: false, reason: 'not_switched_on', due: [] },
+  ] } });
+  const res = await call(handler, { company: CO });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.skipped, 'not_switched_on');
+  assert.equal(stripe.calls.length, 0);
+});
+
+await test('a workspace with nothing due stops after one look', async () => {
+  const { handler, db } = build({ db: { due: [eligible([])] } });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.deepEqual(body.posted, []);
+  assert.equal(db.calls.due, 1, 'an empty answer must not become a loop');
+});
+
+await test('it bills day after day in one call until the workspace is caught up', async () => {
+  const { handler, db, stripe } = build({ db: { due: [
+    eligible([aDay({ usage_date: '2026-11-16' })]),
+    eligible([aDay({ usage_date: '2026-11-17' })]),
+    eligible([aDay({ usage_date: '2026-11-18' })]),
+    eligible([]),
+  ] } });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.deepEqual(body.posted.map((p) => p.usage_date),
+    ['2026-11-16', '2026-11-17', '2026-11-18']);
+  assert.deepEqual(stripe.calls.map((c) => c.body.get('metadata[silo_usage_date]')),
+    ['2026-11-16', '2026-11-17', '2026-11-18'], 'oldest first, because each day carries the last');
+  assert.equal(db.calls.record.length, 3);
+});
+
+// ── 5. The request itself ────────────────────────────────────────────────────
+await test('it will not be told which workspace by anything but a uuid', async () => {
+  const { handler } = build();
+  for (const body of [{}, { company: 'all' }, { company: CO, sneak: 1 }]) {
+    const res = await call(handler, body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.equal((await call(handler, { company: CO, as_of: '2026-11-20T10:00:00Z' })).status, 200,
+    'as_of is allowed: it can only ever make the eligible set smaller');
+});
+
+await test('no Stripe secret is a 503, not a silent night', async () => {
+  const handler = createHandler({
+    createDb: () => makeDb(), serviceKey: SERVICE_KEY, stripeKey: '', fetcher: async () => {
+      throw new Error('must not be called');
+    },
+  });
+  const res = await call(handler, { company: CO });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /stripe_secret_not_configured/);
+});
+
+console.log(`\n${passed} usage posting checks passed`);
