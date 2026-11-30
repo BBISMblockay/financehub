@@ -9,12 +9,17 @@ const corsHeaders = {
 };
 
 // Which of SILO's two Shopify apps starts the flow: the public app once its
-// keys are set, the legacy custom app until then (shopify-auth-lib.mjs).
+// keys are set, the legacy custom app until then, or whichever
+// SHOPIFY_CONNECT_APP pins (shopify-auth-lib.mjs). Pin it to 'legacy' while
+// the public app is in review: until Shopify approves it, only development
+// stores may install it, so an existing tenant reconnecting a LIVE store
+// through this button would be refused.
 const APP = chooseOAuthApp({
   SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID'),
   SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET'),
   SHOPIFY_CLIENT_ID: Deno.env.get('SHOPIFY_CLIENT_ID'),
   SHOPIFY_CLIENT_SECRET: Deno.env.get('SHOPIFY_CLIENT_SECRET'),
+  SHOPIFY_CONNECT_APP: Deno.env.get('SHOPIFY_CONNECT_APP'),
 });
 const CALLBACK_URL = 'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-oauth-callback';
 

@@ -13,7 +13,11 @@ ADDITIVE. The current flows (typed shop domain, store-owned Dev Dashboard app, p
 from Integrations. Activating it is a separate small PR (see the end of this file), after
 both reviews pass.
 
-**Deployment state differs by platform.** Shopify: nothing is configured, applied or deployed.
+**Deployment state differs by platform.** Shopify: the code is DEPLOYED (verified 2026-11-30:
+`shopify-app-install`, `shopify-install-claim` and `shopify-compliance-webhook` all answer, and
+migration `20261007120000` is applied) but switched OFF -- the install URL returns
+`not_configured` because `SHOPIFY_PUBLIC_CLIENT_ID` / `_SECRET` are unset. The sentence that used
+to stand here, "nothing is configured, applied or deployed", was stale from 2026-10-08.
 Meta: migration and secrets were reported configured earlier on 2026-10-08; the 2026-10-08
 inventory evidence did not support calling the OAuth flow live (2.4); the callback answered its
 no-parameter probe on 2026-10-13, which does not identify the deployed revision (2.4a). Submission is not
@@ -24,7 +28,7 @@ only you can do in a platform dashboard.
 |---|---|---|
 | New code | `shopify-app-install`, `shopify-install-claim`, `/v2/shopify-install.html`, migration `20261007120000` | `meta-oauth-start`, `meta-oauth-callback`, migration `20261007130000` |
 | Pricing on the platform | **Free** (decision 2026-10-07: SILO bills on Stripe) | n/a |
-| Owner | Baseballism's Shopify Partner organization | The existing app **1809676850412480** in Baseballism's business portfolio (decision 2026-10-08; replaces the 2026-10-07 "separate app" plan) |
+| Owner | The **Silo** Shopify organization (decision 2026-11-30; NOT Baseballism Inc, whose organization owns the legacy custom app). The publisher name a merchant sees on the permission screen is the organization's, and the review's dev-store install only works on a store in the app's own org -- `silo-dev-s2bn17so.myshopify.com` | The existing app **1809676850412480** in Baseballism's business portfolio (decision 2026-10-08; replaces the 2026-10-07 "separate app" plan) |
 | Privacy policy | `https://get-silo.com/legal/privacy.html` (Shopify section) | same, Meta section; deletion: `#data-deletion` |
 | Tests | `shopify-install.test.mjs`, `shopify-install-database.test.mjs` | `meta-oauth.test.mjs` |
 
@@ -59,9 +63,10 @@ Shopify. That is a separate build; don't start it until there's an answer.
 | Distribution | **Public** (choose *Unlisted* visibility if SILO should not appear in App Store search; review is identical) |
 | Embedded in Shopify admin | **No** (`embedded = false`) |
 | App URL | `https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-app-install` |
-| Allowed redirection URL | the same URL (one function handles the launch and the callback) |
-| Access scopes | `read_orders, read_products, read_inventory, read_locations, read_shopify_payments_payouts, read_draft_orders, read_reports, read_publications` (= `PUBLIC_SCOPES`; do not add more, since unused scopes are rejected) |
-| Compliance webhooks (all three) | `https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-compliance-webhook` |
+| Allowed redirection URL | **two, comma-separated:** the same URL (one function handles the launch and the callback), AND `https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-oauth-callback` for the in-app "Connect with Shopify" button, which is a different function |
+| Access scopes | `read_orders, read_customers, read_products, read_inventory, read_locations, read_shopify_payments_payouts, read_draft_orders, read_reports, read_publications, write_discounts` (= `PUBLIC_SCOPES`; do not add more, since unused scopes are rejected) |
+| Install flow | **Use legacy install flow: on.** SILO is not embedded, so Shopify managed installation (token exchange via App Bridge session tokens) cannot work -- `shopify-app-install` does the classic `/admin/oauth/authorize` redirect and code exchange |
+| Compliance webhooks (all three) | `https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-compliance-webhook`. **The Dev Dashboard has no UI field for these** -- they live in `shopify.app.toml` and are published by the "Deploy Shopify public app" workflow (manual dispatch), which is the only reason that file and that workflow exist |
 | Privacy policy URL | `https://get-silo.com/legal/privacy.html` |
 | Emergency developer contact | required (4.5.6) |
 
@@ -73,12 +78,16 @@ of the full order history"), once the app is approved.
 
 ### 1.3 Secrets and deploy [Blake — approval needed]
 
-1. Edge-function secrets: `SHOPIFY_PUBLIC_CLIENT_ID`, `SHOPIFY_PUBLIC_CLIENT_SECRET`, and
-   `SILO_APP_URL=https://get-silo.com` if the install page should open on that domain.
+1. Edge-function secrets: `SHOPIFY_PUBLIC_CLIENT_ID`, `SHOPIFY_PUBLIC_CLIENT_SECRET`,
+   `SHOPIFY_CONNECT_APP=legacy`, and `SILO_APP_URL=https://get-silo.com` if the install page
+   should open on that domain.
    **Setting the public keys also switches the existing in-app "Connect with Shopify" button to
-   the public app** (`chooseOAuthApp` prefers it), and that button is still hidden today. If
-   you set them before review passes, a domain-typed connect would use the unapproved app.
-   Leave the button hidden until activation.
+   the public app** (`chooseOAuthApp` prefers it). Until Shopify approves the app only
+   DEVELOPMENT stores may install it, so a live store reconnecting through that button would be
+   refused. `SHOPIFY_CONNECT_APP=legacy` pins that button to the legacy app for exactly that
+   window; **remove it once the app is approved**, which is what makes new tenants connect
+   through the public app. A pin naming an app whose keys are unset refuses rather than falling
+   back, deliberately: the fallback would be the mistake the pin exists to prevent.
 2. Apply `20261007120000_shopify_app_install.sql`, then run `verify_v2_schema.sql`. The
    `shopify_app_install` row must read `ok`.
 3. Deploy `shopify-app-install` and `shopify-install-claim` through the Deploy Edge Function
@@ -92,15 +101,17 @@ of the full order history"), once the app is approved.
 - **Name:** SILO
 - **Tagline:** Sales, inventory and payouts in your SILO operations workspace.
 - **Description:** SILO is the operations and finance workspace for brands that sell on
-  Shopify and beyond. Install the app to bring your store's orders, products, inventory
-  by location, draft orders and Shopify Payments payouts into your SILO workspace, read-only
-  and refreshed nightly. SILO uses them for sales reporting, inventory planning, purchasing
-  and month-end accounting. The app never changes anything in your store.
+  Shopify and beyond. Install the app to bring your store's orders, customers, products, inventory
+  by location, draft orders and Shopify Payments payouts into your SILO workspace, refreshed
+  nightly. SILO uses them for sales reporting, inventory planning, purchasing
+  and month-end accounting. The only thing the app writes to your store is a discount
+  code, and only when you ask SILO to create one for an affiliate. It changes nothing else.
 - **Pricing:** Free to install. *(Requires an existing SILO workspace.)*
 - **Support:** support@get-silo.com
 - **Screencast (4.5.3), about 2 minutes:**
   1. From the App Store listing, click Install on a development store.
-  2. Approve the permissions screen. Point out that every scope is read-only.
+  2. Approve the permissions screen. Point out that every scope is read-only except
+     `write_discounts`, and show where in SILO an affiliate discount code is created.
   3. You land on SILO's "Connect your Shopify store" page. Sign in with the reviewer
      account and choose the workspace.
   4. "Store connected" appears. Open Integrations and turn on sync.

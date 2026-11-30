@@ -98,10 +98,28 @@ await test('OAuth app choice: public only with both keys; no app on a state row 
   assert.equal(L.chooseOAuthApp({ ...legacy, SHOPIFY_PUBLIC_CLIENT_ID: 'P' }).app, 'legacy', 'a public id without its secret is not a usable app');
   assert.equal(L.chooseOAuthApp({ ...legacy, SHOPIFY_PUBLIC_CLIENT_ID: 'P', SHOPIFY_PUBLIC_CLIENT_SECRET: 'Ps' }).app, 'public');
   assert.equal(L.chooseOAuthApp({}), null);
+
+  // SHOPIFY_CONNECT_APP pins the choice while the public app is in review.
+  const both = { ...legacy, SHOPIFY_PUBLIC_CLIENT_ID: 'P', SHOPIFY_PUBLIC_CLIENT_SECRET: 'Ps' };
+  assert.equal(L.chooseOAuthApp({ ...both, SHOPIFY_CONNECT_APP: 'legacy' }).app, 'legacy',
+    "pinned to legacy, a live store's reconnect must not reach the unapproved public app");
+  assert.equal(L.chooseOAuthApp({ ...both, SHOPIFY_CONNECT_APP: 'LEGACY' }).app, 'legacy', 'case is ignored');
+  assert.equal(L.chooseOAuthApp({ ...both, SHOPIFY_CONNECT_APP: 'public' }).app, 'public');
+  assert.equal(L.chooseOAuthApp({ ...both, SHOPIFY_CONNECT_APP: '' }).app, 'public', 'empty is unset');
+  // A pin to an app with no keys refuses rather than falling back: the
+  // fallback would be the exact mistake the pin prevents.
+  assert.equal(L.chooseOAuthApp({ ...legacy, SHOPIFY_CONNECT_APP: 'public' }), null);
+  assert.equal(L.chooseOAuthApp({ SHOPIFY_PUBLIC_CLIENT_ID: 'P', SHOPIFY_PUBLIC_CLIENT_SECRET: 'Ps', SHOPIFY_CONNECT_APP: 'legacy' }), null);
   assert.equal(L.appCredentials(legacy, null).clientSecret, 'Ls');
   assert.equal(L.appCredentials(legacy, 'public'), null);
-  assert.ok(L.PUBLIC_SCOPES.every((s) => s.startsWith('read_')), 'the public app asks to read, never to write');
-  assert.equal(L.PUBLIC_SCOPES.length, 8);
+  // The public app is read-only except for ONE write, affiliate discount
+  // codes (Blake 2026-11-30). A second write scope is a listing-copy change
+  // and a new review, so it fails here until someone means it.
+  assert.deepEqual(L.PUBLIC_SCOPES.filter((s) => !s.startsWith('read_')), ['write_discounts'],
+    'write_discounts is the only write the public app asks for');
+  assert.ok(L.PUBLIC_SCOPES.includes('read_customers'),
+    'the customer sync and Affiliate Studio need read_customers');
+  assert.equal(L.PUBLIC_SCOPES.length, 10);
 });
 
 await test('OAuth callback hmac: sorted params, hex, right secret only', async () => {

@@ -55,12 +55,14 @@ export function mayConnect({ profile, profileError, membership, membershipError,
 // row says started the flow. Existing connections are unaffected either way:
 // an offline token keeps working whatever the env says.
 
-/** What the public app asks for: what the sync reads, nothing else. Shopify's
- *  review rejects an app asking for scopes it does not use. read_all_orders is
- *  deliberately absent until Shopify grants it -- without it a store's history
- *  stops at 60 days, which the Test button reports (fullHistory). */
+/** What the public app asks for: what SILO actually uses, nothing else.
+ *  Shopify's review rejects an app asking for scopes it does not use, so this
+ *  list and the listing copy have to agree. read_all_orders is deliberately
+ *  absent until Shopify grants it -- without it a store's history stops at 60
+ *  days, which the Test button reports (fullHistory). */
 export const PUBLIC_SCOPES = [
   'read_orders',
+  'read_customers',
   'read_products',
   'read_inventory',
   'read_locations',
@@ -68,17 +70,45 @@ export const PUBLIC_SCOPES = [
   'read_draft_orders',
   'read_reports',
   'read_publications',
+  // The one WRITE (Blake 2026-11-30, when the public app was configured):
+  // SILO creates affiliate discount codes in the store itself
+  // (affiliate-invite/shopify-codes.mjs, CODE_SCOPE). Without it a new
+  // tenant's affiliate codes have to be made by hand, so it goes in the first
+  // submission and the listing copy says so rather than claiming the app
+  // changes nothing.
+  'write_discounts',
 ];
 
-/** Which app starts a new Connect flow, given the env. */
+/** Which app starts a new Connect flow, given the env.
+ *
+ *  SHOPIFY_CONNECT_APP pins the choice. It exists for the window between
+ *  setting the public app's keys (needed to test the install on a development
+ *  store) and Shopify approving it: in that window an UNAPPROVED public app
+ *  can only be installed by development stores, so a live store pressing
+ *  "Connect with Shopify" -- a reconnect of an existing tenant -- would be
+ *  refused by Shopify. Set it to 'legacy' while the app is in review, then
+ *  remove it. Unset it means "prefer the public app once its keys are set",
+ *  which is the end state and the behaviour before this flag existed.
+ *
+ *  It only picks which app STARTS a flow. Connections already issued hold
+ *  their own offline tokens and are not affected either way. */
 export function chooseOAuthApp(env) {
   const pub = String(env?.SHOPIFY_PUBLIC_CLIENT_ID ?? '').trim();
   const pubSecret = String(env?.SHOPIFY_PUBLIC_CLIENT_SECRET ?? '').trim();
-  if (pub && pubSecret) return { app: 'public', clientId: pub, clientSecret: pubSecret };
   const legacy = String(env?.SHOPIFY_CLIENT_ID ?? '').trim();
   const legacySecret = String(env?.SHOPIFY_CLIENT_SECRET ?? '').trim();
-  if (legacy && legacySecret) return { app: 'legacy', clientId: legacy, clientSecret: legacySecret };
-  return null;
+  const publicApp = pub && pubSecret ? { app: 'public', clientId: pub, clientSecret: pubSecret } : null;
+  const legacyApp = legacy && legacySecret ? { app: 'legacy', clientId: legacy, clientSecret: legacySecret } : null;
+
+  // An explicit pin wins, and a pin to an app that is not configured is a
+  // misconfiguration, not a reason to quietly use the other one: a silent
+  // fallback here would send live stores to the unapproved app, which is the
+  // single thing this flag exists to prevent.
+  const pinned = String(env?.SHOPIFY_CONNECT_APP ?? '').trim().toLowerCase();
+  if (pinned === 'legacy') return legacyApp;
+  if (pinned === 'public') return publicApp;
+
+  return publicApp ?? legacyApp;
 }
 
 /** The credentials of a named app, or null. A state row with no app is a
