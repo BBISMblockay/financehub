@@ -67,4 +67,12 @@ jobs:
           # (that is --allow-deletes, deliberately not used -- a deploy here
           # must never be able to remove an extension or a webhook).
           # --no-input makes a missing answer an error rather than a hang.
-          npx --yes @shopify/cli@latest app deploy --allow-updates --no-input
+          # What the app holds TODAY, before anything is changed. The deploy
+          # replaces the app's configuration from shopify.app.toml, so this is
+          # the record of what it replaced.
+          npx --yes @shopify/cli@latest app info --json || true
+          # --no-release creates the version WITHOUT making it live, so a
+          # person can read the diff in the Dev Dashboard and release it. It is
+          # also one of the three flags the CLI accepts in a non-interactive
+          # environment. Releasing is a separate, deliberate step.
+          npx --yes @shopify/cli@latest app deploy --no-release --no-input
