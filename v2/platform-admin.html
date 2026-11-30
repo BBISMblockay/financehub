@@ -440,11 +440,12 @@
         </div>
         <div class="plat-gate-edit" data-gate-panel="${esc(c.entity_id)}" hidden>
           <label class="plat-gate-check">
-            <input type="checkbox" data-gate-required ${c.gate_required === false ? '' : 'checked'} />
+            <input type="checkbox" data-gate-required ${c.gate_required === true ? 'checked' : ''} />
             Billing required
           </label>
           <label class="plat-gate-field">Trial ends
-            <input type="date" data-gate-trial value="${esc(dateInputValue(c.gate_trial_ends_at))}" />
+            <input type="date" data-gate-trial value="${esc(dateInputValue(c.gate_trial_ends_at))}"
+              data-gate-trial-was="${esc(dateInputValue(c.gate_trial_ends_at))}" />
           </label>
           <label class="plat-gate-field plat-gate-note">Note
             <input type="text" data-gate-note maxlength="200" value="${esc(c.gate_note || '')}"
@@ -731,14 +732,29 @@
       const company = save.dataset.gateSave;
       const panel = save.closest('[data-gate-panel]');
       const required = panel.querySelector('[data-gate-required]').checked;
-      const dateText = panel.querySelector('[data-gate-trial]').value;
+      const trialBox = panel.querySelector('[data-gate-trial]');
+      const dateText = trialBox.value;
       const note = panel.querySelector('[data-gate-note]').value.trim();
-      // End of the chosen day in the browser's zone, so "trial ends Dec 7"
-      // means Dec 7 is still a trial day. Null leaves the stored end alone --
-      // billing_set_company_gate coalesces it -- which is why clearing the box
-      // is not a way to delete a trial window.
+
+      // Requiring billing with no end date is an IMMEDIATE wall:
+      // billing_set_company_gate writes the row, and billing_entitlement reads
+      // a required row with no future end as 'locked'. That is one careless
+      // Save away on a grandfathered workspace, whose members would simply
+      // find SILO shut. Refuse it and say what a deliberate lock looks like.
+      if (required && !dateText) {
+        setStatus('Set a trial end date first — requiring billing with no end locks this workspace '
+          + 'for everyone straight away. A date in the past is how you do that on purpose.', 'neg', 14000);
+        return;
+      }
+
+      // Only send a date the admin actually CHANGED. The box holds a calendar
+      // day, the column holds an instant, so resending an untouched box would
+      // move a trial that ends at noon to the end of that day -- a silent
+      // extension every time somebody edits the note.
       let trialEnds = null;
-      if (dateText) {
+      if (dateText && dateText !== trialBox.dataset.gateTrialWas) {
+        // End of the chosen day in the browser's zone, so "trial ends Dec 7"
+        // means Dec 7 is still a trial day.
         const [y, m, d] = dateText.split('-').map(Number);
         const at = new Date(y, m - 1, d, 23, 59, 59);
         if (Number.isNaN(at.getTime())) { setStatus('That is not a date.', 'neg', 6000); return; }
@@ -751,7 +767,10 @@
           p_company: company,
           p_required: required,
           p_trial_ends_at: trialEnds,
-          p_note: note || null,
+          // The empty string, not null: billing_set_company_gate coalesces a
+          // null onto the stored note, so clearing the box would do nothing
+          // and the old reason would come back on the next read.
+          p_note: note,
         });
         if (error) throw error;
         setStatus(required
