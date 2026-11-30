@@ -217,6 +217,88 @@ await test('ensureShopifyAccessToken: reuses a token with time left, mints one n
   assert.equal(upd.patch.token_expires_at, new Date(NOW + 86399e3).toISOString());
 });
 
+const PUB_ENV = { SHOPIFY_PUBLIC_CLIENT_ID: 'pub-id', SHOPIFY_PUBLIC_CLIENT_SECRET: 'pub-secret' };
+const refreshed = async (_url, init) => {
+  const body = Object.fromEntries(new URLSearchParams(init.body));
+  assert.equal(body.grant_type, 'refresh_token');
+  assert.equal(body.refresh_token, 'ref-old');
+  assert.equal(body.client_id, 'pub-id');
+  return new Response(JSON.stringify({
+    access_token: 'rotated', refresh_token: 'ref-new', expires_in: 3600, refresh_token_expires_in: 7776000,
+  }));
+};
+
+await test('exchangeOAuthCode asks for an EXPIRING token and refuses a non-expiring answer', async () => {
+  let sent = null;
+  const ok = await L.exchangeOAuthCode({
+    shop: 'x.myshopify.com', clientId: 'pub-id', clientSecret: 'pub-secret', code: 'c1', now: NOW,
+    fetchImpl: async (_u, init) => {
+      sent = Object.fromEntries(new URLSearchParams(init.body));
+      return new Response(JSON.stringify({ access_token: 'a', refresh_token: 'r', expires_in: 3600, refresh_token_expires_in: 7776000, scope: 'read_orders' }));
+    },
+  });
+  assert.equal(sent.expiring, '1', 'without expiring=1 Shopify mints a token the Admin API refuses');
+  assert.equal(ok.refreshToken, 'r');
+  assert.equal(ok.expiresAt, new Date(NOW + 3600e3).toISOString());
+
+  // A response with no expires_in IS the failure this whole change exists to
+  // prevent: storing it would look like success and break on first use.
+  await assert.rejects(L.exchangeOAuthCode({
+    shop: 'x.myshopify.com', clientId: 'pub-id', clientSecret: 'pub-secret', code: 'c1', now: NOW,
+    fetchImpl: async () => new Response(JSON.stringify({ access_token: 'a', scope: 'read_orders' })),
+  }), /non-expiring/);
+});
+
+await test('a client secret never reaches an error message', async () => {
+  await assert.rejects(
+    L.exchangeOAuthCode({
+      shop: 'x.myshopify.com', clientId: 'pub-id', clientSecret: 'pub-secret', code: 'c1', now: NOW,
+      fetchImpl: async () => new Response('bad pub-secret here', { status: 400 }),
+    }),
+    (e) => !String(e.message).includes('pub-secret') && /redacted/.test(e.message),
+  );
+});
+
+await test('ensureShopifyAccessToken: an OAuth connection with a refresh token is refreshed and rotated', async () => {
+  const admin = fakeAdmin();
+  const conn = {
+    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
+    refresh_token: 'ref-old', token_expires_at: new Date(NOW + 5 * 60e3).toISOString(),
+  };
+  assert.equal(await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: PUB_ENV }), 'rotated');
+  // Shopify rotates the refresh token on every use; keeping the old one
+  // strands the connection at the next refresh.
+  assert.equal(conn.refresh_token, 'ref-new');
+  const upd = admin.calls.find((c) => c.table === 'shopify_connections');
+  assert.equal(upd.patch.refresh_token, 'ref-new');
+  assert.equal(upd.patch.token_expires_at, new Date(NOW + 3600e3).toISOString());
+});
+
+await test('ensureShopifyAccessToken: an OAuth connection with NO refresh token is still left alone', async () => {
+  // Every store connected before expiring tokens. If this ever starts
+  // refreshing them, their live syncs break.
+  const admin = fakeAdmin();
+  const conn = {
+    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
+    token_expires_at: new Date(NOW - 10 * 3600e3).toISOString(),
+  };
+  assert.equal(await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: PUB_ENV }), 'old');
+  assert.equal(admin.calls.length, 0);
+});
+
+await test('ensureShopifyAccessToken: a refresh with no server credentials names the real problem', async () => {
+  const admin = fakeAdmin();
+  const conn = {
+    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
+    refresh_token: 'ref-old', token_expires_at: new Date(NOW + 5 * 60e3).toISOString(),
+  };
+  await assert.rejects(
+    L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: {} }),
+    /public app credentials are not configured/,
+    'sending someone to reconnect a healthy store would be the wrong instruction',
+  );
+});
+
 await test('ensureShopifyAccessToken: no stored credentials is an error, not a silent pass', async () => {
   const admin = fakeAdmin({ cred: null });
   const conn = { id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'client_credentials', access_token: null };
@@ -272,14 +354,14 @@ await test('wiring: every function and entry point uses the rules in the right o
   assert.match(hook, /status: errors\.length \? 500 : 200/);
 
   const t = read('supabase/functions/test-shopify-connection/index.ts');
-  assert.match(t, /access_token = await ensureShopifyAccessToken\(admin, conn\)/);
+  assert.match(t, /access_token = await ensureShopifyAccessToken\(admin, conn, /);
   assert.match(t, /full_order_history: hasFullOrderHistory\(scopesGranted\)/);
 
   for (const p of ['scripts/shopify-sync.mjs', 'scripts/shopify-orders-backfill.mjs']) {
-    assert.match(read(p), /await ensureShopifyAccessToken\(supabase, connection\);/, p);
+    assert.match(read(p), /await ensureShopifyAccessToken\(supabase, connection, \{ env: process\.env \}\);/, p);
   }
   const run = read('supabase/functions/shopify-sync-run/index.ts');
-  assert.equal((run.match(/await ensureShopifyAccessToken\(admin, connection\);/g) || []).length, 2, 'both sync-run paths refresh the token');
+  assert.equal((run.match(/await ensureShopifyAccessToken\(admin, connection, \{ env: \{ SHOPIFY_PUBLIC_CLIENT_ID/g) || []).length, 2, 'both sync-run paths refresh the token, with the public app credentials');
 
   // access_token is withheld from members by column privilege: no reader
   // acting as the caller may name it or ask for '*'.

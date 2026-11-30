@@ -237,7 +237,7 @@ async function syncConnection(connection) {
   // A client-credentials connection (the store's own Dev Dashboard app) holds a
   // 24-hour token: mint a fresh one before any request. A no-op for every
   // other connection. A refusal fails THIS store only -- the caller catches it.
-  await ensureShopifyAccessToken(supabase, connection);
+  await ensureShopifyAccessToken(supabase, connection, { env: process.env });
 
   // Before anything runs, say what will not run and why.
   await reportSkippedStages(connection);

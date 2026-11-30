@@ -3122,6 +3122,25 @@ connects the store another way. Both tables and both functions are service-role
 only. Verified by `scripts/tests/shopify-install-database.test.mjs` and the
 `shopify_app_install` verify row.
 
+## Shopify expiring offline tokens — `20261130200000_shopify_expiring_offline_tokens.sql`
+
+Shopify stopped accepting non-expiring Admin API access tokens from new public
+apps. Measured live 2026-11-30 on the public app's first install: the install
+succeeded and the first Admin API call came back *"Non-expiring access tokens
+are no longer accepted for the Admin API"*. The token exchange now sends
+`expiring=1`, which returns a 1-hour access token plus a 90-day refresh token,
+and `ensureShopifyAccessToken` trades the refresh token for a new access token
+before each use — the same place that has always re-minted client-credentials
+tokens, so every reader was already covered. Adds `refresh_token` and
+`refresh_token_expires_at` to `shopify_connections` and `shopify_pending_installs`,
+and `shopify_claim_pending_install()` carries them across.
+
+ADDITIVE for every store already connected: `tokenNeedsRefresh` keys off the
+presence of a refresh token rather than off `auth_method`, so a connection made
+before this keeps using the token it holds, untouched. Those have their own
+deadline — Shopify refuses non-expiring tokens from 2027-04-01 — and migrating
+them is separate work.
+
 ## Meta Ads OAuth state — `20261007130000_meta_oauth_states.sql`
 
 ADDITIVE. Adds `meta_ads` to `ad_platform_oauth_states_platform_check` so the

@@ -20032,4 +20032,9 @@ $c$select (select count(*) from v_po_header_summary
 -- REQUIRES 20260919120000 (billing_subscriptions) and 20261001120000
 -- (ai_credit_reservations).
 \i migrations/20261130043000_billing_usage_invoicing.sql
+-- 20261130200000: Shopify stopped accepting non-expiring Admin API tokens
+-- from new public apps, so the public install now asks for an expiring one
+-- and stores the refresh token beside it. Additive: a connection without a
+-- refresh token keeps the token it already holds.
+\i migrations/20261130200000_shopify_expiring_offline_tokens.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

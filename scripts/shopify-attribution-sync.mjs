@@ -81,7 +81,7 @@ if (coverage) {
     },
     prepare:async connection=>{
       if(!normalizeShopDomain(connection.shop_domain))throw Error('Invalid Shopify domain');
-      await ensureShopifyAccessToken(db,connection);connection.api_version='2026-07';
+      await ensureShopifyAccessToken(db,connection,{env:process.env});connection.api_version='2026-07';
       const shop=(await shopifyGraphql(connection,'query AttributionCalendar { shop { ianaTimezone } }')).shop;
       connection.coverageTimezone=shop.ianaTimezone;
       catalogs.set(connection.id,await loadCatalog(db,connection.company_entity_id));
@@ -108,7 +108,7 @@ if (coverage) {
 const {data:connection,error}=await db.from('shopify_connections').select('*').eq('id',env.ATTRIBUTION_CONNECTION_ID).single();
 if(error || !connection?.is_active || !connection.sync_enabled) throw Error('Active sync-enabled connection required');
 if (!normalizeShopDomain(connection.shop_domain)) throw Error('Invalid Shopify domain');
-await ensureShopifyAccessToken(db,connection);
+await ensureShopifyAccessToken(db,connection,{env:process.env});
 // Pin the version measured by the pilot rather than an old connection default.
 connection.api_version='2026-07';
 let start=env.ATTRIBUTION_START,end=env.ATTRIBUTION_END;

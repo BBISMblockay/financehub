@@ -235,13 +235,93 @@ export async function mintClientCredentialsToken({ shop, clientId, clientSecret,
   };
 }
 
+/**
+ * Exchange an authorization code for an EXPIRING offline token.
+ *
+ * `expiring=1` is the whole point: Shopify stopped accepting non-expiring
+ * Admin API tokens from new public apps, and a token minted without it comes
+ * back looking fine and then fails every Admin API call with "Non-expiring
+ * access tokens are no longer accepted" (measured live 2026-11-30 on the
+ * public app's first install). The default is `0`, so leaving it out is the
+ * bug, not an omission.
+ *
+ * Returns the 1-hour access token AND the 90-day refresh token that replaces
+ * it; both have to be stored or the connection dies in an hour with no way
+ * back but a reinstall.
+ */
+export async function exchangeOAuthCode({ shop, clientId, clientSecret, code, fetchImpl = fetch, now = Date.now() }) {
+  const domain = normalizeShopDomain(shop);
+  if (!domain) throw new ShopifyTokenError('Not a myshopify.com domain');
+  if (!clientId || !clientSecret) throw new ShopifyTokenError('Client ID and client secret are both required');
+  if (!code) throw new ShopifyTokenError('No authorization code to exchange');
+  const res = await fetchImpl(`https://${domain}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code, expiring: '1' }).toString(),
+  });
+  return readTokenResponse(res, { clientSecret, now, what: 'exchange the authorization code' });
+}
+
+/** Trade a refresh token for a new access token. Shopify rotates the refresh
+ *  token on every use, so the response's refresh token must be stored too. */
+export async function refreshOAuthToken({ shop, clientId, clientSecret, refreshToken, fetchImpl = fetch, now = Date.now() }) {
+  const domain = normalizeShopDomain(shop);
+  if (!domain) throw new ShopifyTokenError('Not a myshopify.com domain');
+  if (!clientId || !clientSecret) throw new ShopifyTokenError('Client ID and client secret are both required');
+  if (!refreshToken) throw new ShopifyTokenError('No refresh token stored for this connection');
+  const res = await fetchImpl(`https://${domain}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: new URLSearchParams({
+      client_id: clientId, client_secret: clientSecret, grant_type: 'refresh_token', refresh_token: refreshToken,
+    }).toString(),
+  });
+  return readTokenResponse(res, { clientSecret, now, what: 'refresh the access token' });
+}
+
+/** Shared parsing for both OAuth token calls. The client secret never appears
+ *  in an error message. */
+async function readTokenResponse(res, { clientSecret, now, what }) {
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  if (!res.ok || !json?.access_token) {
+    const raw = String(json?.error_description || json?.error || json?.errors || text || '');
+    const detail = raw.replaceAll(clientSecret, '[redacted]').slice(0, 300);
+    throw new ShopifyTokenError(`Shopify refused to ${what} (${res.status}${detail ? `: ${detail}` : ''})`, { status: res.status });
+  }
+  // A response with no expires_in is a NON-expiring token: Shopify ignored
+  // `expiring=1`, or the app predates the change. Say so rather than storing
+  // a token that will be refused on first use.
+  const seconds = Number(json.expires_in);
+  if (!(seconds > 0)) {
+    throw new ShopifyTokenError('Shopify returned a non-expiring token, which the Admin API no longer accepts.');
+  }
+  const refreshSeconds = Number(json.refresh_token_expires_in);
+  return {
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token ?? null,
+    expiresAt: new Date(now + seconds * 1000).toISOString(),
+    refreshTokenExpiresAt: refreshSeconds > 0 ? new Date(now + refreshSeconds * 1000).toISOString() : null,
+    scopes: String(json.scope ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+  };
+}
+
 /** Refresh margin: a token with less than this left is replaced, so a sync
  *  that runs for an hour never outlives its token. */
 export const TOKEN_REFRESH_MARGIN_MS = 2 * 60 * 60 * 1000;
 
-/** Does this stored token need replacing before use? */
+/**
+ * Does this stored token need replacing before use?
+ *
+ * An OAuth connection qualifies ONLY once it carries a refresh token. Every
+ * connection made before expiring tokens existed has none, so this stays
+ * false for them and they keep working exactly as they did -- which is the
+ * whole reason the refresh token, not `auth_method`, is the test.
+ */
 export function tokenNeedsRefresh(connection, now = Date.now()) {
-  if (connection?.auth_method !== 'client_credentials') return false;
+  const kind = connection?.auth_method;
+  if (kind !== 'client_credentials' && !(kind === 'oauth' && connection?.refresh_token)) return false;
   if (!connection.access_token) return true;
   const exp = Date.parse(connection.token_expires_at ?? '');
   return !Number.isFinite(exp) || exp - now < TOKEN_REFRESH_MARGIN_MS;
@@ -249,14 +329,49 @@ export function tokenNeedsRefresh(connection, now = Date.now()) {
 
 /**
  * The token to use for this connection, minting a fresh one first when it is
- * a client-credentials connection whose token is missing or near expiry.
+ * near expiry. Two kinds qualify:
+ *
+ *   - client_credentials: a 24-hour token re-minted from the store's own app
+ *     credentials, as it has always worked.
+ *   - oauth WITH a refresh token: a public-app install whose 1-hour access
+ *     token is traded for a new one. `env` carries the public app's
+ *     credentials, the same shape `chooseOAuthApp` takes, because the refresh
+ *     call needs the client secret of the app that issued the token.
+ *
  * `admin` must be a SERVICE-ROLE client: the client secret is readable by
  * nothing else. Writes the new token back to the row and onto `connection`.
- * Every other connection is returned untouched -- this is a no-op for an
- * OAuth or pasted token.
+ * Every other connection is returned untouched -- this is a no-op for a
+ * pre-expiring-token OAuth connection or a pasted token.
  */
-export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = fetch, now = Date.now() } = {}) {
+export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = fetch, now = Date.now(), env = null } = {}) {
   if (!tokenNeedsRefresh(connection, now)) return connection?.access_token ?? null;
+
+  if (connection.auth_method === 'oauth') {
+    const clientId = String(env?.SHOPIFY_PUBLIC_CLIENT_ID ?? '').trim();
+    const clientSecret = String(env?.SHOPIFY_PUBLIC_CLIENT_SECRET ?? '').trim();
+    if (!clientId || !clientSecret) {
+      // Fail loudly. Falling through to the client-credentials branch would
+      // report "no stored app credentials" and send someone to reconnect a
+      // connection that is fine; the missing thing is a server secret.
+      throw new ShopifyTokenError('This store\'s token needs refreshing, but the public app credentials are not configured on the server.');
+    }
+    const minted = await refreshOAuthToken({
+      shop: connection.shop_domain, clientId, clientSecret, refreshToken: connection.refresh_token, fetchImpl, now,
+    });
+    const patch = {
+      access_token: minted.accessToken,
+      token_expires_at: minted.expiresAt,
+      // Shopify rotates the refresh token on every use. Keeping the old one
+      // because the response omitted it would strand the connection.
+      refresh_token: minted.refreshToken ?? connection.refresh_token,
+      refresh_token_expires_at: minted.refreshTokenExpiresAt ?? connection.refresh_token_expires_at ?? null,
+    };
+    const { error: updErr } = await admin.from('shopify_connections').update(patch).eq('id', connection.id);
+    if (updErr) throw new ShopifyTokenError(`Refreshed the token but could not store it: ${updErr.message}`);
+    Object.assign(connection, patch);
+    return minted.accessToken;
+  }
+
   const { data: cred, error } = await admin
     .from('shopify_client_credentials')
     .select('client_id, client_secret')

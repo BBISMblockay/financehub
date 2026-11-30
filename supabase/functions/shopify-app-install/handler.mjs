@@ -9,7 +9,7 @@
 // Design and the reasons for each step: scripts/lib/shopify-install-lib.mjs.
 // The handler takes its collaborators as arguments so node can execute it
 // (scripts/tests/shopify-install.test.mjs); index.ts wires the real ones.
-import { normalizeShopDomain, verifyOAuthHmac, PUBLIC_SCOPES } from './shopify-auth-lib.mjs';
+import { normalizeShopDomain, verifyOAuthHmac, PUBLIC_SCOPES, exchangeOAuthCode } from './shopify-auth-lib.mjs';
 import {
   installRequestKind, launchIsFresh, newClaimToken, hashClaim, claimRedirect, errorRedirect,
 } from './shopify-install-lib.mjs';
@@ -65,18 +65,16 @@ export function createInstallHandler({ env, db, fetchImpl, now = () => Date.now(
     const stateRow = consumed[0];
     if (stateRow.shop_domain !== shop) return fail('shop_mismatch');
 
-    let tokenData;
+    // expiring=1, and a refresh token stored beside the access token: see
+    // exchangeOAuthCode. Without it Shopify hands back a non-expiring token
+    // that every Admin API call then refuses.
+    let minted;
     try {
-      const res = await fetchImpl(`https://${shop}/admin/oauth/access_token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code: params.get('code') }),
+      minted = await exchangeOAuthCode({
+        shop, clientId, clientSecret, code: params.get('code'), fetchImpl, now: now(),
       });
-      if (!res.ok) return fail('token_exchange_failed');
-      tokenData = await res.json();
     } catch { return fail('token_exchange_failed'); }
-    const accessToken = tokenData?.access_token;
-    if (!accessToken) return fail('token_exchange_failed');
+    const accessToken = minted.accessToken;
 
     let shopInfo = {};
     try {
@@ -94,7 +92,10 @@ export function createInstallHandler({ env, db, fetchImpl, now = () => Date.now(
       claim_hash: await hashClaim(claim),
       shop_domain: shop,
       access_token: accessToken,
-      scopes_granted: String(tokenData.scope ?? '').split(',').filter(Boolean),
+      refresh_token: minted.refreshToken,
+      token_expires_at: minted.expiresAt,
+      refresh_token_expires_at: minted.refreshTokenExpiresAt,
+      scopes_granted: minted.scopes,
       shop_name: shopInfo.name ?? null,
       shop_currency: shopInfo.currency ?? null,
       created_at: new Date(now()).toISOString(),

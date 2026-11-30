@@ -563,15 +563,16 @@ Deno.serve(async (req) => {
 
     if (action === 'list_shopify_locations') {
       const connection = await assertAdminConnection(userClient, admin, user.id, connectionId);
-      await ensureShopifyAccessToken(admin, connection);
+      await ensureShopifyAccessToken(admin, connection, { env: { SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '', SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '' } });
       const locations = await fetchShopifyLocations(connection);
       return json({ ok: true, locations });
     }
 
     const connection = await assertAdminWithConnection(userClient, admin, user.id, connectionId);
-    // A client-credentials store's token lasts 24 hours: mint a fresh one with
-    // the service role (the only reader of the client secret). No-op otherwise.
-    await ensureShopifyAccessToken(admin, connection);
+    // A client-credentials store's token lasts 24 hours and a public-app
+    // store's one hour: mint or refresh with the service role (the only
+    // reader of either secret). No-op for every other connection.
+    await ensureShopifyAccessToken(admin, connection, { env: { SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '', SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '' } });
 
     // The two actions that write order facts refuse a store whose orders
     // another company already holds: those tables are keyed without the
