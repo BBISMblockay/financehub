@@ -195,6 +195,14 @@ await db.exec(await readFile(
 if (mutation !== 'platform-list-no-gate') {
   let gateUi = await readFile(
     new URL('supabase/migrations/20261130220000_paygate_admin_ui.sql', root), 'utf8');
+  if (mutation === 'platform-list-any-admin') {
+    // 20261130220000 drops and recreates platform_list_companies(), so it
+    // carries the same is_platform_admin() guard and would REPAIR the mutation
+    // applied above -- the suite would pass and report the guard as untested.
+    // A later migration that replaces a gated function has to be mutated with
+    // it, or the mutation proves nothing.
+    gateUi = gateUi.replace(/if not public\.is_platform_admin\(\) then/, 'if not public.is_admin() then');
+  }
   if (mutation === 'platform-list-gate-ungated') {
     // The subtler break: the column is there but never distinguishes "no gate
     // row" from "exempt", so the UI draws a grandfathered tenant as exempt.
