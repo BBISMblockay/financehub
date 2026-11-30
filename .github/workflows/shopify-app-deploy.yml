@@ -53,10 +53,9 @@ jobs:
 
       - name: Deploy
         env:
-          # The CLI renamed this variable; it still reads the old name but warns
-          # that a future release will not. Both are exported from the one
-          # secret, so the rename needs nothing from anybody.
-          SHOPIFY_APP_AUTOMATION_TOKEN: ${{ secrets.SHOPIFY_APP_AUTOMATION_TOKEN }}
+          # The CLI renamed this variable and REFUSES TO RUN if both the old
+          # and the new name are set, so only the new one is exported. The
+          # repository secret keeps its original name; nobody has to re-add it.
           SHOPIFY_SERVICE_ACCOUNT_TOKEN: ${{ secrets.SHOPIFY_APP_AUTOMATION_TOKEN }}
         run: |
           if [ -z "$SHOPIFY_SERVICE_ACCOUNT_TOKEN" ]; then
