@@ -174,7 +174,7 @@ await test('client credentials: the documented request, secret never in an error
   assert.match(sameOrg.message, /SAME Shopify organization/);
 });
 
-function fakeAdmin({ cred = { client_id: 'id', client_secret: 's' } } = {}) {
+function fakeAdmin({ cred = { client_id: 'id', client_secret: 's' }, swapHits = 1, liveRow = null } = {}) {
   const calls = [];
   return {
     calls,
@@ -183,9 +183,17 @@ function fakeAdmin({ cred = { client_id: 'id', client_secret: 's' } } = {}) {
       Object.assign(q, {
         select() { return q; },
         eq(c, v) { q.filters.push([c, v]); return q; },
-        update(p) { q.patch = p; calls.push({ table, op: 'update', patch: p }); return q; },
-        maybeSingle: async () => ({ data: table === 'shopify_client_credentials' ? cred : null, error: null }),
-        then(res) { return Promise.resolve({ error: null }).then(res); },
+        update(p) { q.patch = p; calls.push({ table, op: 'update', patch: p, filters: q.filters }); return q; },
+        maybeSingle: async () => ({
+          data: table === 'shopify_client_credentials' ? cred : liveRow,
+          error: null,
+        }),
+        // An update returns the rows it actually matched: `swapHits: 0` is a
+        // compare-and-swap that lost to another worker.
+        then(res) {
+          const data = q.patch ? Array.from({ length: swapHits }, () => ({ id: 'c' })) : null;
+          return Promise.resolve({ data, error: null }).then(res);
+        },
       });
       return q;
     },
@@ -286,6 +294,51 @@ await test('ensureShopifyAccessToken: an OAuth connection with NO refresh token 
   assert.equal(admin.calls.length, 0);
 });
 
+await test('a one-hour token is not always "about to expire"', () => {
+  // The 2-hour margin is sized for the 24-hour client-credentials token. Used
+  // on a 1-hour OAuth token it is always true, so every API call would rotate
+  // the refresh token -- spending a 90-day credential in an afternoon.
+  const fresh = {
+    auth_method: 'oauth', access_token: 'a', refresh_token: 'r',
+    token_expires_at: new Date(NOW + 55 * 60e3).toISOString(),
+  };
+  assert.equal(L.tokenNeedsRefresh(fresh, NOW), false, 'a token minted five minutes ago must be used, not rotated');
+  const nearly = { ...fresh, token_expires_at: new Date(NOW + 4 * 60e3).toISOString() };
+  assert.equal(L.tokenNeedsRefresh(nearly, NOW), true);
+  // The client-credentials margin is unchanged.
+  const cc = {
+    auth_method: 'client_credentials', access_token: 'a',
+    token_expires_at: new Date(NOW + 55 * 60e3).toISOString(),
+  };
+  assert.equal(L.tokenNeedsRefresh(cc, NOW), true, 'a 24-hour token with under two hours left is still replaced');
+});
+
+await test('a slow refresh cannot put a retired token back over a newer one', async () => {
+  // Two workers hold the same connection. Ours finishes last; by then another
+  // has already rotated and is using the result. Writing by id alone would
+  // store our spent pair and break the next refresh for everyone.
+  const live = {
+    access_token: 'other-worker-token', token_expires_at: new Date(NOW + 3600e3).toISOString(),
+    refresh_token: 'ref-newer', refresh_token_expires_at: new Date(NOW + 7776000e3).toISOString(),
+  };
+  const admin = fakeAdmin({ swapHits: 0, liveRow: live });
+  const conn = {
+    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
+    refresh_token: 'ref-old', token_expires_at: new Date(NOW + 60e3).toISOString(),
+  };
+  assert.equal(
+    await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: PUB_ENV }),
+    'other-worker-token',
+    'the winner\'s token is adopted rather than overwritten',
+  );
+  assert.equal(conn.refresh_token, 'ref-newer');
+  const upd = admin.calls.find((c) => c.table === 'shopify_connections');
+  assert.ok(
+    upd.filters.some(([c, v]) => c === 'refresh_token' && v === 'ref-old'),
+    'the write is conditional on the token pair it started from',
+  );
+});
+
 await test('ensureShopifyAccessToken: a refresh with no server credentials names the real problem', async () => {
   const admin = fakeAdmin();
   const conn = {
@@ -352,6 +405,20 @@ await test('wiring: every function and entry point uses the rules in the right o
   assert.match(hook, /if \(connErr\) errors\.push/, 'a failed connection lookup is a failure');
   assert.match(hook, /if \(logErr\) errors\.push/, 'a failed log insert is a failure (Shopify retries)');
   assert.match(hook, /status: errors\.length \? 500 : 200/);
+
+  // The in-app "Connect with Shopify" button has its own exchange, separate
+  // from the Shopify-initiated install. Once the legacy pin is removed it
+  // serves the PUBLIC app, and without this it would mint exactly the
+  // non-expiring token the Admin API refuses.
+  const cbPublicApp = read('supabase/functions/shopify-oauth-callback/index.ts');
+  assert.match(cbPublicApp, /const isPublicApp = creds\.app === 'public';/);
+  assert.match(cbPublicApp, /minted = await exchangeOAuthCode\(/);
+  assert.match(cbPublicApp, /refresh_token: minted\?\.refreshToken \?\? null,/);
+  assert.match(cbPublicApp, /token_expires_at: minted\?\.expiresAt \?\? null,/,
+    'a public-app connection must record when its token dies');
+  // The legacy app keeps its non-expiring token: that is what every current
+  // tenant's connection holds, and a reconnect must not change it.
+  assert.match(cbPublicApp, /const tokenRes = await fetch\(`https:\/\/\$\{shop\}\/admin\/oauth\/access_token`/);
 
   const t = read('supabase/functions/test-shopify-connection/index.ts');
   assert.match(t, /access_token = await ensureShopifyAccessToken\(admin, conn, /);

@@ -308,8 +308,24 @@ async function readTokenResponse(res, { clientSecret, now, what }) {
 }
 
 /** Refresh margin: a token with less than this left is replaced, so a sync
- *  that runs for an hour never outlives its token. */
+ *  that runs for an hour never outlives its token. Sized for the 24-hour
+ *  client-credentials token. */
 export const TOKEN_REFRESH_MARGIN_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * Refresh margin for an expiring OAuth token, which lasts ONE HOUR.
+ *
+ * It cannot be the 2-hour margin above: a token that lives an hour is always
+ * inside a two-hour window, so every single use would rotate it -- a refresh
+ * per API call, and a rotating refresh token spent as fast as it is issued.
+ * Ten minutes leaves fifty of runway on a freshly minted token.
+ */
+export const OAUTH_TOKEN_REFRESH_MARGIN_MS = 10 * 60 * 1000;
+
+/** How long a stored token must have left before it is used as-is. */
+export function tokenRefreshMargin(connection) {
+  return connection?.auth_method === 'oauth' ? OAUTH_TOKEN_REFRESH_MARGIN_MS : TOKEN_REFRESH_MARGIN_MS;
+}
 
 /**
  * Does this stored token need replacing before use?
@@ -324,7 +340,7 @@ export function tokenNeedsRefresh(connection, now = Date.now()) {
   if (kind !== 'client_credentials' && !(kind === 'oauth' && connection?.refresh_token)) return false;
   if (!connection.access_token) return true;
   const exp = Date.parse(connection.token_expires_at ?? '');
-  return !Number.isFinite(exp) || exp - now < TOKEN_REFRESH_MARGIN_MS;
+  return !Number.isFinite(exp) || exp - now < tokenRefreshMargin(connection);
 }
 
 /**
@@ -366,8 +382,37 @@ export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = 
       refresh_token: minted.refreshToken ?? connection.refresh_token,
       refresh_token_expires_at: minted.refreshTokenExpiresAt ?? connection.refresh_token_expires_at ?? null,
     };
-    const { error: updErr } = await admin.from('shopify_connections').update(patch).eq('id', connection.id);
+    // COMPARE AND SWAP on the refresh token we started from.
+    //
+    // The nightly sync, a page and a discount-code write can all hold the
+    // same connection at once. Writing by id alone, a slow worker's response
+    // landing last would put a RETIRED token pair back over a newer one that
+    // other workers are already using, and the next refresh then fails with
+    // a connection that looked healthy. Matching on the old refresh token
+    // means only the worker whose starting point is still current can write.
+    const { data: swapped, error: updErr } = await admin
+      .from('shopify_connections')
+      .update(patch)
+      .eq('id', connection.id)
+      .eq('refresh_token', connection.refresh_token)
+      .select('id');
     if (updErr) throw new ShopifyTokenError(`Refreshed the token but could not store it: ${updErr.message}`);
+
+    if (!Array.isArray(swapped) || swapped.length === 0) {
+      // Someone else rotated first. Their pair is the live one; ours is spent
+      // either way, so take theirs rather than overwrite it.
+      const { data: fresh, error: readErr } = await admin
+        .from('shopify_connections')
+        .select('access_token, token_expires_at, refresh_token, refresh_token_expires_at')
+        .eq('id', connection.id)
+        .maybeSingle();
+      if (readErr || !fresh?.access_token) {
+        throw new ShopifyTokenError('Another request rotated this store\'s token and the new one could not be read.');
+      }
+      Object.assign(connection, fresh);
+      return fresh.access_token;
+    }
+
     Object.assign(connection, patch);
     return minted.accessToken;
   }
