@@ -4597,3 +4597,32 @@ fail at the invite. The migration ends by closing the drafts already open, which
 nothing, because those rows are no longer live). No table, column, policy or grant change, and no deploy.
 
 **Freight is a bank of bills that get spent:** `migrations/20261128040000_landed_cost_bill_bank.sql` adds `landed_cost_bills` (one row per freight / duty invoice, mirrored from its `inventory_freight` payment request by the AFTER trigger `zz_landed_cost_bill_sync`, upserted on `payment_request_id`; `source` `payment_request` / `manual` / `legacy`, `kind` `freight` / `duty` / `tariff` / `brokerage` / `other`) and `landed_cost_allocations` (one row per (bill, PO) or (bill, PO, shipment) — a consolidated container carrying four POs is four rows off one invoice, and a PO shipped in two containers takes each container's bill on that container's units only; `shipment_id` null means the whole PO). `zz_landed_cost_allocation_guard` is a BEFORE trigger that takes `for update` on the bill and refuses any row putting the allocated total over it — the lock is what makes two simultaneous allocations safe — and refuses a bill and a PO from different companies, or a shipment that does not belong to its PO; two partial unique indexes stop the same bill landing on the same target twice. `silo_allocate_landed_cost_bill(bill, rows)` (SECURITY INVOKER, so RLS and `po_costing_can_write()` decide; revoked from `public` and `anon`) re-states a bill's whole split in one transaction, so a refusal leaves the previous split intact. Views `v_landed_cost_bill_balance` (allocated / remaining / `over`-`allocated`-`partial`-`unallocated`), `v_po_landed_cost_allocations` and `v_po_landed_cost_totals`, all `security_invoker`. Both trigger functions are revoked from `public` as well as from `anon` and `authenticated`: Postgres grants EXECUTE on every new function to PUBLIC, so revoking the two Supabase roles by name leaves them holding it anyway — `verify_v2_schema.sql` catches that. `landed_cost_bill_guard()` keeps AP's figures AP's: a `payment_request`-sourced bill's amount, vendor, reference, date and identity cannot be changed from costing, and no bill with allocations on it can be deleted — the mirror trigger signals itself with the transaction-local `silo.landed_cost_sync`, so it alone may write those fields. `landed_cost_sync_po_costing()` keeps `po_costing`'s stored freight / misc / duty / landed totals equal to the bills on each PO, for every PO an allocation touches rather than only the one somebody has open, because those columns are reportable. `shipment_detached` is set by the guard when a container is deleted out from under an allocation: `shipment_id` is ON DELETE SET NULL and a null shipment otherwise means "the whole PO", so without the flag one container's freight would silently respread over both containers' units. The backfill CORRECTS rather than preserves: each paid invoice is matched to the POs that typed it (by reference, or by N POs carrying the identical amount where that equals the invoice exactly — one PO alone is never matched by amount) and allocated once across them by factory value, evenly where any PO in the group has no costed lines. What matches nothing keeps its number on a `legacy` bill and says so. Every correction is recorded in `landed_cost_backfill_log` (PO, freight before, freight after, the bill, and whether it matched by `reference` or by `identical amount`), so what moved can be read and reversed. The per-LINE shares of every affected PO are restated too — the ONLY place that split is written outside `pages/po-costing-lib.js`, deliberately narrow (whole-PO, by factory value) and using the same largest-remainder tie-break as `allocateToCents`, so a later save from the page produces identical numbers; where a PO's `alloc_method` is not proportional the shares are set to NULL instead of a figure that would not match. It also restores `po_lines.unit_cost` on the lines the costing page's deleted "push landed cost to PO lines" default had overwritten, from `po_costing_lines.fob_unit`, only where the two still agree to within half a cent. Applies on merge.
+
+## The pay gate gets a control surface — `20261130220000_paygate_admin_ui.sql`
+
+`20261129213000` shipped the gate as data plus one platform-admin RPC
+(`billing_set_company_gate`) and no UI, so the only way to exempt a workspace or
+extend a trial was a hand-written call. Found live on 2026-11-30: the **Shopify
+App Review** workspace, the one Shopify's reviewers sign into, had a trial
+ending 2026-12-07 — mid-review — and nothing in SILO could show it, let alone
+move it.
+
+The migration changes no rule and no authority. It appends four columns to
+`platform_list_companies()` — `gate_has_row`, `gate_required`,
+`gate_trial_ends_at`, `gate_note` — so the Companies tab of
+`/v2/platform-admin.html` can draw each workspace's gate state and write it
+back through `billing_set_company_gate()`, which is still `is_platform_admin()`
+only. A tenant admin never sees a control that lifts their own wall.
+
+Two things to know:
+
+- **DROP then CREATE, not `create or replace`.** A set-returning function's OUT
+  columns are part of its return type, which replace cannot change. The columns
+  are appended, so every existing column keeps its position, and the grants are
+  re-stated in the file because a drop takes them with it.
+- **`gate_has_row` false is not "exempt".** A workspace created before the gate
+  existed has no row at all; there is nothing switched off. The UI says
+  *ungated* for that and *exempt* only for `billing_required = false`, and
+  `WS_MUTATION=platform-list-gate-ungated` in
+  `scripts/tests/workspace-settings-database.test.mjs` exists to keep the two
+  apart.

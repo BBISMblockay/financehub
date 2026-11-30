@@ -30,7 +30,8 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/contrib/pgcrypto.js';
 
 const mutation = process.env.SHOPIFY_INSTALL_DB_MUTATION || '';
-assert.ok(['', 'grant-back', 'exec-granted', 'overwrite', 'multi-park', 'no-actor'].includes(mutation), `Unknown mutation ${mutation}`);
+assert.ok(['', 'grant-back', 'exec-granted', 'overwrite', 'multi-park', 'no-actor',
+  'drop-refresh'].includes(mutation), `Unknown mutation ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -95,12 +96,42 @@ if (mutation === 'no-actor') cut("  perform set_config('request.jwt.claim.sub', 
 await db.exec(migration);
 await db.exec(migration);
 
+// 20261130200000 carries the refresh token the public app now mints onto the
+// connection, and replaces shopify_claim_pending_install() to do it. It is
+// part of this install path, so the fixture must hold it or the verify check
+// below reads MISSING -- which is what it did between PR #1437 and this fix.
+let expiring = await read('supabase/migrations/20261130200000_shopify_expiring_offline_tokens.sql');
+// The company stamp the migration closes with: a no-op here, with its own test.
+await db.exec(`create or replace function public.attach_stamp_company_entity_id_triggers()
+               returns void language sql as $stamp$ select $stamp$;`);
+// 20261130200000 CREATE OR REPLACEs shopify_claim_pending_install(), so a
+// mutation of that function's body in 20261007120000 would be repaired here
+// and the suite would pass with the guard untested. Every mutation that
+// touches the function body has to be applied to both files.
+const cutBoth = (from, to = '') => {
+  assert.ok(expiring.includes(from), `mutation anchor missing from 20261130200000: ${from}`);
+  expiring = expiring.replace(from, to);
+};
+if (mutation === 'overwrite') cutBoth('if found and v_c.is_active is true\n     and not', 'if false and not');
+if (mutation === 'no-actor') cutBoth("  perform set_config('request.jwt.claim.sub', p_user::text, true);\n", '');
+if (mutation === 'drop-refresh') {
+  // The token the claim carries over. Without it a claimed store holds an
+  // access token that dies in an hour and nothing to renew it with.
+  cutBoth('      refresh_token            = v_p.refresh_token,\n');
+}
+await db.exec(expiring);
+if (!mutation) await db.exec(expiring);
+
 const park = async (token, shop, { expired = false } = {}) => q(
-  `insert into public.shopify_pending_installs (claim_hash, shop_domain, access_token, scopes_granted, shop_name, expires_at)
-   values ($1, $2, $3, '["read_orders"]', 'Bat Nutz', now() + ($4 || ' minutes')::interval)
+  `insert into public.shopify_pending_installs (claim_hash, shop_domain, access_token, scopes_granted, shop_name, expires_at,
+                                                refresh_token, token_expires_at, refresh_token_expires_at)
+   values ($1, $2, $3, '["read_orders"]', 'Bat Nutz', now() + ($4 || ' minutes')::interval,
+           $5, now() + interval '1 hour', now() + interval '90 days')
    on conflict (shop_domain) do update set claim_hash = excluded.claim_hash, access_token = excluded.access_token,
+     refresh_token = excluded.refresh_token, token_expires_at = excluded.token_expires_at,
+     refresh_token_expires_at = excluded.refresh_token_expires_at,
      created_at = now(), expires_at = excluded.expires_at`,
-  [hash(token), shop, `tok-${token}`, expired ? '-1' : '60']);
+  [hash(token), shop, `tok-${token}`, expired ? '-1' : '60', `rt-${token}`]);
 const claim = async (token, company) => (await q('select * from public.shopify_claim_pending_install($1, $2, $3)',
   [hash(token), company, member]))[0];
 const conn = async (company, shop) => (await q(
@@ -147,6 +178,12 @@ await test('a new store is connected with sync off, and the claim is single use'
   assert.equal(c.sync_enabled, false);
   assert.equal(c.created_by, member);
   assert.deepEqual(c.scopes_granted, ['read_orders']);
+  // The expiring-token half (20261130200000): a public-app access token lasts
+  // an hour, so a claim that drops the refresh token hands the workspace a
+  // store that dies at the top of the hour and can only be reinstalled.
+  assert.equal(c.refresh_token, 'rt-t1', 'the refresh token is carried onto the connection');
+  assert.ok(c.token_expires_at, 'and the access token has a recorded expiry');
+  assert.ok(c.refresh_token_expires_at, 'and so does the refresh token');
   assert.equal((await claim('t1', coB)).outcome, 'expired', 'a used claim finds nothing');
   assert.equal(await conn(coB, 'bat-nutz.myshopify.com'), undefined);
 });
@@ -164,6 +201,7 @@ await test('a reinstall through the same public app refreshes the token and keep
   assert.equal((await claim('t2a', coA)).outcome, 'expired', 'the superseded claim link is dead');
   const c = await conn(coA, 'bat-nutz.myshopify.com');
   assert.equal(c.access_token, 'tok-t2');
+  assert.equal(c.refresh_token, 'rt-t2', 'a reinstall replaces the refresh token too, not just the access token');
   assert.equal(c.sync_enabled, true, 'a reinstall must not switch sync off');
   assert.equal(c.updated_by, member, 'the admin who claimed the reinstall is recorded, not erased');
   assert.equal((await q('select count(*)::int n from public.shopify_connections'))[0].n, 1);

@@ -2455,7 +2455,8 @@ jobs:
           set -u
           for m in role-writes-global-always allow-last-owner-demote strip-removal-guards \
                    allow-self-remove admin-grants-owner platform-list-any-admin \
-                   remove-keeps-invite; do
+                   remove-keeps-invite platform-list-no-gate \
+                   platform-list-gate-ungated; do
             echo "--- $m ---"
             if WS_MUTATION="$m" node scripts/tests/workspace-settings-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
@@ -2694,7 +2695,7 @@ jobs:
       - name: The Shopify install claim guards, removed, must break it
         run: |
           set -u
-          for m in grant-back exec-granted overwrite multi-park no-actor; do
+          for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh; do
             if SHOPIFY_INSTALL_DB_MUTATION="$m" node scripts/tests/shopify-install-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1
