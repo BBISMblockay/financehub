@@ -1520,6 +1520,32 @@ Also removed: the expired-invite `status = 'expired'` UPDATE, which the `raise`
 on the next line rolled back. It read like bookkeeping and never persisted;
 expiry is derived from `expires_at` everywhere it is shown.
 
+## The pay gate: a seven-day trial, then Billing (`20261129213000`)
+
+`migrations/20261129213000_pay_gate_trial.sql` turns `is_entitled` from a
+display fact into a gate. Before it, paying SILO was voluntary and nothing in
+the product cared.
+
+| Table / function | What it is |
+|---|---|
+| `billing_gate_defaults` | Singleton: `trial_days` (7) and `gate_new_companies`. The trial length is **data**, so changing it, or switching the gate off for new signups, needs no deploy. |
+| `billing_company_gate` | One row per company: `billing_required`, `trial_started_at`, `trial_ends_at`. **No row means not gated** — that is how every company created before the gate stays open, with no date and no company list in code. |
+| `billing_gate_for_new_company()` | Trigger on `entities`, so a company created by any future path is gated without that path remembering to. |
+| `billing_entitlement()` | The ONE answer: `subscribed` / `not_required` / `trialing` / `payment_issue` / `locked`, with `days_left`. SECURITY DEFINER, because the lock has to reach a member who cannot read `billing_subscriptions` at all. Returns no amount, price or Stripe id. |
+| `billing_set_company_gate()` | `is_platform_admin()` only — a tenant admin must not lift their own wall. Exempt a workspace, extend a trial, or bring a grandfathered company in. `trial_started_at` is never rewritten. |
+| `billing_trial_end_for_checkout()` | Service role only. The remaining trial end, which `stripe-billing` passes to Checkout as an **absolute** `trial_end`, so subscribing on day 3 of 7 still bills on day 7 and waiting buys no extra free days. Inside 48 hours the handler drops the trial, because Stripe refuses one that close and a refused checkout at the moment someone is paying is the worse failure. |
+| `billing_ungated_companies_v` | Platform admin only: who the gate does not cover, so a trigger miss is visible rather than silent. |
+
+Two deliberate decisions. **`past_due` does not lock** — Stripe is still
+retrying the renewal and its own dunning handles it better than a wall;
+`unpaid`, `canceled` and `incomplete_expired` are Stripe giving up, and those
+lock. And **the lock is UI, not RLS**: `v2/billing-gate.js`, loaded by the
+chrome, draws a banner while trialing and a wall after. A pay wall is a
+commercial rule, not a permission — a locked tenant's data is still theirs —
+so the gate fails open if the module or the RPC fails, and RLS is untouched as
+the security boundary. The way to pay (Billing, the workspace picker,
+onboarding) is never walled.
+
 ## Stripe: subscription billing and Connect invoicing (`20260919120000`)
 
 `migrations/20260919120000_stripe_billing_and_connect.sql` adds two Stripe

@@ -20013,4 +20013,12 @@ $c$select (select count(*) from v_po_header_summary
 -- sent. SILO sends nothing. Apply BEFORE deploying mcp and po-document; the
 -- scope cannot be granted until it is applied.
 \i migrations/20261128050000_po_email_send_scope.sql
+-- 20261129213000: the pay gate. A company created from here on gets a
+-- seven-day trial (billing_company_gate, written by a trigger on entities) and
+-- is then locked to Billing by the chrome until it subscribes;
+-- billing_entitlement() is the one answer that decides, and
+-- billing_trial_end_for_checkout() is what stripe-billing hands Stripe as an
+-- absolute trial end. Companies that predate it have no gate row and are not
+-- gated. REQUIRES 20260919120000 (billing_subscriptions).
+\i migrations/20261129213000_pay_gate_trial.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -11384,3 +11384,58 @@ select 'Landed cost bill bank' as check_name,
       then 'CRITICAL: a freight bill is spent on another company''s purchase order'
     else 'ok'
   end as status;
+
+-- =============================================================================
+-- The pay gate (20261129213000)
+-- Seven free days, then the workspace is locked to Billing -- for companies
+-- created from here on. Everything below exists so the gate cannot be lifted by
+-- the tenant it applies to, and cannot wall a tenant it does not apply to.
+-- =============================================================================
+select 'Pay gate and trial' as check_name,
+  case
+    when to_regclass('public.billing_company_gate') is null
+      or to_regclass('public.billing_gate_defaults') is null
+      then 'BROKEN — the pay gate tables are missing; apply 20261129213000'
+    when not exists (select 1 from public.billing_gate_defaults where id)
+      then 'BROKEN — the gate defaults row is missing, so a new workspace gets no trial'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'trg_billing_gate_for_new_company'
+                        and tgrelid = to_regclass('public.entities'))
+      then 'BROKEN — a new workspace is created with no trial window, so it is never gated'
+    when exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public' and c.relname = 'billing_company_gate'
+                    and not c.relrowsecurity)
+      then 'CRITICAL: row level security is off on the pay gate table'
+    when exists (select 1 from pg_policy p join pg_class c on c.oid = p.polrelid
+                  where c.relname = 'billing_company_gate' and p.polcmd <> 'r')
+      then 'CRITICAL: a client can write the pay gate -- a tenant could exempt itself'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.billing_company_gate', 'insert')
+                     or has_table_privilege(r.role, 'public.billing_company_gate', 'update')
+                     or has_table_privilege(r.role, 'public.billing_company_gate', 'delete'))
+      then 'CRITICAL: a browser role holds a write grant on the pay gate'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.billing_gate_defaults', 'select'))
+      then 'BROKEN — a browser role can read the gate defaults'
+    when not (select prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.proname = 'billing_entitlement')
+      then 'BROKEN — billing_entitlement() is not SECURITY DEFINER, so a member reads "unknown" and walks through the lock'
+    when not has_function_privilege('authenticated', 'public.billing_entitlement()'::regprocedure, 'execute')
+      then 'BROKEN — the chrome cannot ask whether this workspace is paid up'
+    when has_function_privilege('anon', 'public.billing_entitlement()'::regprocedure, 'execute')
+      then 'BROKEN — a signed-out role can ask about a company''s trial'
+    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text)'::regprocedure)
+           not like '%is_platform_admin%'
+      then 'CRITICAL: the pay gate setter no longer requires a platform admin -- a tenant admin could lift its own wall'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_function_privilege(r.role, 'public.billing_trial_end_for_checkout(uuid)'::regprocedure, 'execute'))
+      then 'BROKEN — a browser role can read a checkout trial end'
+    when pg_get_functiondef('public.billing_trial_end_for_checkout(uuid)'::regprocedure)
+           not like '%trial_ends_at > now()%'
+      then 'BROKEN — checkout could be handed a trial end that has already passed'
+    when exists (
+      select 1 from public.billing_company_gate
+       where trial_ends_at is not null and trial_ends_at < trial_started_at)
+      then 'BROKEN — a trial window ends before it starts'
+    else 'ok'
+  end as status;
