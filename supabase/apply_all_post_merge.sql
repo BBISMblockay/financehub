@@ -20021,4 +20021,15 @@ $c$select (select count(*) from v_po_header_summary
 -- absolute trial end. Companies that predate it have no gate row and are not
 -- gated. REQUIRES 20260919120000 (billing_subscriptions).
 \i migrations/20261129213000_pay_gate_trial.sql
+-- 20261130043000: usage billed monthly on the card. Metering is unchanged
+-- (ai_billing_settings stays in 'shadow': priced and recorded, nothing held);
+-- what is new is billing_usage_settings, one switch and ceiling per workspace,
+-- and billing_usage_postings, one row per workspace per day per line, whose
+-- primary key is what stops a retried night billing a day twice and whose
+-- CHECK holds micros + carried = cents * 10000 + remainder. The nightly
+-- billing-usage-post function reads billing_usage_next_due() and writes through
+-- billing_usage_record(), which recomputes every figure itself.
+-- REQUIRES 20260919120000 (billing_subscriptions) and 20261001120000
+-- (ai_credit_reservations).
+\i migrations/20261130043000_billing_usage_invoicing.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

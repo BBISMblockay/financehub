@@ -1520,6 +1520,79 @@ Also removed: the expired-invite `status = 'expired'` UPDATE, which the `raise`
 on the next line rolled back. It read like bookkeeping and never persisted;
 expiry is derived from `expires_at` everywhere it is shown.
 
+## Usage billed monthly on the card (`20261130043000`)
+
+`migrations/20261130043000_billing_usage_invoicing.sql` is what makes metered
+AI usage reach a customer's card. **It changes nothing about metering.** Usage
+has been priced and recorded on every operation since `20261001120000` --
+1,019 of them -- with nothing charged, because `ai_billing_settings.mode` is
+`'shadow'`. Shadow is exactly right for postpaid (price and record, hold
+nothing), so the mode is untouched and none of the credit machinery is read or
+written. `'enforce'` remains what it always was: the PREPAID path, holds
+against a balance, never used (0 ledger rows, 0 accounts, 0 grants).
+
+What it adds is one switch per workspace and a daily record of what was billed:
+
+- `billing_usage_settings` — `enabled` (no row means not switched on) and an
+  optional `monthly_ceiling_micros`. Set through `billing_usage_set()`, which an
+  owner or admin of that workspace calls. The ceiling PACES the bill: a day over
+  it is recorded `held` and its whole amount carries forward, so charges wait
+  and are never forgiven. That is a different thing from Affiliate Studio's own
+  monthly cap (`20261125040000`), which stops the WORK happening.
+- `billing_usage_postings` — one row per `(company_entity_id, usage_date, line)`,
+  which is the primary key and so the idempotency key: a retried night, a double
+  invoke and a replayed workflow all land on the row already there, and
+  `billing_usage_record()` answers `repeated` without touching Stripe. `line` is
+  `'ai'` or `'affiliate_studio'` (the Studio line is `feature =
+  'affiliate_research'`, kept apart because Affiliate Studio reads as one thing).
+  **`billing_usage_nothing_lost` is the constraint to know about**: `micros +
+  carried_micros = cents * 10000 + remainder_micros`. Usage is metered in micros
+  and billed in cents, so most days do not divide; what does not divide carries
+  to the next day, and the invariant is in the schema rather than in the code
+  that writes it.
+
+The functions, all service-role only except the last two:
+
+- `billing_usage_next_day(company, line, as_of)` — the one definition of which
+  day a line bills next: the oldest day that is OVER in the workspace's own
+  timezone, after everything already billed, that has usage or a carry worth a
+  cent. Days with neither are skipped rather than written down. Both the night's
+  list and the recorder that enforces it call this, so "the next day due" cannot
+  mean two things.
+- `billing_usage_day_plan(company, line, as_of)` — **the one place money is
+  worked out**: the day, what came in, what carried, the cents to charge, what
+  carries on, and whether the ceiling holds it. Both the night's list and the
+  recorder call this. If the recorder had its own copy, the STATUS would be a
+  decision its caller makes, and a caller that said `posted` about a day the
+  ceiling holds would charge it anyway.
+- `billing_usage_next_due(company, as_of)` — the plan per line plus the Stripe
+  facts a create needs (customer, currency, period). Only closed days, which is
+  what makes the answer immutable under its caller.
+- `billing_usage_record(company, day, line, status, invoice_item, note, as_of)` —
+  writes it down. The caller supplies the Stripe invoice-item id and nothing else
+  that matters: the day, the amounts and the status all come from
+  `billing_usage_day_plan()`, and `status` is only CHECKED against it. A caller
+  that claimed `posted` about a held day, or named a day out of turn, is refused
+  rather than believed — out of turn matters because the night only walks
+  forward, so a day written early is a day never billed.
+- `billing_usage_companies()` — the workspaces a night visits: switched on, with
+  a Stripe customer and a live subscription.
+- `billing_usage_summary()` / `billing_usage_set(enabled, ceiling_usd)` —
+  `authenticated`, for `/v2/billing.html`: what is on this invoice per line, what
+  is measured but not billed yet, what a ceiling is holding, and the switch.
+  Customer dollars only; no provider cost, rate or multiplier.
+
+The night itself is `supabase/functions/billing-usage-post/` driven by
+`scripts/billing-usage-post.mjs` from `.github/workflows/billing-usage-post.yml`
+(09:40 UTC, after yesterday has closed in Pacific). The function holds the
+Stripe secret so Actions never needs a second copy of a key that can charge
+customers, creates a PENDING invoice item (which rides the next renewal rather
+than charging separately), and sends Stripe an idempotency key built from the
+workspace, line and day.
+
+Requires `20260919120000` (`billing_subscriptions`) and `20261001120000`
+(`ai_credit_reservations`).
+
 ## The pay gate: a seven-day trial, then Billing (`20261129213000`)
 
 `migrations/20261129213000_pay_gate_trial.sql` turns `is_entitled` from a
