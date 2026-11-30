@@ -53,10 +53,19 @@ jobs:
 
       - name: Deploy
         env:
+          # The CLI renamed this variable; it still reads the old name but warns
+          # that a future release will not. Both are exported from the one
+          # secret, so the rename needs nothing from anybody.
           SHOPIFY_APP_AUTOMATION_TOKEN: ${{ secrets.SHOPIFY_APP_AUTOMATION_TOKEN }}
+          SHOPIFY_SERVICE_ACCOUNT_TOKEN: ${{ secrets.SHOPIFY_APP_AUTOMATION_TOKEN }}
         run: |
-          if [ -z "$SHOPIFY_APP_AUTOMATION_TOKEN" ]; then
+          if [ -z "$SHOPIFY_SERVICE_ACCOUNT_TOKEN" ]; then
             echo "::error::Set the SHOPIFY_APP_AUTOMATION_TOKEN repository secret (Dev Dashboard -> the app -> Settings -> App Automation Token)."
             exit 1
           fi
-          npx --yes @shopify/cli@latest app deploy --force
+          # --allow-updates is the CLI's own recommendation for CI: a version
+          # may add or change configuration without a prompt, but NOT delete
+          # (that is --allow-deletes, deliberately not used -- a deploy here
+          # must never be able to remove an extension or a webhook).
+          # --no-input makes a missing answer an error rather than a hang.
+          npx --yes @shopify/cli@latest app deploy --allow-updates --no-input
