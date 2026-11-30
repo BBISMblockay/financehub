@@ -219,7 +219,7 @@ await test('install: the callback consumes its state, exchanges the code and par
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push([url, init]);
-    if (url.endsWith('/admin/oauth/access_token')) return new Response(JSON.stringify({ access_token: 'shpat_new', scope: 'read_orders,read_products' }));
+    if (url.endsWith('/admin/oauth/access_token')) return new Response(JSON.stringify({ access_token: 'shpat_new', refresh_token: 'shprt_new', expires_in: 3600, refresh_token_expires_in: 7776000, scope: 'read_orders,read_products' }));
     return new Response(JSON.stringify({ shop: { name: 'Bat Nutz', currency: 'USD' } }));
   };
   const h = createInstallHandler({ env: ENV, db, fetchImpl, now: () => NOW });
@@ -233,11 +233,21 @@ await test('install: the callback consumes its state, exchanges the code and par
   const loc = locationOf(ok);
   assert.match(loc, /^https:\/\/get-silo\.com\/v2\/shopify-install\.html#claim=[A-Za-z0-9_-]{43}$/);
   const token = loc.split('#claim=')[1];
-  assert.deepEqual(JSON.parse(calls[0][1].body), { client_id: 'pub-id', client_secret: SECRET, code: 'the-code' });
+  // expiring=1 is the difference between a token the Admin API accepts and
+  // one it refuses outright; form-encoded, as Shopify's token endpoint wants.
+  assert.deepEqual(
+    Object.fromEntries(new URLSearchParams(calls[0][1].body)),
+    { client_id: 'pub-id', client_secret: SECRET, code: 'the-code', expiring: '1' },
+  );
   const parked = db.tables.shopify_pending_installs[0];
   assert.equal(parked.claim_hash, createHash('sha256').update(token).digest('hex'));
   assert.ok(!JSON.stringify(parked).includes(token), 'the claim token itself is never stored');
   assert.equal(parked.access_token, 'shpat_new');
+  // The refresh token is what keeps the connection alive past the first hour;
+  // parking the access token alone would strand it (20261130200000).
+  assert.equal(parked.refresh_token, 'shprt_new');
+  assert.ok(Date.parse(parked.token_expires_at) > Date.now(), 'the parked install records when the access token dies');
+  assert.ok(Date.parse(parked.refresh_token_expires_at) > Date.parse(parked.token_expires_at));
   assert.deepEqual(parked.scopes_granted, ['read_orders', 'read_products']);
   assert.equal(parked.shop_name, 'Bat Nutz');
   assert.equal(db.tables.shopify_install_states.length, 0, 'single-use state');
@@ -269,7 +279,7 @@ await test('install: a reinstall replaces the earlier parked token (newest wins 
   ] });
   let n = 0;
   const fetchImpl = async (url) => url.endsWith('/admin/oauth/access_token')
-    ? new Response(JSON.stringify({ access_token: `tok-${++n}`, scope: 'read_orders' }))
+    ? new Response(JSON.stringify({ access_token: `tok-${++n}`, refresh_token: `ref-${n}`, expires_in: 3600, refresh_token_expires_in: 7776000, scope: 'read_orders' }))
     : new Response('{}');
   const h = createInstallHandler({ env: ENV, db, fetchImpl, now: () => NOW });
   const first = locationOf(await h(get(signed({ shop: 'bat-nutz.myshopify.com', code: 'c1', state: 'a', timestamp: ts }))));

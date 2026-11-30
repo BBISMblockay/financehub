@@ -4528,6 +4528,20 @@ select
     when not exists (select 1 from pg_proc where proname = 'shopify_claim_pending_install'
                        and prosrc like '%request.jwt.claim.sub%')
       then 'STALE — shopify_claim_pending_install no longer records the admin who claimed the install (updated_by)'
+    -- Expiring offline tokens (20261130200000). A public-app access token
+    -- lasts an hour; without the refresh token carried onto the connection
+    -- the store goes dead an hour after it is claimed, and only a reinstall
+    -- brings it back.
+    when not exists (select 1 from information_schema.columns
+                       where table_schema = 'public' and table_name = 'shopify_connections'
+                         and column_name = 'refresh_token')
+      or not exists (select 1 from information_schema.columns
+                       where table_schema = 'public' and table_name = 'shopify_pending_installs'
+                         and column_name = 'refresh_token')
+      then 'MISSING — run 20261130200000_shopify_expiring_offline_tokens.sql'
+    when not exists (select 1 from pg_proc where proname = 'shopify_claim_pending_install'
+                       and prosrc like '%refresh_token%')
+      then 'STALE — shopify_claim_pending_install drops the refresh token; the store dies an hour after it is claimed'
     when has_function_privilege('authenticated', 'public.shopify_claim_pending_install(text,uuid,uuid)', 'execute')
       or has_function_privilege('anon', 'public.shopify_claim_pending_install(text,uuid,uuid)', 'execute')
       then 'CRITICAL — a client role can execute shopify_claim_pending_install(); it attaches a store to any company'
