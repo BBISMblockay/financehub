@@ -141,15 +141,32 @@ export function createHandler({
   };
 }
 
-// What Stripe already holds for this workspace, line and day. Bounded by the
-// days around the one being billed, so a long-lived customer's history is never
-// walked: SILO creates at most one item per line per day, so the window holds a
-// handful.
+// What Stripe already holds for this workspace, line and day.
+//
+// The window is what makes this cheap AND conclusive, and it comes from two
+// facts about when such an item can exist at all. It cannot have been created
+// before the day it bills, so nothing older than the day itself (less a few
+// days of timezone slack) can be it. And it can only have been created by a
+// RUN of this function that reached Stripe and then failed to write the day
+// down -- after which every following night retries that same day first, so an
+// orphan is at most a few nights old. Anything created longer ago than that
+// either has its row or was already recovered.
+//
+// So the window is the LATER of those two bounds, which in the ordinary night
+// is a day or two of items: one page. It matters that it is narrow, because the
+// scan has to be able to finish -- a cap that is hit on a workspace catching up
+// months of usage would refuse the oldest day every night and never advance,
+// which is a worse failure than the duplicate it was guarding against. The page
+// cap below is a runaway stop, not part of the design.
 const LOOKUP_DAYS = 3;
-const LOOKUP_PAGES = 5;
+const LOOKUP_SINCE_DAYS = 21;
+const LOOKUP_PAGES = 60;
 
-async function existingItem(fetcher, stripeKey, due, line, day) {
+async function existingItem(fetcher, stripeKey, due, line, day, asOf) {
   const dayStart = Math.floor(Date.parse(day + 'T00:00:00Z') / 1000);
+  const nowSec = Math.floor((asOf ? Date.parse(asOf) : Date.now()) / 1000);
+  const since = Math.max(dayStart - LOOKUP_DAYS * 86400,
+    nowSec - LOOKUP_SINCE_DAYS * 86400);
   const matches = [];
   let after = null;
 
@@ -157,7 +174,7 @@ async function existingItem(fetcher, stripeKey, due, line, day) {
     const q = new URLSearchParams({
       customer: String(due.stripe_customer_id),
       limit: '100',
-      'created[gte]': String(dayStart - LOOKUP_DAYS * 86400),
+      'created[gte]': String(since),
     });
     if (after) q.set('starting_after', after);
 
@@ -180,9 +197,10 @@ async function existingItem(fetcher, stripeKey, due, line, day) {
     after = rows[rows.length - 1].id;
   }
 
-  // Still more to read. Creating now could duplicate an item on a page we did
-  // not reach, so stop and say so -- an unbilled day costs a night, a double
-  // charge costs trust.
+  // Sixty pages of invoice items in three weeks for one customer. Nothing SILO
+  // does makes that, so something else is writing to this customer and the scan
+  // can no longer be trusted to have seen everything. Stop: an unbilled day
+  // costs a night, a double charge costs trust.
   return matches.length ? (matches.length > 1 ? { ambiguous: matches } : { item: matches[0] })
                         : { error: 'stripe_invoiceitem_lookup_incomplete' };
 }
@@ -224,7 +242,7 @@ async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
   // What Stripe already holds for this day. Asked for EVERY day, charged or
   // not: a day the database now calls held or empty may still be a day an
   // earlier run got as far as Stripe with.
-  const found = await existingItem(fetcher, stripeKey, due, line.line, day);
+  const found = await existingItem(fetcher, stripeKey, due, line.line, day, asOf);
   if (found.error) return { ...out, error: found.error };
   if (found.ambiguous) {
     return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
