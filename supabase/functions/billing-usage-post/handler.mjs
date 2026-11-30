@@ -20,10 +20,24 @@
 // that far away, so by then it has expired and a second create makes a second
 // item. Both of the obvious guards miss exactly this case.
 //
-// So EVERY day, before anything else, ASKS STRIPE what it already holds for
-// that workspace, line and day -- the three are stamped on every item's
-// metadata. An item that matches the day as it stands now is adopted and
-// written down; nothing new is charged. Anything else stops the run:
+// So the attempt is WRITTEN DOWN before Stripe is called
+// (`billing_usage_attempts`), and the recorder deletes that row in the same
+// transaction as the posting. A row left behind is durable evidence that Stripe
+// may be holding an item nobody recorded, and `first_attempt_at` says exactly
+// how far back to look for it. In an ordinary night there is no such row, and
+// Stripe is not asked anything.
+//
+// Guessing the window instead does not work in either direction, and both were
+// tried here: reaching back to the usage day cannot finish for a workspace
+// catching up months of usage, so its oldest day is refused every night and
+// billing never advances; reaching back a fixed number of days ages the orphan
+// out, and a database fault or an outage that outlasts the window produces a
+// SECOND item.
+//
+// When there IS such a row, Stripe is asked what it holds for that workspace,
+// line and day -- the three are stamped on every item's metadata. An item that
+// matches the day as it stands now is adopted and written down; nothing new is
+// charged. Anything else stops the run:
 //
 //   * more than one item for one day -- guessing which to keep is how a
 //     customer gets charged twice, and both ids go in the answer so a person
@@ -38,7 +52,7 @@
 //     on the invoice.
 //
 // The idempotency key still goes on the create, because it is free and it
-// covers the retry inside the same night that the lookup would also catch.
+// covers a retry inside the same night.
 //
 // A pending invoice item is not yet a charge -- it sits on the draft invoice
 // until the subscription renews -- so a duplicate found before then is
@@ -141,32 +155,17 @@ export function createHandler({
   };
 }
 
-// What Stripe already holds for this workspace, line and day.
-//
-// The window is what makes this cheap AND conclusive, and it comes from two
-// facts about when such an item can exist at all. It cannot have been created
-// before the day it bills, so nothing older than the day itself (less a few
-// days of timezone slack) can be it. And it can only have been created by a
-// RUN of this function that reached Stripe and then failed to write the day
-// down -- after which every following night retries that same day first, so an
-// orphan is at most a few nights old. Anything created longer ago than that
-// either has its row or was already recovered.
-//
-// So the window is the LATER of those two bounds, which in the ordinary night
-// is a day or two of items: one page. It matters that it is narrow, because the
-// scan has to be able to finish -- a cap that is hit on a workspace catching up
-// months of usage would refuse the oldest day every night and never advance,
-// which is a worse failure than the duplicate it was guarding against. The page
-// cap below is a runaway stop, not part of the design.
-const LOOKUP_DAYS = 3;
-const LOOKUP_SINCE_DAYS = 21;
+// What Stripe already holds for this workspace, line and day. Called only when
+// an attempt row says a run already reached Stripe for it, and the window starts
+// a day before that attempt -- the one bound that is evidence rather than a
+// guess, so it can neither age an orphan out nor fail to finish. It pages to the
+// END of that window; the page cap is a runaway stop for a customer something
+// else is also writing invoice items to, not part of the design.
+const LOOKUP_SLACK_SECONDS = 86400;
 const LOOKUP_PAGES = 60;
 
-async function existingItem(fetcher, stripeKey, due, line, day, asOf) {
-  const dayStart = Math.floor(Date.parse(day + 'T00:00:00Z') / 1000);
-  const nowSec = Math.floor((asOf ? Date.parse(asOf) : Date.now()) / 1000);
-  const since = Math.max(dayStart - LOOKUP_DAYS * 86400,
-    nowSec - LOOKUP_SINCE_DAYS * 86400);
+async function existingItem(fetcher, stripeKey, due, line, day, attemptedAt) {
+  const since = Math.floor(Date.parse(attemptedAt) / 1000) - LOOKUP_SLACK_SECONDS;
   const matches = [];
   let after = null;
 
@@ -197,8 +196,8 @@ async function existingItem(fetcher, stripeKey, due, line, day, asOf) {
     after = rows[rows.length - 1].id;
   }
 
-  // Sixty pages of invoice items in three weeks for one customer. Nothing SILO
-  // does makes that, so something else is writing to this customer and the scan
+  // Six thousand invoice items since the attempt. Nothing SILO does makes that,
+  // so something else is writing to this customer and the scan
   // can no longer be trusted to have seen everything. Stop: an unbilled day
   // costs a night, a double charge costs trust.
   return matches.length ? (matches.length > 1 ? { ambiguous: matches } : { item: matches[0] })
@@ -239,10 +238,16 @@ async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
     return { ...out, error: 'nothing_to_charge_on_a_posted_day' };
   }
 
-  // What Stripe already holds for this day. Asked for EVERY day, charged or
-  // not: a day the database now calls held or empty may still be a day an
+  // Did a run already reach Stripe for this day? Asked for EVERY day, charged
+  // or not: a day the database now calls held or empty may still be a day an
   // earlier run got as far as Stripe with.
-  const found = await existingItem(fetcher, stripeKey, due, line.line, day, asOf);
+  const { data: attemptedAt, error: seenErr } = await db.rpc('billing_usage_attempt_seen',
+    { p_company: due.company, p_day: day, p_line: line.line });
+  if (seenErr) return { ...out, error: 'attempt_read_failed', detail: seenErr.message };
+
+  const found = attemptedAt
+    ? await existingItem(fetcher, stripeKey, due, line.line, day, attemptedAt)
+    : { item: null };
   if (found.error) return { ...out, error: found.error };
   if (found.ambiguous) {
     return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
@@ -264,6 +269,14 @@ async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
 
   let invoiceItem = null;
   if (line.status === 'posted') {
+    // Written down BEFORE the create, or the item it makes is one nothing can
+    // find again. A failure here costs a night; skipping it costs a charge.
+    const { error: noteErr } = await db.rpc('billing_usage_attempt_note',
+      { p_company: due.company, p_day: day, p_line: line.line, p_cents: cents });
+    if (noteErr) {
+      return { ...out, error: 'attempt_note_failed_nothing_charged', detail: noteErr.message };
+    }
+
     // Pending invoice item: it waits on the workspace's draft invoice and is
     // swept into the next renewal, which is what makes this one monthly charge
     // rather than a separate hit per night.

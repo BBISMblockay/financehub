@@ -103,9 +103,42 @@ comment on table public.billing_usage_postings is
   'is the idempotency key -- a retried or replayed night cannot bill a day '
   'twice. Append-only in practice: the recording insert never updates.';
 
+-- 2b ── An attempt that reached Stripe, written down BEFORE it did ───────────
+-- The one thing that cannot be worked out after the fact: whether a run got as
+-- far as Stripe. The night writes a row here before it creates anything, and
+-- billing_usage_record deletes it in the same transaction as the posting. So
+-- "there is a row here and none in billing_usage_postings" is durable evidence
+-- that Stripe may be holding an item nobody wrote down -- and `first_attempt_at`
+-- says exactly how far back to look for it.
+--
+-- Guessing instead does not work in either direction, and both ways were tried:
+-- a scan reaching back to the usage day cannot finish for a workspace catching
+-- up months of usage (so the oldest day is refused every night and billing never
+-- advances), while a scan reaching back a fixed number of days ages the orphan
+-- out and creates a SECOND item once a database fault or an outage outlasts the
+-- window. This row is the evidence neither heuristic had.
+create table if not exists public.billing_usage_attempts (
+  company_entity_id uuid not null references public.entities(id) on delete cascade,
+  usage_date        date not null,
+  line              text not null check (line in ('ai','affiliate_studio')),
+  first_attempt_at  timestamptz not null default now(),
+  last_attempt_at   timestamptz not null default now(),
+  attempts          integer not null default 1 check (attempts > 0),
+  cents             bigint,
+  primary key (company_entity_id, usage_date, line)
+);
+
+comment on table public.billing_usage_attempts is
+  'A day this night is about to send to Stripe, written down before it is sent '
+  'and deleted when the posting is recorded. A row left here means Stripe may '
+  'hold an invoice item that SILO never recorded; first_attempt_at bounds the '
+  'search for it. Never a record of what was billed -- that is '
+  'billing_usage_postings.';
+
 -- 3 ── Row level security: readable by the workspace, written by nobody ──────
 alter table public.billing_usage_settings  enable row level security;
 alter table public.billing_usage_postings  enable row level security;
+alter table public.billing_usage_attempts  enable row level security;
 
 drop policy if exists billing_usage_settings_read on public.billing_usage_settings;
 create policy billing_usage_settings_read on public.billing_usage_settings
@@ -119,8 +152,14 @@ create policy billing_usage_postings_read on public.billing_usage_postings
 -- definer functions below, so there is one place that decides what is billed.
 revoke all on public.billing_usage_settings from anon;
 revoke all on public.billing_usage_postings from anon;
+-- The attempts table has NO policy and NO grant for either browser role: it is
+-- the night's own scratch record of what it is in the middle of, and a client
+-- that could read it learns nothing and a client that could write it could make
+-- the night skip a scan or scan the wrong window.
+revoke all on public.billing_usage_attempts from anon, authenticated;
 grant select on public.billing_usage_settings to authenticated;
 grant select on public.billing_usage_postings to authenticated;
+grant select, insert, update, delete on public.billing_usage_attempts to service_role;
 
 -- 4 ── The figure ───────────────────────────────────────────────────────────
 -- Settled, succeeded operations for one day in the workspace's own timezone,
@@ -313,6 +352,55 @@ end $$;
 revoke all on function public.billing_usage_next_due(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function public.billing_usage_next_due(uuid, timestamptz) to service_role;
 
+-- 7b ── The attempt record: read before Stripe, written before Stripe ────────
+-- Two calls, both service-role only. `seen` answers "did a run already get as
+-- far as Stripe for this day, and when did it first try" -- null in every
+-- ordinary night, which is what keeps the Stripe scan off the normal path
+-- entirely. `note` writes that row down, and must succeed BEFORE anything is
+-- created: a create with no row behind it is an item nothing can find again.
+create or replace function public.billing_usage_attempt_seen(
+  p_company uuid, p_day date, p_line text)
+returns timestamptz language sql security definer set search_path to 'public' as $$
+  select first_attempt_at from public.billing_usage_attempts
+   where company_entity_id = p_company and usage_date = p_day and line = p_line;
+$$;
+
+-- `p_at` exists so a test can hold two different clocks over one retry; in
+-- production it is always now(). It sets the row's timestamps on the FIRST
+-- attempt only, which is the one that matters: a later call can never move
+-- first_attempt_at, whatever it passes.
+create or replace function public.billing_usage_attempt_note(
+  p_company uuid, p_day date, p_line text, p_cents bigint default null,
+  p_at timestamptz default now())
+returns timestamptz language plpgsql security definer set search_path to 'public' as $$
+declare v_at timestamptz;
+begin
+  if p_line not in ('ai','affiliate_studio') then
+    raise exception 'billing_usage_attempt_note: unknown line %', p_line
+      using errcode = '22023';
+  end if;
+  insert into public.billing_usage_attempts
+    (company_entity_id, usage_date, line, cents, first_attempt_at, last_attempt_at)
+  values (p_company, p_day, p_line, p_cents, p_at, p_at)
+  on conflict (company_entity_id, usage_date, line) do update
+    -- first_attempt_at is NEVER moved: it is the far edge of the search, and
+    -- moving it forward on each retry is exactly how an orphan would age out.
+    set attempts        = billing_usage_attempts.attempts + 1,
+        last_attempt_at = excluded.last_attempt_at,
+        cents           = excluded.cents
+  returning first_attempt_at into v_at;
+  return v_at;
+end $$;
+
+revoke all on function public.billing_usage_attempt_seen(uuid, date, text)
+  from public, anon, authenticated;
+revoke all on function public.billing_usage_attempt_note(uuid, date, text, bigint, timestamptz)
+  from public, anon, authenticated;
+grant execute on function public.billing_usage_attempt_seen(uuid, date, text)
+  to service_role;
+grant execute on function public.billing_usage_attempt_note(uuid, date, text, bigint, timestamptz)
+  to service_role;
+
 -- 8 ── Writing down what happened ────────────────────────────────────────────
 -- The caller supplies the Stripe invoice-item id and NOTHING ELSE that matters.
 -- The day, the amounts and the status all come from billing_usage_day_plan(),
@@ -360,6 +448,9 @@ begin
   select * into v_last from public.billing_usage_postings
    where company_entity_id = p_company and usage_date = p_day and line = p_line;
   if found then
+    -- The day is written down, so any attempt row for it is spent.
+    delete from public.billing_usage_attempts
+     where company_entity_id = p_company and usage_date = p_day and line = p_line;
     return jsonb_build_object('recorded', false, 'repeated', true,
                               'cents', v_last.cents, 'status', v_last.status,
                               'stripe_invoice_item_id', v_last.stripe_invoice_item_id);
@@ -395,6 +486,11 @@ begin
   on conflict (company_entity_id, usage_date, line) do nothing;
 
   v_written := found;
+  -- Same transaction as the posting: the attempt row and the posting row are
+  -- never both present and never both absent after a run that got this far.
+  delete from public.billing_usage_attempts
+   where company_entity_id = p_company and usage_date = p_day and line = p_line;
+
   select * into v_last from public.billing_usage_postings
    where company_entity_id = p_company and usage_date = p_day and line = p_line;
 

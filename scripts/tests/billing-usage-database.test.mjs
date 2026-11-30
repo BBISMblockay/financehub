@@ -36,6 +36,9 @@
 //   BILLING_USAGE_MUTATION=one-line             (Affiliate Studio folded into AI usage)
 //   BILLING_USAGE_MUTATION=out-of-order         (any day may be recorded, skipping the rest)
 //   BILLING_USAGE_MUTATION=trust-caller-status  (the caller decides whether a day is charged)
+//   BILLING_USAGE_MUTATION=attempt-creeps       (first_attempt_at moves on every retry)
+//   BILLING_USAGE_MUTATION=attempt-survives-record (the attempt row outlives the posting)
+//   BILLING_USAGE_MUTATION=attempts-client-writable
 process.on('uncaughtException', (e) => { console.error('\nFAILED:', e.message); process.exit(1); });
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e && e.message || e); process.exit(1); });
 import assert from 'node:assert/strict';
@@ -47,7 +50,8 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 const MUTATIONS = [
   '', 'no-carry', 'today-billable', 'replay-updates', 'record-trusts-caller',
   'ceiling-forgives', 'postings-client-writable', 'due-ignores-subscription', 'one-line',
-  'out-of-order', 'trust-caller-status',
+  'out-of-order', 'trust-caller-status', 'attempt-creeps', 'attempt-survives-record',
+  'attempts-client-writable',
 ];
 const mutation = process.env.BILLING_USAGE_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown billing usage mutation: ${mutation}`);
@@ -125,6 +129,28 @@ const bend = (from, to) => {
   sql = sql.split(from).join(to);
 };
 
+if (mutation === 'attempt-creeps') {
+  // first_attempt_at moved forward on every retry: the far edge of the Stripe
+  // search creeps up until the orphan is behind it.
+  bend(`    set attempts        = billing_usage_attempts.attempts + 1,
+        last_attempt_at = excluded.last_attempt_at,`,
+       `    set attempts         = billing_usage_attempts.attempts + 1,
+        first_attempt_at = excluded.first_attempt_at,
+        last_attempt_at  = excluded.last_attempt_at,`);
+}
+if (mutation === 'attempt-survives-record') {
+  // The attempt row left behind after the day is recorded: every later night
+  // would search Stripe for a day that is already settled.
+  bend(`  -- Same transaction as the posting: the attempt row and the posting row are
+  -- never both present and never both absent after a run that got this far.
+  delete from public.billing_usage_attempts
+   where company_entity_id = p_company and usage_date = p_day and line = p_line;
+`, '');
+}
+if (mutation === 'attempts-client-writable') {
+  bend('grant select, insert, update, delete on public.billing_usage_attempts to service_role;',
+       'grant select, insert, update, delete on public.billing_usage_attempts to authenticated;');
+}
 if (mutation === 'no-carry') {
   // The tempting simplification: just bill each day's own usage. It silently
   // keeps every sub-cent fraction, for ever.
@@ -143,6 +169,9 @@ if (mutation === 'replay-updates') {
   // Both halves of the protection: the short circuit that answers "already
   // done", and the insert that refuses to rewrite.
   bend(`if found then
+    -- The day is written down, so any attempt row for it is spent.
+    delete from public.billing_usage_attempts
+     where company_entity_id = p_company and usage_date = p_day and line = p_line;
     return jsonb_build_object('recorded', false, 'repeated', true,
                               'cents', v_last.cents, 'status', v_last.status,
                               'stripe_invoice_item_id', v_last.stripe_invoice_item_id);
@@ -438,6 +467,93 @@ for (const [fn, args] of [
 ]) {
   await refused(
     () => as(owner, () => q(`select public.${fn}(${args})`, args ? [co] : [])),
+    /permission denied/, `${fn}() from a browser`);
+}
+
+// ── 5b. The attempt record ───────────────────────────────────────────────────
+// The row that says a run reached Stripe. Its whole job is to outlive the
+// failure that made it, so the two things that matter are that recording the
+// day clears it, and that a retry never moves its first_attempt_at forward --
+// that timestamp is how far back the Stripe search reaches, and moving it is
+// exactly how an orphan would age out of the search.
+// Affiliate Studio has one more day of usage waiting behind the held one, so
+// this section has a day that genuinely has to be WRITTEN, not replayed.
+await usage('2026-11-13', 'affiliate_research', 4000);
+
+await test('a retry does not move the attempt’s first timestamp', async () => {
+  const first = await svc(() => one(
+    `select public.billing_usage_attempt_note($1,'2026-11-13','affiliate_studio',400,
+       '2026-11-14T09:40:00Z'::timestamptz) as at`, [co]));
+  const again = await svc(() => one(
+    `select public.billing_usage_attempt_note($1,'2026-11-13','affiliate_studio',400,
+       '2026-11-20T09:40:00Z'::timestamptz) as at`, [co]));
+  assert.equal(new Date(first.at).toISOString(), '2026-11-14T09:40:00.000Z');
+  assert.equal(new Date(again.at).toISOString(), '2026-11-14T09:40:00.000Z',
+    'the far edge of the Stripe search must not creep forward with every retry');
+  const row = await svc(() => one(`select attempts, last_attempt_at
+    from public.billing_usage_attempts
+    where company_entity_id = $1 and usage_date = '2026-11-13'
+      and line = 'affiliate_studio'`, [co]));
+  assert.equal(Number(row.attempts), 2, 'it does count the tries');
+  assert.equal(new Date(row.last_attempt_at).toISOString(), '2026-11-20T09:40:00.000Z');
+  const seen = await svc(() => one(
+    "select public.billing_usage_attempt_seen($1,'2026-11-13','affiliate_studio') as at", [co]));
+  assert.equal(new Date(seen.at).toISOString(), '2026-11-14T09:40:00.000Z');
+});
+
+await test('writing the day down clears the attempt, so the next night asks Stripe nothing', async () => {
+  // Whatever day Studio is actually up to, taken from the night's own list so
+  // this is the WRITE path and not the replay one.
+  const plan = (await due()).d.due.find((l) => l.line === 'affiliate_studio');
+  assert.ok(plan, 'Studio still has a day due');
+  await svc(() => q(
+    `select public.billing_usage_attempt_note($1,$2::date,'affiliate_studio',$3,
+       '2026-11-14T09:40:00Z'::timestamptz)`, [co, plan.usage_date, plan.cents]));
+
+  const r = (await record(plan.usage_date, 'affiliate_studio', plan.status,
+    plan.status === 'posted' ? 'ii_studio_next' : null)).r;
+  assert.equal(r.recorded, true, 'this has to be the write path, not a replay');
+
+  const left = await svc(() => q(`select * from public.billing_usage_attempts
+    where company_entity_id = $1 and usage_date = $2::date
+      and line = 'affiliate_studio'`, [co, plan.usage_date]));
+  assert.equal(left.length, 0, 'an attempt row left behind would mean a Stripe search every night');
+  const seen = await svc(() => one(
+    'select public.billing_usage_attempt_seen($1,$2::date,$3) as at',
+    [co, plan.usage_date, 'affiliate_studio']));
+  assert.equal(seen.at, null);
+});
+
+// The same two predicates verify_v2_schema.sql uses on production, checked here
+// against the real definitions so a reworded function cannot leave that check
+// passing on nothing.
+await test('verify_v2_schema’s attempt-record predicates match the real functions', async () => {
+  const r = await one(`select
+    pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+      like '%delete from public.billing_usage_attempts%' as clears,
+    pg_get_functiondef('public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure)
+      like '%first_attempt_at =%' as moves`);
+  assert.equal(r.clears, true, 'the recorder must be seen to clear the attempt row');
+  assert.equal(r.moves, false, 'nothing may assign first_attempt_at after the first attempt');
+});
+
+for (const [who, user] of [['an owner', owner], ['a member', member]]) {
+  await refused(
+    () => as(user, () => q('select * from public.billing_usage_attempts')),
+    /permission denied/, `${who} reading the attempt table`);
+  await refused(
+    () => as(user, () => q(`insert into public.billing_usage_attempts
+        (company_entity_id, usage_date, line) values ($1,'2026-11-10','ai')`, [co])),
+    /permission denied/,
+    `${who} writing an attempt, which would send the night searching the wrong window`);
+}
+
+for (const [fn, args] of [
+  ['billing_usage_attempt_seen', "$1, '2026-11-01'::date, 'ai'"],
+  ['billing_usage_attempt_note', "$1, '2026-11-01'::date, 'ai', 1, now()"],
+]) {
+  await refused(
+    () => as(owner, () => q(`select public.${fn}(${args})`, [co])),
     /permission denied/, `${fn}() from a browser`);
 }
 

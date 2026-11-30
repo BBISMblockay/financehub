@@ -2811,7 +2811,8 @@ jobs:
           for m in no-carry today-billable replay-updates record-trusts-caller \
                    ceiling-forgives postings-client-writable \
                    due-ignores-subscription one-line out-of-order \
-                   trust-caller-status; do
+                   trust-caller-status attempt-creeps \
+                   attempt-survives-record attempts-client-writable; do
             echo "--- $m ---"
             out="$(BILLING_USAGE_MUTATION="$m" node scripts/tests/billing-usage-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
@@ -2833,7 +2834,9 @@ jobs:
       - name: Each usage posting guard, removed one at a time, must break it
         run: |
           set -u
-          for m in no-auth no-idempotency record-on-failure charge-held carry-on-error no-lookup pick-one-of-many trust-the-item unbounded-window; do
+          for m in no-auth no-idempotency record-on-failure charge-held carry-on-error \
+                   no-lookup pick-one-of-many trust-the-item window-guessed \
+                   note-after-stripe; do
             echo "--- $m ---"
             out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then

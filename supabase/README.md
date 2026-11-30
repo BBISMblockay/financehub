@@ -1551,6 +1551,22 @@ What it adds is one switch per workspace and a daily record of what was billed:
   to the next day, and the invariant is in the schema rather than in the code
   that writes it.
 
+- `billing_usage_attempts` — one row per `(company_entity_id, usage_date, line)`
+  while a night is in the middle of sending that day to Stripe, written BEFORE
+  the create and deleted by `billing_usage_record()` in the same transaction as
+  the posting. So "a row here and none in `billing_usage_postings`" is durable
+  evidence that Stripe may be holding an invoice item nobody wrote down, and
+  `first_attempt_at` is how far back the night's Stripe search reaches.
+  **`first_attempt_at` is never moved** — `billing_usage_attempt_note()` bumps
+  `attempts` and `last_attempt_at` only, because moving the first one forward on
+  each retry is exactly how an orphaned item would age out of reach. No RLS
+  policy and no grant for either browser role: it is the night's own record, and
+  a client that could write it could send the night searching the wrong window
+  or none. Both heuristics that tried to do without it failed in opposite
+  directions — a search reaching back to the usage day cannot finish for a
+  workspace catching up months of usage, and a search reaching back a fixed
+  number of days ages the orphan out once a fault outlasts the window.
+
 The functions, all service-role only except the last two:
 
 - `billing_usage_next_day(company, line, as_of)` — the one definition of which
@@ -1575,6 +1591,13 @@ The functions, all service-role only except the last two:
   that claimed `posted` about a held day, or named a day out of turn, is refused
   rather than believed — out of turn matters because the night only walks
   forward, so a day written early is a day never billed.
+- `billing_usage_attempt_seen(company, day, line)` /
+  `billing_usage_attempt_note(company, day, line, cents, at)` — read the attempt
+  record, and write it. `seen` answers null in every ordinary night, which is
+  what keeps the Stripe search off the normal path entirely; `note` must succeed
+  before anything is created, because a create with no row behind it is an item
+  nothing can find again. `at` exists so a test can hold two clocks over one
+  retry; it sets the timestamps on the first attempt only.
 - `billing_usage_companies()` — the workspaces a night visits: switched on, with
   a Stripe customer and a live subscription.
 - `billing_usage_summary()` / `billing_usage_set(enabled, ceiling_usd)` —

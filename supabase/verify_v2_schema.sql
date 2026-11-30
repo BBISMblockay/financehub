@@ -11448,6 +11448,7 @@ select 'Usage billed on the invoice' as check_name,
   case
     when to_regclass('public.billing_usage_postings') is null
       or to_regclass('public.billing_usage_settings') is null
+      or to_regclass('public.billing_usage_attempts') is null
       then 'BROKEN — 20261130043000 has not been applied; metered usage reaches no invoice'
     when not exists (
       select 1 from pg_constraint
@@ -11508,5 +11509,31 @@ select 'Usage billed on the invoice' as check_name,
     when pg_get_functiondef('public.billing_usage_set(boolean,numeric)'::regprocedure)
            not like '%is_owner_admin_of_active_company%'
       then 'BROKEN — anyone in a workspace can switch its usage billing on or off'
+    -- The attempt record: the only durable evidence that a run reached Stripe.
+    -- Without the delete in the recorder, every night searches Stripe for days
+    -- that are already settled; with first_attempt_at movable, an orphan ages
+    -- out of that search and gets charged a second time.
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%delete from public.billing_usage_attempts%'
+      then 'CRITICAL: the recorder no longer clears the attempt record -- a settled day looks like an item Stripe may be holding, for ever'
+    when pg_get_functiondef('public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure)
+           like '%first_attempt_at =%'
+      then 'CRITICAL: an attempt''s first timestamp can move -- it is the far edge of the Stripe search, and moving it ages an unrecorded item out of reach'
+    when exists (
+      select 1 from pg_policy where polrelid = 'public.billing_usage_attempts'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.billing_usage_attempts'::regclass)
+      then 'BROKEN — the attempts table is reachable from a browser; it is the night''s own record and nobody else''s'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_table_privilege(r.role, 'public.billing_usage_attempts', 'select')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'update')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'delete'))
+      then 'CRITICAL: a browser role can reach the attempts table -- it could send the night searching the wrong window, or none'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_attempt_seen(uuid,date,text)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can drive the attempt record'
     else 'ok'
   end as status;

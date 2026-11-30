@@ -33,7 +33,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held',
-  'carry-on-error', 'no-lookup', 'pick-one-of-many', 'trust-the-item', 'unbounded-window'];
+  'carry-on-error', 'no-lookup', 'pick-one-of-many', 'trust-the-item', 'window-guessed',
+  'note-after-stripe'];
 const mutation = process.env.USAGE_POST_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown usage post mutation: ${mutation}`);
 
@@ -61,8 +62,18 @@ if (mutation === 'charge-held') {
   bend("if (line.status === 'posted') {", 'if (true) {');
 }
 if (mutation === 'no-lookup') {
-  bend('  const found = await existingItem(fetcher, stripeKey, due, line.line, day, asOf);',
-       '  const found = { item: null };');
+  bend(`  const found = attemptedAt
+    ? await existingItem(fetcher, stripeKey, due, line.line, day, attemptedAt)
+    : { item: null };`, '  const found = { item: null };');
+}
+if (mutation === 'note-after-stripe') {
+  // The attempt written down only once Stripe has accepted -- which is the
+  // order that leaves an item nothing can find.
+  bend(`    const { error: noteErr } = await db.rpc('billing_usage_attempt_note',
+      { p_company: due.company, p_day: day, p_line: line.line, p_cents: cents });
+    if (noteErr) {
+      return { ...out, error: 'attempt_note_failed_nothing_charged', detail: noteErr.message };
+    }`, '');
 }
 if (mutation === 'pick-one-of-many') {
   bend(`  if (found.ambiguous) {
@@ -70,9 +81,11 @@ if (mutation === 'pick-one-of-many') {
       detail: found.ambiguous.map((i) => i.id).join(', ') };
   }`, '  if (found.ambiguous) found.item = found.ambiguous[0];');
 }
-if (mutation === 'unbounded-window') {
-  bend(`  const since = Math.max(dayStart - LOOKUP_DAYS * 86400,
-    nowSec - LOOKUP_SINCE_DAYS * 86400);`, '  const since = dayStart - LOOKUP_DAYS * 86400;');
+if (mutation === 'window-guessed') {
+  // The regression this table exists to prevent: a window guessed from the
+  // clock instead of taken from the attempt, which ages an orphan out.
+  bend('  const since = Math.floor(Date.parse(attemptedAt) / 1000) - LOOKUP_SLACK_SECONDS;',
+       '  const since = Math.floor(Date.now() / 1000) - 21 * 86400;');
 }
 if (mutation === 'trust-the-item') {
   bend(`    const differs = reconcile(found.item, due, line, cents);`,
@@ -97,8 +110,12 @@ const test = async (name, fn) => { await fn(); passed += 1; console.log(`PASS ${
 // ── The doubles ──────────────────────────────────────────────────────────────
 // `due` is a queue: each call to billing_usage_next_due answers the next entry,
 // the way the real function walks forward as days are written down.
-function makeDb({ due = [], recordFails = false } = {}) {
-  const calls = { due: 0, record: [] };
+// `attemptedAt` stands for a row in billing_usage_attempts: an ISO timestamp
+// means a previous run already reached Stripe for the day being visited, which
+// is the only thing that makes this function ask Stripe anything.
+function makeDb({ due = [], recordFails = false, attemptedAt = null,
+                  noteFails = false } = {}) {
+  const calls = { due: 0, record: [], seen: [], notes: [] };
   const queue = [...due];
   return {
     calls,
@@ -108,6 +125,15 @@ function makeDb({ due = [], recordFails = false } = {}) {
         const next = queue.shift();
         return { data: next ?? { company: CO, eligible: true, stripe_customer_id: 'cus_x', due: [] },
                  error: null };
+      }
+      if (name === 'billing_usage_attempt_seen') {
+        calls.seen.push(args);
+        return { data: attemptedAt, error: null };
+      }
+      if (name === 'billing_usage_attempt_note') {
+        calls.notes.push(args);
+        if (noteFails) return { data: null, error: { message: 'no database' } };
+        return { data: attemptedAt ?? new Date().toISOString(), error: null };
       }
       if (name === 'billing_usage_record') {
         calls.record.push(args);
@@ -152,6 +178,9 @@ const held = (id, over = {}) => ({
   id, amount: 1, currency: 'usd', customer: 'cus_x', ...over,
   metadata: { silo_company: CO, silo_line: 'ai', silo_usage_date: '2026-11-18', ...(over.metadata || {}) },
 });
+
+// A run reached Stripe for the fixture day last night and never wrote it down.
+const LAST_NIGHT = '2026-11-19T09:40:00Z';
 
 const eligible = (lines) => ({
   company: CO, eligible: true, stripe_customer_id: 'cus_x', timezone: 'UTC', due: lines,
@@ -255,7 +284,7 @@ await test('a held day and an empty day never reach Stripe', async () => {
   const body = await (await call(handler, { company: CO })).json();
   assert.equal(body.ok, true);
   assert.equal(stripe.calls.length, 0, 'a held day is a day that waits, not a day that is charged');
-  assert.equal(stripe.lookups.length, 2, 'looked up all the same: an earlier run may have charged it');
+  assert.equal(stripe.lookups.length, 0, 'no attempt ever reached Stripe for these days');
   assert.deepEqual(db.calls.record.map((r) => r.p_status), ['held', 'nothing_to_post']);
   assert.equal(db.calls.record[0].p_invoice_item, null);
   assert.match(db.calls.record[0].p_note, /ceiling/);
@@ -280,7 +309,7 @@ await test('a recording that fails after Stripe accepted is reported as exactly 
 // forgotten the key. Nothing but asking Stripe closes it.
 await test('a day Stripe already holds is adopted, not charged a second time', async () => {
   const { handler, db, stripe } = build({
-    db: { due: [eligible([aDay()])] },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT },
     stripe: { existing: [held('ii_from_last_night')] },
   });
   const body = await (await call(handler, { company: CO })).json();
@@ -298,7 +327,7 @@ await test('a day Stripe already holds is adopted, not charged a second time', a
 
 await test('another workspace’s or another day’s item is not mistaken for this one', async () => {
   const { handler, stripe, db } = build({
-    db: { due: [eligible([aDay()])] },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT },
     stripe: { existing: [
       held('ii_other_day', { metadata: { silo_usage_date: '2026-11-17' } }),
       held('ii_other_line', { metadata: { silo_line: 'affiliate_studio' } }),
@@ -314,7 +343,7 @@ await test('another workspace’s or another day’s item is not mistaken for th
 
 await test('two items for one day stops the run instead of guessing', async () => {
   const { handler, db, stripe } = build({
-    db: { due: [eligible([aDay()])] },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT },
     stripe: { existing: [held('ii_a'), held('ii_b')] },
   });
   const res = await call(handler, { company: CO });
@@ -328,7 +357,7 @@ await test('two items for one day stops the run instead of guessing', async () =
 
 await test('a lookup that cannot be finished stops rather than risk a duplicate', async () => {
   const { handler, db, stripe } = build({
-    db: { due: [eligible([aDay()])] }, stripe: { lookupFail: true },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT }, stripe: { lookupFail: true },
   });
   const res = await call(handler, { company: CO });
   assert.equal(res.status, 502);
@@ -347,7 +376,8 @@ await test('a scan that does not end on page five still ends, and the day is bil
   const pages = Array.from({ length: 8 }, (_, i) => noise(i));
   pages.push({ data: [{ id: 'ii_noise_last', metadata: {} }], has_more: false });
   const { handler, stripe, db } = build({
-    db: { due: [eligible([aDay()])] }, stripe: { lookupPages: pages },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT },
+    stripe: { lookupPages: pages },
   });
   const body = await (await call(handler, { company: CO })).json();
   assert.equal(body.ok, true, 'a long history must not stop a day being billed');
@@ -361,7 +391,8 @@ await test('the item on the sixth page is still found', async () => {
   const pages = Array.from({ length: 5 }, (_, i) => noise(i));
   pages.push({ data: [held('ii_page_six')], has_more: false });
   const { handler, stripe, db } = build({
-    db: { due: [eligible([aDay()])] }, stripe: { lookupPages: pages },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT },
+    stripe: { lookupPages: pages },
   });
   const body = await (await call(handler, { company: CO })).json();
   assert.equal(body.ok, true);
@@ -374,7 +405,7 @@ await test('a history with no end at all stops rather than create half-informed'
   // Sixty pages that all say there is more. Nothing SILO writes makes that, so
   // the scan can no longer claim to have seen everything.
   const { handler, stripe, db } = build({
-    db: { due: [eligible([aDay()])] },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT },
     stripe: { lookupPages: Array.from({ length: 61 }, (_, i) => noise(i)) },
   });
   const res = await call(handler, { company: CO });
@@ -385,21 +416,36 @@ await test('a history with no end at all stops rather than create half-informed'
   assert.equal(db.calls.record.length, 0);
 });
 
-await test('the scan asks only for the days an orphan could have been made in', async () => {
-  // An old usage day on a workspace that has just switched billing on. The
-  // window starts three weeks back, not at the usage day: an item for that day
-  // can only have been created by a recent run, and reaching back to the day
-  // itself would drag in every item created since -- which is what would make
-  // the scan unable to finish.
+await test('the scan starts at the attempt, not at a guess', async () => {
+  // An old usage day on a workspace that switched billing on long after it, and
+  // an attempt that happened in June. The window is the attempt, less a day of
+  // slack -- not the usage day (which would drag in everything created since,
+  // and could not finish) and not a fixed number of days back from now (which
+  // would age this orphan out and create a second item).
+  const JUNE = '2026-06-11T09:40:00Z';
   const { handler, stripe } = build({
-    db: { due: [eligible([aDay({ usage_date: '2026-03-04' })])] },
+    db: { due: [eligible([aDay({ usage_date: '2026-03-04' })])], attemptedAt: JUNE },
   });
   await call(handler, { company: CO, as_of: '2026-11-20T10:00:00Z' });
   const since = Number(new URL(stripe.lookups[0]).searchParams.get('created[gte]'));
-  const threeWeeksBack = Date.parse('2026-11-20T10:00:00Z') / 1000 - 21 * 86400;
-  assert.equal(since, threeWeeksBack);
+  assert.equal(since, Date.parse(JUNE) / 1000 - 86400);
   assert.ok(since > Date.parse('2026-03-04T00:00:00Z') / 1000,
     'the window must not reach back to the usage day itself');
+});
+
+// An orphan that outlived any fixed window. This is the case a 21-day cutoff
+// got wrong: the day is still unrecorded, so Stripe is still holding the item,
+// and nothing but the attempt row can say how far back to look.
+await test('an orphan from five months ago is still found, not charged again', async () => {
+  const FIVE_MONTHS_AGO = '2026-06-20T09:40:00Z';
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([aDay()])], attemptedAt: FIVE_MONTHS_AGO },
+    stripe: { existing: [held('ii_the_old_orphan')] },
+  });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.equal(stripe.calls.length, 0, 'the whole point: no second item, however long it took');
+  assert.equal(db.calls.record[0].p_invoice_item, 'ii_the_old_orphan');
 });
 
 // The plan is recomputed on every run, so what Stripe accepted and what the
@@ -410,7 +456,8 @@ await test('an item for a day the ceiling now holds stops the run, not the charg
   // monthly ceiling. Recording this day as held would leave Stripe's charge on
   // the invoice with nothing in SILO that knows about it.
   const { handler, db, stripe } = build({
-    db: { due: [eligible([{ ...aDay(), status: 'held', cents: 0, remainder_micros: 82731031 }])] },
+    db: { due: [eligible([{ ...aDay(), status: 'held', cents: 0, remainder_micros: 82731031 }])],
+          attemptedAt: LAST_NIGHT },
     stripe: { existing: [held('ii_before_the_ceiling_moved', { amount: 100 })] },
   });
   const res = await call(handler, { company: CO });
@@ -436,7 +483,7 @@ await test('a held day with nothing in Stripe is still just written down', async
 
 await test('an item for a different amount than the day now comes to stops the run', async () => {
   const { handler, db, stripe } = build({
-    db: { due: [eligible([aDay({ cents: 7 })])] },
+    db: { due: [eligible([aDay({ cents: 7 })])], attemptedAt: LAST_NIGHT },
     stripe: { existing: [held('ii_four_cents', { amount: 4 })] },
   });
   const res = await call(handler, { company: CO });
@@ -451,12 +498,71 @@ await test('an item for a different amount than the day now comes to stops the r
 
 await test('a currency that is not this day’s stops the run too', async () => {
   const { handler } = build({
-    db: { due: [eligible([aDay()])] },
+    db: { due: [eligible([aDay()])], attemptedAt: LAST_NIGHT },
     stripe: { existing: [held('ii_eur', { currency: 'eur' })] },
   });
   const body = await (await call(handler, { company: CO })).json();
   assert.equal(body.posted[0].error, 'stripe_item_does_not_match_this_day');
   assert.match(body.posted[0].detail, /eur/);
+});
+
+await test('an ordinary night writes the attempt down and asks Stripe nothing', async () => {
+  const { handler, db, stripe } = build({ db: { due: [eligible([aDay()])] } });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.equal(stripe.lookups.length, 0,
+    'with no attempt row nothing can be in Stripe, so the scan is off the normal path');
+  assert.equal(db.calls.seen.length, 1, 'it still has to ASK whether there was an attempt');
+  assert.deepEqual(db.calls.notes.map((n) => [n.p_day, n.p_line, n.p_cents]),
+    [['2026-11-18', 'ai', 1]]);
+  assert.equal(stripe.calls.length, 1);
+});
+
+await test('the attempt is written down before Stripe is called, never after', async () => {
+  // The order is the whole guarantee: a create with no row behind it is an item
+  // nothing can ever find again.
+  const order = [];
+  const db = makeDb({ due: [eligible([aDay()])] });
+  const rawRpc = db.rpc;
+  db.rpc = async (name, args) => { order.push(`db:${name}`); return rawRpc(name, args); };
+  const stripe = makeStripe();
+  const rawFetch = stripe.fetcher;
+  const handler = createHandler({
+    createDb: () => db, serviceKey: SERVICE_KEY, stripeKey: 'sk_test',
+    fetcher: async (url, init) => {
+      order.push(`stripe:${(init?.method || 'GET')}`);
+      return rawFetch(url, init);
+    },
+  });
+  await call(handler, { company: CO });
+  assert.deepEqual(order, [
+    'db:billing_usage_next_due',
+    'db:billing_usage_attempt_seen',
+    'db:billing_usage_attempt_note',
+    'stripe:POST',
+    'db:billing_usage_record',
+    'db:billing_usage_next_due',
+  ]);
+});
+
+await test('an attempt that cannot be written down charges nothing', async () => {
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([aDay()])], noteFails: true },
+  });
+  const res = await call(handler, { company: CO });
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.posted[0].error, 'attempt_note_failed_nothing_charged');
+  assert.equal(stripe.calls.length, 0, 'no row, no charge -- a night costs less than an orphan');
+  assert.equal(db.calls.record.length, 0);
+});
+
+await test('a held day writes no attempt down, because nothing is sent', async () => {
+  const { handler, db } = build({ db: { due: [eligible([
+    { ...aDay(), status: 'held', cents: 0, remainder_micros: 82731031 },
+  ])] } });
+  await call(handler, { company: CO });
+  assert.deepEqual(db.calls.notes, []);
 });
 
 // ── 4. Nothing to do ─────────────────────────────────────────────────────────
