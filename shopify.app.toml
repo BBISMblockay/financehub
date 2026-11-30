@@ -14,10 +14,11 @@
 # Dashboard has no UI field for them, and Shopify's review requires all three.
 
 client_id = "b845ac64ecab18926ae2f7e6b0e4b367"
-# The app's NAME and HANDLE are left to the Dev Dashboard on purpose. A handle
-# is unique across every Shopify app, so naming one here ("silo" is taken)
-# fails the whole version, and the name is branding a person owns rather than
-# configuration this file should overwrite.
+# `name` is required by the CLI and is set to the app's EXISTING title, so a
+# deploy never renames it. `handle` is deliberately absent: a handle is unique
+# across every Shopify app ("silo" is taken), and declaring one fails the whole
+# version. Shopify keeps the handle the app already has.
+name = "Silo"
 application_url = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-app-install"
 embedded = false
 
