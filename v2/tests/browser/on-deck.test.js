@@ -26,7 +26,8 @@ const rpc = {
  suite.open = async (...args) => { const page = await originalOpen(...args); if (args[0] === '/v2/on-deck.html') await page.getByRole('button', { name: 'All work', exact: true }).click(); return page; };
  // This preview has boolean RPCs. Preserve false; the older gallery harness
  // converts every falsy fixture result to an array. Scope this fix to this suite.
- // Settings uses the CDN URL; persist its saved currency in both fixture routes.
+ // Billing (which now carries the On Deck section) uses the CDN URL; persist
+ // its saved currency in both fixture routes.
  const fixtureScript = fakeSupabaseScript().replace('all = all(args) || [];', 'all = all(args);').replace('q.patch = patch;', 'q.patch = patch; if (table === '+JSON.stringify('company_settings')+') Object.assign(window.__FIXTURE_TABLES__.company_settings[0], patch);');
  for (const url of ['**/v2/lib/supabase-js.min.js','https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2']) await suite.context.route(url, route => route.fulfill({contentType:'text/javascript',body:fixtureScript}));
  let checks = 0;
@@ -103,8 +104,8 @@ const rpc = {
   await page.close();
   const settingsReady = () => document.getElementById('on-deck-settings') && !document.getElementById('on-deck-settings').hidden;
   const settingTables=tables();settingTables.entities=[{id:company,title:'Test company'}];settingTables.company_settings=[{company_entity_id:company,default_currency:'CAD',business_timezone:'America/New_York'}];
-  page = await suite.open('/v2/settings-company.html#on-deck-settings', settingTables, { rpc: { ...rpc, on_deck_review_state: () => ({review_contract:2,drift_warns:true,purchasing:true,proposals:window.__FIXTURE_TABLES__.on_deck_proposals.map(p=>({id:p.id,source_current:true}))}), on_deck_configure: args => { Object.assign(window.__FIXTURE_TABLES__.on_deck_settings[0], { enabled: args.p_enabled, monthly_cap_usd: args.p_cap, buy_budget: args.p_buy_budget, workflows: args.p_workflows }); return true; } }, ready: settingsReady });
-  await test('Workspace Settings owns cap, usage and persisted preparation controls', async () => {
+  page = await suite.open('/v2/billing.html#on-deck-settings', settingTables, { rpc: { ...rpc, on_deck_review_state: () => ({review_contract:2,drift_warns:true,purchasing:true,proposals:window.__FIXTURE_TABLES__.on_deck_proposals.map(p=>({id:p.id,source_current:true}))}), on_deck_configure: args => { Object.assign(window.__FIXTURE_TABLES__.on_deck_settings[0], { enabled: args.p_enabled, monthly_cap_usd: args.p_cap, buy_budget: args.p_buy_budget, workflows: args.p_workflows }); return true; } }, ready: settingsReady });
+  await test('Billing owns cap, usage and persisted preparation controls', async () => {
    await page.waitForFunction(() => !document.getElementById('od-cap').disabled);
    await page.getByText('Usage & cost records', { exact: true }).click();
    assert.match(await page.locator('#od-usage').textContent(), /3.42/);
@@ -122,18 +123,20 @@ const rpc = {
    const call = await page.evaluate(() => window.__QUERIES__.find(q => q.table === 'rpc:on_deck_configure'));
    assert.equal(call.args.p_cap, 45); assert.equal(call.args.p_enabled, true);
    assert.equal(call.args.p_buy_budget,25000);assert.deepEqual(call.args.p_workflows,['restock','launch','seo','ads']);
-   await page.locator('#fldName').fill('Test company');
-   await page.locator('#fldCurrency').fill('EUR');
+   // On Deck moved to Billing (2026-11-30). Its cost ceiling is still quoted in
+   // the company's own currency, but that currency is now READ here at mount
+   // from company_settings rather than handed over by a currency field sitting
+   // on the same page -- so the label follows the saved value, and the field
+   // that writes it stays on Company where it belongs.
    assert.match(await page.locator('#od-budget-label').textContent(),/\(CAD\)/);
-   await page.locator('#btnSave').click();
-   await page.waitForFunction(() => document.getElementById('od-budget-label').textContent.includes('(EUR)'));
+   assert.equal(await page.locator('#fldCurrency').count(), 0,
+     'the currency field belongs to Company, not to the page On Deck sits on');
    assert.equal(await page.locator('#od-budget').inputValue(),'25000');
-   assert.equal(await page.evaluate(() => window.__FIXTURE_TABLES__.company_settings[0].default_currency),'EUR');
    await page.screenshot({ path: path.resolve(__dirname, '../../../.screenshots/on-deck-settings.png'), fullPage: true });
   });
   await page.close();
   const admin = tables(); admin.entity_memberships[0].role = 'admin';
-  page = await suite.open('/v2/settings-company.html#on-deck-settings', admin, { rpc, ready: settingsReady });
+  page = await suite.open('/v2/billing.html#on-deck-settings', admin, { rpc, ready: settingsReady });
   await test('Workspace admin can read usage but cannot change the owner cap', async () => {
    await page.waitForFunction(() => document.getElementById('od-settings-status').textContent.includes('Only a workspace owner'));
    assert.equal(await page.locator('#od-cap').isDisabled(), true);
