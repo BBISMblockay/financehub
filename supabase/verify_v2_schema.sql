@@ -11439,3 +11439,101 @@ select 'Pay gate and trial' as check_name,
       then 'BROKEN — a trial window ends before it starts'
     else 'ok'
   end as status;
+
+-- ── Usage billed monthly on the card (20261130043000) ────────────────────────
+-- The three things that make this billing rather than arithmetic: a day cannot
+-- be billed twice, no micro is lost, and a workspace cannot bill or unbill
+-- itself. Each is a structure rather than a habit, so each can be checked here.
+select 'Usage billed on the invoice' as check_name,
+  case
+    when to_regclass('public.billing_usage_postings') is null
+      or to_regclass('public.billing_usage_settings') is null
+      or to_regclass('public.billing_usage_attempts') is null
+      then 'BROKEN — 20261130043000 has not been applied; metered usage reaches no invoice'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and contype = 'p'
+         and pg_get_constraintdef(oid) like '%company_entity_id%usage_date%line%')
+      then 'CRITICAL: billing_usage_postings lost its (company, day, line) key -- a retried night can bill a day twice'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and conname = 'billing_usage_nothing_lost')
+      then 'CRITICAL: the check that every micro is billed or carried is gone -- sub-cent usage can be rounded away'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and conname = 'billing_usage_posted_has_item')
+      then 'BROKEN — a day can be recorded as billed with no Stripe invoice item to show for it'
+    when exists (
+      select 1 from public.billing_usage_postings
+       where micros + carried_micros <> cents * 10000 + remainder_micros)
+      then 'CRITICAL: a posting bills an amount that does not match the usage behind it'
+    when not (select relrowsecurity from pg_class where oid = 'public.billing_usage_postings'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.billing_usage_settings'::regclass)
+      then 'BROKEN — usage billing tables without RLS: one workspace can read another''s bill'
+    when exists (
+      select 1 from pg_policy
+       where polrelid in ('public.billing_usage_postings'::regclass,
+                          'public.billing_usage_settings'::regclass)
+         and polcmd <> 'r')
+      then 'CRITICAL: a non-SELECT policy on a usage billing table -- a workspace could write its own bill'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_table_privilege(r.role, 'public.billing_usage_postings', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_postings', 'update')
+          or has_table_privilege(r.role, 'public.billing_usage_settings', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_settings', 'update'))
+      then 'CRITICAL: a browser role can write a usage billing table'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_next_due(uuid,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_companies()'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can drive the nightly billing functions'
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%billing_usage_day_plan%'
+      then 'CRITICAL: the recorder has stopped reading the one place money is worked out -- it bills what its caller claims, and days can be skipped for good'
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%p_status <> (v_plan->>''status'')%'
+      then 'CRITICAL: the recorder believes its caller about whether a day is charged -- a held day can be billed anyway'
+    when pg_get_functiondef('public.billing_usage_next_due(uuid,timestamptz)'::regprocedure)
+           not like '%billing_usage_day_plan%'
+      then 'CRITICAL: the night''s list works money out separately from the recorder -- the two can disagree'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_day_plan(uuid,text,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_next_day(uuid,text,timestamptz)'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can read the billing plan functions'
+    when pg_get_functiondef('public.billing_usage_set(boolean,numeric)'::regprocedure)
+           not like '%is_owner_admin_of_active_company%'
+      then 'BROKEN — anyone in a workspace can switch its usage billing on or off'
+    -- The attempt record: the only durable evidence that a run reached Stripe.
+    -- Without the delete in the recorder, every night searches Stripe for days
+    -- that are already settled; with first_attempt_at movable, an orphan ages
+    -- out of that search and gets charged a second time.
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%delete from public.billing_usage_attempts%'
+      then 'CRITICAL: the recorder no longer clears the attempt record -- a settled day looks like an item Stripe may be holding, for ever'
+    when pg_get_functiondef('public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure)
+           like '%first_attempt_at =%'
+      then 'CRITICAL: an attempt''s first timestamp can move -- it is the far edge of the Stripe search, and moving it ages an unrecorded item out of reach'
+    when exists (
+      select 1 from pg_policy where polrelid = 'public.billing_usage_attempts'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.billing_usage_attempts'::regclass)
+      then 'BROKEN — the attempts table is reachable from a browser; it is the night''s own record and nobody else''s'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_table_privilege(r.role, 'public.billing_usage_attempts', 'select')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'update')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'delete'))
+      then 'CRITICAL: a browser role can reach the attempts table -- it could send the night searching the wrong window, or none'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_attempt_seen(uuid,date,text)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can drive the attempt record'
+    else 'ok'
+  end as status;
