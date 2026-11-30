@@ -1,0 +1,45 @@
+# SILO's PUBLIC Shopify app ("click to connect"), owned by the Silo
+# organization in the Dev Dashboard. This file is the source of truth for that
+# app's configuration: `shopify app deploy` publishes a version from it and
+# OVERWRITES whatever the Dev Dashboard UI shows, so change the app here, not
+# there.
+#
+# It does NOT describe the legacy custom app in the Baseballism Inc
+# organization, which every current tenant's Shopify connection was issued by.
+# That app has no config file, is never deployed from here, and is untouched by
+# anything in this repo -- which is what keeps existing syncs working.
+#
+# Deployed by .github/workflows/shopify-app-deploy.yml (manual dispatch only).
+# The compliance webhooks below are the reason this file exists: the Dev
+# Dashboard has no UI field for them, and Shopify's review requires all three.
+
+client_id = "b845ac64ecab18926ae2f7e6b0e4b367"
+name = "SILO"
+handle = "silo"
+application_url = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-app-install"
+embedded = false
+
+[access_scopes]
+# Must stay byte-equal to PUBLIC_SCOPES in scripts/lib/shopify-auth-lib.mjs
+# (and its nine copies). Shopify's review rejects a scope the app does not use,
+# and a scope the app asks for but omits here is simply never granted.
+scopes = "read_orders,read_customers,read_products,read_inventory,read_locations,read_shopify_payments_payouts,read_draft_orders,read_reports,read_publications,write_discounts"
+use_legacy_install_flow = true
+
+[auth]
+redirect_urls = [
+  # Installs that start from Shopify (the app's own launch URL).
+  "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-app-install",
+  # The "Connect with Shopify" button inside SILO, a different function.
+  "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-oauth-callback",
+]
+
+[webhooks]
+api_version = "2026-07"
+
+[[webhooks.subscriptions]]
+# All three mandatory privacy topics, one endpoint. shopify-compliance-webhook
+# verifies the HMAC against every configured app secret before it reads
+# anything, and answers 401 on a bad signature as Shopify requires.
+compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
+uri = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-compliance-webhook"

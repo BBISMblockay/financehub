@@ -22,6 +22,7 @@
 (function (root) {
   const SHOPIFY_SCOPES = [
     'read_orders',
+    'read_customers',
     'read_products',
     'read_inventory',
     'read_locations',
@@ -29,6 +30,10 @@
     'read_draft_orders',
     'read_reports',
     'read_publications',
+    // The ONE write. SILO creates affiliate discount codes in the store
+    // (affiliate-invite/shopify-codes.mjs); without it a code has to be made
+    // by hand. Pinned equal to PUBLIC_SCOPES by integration-guides.test.mjs.
+    'write_discounts',
   ];
   // The store's OWN app is custom-distributed in its own organization -- the
   // same kind of app as Baseballism's, which holds read_all_orders and so
@@ -38,10 +43,17 @@
   // import looks complete and is not. The own-app route therefore asks for it --
   // but in a SECOND version: the Dev Dashboard rejects read_all_orders on a
   // brand-new app ("Contains invalid scopes"). The order that worked, and the
-  // only one verified (State Forty Eight, 2026-10-13): v1 with the eight,
+  // only one verified (State Forty Eight, 2026-10-13): v1 with the rest,
   // release, INSTALL, then silo-2 adding read_all_orders, release, Install
   // app again, Test -> full history. The guide follows it step for step.
-  const SHOPIFY_OWN_APP_SCOPES = SHOPIFY_SCOPES.concat(['read_all_orders']);
+  // The own-app route keeps the WRITE optional (the stance since 2026-11-17):
+  // a store that does not use Affiliate Studio grants reads only. SILO's own
+  // public app cannot offer that choice -- a public app has one scope list for
+  // everyone -- which is why write_discounts is in SHOPIFY_SCOPES but dropped
+  // here and offered as its own step below.
+  const SHOPIFY_OWN_APP_SCOPES = SHOPIFY_SCOPES
+    .filter((s) => s !== 'write_discounts')
+    .concat(['read_all_orders']);
   // Optional, only for Affiliate Studio: write_discounts lets SILO make each
   // affiliate's discount code in the store (affiliate-invite, shopify-codes.mjs).
   // The only write SILO ever asks for; a store without it still works and its
@@ -86,7 +98,7 @@
   const GUIDES = {
     shopify_dev_app: {
       title: 'Connect a Shopify store with its own app',
-      summary: 'You create a small private app in Shopify, give it read-only access, and paste its Client ID and Client secret into SILO. SILO never sees your Shopify password.',
+      summary: 'You create a small private app in Shopify, give it the access SILO needs, and paste its Client ID and Client secret into SILO. SILO never sees your Shopify password.',
       time: 'About 10 minutes',
       needs: [
         'The <strong>store owner</strong> login (or a staff account allowed to develop apps)',
@@ -103,8 +115,8 @@
           link: { href: 'https://dev.shopify.com/dashboard', label: 'Open Dev Dashboard' },
         },
         {
-          title: 'Create an app with read-only access',
-          body: 'Choose <strong>Create app</strong>, name it anything (e.g. <code>SILO</code>), paste these scopes, then create and <strong>Release</strong> it. All are read-only; SILO cannot change anything in your store.',
+          title: 'Create an app with the access SILO needs',
+          body: 'Choose <strong>Create app</strong>, name it anything (e.g. <code>SILO</code>), paste these scopes, then create and <strong>Release</strong> it. All are read-only except <code>write_discounts</code>, which lets SILO create an affiliate discount code when you ask it to. SILO changes nothing else in your store.',
           copy: [{ label: 'Copy scopes', value: SHOPIFY_SCOPES.join(',') }],
           scopes: SHOPIFY_SCOPES,
           note: 'Leave <code>read_all_orders</code> out of this first version: Shopify rejects it on a brand-new app (&ldquo;Contains invalid scopes&rdquo;). It goes in after the app is installed, two steps on.',
