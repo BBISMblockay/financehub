@@ -251,6 +251,81 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
     });
     await page.close();
 
+    // ── Usage billed on the invoice (20261130043000) ───────────────────────
+    // The card has to say three different things apart: what is already on
+    // this invoice, what has been measured since and is not billed yet, and
+    // what a ceiling is holding. A single total would read as a bill.
+    const usageSummary = {
+      ok: true, enabled: true, can_edit: true, monthly_ceiling_micros: null,
+      period_start: '2026-11-01T00:00:00Z', period_end: '2026-12-01T00:00:00Z',
+      billed_cents: { ai: 2213, affiliate_studio: 8273 },
+      held_micros: 0,
+      unbilled_micros: { ai: 9000000, affiliate_studio: 0 },
+    };
+    const usageRpc = (sum) => ({ ...rpcFor(active),
+      billing_usage_summary: Function('return () => (' + JSON.stringify(sum) + ')')(),
+      billing_usage_set: Function('return (args) => { window.__usageSaved = args; return ('
+        + JSON.stringify({ ...sum, enabled: false }) + '); }')() });
+    const openUsage = (sum) => suite.open('/v2/billing.html', withCredit(active), {
+      rpc: usageRpc(sum),
+      ready: () => !document.getElementById('invUsageCard').hidden,
+    });
+
+    page = await openUsage(usageSummary);
+    await check('usage on the invoice: what is billed, what is only measured so far', async () => {
+      const card = (await page.locator('#invUsage').textContent()).replace(/\s+/g, ' ');
+      assert.match(card, /SILO AI usage \$22\.13 on this invoice · \$9\.00 measured since, not billed yet/);
+      assert.match(card, /Affiliate Studio \$82\.73 on this invoice/);
+      assert.match(card, /today is always still being counted/);
+      assert.doesNotMatch(card, /provider|multiplier|markup|rate/i, 'nothing about what SILO pays');
+      assert.equal(await page.locator('#invUsagePeriod').textContent() !== '', true);
+    });
+
+    page = await openUsage({ ...usageSummary, held_micros: 82731031, monthly_ceiling_micros: 10000000 });
+    await check('a ceiling says the money is waiting, not written off', async () => {
+      const card = (await page.locator('#invUsage').textContent()).replace(/\s+/g, ' ');
+      assert.match(card, /\$82\.73 is waiting at your monthly ceiling/);
+      assert.match(card, /not written off/);
+      assert.equal(await page.locator('#iuCeiling').inputValue(), '10');
+    });
+
+    page = await openUsage({ ...usageSummary, enabled: false, billed_cents: {},
+      unbilled_micros: { ai: 9000000, affiliate_studio: 0 } });
+    await check('switched off, it says usage is measured and nothing is charged', async () => {
+      const card = (await page.locator('#invUsage').textContent()).replace(/\s+/g, ' ');
+      assert.match(card, /nothing is being charged for it/);
+      assert.equal(await page.locator('#iuOn').isChecked(), false);
+      assert.doesNotMatch(card, /\$0\.00 on this invoice/,
+        'a zero on an invoice line reads as a bill that was sent');
+    });
+
+    await check('the switch and the ceiling save as dollars, and the card redraws', async () => {
+      await page.locator('#iuOn').check();
+      await page.locator('#iuCeiling').fill('250');
+      await page.locator('#iuSave').click();
+      await page.waitForFunction(() => !!window.__usageSaved);
+      assert.deepEqual(await page.evaluate(() => window.__usageSaved),
+        { p_enabled: true, p_monthly_ceiling_usd: 250 });
+    });
+
+    page = await openUsage({ ...usageSummary, can_edit: false });
+    await check('a member sees the figures and no way to change them', async () => {
+      assert.equal(await page.locator('#iuSave').count(), 0);
+      assert.equal(await page.locator('#iuOn').isDisabled(), true);
+      assert.match(await page.locator('#invUsage').textContent(), /owner or admin can change/);
+    });
+
+    await check('a database without the migration leaves the card out entirely', async () => {
+      const p2 = await suite.open('/v2/billing.html', withCredit(active), {
+        rpc: { ...rpcFor(active), billing_usage_summary: () => ({
+          __error: { message: 'Could not find the function public.billing_usage_summary', code: 'PGRST202' } }) },
+        ready: () => !document.querySelector('#credit .bil-empty'),
+      });
+      assert.equal(await p2.locator('#invUsageCard').isHidden(), true);
+      assert.equal(await p2.locator('#credit .bil-empty').count(), 0, 'and the rest of Billing still works');
+      await p2.close();
+    });
+
     page = await open(active, [{ ...packs[0], title: '<img src=x onerror="window.__XSS__=true">' }]);
     await check('untrusted pack titles render as text', async () => {
       assert.equal(await page.evaluate(() => !!window.__XSS__), false);

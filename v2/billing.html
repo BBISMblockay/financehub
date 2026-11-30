@@ -164,6 +164,16 @@
           </div>
           <div class="bil-body" id="studio"></div>
         </div>
+        <div class="bcn-card bil-card" id="invUsageCard" hidden>
+          <div class="bil-card-head">
+            <div>
+              <div class="bil-title">Usage on your invoice</div>
+              <div class="bil-sub">AI usage, added daily and charged with your monthly subscription</div>
+            </div>
+            <div class="bil-sub" id="invUsagePeriod"></div>
+          </div>
+          <div class="bil-body" id="invUsage"></div>
+        </div>
         <div class="bcn-card bil-card" id="planCard">
           <div class="bil-card-head">
             <div>
@@ -621,6 +631,88 @@
       </form>
     </div>`;
   }
+  /* Usage billed on the invoice (20261130043000). Each night the days of
+     metered AI usage that are over are added to this workspace's open Stripe
+     invoice, so they arrive with the monthly charge instead of separately.
+     billing_usage_summary() is customer dollars only -- no provider cost, rate
+     or multiplier -- and a database without the migration leaves the card out. */
+  let _invUsage = null;
+  async function loadInvoiceUsage() {
+    _invUsage = null;
+    try {
+      const { data, error } = await sb.rpc('billing_usage_summary');
+      if (!error && data && typeof data === 'object' && !Array.isArray(data) && data.ok) _invUsage = data;
+    } catch (_) { _invUsage = null; }
+  }
+  const LINE_NAMES = { ai: 'SILO AI usage', affiliate_studio: 'Affiliate Studio' };
+  function renderInvoiceUsage() {
+    const card = el('invUsageCard');
+    if (!_invUsage) { card.hidden = true; return; }
+    card.hidden = false;
+    const u = _invUsage;
+    const billed = u.billed_cents || {};
+    const pending = u.unbilled_micros || {};
+    const ceiling = u.monthly_ceiling_micros == null ? null : Number(u.monthly_ceiling_micros);
+    const held = Number(u.held_micros || 0);
+    const dis = u.can_edit ? '' : ' disabled';
+    el('invUsagePeriod').textContent = u.period_start && u.period_end
+      ? `${dateText(u.period_start)} – ${dateText(u.period_end)}` : '';
+
+    const lines = ['ai', 'affiliate_studio'].map((k) => {
+      const onInvoice = Number(billed[k] || 0) * 10000;
+      const notYet = Number(pending[k] || 0);
+      if (!onInvoice && !notYet) return '';
+      // Nothing billed yet leads with what HAS been measured. A "$0.00 on this
+      // invoice" would read as a bill that was sent and came to nothing.
+      const value = onInvoice || notYet;
+      const note = onInvoice
+        ? `on this invoice${notYet ? ` · ${AI.fmtMicros(notYet, { exact: true })} measured since, not billed yet` : ''}`
+        : 'measured, not billed yet';
+      return `<div class="bil-fact"><span class="bil-fact-label">${esc(LINE_NAMES[k])}</span>
+        <span class="bil-fact-value">${AI.fmtMicros(value, { exact: true })}</span>
+        <span class="bil-fact-note">${note}</span></div>`;
+    }).join('');
+
+    el('invUsage').innerHTML = `<div class="bil-studio">
+      <div>
+        <div class="bil-studio-facts">${lines
+          || '<div class="bil-fact"><span class="bil-fact-label">Nothing yet</span><span class="bil-fact-note">No AI usage has been billed in this period.</span></div>'}</div>
+        ${held ? `<div class="bil-callout">${AI.fmtMicros(held, { exact: true })} is waiting at your monthly ceiling. It is not charged yet, and it is not written off — raise the ceiling and it goes on your next invoice.</div>` : ''}
+        <p class="bil-note" style="margin-top:12px">${u.enabled
+          ? 'A day is added once it is over, so today is always still being counted. Everything added here arrives with your subscription charge, not as a second one.'
+          : 'Usage is being measured but nothing is being charged for it. Switch this on to have it billed with your subscription.'}</p>
+      </div>
+      <form class="bil-studio-form" id="invUsageForm">
+        <div class="bil-group">Billing</div>
+        <label class="bil-check"><input type="checkbox" id="iuOn"${u.enabled ? ' checked' : ''}${dis} /> Charge AI usage with my monthly subscription</label>
+        <label>Monthly ceiling ($, blank = none)<input class="bcn-field" type="number" id="iuCeiling" min="0.01" step="0.01" value="${ceiling ? usd(ceiling) : ''}"${dis} /></label>
+        <div class="bil-save">${u.can_edit
+          ? '<button class="bcn-btn bcn-btn--primary" type="submit" id="iuSave">Save</button>'
+          : '<span class="bil-fact-note">A workspace owner or admin can change these.</span>'}</div>
+      </form>
+    </div>`;
+  }
+  async function saveInvoiceUsage(e) {
+    e.preventDefault();
+    const btn = el('iuSave'); if (!btn) return;
+    const ceiling = el('iuCeiling').value.trim();
+    btn.disabled = true;
+    try {
+      setStatus('Saving usage billing…', 'info');
+      const { data, error } = await sb.rpc('billing_usage_set', {
+        p_enabled: el('iuOn').checked,
+        p_monthly_ceiling_usd: ceiling === '' ? null : Number(ceiling),
+      });
+      if (error) throw new Error(error.message);
+      _invUsage = data;
+      renderInvoiceUsage();
+      setStatus('Usage billing saved.', 'pos', 5000);
+    } catch (err) {
+      btn.disabled = false;
+      setStatus(err.message, 'neg', 12000);
+    }
+  }
+
   async function saveStudio(e) {
     e.preventDefault();
     const btn = el('stSave'); if (!btn) return;
@@ -698,9 +790,11 @@
     await loadCredit();
     await loadMcp();
     await loadStudio();
+    await loadInvoiceUsage();
     renderCredit();
     renderCap();
     renderStudio();
+    renderInvoiceUsage();
     renderCurrent();
     renderPlans();
     await renderInvoices();
@@ -766,6 +860,7 @@
     el('btnPortal').addEventListener('click', openPortal);
 
     el('studio').addEventListener('submit', (e) => { if (e.target.id === 'studioForm') saveStudio(e); });
+    el('invUsage').addEventListener('submit', (e) => { if (e.target.id === 'invUsageForm') saveInvoiceUsage(e); });
 
     el('credit').addEventListener('click', (e) => {
       const b = e.target.closest('[data-pack]');
