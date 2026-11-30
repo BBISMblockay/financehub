@@ -33,7 +33,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held',
-  'carry-on-error', 'no-lookup', 'pick-one-of-many', 'trust-the-item'];
+  'carry-on-error', 'no-lookup', 'pick-one-of-many', 'trust-the-item', 'unbounded-window'];
 const mutation = process.env.USAGE_POST_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown usage post mutation: ${mutation}`);
 
@@ -61,7 +61,7 @@ if (mutation === 'charge-held') {
   bend("if (line.status === 'posted') {", 'if (true) {');
 }
 if (mutation === 'no-lookup') {
-  bend('  const found = await existingItem(fetcher, stripeKey, due, line.line, day);',
+  bend('  const found = await existingItem(fetcher, stripeKey, due, line.line, day, asOf);',
        '  const found = { item: null };');
 }
 if (mutation === 'pick-one-of-many') {
@@ -69,6 +69,10 @@ if (mutation === 'pick-one-of-many') {
     return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
       detail: found.ambiguous.map((i) => i.id).join(', ') };
   }`, '  if (found.ambiguous) found.item = found.ambiguous[0];');
+}
+if (mutation === 'unbounded-window') {
+  bend(`  const since = Math.max(dayStart - LOOKUP_DAYS * 86400,
+    nowSec - LOOKUP_SINCE_DAYS * 86400);`, '  const since = dayStart - LOOKUP_DAYS * 86400;');
 }
 if (mutation === 'trust-the-item') {
   bend(`    const differs = reconcile(found.item, due, line, cents);`,
@@ -333,34 +337,69 @@ await test('a lookup that cannot be finished stops rather than risk a duplicate'
   assert.equal(db.calls.record.length, 0, 'the day stays due, which is the recoverable end');
 });
 
-await test('it pages through the answer, and gives up rather than create half-informed', async () => {
-  // Five pages of other people's items, all saying there is more to come.
-  const page = { data: [{ id: 'ii_noise', metadata: {} }], has_more: true };
+// A noisy page of somebody else's items, numbered so starting_after moves.
+const noise = (n) => ({ data: [{ id: `ii_noise_${n}`, metadata: {} }], has_more: true });
+
+await test('a scan that does not end on page five still ends, and the day is billed', async () => {
+  // This is the one that would deadlock a workspace catching up months of
+  // usage: if a long history made the scan inconclusive, the oldest day would
+  // be refused every night and billing would never advance.
+  const pages = Array.from({ length: 8 }, (_, i) => noise(i));
+  pages.push({ data: [{ id: 'ii_noise_last', metadata: {} }], has_more: false });
+  const { handler, stripe, db } = build({
+    db: { due: [eligible([aDay()])] }, stripe: { lookupPages: pages },
+  });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true, 'a long history must not stop a day being billed');
+  assert.equal(stripe.lookups.length, 9, 'it reads to the end of the window');
+  assert.match(stripe.lookups[1], /starting_after=ii_noise_0/);
+  assert.equal(stripe.calls.length, 1, 'nothing was holding this day, so it is created');
+  assert.equal(db.calls.record[0].p_invoice_item, 'ii_1');
+});
+
+await test('the item on the sixth page is still found', async () => {
+  const pages = Array.from({ length: 5 }, (_, i) => noise(i));
+  pages.push({ data: [held('ii_page_six')], has_more: false });
+  const { handler, stripe, db } = build({
+    db: { due: [eligible([aDay()])] }, stripe: { lookupPages: pages },
+  });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.equal(stripe.lookups.length, 6);
+  assert.equal(stripe.calls.length, 0, 'found is found, whatever page it was on');
+  assert.equal(db.calls.record[0].p_invoice_item, 'ii_page_six');
+});
+
+await test('a history with no end at all stops rather than create half-informed', async () => {
+  // Sixty pages that all say there is more. Nothing SILO writes makes that, so
+  // the scan can no longer claim to have seen everything.
   const { handler, stripe, db } = build({
     db: { due: [eligible([aDay()])] },
-    stripe: { lookupPages: [page, page, page, page, page] },
+    stripe: { lookupPages: Array.from({ length: 61 }, (_, i) => noise(i)) },
   });
   const res = await call(handler, { company: CO });
   assert.equal(res.status, 502);
   assert.match((await res.json()).posted[0].error, /lookup_incomplete/);
-  assert.equal(stripe.lookups.length, 5, 'bounded: it does not walk a customer’s whole history');
-  assert.match(stripe.lookups[1], /starting_after=ii_noise/);
+  assert.equal(stripe.lookups.length, 60, 'it does not read forever either');
   assert.equal(stripe.calls.length, 0);
   assert.equal(db.calls.record.length, 0);
 });
 
-await test('the day found on a later page is still found', async () => {
-  const { handler, stripe, db } = build({
-    db: { due: [eligible([aDay()])] },
-    stripe: { lookupPages: [
-      { data: [{ id: 'ii_noise', metadata: {} }], has_more: true },
-      { data: [held('ii_page_two')], has_more: false },
-    ] },
+await test('the scan asks only for the days an orphan could have been made in', async () => {
+  // An old usage day on a workspace that has just switched billing on. The
+  // window starts three weeks back, not at the usage day: an item for that day
+  // can only have been created by a recent run, and reaching back to the day
+  // itself would drag in every item created since -- which is what would make
+  // the scan unable to finish.
+  const { handler, stripe } = build({
+    db: { due: [eligible([aDay({ usage_date: '2026-03-04' })])] },
   });
-  const body = await (await call(handler, { company: CO })).json();
-  assert.equal(body.ok, true);
-  assert.equal(stripe.calls.length, 0);
-  assert.equal(db.calls.record[0].p_invoice_item, 'ii_page_two');
+  await call(handler, { company: CO, as_of: '2026-11-20T10:00:00Z' });
+  const since = Number(new URL(stripe.lookups[0]).searchParams.get('created[gte]'));
+  const threeWeeksBack = Date.parse('2026-11-20T10:00:00Z') / 1000 - 21 * 86400;
+  assert.equal(since, threeWeeksBack);
+  assert.ok(since > Date.parse('2026-03-04T00:00:00Z') / 1000,
+    'the window must not reach back to the usage day itself');
 });
 
 // The plan is recomputed on every run, so what Stripe accepted and what the
