@@ -13,16 +13,26 @@
 // customers, in a second place, for no gain.
 //
 // THE ONE HAZARD WORTH THE CODE IT COSTS. Between "Stripe created the invoice
-// item" and "we wrote that down" the function can die: the next night would
-// then ask for the same day again and add a SECOND item. Two things stop it.
-// Stripe is sent an idempotency key built from the workspace, the day and the
-// line, so the retried create returns the ORIGINAL item instead of making one
-// (Stripe keeps those keys 24 hours, and the next attempt is a night later --
-// so the database's own key is the one that has to hold, and does: the day is
-// already written down, and billing_usage_record answers "already done"
-// without touching Stripe). A pending invoice item is also not a charge: it
-// sits on the draft invoice until the subscription renews, so a duplicate
-// caught the same night is removable, not a refund.
+// item" and "we wrote that down" the function can die. The day is then charged
+// in Stripe and unknown to SILO, so the next night asks for it again -- and
+// NEITHER key saves it. The database's key needs a row, and there is none.
+// Stripe's idempotency key is kept 24 hours, and the next night is at least
+// that far away, so by then it has expired and a second create makes a second
+// item. Both of the obvious guards miss exactly this case.
+//
+// So before creating anything, this ASKS STRIPE what it already holds for that
+// workspace, line and day -- the three are stamped on every item's metadata --
+// and reuses the item it finds. Finding more than one stops the run rather than
+// adding a third: two items for one day is a thing a person has to look at, and
+// guessing which to keep is how a customer gets charged twice. The idempotency
+// key still goes on the create, because it is free and it covers the retry
+// inside the same night that the lookup would also catch.
+//
+// A pending invoice item is not yet a charge -- it sits on the draft invoice
+// until the subscription renews -- so a duplicate found before then is
+// removable rather than a refund. That is why the lookup does not filter on
+// `pending`: an item already swept onto a finalised invoice is the one case
+// where a duplicate WOULD be a refund, so it is the one that most needs finding.
 //
 // A day is attempted ONCE per call. Nothing is retried inside the loop: a day
 // that failed stays unwritten, which is exactly what makes the next night pick
@@ -119,6 +129,52 @@ export function createHandler({
   };
 }
 
+// What Stripe already holds for this workspace, line and day. Bounded by the
+// days around the one being billed, so a long-lived customer's history is never
+// walked: SILO creates at most one item per line per day, so the window holds a
+// handful.
+const LOOKUP_DAYS = 3;
+const LOOKUP_PAGES = 5;
+
+async function existingItem(fetcher, stripeKey, due, line, day) {
+  const dayStart = Math.floor(Date.parse(day + 'T00:00:00Z') / 1000);
+  const matches = [];
+  let after = null;
+
+  for (let page = 0; page < LOOKUP_PAGES; page += 1) {
+    const q = new URLSearchParams({
+      customer: String(due.stripe_customer_id),
+      limit: '100',
+      'created[gte]': String(dayStart - LOOKUP_DAYS * 86400),
+    });
+    if (after) q.set('starting_after', after);
+
+    const res = await fetcher(`https://api.stripe.com/v1/invoiceitems?${q}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${stripeKey}` },
+    }).catch((e) => ({ ok: false, status: 0, _thrown: e?.message || String(e) }));
+    if (!res.ok) return { error: `stripe_invoiceitem_lookup_failed_${res.status || 0}` };
+
+    const body = await res.json().catch(() => null);
+    const rows = Array.isArray(body?.data) ? body.data : [];
+    for (const row of rows) {
+      const m = row?.metadata || {};
+      if (m.silo_company === String(due.company) && m.silo_line === String(line)
+          && m.silo_usage_date === day) matches.push(row.id);
+    }
+    if (!body?.has_more || !rows.length) {
+      return matches.length > 1 ? { ambiguous: matches } : { id: matches[0] ?? null };
+    }
+    after = rows[rows.length - 1].id;
+  }
+
+  // Still more to read. Creating now could duplicate an item on a page we did
+  // not reach, so stop and say so -- an unbilled day costs a night, a double
+  // charge costs trust.
+  return matches.length ? (matches.length > 1 ? { ambiguous: matches } : { id: matches[0] })
+                        : { error: 'stripe_invoiceitem_lookup_incomplete' };
+}
+
 async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
   const day = String(line.usage_date);
   const cents = Number(line.cents || 0);
@@ -127,6 +183,20 @@ async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
   let invoiceItem = null;
   if (line.status === 'posted') {
     if (!(cents > 0)) return { ...out, error: 'nothing_to_charge_on_a_posted_day' };
+
+    // What Stripe already holds for this day, before adding anything.
+    const found = await existingItem(fetcher, stripeKey, due, line.line, day);
+    if (found.error) return { ...out, error: found.error };
+    if (found.ambiguous) {
+      return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
+        detail: found.ambiguous.join(', ') };
+    }
+    if (found.id) {
+      // A create that landed in Stripe but was never written down. Write it
+      // down now; nothing new is charged.
+      return record(db, due, line, day, out, found.id, asOf, 'recovered an item Stripe already held');
+    }
+
     // Pending invoice item: it waits on the workspace's draft invoice and is
     // swept into the next renewal, which is what makes this one monthly charge
     // rather than a separate hit per night.
@@ -166,18 +236,24 @@ async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
     if (!invoiceItem) return { ...out, error: 'stripe_returned_no_invoice_item' };
   }
 
+  return record(db, due, line, day, out, invoiceItem, asOf);
+}
+
+async function record(db, due, line, day, out, invoiceItem, asOf, note = null) {
   const args = {
     p_company: due.company, p_day: day, p_line: line.line, p_status: line.status,
-    p_invoice_item: invoiceItem, p_note: line.status === 'held' ? 'over the monthly ceiling' : null,
+    p_invoice_item: invoiceItem,
+    p_note: note ?? (line.status === 'held' ? 'over the monthly ceiling' : null),
   };
   if (asOf) args.p_as_of = asOf;
   const { data: recorded, error: recErr } = await db.rpc('billing_usage_record', args);
   if (recErr) {
-    // Stripe may already hold the item. Say so loudly: the figures are in
-    // Stripe and not in SILO, which is the one state a person must look at.
+    // Stripe may already hold the item. Say so loudly, with the id: the figures
+    // are in Stripe and not in SILO, which is the one state a person must look
+    // at -- and the next night's lookup is what puts it right on its own.
     return { ...out, stripe_invoice_item_id: invoiceItem,
       error: 'record_failed_after_stripe', detail: recErr.message };
   }
   return { ...out, stripe_invoice_item_id: invoiceItem, recorded: recorded?.recorded ?? null,
-    repeated: recorded?.repeated ?? null };
+    repeated: recorded?.repeated ?? null, note: note ?? undefined };
 }

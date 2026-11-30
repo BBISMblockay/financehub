@@ -12,6 +12,11 @@
 //   * the same workspace, day and line always sends Stripe the same
 //     idempotency key, so a retry inside its window returns the original item
 //     rather than adding a second one;
+//   * and because that key is only kept 24 hours while the retry is a night
+//     later, Stripe is ASKED what it already holds for that day before
+//     anything is created: one match is adopted, more than one stops the run,
+//     and a lookup that cannot be finished stops it too -- an unbilled day
+//     costs a night, a double charge costs trust;
 //   * a 'held' or 'nothing_to_post' day never reaches Stripe at all;
 //   * recording that fails AFTER Stripe accepted is reported as its own thing,
 //     because that is the one state where the figures are in Stripe and not in
@@ -27,7 +32,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held', 'carry-on-error'];
+const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held',
+  'carry-on-error', 'no-lookup', 'pick-one-of-many'];
 const mutation = process.env.USAGE_POST_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown usage post mutation: ${mutation}`);
 
@@ -53,6 +59,16 @@ if (mutation === 'record-on-failure') {
 }
 if (mutation === 'charge-held') {
   bend("if (line.status === 'posted') {", 'if (true) {');
+}
+if (mutation === 'no-lookup') {
+  bend('    const found = await existingItem(fetcher, stripeKey, due, line.line, day);',
+       '    const found = { id: null };');
+}
+if (mutation === 'pick-one-of-many') {
+  bend(`    if (found.ambiguous) {
+      return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
+        detail: found.ambiguous.join(', ') };
+    }`, '    if (found.ambiguous) found.id = found.ambiguous[0];');
 }
 if (mutation === 'carry-on-error') {
   bend(`        if (result.error) {
@@ -95,17 +111,37 @@ function makeDb({ due = [], recordFails = false } = {}) {
   };
 }
 
-function makeStripe({ fail = false, status = 402 } = {}) {
+// `calls` is the CREATES only; the reads Stripe is asked before each create are
+// `lookups`, so every existing assertion about "one day, one line" still means
+// one charge. `existing` is what Stripe already holds, `lookupPages` lets a test
+// hand back a paginated answer, and `lookupFail` makes the read itself fail.
+function makeStripe({ fail = false, status = 402, existing = [],
+                      lookupFail = false, lookupPages = null } = {}) {
   const calls = [];
+  const lookups = [];
   const fetcher = async (url, init) => {
+    if ((init?.method || 'GET') === 'GET') {
+      lookups.push(String(url));
+      if (lookupFail) return { ok: false, status: 503 };
+      const page = lookupPages
+        ? (lookupPages[lookups.length - 1] ?? { data: [], has_more: false })
+        : { data: existing, has_more: false };
+      return { ok: true, status: 200, json: async () => page };
+    }
     calls.push({ url, headers: init.headers, body: new URLSearchParams(init.body) });
     if (fail) {
       return { ok: false, status, text: async () => '{"error":{"message":"card_declined"}}' };
     }
     return { ok: true, status: 200, json: async () => ({ id: `ii_${calls.length}` }) };
   };
-  return { calls, fetcher };
+  return { calls, lookups, fetcher };
 }
+
+// An invoice item Stripe is holding for a workspace, line and day.
+const held = (id, over = {}) => ({
+  id,
+  metadata: { silo_company: CO, silo_line: 'ai', silo_usage_date: '2026-11-18', ...(over.metadata || {}) },
+});
 
 const eligible = (lines) => ({
   company: CO, eligible: true, stripe_customer_id: 'cus_x', timezone: 'UTC', due: lines,
@@ -225,6 +261,108 @@ await test('a recording that fails after Stripe accepted is reported as exactly 
   assert.equal(body.posted[0].stripe_invoice_item_id, 'ii_1',
     'the item id has to be in the answer, or nobody can find what Stripe is holding');
   assert.equal(stripe.calls.length, 1);
+});
+
+// ── 3b. The day Stripe already has ───────────────────────────────────────────
+// The hole the idempotency key does not cover: Stripe created the item, the
+// recording died, and the retry is a night later -- by which time Stripe has
+// forgotten the key. Nothing but asking Stripe closes it.
+await test('a day Stripe already holds is adopted, not charged a second time', async () => {
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([aDay()])] },
+    stripe: { existing: [held('ii_from_last_night')] },
+  });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+
+  assert.equal(stripe.lookups.length, 1, 'it has to ASK before it creates');
+  assert.match(stripe.lookups[0], /\/v1\/invoiceitems\?.*customer=cus_x/);
+  assert.equal(stripe.calls.length, 0,
+    'creating here is how one night of usage becomes two charges on one invoice');
+  assert.equal(db.calls.record.length, 1);
+  assert.equal(db.calls.record[0].p_invoice_item, 'ii_from_last_night',
+    'the item Stripe is holding is the one that gets written down');
+  assert.match(db.calls.record[0].p_note, /recovered/);
+});
+
+await test('another workspace’s or another day’s item is not mistaken for this one', async () => {
+  const { handler, stripe, db } = build({
+    db: { due: [eligible([aDay()])] },
+    stripe: { existing: [
+      held('ii_other_day', { metadata: { silo_usage_date: '2026-11-17' } }),
+      held('ii_other_line', { metadata: { silo_line: 'affiliate_studio' } }),
+      held('ii_other_co', { metadata: { silo_company: '99999999-2222-3333-4444-555555555555' } }),
+      { id: 'ii_someone_elses_integration' },
+    ] },
+  });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.equal(stripe.calls.length, 1, 'none of those is this day, so this day still has to be billed');
+  assert.equal(db.calls.record[0].p_invoice_item, 'ii_1');
+});
+
+await test('two items for one day stops the run instead of guessing', async () => {
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([aDay()])] },
+    stripe: { existing: [held('ii_a'), held('ii_b')] },
+  });
+  const res = await call(handler, { company: CO });
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.posted[0].error, 'stripe_holds_more_than_one_item_for_this_day');
+  assert.match(body.posted[0].detail, /ii_a, ii_b/, 'both ids, or nobody can tell which to remove');
+  assert.equal(stripe.calls.length, 0, 'a third item is not the answer to two');
+  assert.equal(db.calls.record.length, 0, 'and writing it down would hide it');
+});
+
+await test('a lookup that cannot be finished stops rather than risk a duplicate', async () => {
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([aDay()])] }, stripe: { lookupFail: true },
+  });
+  const res = await call(handler, { company: CO });
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).posted[0].error, /stripe_invoiceitem_lookup_failed_503/);
+  assert.equal(stripe.calls.length, 0);
+  assert.equal(db.calls.record.length, 0, 'the day stays due, which is the recoverable end');
+});
+
+await test('it pages through the answer, and gives up rather than create half-informed', async () => {
+  // Five pages of other people's items, all saying there is more to come.
+  const page = { data: [{ id: 'ii_noise', metadata: {} }], has_more: true };
+  const { handler, stripe, db } = build({
+    db: { due: [eligible([aDay()])] },
+    stripe: { lookupPages: [page, page, page, page, page] },
+  });
+  const res = await call(handler, { company: CO });
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).posted[0].error, /lookup_incomplete/);
+  assert.equal(stripe.lookups.length, 5, 'bounded: it does not walk a customer’s whole history');
+  assert.match(stripe.lookups[1], /starting_after=ii_noise/);
+  assert.equal(stripe.calls.length, 0);
+  assert.equal(db.calls.record.length, 0);
+});
+
+await test('the day found on a later page is still found', async () => {
+  const { handler, stripe, db } = build({
+    db: { due: [eligible([aDay()])] },
+    stripe: { lookupPages: [
+      { data: [{ id: 'ii_noise', metadata: {} }], has_more: true },
+      { data: [held('ii_page_two')], has_more: false },
+    ] },
+  });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.equal(stripe.calls.length, 0);
+  assert.equal(db.calls.record[0].p_invoice_item, 'ii_page_two');
+});
+
+await test('a held day is not looked up either, because nothing would be created', async () => {
+  const { handler, stripe } = build({ db: { due: [eligible([
+    { ...aDay(), status: 'held', cents: 0, remainder_micros: 82731031 },
+  ])] } });
+  await call(handler, { company: CO });
+  assert.equal(stripe.lookups.length, 0, 'no charge, no question to ask Stripe');
+  assert.equal(stripe.calls.length, 0);
 });
 
 // ── 4. Nothing to do ─────────────────────────────────────────────────────────
