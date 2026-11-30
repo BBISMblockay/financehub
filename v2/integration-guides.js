@@ -46,7 +46,14 @@
   // only one verified (State Forty Eight, 2026-10-13): v1 with the rest,
   // release, INSTALL, then silo-2 adding read_all_orders, release, Install
   // app again, Test -> full history. The guide follows it step for step.
-  const SHOPIFY_OWN_APP_SCOPES = SHOPIFY_SCOPES.concat(['read_all_orders']);
+  // The own-app route keeps the WRITE optional (the stance since 2026-11-17):
+  // a store that does not use Affiliate Studio grants reads only. SILO's own
+  // public app cannot offer that choice -- a public app has one scope list for
+  // everyone -- which is why write_discounts is in SHOPIFY_SCOPES but dropped
+  // here and offered as its own step below.
+  const SHOPIFY_OWN_APP_SCOPES = SHOPIFY_SCOPES
+    .filter((s) => s !== 'write_discounts')
+    .concat(['read_all_orders']);
   // Optional, only for Affiliate Studio: write_discounts lets SILO make each
   // affiliate's discount code in the store (affiliate-invite, shopify-codes.mjs).
   // The only write SILO ever asks for; a store without it still works and its

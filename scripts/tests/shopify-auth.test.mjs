@@ -109,6 +109,10 @@ await test('OAuth app choice: public only with both keys; no app on a state row 
   // A pin to an app with no keys refuses rather than falling back: the
   // fallback would be the exact mistake the pin prevents.
   assert.equal(L.chooseOAuthApp({ ...legacy, SHOPIFY_CONNECT_APP: 'public' }), null);
+  // A typo must refuse, not resolve to the default -- the default is public,
+  // which is exactly what the pin is there to prevent.
+  assert.equal(L.chooseOAuthApp({ ...both, SHOPIFY_CONNECT_APP: 'legcay' }), null, 'a misspelled pin refuses');
+  assert.equal(L.chooseOAuthApp({ ...both, SHOPIFY_CONNECT_APP: 'none' }), null);
   assert.equal(L.chooseOAuthApp({ SHOPIFY_PUBLIC_CLIENT_ID: 'P', SHOPIFY_PUBLIC_CLIENT_SECRET: 'Ps', SHOPIFY_CONNECT_APP: 'legacy' }), null);
   assert.equal(L.appCredentials(legacy, null).clientSecret, 'Ls');
   assert.equal(L.appCredentials(legacy, 'public'), null);

@@ -107,6 +107,11 @@ export function chooseOAuthApp(env) {
   const pinned = String(env?.SHOPIFY_CONNECT_APP ?? '').trim().toLowerCase();
   if (pinned === 'legacy') return legacyApp;
   if (pinned === 'public') return publicApp;
+  // A pin nobody recognises is a TYPO, and falling through to the default
+  // would resolve it to the public app -- the one outcome the pin exists to
+  // prevent. `SHOPIFY_CONNECT_APP=legcay` must refuse, not silently send a
+  // live store's reconnect to an app Shopify has not approved.
+  if (pinned) return null;
 
   return publicApp ?? legacyApp;
 }

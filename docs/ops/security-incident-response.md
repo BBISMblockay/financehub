@@ -16,12 +16,15 @@ or that may have given someone access they should not have. Concretely:
   row-level-security policy that was missing or wrong counts, whether or not anyone used it.
 - Unexpected access to the database, the Supabase dashboard, the GitHub repository, or a
   connected merchant account.
-- Loss or corruption of stored data that backups have to repair.
+- Loss or corruption of stored data: anything that backups have to repair, and any write that
+  silently replaced correct data with incorrect data.
 - A report from a customer, a platform (Shopify, Google, Meta, Intuit, Stripe) or a researcher
   that any of the above happened.
 
-A failed sync, a bug in a report, or a page that errors is not an incident. It becomes one
-only if it exposed or destroyed data.
+A failed sync, a bug in a report, or a page that errors is not an incident. It becomes one if it
+exposed, **corrupted** or destroyed data — a sync that writes wrong values over right ones counts,
+even though nothing was deleted and nobody saw data they shouldn't have, because the customer is
+acting on numbers that are not theirs.
 
 ## Reporting
 
