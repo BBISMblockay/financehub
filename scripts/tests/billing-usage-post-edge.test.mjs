@@ -33,7 +33,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held',
-  'carry-on-error', 'no-lookup', 'pick-one-of-many'];
+  'carry-on-error', 'no-lookup', 'pick-one-of-many', 'trust-the-item'];
 const mutation = process.env.USAGE_POST_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown usage post mutation: ${mutation}`);
 
@@ -61,14 +61,18 @@ if (mutation === 'charge-held') {
   bend("if (line.status === 'posted') {", 'if (true) {');
 }
 if (mutation === 'no-lookup') {
-  bend('    const found = await existingItem(fetcher, stripeKey, due, line.line, day);',
-       '    const found = { id: null };');
+  bend('  const found = await existingItem(fetcher, stripeKey, due, line.line, day);',
+       '  const found = { item: null };');
 }
 if (mutation === 'pick-one-of-many') {
-  bend(`    if (found.ambiguous) {
-      return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
-        detail: found.ambiguous.join(', ') };
-    }`, '    if (found.ambiguous) found.id = found.ambiguous[0];');
+  bend(`  if (found.ambiguous) {
+    return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
+      detail: found.ambiguous.map((i) => i.id).join(', ') };
+  }`, '  if (found.ambiguous) found.item = found.ambiguous[0];');
+}
+if (mutation === 'trust-the-item') {
+  bend(`    const differs = reconcile(found.item, due, line, cents);`,
+       '    const differs = null;');
 }
 if (mutation === 'carry-on-error') {
   bend(`        if (result.error) {
@@ -137,9 +141,11 @@ function makeStripe({ fail = false, status = 402, existing = [],
   return { calls, lookups, fetcher };
 }
 
-// An invoice item Stripe is holding for a workspace, line and day.
+// An invoice item Stripe is holding for a workspace, line and day. The amount
+// and currency are part of it because adopting one means saying SILO's figure
+// and Stripe's agree.
 const held = (id, over = {}) => ({
-  id,
+  id, amount: 1, currency: 'usd', customer: 'cus_x', ...over,
   metadata: { silo_company: CO, silo_line: 'ai', silo_usage_date: '2026-11-18', ...(over.metadata || {}) },
 });
 
@@ -245,6 +251,7 @@ await test('a held day and an empty day never reach Stripe', async () => {
   const body = await (await call(handler, { company: CO })).json();
   assert.equal(body.ok, true);
   assert.equal(stripe.calls.length, 0, 'a held day is a day that waits, not a day that is charged');
+  assert.equal(stripe.lookups.length, 2, 'looked up all the same: an earlier run may have charged it');
   assert.deepEqual(db.calls.record.map((r) => r.p_status), ['held', 'nothing_to_post']);
   assert.equal(db.calls.record[0].p_invoice_item, null);
   assert.match(db.calls.record[0].p_note, /ceiling/);
@@ -356,13 +363,61 @@ await test('the day found on a later page is still found', async () => {
   assert.equal(db.calls.record[0].p_invoice_item, 'ii_page_two');
 });
 
-await test('a held day is not looked up either, because nothing would be created', async () => {
-  const { handler, stripe } = build({ db: { due: [eligible([
+// The plan is recomputed on every run, so what Stripe accepted and what the
+// database now says this day comes to can differ -- and then neither figure may
+// simply be written down.
+await test('an item for a day the ceiling now holds stops the run, not the charge', async () => {
+  // Stripe took 100 cents, the recording died, and the owner then lowered the
+  // monthly ceiling. Recording this day as held would leave Stripe's charge on
+  // the invoice with nothing in SILO that knows about it.
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([{ ...aDay(), status: 'held', cents: 0, remainder_micros: 82731031 }])] },
+    stripe: { existing: [held('ii_before_the_ceiling_moved', { amount: 100 })] },
+  });
+  const res = await call(handler, { company: CO });
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.posted[0].error, 'stripe_item_does_not_match_this_day');
+  assert.equal(body.posted[0].stripe_invoice_item_id, 'ii_before_the_ceiling_moved');
+  assert.match(body.posted[0].detail, /nothing to charge \(held\)/);
+  assert.equal(stripe.lookups.length, 1, 'a held day is looked up too, or this is invisible');
+  assert.equal(db.calls.record.length, 0, 'writing it down as uncharged is the bug');
+});
+
+await test('a held day with nothing in Stripe is still just written down', async () => {
+  const { handler, db, stripe } = build({ db: { due: [eligible([
     { ...aDay(), status: 'held', cents: 0, remainder_micros: 82731031 },
   ])] } });
-  await call(handler, { company: CO });
-  assert.equal(stripe.lookups.length, 0, 'no charge, no question to ask Stripe');
-  assert.equal(stripe.calls.length, 0);
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.ok, true);
+  assert.equal(stripe.calls.length, 0, 'a held day is a day that waits, not a day that is charged');
+  assert.equal(db.calls.record[0].p_status, 'held');
+  assert.match(db.calls.record[0].p_note, /ceiling/);
+});
+
+await test('an item for a different amount than the day now comes to stops the run', async () => {
+  const { handler, db, stripe } = build({
+    db: { due: [eligible([aDay({ cents: 7 })])] },
+    stripe: { existing: [held('ii_four_cents', { amount: 4 })] },
+  });
+  const res = await call(handler, { company: CO });
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.posted[0].error, 'stripe_item_does_not_match_this_day');
+  assert.match(body.posted[0].detail, /holds 4 cents.*comes to 7/);
+  assert.equal(stripe.calls.length, 0, 'a second item is not how a wrong one is corrected');
+  assert.equal(db.calls.record.length, 0,
+    'recording 7 would declare a charge the invoice does not carry');
+});
+
+await test('a currency that is not this day’s stops the run too', async () => {
+  const { handler } = build({
+    db: { due: [eligible([aDay()])] },
+    stripe: { existing: [held('ii_eur', { currency: 'eur' })] },
+  });
+  const body = await (await call(handler, { company: CO })).json();
+  assert.equal(body.posted[0].error, 'stripe_item_does_not_match_this_day');
+  assert.match(body.posted[0].detail, /eur/);
 });
 
 // ── 4. Nothing to do ─────────────────────────────────────────────────────────

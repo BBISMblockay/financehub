@@ -20,13 +20,25 @@
 // that far away, so by then it has expired and a second create makes a second
 // item. Both of the obvious guards miss exactly this case.
 //
-// So before creating anything, this ASKS STRIPE what it already holds for that
-// workspace, line and day -- the three are stamped on every item's metadata --
-// and reuses the item it finds. Finding more than one stops the run rather than
-// adding a third: two items for one day is a thing a person has to look at, and
-// guessing which to keep is how a customer gets charged twice. The idempotency
-// key still goes on the create, because it is free and it covers the retry
-// inside the same night that the lookup would also catch.
+// So EVERY day, before anything else, ASKS STRIPE what it already holds for
+// that workspace, line and day -- the three are stamped on every item's
+// metadata. An item that matches the day as it stands now is adopted and
+// written down; nothing new is charged. Anything else stops the run:
+//
+//   * more than one item for one day -- guessing which to keep is how a
+//     customer gets charged twice, and both ids go in the answer so a person
+//     can see what to remove;
+//   * an item whose amount, currency or customer is not what this day now
+//     comes to -- the ceiling can be lowered or the metered total corrected
+//     between the create and the recording, and writing the new figure down
+//     would declare a charge Stripe is not holding;
+//   * an item at all on a day the database now calls `held` or empty -- for
+//     the same reason, and it is why the lookup is NOT skipped for those days:
+//     recording them as uncharged is exactly what would strand Stripe's item
+//     on the invoice.
+//
+// The idempotency key still goes on the create, because it is free and it
+// covers the retry inside the same night that the lookup would also catch.
 //
 // A pending invoice item is not yet a charge -- it sits on the draft invoice
 // until the subscription renews -- so a duplicate found before then is
@@ -160,10 +172,10 @@ async function existingItem(fetcher, stripeKey, due, line, day) {
     for (const row of rows) {
       const m = row?.metadata || {};
       if (m.silo_company === String(due.company) && m.silo_line === String(line)
-          && m.silo_usage_date === day) matches.push(row.id);
+          && m.silo_usage_date === day) matches.push(row);
     }
     if (!body?.has_more || !rows.length) {
-      return matches.length > 1 ? { ambiguous: matches } : { id: matches[0] ?? null };
+      return matches.length > 1 ? { ambiguous: matches } : { item: matches[0] ?? null };
     }
     after = rows[rows.length - 1].id;
   }
@@ -171,8 +183,33 @@ async function existingItem(fetcher, stripeKey, due, line, day) {
   // Still more to read. Creating now could duplicate an item on a page we did
   // not reach, so stop and say so -- an unbilled day costs a night, a double
   // charge costs trust.
-  return matches.length ? (matches.length > 1 ? { ambiguous: matches } : { id: matches[0] })
+  return matches.length ? (matches.length > 1 ? { ambiguous: matches } : { item: matches[0] })
                         : { error: 'stripe_invoiceitem_lookup_incomplete' };
+}
+
+// Is the item Stripe is holding still this day? Returns null when it is, and
+// otherwise what differs, in words a person can act on. The amount is the whole
+// point: the database recomputes the day on every run, so the plan it hands
+// over now can be a different figure from the one Stripe accepted -- and a day
+// recomputed as `held` or empty comes to no charge at all, while Stripe's item
+// is still on the invoice.
+function reconcile(item, due, line, cents) {
+  const bits = [];
+  if (item.customer && String(item.customer) !== String(due.stripe_customer_id)) {
+    bits.push(`Stripe's item belongs to customer ${item.customer}, not ${due.stripe_customer_id}`);
+  }
+  if (line.status !== 'posted') {
+    bits.push(`Stripe holds ${item.amount} ${item.currency || ''} for this day, `
+      + `but the day now comes to nothing to charge (${line.status})`);
+  } else {
+    if (Number(item.amount) !== cents) {
+      bits.push(`Stripe holds ${item.amount} cents for this day, the day now comes to ${cents}`);
+    }
+    if (String(item.currency || 'usd') !== String(line.currency || 'usd')) {
+      bits.push(`Stripe holds ${item.currency}, this day is ${line.currency || 'usd'}`);
+    }
+  }
+  return bits.length ? bits.join('; ') : null;
 }
 
 async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
@@ -180,23 +217,35 @@ async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
   const cents = Number(line.cents || 0);
   const out = { line: line.line, usage_date: day, cents, status: line.status };
 
+  if (line.status === 'posted' && !(cents > 0)) {
+    return { ...out, error: 'nothing_to_charge_on_a_posted_day' };
+  }
+
+  // What Stripe already holds for this day. Asked for EVERY day, charged or
+  // not: a day the database now calls held or empty may still be a day an
+  // earlier run got as far as Stripe with.
+  const found = await existingItem(fetcher, stripeKey, due, line.line, day);
+  if (found.error) return { ...out, error: found.error };
+  if (found.ambiguous) {
+    return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
+      detail: found.ambiguous.map((i) => i.id).join(', ') };
+  }
+  if (found.item) {
+    const differs = reconcile(found.item, due, line, cents);
+    if (differs) {
+      // Stripe's figure and SILO's no longer agree. Writing either one down
+      // would make the books say something the invoice does not.
+      return { ...out, stripe_invoice_item_id: found.item.id,
+        error: 'stripe_item_does_not_match_this_day', detail: differs };
+    }
+    // A create that landed in Stripe but was never written down. Write it down
+    // now; nothing new is charged.
+    return record(db, due, line, day, out, found.item.id, asOf,
+      'recovered an item Stripe already held');
+  }
+
   let invoiceItem = null;
   if (line.status === 'posted') {
-    if (!(cents > 0)) return { ...out, error: 'nothing_to_charge_on_a_posted_day' };
-
-    // What Stripe already holds for this day, before adding anything.
-    const found = await existingItem(fetcher, stripeKey, due, line.line, day);
-    if (found.error) return { ...out, error: found.error };
-    if (found.ambiguous) {
-      return { ...out, error: 'stripe_holds_more_than_one_item_for_this_day',
-        detail: found.ambiguous.join(', ') };
-    }
-    if (found.id) {
-      // A create that landed in Stripe but was never written down. Write it
-      // down now; nothing new is charged.
-      return record(db, due, line, day, out, found.id, asOf, 'recovered an item Stripe already held');
-    }
-
     // Pending invoice item: it waits on the workspace's draft invoice and is
     // swept into the next renewal, which is what makes this one monthly charge
     // rather than a separate hit per night.
