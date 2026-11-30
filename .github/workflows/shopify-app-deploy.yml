@@ -53,10 +53,26 @@ jobs:
 
       - name: Deploy
         env:
-          SHOPIFY_APP_AUTOMATION_TOKEN: ${{ secrets.SHOPIFY_APP_AUTOMATION_TOKEN }}
+          # The CLI renamed this variable and REFUSES TO RUN if both the old
+          # and the new name are set, so only the new one is exported. The
+          # repository secret keeps its original name; nobody has to re-add it.
+          SHOPIFY_SERVICE_ACCOUNT_TOKEN: ${{ secrets.SHOPIFY_APP_AUTOMATION_TOKEN }}
         run: |
-          if [ -z "$SHOPIFY_APP_AUTOMATION_TOKEN" ]; then
+          if [ -z "$SHOPIFY_SERVICE_ACCOUNT_TOKEN" ]; then
             echo "::error::Set the SHOPIFY_APP_AUTOMATION_TOKEN repository secret (Dev Dashboard -> the app -> Settings -> App Automation Token)."
             exit 1
           fi
-          npx --yes @shopify/cli@latest app deploy --force
+          # --allow-updates is the CLI's own recommendation for CI: a version
+          # may add or change configuration without a prompt, but NOT delete
+          # (that is --allow-deletes, deliberately not used -- a deploy here
+          # must never be able to remove an extension or a webhook).
+          # --no-input makes a missing answer an error rather than a hang.
+          # What the app holds TODAY, before anything is changed. The deploy
+          # replaces the app's configuration from shopify.app.toml, so this is
+          # the record of what it replaced.
+          npx --yes @shopify/cli@latest app info --json || true
+          # --no-release creates the version WITHOUT making it live, so a
+          # person can read the diff in the Dev Dashboard and release it. It is
+          # also one of the three flags the CLI accepts in a non-interactive
+          # environment. Releasing is a separate, deliberate step.
+          npx --yes @shopify/cli@latest app deploy --no-release --no-input
