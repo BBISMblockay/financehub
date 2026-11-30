@@ -11451,6 +11451,21 @@ select 'Pay gate and trial' as check_name,
       select 1 from public.billing_company_gate
        where trial_ends_at is not null and trial_ends_at < trial_started_at)
       then 'BROKEN — a trial window ends before it starts'
+    -- 20261130220000: the gate is only operable if a platform admin can SEE
+    -- it. Without these columns the Companies tab draws every workspace as
+    -- "ungated" and a trial runs out with nobody watching, which is exactly
+    -- what happened to the Shopify review workspace on 2026-11-30.
+    when not exists (
+      select 1 from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+        cross join unnest(p.proargnames) an(name)
+       where n.nspname = 'public' and p.proname = 'platform_list_companies'
+         and an.name = 'gate_required')
+      then 'BROKEN — platform_list_companies() does not report the pay gate, so the admin UI shows every workspace as ungated; apply 20261130220000'
+    when has_function_privilege('anon', 'public.platform_list_companies()'::regprocedure, 'execute')
+      then 'CRITICAL: a signed-out role can list every tenant and its pay gate'
+    when not has_function_privilege('authenticated', 'public.platform_list_companies()'::regprocedure, 'execute')
+      then 'BROKEN — the platform admin page cannot list companies; a drop/create lost the grant'
     else 'ok'
   end as status;
 

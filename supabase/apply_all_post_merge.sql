@@ -20037,4 +20037,11 @@ $c$select (select count(*) from v_po_header_summary
 -- and stores the refresh token beside it. Additive: a connection without a
 -- refresh token keeps the token it already holds.
 \i migrations/20261130200000_shopify_expiring_offline_tokens.sql
+-- 20261130220000: the pay gate gets a control surface. platform_list_companies()
+-- now also returns each workspace's gate state, so the Companies tab of
+-- /v2/platform-admin.html can show it and write it through
+-- billing_set_company_gate(). DROP then CREATE, because a set-returning
+-- function's OUT columns are part of its return type. REQUIRES
+-- 20260920120000 (the function) and 20261129213000 (the gate table).
+\i migrations/20261130220000_paygate_admin_ui.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

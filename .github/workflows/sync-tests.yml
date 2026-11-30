@@ -2455,7 +2455,8 @@ jobs:
           set -u
           for m in role-writes-global-always allow-last-owner-demote strip-removal-guards \
                    allow-self-remove admin-grants-owner platform-list-any-admin \
-                   remove-keeps-invite; do
+                   remove-keeps-invite platform-list-no-gate \
+                   platform-list-gate-ungated; do
             echo "--- $m ---"
             if WS_MUTATION="$m" node scripts/tests/workspace-settings-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
