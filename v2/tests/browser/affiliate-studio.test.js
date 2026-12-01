@@ -836,12 +836,59 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('other profiles the channel links are links', !!(await page.$('#prospectsBody a[href="https://www.instagram.com/samruns"]')));
     // Find creators with AI: starts a background run and says so; the company is never sent.
     await toDiscovery(page);
+    // Before it runs, the last search still says how it ended (Blake
+    // 2026-12-01), so the answer does not live only in a message that fades.
+    R.has(await text(page, '#prospectsBody'), 'Last search: 1 new creator.', 'the last search keeps its result on the list');
     await openFind(page);
     await page.fill('#rsFocus', 'trail running moms');
     await page.click('#prospectsBody [data-act="research-run"]');
-    await page.waitForFunction(() => /Research started/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 });
+    await page.waitForFunction(() => /Searching/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 });
     const rc = researchCalls.filter((c) => c.action === 'research');
     R.ok('research asks for this program with the focus, never a company', rc.length === 1 && rc[0].program_id === PROG && rc[0].focus === 'trail running moms' && !('company_entity_id' in rc[0]));
+    // A running search is unmistakable: its own module, a bar that moves, and
+    // seconds that tick, so nobody reads the wait as a broken page.
+    await page.waitForSelector('#prospectsBody #dFindLive', { timeout: 5000 });
+    const live = await text(page, '#dFindLive');
+    R.has(live, 'Finding creators', 'the running search names itself');
+    R.has(live, 'so far', 'and says how long it has been going');
+    R.ok('the bar says "working", it does not claim a percentage', !!(await page.$('#dFindLive .af-wait-meter i')) && !/%/.test(live));
+    R.ok('Find is disabled while the search runs', await page.evaluate(() => !!document.querySelector('#prospectsBody [data-act="research-run"]')?.disabled));
+    const t1 = await page.evaluate(() => document.getElementById('dFindElapsed')?.textContent);
+    await page.waitForFunction((was) => document.getElementById('dFindElapsed')?.textContent !== was, t1, { timeout: 6000 });
+    R.ok('the seconds tick while it runs', true);
+    if (process.env.FIND_LIVE_SHOT) {
+      await page.setViewportSize({ width: 1280, height: 1000 });
+      await (await page.$('#prospectsBody')).screenshot({ path: process.env.FIND_LIVE_SHOT });
+    }
+    // Recently found: a search that ran in the background (nightly, another
+    // tab) otherwise lands silently (Blake 2026-12-01). A person who has
+    // looked before gets a chip with the count and a New pill on each row.
+    {
+      const seenKey = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith('silo.affiliates.discoveryseen.')));
+      R.ok('looking at Discovery marks when you looked, per person and company', !!seenKey && seenKey.split('.').length === 5);
+      await page.evaluate((k) => localStorage.setItem(k, '1'), seenKey);
+      const back = await suite.open('/v2/affiliates/index.html', tables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+      await toDiscovery(back);
+      R.ok('creators found since you last looked get their own chip', !!(await back.$('#prospectsBody [data-act="prospect-filter"][data-f="recent"]')));
+      const bodyNew = await text(back, '#prospectsBody');
+      R.has(bodyNew, 'Recently found', 'and it says so in words');
+      R.has(bodyNew, 'New', 'and each of them is marked New on the list');
+      await back.click('#prospectsBody [data-act="prospect-filter"][data-f="recent"]');
+      await back.waitForTimeout(200);
+      R.ok('the chip shows those creators and nothing else', (await back.$$('#prospectsBody .af-item')).length > 0);
+      if (process.env.RECENT_SHOT) {
+        await back.setViewportSize({ width: 1280, height: 900 });
+        await (await back.$('#prospectsBody')).screenshot({ path: process.env.RECENT_SHOT });
+      }
+      // A browser that has never looked starts clean, rather than calling
+      // every creator on the list new.
+      await back.evaluate((k) => localStorage.setItem(k, ''), seenKey);
+      const fresh = await suite.open('/v2/affiliates/index.html', tables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+      await toDiscovery(fresh);
+      R.not(await text(fresh, '#prospectsBody'), 'Recently found', 'a first visit marks nothing new');
+      await fresh.close();
+      await back.close();
+    }
     // Import a list: the file is parsed in the page and sent as rows.
     await openAddCreators(page);
     await page.setInputFiles('#impFile', { name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from('name,url,followers,minor\r\n"Ann, Runs",https://www.tiktok.com/@annruns,41.2K,FALSE\r\nKid,https://www.tiktok.com/@kid,10,TRUE\r\n') });
