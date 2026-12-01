@@ -1396,3 +1396,65 @@ export function askSources(queries) {
   }
   return out;
 }
+
+// ── Discovery: what a running search can honestly say ────────────────────
+// A pressed Discovery search runs in the background and writes its counts
+// only when it finishes, so there is no real percentage to draw while it
+// goes. What the page does know is true: the run row says running, and how
+// long it has been running. Those are what it shows -- never an invented
+// number (Blake 2026-12-01: "make it very apparent things are loading so
+// user doesn't think broken").
+export const RESEARCH_STALE_MS = 10 * 60_000;
+export function fmtElapsed(ms) {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+// 'running' | 'stopped' (running row with no sign of life past the stale
+// window) | 'ok' | 'error' | 'skipped', with how long it ran. Null for no run.
+export function researchPhase(run, nowMs = Date.now()) {
+  if (!run) return null;
+  const startedMs = Date.parse(run.started_at || '') || null;
+  const endedMs = Date.parse(run.finished_at || '') || null;
+  const running = run.status === 'running';
+  const until = running ? nowMs : (endedMs || nowMs);
+  const elapsedMs = startedMs ? Math.max(0, until - startedMs) : 0;
+  const state = running
+    ? (startedMs && nowMs - startedMs > RESEARCH_STALE_MS ? 'stopped' : 'running')
+    : (run.status === 'ok' ? 'ok' : run.status === 'error' ? 'error' : 'skipped');
+  return { state, elapsedMs, startedMs };
+}
+// One line a person can act on, for any state a search ends in. A finished
+// search keeps saying what it found until the next one starts, so nobody has
+// to catch a message that disappears.
+export function discoveryRunLine(run, nowMs = Date.now()) {
+  const ph = researchPhase(run, nowMs);
+  if (!ph) return '';
+  const n = (v) => Number(v || 0).toLocaleString('en-US');
+  if (ph.state === 'running') return `Searching · ${fmtElapsed(ph.elapsedMs)} so far`;
+  if (ph.state === 'stopped') return 'That search stopped before it finished, so nothing was added. Press Find creators to try again.';
+  if (ph.state === 'error') return `Last search did not finish. ${friendlySearchError(run.error)}`;
+  if (ph.state === 'skipped') return `Last search was skipped.${run.error ? ` ${friendlySearchError(run.error)}` : ''}`;
+  const nw = Number(run.prospects_new || 0);
+  const up = Number(run.prospects_updated || 0);
+  if (!nw && !up) return 'Last search finished and could not confirm any creators. Try a different focus.';
+  return `Last search: ${n(nw)} new creator${nw === 1 ? '' : 's'}${up ? `, ${n(up)} refreshed` : ''}.`;
+}
+
+// ── "Recently found" ─────────────────────────────────────────────────────
+// Searches run in the background -- nightly, or started in another tab --
+// so creators land on the list with nothing to say they are new (Blake
+// 2026-12-01: "we hunt in background and don't really show the user 'your
+// new results'"). The mark is per person and per browser, and a browser
+// that has never looked starts clean rather than calling everything new.
+export function prospectFoundAt(row) {
+  return Date.parse(row?.created_at || row?.collected_at || '') || null;
+}
+export function prospectIsNew(row, sinceMs) {
+  if (!sinceMs) return false;
+  const at = prospectFoundAt(row);
+  return at !== null && at > Number(sinceMs);
+}
+// People (grouped rows), not rows: one person found twice is one new person.
+export function newFoundCount(groups, sinceMs) {
+  return (groups || []).filter((g) => (g?.rows || []).some((r) => prospectIsNew(r, sinceMs))).length;
+}

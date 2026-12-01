@@ -582,6 +582,48 @@ await t('Your Customers social: a blank count stays blank, only http(s) links, n
   assert.match(C.huntLine({ status: 'done', checked: 10000, found: 18, filters: { want: 25, end: 'cap' } }), /the most one search checks: 18 found\. Press Find to keep going\.$/);
   assert.equal(C.huntLine({ status: 'done', checked: 2400, found: 25, filters: { want: 25, end: 'goal' } }), 'Last search: found 25 · 2,400 checked.');
   assert.ok(!/\$|cost|spend|budget|credit/i.test(C.huntLine({ status: 'done', checked: 1, found: 0, cost_usd: 9, filters: { end: 'cap' } })), 'no cost in the UI');
+  // Discovery's search: a running row says it is running and for how long,
+  // and never invents a percentage (its counts land only when it finishes).
+  const r0 = Date.parse('2026-12-01T10:00:00Z');
+  assert.equal(C.fmtElapsed(0), '0:00');
+  assert.equal(C.fmtElapsed(72_000), '1:12');
+  assert.equal(C.fmtElapsed(605_000), '10:05');
+  assert.equal(C.fmtElapsed(null), '0:00');
+  const run = (o) => ({ started_at: '2026-12-01T09:58:48Z', ...o });
+  assert.equal(C.researchPhase(null), null);
+  assert.deepEqual(
+    { ...C.researchPhase(run({ status: 'running' }), r0), startedMs: undefined },
+    { state: 'running', elapsedMs: 72_000, startedMs: undefined },
+  );
+  assert.equal(C.researchPhase(run({ status: 'running', started_at: '2026-12-01T09:40:00Z' }), r0).state, 'stopped',
+    'a running row older than the stale window reads as stopped, so Find never stays locked');
+  assert.equal(C.researchPhase(run({ status: 'ok', finished_at: '2026-12-01T10:01:00Z' }), r0).elapsedMs, 132_000,
+    'a finished run is timed to its finish, not to now');
+  assert.equal(C.researchPhase(run({ status: 'error' }), r0).state, 'error');
+  assert.equal(C.researchPhase(run({ status: 'skipped' }), r0).state, 'skipped');
+  assert.equal(C.discoveryRunLine(run({ status: 'running' }), r0), 'Searching · 1:12 so far');
+  assert.ok(!/%/.test(C.discoveryRunLine(run({ status: 'running' }), r0)), 'no invented percentage while it runs');
+  assert.match(C.discoveryRunLine(run({ status: 'running', started_at: '2026-12-01T09:30:00Z' }), r0), /stopped before it finished.*Press Find creators/);
+  assert.equal(C.discoveryRunLine(run({ status: 'ok', prospects_new: 1 }), r0), 'Last search: 1 new creator.');
+  assert.equal(C.discoveryRunLine(run({ status: 'ok', prospects_new: 1200, prospects_updated: 3 }), r0), 'Last search: 1,200 new creators, 3 refreshed.');
+  assert.match(C.discoveryRunLine(run({ status: 'ok', prospects_new: 0, prospects_updated: 0 }), r0), /could not confirm any creators/);
+  assert.match(C.discoveryRunLine(run({ status: 'error', error: 'research ran out of time' }), r0), /^Last search did not finish\. This took too long/);
+  assert.equal(C.discoveryRunLine(null), '');
+  // Recently found: who arrived since this person last had the list open.
+  const seen = Date.parse('2026-12-01T08:00:00Z');
+  const pros = (id, at, other) => ({ id, created_at: at, collected_at: other || at });
+  assert.equal(C.prospectIsNew(pros('a', '2026-12-01T09:00:00Z'), seen), true);
+  assert.equal(C.prospectIsNew(pros('b', '2026-12-01T07:00:00Z'), seen), false);
+  assert.equal(C.prospectIsNew(pros('c', '2026-12-01T09:00:00Z'), null), false, 'a browser that never looked calls nothing new');
+  assert.equal(C.prospectIsNew({ collected_at: '2026-12-01T09:00:00Z' }, seen), true, 'an older row with no created_at still has a date');
+  assert.equal(C.prospectIsNew({}, seen), false, 'no date is not new');
+  assert.equal(C.newFoundCount([
+    { rows: [pros('a', '2026-12-01T09:00:00Z'), pros('a2', '2026-11-01T09:00:00Z')] },
+    { rows: [pros('b', '2026-11-30T09:00:00Z')] },
+    { rows: [pros('c', '2026-12-01T10:00:00Z')] },
+  ], seen), 2, 'one person found twice counts once');
+  assert.equal(C.newFoundCount([], seen), 0);
+  assert.equal(C.newFoundCount(null, seen), 0);
   // A run that died partway (no heartbeat for 3 minutes) never locks Find.
   const t0 = Date.parse('2026-11-24T07:20:00Z');
   assert.equal(C.liveScan({ status: 'running', heartbeat_at: '2026-11-24T07:16:00Z' }, t0).status, 'stopped', 'a dead run reads as stopped');

@@ -286,7 +286,7 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     R.eq(await lit(page), [], 'and no rolling quick pick claims to be the window');
     const label = await page.locator('#kpiSpendDelta').innerText();
     R.ok('the KPI caption names the dates, not a bucket', /\d{4}\s–\s.*\d{4}/.test(label), label);
-    R.not(await page.locator('#chartTitle').innerText(), 'last', 'the chart title does not say "last N days"');
+    R.not(await page.locator('#dailyTitle').innerText(), 'last', 'the daily table title does not say "last N days"');
     R.eq(await page.locator('#platformBody tr', { hasText: 'Meta Ads' }).locator('a.mo-next').getAttribute('href'),
       `/v2/marketing-explorer.html?start=${day(12)}&end=${day(8)}&platform=meta_ads`, 'links into Explorer keep the range');
     await page.click('.sdr-presets .bcn-btn[data-days="30"]');

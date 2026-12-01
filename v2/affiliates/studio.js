@@ -15,6 +15,7 @@ import {
   identityKeys, groupPeople, dropClosedRows, assignedProspectRow,
   customerOutreachTemplate, customerSuppressed, customerProspectRow, customerContactPath, customerNoPathReason, customerDisplayName, customerOrdersLine, customerTemplateRow,
   customerSocialView, customerScanLine, huntLine, huntProgress, LIKELY_SCORE, liveScan, scanTermsFromRead, huntCounts,
+  researchPhase, discoveryRunLine, fmtElapsed, RESEARCH_STALE_MS, prospectIsNew, newFoundCount,
   postPlatform, postStats, compactCount, clockDuration, POST_SORTS, sortPosts, offerOpen, postNeedsStats, parseSiloPeople, askSources,
 } from './studio-core.js';
 
@@ -132,7 +133,7 @@ async function deliverBatch(batchId, drafts, stamp) {
   return Object.values(links).filter((l) => l.error).length;
 }
 // AI research runs in the background; the page watches its run row.
-const RESEARCH_STALE_MS = 10 * 60_000;
+// RESEARCH_STALE_MS (studio-core.js) is how long a 'running' row is believed.
 function researchSummary(r) {
   if (r.status !== 'ok') return `Research did not finish. ${friendlySearchError(r.error)}`;
   if (!r.prospects_new && !r.prospects_updated) return 'Research finished. No creators could be confirmed this time. Try a different focus.';
@@ -141,6 +142,7 @@ function researchSummary(r) {
 function watchResearch(runId) {
   S.watching = runId;
   const until = Date.now() + RESEARCH_STALE_MS;
+  researchClock();
   const tick = async () => {
     if (S.watching !== runId) return;
     const { data } = await db.from('affiliate_discovery_runs').select('status, prospects_new, prospects_updated, error')
@@ -152,11 +154,45 @@ function watchResearch(runId) {
       setStatus(researchSummary(data), data.status === 'ok' ? 'pos' : 'neg', 10000);
       return;
     }
-    if (Date.now() > until) { S.watching = null; setStatus('Research is still running. Reload the page in a few minutes to see what it found.', 'info', 10000); return; }
-    setTimeout(tick, 15000);
+    if (Date.now() > until) {
+      // The run row still says running with nothing behind it: the page says
+      // so where the search was started, not only in a message that fades.
+      S.watching = null;
+      await reload().catch(() => {});
+      setStatus('That search stopped before it finished. Nothing was added. Press Find creators to try again.', 'neg', 12000);
+      return;
+    }
+    // Every few seconds, not every fifteen: a search that has just finished
+    // should show its result while the person is still looking at it.
+    setTimeout(tick, RESEARCH_POLL_MS);
   };
-  setTimeout(tick, 15000);
+  setTimeout(tick, RESEARCH_POLL_MS);
 }
+// What was on the Discovery list when this person last looked at it, kept
+// per person and per browser. Convenience only, so a browser that cannot
+// store it simply never marks anything new, and a first visit starts clean
+// instead of calling every creator new.
+const seenKey = () => `silo.affiliates.discoveryseen.${CO}.${me.id}`;
+function discoverySeen() {
+  try { return Number(localStorage.getItem(seenKey())) || null; } catch (_) { return null; }
+}
+function markDiscoverySeen() {
+  try { localStorage.setItem(seenKey(), String(Date.now())); } catch (_) { /* per-browser convenience only */ }
+}
+// The seconds on the running module, ticking once a second so the page is
+// visibly alive between reads. It stops by itself when the module goes.
+const RESEARCH_POLL_MS = 5000;
+let researchTimer = null;
+function researchClock() {
+  clearInterval(researchTimer);
+  researchTimer = setInterval(() => {
+    const el = $('dFindElapsed');
+    const at = Number(el?.dataset.started) || 0;
+    if (!el || !at) { clearInterval(researchTimer); researchTimer = null; return; }
+    el.textContent = fmtElapsed(Date.now() - at);
+  }, 1000);
+}
+
 
 // Creator photos and YouTube stats cost nothing to refresh, so nobody
 // presses a button for them: a manager's visit runs both in the background,
@@ -2530,6 +2566,9 @@ function readProgramForm() {
 const PROSPECT_GROUPS = { new: ['new', 'qualified'], approved: ['approved', 'invited'], archive: ['rejected', 'suppressed'], all: ['new', 'qualified', 'approved', 'invited', 'rejected', 'suppressed'] };
 const PROSPECT_OPEN = ['new', 'qualified', 'approved', 'invited'];
 const prospectInGroup = (x, g) => (!PROSPECT_GROUPS[g] || PROSPECT_GROUPS[g].includes(x.status)) && !(g === 'new' && x.source === 'applied');
+// "Recently found" is not a status: it is everybody who arrived since this
+// person last had the list open, whatever state they are in now.
+const PROSPECT_RECENT = 'recent';
 // A bulk press on people becomes their program rows: each row in the filter
 // on screen, or every row for Do not contact (which is company-wide anyway).
 function pickedProspectRows(s) {
@@ -2566,7 +2605,15 @@ function renderProspects() {
   const d = S.d;
   // Where Find creators and Add creators save (see findProgram).
   const fp = findProgram();
-  const filter = S.prospectFilter || 'new';
+  // Creators that arrived since this person last had Discovery open. The
+  // stamp is read once per page load and re-marked while they look, so the
+  // badge survives the visit and is gone on the next one.
+  if (S.discoSince === undefined) S.discoSince = discoverySeen();
+  // Only a real look counts: Records draws this list into a hidden panel.
+  if (S.tab === 'people' && S.peopleSub === 'discovery') markDiscoverySeen();
+  const since = S.discoSince;
+  const isNewRow = (x) => prospectIsNew(x, since);
+  let filter = S.prospectFilter || 'new';
   // Everybody found, in any program, once each (Blake 2026-11-24: "Discovery
   // should show all discovered no matter the program"). A card is in a
   // filter when any of their programs has them there.
@@ -2575,6 +2622,11 @@ function renderProspects() {
   // count what these leave.
   const F = (S.dFilt ||= { plat: '', prog: '', email: false, minF: 0 });
   const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));
+  // Found while nobody was looking: its own chip, first, and only while
+  // there is something behind it. Nothing new leaves no chip, so the view
+  // falls back rather than showing an empty list with no way out.
+  const newCount = newFoundCount(allPeople, since);
+  if (filter === PROSPECT_RECENT && !newCount) filter = 'new';
   const followersOf = (g) => Math.max(0, ...g.rows.map((x) => Number(followersFrom(x.evidence)?.count) || 0));
   const engagementOf = (g) => { const r = g.rows.map((x) => creatorStats(x.evidence)?.rate).filter((v) => v != null); return r.length ? Math.max(...r) : null; };
   const emailOf = (g) => g.rows.map((x) => x.contact_email).find(Boolean) || '';
@@ -2588,6 +2640,8 @@ function renderProspects() {
   // A person is archived only when none of their programs still has them in
   // open work; Do not contact archives the whole person, company-wide.
   const inGroup = (g, f) => {
+    // Recently found cuts across the statuses: it is when they arrived.
+    if (f === PROSPECT_RECENT) return g.rows.some(isNewRow);
     if (g.suppressed) return f === 'archive' || f === 'all';
     if (f === 'archive') return g.rows.some((x) => prospectInGroup(x, f)) && !g.rows.some((x) => PROSPECT_OPEN.includes(x.status));
     return g.rows.some((x) => prospectInGroup(x, f));
@@ -2665,10 +2719,20 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
     const where = f.source_url ? `${ext(f.source_url, f.kind === 'youtube' ? 'YouTube' : f.kind === 'profile' ? 'on their profile' : f.kind === 'other_page' ? 'from another page' : 'where it was stated')}${f.as_of ? ` · ${fmtDate(f.as_of)}` : ''}` : (x.source === 'csv_import' ? 'from your list' : '');
     return `${num(f.count)}${where ? `<div class="af-muted">${where}</div>` : ''}`;
   };
-  const researching = S.watching && d.runs.some((r) => r.id === S.watching);
+  // The search this tab speaks for: the run being watched, else the most
+  // recent AI search of the program Find saves into. A finished run keeps
+  // its line on the page, so the answer does not vanish with a message.
+  // Any run that looked for creators -- an AI search, a nightly one, an
+  // older provider search -- but never a CSV import, which found nothing.
+  const aiRuns = d.runs.filter((r) => r.provider !== 'import' && (!fp || r.program_id === fp.id));
+  const liveRun = (S.watching ? d.runs.find((r) => r.id === S.watching) : null) || aiRuns[0] || null;
+  const phase = researchPhase(liveRun);
+  // A run just started is watched before its row has been read back, and
+  // that is still a search in progress.
+  const researching = phase?.state === 'running' || (!!S.watching && !d.runs.some((r) => r.id === S.watching));
   // "Approved" read as a decision about the person; at this point it only
   // means they are lined up for outreach (Blake 2026-11-20).
-  const filters = [['new', 'To review'], ['approved', 'Shortlisted'], ['archive', 'Archive'], ['all', 'All']];
+  const filters = [...(newCount ? [[PROSPECT_RECENT, 'Recently found']] : []), ['new', 'To review'], ['approved', 'Shortlisted'], ['archive', 'Archive'], ['all', 'All']];
   const runs = d.runs.slice(0, 10);
   const prospectCard = (g) => {
     const x = g.x;
@@ -2695,7 +2759,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
           <div class="af-catalog-sub">${esc(sub)}</div>
           <div class="af-catalog-meta">${meta}</div>
         </div>
-        ${headPill(g)}${customerPill(x)}
+        ${g.rows.some(isNewRow) ? pill('New', 'accent') : ''}${headPill(g)}${customerPill(x)}
       </header>
       <p class="af-catalog-summary-p">${esc(evidenceSummary(x, 120))}</p>
       <div class="af-kv-line"><span class="bcn-num">${followersVal}</span> followers · <span class="bcn-num">${pct}</span> engagement</div>
@@ -2724,6 +2788,22 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
   // Find is a button on the control row; its two fields open under it. They
   // open by themselves while a search is running and when there is nobody on
   // the list yet, so the empty page still shows what to do.
+  // While a search runs: a module that cannot be mistaken for a dead page --
+  // a heading, a bar that moves, seconds that tick, and what it is doing.
+  // The bar is deliberately indeterminate: the run writes its counts only at
+  // the end, so a percentage here would be invented.
+  const findStarted = phase?.startedMs || Date.now();
+  const findLive = researching
+    ? `<div class="af-hunt-live af-find-live" id="dFindLive" role="status" aria-live="polite">
+        <div class="af-hunt-head"><strong>Finding creators…</strong><span class="af-mono"><span id="dFindElapsed" data-started="${esc(String(findStarted))}">${esc(fmtElapsed(Date.now() - findStarted))}</span> so far · usually 2–4 minutes</span></div>
+        <div class="af-pay-meter af-wait-meter"><i></i></div>
+        <div class="af-muted af-hunt-recent">Searching the web${liveRun?.query ? ` for ${esc(liveRun.query)}` : ''}, then reading each profile to check the creator is real. You can leave this page: the search keeps going, and new creators appear in this list when it is done.</div>
+      </div>`
+    : '';
+  // Not running: the last search still says how it ended, good or bad.
+  const findDone = !researching && liveRun
+    ? `<div class="af-row af-find-last"><span class="af-mono${phase.state === 'error' || phase.state === 'stopped' ? ' af-find-bad' : ''}">${esc(discoveryRunLine(liveRun))}</span></div>`
+    : '';
   const canFind = !!(MANAGE && fp);
   const findOpen = canFind && (researching || !people.length || (S.dFindOpen === undefined ? false : !!S.dFindOpen));
   const findRow = findOpen
@@ -2762,6 +2842,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
     const x = g.x;
     const st = creatorStats(x.evidence);
     const bits = [
+      g.rows.some(isNewRow) ? pill('New', 'accent') : '',
       g.suppressed || shownRow(g).status !== PROSPECT_GROUPS[filter]?.[0] ? headPill(g) : '',
       customerPill(x),
       st?.rate != null ? pill(`${(st.rate * 100).toFixed(1)}% eng`) : '',
@@ -2772,6 +2853,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
 
   $('prospectsBody').innerHTML = [
     surface('Creators', `${ctlRow}
+      ${findLive}${findDone}
       ${MANAGE && S.sel.size ? `<div class="af-row af-bulk">
         <span class="af-mono">${num(S.sel.size)} selected</span>${btn('Shortlist', 'prospect-bulk', { s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-bulk', { s: 'rejected' })}${openPrograms().length > 1 && !d.supUnknown ? openPrograms().map((y) => btn(`Add to ${y.name}`, 'prospect-bulk-assign', { to: y.id })).join('') : ''}${btn('Do not contact', 'prospect-bulk', { s: 'suppressed' }, 'surface', { confirm: true })}${btn('Clear', 'prospect-select-none')}
       </div>` : ''}
@@ -2789,8 +2871,8 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
           { left: true, h: 'Signal', sort: 'engagement', f: (g) => signalCell(g) },
           ...(showProgramCol ? [{ left: true, h: 'Program', sort: 'program', f: (g) => esc(programsOf(g)) }] : []),
           { h: '', f: (g) => actions(g) },
-        ], capped, anyFilter ? 'Nobody matches these filters.' : filter === 'new' ? 'Nobody to review. Press Find creators.' : 'Nobody here yet.', dSortSpec)
-        : itemList(capped, prospectCard, filter === 'new' ? 'Nobody to review. Press Find creators.' : 'Nobody here yet.', 'grid')}
+        ], capped, anyFilter ? 'Nobody matches these filters.' : filter === 'new' ? 'Nobody to review. Press Find creators.' : filter === PROSPECT_RECENT ? 'Nothing new since you last looked.' : 'Nobody here yet.', dSortSpec)
+        : itemList(capped, prospectCard, filter === 'new' ? 'Nobody to review. Press Find creators.' : filter === PROSPECT_RECENT ? 'Nothing new since you last looked.' : 'Nobody here yet.', 'grid')}
       ${listFoot}
       <div id="signupOut"></div>`, `${list.length} in this view · ${people.length} people`, 'afCreatorsList'),
     more('Recruiting tools', [
@@ -2800,6 +2882,9 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
       <div class="af-row" style="margin-top:8px;">${field('Type', '<select class="bcn-field" id="supKind"><option>email</option><option>domain</option><option>handle</option><option value="profile_url">profile URL</option></select>')}${field('Value', input('supVal'))}${field('Reason', '<select class="bcn-field" id="supReason"><option value="opted_out">asked not to be contacted</option><option value="bounced">bounced</option><option value="complained">complained</option><option value="competitor">competitor</option><option value="do_not_contact">do not contact</option><option value="manual">other</option></select>')}${btn('Add', 'suppression-add')}</div>`),
     ]),
   ].join('');
+  // The seconds tick while the module is on screen, whichever route got
+  // here (a press, a reload, or arriving from another tab mid-run).
+  if (researching) researchClock();
 }
 
 // ── Outreach ─────────────────────────────────────────────────────────────
@@ -5384,7 +5469,7 @@ const A = {
     const out = await invoke('affiliate-research', { action: 'research', program_id: S.programId, focus: $('rsFocus')?.value || '', count: Number(val('rsCount')) || 25 });
     S.findFocus = '';
     watchResearch(out.run_id);
-    return 'Research started. It takes a few minutes; new creators appear in Prospects when it finishes.';
+    return 'Searching. Its progress is shown on the list; it usually takes a few minutes, and new creators appear when it finishes.';
   },
   // The columns the import reads (affiliate-research importRowsToCandidates).
   'import-template': async () => {
