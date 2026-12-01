@@ -220,6 +220,26 @@ const READY = () => {
         truthy(!pills.includes('Data ready'), 'pills: ' + pills.join(','));
         truthy(pills.includes('Importing'), 'pills: ' + pills.join(','));
       });
+      // The conversation is SILO's chat, not a bespoke transcript: Ask SILO's
+      // ac-msg / ac-avatar / ac-bubble, with the answers on the composer rail.
+      // Asserted so a later edit cannot quietly drift the two apart.
+      await test('it is rendered in SILO’s chat shell, speaker by speaker', async () => {
+        const shape = await page.evaluate(() => ({
+          log: !!document.querySelector('#thread.ac-log'),
+          rail: !!document.querySelector('#chips.ac-inputbar'),
+          silo: document.querySelectorAll('.ac-msg--assistant .ac-bubble').length,
+          you: document.querySelectorAll('.ac-msg--user .ac-bubble').length,
+          avatars: [...document.querySelectorAll('.ac-msg--assistant .ac-avatar')].map((n) => n.textContent)[0],
+        }));
+        truthy(shape.log && shape.rail, JSON.stringify(shape));
+        truthy(shape.silo > 1 && shape.you > 0, JSON.stringify(shape));
+        eq(shape.avatars, 'S', 'the assistant avatar');
+      });
+      // An import that is genuinely running gets the dots; nothing else does,
+      // so a failed or empty store cannot look like one still working.
+      await test('an import in flight shows the working dots', async () => {
+        eq(await page.$$eval('.ac-typing', (ns) => ns.length), 1, 'typing indicators while importing');
+      });
       await test('the summary ticks Apps connected but not Data ready', async () => {
         const rows = await page.$$eval('.onb-sum-row', (ns) => ns.map((n) => n.textContent));
         const apps = rows.find((x) => x.includes('Apps connected'));

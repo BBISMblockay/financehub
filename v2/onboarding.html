@@ -6,27 +6,23 @@
   <title>Silo — Get set up</title>
   <link rel="stylesheet" href="beacon.css" />
   <link rel="stylesheet" href="silo-brand.css" />
+  <link rel="stylesheet" href="silo-conversation.css" />
   <style>
-    /* Two columns: the conversation, and the real control for the step it is
-       on. Tokens only -- no new CSS variables, 4px corners, Beacon spacing. */
-    .onb-wrap { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-                gap: 14px; align-items: start; }
-    @media (max-width: 1040px) { .onb-wrap { grid-template-columns: 1fr; } }
-
-    .onb-thread { display: grid; gap: 10px; }
-    .onb-turn { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; }
-    .onb-who { width: 26px; height: 26px; border-radius: 4px; display: flex; align-items: center;
-               justify-content: center; font-family: 'IBM Plex Mono', monospace; font-size: 11px;
-               font-weight: 600; border: 1px solid var(--bcn-border); color: var(--bcn-ink-3);
-               background: var(--bcn-band); }
-    .onb-turn--you .onb-who { background: var(--bcn-ink); border-color: var(--bcn-ink); color: #fff; }
-    .onb-said { font-size: 14px; line-height: 1.55; color: var(--bcn-ink); }
-    .onb-turn--you .onb-said { color: var(--bcn-ink-2); }
-    .onb-said p { margin: 0 0 6px; }
-    .onb-said p:last-child { margin-bottom: 0; }
-    .onb-said code { font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
-
-    .onb-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    /* The conversation on the left, the real control for the step it is on
+       on the right. The chat itself is silo-conversation.css (Ask SILO's
+       bubbles); only the two-column frame and the panels are page-local.
+       Tokens only -- no new CSS variables, 4px corners, Beacon spacing. */
+    .onb-wrap { flex: 1; min-height: 0; display: grid;
+                grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+                gap: 14px; align-items: stretch; padding: 12px 18px 18px; }
+    /* Stacked, the chat stops being the thing that scrolls and the page is,
+       which is the right behaviour on a phone. */
+    @media (max-width: 1040px) {
+      .onb-wrap { grid-template-columns: 1fr; align-items: start; flex: 0 0 auto; min-height: 0; }
+      .onb-wrap .ac-card { flex: 0 0 auto; }
+      .onb-wrap .ac-log { max-height: none; }
+    }
+    .onb-side { display: grid; gap: 14px; align-content: start; min-height: 0; overflow-y: auto; }
 
     /* One row per step: a mark, then the label with its evidence underneath.
        The evidence is a whole sentence often enough that a right-aligned
@@ -76,9 +72,12 @@
   <div class="silo-app" id="silo-app">
     <main class="silo-main">
       <header class="bcn-header">
-        <div>
-          <div class="bcn-header-title" id="hdrTitle">Get set up</div>
-          <div class="onb-hint" id="hdrSub">One conversation, and the real controls beside it.</div>
+        <div style="flex:1;min-width:0">
+          <div class="bcn-header-title">
+            <span style="font-family:var(--bcn-mono);font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--bcn-ink-3)">Setup</span>
+          </div>
+          <h1 id="hdrTitle">Get set up</h1>
+          <div class="bcn-header-sub bcn-header-sub--trimmed" id="hdrSub">One conversation, with the real controls alongside it.</div>
         </div>
         <div class="bcn-header-actions">
           <span class="bcn-pill bcn-pill--dark" id="progressPill">&mdash;</span>
@@ -94,24 +93,24 @@
       </section>
 
       <div class="onb-wrap" id="wrap" hidden>
-        <section class="bcn-card">
+        <section class="bcn-card ac-card">
           <div class="bcn-card-header">
             <span>Setting up <span id="coName"></span></span>
             <span class="bcn-pill" id="stepPill" hidden>&mdash;</span>
           </div>
-          <div class="bcn-card-body">
-            <div class="onb-thread" id="thread"></div>
-            <div class="onb-chips" id="chips"></div>
-          </div>
+          <!-- The conversation, in SILO's chat shell: the log scrolls, and the
+               answers sit on the composer rail where Ask SILO puts its input. -->
+          <div class="ac-log" id="thread"></div>
+          <div class="ac-inputbar" id="chips"></div>
         </section>
 
-        <div>
+        <div class="onb-side">
           <section class="bcn-card" id="panelCard">
             <div class="bcn-card-header"><span id="panelTitle">Next</span></div>
             <div class="bcn-card-body" id="panel"></div>
           </section>
 
-          <section class="bcn-card" style="margin-top:14px">
+          <section class="bcn-card">
             <div class="bcn-card-header">
               <span>Progress</span>
               <button class="bcn-btn bcn-btn--ghost" id="btnRefresh" type="button">Refresh</button>
@@ -432,7 +431,7 @@
     if (at >= 0) {
       say('First, your workspace settings. These decide what every report calls “yesterday” and which currency your numbers are in. '
         + (_state.settings?.state === 'set'
-          ? 'Yours read: ' + _state.settings.detail + '. Change them beside this if they are wrong.'
+          ? 'Yours read: ' + _state.settings.detail + '. Change them with the controls shown here if they are wrong.'
           : _state.settings?.detail || ''));
     }
     if (at > stepIndex('settings')) you(a.settings_said || 'Settings look right.');
@@ -978,17 +977,37 @@
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
+  /* Ask SILO's chat, with Ask SILO's markup: ac-msg / ac-avatar / ac-bubble.
+     Text goes in through textContent, never innerHTML -- a workspace name, a
+     shop domain and a recorded sync error all land in these bubbles, and none
+     of them is ours to trust. */
   function renderThread() {
     const host = el('thread');
+    const wasAtBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 40;
     host.textContent = '';
     for (const t of turns()) {
-      const row = node('div', 'onb-turn' + (t.who === 'you' ? ' onb-turn--you' : ''));
-      row.append(node('div', 'onb-who', t.who === 'you' ? 'YOU' : 'S'));
-      const said = node('div', 'onb-said');
-      said.append(node('p', null, t.text));
-      row.append(said);
+      const row = node('div', 'ac-msg ac-msg--' + (t.who === 'you' ? 'user' : 'assistant'));
+      row.append(node('div', 'ac-avatar', t.who === 'you' ? (email[0] || 'U').toUpperCase() : 'S'));
+      const body = node('div', null);
+      body.append(node('div', 'ac-bubble', t.text));
+      row.append(body);
       host.append(row);
     }
+    /* The dots while an import is actually running. They say "wait" without
+       inventing a percentage or an eta, and they stop the moment the derived
+       state says the sync finished, failed or came back empty. */
+    if (_state.shopify?.data === 'syncing' && _session?.status !== 'finished') {
+      const row = node('div', 'ac-msg ac-msg--assistant');
+      row.append(node('div', 'ac-avatar', 'S'));
+      const bubble = node('div', 'ac-bubble');
+      const dots = node('div', 'ac-typing');
+      dots.append(node('span'), node('span'), node('span'));
+      bubble.append(dots);
+      row.append(bubble);
+      host.append(row);
+    }
+    // Follow the conversation, unless the person has scrolled up to re-read it.
+    if (wasAtBottom) host.scrollTop = host.scrollHeight;
   }
 
   function renderChips() {
