@@ -76,8 +76,12 @@ const PO = {
 const FACTORY = { factory_name: 'Incotexco', contact_name: 'Ana', contact_email: 'ana@incotexco.test',
                   payment_terms: '30/70', shipping_terms: 'FOB Cartagena' };
 const LINES = [
-  { title_snapshot: 'Vintage Tee', sku_snapshot: 'VT-NVY', variant_title_snapshot: 'M', qty: 900 },
-  { title_snapshot: 'Field Hoodie', sku_snapshot: 'FH-CHR', variant_title_snapshot: 'L', qty: 650 },
+  { title_snapshot: 'Vintage Tee', sku_snapshot: 'VT-NVY-M', variant_title_snapshot: 'M', qty: 500,
+    upc_snapshot: '0001', product_type_snapshot: 'Tees', line_notes: 'Use the new neck label.' },
+  { title_snapshot: 'Vintage Tee', sku_snapshot: 'VT-NVY-S', variant_title_snapshot: 'S', qty: 400,
+    upc_snapshot: '0002', product_type_snapshot: 'Tees', line_notes: '--' },
+  { title_snapshot: 'Field Hoodie', sku_snapshot: 'FH-CHR', variant_title_snapshot: 'L', qty: 650,
+    upc_snapshot: '0003', product_type_snapshot: 'Fleece' },
 ];
 
 // ── the renderer ──────────────────────────────────────────────────────────
@@ -89,12 +93,14 @@ await check('a date is written the same way in every timezone', () => {
   assert.equal(fmtDate('2026-13-01'), '');
 });
 
-await check('a word too long for the column is cut, not dropped or overflowed', () => {
+await check('a word too long for the column is broken across lines, never cut off', () => {
   const font = { widthOfTextAtSize: (s, size) => s.length * size };
   assert.deepEqual(wrap(font, 'aa bb cc', 1, 5), ['aa bb', 'cc']);
-  const one = wrap(font, 'aaaaaaaaaa', 1, 4);
-  assert.equal(one.length, 1);
-  assert.ok(one[0].length <= 4, 'a long word must be cut to the column');
+  // A SKU has no spaces, and half a SKU is not something a factory can act on.
+  const long = wrap(font, 'MLB-2XL-WS26GogglesTee(Brewers)-Mens', 1, 10);
+  assert.ok(long.length > 1, 'it wraps rather than truncating');
+  assert.equal(long.join(''), 'MLB-2XL-WS26GogglesTee(Brewers)-Mens', 'every character survives');
+  assert.ok(long.every((l) => l.length <= 10), 'and each line fits the column');
 });
 
 await check('the identity block falls back the way the browser PO does', () => {
@@ -116,7 +122,7 @@ await check('the identity block falls back the way the browser PO does', () => {
   assert.equal(nothing.footer, 'Purchase Order');
 });
 
-await check('the document says what the factory needs to read', async () => {
+await check('the cover sheet is the builder\'s cover sheet', async () => {
   const fake = fakePdfLib();
   const bytes = await renderPurchaseOrder(
     { po: PO, factory: FACTORY, lines: LINES, identity: identity({ settings: { legal_name: 'Company A Inc.' } }) },
@@ -125,18 +131,40 @@ await check('the document says what the factory needs to read', async () => {
   const said = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s);
   const all = said.join(' | ');
 
-  assert.ok(said.includes('PURCHASE ORDER'));
+  // The same blocks, in the same words, as the sheet v2/po-builder.html printed.
+  assert.ok(said.includes('Purchase Order') && said.includes('PO NUMBER'), 'the masthead');
+  assert.ok(said.includes('COMPANY A INC.'), 'whose purchase order it is');
   assert.ok(said.includes('A-1150'), 'the PO name');
-  assert.ok(all.includes('Incotexco') && all.includes('ana@incotexco.test'), 'who it is for');
+  assert.ok(said.includes('FACTORY & SHIPPING') && all.includes('Incotexco'), 'who it is for');
+  assert.ok(said.includes('PO SUMMARY'), 'the summary block');
   assert.ok(all.includes('25 Nov 2026') && all.includes('22 Jan 2027'), 'its dates');
-  assert.ok(all.includes('30/70') && all.includes('FOB Cartagena'), 'its terms');
-  assert.ok(all.includes('Yes — sample before bulk'), 'that it is a new product');
-  assert.ok(all.includes('Use the new neck label.'), 'its notes');
-  assert.ok(all.includes('Vintage Tee') && all.includes('VT-NVY') && all.includes('Field Hoodie'), 'every line');
-  assert.ok(all.includes('1,550'), 'the total units, grouped');
-  assert.ok(all.includes('TOTAL  1,550 units'), 'and a total line the factory can confirm against');
+  assert.ok(said.includes('TOTAL STYLES') && said.includes('2'), 'two styles');
+  assert.ok(said.includes('TOTAL UNITS') && said.includes('1,550'), 'and the units, grouped');
+  assert.ok(said.includes('PRODUCTION REQUIREMENTS') && all.includes('New Product'), 'what kind of order');
+  assert.ok(said.includes('VENDOR NOTES') && all.includes('Use the new neck label.'), 'its notes');
   assert.equal(fake.doc.meta.title, 'A-1150');
   assert.equal(fake.doc.meta.producer, 'SILO');
+});
+
+await check('one detail page per product, its lines in size order', async () => {
+  const fake = fakePdfLib();
+  await renderPurchaseOrder(
+    { po: PO, factory: FACTORY, lines: LINES, identity: identity({}) }, fake.lib);
+  assert.equal(fake.pages.length, 3, 'a cover and one page per product');
+  const said = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s);
+
+  // Products in title order, so the hoodie's page comes before the tee's.
+  assert.ok(said.indexOf('Field Hoodie') < said.indexOf('Vintage Tee'), 'products in title order');
+  assert.ok(said.includes('FLEECE') && said.includes('TEES'), 'each page is kickered with its product type');
+  for (const h of ['UPC CODE', 'PRODUCT TITLE', 'SKU', 'VARIANT', 'QTY']) {
+    assert.equal(said.filter((s) => s === h).length, 2, `${h} must head both detail pages`);
+  }
+  for (const l of LINES) assert.ok(said.includes(l.sku_snapshot), `${l.sku_snapshot} was lost`);
+  // S before M: the sheet sorted a style's lines by size, not by SKU.
+  assert.ok(said.indexOf('VT-NVY-S') < said.indexOf('VT-NVY-M'), 'sizes in order');
+  assert.ok(said.includes('Total Units in style: ') && said.includes('900'), 'the style total');
+  assert.ok(said.includes('Use the new neck label.'), 'a line note is printed under its line');
+  assert.ok(!said.includes('--'), 'a note with neither letter nor digit is not printed to a factory');
 });
 
 await check('a PO with no factory, no notes and no lines still renders', async () => {
@@ -144,25 +172,26 @@ await check('a PO with no factory, no notes and no lines still renders', async (
   const bytes = await renderPurchaseOrder(
     { po: { po_name: 'A-2' }, factory: {}, lines: [], identity: identity({}) }, fake.lib);
   assert.ok(bytes.length > 0);
+  assert.equal(fake.pages.length, 1, 'the cover on its own');
   const all = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s).join(' | ');
   assert.ok(all.includes('A-2'));
-  assert.ok(all.includes('TOTAL  0 units'));
+  assert.ok(all.includes('0'), 'nought units, not a blank');
   assert.ok(!all.includes('undefined') && !all.includes('null'), `a missing value was printed: ${all}`);
 });
 
-await check('many lines page, and every page is numbered', async () => {
+await check('a style with more lines than a page holds carries on, headed and numbered', async () => {
   const fake = fakePdfLib();
   const many = Array.from({ length: 120 }, (_, i) => ({
-    title_snapshot: `Style ${i}`, sku_snapshot: `SKU-${i}`, variant_title_snapshot: 'M', qty: 10,
+    title_snapshot: 'One Big Style', sku_snapshot: `SKU-${i}`, variant_title_snapshot: 'M', qty: 10,
   }));
   await renderPurchaseOrder({ po: PO, factory: FACTORY, lines: many, identity: identity({}) }, fake.lib);
-  assert.ok(fake.pages.length > 1, 'it paginated');
+  assert.ok(fake.pages.length > 2, 'it paginated within the style');
   const said = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s);
-  for (let i = 1; i <= fake.pages.length; i += 1) {
-    assert.ok(said.includes(`${i} / ${fake.pages.length}`), `page ${i} has no number`);
+  assert.ok(said.filter((s) => s === 'PRODUCT TITLE').length === fake.pages.length - 1,
+    'the table header must repeat on every detail page, or a later page is a wall of unlabelled columns');
+  for (let i = 2; i <= fake.pages.length; i += 1) {
+    assert.ok(said.includes(`A-1150 · Page ${i}`), `page ${i} has no number`);
   }
-  assert.ok(said.filter((s) => s === 'PRODUCT').length > 1,
-    'the table header must repeat on each page, or a later page is a wall of unlabelled columns');
   for (const l of many) assert.ok(said.includes(l.sku_snapshot), `${l.sku_snapshot} was lost`);
 });
 

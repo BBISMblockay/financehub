@@ -173,6 +173,51 @@ const status = (page) => page.$eval('#poStatus', (el) => el.textContent);
       R.has(trkSaid, `"${RESTOCK}" added to the Pipeline — 56 expected units across 3 size lines`);
     });
     await page.close();
+    // ── 5. the PDF button downloads THE document, from po-document ─────────
+    // There is one renderer: the file the factory is emailed and the file this
+    // button saves are the same bytes, built by supabase/functions/po-document.
+    // The page must therefore ASK that function, with the person's own token,
+    // and must not rebuild a template of its own (Blake, 2026-12-01: "why not
+    // like other pdfs in po builder").
+    page = await suite.open('/v2/po-builder.html?po_id=po-496', tables(), {
+      ready: READY,
+      dialogAction: 'accept',
+      edge: { 'po-document': { status: 200, blob: '%PDF-1.7 fake', contentType: 'application/pdf' } },
+    });
+    await page.click('#btnGeneratePdf');
+    await page.waitForFunction(() => (window.__EDGE_CALLS__ || []).length > 0, null, { timeout: 8000 });
+    const pdfCall = (await page.evaluate(() => window.__EDGE_CALLS__))[0];
+    R.test('the PDF button asks po-document for THIS PO, with the caller\'s own session', () => {
+      R.eq(pdfCall.name, 'po-document');
+      R.has(pdfCall.url, 'po=po-496');
+      R.eq(pdfCall.headers.authorization, 'Bearer fake-access-token',
+        'RLS decides what the PDF may contain, so it must carry the person\'s token');
+      R.eq(pdfCall.headers.apikey, 'fake-anon-key', 'the Data API refuses a mismatched key pair');
+    });
+    const noTemplate = await page.evaluate(() => typeof window.buildVendorPdfHtml);
+    R.test('and the page carries no PDF template of its own', () => {
+      R.eq(noTemplate, 'undefined');
+    });
+    await page.close();
+
+    // A failure must say so, not save an empty file.
+    page = await suite.open('/v2/po-builder.html?po_id=po-496', tables(), {
+      ready: READY,
+      dialogAction: 'accept',
+      edge: { 'po-document': { status: 500, body: { message: 'This function cannot reach the database.' } } },
+    });
+    await page.click('#btnGeneratePdf');
+    await page.waitForFunction(() => (window.__EDGE_CALLS__ || []).length > 0, null, { timeout: 8000 });
+    await page.waitForTimeout(400);
+    const saidSo = page.__dialogs.join(' | ');
+    const btnBack = await page.$eval('#btnGeneratePdf', (el) => ({ text: el.textContent, off: el.disabled }));
+    R.test('a refused build is reported, and the button comes back', () => {
+      R.has(saidSo, 'This function cannot reach the database.');
+      R.eq(btnBack.off, false);
+      R.ok('the button is not stuck on "Building…"', !/Building/.test(btnBack.text), btnBack.text);
+    });
+    await page.close();
+
   } catch (e) {
     R.ok('suite ran to completion', false, e && e.stack);
   } finally {

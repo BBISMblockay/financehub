@@ -146,7 +146,7 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
     const safe = async (path) => { try { return await rest(fetchImpl, env, path, auth, apiKey); } catch { return []; } };
 
     const [lines, factories, settings, entities] = await Promise.all([
-      safe(`po_lines?select=title_snapshot,sku_snapshot,variant_title_snapshot,qty&po_header_id=eq.${po.id}&order=qty.desc&limit=400`),
+      safe(`po_lines?select=title_snapshot,sku_snapshot,variant_title_snapshot,upc_snapshot,product_type_snapshot,line_notes,qty&po_header_id=eq.${po.id}&limit=2000`),
       po.factory_id
         ? safe(`factories?select=factory_name,contact_name,contact_email,payment_terms,shipping_terms&id=eq.${po.factory_id}&limit=1`)
         : Promise.resolve([]),
