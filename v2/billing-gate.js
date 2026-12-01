@@ -34,6 +34,10 @@ const OPEN_WHILE_LOCKED = new Set([
   'billing.html',
   'company-picker.html',
   'company-onboarding.html',
+  // The guided setup conversation. Onboarding is never walled: a workspace
+  // whose trial lapsed mid-setup has to be able to finish setting up, and the
+  // page's own billing step is what sends somebody to Billing deliberately.
+  'onboarding.html',
   'launch-calendar-guide.html',
 ]);
 

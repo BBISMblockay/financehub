@@ -11908,3 +11908,52 @@ select 'Notification bell' as check_name,
    then 'CRITICAL: the notification feed hardcodes a timezone'
   else 'ok' end as status;
 -- End notification bell checks.
+
+-- =============================================================================
+-- Conversational onboarding pilot (20261201233000)
+-- =============================================================================
+-- In the order it would hurt:
+--  * a browser grant for anon, or a policy that is not scoped to BOTH the
+--    active company and the caller, discloses one owner's setup progress --
+--    and the first dashboard they made -- to somebody else;
+--  * onboarding_first_dashboard() must stay SECURITY INVOKER. Definer would
+--    let it insert a dashboard into a workspace the caller cannot write to,
+--    which is the tenant boundary, not a nicety;
+--  * the conditional claim (`first_dashboard_id is null`) is the whole of the
+--    retry-safety: without it a double click, a refresh or a second tab makes
+--    a second dashboard, and the session then names only one of them;
+--  * the unique index is what makes the page's insert idempotent, so a
+--    refresh during setup cannot start a second conversation.
+select 'Onboarding pilot storage' as check_name,
+ case when to_regclass('public.onboarding_sessions') is null
+   or to_regprocedure('public.onboarding_first_dashboard(text,text,uuid,jsonb,jsonb)') is null
+  then 'MISSING: run 20261201233000_onboarding_sessions.sql'
+ when not (select relrowsecurity from pg_class where oid = to_regclass('public.onboarding_sessions'))
+  then 'CRITICAL: RLS is off on onboarding_sessions -- every tenant can read every other owner''s setup'
+ when has_table_privilege('anon', to_regclass('public.onboarding_sessions'), 'SELECT')
+  then 'CRITICAL: anon holds a grant on onboarding_sessions'
+ when exists (
+   select 1 from pg_policy p
+   where p.polrelid = to_regclass('public.onboarding_sessions')
+     and (coalesce(pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)) !~ 'active_company_id'
+       or coalesce(pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)) !~ 'auth\.uid'))
+  then 'CRITICAL: an onboarding_sessions policy is not scoped to both the active company and the caller'
+ when (select prosecdef from pg_proc where oid = to_regprocedure('public.onboarding_first_dashboard(text,text,uuid,jsonb,jsonb)'))
+  then 'CRITICAL: onboarding_first_dashboard() is SECURITY DEFINER -- it could write a dashboard into a workspace the caller cannot'
+ when pg_get_functiondef(to_regprocedure('public.onboarding_first_dashboard(text,text,uuid,jsonb,jsonb)'))
+        !~ 'first_dashboard_id is null'
+  then 'CRITICAL: the first-dashboard claim is no longer conditional -- a double click or a refresh makes a second dashboard'
+ when not exists (
+   select 1 from pg_index i
+   where i.indrelid = to_regclass('public.onboarding_sessions') and i.indisunique
+     and (select array_agg(a.attname order by a.attname) from pg_attribute a
+           where a.attrelid = i.indrelid and a.attnum = any(i.indkey))
+         = array['company_entity_id', 'user_id'])
+  then 'BROKEN: onboarding_sessions has no unique (company_entity_id, user_id) -- a refresh can start a second conversation'
+ when not exists (
+   select 1 from pg_trigger t
+   where t.tgrelid = to_regclass('public.onboarding_sessions')
+     and not t.tgisinternal
+     and pg_get_triggerdef(t.oid) ~ 'stamp_company_entity_id')
+  then 'BROKEN: onboarding_sessions is missing the company stamp trigger (attach_stamp_company_entity_id_triggers)'
+ else 'ok' end as status;
