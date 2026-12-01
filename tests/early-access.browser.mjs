@@ -100,6 +100,12 @@ async function fixture({ session = null, reducedMotion = 'no-preference', unavai
     // Only pre-existing public typography and Tailwind may use live GETs.
     // Every SILO host, SDK, data call and video is a fixture; APIs cannot escape.
     if (['fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.tailwindcss.com'].includes(url.hostname)) return route.continue();
+    // Google Tag Manager rides on every public page; its container is a local
+    // stub so no tag is fetched and the suite stays offline.
+    if (url.hostname === 'www.googletagmanager.com') {
+      record.fixture = true;
+      return route.fulfill({ contentType: 'text/javascript', body: '/* GTM container fixture */' });
+    }
     if (!['get-silo.com', 'silo-baseballism.com'].includes(url.hostname)) {
       failures.push('Unexpected external request: ' + url.origin + url.pathname);
       return route.abort();
@@ -117,7 +123,7 @@ async function fixture({ session = null, reducedMotion = 'no-preference', unavai
     const relative = url.pathname.slice(1);
     const allowed = [PAGE, 'pages/login.html', 'pages/mfa.js', 'v2/beacon.css', 'v2/silo-brand.css',
       'legal/privacy.html', 'assets/landing/early-access.js', P.css,
-      'assets/landing/redo-welcome-motion.js'];
+      'assets/landing/redo-welcome-motion.js', 'assets/analytics/gtm.js'];
     if (!allowed.includes(relative) && !/^assets\/landing\/silo-hero(?:-1080)?\.(webp|jpg)$/.test(relative)
       && !/^assets\/landing\/redo-demo-(?:chart|dashboard|ask-silo)\.png$/.test(relative)
       && !/^assets\/landing\/redo-demo-(?:returns-marketing|marketing)\.jpg$/.test(relative)) {
