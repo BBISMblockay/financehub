@@ -48,6 +48,11 @@ async function fixture({ session = null, unavailable = false } = {}) {
       return route.fulfill({ contentType: 'text/javascript', body: url.pathname.endsWith('/+esm') ? sdk + '\nexport {createClient};' : sdk + '\nwindow.supabase = {createClient};' });
     }
     if (['fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.tailwindcss.com'].includes(url.hostname)) return route.continue();
+    // The public pages load Google Tag Manager (assets/analytics/gtm.js). Serve the
+    // container from a local stub so the suite stays offline and tag-free.
+    if (url.hostname === 'www.googletagmanager.com') {
+      return route.fulfill({ contentType: 'text/javascript', body: '/* GTM container fixture */' });
+    }
     if (!['get-silo.com', 'silo-baseballism.com'].includes(url.hostname)) {
       failures.push('Unexpected external request: ' + url.origin + url.pathname);
       return route.abort();
@@ -61,7 +66,7 @@ async function fixture({ session = null, unavailable = false } = {}) {
     }
     const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const filePath = path.join(root, relative);
-    const allowedPrefix = /^(index\.html|pages\/|v2\/|assets\/(landing\/|landing-v2\/|silo-icon|brands\/)|legal\/)/;
+    const allowedPrefix = /^(index\.html|pages\/|v2\/|assets\/(landing\/|landing-v2\/|analytics\/|silo-icon|brands\/)|legal\/)/;
     if (!allowedPrefix.test(relative) && !/^assets\/landing\/silo-hero(?:-1080)?\.(webp|jpg)$/.test(relative)) {
       failures.push('Unexpected fixture path: ' + relative);
       return route.abort();

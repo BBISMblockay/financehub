@@ -22,7 +22,9 @@ test('home and shared config retain their explicit baselines', () => {
     // Deliberately changed 2026-11-13: get-silo.com index uses the early-access landing (like
     // redo-welcome/demo) and the public intake form instead of the invitation-only onboarding link.
     // Auth router (#router, data-mode script, signed-in redirect) is unchanged in purpose.
-    'index.html': '83b0b5873dacdaeecb93044c93971081e0c9873da9be66d321ce7a60474ebf6b',
+    // Deliberately changed 2026-12-01: Google Tag Manager (container GTM-WH625M86) on the
+    // public pages, loaded from /assets/analytics/gtm.js. The app stays untagged.
+    'index.html': 'e9dccc505ec1a2e31bf24b91eb47a72d4f9d569bb634a05d7ebd9b44b7965c5f',
     // Deliberately changed 2026-10-14: MFA_ENROLLMENT_OPEN opens two-step login setup.
     // Deliberately changed 2026-11-13: COMPANY_CACHE_VERSION, so a tab holding a company
     // cached before entities.meta started driving the sidebar re-reads it once.
