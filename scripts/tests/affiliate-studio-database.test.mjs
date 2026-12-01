@@ -327,6 +327,10 @@ const files = {
   reviewfixes: '20261124000000_affiliate_scope_and_outreach_fixes.sql',
   // A live membership closes that person's open outreach (20261124140000).
   closejoin: '20261124140000_affiliate_outreach_close_when_joined.sql',
+  // Drift gaps, and a PayPal payment that came back AFTER it succeeded
+  // (20261201214000). It redefines affiliate_payout_send_record, so it is the
+  // live body: every mutation of that function has to reach this file too.
+  returns: '20261201214000_close_drift_gaps_and_payout_returns.sql',
 };
 const sql = {};
 for (const [k, f] of Object.entries(files)) {
@@ -655,9 +659,9 @@ switch (MUT) {
     mutateLive(['paypal', 'recheck'], `     and state in ('unknown','sent','unclaimed','paid')`,
       `     and state in ('sent','unclaimed','paid')`); break;
   case 'unclaimedpaid':
-    mutate('paypal', `  if p_state <> 'paid' then`, `  if p_state not in ('paid','unclaimed') then`); break;
+    mutateLive(['paypal', 'returns'], `  if p_state <> 'paid' then`, `  if p_state not in ('paid','unclaimed') then`); break;
   case 'terminalrewrite':
-    mutate('paypal', `  if v_send.state in ('paid','returned','refused') and p_state <> v_send.state then`,
+    mutateLive(['paypal', 'returns'], `  if v_send.state in ('paid','returned','refused') and p_state <> v_send.state then`,
       '  if false then'); break;
   case 'sendtenant':
     mutateLive(['paypal', 'recheck'], `  if p_company is null or v_payout.company_entity_id is distinct from p_company then
@@ -668,13 +672,25 @@ switch (MUT) {
     mutate('paypal', `  perform public.affiliate_lock_program_money(
     (select program_id from public.affiliate_payouts where id = p_payout));`, '  -- lock removed'); break;
   case 'sandboxpaid':
-    mutate('paypal', `  if v_send.environment <> 'live' then
+    mutateLive(['paypal', 'returns'], `  if v_send.environment <> 'live' then
     return;
   end if;`, '  -- sandbox settles too'); break;
   case 'sandboxblock':
     mutateLive(['paypal', 'recheck'], "     and (environment = 'live' or environment = p_environment)", '     and true'); break;
   case 'recordlock':
-    mutate('paypal', 'where id = p_send for update;', 'where id = p_send;'); break;
+    mutateLive(['paypal', 'returns'], 'where id = p_send for update;', 'where id = p_send;'); break;
+  // ── 20261201214000: a payment that came back after it succeeded ─────────
+  // The attempt is paid and PayPal now says RETURNED. Refusing that (what the
+  // function did before) leaves SILO showing an affiliate as paid with the
+  // money back in the sender's balance.
+  case 'returnedstuck':
+    mutate('returns', `    if v_send.state = 'paid' and p_state = 'returned' then
+      v_came_back := true;
+    else`, '    if false then\n      v_came_back := true;\n    else'); break;
+  // A return says something about THIS attempt's payment and nothing about a
+  // payment somebody else made on the same payout.
+  case 'returnedunpaysany':
+    mutate('returns', `       and position(v_send.sender_batch_id in coalesce(v_payout.paid_evidence, '')) > 0`, ''); break;
   case 'voidinflight':
     mutate('paypal', `  select state into v_open
     from public.affiliate_payout_sends
@@ -691,7 +707,7 @@ switch (MUT) {
 
 // Each is applied TWICE, which is what pins every migration here as
 // idempotent -- `create index if not exists` included.
-for (const k of ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin']) {
+for (const k of ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns']) {
   await db.exec(sql[k]);
   await db.exec(sql[k]);
 }
@@ -1931,9 +1947,59 @@ await check('L6 a sandbox payment settles nothing, and a live one is the provide
   assert.equal(p.marked_paid_by, U.finA);
 
   // A later poll must not rewrite a fact. This is how a paid payout would
-  // otherwise quietly become unpaid.
-  await assert.rejects(db.query('select affiliate_payout_send_record($1, $2)', [live.send_id, 'returned']),
-    /already paid and cannot become returned/);
+  // otherwise quietly become unpaid: a PENDING arriving after the SUCCESS it
+  // crossed in flight.
+  for (const stale of ['sent', 'unclaimed', 'unknown', 'refused']) {
+    await assert.rejects(db.query('select affiliate_payout_send_record($1, $2)', [live.send_id, stale]),
+      /already paid and cannot become/, `a stale ${stale} poll cannot reopen a paid attempt`);
+  }
+  assert.equal((await one('select status from affiliate_payouts where id = $1', [payPayout])).status,
+    'marked_paid', 'and none of them touched the payout');
+
+  // RETURNED is the one answer that is NEW INFORMATION rather than a stale
+  // read: PayPal returns an unclaimed payment after 30 days, and a payment can
+  // be reversed. Refusing it (which is what this did until 20261201214000)
+  // left SILO showing the affiliate as paid with the money back in the
+  // company's PayPal balance, and nothing in the product able to say so.
+  await db.query('select affiliate_payout_send_record($1, $2, $3, $4, $5)',
+    [live.send_id, 'returned', 'BATCH2', 'ITEM2', 'RETURNED']);
+  const back = await one('select * from affiliate_payouts where id = $1', [payPayout]);
+  assert.equal(back.status, 'approved', 'the payout is no longer paid, and is payable again');
+  assert.equal(back.marked_paid_at, null);
+  assert.equal(back.marked_paid_by, null);
+  assert.equal(back.external_reference, null);
+  assert.equal(back.paid_evidence, null, 'the evidence of a payment that came back is not evidence');
+  assert.match(back.note, /PayPal returned this payment/, 'and the payout says what happened');
+  assert.equal((await one('select state from affiliate_payout_sends where id = $1', [live.send_id])).state,
+    'returned');
+  assert.ok(Number((await one(
+    `select coalesce(sum(unclaimed_cents), 0) as c from affiliate_balances_v where affiliate_id = $1`,
+    [payAff])).c) >= 0, 'the balance view still answers');
+  // Once returned, it stays returned: the return is terminal in its turn.
+  await assert.rejects(db.query('select affiliate_payout_send_record($1, $2)', [live.send_id, 'paid']),
+    /already returned and cannot become paid/);
+
+  // A return says something about THIS attempt and nothing about a payment
+  // somebody else, or some other attempt, made on the same payout.
+  await asSuper();
+  const other = (await one(`insert into affiliate_payouts
+      (company_entity_id, program_id, affiliate_id, currency, amount_cents, method, status, approved_by, approved_at)
+    values ($1, $2, $3, 'USD', 600, 'paypal_payouts', 'approved', $4, now()) returning id`, [A, payProg, payAff, U.finA])).id;
+  await db.exec('set role service_role');
+  const first = (await one('select affiliate_payout_send_claim($1, $2, $3, $4, $5) as r', [other, A, 'live', U.finA, 'fp-live-app'])).r;
+  await db.query('select affiliate_payout_send_record($1, $2, $3, $4, $5, null, null, null, $6)',
+    [first.send_id, 'paid', 'BATCH9', 'ITEM9', 'SUCCESS', U.finA]);
+  // A second attempt on the same payout, recorded paid and then returned: the
+  // payout was paid by the FIRST one, so it must stay paid.
+  const second = (await one(`insert into affiliate_payout_sends
+      (company_entity_id, payout_id, attempt, state, environment, request_id, sender_batch_id,
+       payout_email, amount_cents, currency, created_by, connection_fingerprint)
+    values ($1, $2, 99, 'paid', 'live', 'req-rogue', 'batch-rogue', 'pat@creator.invalid', 600, 'USD', $3, 'fp-live-app')
+    returning id`, [A, other, U.finA])).id;
+  await db.query('select affiliate_payout_send_record($1, $2, null, null, $3)', [second, 'returned', 'RETURNED']);
+  const stillPaid = await one('select * from affiliate_payouts where id = $1', [other]);
+  assert.equal(stillPaid.status, 'marked_paid', 'another attempt coming back does not unpay this payment');
+  assert.equal(stillPaid.external_reference, 'ITEM9');
 
   // A live attempt blocks everything, sandbox included: real money is in
   // flight and nothing else may touch the payout.
