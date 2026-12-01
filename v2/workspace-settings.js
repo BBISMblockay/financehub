@@ -149,6 +149,14 @@
     if (field && !field.disabled) { try { field.focus(); } catch (_) { /* not focusable */ } }
   }
 
+  window.SiloSettingsRows = { refresh, close, paint };
+
+  // The strip is also loaded into bare vm contexts by scripts/tests, whose
+  // document is a stub with no event API. Nothing below is needed to expose
+  // the helper, so a missing addEventListener must not take the file down
+  // with it -- that would break the tab strip itself.
+  if (typeof document.addEventListener !== 'function') return;
+
   document.addEventListener('click', (ev) => {
     const btn = ev.target.closest('[data-ws-edit]');
     if (!btn) return;
@@ -173,6 +181,4 @@
   });
 
   document.addEventListener('DOMContentLoaded', () => refresh());
-
-  window.SiloSettingsRows = { refresh, close, paint };
 })();

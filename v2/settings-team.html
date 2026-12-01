@@ -200,7 +200,10 @@
 
   function openDrawer(key) {
     const pane = document.querySelector(`.ws-pane[data-pane="${CSS.escape(key)}"]`);
-    if (!pane) return;
+    // The person this pane belonged to can be gone by the time we reopen it --
+    // removing somebody re-renders the list. Close rather than leave an empty
+    // drawer standing over the page.
+    if (!pane) { closeDrawer(); return; }
     for (const n of document.querySelectorAll('.ws-pane')) n.hidden = n !== pane;
     pane.hidden = false;
     _openPane = key;

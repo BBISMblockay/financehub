@@ -204,7 +204,10 @@
         ? `<button type="button" class="ws-link" data-ws-edit>Edit</button>
            <button class="bcn-btn bcn-btn--primary" data-save="${p.key}">Save</button>`
         : '';
-      return `<div class="ws-row" data-ws-row data-ws-empty="${esc(empty)}">
+      // Only an editable row gets data-ws-row: the helper paints a row's
+      // read-out FROM its field, and a read-only row has no field -- it would
+      // paint the fallback over the address we just wrote.
+      return `<div class="ws-row"${_canEdit ? ` data-ws-row data-ws-empty="${esc(empty)}"` : ''}>
         <div class="ws-k">${esc(p.label)}<span class="ws-you">${esc(p.hint)}</span></div>
         <div class="ws-v"><span class="ws-v-read">${_canEdit ? '' : esc(set || empty)}</span>${edit}</div>
         <div class="ws-e">${action}</div></div>`;
