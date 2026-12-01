@@ -117,7 +117,9 @@ function show(open, which) { seg(open, which); if (which === 'apply' && open) ap
     $('foot').textContent = `Run by ${info.brand}.`;
   } else {
     $('hero').innerHTML = `<div class="ap-mark"></div><div><p class="ap-kicker">Partner portal</p><h1>Welcome back</h1></div><div class="ap-foot"></div>`;
-    if (company && program) $('foot').textContent = 'This program is not taking applications right now.';
+    // Closed applications stop NEW applicants, never a partner who already
+    // has an account: the sign-in box below is the way in either way, so say so.
+    if (company && program) $('foot').textContent = 'New applications are closed right now. Partners can still sign in above.';
   }
   show(info.open, info.open && qp.get('m') !== 'signin' ? 'apply' : 'signin');
 })();
