@@ -626,12 +626,14 @@ jobs:
 
       # Shared Shopify auth rules and their wiring. Mutations:
       # SHOPIFY_AUTH_MUTATION=disabled-admin | no-refresh | redact-anyway | any-domain
+      #                      | always-public-app | exchange-not-expiring
       - name: Shopify authorization (client credentials, public app, privacy webhooks)
         run: node scripts/tests/shopify-auth.test.mjs
       - name: The Shopify auth guards, removed, must break it
         run: |
           set -u
-          for m in disabled-admin no-refresh redact-anyway any-domain; do
+          for m in disabled-admin no-refresh redact-anyway any-domain \
+                   always-public-app exchange-not-expiring; do
             if SHOPIFY_AUTH_MUTATION="$m" node scripts/tests/shopify-auth.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

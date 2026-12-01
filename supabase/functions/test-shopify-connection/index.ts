@@ -7,6 +7,19 @@ import {
 } from './shopify-scopes.ts';
 import { ensureShopifyAccessToken, hasFullOrderHistory, normalizeShopDomain, ShopifyTokenError } from './shopify-auth-lib.mjs';
 
+// Both apps' credentials. A refresh is signed by the app that ISSUED the
+// token, so a legacy-app connection needs the legacy pair; passing only the
+// public one is why a migrated legacy store would fail to refresh.
+function shopifyAppEnv() {
+  return {
+    SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '',
+    SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '',
+    SHOPIFY_CLIENT_ID: Deno.env.get('SHOPIFY_CLIENT_ID') ?? '',
+    SHOPIFY_CLIENT_SECRET: Deno.env.get('SHOPIFY_CLIENT_SECRET') ?? '',
+  };
+}
+
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -106,7 +119,7 @@ Deno.serve(async (req) => {
         });
       }
       try {
-        access_token = await ensureShopifyAccessToken(admin, conn, { env: { SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '', SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '' } }) ?? '';
+        access_token = await ensureShopifyAccessToken(admin, conn, { env: shopifyAppEnv() }) ?? '';
       } catch (err) {
         const message = err instanceof ShopifyTokenError ? err.message : String(err);
         return new Response(JSON.stringify({ ok: false, error: message }), {

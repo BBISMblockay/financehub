@@ -17,6 +17,14 @@ Per-table rules for what the syncs write: `docs/agents/database.md`.
   in the workflow header: `plaid-sync.yml`, `on-deck-prepare.yml` and `seo-serp-sync.yml` (whose extra
   slots are redundant catch-ups by construction, while two overlapping runs would pay DataForSEO twice).
 - **Never schedule the Shopify sync before 08:00 UTC** (still the previous Pacific day).
+- **A Shopify token refresh is signed by the app that ISSUED it.** `connection.oauth_app` picks the pair
+  (`public` -> `SHOPIFY_PUBLIC_CLIENT_ID/_SECRET`, absent or anything else -> `SHOPIFY_CLIENT_ID/_SECRET`).
+  Every workflow and edge function that reads a Shopify token must carry BOTH pairs, or a migrated store's
+  refresh is refused by Shopify and its sync dies an hour later. `scripts/shopify-migrate-offline-tokens.mjs`
+  trades a non-expiring token for an expiring one (Shopify refuses non-expiring from 2027-04-01); it is
+  dry-run unless `--confirm`, and it refuses any connection whose issuing app's credentials are absent --
+  the exchange PERMANENTLY invalidates the old token, so migrating a store that cannot then refresh is
+  unrecoverable short of a reinstall. Shopify repeats the response for seven days if the write is lost.
 - Scripts that reason in Pacific do so as a westernmost BOUND. A zone west of Pacific breaks
   `tests/business-timezone-westmost.test.mjs` on purpose.
 - Shopify's Admin API exposes only CURRENT inventory. A missed snapshot is unrecoverable.

@@ -262,6 +262,53 @@ export async function exchangeOAuthCode({ shop, clientId, clientSecret, code, fe
   return readTokenResponse(res, { clientSecret, now, what: 'exchange the authorization code' });
 }
 
+/**
+ * Swap a NON-EXPIRING offline token for an expiring one, server to server.
+ *
+ * Shopify's migration path for tokens already issued
+ * (shopify.dev/docs/apps/build/authentication-authorization/
+ *  migrate-to-expiring-offline-access-tokens, "Migrate all installations at
+ * once"). No merchant, no reinstall, no user session: the old token is the
+ * subject of the exchange.
+ *
+ * TWO THINGS MAKE THIS DANGEROUS, and both are why nothing calls it on a
+ * schedule:
+ *   1. The swap is PERMANENT. Shopify's words: migration "permanently
+ *      invalidates the old token for GraphQL Admin API and REST Admin API
+ *      requests". If the new pair is not stored, the store is dead until it
+ *      reinstalls.
+ *   2. The new token lasts an hour, so EVERY consumer of that connection must
+ *      be able to refresh it -- which means the issuing app's client id and
+ *      secret have to be configured wherever the connection is read, not just
+ *      where it was migrated. scripts/shopify-migrate-offline-tokens.mjs
+ *      refuses to run until that is true.
+ *
+ * Shopify keeps the old token usable as the subject of a REPEAT of the same
+ * exchange for seven days, which is the recovery path for a lost response.
+ */
+export async function exchangeNonExpiringOfflineToken({ shop, clientId, clientSecret, token, fetchImpl = fetch, now = Date.now() }) {
+  const domain = normalizeShopDomain(shop);
+  if (!domain) throw new ShopifyTokenError('Not a myshopify.com domain');
+  if (!clientId || !clientSecret) throw new ShopifyTokenError('Client ID and client secret are both required');
+  if (!token) throw new ShopifyTokenError('No non-expiring token to exchange');
+  const res = await fetchImpl(`https://${domain}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      client_id: clientId,
+      client_secret: clientSecret,
+      subject_token: token,
+      subject_token_type: 'urn:shopify:params:oauth:token-type:offline-access-token',
+      requested_token_type: 'urn:shopify:params:oauth:token-type:offline-access-token',
+      // Without this the exchange returns ANOTHER non-expiring token, which
+      // is the one outcome that makes the whole call pointless.
+      expiring: '1',
+    }).toString(),
+  });
+  return readTokenResponse(res, { clientSecret, now, what: 'exchange the non-expiring token' });
+}
+
 /** Trade a refresh token for a new access token. Shopify rotates the refresh
  *  token on every use, so the response's refresh token must be stored too. */
 export async function refreshOAuthToken({ shop, clientId, clientSecret, refreshToken, fetchImpl = fetch, now = Date.now() }) {
@@ -363,16 +410,28 @@ export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = 
   if (!tokenNeedsRefresh(connection, now)) return connection?.access_token ?? null;
 
   if (connection.auth_method === 'oauth') {
-    const clientId = String(env?.SHOPIFY_PUBLIC_CLIENT_ID ?? '').trim();
-    const clientSecret = String(env?.SHOPIFY_PUBLIC_CLIENT_SECRET ?? '').trim();
-    if (!clientId || !clientSecret) {
-      // Fail loudly. Falling through to the client-credentials branch would
-      // report "no stored app credentials" and send someone to reconnect a
-      // connection that is fine; the missing thing is a server secret.
-      throw new ShopifyTokenError('This store\'s token needs refreshing, but the public app credentials are not configured on the server.');
+    // THE ISSUING APP'S credentials, not the public app's. A refresh is signed
+    // by the app that granted the token, so a legacy-app connection refreshed
+    // with the public app's secret is refused by Shopify -- and `oauth_app`
+    // null means a flow started before that column existed, which is legacy.
+    const which = connection.oauth_app === 'public' ? 'public' : 'legacy';
+    const creds = appCredentials(env, which);
+    if (!creds) {
+      // Fail loudly, naming the app. Falling through to the client-credentials
+      // branch would report "no stored app credentials" and send someone to
+      // reconnect a connection that is fine; the missing thing is a server
+      // secret, and WHICH secret is the whole answer.
+      throw new ShopifyTokenError(
+        `This store's token needs refreshing, but the ${which} app's credentials are not configured on the server `
+        + `(${which === 'public' ? 'SHOPIFY_PUBLIC_CLIENT_ID / SHOPIFY_PUBLIC_CLIENT_SECRET' : 'SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET'}).`);
     }
     const minted = await refreshOAuthToken({
-      shop: connection.shop_domain, clientId, clientSecret, refreshToken: connection.refresh_token, fetchImpl, now,
+      shop: connection.shop_domain,
+      clientId: creds.clientId,
+      clientSecret: creds.clientSecret,
+      refreshToken: connection.refresh_token,
+      fetchImpl,
+      now,
     });
     const patch = {
       access_token: minted.accessToken,
