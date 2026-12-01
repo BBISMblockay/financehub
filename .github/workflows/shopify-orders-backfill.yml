@@ -42,6 +42,14 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      # The Shopify apps' credentials, so a connection holding an EXPIRING
+      # offline token can renew it mid-run. Unset secrets arrive as empty
+      # strings and nothing reads them until a connection actually carries a
+      # refresh token, so adding these changes no behaviour today.
+      SHOPIFY_PUBLIC_CLIENT_ID: ${{ secrets.SHOPIFY_PUBLIC_CLIENT_ID }}
+      SHOPIFY_PUBLIC_CLIENT_SECRET: ${{ secrets.SHOPIFY_PUBLIC_CLIENT_SECRET }}
+      SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+      SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
       BACKFILL_DAYS: ${{ github.event.inputs.backfill_days || '' }}
       BACKFILL_START: ${{ github.event.inputs.start_date || '' }}
       BACKFILL_END: ${{ github.event.inputs.end_date || '' }}
