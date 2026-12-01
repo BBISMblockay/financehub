@@ -3182,6 +3182,19 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
+      - name: Notification bell database (real PostgreSQL)
+        run: node scripts/tests/notification-bell-database.test.mjs
+      - name: The notification bell's guards, removed, must break it
+        run: |
+          set -u
+          for m in noidem selfnotify leakexec hardfail lifetimeuq noassignee; do
+            if BELL_DB_MUTATION="$m" node scripts/tests/notification-bell-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
       - name: Affiliate view as rep database (real PostgreSQL)
         run: node scripts/tests/affiliate-view-as-rep-database.test.mjs
       - name: The view-as-rep guards, removed, must break it

@@ -459,7 +459,9 @@
     const { count } = bellEls();
     if (!db || !count || bellState.broken) return;
     try {
-      const { data, error } = await db.rpc('silo_notification_counts');
+      // Always an args object: a bare rpc() leaves `args` undefined, which
+      // some test doubles record and then read through.
+      const { data, error } = await db.rpc('silo_notification_counts', {});
       if (error) throw error;
       const row = Array.isArray(data) ? data[0] : data;
       bellState.counts = row || { mine: 0, department: 0, department_label: null };
