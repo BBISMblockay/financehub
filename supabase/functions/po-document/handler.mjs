@@ -44,11 +44,20 @@ async function sha256Hex(text, cryptoImpl) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** One PostgREST GET. `auth` is the whole Authorization header value. */
-async function rest(fetchImpl, env, path, auth) {
+/** One PostgREST GET. `auth` is the whole Authorization header value.
+ *
+ * THE apikey MUST MATCH THE BEARER. Sending the public key as `apikey`
+ * beside a service-role bearer is refused by the Data API with a 401 before
+ * anything reaches Postgres -- which is exactly what happened on production
+ * 2026-12-01: every document link came back `502 lookup_failed` and no query
+ * was ever logged. Every other function in this repo pairs them (the
+ * supabase-js client does it for you), so this one does too: the service key
+ * for the token path, the public key for a person's own session, which is
+ * what the browser itself sends. */
+async function rest(fetchImpl, env, path, auth, apiKey) {
   const res = await fetchImpl(`${env.SUPABASE_URL}/rest/v1/${path}`, {
     headers: {
-      apikey: env.SUPABASE_ANON_KEY,
+      apikey: apiKey || env.SUPABASE_ANON_KEY,
       authorization: auth,
       accept: 'application/json',
     },
@@ -79,6 +88,7 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
 
     let poId = null;
     let auth = null;          // the Authorization used for the PO reads
+    let apiKey = null;        // the apikey that goes WITH it -- never the other one
     let filename = 'purchase-order.pdf';
 
     if (token) {
@@ -89,8 +99,11 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
       try {
         rows = await rest(fetchImpl, env,
           `po_vendor_emails?select=po_header_id,status,doc_token_expires_at&doc_token_hash=eq.${hash}&limit=1`,
-          serviceAuth);
-      } catch {
+          serviceAuth, env.SUPABASE_SERVICE_ROLE_KEY);
+      } catch (err) {
+        if (err.status === 401 || err.status === 403) {
+          return fail(500, 'not_configured', 'This function cannot reach the database. Tell whoever runs SILO.');
+        }
         return fail(502, 'lookup_failed', 'Could not check that link.');
       }
       const row = rows[0];
@@ -100,6 +113,7 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
       }
       poId = row.po_header_id;
       auth = serviceAuth;
+      apiKey = env.SUPABASE_SERVICE_ROLE_KEY;
     } else {
       const header = req.headers.get('authorization') || '';
       if (!/^Bearer\s+\S+/i.test(header)) {
@@ -108,6 +122,7 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
       if (!isUuid(wanted)) return fail(400, 'po_required', 'Name the purchase order with ?po=<id>.');
       poId = wanted;
       auth = header;
+      apiKey = env.SUPABASE_ANON_KEY;
     }
 
     // The PO itself. On the signed-in path this is the read that RLS judges,
@@ -116,7 +131,7 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
     try {
       const rows = await rest(fetchImpl, env,
         `po_headers?select=id,po_name,factory_id,order_date,req_ship_date,expected_arrival_date,status,notes,is_new_product_po,company_entity_id&id=eq.${poId}&limit=1`,
-        auth);
+        auth, apiKey);
       po = rows[0];
     } catch (err) {
       if (err.status === 401 || err.status === 403) {
@@ -128,7 +143,7 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
 
     // Everything else it prints. Each read is independent: a missing block is
     // left out of the document rather than failing the whole render.
-    const safe = async (path) => { try { return await rest(fetchImpl, env, path, auth); } catch { return []; } };
+    const safe = async (path) => { try { return await rest(fetchImpl, env, path, auth, apiKey); } catch { return []; } };
 
     const [lines, factories, settings, entities] = await Promise.all([
       safe(`po_lines?select=title_snapshot,sku_snapshot,variant_title_snapshot,qty&po_header_id=eq.${po.id}&order=qty.desc&limit=400`),

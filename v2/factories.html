@@ -959,7 +959,13 @@
       return `<button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-email-po="${escapeHtml(po.id)}">Queued</button>`;
     }
     if (e && e.status === 'claimed') {
-      return `<span class="bcn-pill bcn-pill--accent" title="${escapeHtml(e.claimed_by_app || 'a connected application')} has it">With your AI</span>`;
+      // A claim that is never sent must not strand the PO: the one-live-per-PO
+      // rule would block queueing another, and the browser cannot move a
+      // claimed row itself (po_vendor_email_take_back does it, and retires the
+      // document link that claim was given).
+      return `<span class="bcn-pill bcn-pill--accent" title="${escapeHtml(e.claimed_by_app || 'a connected application')} has it">With your AI</span>
+              <button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-take-back="${escapeHtml(e.id)}"
+                      title="Put it back in the queue and kill the link it was given">Take it back</button>`;
     }
     if (e && e.status === 'sent') {
       return `<span class="bcn-pill bcn-pill--pos" title="Sent ${escapeHtml(String(e.sent_at || '').slice(0, 10))}${e.sent_via ? ' via ' + escapeHtml(e.sent_via) : ''}">Emailed</span>`;
@@ -1030,6 +1036,19 @@
     renderDrawer();
     render();
     setStatus(c.existing ? 'Email updated.' : 'Email queued. Your AI can take it now.', 'pos', 3000);
+  }
+
+  /* Put a claimed email back in the queue. The database does the work, because
+     retiring the document link means writing columns the browser may not. */
+  async function takeEmailBack(emailId) {
+    const { data, error } = await sb.rpc('po_vendor_email_take_back', { p_id: emailId });
+    if (error) throw error;
+    await loadEmails();
+    rollUp();
+    renderDrawer();
+    render();
+    setStatus(data?.changed === false ? 'That email was already waiting in the queue.'
+                                      : 'Back in the queue. The link it was given no longer works.', 'pos', 3500);
   }
 
   async function removeQueuedEmail() {
@@ -1219,6 +1238,12 @@
       else if (what === 'save') saveEdits().catch(e => setStatus(e.message || 'Save failed', 'neg'));
       else if (what === 'archive') toggleArchive().catch(e => setStatus(e.message || 'Archive failed', 'neg'));
       else if (what === 'delete') deleteSelected().catch(e => setStatus(e.message || 'Delete failed', 'neg'));
+      return;
+    }
+    const back = ev.target.closest('[data-take-back]');
+    if (back) {
+      takeEmailBack(back.getAttribute('data-take-back'))
+        .catch(e => setStatus(e.message || 'Could not take that email back', 'neg'));
       return;
     }
     const mail = ev.target.closest('[data-email-po]');

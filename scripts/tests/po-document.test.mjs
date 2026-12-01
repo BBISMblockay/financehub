@@ -178,7 +178,7 @@ function fakeFetch(rowsFor) {
   const calls = [];
   const impl = async (url, opts) => {
     const path = String(url).replace(`${ENV.SUPABASE_URL}/rest/v1/`, '');
-    calls.push({ path, auth: opts.headers.authorization });
+    calls.push({ path, auth: opts.headers.authorization, apikey: opts.headers.apikey });
     const out = rowsFor(path, calls);
     if (out && out.status) {
       return { ok: false, status: out.status, text: async () => out.body || '{}' };
@@ -232,6 +232,35 @@ await check('a live token hands over that one PO as a PDF attachment', async () 
   const lookup = fetchImpl.calls[0];
   assert.ok(lookup.path.includes(`doc_token_hash=eq.${HASH}`), 'it looks the token up by its HASH');
   assert.ok(!lookup.path.includes(TOKEN), 'the raw token must never be sent to the database');
+});
+
+// Production, 2026-12-01: the lookup went out as the PUBLIC key in `apikey`
+// beside the service-role bearer. The Data API answered 401 before anything
+// reached Postgres, and every document link came back 502 lookup_failed.
+await check('every read pairs its apikey with its bearer', async () => {
+  const { handle, fetchImpl } = make();
+  assert.equal((await handle(get(`?t=${TOKEN}`))).status, 200);
+  assert.ok(fetchImpl.calls.length > 1);
+  for (const c of fetchImpl.calls) {
+    assert.equal(c.auth, `Bearer ${ENV.SUPABASE_SERVICE_ROLE_KEY}`, `${c.path} bearer`);
+    assert.equal(c.apikey, ENV.SUPABASE_SERVICE_ROLE_KEY,
+      `${c.path} sent apikey ${c.apikey} with a service-role bearer -- the Data API refuses that pair`);
+  }
+
+  const person = make();
+  assert.equal((await person.handle(get(`?po=${PO.id}`, { authorization: 'Bearer person-jwt' }))).status, 200);
+  assert.ok(person.fetchImpl.calls.length > 1);
+  for (const c of person.fetchImpl.calls) {
+    assert.equal(c.apikey, ENV.SUPABASE_ANON_KEY,
+      `${c.path} must carry the public key with a person's own session, as the browser does`);
+  }
+});
+
+await check('a refused lookup is reported as a configuration fault, not a bad link', async () => {
+  const { handle } = make((p) => (p.startsWith('po_vendor_emails') ? { status: 401, body: '{}' } : rowsFor(p)));
+  const res = await handle(get(`?t=${TOKEN}`));
+  assert.equal(res.status, 500, 'a 401 from the Data API is this service failing, not the person\'s link');
+  assert.equal((await res.json()).error, 'not_configured');
 });
 
 await check('a token that is not live, or has expired, opens nothing', async () => {
