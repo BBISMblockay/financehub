@@ -3999,6 +3999,22 @@ granted until it is applied.
 
 `20261126000500_po_status_tables_revoke_defaults.sql` takes back what Supabase's default privileges handed out on those two tables: the migration above granted what each role needs and never revoked the rest, so `anon` held select/insert/update/delete on `po_status_options` and `po_status_changes`, and `authenticated` held insert/update/delete on `po_status_changes`. Nothing leaked — RLS is on and every policy on both tables names `authenticated` only, with no INSERT policy at all — but `verify_v2_schema.sql` reads CRITICAL until the grants match, and a grant nobody intended is one policy mistake away from being real. Revoke explicitly from BOTH `anon` and `authenticated` on any new public table.
 
+### The browser's authority to queue a PO email — 2026-12-01
+
+`20261201194000_po_vendor_email_queue_authority.sql` fixes the four
+`po_vendor_emails` policies above. They called
+`silo_api_may_set_po_status(user, company, po)`, which is the right rule but an
+INTERNAL function: it takes the user as an argument, so `20261125234500`
+revokes it from `anon`, `authenticated` and the connection roles, and an RLS
+policy runs as the caller — so every queue, edit and cancel from a browser was
+refused with `permission denied for function silo_api_may_set_po_status`
+(caught on production by Blake, 2026-12-01). The policies now call
+`may_queue_po_vendor_email(company, po)`: SECURITY DEFINER, no user argument,
+granted to `authenticated` only, answering the same question about the caller.
+Rule to carry forward: **an RLS policy may only call a function the policy's
+role may execute** — and if the predicate you want is internal because it takes
+a user, wrap it in one that uses `auth.uid()`.
+
 ### A purchase order emailed to its factory, by the person's own AI — 2026-11-28
 
 `20261128050000_po_email_send_scope.sql` adds the `po_email:send` scope, the

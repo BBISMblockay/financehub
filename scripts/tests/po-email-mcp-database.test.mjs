@@ -41,6 +41,7 @@
 //   PO_EMAIL_MUTATION=keep-token     the document link survives the send
 //   PO_EMAIL_MUTATION=two-live       a PO can have two live emails at once
 //   PO_EMAIL_MUTATION=any-company    another company's queue is reachable
+//   PO_EMAIL_MUTATION=browser-locked  a browser session cannot reach the authority check
 //
 // Run:  npm ci --prefix scripts/tests/finance-db --ignore-scripts
 //       node scripts/tests/po-email-mcp-database.test.mjs
@@ -200,6 +201,12 @@ returns boolean language sql stable security definer as $$
             or case when em.role is not null then em.role in ('owner_admin','admin')
                     else p.role in ('owner','admin') end))
 $$;
+-- Locked away from browser sessions exactly as 20261125234500 leaves it: it
+-- takes the user as an argument, so a client-callable copy would be a probe
+-- into other people's authority. Without this line the queue policies look
+-- fine here and are refused on production (fixed by 20261201194000).
+revoke all on function silo_api_may_set_po_status(uuid, uuid, uuid)
+  from public, anon, authenticated, silo_integration, silo_revoked;
 create function attach_stamp_company_entity_id_triggers() returns void language sql volatile as $$ select $$;
 grant usage on schema public to anon, authenticated, silo_integration, silo_revoked;
 `);
@@ -298,6 +305,17 @@ if (MUT === 'any-company') {
 
 await db.exec(sql);
 await db.exec(sql);   // apply_all_post_merge.sql re-runs it
+
+// 20261201194000: the browser-facing authority predicate. Without it the four
+// queue policies call the internal function as the caller and every insert,
+// update and delete from a browser session is refused.
+let fix = await readFile(new URL('../../supabase/migrations/20261201194000_po_vendor_email_queue_authority.sql', import.meta.url), 'utf8');
+if (MUT === 'browser-locked') {
+  fix = fix.replace('grant execute on function public.may_queue_po_vendor_email(uuid, uuid) to authenticated;', '');
+  fix = fix.slice(0, fix.indexOf('-- -- 3. Verify'));   // its own verify block would catch the line above
+}
+await db.exec(fix);
+await db.exec(fix);
 
 // `set local test.grant = ...` will not parse (grant is a reserved word).
 const asGrant = async (g) => db.exec(`select set_config('test.grant', '${g}', true)`);
