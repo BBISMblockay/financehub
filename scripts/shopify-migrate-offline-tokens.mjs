@@ -78,6 +78,18 @@ export async function migrateConnection(admin, connection, { env, fetchImpl = fe
     now,
   });
 
+  // An expiring token with no refresh token is worse than the token we started
+  // from: it dies in an hour, `tokenNeedsRefresh` reads the absent refresh
+  // token as "nothing to refresh", and the old token is already invalidated.
+  // Shopify documents the pair, so a response carrying only half of it is a
+  // response to refuse -- the seven-day repeat window is the way back.
+  if (!minted.refreshToken || !minted.refreshTokenExpiresAt) {
+    throw new ShopifyTokenError(
+      `${connection.shop_domain}: Shopify returned an expiring token with no refresh token, which would `
+      + 'leave this store dead in an hour. Nothing was stored. Re-run within seven days with the SAME '
+      + 'old token to repeat the exchange.');
+  }
+
   // Store BEFORE anything else can use the connection, and match on the old
   // token so a concurrent migration of the same store cannot write twice.
   // Shopify keeps the old token usable as the subject of a repeat of this same

@@ -633,7 +633,7 @@ jobs:
         run: |
           set -u
           for m in disabled-admin no-refresh redact-anyway any-domain \
-                   always-public-app exchange-not-expiring; do
+                   always-public-app exchange-not-expiring store-half-pair; do
             if SHOPIFY_AUTH_MUTATION="$m" node scripts/tests/shopify-auth.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

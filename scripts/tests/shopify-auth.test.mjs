@@ -41,7 +41,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
 const mutation = process.env.SHOPIFY_AUTH_MUTATION || '';
 assert.ok(['', 'disabled-admin', 'no-refresh', 'redact-anyway', 'any-domain',
-  'always-public-app', 'exchange-not-expiring'].includes(mutation), `Unknown mutation ${mutation}`);
+  'always-public-app', 'exchange-not-expiring', 'store-half-pair'].includes(mutation), `Unknown mutation ${mutation}`);
 
 let libSrc = read('scripts/lib/shopify-auth-lib.mjs');
 const swap = (from, to) => { assert.ok(libSrc.includes(from), `mutation anchor missing: ${from.slice(0, 60)}`); libSrc = libSrc.replace(from, to); };
@@ -60,9 +60,25 @@ if (mutation === 'exchange-not-expiring') {
     + "      // is the one outcome that makes the whole call pointless.\n"
     + "      expiring: '1',\n", '');
 }
+// The migration script is mutated the same way, and is pointed at the mutated
+// lib rather than the real one, so a mutation of either is visible to both.
+let migSrc = read('scripts/shopify-migrate-offline-tokens.mjs')
+  .replace("./lib/shopify-auth-lib.mjs", './lib.mjs');
+const swapMig = (from, to) => {
+  assert.ok(migSrc.includes(from), `mutation anchor missing: ${from.slice(0, 60)}`);
+  migSrc = migSrc.replace(from, to);
+};
+// The exchange's answer is stored even when it carries no refresh token: a
+// one-hour token with no renewal path, over a token that still worked, and the
+// old one is already retired by the exchange.
+if (mutation === 'store-half-pair') {
+  swapMig("  if (!minted.refreshToken || !minted.refreshTokenExpiresAt) {", '  if (false) {');
+}
+
 const dir = mkdtempSync(join(tmpdir(), 'shopify-auth-'));
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(join(dir, 'lib.mjs'), libSrc);
+writeFileSync(join(dir, 'migrate.mjs'), migSrc);
 const L = await import(pathToFileURL(join(dir, 'lib.mjs')).href);
 
 let n = 0;
@@ -438,10 +454,10 @@ await test('exchangeNonExpiringOfflineToken sends Shopify\'s migration grant, an
 });
 
 // ── The one-call migration of tokens already issued ─────────────────────────
-// scripts/shopify-migrate-offline-tokens.mjs. Its decisions are imported
-// directly; the Supabase client it would use is loaded inside main(), which
+// scripts/shopify-migrate-offline-tokens.mjs, from the mutated copy written
+// above; the Supabase client it would use is loaded inside main(), which
 // nothing here calls.
-const M = await import(pathToFileURL(join(ROOT, 'scripts/shopify-migrate-offline-tokens.mjs')).href);
+const M = await import(pathToFileURL(join(dir, 'migrate.mjs')).href);
 
 await test('the migration picks exactly the connections that hold a non-expiring token', () => {
   // An OAuth connection with no refresh token beside it IS a non-expiring one:
@@ -492,6 +508,23 @@ await test('migrating a store stores the new pair under the OLD token, and skips
   // write, because only one of them holds the pair Shopify actually issued.
   assert.ok(upd.filters.some(([c, v]) => c === 'access_token' && v === 'shpat_old'),
     'the swap is conditional on the token it started from');
+});
+
+await test('an expiring token with no refresh token is refused, not stored', async () => {
+  // Half a pair is worse than the token we started from: it dies in an hour,
+  // `tokenNeedsRefresh` reads the absent refresh token as "nothing to
+  // refresh", and the old token is already invalidated by the exchange.
+  const admin = fakeAdmin();
+  await assert.rejects(
+    M.migrateConnection(admin, { id: 'c1', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'shpat_old' }, {
+      env: BOTH_ENV,
+      now: NOW,
+      fetchImpl: async () => new Response(JSON.stringify({ access_token: 'new-a', expires_in: 3600 })),
+    }),
+    /no refresh token/,
+  );
+  assert.equal(admin.calls.filter((c) => c.table === 'shopify_connections' && c.patch).length, 0,
+    'nothing is written, so the seven-day repeat of the exchange is still the way back');
 });
 
 await test('a lost write is reported with the seven-day recovery, not swallowed', async () => {
