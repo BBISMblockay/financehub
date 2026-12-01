@@ -2978,12 +2978,53 @@
     }
 
     let _adRows = [];
+    // True when the account columns could not be read (see loadAdConnections).
+    // Absent is then UNKNOWN, not unset, and every control that would write an
+    // account id goes away until a full read succeeds.
+    let _adAccountsUnread = false;
+
+    /** The columns this page reads from ad_platform_connections, in two parts.
+     *
+     *  CORE is what a card needs to exist at all: which platform, whether it
+     *  is on, how the last test went. ACCOUNT holds the per-platform account
+     *  identifier shown in the row.
+     *
+     *  They are separate because ad_platform_connections grants SELECT COLUMN
+     *  BY COLUMN (access_token and refresh_token are withheld), and Postgres
+     *  answers a select that merely NAMES an ungranted column with "permission
+     *  denied for TABLE" -- not for the column. So on 2026-12-01 a newly added,
+     *  ungranted amazon_profile_id took down this entire page for every
+     *  workspace: no Google card, no Meta card, nothing, for four minutes.
+     *
+     *  A page that lists every integration must not be destroyed by one
+     *  column. If the full read fails, we read CORE alone and draw the cards
+     *  with their account cells empty, saying so. The grant gap itself is
+     *  caught before merge by the column-grant check in verify_v2_schema.sql;
+     *  this is the second layer, for whatever that check has not thought of. */
+    const AD_CORE_COLUMNS = 'id, platform, display_name, is_active, sync_enabled, last_tested_at, last_test_success, last_test_error, meta';
+    const AD_ACCOUNT_COLUMNS = 'google_customer_id, meta_ad_account_id, tiktok_advertiser_id, ga4_property_id, search_console_site_url, amazon_profile_id, amazon_region, facebook_page_id, instagram_business_account_id';
+
     async function loadAdConnections() {
-      const { data, error } = await db
-        .from('ad_platform_connections')
-        .select('id, platform, display_name, is_active, sync_enabled, last_tested_at, last_test_success, last_test_error, google_customer_id, meta_ad_account_id, tiktok_advertiser_id, ga4_property_id, search_console_site_url, amazon_profile_id, amazon_region, facebook_page_id, instagram_business_account_id, meta')
-        .order('platform').order('created_at');
-      if (error) { setStatus('Failed to load ad connections: ' + error.message, 'neg'); return; }
+      const read = (cols) => db.from('ad_platform_connections')
+        .select(cols).order('platform').order('created_at');
+
+      let { data, error } = await read(AD_CORE_COLUMNS + ', ' + AD_ACCOUNT_COLUMNS);
+      _adAccountsUnread = false;
+      if (error) {
+        const degraded = await read(AD_CORE_COLUMNS);
+        if (degraded.error) {
+          setStatus('Failed to load ad connections: ' + error.message, 'neg');
+          return;
+        }
+        data = degraded.data;
+        // Every account id came back absent because it was not READ, not
+        // because it is unset. The rows must say so and must not offer to
+        // set one: an admin accepting a "Choose..." prompt here would
+        // overwrite a working account id and point the nightly sync
+        // somewhere else. See adConnectionRow.
+        _adAccountsUnread = true;
+        setStatus('Account details could not be read (' + error.message + '). Your connections are listed below and still syncing.', 'warn');
+      }
       _adRows = data || [];
       renderPlatformCards(data || []);
       _summaryState.ad = data || [];
@@ -3135,9 +3176,11 @@
       // click deeper than everything else.
       const acctCell = !acctField
         ? '<span class="int-muted">—</span>'
-        : acctVal
-          ? `<span class="int-acct-read">${escHtml(acctVal)}</span>`
-          : `<div class="int-acct">
+        : _adAccountsUnread
+          ? '<span class="int-muted">Account details unavailable</span>'
+          : acctVal
+            ? `<span class="int-acct-read">${escHtml(acctVal)}</span>`
+            : `<div class="int-acct">
               <button class="int-btn int-btn--primary" onclick="openAccountPicker('${row.id}')">Choose…</button>
             </div>${needsChoice}`;
       // What the LAST sync attempt did, written by both the nightly script and
@@ -3182,7 +3225,10 @@
       // instagram_manage_insights and the System User is assigned to the Page
       // in Business Manager. See docs/ops/ad-platform-api-setup.md.
       const span = withPlatform ? 6 : 5;
-      const acctRow = !acctField ? '' : `<div class="int-detail-grp">
+      const acctRow = !acctField ? '' : _adAccountsUnread ? `<div class="int-detail-grp">
+            <span class="int-detail-lbl">${escHtml(AD_ACCOUNT_NOUN[row.platform] || 'Account')}</span>
+            <span class="int-detail-note">— could not be read just now; reload to edit it</span>
+          </div>` : `<div class="int-detail-grp">
             <span class="int-detail-lbl">${escHtml(AD_ACCOUNT_NOUN[row.platform] || 'Account')}</span>
             <input class="bcn-field bcn-field--mono" style="min-width:${wide}px;" value="${escAttr(acctVal)}"
               placeholder="${escAttr(AD_ACCOUNT_PLACEHOLDER[row.platform] || '')}"
@@ -3191,7 +3237,11 @@
             <button class="int-btn ${acctVal ? 'int-btn--ghost' : 'int-btn--primary'}" onclick="openAccountPicker('${row.id}')">${acctVal ? 'Change' : 'Choose…'}</button>
           </div>`;
       // Organic is Meta's alone: no other platform carries a Page.
-      const organicGrp = row.platform !== 'meta_ads' ? '' : `
+      const organicGrp = row.platform !== 'meta_ads' ? '' : _adAccountsUnread ? `
+          <div class="int-detail-grp">
+            <span class="int-detail-lbl">Page</span>
+            <span class="int-detail-note">— could not be read just now; reload to edit it</span>
+          </div>` : `
           <div id="meta-token-${row.id}" class="int-detail-grp" hidden>
             <span class="int-detail-lbl">New token</span>
             <input class="bcn-field bcn-field--mono" style="min-width:260px;font-size:11px;" type="password"

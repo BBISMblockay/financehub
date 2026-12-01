@@ -23,7 +23,11 @@ window.__SILO_CONFIG__ = {
   // deciding the sidebar profile (2026-11-13): a tab that cached its company
   // before that migration has no meta.nav_profile, and without this it would
   // keep drawing the smaller menu for the life of the tab.
-  COMPANY_CACHE_VERSION: 2,
+  // 3 = entities.meta.beta_integrations began deciding which unlaunched
+  // integrations a workspace can see (2026-12-01). A tab that cached its
+  // company before a workspace was opted in would keep hiding the card for
+  // the life of the tab.
+  COMPANY_CACHE_VERSION: 3,
 
   // Call this to store the active company (used by login + company-picker).
   setActiveCompany(company) {

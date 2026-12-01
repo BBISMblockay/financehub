@@ -26,7 +26,10 @@ test('home and shared config retain their explicit baselines', () => {
     // Deliberately changed 2026-10-14: MFA_ENROLLMENT_OPEN opens two-step login setup.
     // Deliberately changed 2026-11-13: COMPANY_CACHE_VERSION, so a tab holding a company
     // cached before entities.meta started driving the sidebar re-reads it once.
-    'pages/config.js': '08f727a5d8d426605b8d9a948378b71db8a54dc2b7017c7b776ba539033f1c21',
+    // Deliberately changed 2026-12-01: COMPANY_CACHE_VERSION again, for
+    // entities.meta.beta_integrations -- a tab that cached its company before the
+    // workspace was opted in to an unlaunched integration kept hiding the card.
+    'pages/config.js': '1c4b4a2deca3ff5656e152c1aa26436ac7cb42cb3b3c50c2ea8176a92df773bb',
   };
   for (const [file, hash] of Object.entries(unchanged)) {
     const bytes = readFileSync(new URL('../' + file, import.meta.url));

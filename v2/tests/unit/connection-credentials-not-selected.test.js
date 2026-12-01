@@ -45,12 +45,24 @@ const ALLOWED_LOOKALIKES = new Set([
   'token_expires_at', 'refresh_token_expires_at', 'access_token_expires_at', 'credential_ref',
 ]);
 // A select whose column list arrives through a local variable, where a person
-// has read the call sites. ONE entry, and it is covered another way: the
-// Shopify loader's `query(cols)` helper is called only with
-// SHOPIFY_CONNECTION_COLUMNS and SHOPIFY_BASE_COLUMNS, and the *_COLUMNS sweep
-// at the bottom of this file reads both by name. Adding an entry here without
-// that second cover is how a credential gets back into a page.
-const REVIEWED_INDIRECTION = new Set(['v2/integrations.html shopify_connections']);
+// has read the call sites. Each entry is covered another way, by the *_COLUMNS
+// sweep at the bottom of this file, which reads every such constant by name:
+//
+//   shopify_connections      the Shopify loader's `query(cols)` helper is
+//                            called only with SHOPIFY_CONNECTION_COLUMNS and
+//                            SHOPIFY_BASE_COLUMNS.
+//   ad_platform_connections  loadAdConnections' `read(cols)` helper is called
+//                            only with AD_CORE_COLUMNS and AD_ACCOUNT_COLUMNS
+//                            (added 2026-12-01: it reads the account columns
+//                            separately so one ungranted column cannot empty
+//                            the whole Integrations page).
+//
+// Adding an entry here without that second cover is how a credential gets back
+// into a page.
+const REVIEWED_INDIRECTION = new Set([
+  'v2/integrations.html shopify_connections',
+  'v2/integrations.html ad_platform_connections',
+]);
 
 const files = [];
 (function walk(dir) {

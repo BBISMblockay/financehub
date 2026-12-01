@@ -29,6 +29,8 @@
  *   AD_CARDS_MUTATION=retry-blocked a failure only the client can fix is offered a retry anyway
  *   AD_CARDS_MUTATION=no-error-text the line says a sync failed but not what the provider said
  *   AD_CARDS_MUTATION=no-reload     a retry that succeeds leaves the failure on screen
+ *   AD_CARDS_MUTATION=no-fallback   one unreadable column empties the whole page again
+ *   AD_CARDS_MUTATION=degraded-edit an unread account looks unset and can be overwritten
  */
 'use strict';
 const { startSuite } = require('../lib/harness');
@@ -56,7 +58,11 @@ const MUTATIONS = {
   'retry-blocked': [['      const canRetrySync = SYNC_NOW_PLATFORMS.includes(row.platform) && !clientBlock;', '      const canRetrySync = SYNC_NOW_PLATFORMS.includes(row.platform);']],
   'no-error-text': [["${escHtml(lastSync.error || 'No reason recorded.')}", '']],
   'no-reload': [['      await loadAdConnections();\n    }\n\n    // A failed test says what to DO', '    }\n\n    // A failed test says what to DO']],
-  'no-organic': [["      const organicGrp = row.platform !== 'meta_ads' ? '' : `", "      const organicGrp = true ? '' : `"]],
+  // Removing the fallback read is the outage itself: one ungranted column
+  // and every card disappears.
+  'no-fallback': [['        const degraded = await read(AD_CORE_COLUMNS);', '        const degraded = { error };']],
+  'degraded-edit': [['        _adAccountsUnread = true;', '        _adAccountsUnread = false;']],
+  'no-organic': [["      const organicGrp = row.platform !== 'meta_ads' ? '' : _adAccountsUnread ? `", "      const organicGrp = true ? '' : false ? `"]],
   // The drill-in is only a simplification while it is CLOSED on arrival. A
   // panel that renders open puts Remove and Replace token back under a stray
   // click and undoes the whole change, silently.
@@ -395,6 +401,47 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     );
     R.has(await live2.evaluate(htmlOf, 'amazon_ads'), 'Baseballism US');
     await live2.close();
+
+    // ── One unreadable column must not take the whole page down ───────────
+    // ad_platform_connections grants SELECT column by column, and Postgres
+    // rejects a select that merely NAMES an ungranted column -- for the
+    // TABLE, not the column. On 2026-12-01 a newly added, ungranted
+    // amazon_profile_id emptied this page for every workspace: no Google
+    // card, no Meta card, nothing. The page now falls back to the columns
+    // that always exist and says the account details are missing, because a
+    // page listing every integration is worth more half-read than blank.
+    const degraded = await suite.open('/v2/integrations.html', tables, {
+      ready, rpc: { is_admin_user: true },
+      missingColumns: { ad_platform_connections: ['amazon_profile_id'] },
+    });
+    await degraded.waitForFunction(
+      () => (document.querySelector('#google-connections-list')?.innerHTML || '').includes('Google Ads Acct'),
+      null, { timeout: 8000 },
+    ).catch(() => {});
+    R.has(await degraded.evaluate(htmlOf, 'google'), 'Google Ads Acct');
+    R.has(await degraded.evaluate(htmlOf, 'meta_ads'), 'Meta Acct');
+    R.has(await degraded.evaluate(htmlOf, 'tiktok_ads'), 'Acme Supply Co');
+    R.eq(
+      await degraded.evaluate(() => document.getElementById('status')?.hidden),
+      false,
+      'the page says the account details could not be read',
+    );
+    // ...and an absent account id means UNKNOWN, not unset. A "Choose..."
+    // prompt here would invite an admin to overwrite a working account id and
+    // point the nightly sync at a different account, so every control that
+    // writes one is gone until a full read succeeds.
+    const degradedHtml = await degraded.evaluate(htmlOf, 'google');
+    R.has(degradedHtml, 'Account details unavailable');
+    R.eq(degradedHtml.includes('Choose'), false, 'a degraded row never offers to set an account');
+    R.eq(
+      await degraded.evaluate(() => {
+        const rows = document.querySelectorAll('#google-connections-list .int-detail input, #meta_ads-connections-list .int-detail input');
+        return [...rows].some((i) => /saveAdField/.test(i.getAttribute('onchange') || ''));
+      }),
+      false,
+      'a degraded panel has no editable account field',
+    );
+    await degraded.close();
   } finally {
     await suite.close();
     if (R.summary().fail) process.exitCode = 1;
