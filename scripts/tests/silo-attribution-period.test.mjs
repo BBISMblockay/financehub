@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const {periodRange,matchPeriod,PERIODS,shiftDay}=await import(new URL('../../v2/silo-attribution-period.js',import.meta.url));
+const {periodRange,matchPeriod,PERIODS,shiftDay,QUICK_PICKS,MAX_PERIOD_DAYS,coverageNote}=await import(new URL('../../v2/silo-attribution-period.js',import.meta.url));
 
 test('presets are inclusive day counts anchored on the newest collected day',()=>{
  // Inclusive: "Last 7 days" ending 2026-10-17 starts on the 11th, which is 7 days of data, not 8.
@@ -55,11 +55,30 @@ import {readFileSync} from 'node:fs';
 import {loadRows} from '../../v2/silo-attribution-report.js';
 const pageHtml=readFileSync(new URL('../../v2/silo-attribution.html',import.meta.url),'utf8');
 
-test('the page offers exactly the presets this module defines',()=>{
- const control=pageHtml.match(/<select[^>]*id="period"[^>]*>(.*?)<\/select>/s);
- assert.ok(control,'the period control must exist on the page');
- const offered=[...control[1].matchAll(/value="([^"]+)"/g)].map(m=>m[1]);
- assert.deepEqual(offered,PERIODS);
+// The Period <select> became quick-pick buttons on the shared date control (2026-12-01), so the
+// options are no longer in the HTML; QUICK_PICKS is what the page builds them from. Same fact,
+// same guard: every pick this module offers must be a period the loader will serve, and 'custom'
+// is no longer a pick because the calendar fields are always on screen.
+test('the quick picks are exactly the presets this module defines, minus custom',()=>{
+ const offered=QUICK_PICKS.map(p=>p.days?String(p.days):String(p.preset));
+ assert.deepEqual(offered,PERIODS.filter(p=>p!=='custom'));
+ // Every pick carries a label for the button, and they are unique.
+ for(const p of QUICK_PICKS)assert.ok(p.label&&p.label.length<=8,`${p.label} is not a button label`);
+ assert.equal(new Set(QUICK_PICKS.map(p=>p.label)).size,QUICK_PICKS.length);
+ // The page has no Period select left to drift from this list, and the dates are not hidden.
+ assert.equal(/<select[^>]*id="period"/.test(pageHtml),false);
+ assert.match(pageHtml,/id="rangeCtl"/);
+});
+test('the longest period this module names is the one the loader enforces',async()=>{
+ // Through loadRows itself, not a copy of its rule: the number the bar tells the user is the
+ // number the report actually serves. No control rows makes an ACCEPTED period stop at the next
+ // guard, so reaching that message is what proves it was accepted.
+ assert.equal(MAX_PERIOD_DAYS,31);
+ const uuid='00000000-0000-0000-0000-000000000001';
+ const db={from:()=>{const q={select:()=>q,eq:()=>q,gte:()=>q,lte:()=>q,order:()=>Promise.resolve({data:[],error:null})};return q;}};
+ const end='2026-10-31',at=n=>new Date(Date.parse(end)-(n-1)*86400000).toISOString().slice(0,10);
+ await assert.rejects(()=>loadRows(db,uuid,uuid,at(MAX_PERIOD_DAYS),end,30),/have not been backfilled/);
+ await assert.rejects(()=>loadRows(db,uuid,uuid,at(MAX_PERIOD_DAYS+1),end,30),/inclusive period/);
 });
 test('every offered preset is a period the real loader will accept',async()=>{
  const uuid='00000000-0000-0000-0000-000000000001';
@@ -77,4 +96,24 @@ test('every offered preset is a period the real loader will accept',async()=>{
              assert.match(e.message,/have not been backfilled/);return true;});
    }
  }
+});
+
+// The bar states how much history a store holds. It is computed from the same aggregate that
+// anchors the presets, so it cannot claim days the report cannot serve.
+test('the coverage note states real days, real gaps, and the per-report ceiling',()=>{
+ assert.equal(coverageNote({first_day:'2025-09-16',last_day:'2026-11-29',days_collected:440}),
+  '440 days available: 2025-09-16 – 2026-11-29. Up to 31 days per report.');
+ // A store whose collected days do not fill its span has gaps, and says so rather than implying
+ // every day in between can be reported on.
+ assert.equal(coverageNote({first_day:'2026-01-01',last_day:'2026-01-10',days_collected:8}),
+  '8 days available: 2026-01-01 – 2026-01-10 (2 days missing). Up to 31 days per report.');
+ assert.equal(coverageNote({first_day:'2026-01-01',last_day:'2026-01-02',days_collected:1}),
+  '1 day available: 2026-01-01 – 2026-01-02 (1 day missing). Up to 31 days per report.');
+ // Nothing collected is never an empty range, and a malformed row is treated the same way.
+ for(const bad of [undefined,null,{},{first_day:'2026-01-01',last_day:'2026-01-10',days_collected:0},
+   {first_day:'nope',last_day:'2026-01-10',days_collected:5},{first_day:'2026-01-01',last_day:null,days_collected:5}])
+  assert.equal(coverageNote(bad),'No days collected for this store yet.');
+ // The ceiling and the date format are the caller's, so the page can show both the way it reads.
+ assert.match(coverageNote({first_day:'2026-01-01',last_day:'2026-01-31',days_collected:31},
+   {maxDays:14,format:d=>d.slice(5)}),/^31 days available: 01-01 – 01-31\. Up to 14 days per report\.$/);
 });

@@ -5,7 +5,11 @@ import vm from 'node:vm';
 const base=new URL('../../',import.meta.url);
 const navSource=await readFile(new URL('v2/nav-config.js',base),'utf8');
 const pageSource=(await readFile(new URL('v2/silo-attribution-page.js',base),'utf8')).replace(/^import[^\n]+\n/gm,'').replace('boot().catch(e=>fail(e.message||String(e)));','globalThis.start=boot;');
-const {periodRange,matchPeriod}=await import(new URL('v2/silo-attribution-period.js',base));
+const {periodRange,QUICK_PICKS,MAX_PERIOD_DAYS,coverageNote}=await import(new URL('v2/silo-attribution-period.js',base));
+// The page mounts the SHARED date control (v2/silo-date-range.js), the same one Marketing
+// Overview, Explorer and Search performance use, so these tests run the real one rather than a
+// stand-in: the anchor, the bounds and which quick pick is lit all come from that file.
+const dateRangeSource=await readFile(new URL('v2/silo-date-range.js',base),'utf8');
 // Attribution is open to every workspace since 2026-11-13. It was a pilot
 // gated on one company's entity id, in the nav AND in this page's own guard;
 // what the guard still enforces is that the company is RESOLVED and is the one
@@ -36,12 +40,62 @@ const oneStore=[{id:'store',shop_domain:'baseballism'}];
 const oneCovered=[{connection_id:'store',last_day:'2026-09-30',funded_days:30}];
 function harness(company=bb,active=company?.id,{stores=oneStore,coverage=oneCovered,search='',setting=null,settingError=null}={}){
  let activeId=active,callbacks,reads=0,spendReads=[],profileError=null,afterLoad=()=>{},queries=[],settingReads=0;
- const nodes=new Map();const node=id=>{if(!nodes.has(id))nodes.set(id,{hidden:true,value:'',options:[],append(option){this.options.push(option);},close(){},addEventListener(t,f){(this.listeners||={})[t]=f;},closest(){return this.label||={hidden:false};},after(n){this.inserted=n;}});return nodes.get(id);};
+ // Enough of an element for both the page and the real date control: the control builds its
+ // fields and quick picks with createElement/append, reads dataset and classList, and sets
+ // min/max on the two inputs.
+ const el=(tag='div')=>{const e={tag,hidden:false,value:'',textContent:'',options:[],children:[],dataset:{},attrs:{},listeners:{},
+  className:'',type:'',
+  append(...kids){for(const k of kids){this.children.push(k);if(k)k._parent=this;}},
+  // The loading block sets a class on the progress bar's PARENT, and an element the page reaches
+  // by id has no parent in this harness, so it gets a stand-in rather than a crash.
+  get parentElement(){return this._parent||(this._parent=el());},
+  style:{},
+  setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];delete this[k];},
+  addEventListener(t,f){(this.listeners[t]||=[]).push(f);},
+  classList:{classes:new Set(),add(c){this.classes.add(c);},remove(c){this.classes.delete(c);},toggle(c,on){on?this.classes.add(c):this.classes.delete(c);},contains(c){return this.classes.has(c);}},
+  close(){},after(n){this.inserted=n;},querySelector(){return {textContent:''};},
+  // The control's handlers are async (a quick pick may resolve its dates through a hook), so a
+  // fire hands back a promise the tests await -- exactly as the browser's own task queue does.
+  async fire(t,...a){for(const f of (this.listeners[t]||[]))await f(...a);if(typeof this['on'+t]==='function')await this['on'+t](...a);},
+  get option(){return this.options;}};
+  return e;};
+ const nodes=new Map();
+ const node=id=>{if(!nodes.has(id))nodes.set(id,el(id==='#store'||id==='#window'?'select':'div'));return nodes.get(id);};
+ // A <select>'s own append collects options; the page reads .value and .selectedOptions.
+ for(const id of ['#store','#window'])node(id).append=function(o){this.options.push(o);};
  const db={auth:{getSession:async()=>({data:{session:{user:{id:'user'}}}})},rpc:async(fn,args)=>{queries.push({fn,query:args?.query});return {data:coverage};},from(table){const q={select(){return q;},eq(){return q;},order(){return table==='shopify_connections'?Promise.resolve({data:stores}):q;},limit:async()=>({data:[{day:'2026-09-30'}]}),single:async()=>table==='profiles'?{data:{active_company_id:activeId,role:'admin'},error:profileError}:{data:{evidence:{}}},maybeSingle:async()=>{if(table==='company_settings'){settingReads++;return settingError?{data:null,error:settingError}:{data:setting?{attribution_store_ids:setting}:null,error:null};}return {data:null,error:null};}};return q;}};
  const w={SiloNav:nav(),__SILO_CONFIG__:{SUPABASE_URL:'test',SUPABASE_ANON_KEY:'test',SILO_ATTRIBUTION_ENABLED:true,ensureActiveCompany:async()=>company},supabase:{createClient:()=>db}};
- const context={URLSearchParams,location:{search},window:w,document:{querySelector:()=>({querySelector:node}),createElement:()=>({})},mountReport:(root,c)=>{callbacks=c;return {refresh:async()=>{}};},loadRows:async()=>{reads++;afterLoad();return 'rows';},loadSpend:async(db,companyId)=>{spendReads.push(companyId);return 'spend';},periodRange,matchPeriod};
- vm.createContext(context);vm.runInContext(pageSource,context);
- return {start:()=>context.start(),node,setActive:id=>activeId=id,setError:err=>profileError=err,setAfterLoad:fn=>afterLoad=fn,get callbacks(){return callbacks;},get reads(){return reads;},get spendReads(){return spendReads;},get queries(){return queries;},get offered(){return node('#store').options.map(o=>o.value);},get labels(){return node('#store').options.map(o=>o.textContent);},get pickerHidden(){return node('#store').label?.hidden===true;},get settingReads(){return settingReads;},get dateFieldsHidden(){return node('#start').label?.hidden===true&&node('#end').label?.hidden===true;},get dateLine(){return node('#onlystore').inserted;}};
+ const root={querySelector:node,querySelectorAll:()=>({forEach(){}})};
+ let refreshes=0;
+ const context={URLSearchParams,URL,Date,Intl,Number,Math,String,Array,Object,JSON,console,
+  location:{search,href:'https://get-silo.com/v2/silo-attribution.html'+search},
+  history:{replaceState(){}},
+  window:w,
+  document:{querySelector:sel=>sel==='#attribution'?root:node(sel),createElement:tag=>el(tag)},
+  mountReport:(r,c)=>{callbacks=c;return {refresh:async()=>{refreshes++;}};},
+  loadRows:async()=>{reads++;afterLoad();return 'rows';},loadSpend:async(db,companyId)=>{spendReads.push(companyId);return 'spend';},
+  periodRange,QUICK_PICKS,MAX_PERIOD_DAYS,coverageNote};
+ vm.createContext(context);
+ // The real control, in the same context, so `window.SiloDateRange` is the shipped one.
+ vm.runInContext(dateRangeSource,context);
+ vm.runInContext(pageSource,context);
+ // The control's own fields and quick-pick buttons, found in what it appended to #rangeCtl.
+ const sdr=()=>node('#rangeCtl').children[0];
+ const inputs=()=>sdr()?.children?.[0]?.children?.filter(c=>c.type==='date')||[];
+ const picks=()=>sdr()?.children?.[1]?.children||[];
+ const litPick=()=>picks().find(b=>b.classList.contains('is-active'))||null;
+ return {start:()=>context.start(),node,setActive:id=>activeId=id,setError:err=>profileError=err,setAfterLoad:fn=>afterLoad=fn,
+  get callbacks(){return callbacks;},get reads(){return reads;},get refreshes(){return refreshes;},get spendReads(){return spendReads;},get queries(){return queries;},
+  get offered(){return node('#store').options.map(o=>o.value);},get labels(){return node('#store').options.map(o=>o.textContent);},
+  get pickerHidden(){return node('#storectl').hidden===true;},get settingReads(){return settingReads;},
+  get coverage(){return node('#coverage').textContent;},
+  fields:inputs,picks,litPick,
+  get lit(){return litPick()?.textContent||null;},
+  get bounds(){const [a,b]=inputs();return {min:a?.min||null,max:a?.max||null,endMin:b?.min||null,endMax:b?.max||null};},
+  // Typing in the calendar, the way a person does: set both fields and fire change.
+  type:async(start,end)=>{const [a,b]=inputs();a.value=start;b.value=end;await a.fire('change');},
+  click:async label=>{const b=picks().find(p=>p.textContent===label);if(!b)throw Error('no quick pick '+label);await b.fire('click');},
+  switchStore:async id=>{node('#store').value=id;for(const f of (node('#store').listeners.change||[]))await f();}};
 }
 test('direct page accepts a company and uses persisted September period',async()=>{const h=harness();await h.start();assert.equal(h.node('#start').value,'2026-09-01');assert.equal(h.node('#end').value,'2026-09-30');assert.equal(await h.callbacks.load({}),'rows');});
 test('any resolved company reaches the page, reading only its OWN days',async()=>{
@@ -100,7 +154,7 @@ test('the coverage probe is a scoped read-only aggregate, never an unbounded tab
  const h=harness();await h.start();
  assert.equal(h.queries.length,1);
  assert.equal(h.queries[0].fn,'chat_run_readonly_query');
- assert.match(h.queries[0].query,/^select connection_id, max\(day\) as last_day, count\(\*\) filter \(where total_cents <> 0 or net_cents <> 0\) as funded_days from public\.shopify_attribution_days where company_entity_id='3bd934c9-4cdd-429b-9076-f8f6b45d4eb7'::uuid group by connection_id$/);
+ assert.match(h.queries[0].query,/^select connection_id, min\(day\) as first_day, max\(day\) as last_day, count\(\*\) as days_collected, count\(\*\) filter \(where total_cents <> 0 or net_cents <> 0\) as funded_days from public\.shopify_attribution_days where company_entity_id='3bd934c9-4cdd-429b-9076-f8f6b45d4eb7'::uuid group by connection_id$/);
 });
 test('a company that is not resolved, or whose id is not a uuid, never reaches the coverage probe',async()=>{
  // The probe interpolates the company id into SQL. The pilot gate used to be
@@ -156,7 +210,7 @@ test('one store to report on is stated, not asked',async()=>{
  const one=chose(['online']);await one.start();
  assert.deepEqual(one.offered,['online']);
  assert.equal(one.pickerHidden,true);
- assert.match(String(one.node('.attr-controls').inserted?.textContent||''),/Reporting on Baseballism Online/);
+ assert.equal(one.node('#storectl').inserted?.id,'onlystore');
  // More than one is still a choice, so the picker stays.
  const two=chose(['online','fod']);await two.start();
  assert.equal(two.pickerHidden,false);
@@ -201,70 +255,92 @@ const twoDates=[{id:'a',shop_domain:'a.myshopify.com',shop_name:'Store A'},
 const twoDatesCoverage=[{connection_id:'a',last_day:'2026-10-17',funded_days:40},
  {connection_id:'b',last_day:'2026-10-15',funded_days:40}];
 
-test('switching store re-anchors an active preset to that store',async()=>{
+test('switching store re-anchors a lit quick pick to that store',async()=>{
  const h=harness(bb,bb.id,{stores:twoDates,coverage:twoDatesCoverage,setting:['a','b']});await h.start();
  assert.equal(h.node('#store').value,'a');
- assert.equal(h.node('#period').value,'30');
+ assert.equal(h.lit,'30d');
  assert.equal(h.node('#start').value,'2026-09-18');
  assert.equal(h.node('#end').value,'2026-10-17');
  // Switch to the store collected two days earlier.
- h.node('#store').value='b';
- h.node('#store').listeners.change();
- assert.equal(h.node('#period').value,'30','the preset stays the chosen one');
+ await h.switchStore('b');
+ assert.equal(h.lit,'30d','the quick pick stays the chosen one');
  assert.equal(h.node('#end').value,'2026-10-15','and follows the new store\'s newest collected day');
  assert.equal(h.node('#start').value,'2026-09-16');
 });
-test('switching store keeps a custom range as typed and only relabels it',async()=>{
+
+test('a typed range survives a store switch, and is replaced only when the store cannot serve it',async()=>{
  const h=harness(bb,bb.id,{stores:twoDates,coverage:twoDatesCoverage,setting:['a','b']});await h.start();
- // A range that is nobody's preset.
- h.node('#start').value='2026-10-01';h.node('#end').value='2026-10-09';
- h.node('#start').listeners.change();
- assert.equal(h.node('#period').value,'custom');
- h.node('#store').value='b';
- h.node('#store').listeners.change();
- assert.equal(h.node('#start').value,'2026-10-01','custom dates are the user\'s own, not re-anchored');
+ // A range nobody offers, inside both stores' coverage.
+ await h.type('2026-10-01','2026-10-09');
+ assert.equal(h.lit,null,'typing clears the quick pick');
+ assert.equal(h.node('#start').value,'2026-10-01');
+ await h.switchStore('b');
+ assert.equal(h.node('#start').value,'2026-10-01','typed dates are the user\'s own, not re-anchored');
  assert.equal(h.node('#end').value,'2026-10-09');
- assert.equal(h.node('#period').value,'custom');
- // The same dates can be a preset for one store and custom for another, so the label is recomputed:
- // store B's newest day is the 15th, so its last 7 days are the 9th to the 15th.
- h.node('#start').value='2026-10-09';h.node('#end').value='2026-10-15';
- h.node('#store').listeners.change();
- assert.equal(h.node('#period').value,'7');
- // ... and the restated range follows it, or the bar would name a period the report is not about.
- assert.equal(h.dateLine.textContent,'Oct 9, 2026 through Oct 15, 2026');
- assert.equal(h.dateFieldsHidden,true,'a range that lands on a preset is shown as one');
+ // A range reaching past the new store's newest collected day is one loadRows() REFUSES outright.
+ // Falling back to the default beats loading a guaranteed error.
+ const past=harness(bb,bb.id,{stores:twoDates,coverage:twoDatesCoverage,setting:['a','b']});await past.start();
+ await past.type('2026-10-11','2026-10-17');
+ await past.switchStore('b');
+ assert.equal(past.node('#end').value,'2026-10-15');
+ assert.equal(past.lit,'30d');
 });
 
-test('a preset states its range once instead of repeating it in From and To',async()=>{
+test('the calendar fields are always on screen, and carry the dates the quick pick computed',async()=>{
+ // The old bar asked twice: a Period select, then From and To hidden unless Period said 'Custom'.
+ // Narrowing a preset meant finding Custom first. Both fields are always there now, so typing IS
+ // the custom case -- and they are never blank, because a pick writes into them.
  const h=harness();await h.start();
- assert.equal(h.node('#period').value,'30');
- assert.equal(h.dateFieldsHidden,true);
- assert.equal(h.dateLine.hidden,false);
- assert.equal(h.dateLine.textContent,'Sep 1, 2026 through Sep 30, 2026');
-});
-
-test('choosing Custom brings the date fields back carrying the preset dates',async()=>{
- const h=harness();await h.start();
- h.node('#period').value='custom';h.node('#period').listeners.change();
- assert.equal(h.dateFieldsHidden,false);
- assert.equal(h.dateLine.hidden,true);
- assert.equal(h.node('#start').value,'2026-09-01');
- assert.equal(h.node('#end').value,'2026-09-30');
-});
-
-test('switching to a preset hides the fields again and restates the new range',async()=>{
- const h=harness();await h.start();
- h.node('#period').value='custom';h.node('#period').listeners.change();
- h.node('#period').value='7';h.node('#period').listeners.change();
- assert.equal(h.dateFieldsHidden,true);
+ assert.equal(h.fields().length,2);
+ assert.equal(h.lit,'30d');
+ assert.deepEqual(h.fields().map(f=>f.value),['2026-09-01','2026-09-30']);
+ await h.click('7d');
+ assert.deepEqual(h.fields().map(f=>f.value),['2026-09-24','2026-09-30']);
  assert.equal(h.node('#start').value,'2026-09-24');
- assert.equal(h.dateLine.textContent,'Sep 24, 2026 through Sep 30, 2026');
+ await h.type('2026-09-15','2026-09-20');
+ assert.equal(h.lit,null);
+ assert.equal(h.node('#start').value,'2026-09-15');
+ assert.equal(h.node('#end').value,'2026-09-20');
 });
 
-test('typing a custom date keeps the fields visible and clears the restated range',async()=>{
+test('the month quick picks are this page\'s own, resolved against the collected anchor',async()=>{
  const h=harness();await h.start();
- h.node('#start').value='2026-09-15';h.node('#start').listeners.change();
- assert.equal(h.node('#period').value,'custom');
- assert.equal(h.dateFieldsHidden,false);
- assert.equal(h.dateLine.hidden,true);
+ await h.click('MTD');
+ assert.equal(h.lit,'MTD','a page-owned preset stays lit');
+ assert.deepEqual([h.node('#start').value,h.node('#end').value],['2026-09-01','2026-09-30']);
+ await h.click('Last mo');
+ assert.equal(h.lit,'Last mo');
+ assert.deepEqual([h.node('#start').value,h.node('#end').value],['2026-08-01','2026-08-31']);
+});
+
+test('the bar states how much history the store holds, and bounds the calendar by it',async()=>{
+ // The one thing the page never said. Before, the only way to learn that a report covers at most
+ // 31 days, or that a day was not collected, was to be refused after pressing Load.
+ const stores=[{id:'a',shop_domain:'a.myshopify.com'},{id:'b',shop_domain:'b.myshopify.com'}];
+ const coverage=[{connection_id:'a',first_day:'2025-09-16',last_day:'2026-10-17',days_collected:397,funded_days:390},
+  {connection_id:'b',first_day:'2026-10-01',last_day:'2026-10-15',days_collected:12,funded_days:12}];
+ const h=harness(bb,bb.id,{stores,coverage,setting:['a','b']});await h.start();
+ assert.match(h.coverage,/^397 days available: Sep 16, 2025 – Oct 17, 2026\. Up to 31 days per report\.$/);
+ assert.deepEqual(h.bounds,{min:'2025-09-16',max:'2026-10-17',endMin:'2025-09-16',endMax:'2026-10-17'});
+ // A store with gaps says so, and the bounds follow the store.
+ await h.switchStore('b');
+ assert.match(h.coverage,/^12 days available: Oct 1, 2026 – Oct 15, 2026 \(3 days missing\)\. Up to 31 days per report\.$/);
+ assert.deepEqual(h.bounds,{min:'2026-10-01',max:'2026-10-15',endMin:'2026-10-01',endMax:'2026-10-15'});
+});
+
+test('a store with nothing collected says so rather than printing an empty range',async()=>{
+ const h=harness(bb,bb.id,{stores:[{id:'a',shop_domain:'a.myshopify.com'}],coverage:[]});await h.start();
+ assert.equal(h.coverage,'No days collected for this store yet.');
+ assert.deepEqual(h.bounds,{min:null,max:null,endMin:null,endMax:null});
+});
+
+test('changing a filter loads; the first paint does not load twice',async()=>{
+ // The bar used to behave two ways: the credit window reloaded itself while a new store or date
+ // put up "Filters changed. Press Load report." and waited.
+ const h=harness();await h.start();
+ assert.equal(h.refreshes,1,'one load for the first paint');
+ await h.click('7d');
+ assert.equal(h.refreshes,2);
+ await h.type('2026-09-10','2026-09-20');
+ assert.equal(h.refreshes,3);
 });
