@@ -5535,6 +5535,59 @@ select 'Definer functions reachable by anon' as check_name,
    then 'CRITICAL: a SECURITY DEFINER function is executable by anon and is not on the reviewed allowlist'
  else 'ok' end as status;
 
+-- ── An RLS policy the BROWSER can actually satisfy ──────────────────────────
+-- A policy is evaluated AS THE CALLER, so every function it names must be
+-- EXECUTE-able by that caller. Postgres does not refuse the policy when it is
+-- not: the SELECT, INSERT or UPDATE fails at request time with
+-- "permission denied for function", for every signed-in person, and nothing
+-- about the policy's own definition looks wrong. Tests run as the database
+-- OWNER never see it, which is why this has to be asked of the live grants.
+--
+-- That is what shipped to production on 2026-12-01: the three po_vendor_emails
+-- queue policies asked the right question, but through
+-- silo_api_may_set_po_status(uuid,uuid,uuid) -- internal to the
+-- developer-platform tools and deliberately not granted to `authenticated` --
+-- so nobody could queue a purchase-order email at all. 20261201194000 fixed
+-- that one instance with may_queue_po_vendor_email(), a browser-facing
+-- wrapper. This check is the CLASS: every policy on every table, forever.
+--
+-- Only functions in `public` are considered: a name that resolves in
+-- pg_catalog is a built-in and executable by everyone. Only policies a browser
+-- role is actually subject to are considered (`to public`, `to authenticated`,
+-- `to anon`) -- one written `to service_role` may name whatever it likes.
+-- Overloads pass as long as ONE is callable: the expression's own argument
+-- list picks the overload, and a policy naming a signature nobody can call is
+-- precisely the fault being looked for.
+with pol as (
+  select c.relname as tbl, p.polname,
+         coalesce(pg_get_expr(p.polqual, p.polrelid), '') || ' '
+           || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') as expr
+    from pg_policy p
+    join pg_class c on c.oid = p.polrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public'
+     and (p.polroles = '{0}'::oid[]
+          or exists (select 1 from pg_roles r
+                      where r.oid = any(p.polroles)
+                        and r.rolname in ('authenticated', 'anon')))
+), named as (
+  select distinct pol.tbl, pol.polname, (m.f)[1] as fname
+    from pol, regexp_matches(pol.expr, '([a-z_][a-z0-9_]*)[[:space:]]*\(', 'g') as m(f)
+), unreachable as (
+  select named.tbl, named.polname, named.fname
+    from named
+   where exists (select 1 from pg_proc p join pg_namespace pn on pn.oid = p.pronamespace
+                  where pn.nspname = 'public' and p.proname = named.fname)
+     and not exists (select 1 from pg_proc p join pg_namespace pn on pn.oid = p.pronamespace
+                      where pn.nspname = 'public' and p.proname = named.fname
+                        and has_function_privilege('authenticated', p.oid, 'execute'))
+)
+select 'RLS policies name only functions the browser may execute' as check_name,
+       coalesce('CRITICAL: an RLS policy calls a function the browser may not execute, so that table refuses every signed-in person: '
+                  || string_agg(distinct tbl || '.' || polname || ' -> ' || fname || '()', ', '),
+                'ok') as status
+  from unreachable;
+
 -- Security audit 2026-10-08 (20261008120000). An invite must not grant more
 -- than its sender holds, and the retired `using (true)` PO / Launch policies
 -- must stay gone (permissive policies OR together, so one of them back would
