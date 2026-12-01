@@ -98,6 +98,7 @@ on:
       - 'supabase/functions/shopify-connect-dev-app/**'
       - 'supabase/functions/shopify-oauth-start/**'
       - 'supabase/functions/tiktok-oauth-start/**'
+      - 'supabase/functions/amazon-oauth-start/**'
       - 'supabase/functions/meta-oauth-start/**'
       - 'supabase/functions/meta-oauth-review/**'
       - 'supabase/functions/shopify-install-claim/**'
@@ -234,7 +235,9 @@ on:
       - 'supabase/functions/google-oauth-start/**'
       - 'supabase/functions/google-oauth-callback/**'
       - 'supabase/functions/tiktok-oauth-start/**'
+      - 'supabase/functions/amazon-oauth-start/**'
       - 'supabase/functions/tiktok-oauth-callback/**'
+      - 'supabase/functions/amazon-oauth-callback/**'
       # Meta Ads OAuth (meta-oauth.test.mjs).
       - 'scripts/lib/meta-oauth-lib.mjs'
       - 'supabase/functions/meta-oauth-start/**'
@@ -491,6 +494,8 @@ on:
       - 'supabase/migrations/*forecast_candidate_ledger.sql'
       - 'supabase/migrations/*stripe_billing_and_connect.sql'
       - 'supabase/migrations/*ai_credit_billing.sql'
+      - 'supabase/migrations/*billing_usage_invoicing.sql'
+      - 'supabase/functions/billing-usage-post/**'
       - 'supabase/functions/stripe-webhook/**'
       - 'supabase/functions/stripe-invoice/**'
       - 'supabase/functions/stripe-connect/**'
@@ -1198,7 +1203,8 @@ jobs:
                    invoice-failure-always-clean billing-seats-count-every-member \
                    billing-checkout-unserialized invoice-customer-always-clean \
                    billing-resume-ignores-plan billing-note-unchecked billing-replay-unread \
-                   billing-lookup-fails-open billing-topups-first-page-only; do
+                   billing-lookup-fails-open billing-topups-first-page-only \
+                   billing-fresh-trial-days billing-trial-unbounded; do
             echo "--- $m ---"
             if STRIPE_HANDLER_MUTATION="$m" node scripts/tests/stripe-handlers.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
@@ -1358,6 +1364,20 @@ jobs:
           node --test scripts/tests/tiktok-ads-sync.test.mjs
           for m in chunk gap paging valuemetric; do
             if TIKTOK_SYNC_MUTATION="$m" node --test scripts/tests/tiktok-ads-sync.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
+      # Amazon reporting is ASYNCHRONOUS -- create, poll, download -- keeps 95
+      # days and errors beyond that, and its purchase columns differ per ad
+      # product (purchases7d for Sponsored Products, bare purchases for Brands
+      # and Display).
+      - name: Amazon ads reporting fetch
+        run: |
+          set -u
+          node --test scripts/tests/amazon-ads-sync.test.mjs
+          for m in lookback chunk serial valuemetric duplicate allfail pending; do
+            if AMAZON_SYNC_MUTATION="$m" node --test scripts/tests/amazon-ads-sync.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
           done
@@ -2453,7 +2473,8 @@ jobs:
           set -u
           for m in role-writes-global-always allow-last-owner-demote strip-removal-guards \
                    allow-self-remove admin-grants-owner platform-list-any-admin \
-                   remove-keeps-invite; do
+                   remove-keeps-invite platform-list-no-gate \
+                   platform-list-gate-ungated; do
             echo "--- $m ---"
             if WS_MUTATION="$m" node scripts/tests/workspace-settings-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
@@ -2692,7 +2713,7 @@ jobs:
       - name: The Shopify install claim guards, removed, must break it
         run: |
           set -u
-          for m in grant-back exec-granted overwrite multi-park no-actor; do
+          for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh; do
             if SHOPIFY_INSTALL_DB_MUTATION="$m" node scripts/tests/shopify-install-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1
@@ -2764,6 +2785,85 @@ jobs:
             echo "--- $m ---"
             if STRIPE_MUTATION="$m" node scripts/tests/stripe-billing-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The pay gate: a seven-day trial, then the workspace is locked to
+      # Billing. What earns the job is not the table -- it is that a NEW
+      # workspace is gated without anyone remembering to gate it, that an
+      # existing one is not, that the lock reaches a member who cannot read
+      # billing_subscriptions at all, and that no tenant can lift its own wall.
+      - name: Execute pay gate and trial regressions
+        run: node scripts/tests/pay-gate-database.test.mjs
+
+      - name: Each pay gate guard, removed one at a time, must break it
+        run: |
+          set -u
+          # Keep this list in step with the PAY_GATE_MUTATION allowlist at the
+          # top of the suite.
+          for m in no-trigger entitlement-invoker setter-is-admin gate-client-writable \
+                   past-due-locks days-left-floor checkout-trial-unbounded \
+                   ungated-defaults-required; do
+            echo "--- $m ---"
+            if PAY_GATE_MUTATION="$m" node scripts/tests/pay-gate-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Usage billed monthly on the card. The arithmetic is small; what earns
+      # the job is that a day cannot be billed twice however often the night is
+      # retried, that no micro is lost between micros metered and cents billed,
+      # and that the recorder works every figure out itself rather than
+      # believing its caller -- the three ways this becomes a wrong charge.
+      - name: Execute usage invoicing regressions
+        run: node scripts/tests/billing-usage-database.test.mjs
+
+      - name: Each usage invoicing guard, removed one at a time, must break it
+        run: |
+          set -u
+          # Keep this list in step with the BILLING_USAGE_MUTATION allowlist at
+          # the top of the suite.
+          for m in no-carry today-billable replay-updates record-trusts-caller \
+                   ceiling-forgives postings-client-writable \
+                   due-ignores-subscription one-line out-of-order \
+                   trust-caller-status attempt-creeps \
+                   attempt-survives-record attempts-client-writable; do
+            echo "--- $m ---"
+            out="$(BILLING_USAGE_MUTATION="$m" node scripts/tests/billing-usage-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The night that puts a day on the invoice: the seam between Stripe and
+      # the database, where a charge can go missing or happen twice.
+      - name: Execute the nightly usage posting regressions
+        run: node scripts/tests/billing-usage-post-edge.test.mjs
+
+      - name: Each usage posting guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in no-auth no-idempotency record-on-failure charge-held carry-on-error \
+                   no-lookup pick-one-of-many trust-the-item window-guessed \
+                   note-after-stripe; do
+            echo "--- $m ---"
+            out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
               exit 1
             fi
             echo "$m failed the suite, as it must"
@@ -3126,7 +3226,7 @@ jobs:
       - name: The outreach:send guards, removed, must break it
         run: |
           set -u
-          for m in creator-no-handle session-company no-manager-gate drafts-too no-cap no-claim-once mark-any ignore-pause no-path not-offered plain-token authenticated active-program html-unescaped html-no-button followup-by-prospect-only followup-reopen-joined html-no-text-link logo-not-passed logo-any-folder logo-upload-any-folder logo-upload-any-member feed-any-member feed-other-program feed-signup-link feed-other-program-items feed-expired-codes feed-offsite-path codes-not-offered codes-no-path codes-any-status codes-no-cap codes-no-cap-lock cap-no-trigger codes-pending-earns codes-pending-no-reserve codes-store-oldest feed-store-guessed codes-no-scope feed-images-any-folder feed-images-any-member signin-no-limit signin-no-reserve signin-any-status signin-anon sales-ledger-basis sales-other-affiliate loop-no-service loop-service-for-all loop-requeue loop-join-fails loop-claim-twice loop-claim-public loop-no-stamp seed-any-state seed-other-company stores-any stores-link stores-freeze content-no-money content-twice content-any-company content-unfinished content-read-any; do
+          for m in creator-no-handle session-company no-manager-gate drafts-too no-cap no-claim-once mark-any ignore-pause no-path not-offered plain-token authenticated active-program html-unescaped html-no-button followup-by-prospect-only followup-reopen-joined html-no-text-link logo-not-passed logo-any-folder logo-upload-any-folder logo-upload-any-member feed-any-member feed-other-program feed-signup-link feed-other-program-items feed-expired-codes feed-offsite-path codes-not-offered codes-no-path codes-any-status codes-no-cap codes-no-cap-lock cap-no-trigger codes-pending-earns codes-pending-no-reserve codes-store-oldest feed-store-guessed codes-no-scope feed-images-any-folder feed-images-any-member signin-no-limit signin-no-reserve signin-any-status signin-invited-portal signup-needs-active-program signin-anon sales-ledger-basis sales-other-affiliate loop-no-service loop-service-for-all loop-requeue loop-join-fails loop-claim-twice loop-claim-public loop-no-stamp seed-any-state seed-other-company stores-any stores-link stores-freeze content-no-money content-twice content-any-company content-unfinished content-read-any; do
             if OUTREACH_MCP_MUTATION="$m" node scripts/tests/affiliate-outreach-mcp-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

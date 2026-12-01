@@ -68,7 +68,9 @@
 //   OUTREACH_MCP_MUTATION=feed-images-any-member     any member may write feed images
 //   OUTREACH_MCP_MUTATION=signin-no-limit            email sign-in ignores a portal email just sent from Studio
 //   OUTREACH_MCP_MUTATION=signin-no-reserve          two sign-ins for one address both get links (no reservation)
-//   OUTREACH_MCP_MUTATION=signin-any-status          email sign-in mails an ended or invited affiliate
+//   OUTREACH_MCP_MUTATION=signin-any-status          email sign-in mails an affiliate the brand ended
+//   OUTREACH_MCP_MUTATION=signin-invited-portal      an invited rep is mailed a portal link, not their signup link
+//   OUTREACH_MCP_MUTATION=signup-needs-active-program  a rep cannot finish signing up once the program closed
 //   OUTREACH_MCP_MUTATION=signin-anon                the browser can look up affiliates by email
 //   OUTREACH_MCP_MUTATION=sales-ledger-basis         sales read a stale ledger base, not the order's current one
 //   OUTREACH_MCP_MUTATION=sales-other-affiliate      sales include another affiliate's orders
@@ -265,6 +267,10 @@ const files = {
   twins: '20261117090000_affiliate_same_company_twins.sql',
   // Codes named after the creator; the seed-code notice.
   creator: '20261117200000_affiliate_creator_codes.sql',
+  // A rep gets in whether or not the program takes applications: sign-in also
+  // answers for an invited rep, and accepting terms no longer reads the
+  // program's status. Applied after `signin`, which it re-states.
+  repsignin: '20261201180000_affiliate_rep_signin_when_intake_closed.sql',
 };
 const sql = {};
 let CT = null;
@@ -274,7 +280,7 @@ for (const [k, f] of Object.entries(files)) {
 function mutate(from, to) {
   // The claim tool is re-stated in the html migration (the live version), so
   // a guard is mutated wherever it appears.
-  const hit = ['send', 'html', 'followup', 'button', 'logo', 'feed', 'codes', 'signin'].filter((k) => sql[k].includes(from));
+  const hit = ['send', 'html', 'followup', 'button', 'logo', 'feed', 'codes', 'signin', 'repsignin'].filter((k) => sql[k].includes(from));
   assert.ok(hit.length, `mutation ${MUT}: pattern not found`);
   for (const k of hit) sql[k] = sql[k].split(from).join(to);
 }
@@ -338,9 +344,20 @@ switch (MUT) {
     mutate("                and n.created_at > now() - interval '10 minutes') then", "                and false) then"); break;
   case 'signin-no-reserve':
     mutate("    where t.sent_at <= now() - interval '10 minutes';", "    where true;"); break;
+  // An ended affiliate is mailed a link again (20261201180000 widened this to
+  // 'invited' and 'pending_terms' on purpose; 'terminated' is the line).
   case 'signin-any-status':
-    mutate("     where lower(btrim(a.contact_email)) = v_email\n       and a.status in ('active','paused')\n", "     where lower(btrim(a.contact_email)) = v_email\n");
-    mutate("                  where lower(btrim(a.contact_email)) = v_email\n                    and a.status in ('active','paused')) then", "                  where lower(btrim(a.contact_email)) = v_email) then"); break;
+    mutate("       and a.status in ('invited','pending_terms','active','paused')\n     order by a.created_at", "\n     order by a.created_at");
+    mutate("                    and a.status in ('invited','pending_terms','active','paused')) then", "                    and true) then"); break;
+  // An invited rep is mailed a PORTAL link, which has no terms acceptance
+  // behind it, instead of the signup link they never finished.
+  // The program's status gates finishing a signup again, so an invited rep is
+  // stranded when applications close.
+  case 'signup-needs-active-program':
+    mutate("  -- The program's status is deliberately NOT a gate here.",
+           "  if v_prog.status <> 'active' then raise exception 'program is %', v_prog.status using errcode = '42501'; end if;\n  -- The program's status is deliberately NOT a gate here."); break;
+  case 'signin-invited-portal':
+    mutate("           (a.status in ('invited','pending_terms') or a.terms_accepted_at is null)", '           false'); break;
   case 'signin-anon':
     mutate("grant execute on function public.affiliate_portal_signin_subjects(text) to service_role;", "grant execute on function public.affiliate_portal_signin_subjects(text) to service_role, anon;"); break;
   case 'sales-ledger-basis':
@@ -479,7 +496,7 @@ switch (MUT) {
     mutate("    || '<p style=\"margin:0 0 18px;font-size:12px;line-height:1.5;color:#77828d\">Or open this link: '\n    || '<a href=\"' || v_url || '\" target=\"_blank\" style=\"color:#2f5fd0;word-break:break-all\">' || v_url || '</a></p>'\n", ''); break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
-for (const k of ['orders', 'core', 'ledger', 'portal', 'send', 'html', 'followup', 'button', 'logo', 'feed', 'codes', 'signin']) {
+for (const k of ['orders', 'core', 'ledger', 'portal', 'send', 'html', 'followup', 'button', 'logo', 'feed', 'codes', 'signin', 'repsignin']) {
   await db.exec(sql[k]);
   await db.exec(sql[k]);
 }
@@ -1008,17 +1025,54 @@ await check('K10 the cap holds at the write itself, whichever tool writes', asyn
 
 // ── P: portal sign-in by email, and sales on the statement ───────────────
 const clearThrottle = () => db.query('delete from affiliate_portal_signin_throttle');
-await check('P1 email sign-in finds active and paused affiliates by address on file, any case', async () => {
+await check('P1 email sign-in finds every affiliate the brand has not ended, by address on file, any case', async () => {
   await db.query(`update affiliates set status = 'paused' where id = $1`, [kAff2]);
   await clearThrottle();
-  const r = await all('select affiliate_id from public.affiliate_portal_signin_subjects($1)', ['  CODES@creator.TEST ']);
+  const r = await all('select affiliate_id, needs_signup from public.affiliate_portal_signin_subjects($1)', ['  CODES@creator.TEST ']);
   assert.deepEqual(r.map((x) => x.affiliate_id), [kAff]);
+  assert.equal(r[0].needs_signup, false, 'a signed affiliate gets a portal link');
   assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['sam@creator.test'])).length, 1, 'paused may still sign in');
-  assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['bpat@creator.test'])).length, 0, 'an invited affiliate has no portal');
+  // 20261201180000: an invited rep who never signed is returned too, flagged
+  // so the caller mails the SIGNUP link back instead of a portal link. Before
+  // this they got nothing at all, whatever the program's intake was.
+  const inv = await all('select affiliate_id, needs_signup from public.affiliate_portal_signin_subjects($1)', ['bpat@creator.test']);
+  assert.deepEqual(inv.map((x) => x.affiliate_id), [bAff], 'an invited affiliate gets their signup link back');
+  assert.equal(inv[0].needs_signup, true);
   assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['nobody@creator.test'])).length, 0);
   assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', [''])).length, 0);
   assert.ok(!(await all('select email_hash from affiliate_portal_signin_throttle')).some((x) => /@/.test(x.email_hash)), 'the throttle holds no address');
+  // Ended is ended: the one status this never answers for.
+  await db.query(`update affiliates set status = 'terminated' where id = $1`, [kAff2]);
+  await clearThrottle();
+  assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['sam@creator.test'])).length, 0, 'a terminated affiliate never signs in');
   await db.query(`update affiliates set status = 'active' where id = $1`, [kAff2]);
+});
+
+await check('P1b a rep invited to a program that has since closed can still finish signing up', async () => {
+  // 20261201180000. Closing applications is about NEW applicants; this person
+  // holds an invite the brand itself issued, so the program's status says
+  // nothing about them. Before this, accepting raised "the program is closed
+  // and is not accepting signups" and the join page refused outright.
+  await db.exec('reset role');
+  const closed = await prog(A, 'wrapped', 'closed');
+  const aff = (await one(`insert into affiliates(company_entity_id, program_id, display_name, contact_email, status)
+    values ($1,$2,'Shut Pat','shut@creator.test','invited') returning id`, [A, closed])).id;
+  const h = sha(`signup-closed-${Math.random()}`);
+  await db.query(`insert into affiliate_access_tokens(company_entity_id, program_id, affiliate_id, purpose, token_hash, expires_at)
+    values ($1,$2,$3,'signup',$4, now() + interval '1 day')`, [A, closed, aff, h]);
+  const v = (await one('select terms_version from affiliate_programs where id = $1', [closed])).terms_version;
+  const r = await one('select public.affiliate_portal_accept_terms($1,$2,$3) as r', [h, 'Shut Pat', v]);
+  assert.equal(r.r.status, 'active', 'the signature is taken and the rep is active');
+  assert.equal((await one('select status from affiliates where id = $1', [aff])).status, 'active');
+  assert.ok((await one('select revoked_at from affiliate_access_tokens where token_hash = $1', [h])).revoked_at, 'and the signup link is spent');
+  // The gates that remain: an ended record is still refused on the same link.
+  const h2 = sha(`signup-ended-${Math.random()}`);
+  const ended = (await one(`insert into affiliates(company_entity_id, program_id, display_name, contact_email, status)
+    values ($1,$2,'Gone Pat','gone@creator.test','terminated') returning id`, [A, closed])).id;
+  await db.query(`insert into affiliate_access_tokens(company_entity_id, program_id, affiliate_id, purpose, token_hash, expires_at)
+    values ($1,$2,$3,'signup',$4, now() + interval '1 day')`, [A, closed, ended, h2]);
+  await assert.rejects(one('select public.affiliate_portal_accept_terms($1,$2,$3) as r', [h2, 'Gone Pat', v]), /terminated/, 'an ended affiliation is still refused');
+  await assert.rejects(one('select public.affiliate_portal_accept_terms($1,$2,$3) as r', [sha('nope'), 'Nobody', v]), /not valid/, 'and so is a link that is not one');
 });
 
 await check('P2 the address is reserved before anything is returned: a second request in 10 minutes gets nothing', async () => {
@@ -1540,3 +1594,15 @@ await check('CR1 a new affiliate\'s code is their handle (else whole name) + per
 });
 
 console.log(`\n${passed} checks passed${MUT ? ` (mutation ${MUT} did not fail -- the suite is not testing it)` : ''}`);
+
+// ── RS: a rep gets in whether or not applications are open (20261201180000) ─
+await check('RS1 an invite email also counts toward the sign-in cooldown', async () => {
+  await db.exec('reset role');
+  await clearThrottle();
+  const n = (await one(`insert into affiliate_notifications(company_entity_id, program_id, affiliate_id, kind, to_email, subject, status)
+    values ($1,$2,$3,'signup_invite','BPat@Creator.test','x','sent') returning id`, [B, progB, bAff])).id;
+  assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['bpat@creator.test'])).length, 0, 'just invited: nothing');
+  await db.query(`update affiliate_notifications set created_at = now() - interval '11 minutes' where id = $1`, [n]);
+  assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['bpat@creator.test'])).length, 1, 'after 10 minutes: again');
+});
+

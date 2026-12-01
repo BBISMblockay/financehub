@@ -29,6 +29,8 @@
  *   AD_CARDS_MUTATION=retry-blocked a failure only the client can fix is offered a retry anyway
  *   AD_CARDS_MUTATION=no-error-text the line says a sync failed but not what the provider said
  *   AD_CARDS_MUTATION=no-reload     a retry that succeeds leaves the failure on screen
+ *   AD_CARDS_MUTATION=no-fallback   one unreadable column empties the whole page again
+ *   AD_CARDS_MUTATION=degraded-edit an unread account looks unset and can be overwritten
  */
 'use strict';
 const { startSuite } = require('../lib/harness');
@@ -56,7 +58,11 @@ const MUTATIONS = {
   'retry-blocked': [['      const canRetrySync = SYNC_NOW_PLATFORMS.includes(row.platform) && !clientBlock;', '      const canRetrySync = SYNC_NOW_PLATFORMS.includes(row.platform);']],
   'no-error-text': [["${escHtml(lastSync.error || 'No reason recorded.')}", '']],
   'no-reload': [['      await loadAdConnections();\n    }\n\n    // A failed test says what to DO', '    }\n\n    // A failed test says what to DO']],
-  'no-organic': [["      const organicGrp = row.platform !== 'meta_ads' ? '' : `", "      const organicGrp = true ? '' : `"]],
+  // Removing the fallback read is the outage itself: one ungranted column
+  // and every card disappears.
+  'no-fallback': [['        const degraded = await read(AD_CORE_COLUMNS);', '        const degraded = { error };']],
+  'degraded-edit': [['        _adAccountsUnread = true;', '        _adAccountsUnread = false;']],
+  'no-organic': [["      const organicGrp = row.platform !== 'meta_ads' ? '' : _adAccountsUnread ? `", "      const organicGrp = true ? '' : false ? `"]],
   // The drill-in is only a simplification while it is CLOSED on arrival. A
   // panel that renders open puts Remove and Replace token back under a stray
   // click and undoes the whole change, silently.
@@ -109,6 +115,7 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
       last_tested_at: null, last_test_success: null, last_test_error: null,
       google_customer_id: null, meta_ad_account_id: null, tiktok_advertiser_id: null,
       ga4_property_id: null, search_console_site_url: null,
+      amazon_profile_id: null, amazon_region: null,
       facebook_page_id: null, instagram_business_account_id: null, meta: null, ...over,
     });
     // One connection per platform, each with a name no other row shares, so
@@ -337,6 +344,104 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
       'the nightly toggle reads its stored state',
     );
     await live.close();
+
+    // ── An UNLAUNCHED integration stays hidden, however configured ────────
+    // The launch gate is not the configuration probe. Setting
+    // AMAZON_ADS_CLIENT_ID is exactly what shipping the feature requires, so
+    // a card revealed by the probe alone would appear for every customer the
+    // moment the secret existed. A workspace sees it only after opting in
+    // through its own data.
+    const amazonConfigured = { 'amazon-oauth-start': { status: 200, body: { configured: true } } };
+    const noAmazon = { ad_platform_connections: [adRow({ id: 't1', platform: 'tiktok_ads', display_name: 'Acme Supply Co' })] };
+
+    const hidden = await suite.open('/v2/integrations.html', noAmazon, {
+      ready, rpc: { is_admin_user: true }, edge: amazonConfigured,
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    await hidden.waitForTimeout(600);
+    R.eq(
+      await hidden.evaluate(() => document.getElementById('amazon-ads-card')?.hidden),
+      true,
+      'a configured deployment alone must NOT show an unlaunched integration to a workspace',
+    );
+    await hidden.close();
+
+    const optedIn = await suite.open('/v2/integrations.html', noAmazon, {
+      ready, rpc: { is_admin_user: true }, edge: amazonConfigured,
+      serverCompany: { id: 'test-company', meta: { beta_integrations: ['amazon_ads'] } },
+    });
+    await optedIn.waitForFunction(
+      () => document.getElementById('amazon-ads-card')?.hidden === false,
+      null, { timeout: 8000 },
+    ).catch(() => {});
+    R.eq(
+      await optedIn.evaluate(() => document.getElementById('amazon-ads-card')?.hidden),
+      false,
+      'a workspace that opted in sees it',
+    );
+    await optedIn.close();
+
+    // A connection that exists outranks both gates: a live connection must
+    // never be invisible on the page that manages it.
+    const connected = {
+      ad_platform_connections: [adRow({
+        id: 'am1', platform: 'amazon_ads', display_name: 'Baseballism US',
+        amazon_profile_id: '3819238412', amazon_region: 'NA', sync_enabled: true,
+      })],
+    };
+    const live2 = await suite.open('/v2/integrations.html', connected, {
+      ready: () => !!document.querySelector('#amazon_ads-connections-list tr'),
+      rpc: { is_admin_user: true },
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    R.eq(
+      await live2.evaluate(() => document.getElementById('amazon-ads-card')?.hidden),
+      false,
+      'an existing connection reveals the card even without the opt-in',
+    );
+    R.has(await live2.evaluate(htmlOf, 'amazon_ads'), 'Baseballism US');
+    await live2.close();
+
+    // ── One unreadable column must not take the whole page down ───────────
+    // ad_platform_connections grants SELECT column by column, and Postgres
+    // rejects a select that merely NAMES an ungranted column -- for the
+    // TABLE, not the column. On 2026-12-01 a newly added, ungranted
+    // amazon_profile_id emptied this page for every workspace: no Google
+    // card, no Meta card, nothing. The page now falls back to the columns
+    // that always exist and says the account details are missing, because a
+    // page listing every integration is worth more half-read than blank.
+    const degraded = await suite.open('/v2/integrations.html', tables, {
+      ready, rpc: { is_admin_user: true },
+      missingColumns: { ad_platform_connections: ['amazon_profile_id'] },
+    });
+    await degraded.waitForFunction(
+      () => (document.querySelector('#google-connections-list')?.innerHTML || '').includes('Google Ads Acct'),
+      null, { timeout: 8000 },
+    ).catch(() => {});
+    R.has(await degraded.evaluate(htmlOf, 'google'), 'Google Ads Acct');
+    R.has(await degraded.evaluate(htmlOf, 'meta_ads'), 'Meta Acct');
+    R.has(await degraded.evaluate(htmlOf, 'tiktok_ads'), 'Acme Supply Co');
+    R.eq(
+      await degraded.evaluate(() => document.getElementById('status')?.hidden),
+      false,
+      'the page says the account details could not be read',
+    );
+    // ...and an absent account id means UNKNOWN, not unset. A "Choose..."
+    // prompt here would invite an admin to overwrite a working account id and
+    // point the nightly sync at a different account, so every control that
+    // writes one is gone until a full read succeeds.
+    const degradedHtml = await degraded.evaluate(htmlOf, 'google');
+    R.has(degradedHtml, 'Account details unavailable');
+    R.eq(degradedHtml.includes('Choose'), false, 'a degraded row never offers to set an account');
+    R.eq(
+      await degraded.evaluate(() => {
+        const rows = document.querySelectorAll('#google-connections-list .int-detail input, #meta_ads-connections-list .int-detail input');
+        return [...rows].some((i) => /saveAdField/.test(i.getAttribute('onchange') || ''));
+      }),
+      false,
+      'a degraded panel has no editable account field',
+    );
+    await degraded.close();
   } finally {
     await suite.close();
     if (R.summary().fail) process.exitCode = 1;

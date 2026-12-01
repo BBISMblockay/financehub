@@ -49,6 +49,9 @@ const ATTRIBUTION = 'reports/silo-attribution';
 // they belong to -- asserted below with the inner strips stubbed in.
 const AD_STUDIO = 'reports/ad-studio';
 const SEO = 'reports/seo';
+// Affiliate Studio returned to the sidebar 2026-11-28 as a Marketing row of
+// its own -- a destination with its own tabs, not a tab of this strip.
+const AFFILIATES = 'marketing/affiliates';
 const PAGES = {
   [OVERVIEW]: 'marketing-overview.html',
   [EXPLORER]: 'marketing-explorer.html',
@@ -131,9 +134,12 @@ test('every tab names the revenue figure its page is built on', () => {
 });
 
 test('the sidebar draws ONE Marketing row for all six pages, on both profiles', () => {
-  // No role passed, so the exec-gated SEO row is not filtered out here.
-  assert.deepEqual(marketingSidebar(BASEBALLISM), [OVERVIEW]);
-  assert.deepEqual(marketingSidebar(OTHER), [OVERVIEW]);
+  // No role passed, so the exec-gated SEO and Affiliate Studio rows are not
+  // filtered out here. Affiliate Studio is a row of its own, which is why the
+  // sidebar carries two Marketing rows: the point of this test is that the six
+  // PERFORMANCE_SUITE_PAGES collapse into ONE of them.
+  assert.deepEqual(marketingSidebar(BASEBALLISM), [OVERVIEW, AFFILIATES]);
+  assert.deepEqual(marketingSidebar(OTHER), [OVERVIEW, AFFILIATES]);
   for (const co of [BASEBALLISM, OTHER, OTHER_GF, null]) {
     const ids = sidebarIds(co);
     for (const tab of [EXPLORER, REPORT, ATTRIBUTION, AD_STUDIO, SEO]) assert.ok(!ids.includes(tab), `${tab} drawn as a sidebar row`);

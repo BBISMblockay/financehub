@@ -577,11 +577,16 @@
         auth: { getSession: async () => ({ data: { session: { user: { id: 'U1', email: 'blake@baseballism.com' } } } }) },
         from: (t) => builder(t),
         rpc: async (name, args) => {
-          // The sidebar's own call (silo-chrome.js), not the page's: kept out
+          // The sidebar's own calls (silo-chrome.js), not the page's: kept out
           // of rpcCalls, which the suites read as the page's queries.
-          if (name === 'nav_badge_counts') {
+          if (name === 'nav_badge_counts' || name === 'billing_entitlement') {
             (window.__FAKE_DB__.chromeRpcCalls = window.__FAKE_DB__.chromeRpcCalls || []).push({ name, args });
-            return { data: [], error: null };
+            // A v3 board is never a billing surface, so the pay gate answers
+            // "nothing to show" here and draws nothing. The gate's own states
+            // are covered in v2/tests/browser/pay-gate-ui.test.js.
+            return name === 'nav_badge_counts'
+              ? { data: [], error: null }
+              : { data: { state: 'not_required', locked: false, required: false }, error: null };
           }
           window.__FAKE_DB__.rpcCalls.push({ name, args });
           // Per-page, opt-in fault/latency injection. Recording first lets a

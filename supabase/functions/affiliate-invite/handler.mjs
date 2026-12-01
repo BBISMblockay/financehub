@@ -73,7 +73,7 @@ export function safeEqual(a, b) {
 }
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: corsHeaders });
 
-export function createInviteHandler({ service, userClientFor, siteUrl, resendKey, serviceKey = '', isServiceToken = null, fetchImpl = fetch, now = () => new Date(), makeToken = randomToken }) {
+export function createInviteHandler({ service, userClientFor, siteUrl, resendKey, serviceKey = '', isServiceToken = null, fetchImpl = fetch, now = () => new Date(), makeToken = randomToken, env = {} }) {
   const base = siteUrl.replace(/\/$/, '');
 
   async function mint({ company, program, purpose, affiliateId, prospectId, days, createdBy }) {
@@ -213,13 +213,13 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     if (!ready.has(conn.id)) {
       let ok = false;
       try {
-        await ensureShopifyAccessToken(service, conn, { fetchImpl });
+        await ensureShopifyAccessToken(service, conn, { fetchImpl, env });
         ok = Boolean(conn.access_token) && await canMakeCodes(conn, fetchImpl);
         // A store's own Dev Dashboard app: a token minted before the
         // owner allowed discounts lacks it for up to a day. Mint once more.
         if (!ok && conn.auth_method === 'client_credentials') {
           conn.token_expires_at = null;
-          await ensureShopifyAccessToken(service, conn, { fetchImpl });
+          await ensureShopifyAccessToken(service, conn, { fetchImpl, env });
           ok = await canMakeCodes(conn, fetchImpl);
         }
       }

@@ -56,6 +56,11 @@
     // Reports opens SILO's own statements (2026-11-26). The connected ledger's
     // reports stay one click away at qbo-reports.html, linked from that page.
     ['finance/qbo-reports','Reports','silo-books.html'],
+    // QuickBooks sync (2026-11-28): the page shipped at its own address and
+    // is finance-gated like every other tab here. It is not in the strip's
+    // PRIMARY list, so it lands in the More dropdown rather than widening the
+    // row.
+    ['finance/qbo-sync','QuickBooks sync','quickbooks-sync.html'],
     ['finance/schedules','Schedules','schedules.html'],
     ['finance/fixed-assets','Fixed assets','fixed-assets.html'],
     ['finance/books','Books & setup','accounting-books.html'],
@@ -264,9 +269,16 @@
   // a NAV_ITEMS row (marked `tabOf`), so its visibility is its row's own gate
   // with no second copy, and "Jump to" still finds both pages by name.
   const PROJECTIONS_ROW = 'planning/revenue-projections';
+  //
+  // 2026-11-28: both tabs open the rebuilt pages (projections-v2.html and
+  // planning-scenarios-v2.html). The ids do not change, so every gate, the
+  // module switch and "Jump to" behave exactly as before -- only the page a
+  // row opens moved. The previous pages stay live and untouched at
+  // projections.html and planning-scenarios.html, so a revert is this edit
+  // backwards and nothing else.
   const PROJECTIONS_SUITE_PAGES = [
-    ['planning/revenue-projections', 'Revenue projections', 'projections.html'],
-    ['planning/scenarios', 'Scenarios', 'planning-scenarios.html'],
+    ['planning/revenue-projections', 'Revenue projections', 'projections-v2.html'],
+    ['planning/scenarios', 'Scenarios', 'planning-scenarios-v2.html'],
   ];
 
   const FINANCE_DEPTS = ['exec', 'finance'];
@@ -422,8 +434,8 @@
     // keep their `planning/` prefix: they are what every page mounts, what the
     // module map and "Jump to" index, and renaming them would move a URL for
     // no gain. The id is a key, not the menu it appears in.
-    { id: 'planning/revenue-projections', section: 'Finance', label: 'Revenue projections', href: '/v2/projections.html', profiles: ['grandfathered', 'standard'] },
-    { id: 'planning/scenarios', section: 'Finance', label: 'Planning scenarios', href: '/v2/planning-scenarios.html', profiles: ['grandfathered', 'standard'], tabOf: PROJECTIONS_ROW },
+    { id: 'planning/revenue-projections', section: 'Finance', label: 'Revenue projections', href: '/v2/projections-v2.html', profiles: ['grandfathered', 'standard'] },
+    { id: 'planning/scenarios', section: 'Finance', label: 'Planning scenarios', href: '/v2/planning-scenarios-v2.html', profiles: ['grandfathered', 'standard'], tabOf: PROJECTIONS_ROW },
 
     // Requests (AP intake/approval + mail handling) was split out of
     // Accounting once that section reached nine items and stopped reading as
@@ -582,10 +594,12 @@
     // Nav is discovery only -- RLS and can_manage_affiliate_programs() decide
     // every write. The affiliate-facing pages (join/portal/apply) are not in
     // the nav at all: affiliates are never SILO users.
-    // Hidden from the sidebar for now (Blake, 2026-11-10): the page stays
-    // live at /v2/affiliates/index.html by URL, gated in the database as
-    // before. To bring it back, restore this row:
-    // { roles: EXEC_ROLES, grantTable: 'affiliate_program_managers', id: 'marketing/affiliates', section: 'Marketing', label: 'Affiliates', href: '/v2/affiliates/index.html', profiles: ['grandfathered', 'standard'] },
+    // Back in the sidebar as its own Marketing row (Blake, 2026-11-28: "Aff
+    // studio needs a menu under marketing"); it was hidden from 2026-11-10
+    // while the Studio was being built. A row of its own rather than a tab of
+    // the Performance strip: the Studio is a destination with its own tabs
+    // inside it, not another report.
+    { roles: EXEC_ROLES, grantTable: 'affiliate_program_managers', id: 'marketing/affiliates', section: 'Marketing', label: 'Affiliate Studio', href: '/v2/affiliates/index.html', profiles: ['grandfathered', 'standard'] },
 
     // Both profiles discover shared reports and dashboards through Reports.
     // Standard workspaces discover Reports as admin-and-up (admins added

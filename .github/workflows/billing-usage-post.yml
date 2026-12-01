@@ -1,0 +1,39 @@
+name: Usage billing, nightly
+# For every workspace that switched usage billing on in Workspace Settings →
+# Billing, add the days of metered AI usage it has not been billed for to its
+# open Stripe invoice, so they ride the next monthly charge instead of becoming
+# a separate hit (scripts/billing-usage-post.mjs → the billing-usage-post edge
+# function, which holds the Stripe secret). Off for every workspace until its
+# owner or admin turns it on.
+#
+# 09:40 UTC: a workspace's day has to be OVER before it can be billed, and the
+# database refuses anything else. Pacific is the westernmost business timezone
+# SILO supports (scripts/CLAUDE.md), so by 09:40 UTC yesterday is closed
+# everywhere, and this still lands before the 13:15 nightly Find adds more.
+#
+# No concurrency group (scripts/CLAUDE.md): a dropped run would leave a day
+# unbilled until the next night, while two overlapping runs cost nothing --
+# (workspace, day, line) is the primary key of what has been billed, so the
+# second run finds the day already written down and adds no second charge.
+on:
+  schedule:
+    - cron: '40 9 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    environment: sync
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Add each workspace's unbilled days to its invoice
+        run: node scripts/billing-usage-post.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

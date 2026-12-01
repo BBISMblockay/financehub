@@ -557,7 +557,7 @@ await test('portal: the brand menu lists only this address\'s records, and a swi
 await test('portal: only the links that go to the address on file are bound to it', async () => {
   const mail = fakeResend();
   const svc = fakeService({ rpc: { ...noSuppression,
-    affiliate_portal_signin_subjects: { data: [{ company_entity_id: CO, program_id: PROG, affiliate_id: AFF, contact_email: 'pat@onfile.invalid', display_name: 'Pat' }], error: null },
+    affiliate_portal_signin_subjects: { data: [{ company_entity_id: CO, program_id: PROG, affiliate_id: AFF, contact_email: 'pat@onfile.invalid', display_name: 'Pat', needs_signup: false }], error: null },
     affiliate_portal_issue_mailed_token: { data: 'id', error: null },
     affiliate_portal_issue_mailed_token: { data: 'id', error: null },
     affiliate_issue_access_token: { data: 'id', error: null } },
@@ -588,7 +588,7 @@ await test('portal: only the links that go to the address on file are bound to i
 
 await test('portal: email sign-in answers the same either way, mails each record on file, needs no token', async () => {
   const mail = fakeResend();
-  const subj = (id, co) => ({ company_entity_id: co, program_id: PROG, affiliate_id: id, contact_email: 'Pat@OnFile.invalid', display_name: 'Pat' });
+  const subj = (id, co) => ({ company_entity_id: co, program_id: PROG, affiliate_id: id, contact_email: 'Pat@OnFile.invalid', display_name: 'Pat', needs_signup: false });
   const none = fakeService({ rpc: { affiliate_portal_signin_subjects: { data: [], error: null } } });
   const known = fakeService({ rpc: { ...noSuppression,
     affiliate_portal_signin_subjects: (args) => ({ data: args.p_email === 'pat@onfile.invalid' ? [subj(AFF, CO), subj('aff-2', 'co-2')] : [], error: null }),
@@ -612,6 +612,41 @@ await test('portal: email sign-in answers the same either way, mails each record
   const empty = fakeService();
   assert.equal((await createPortalHandler({ service: empty, siteUrl: 'https://app.test', resendKey: '' })(post({ action: 'signin', email: 'nope' }))).status, 400);
   assert.equal(empty.log.length, 0);
+});
+
+await test('portal: a rep who was invited but never signed gets their signup link back, not a portal link', async () => {
+  // 20261201180000. They have no portal until the terms are accepted, so a
+  // portal link would be a dead end -- and before this they got nothing at
+  // all, however many times they typed their address.
+  const mail = fakeResend();
+  const svc = fakeService({ rpc: { ...noSuppression,
+    affiliate_portal_signin_subjects: { data: [
+      { company_entity_id: CO, program_id: PROG, affiliate_id: AFF, contact_email: 'New@OnFile.invalid', display_name: 'Newt', needs_signup: true },
+      { company_entity_id: 'co-2', program_id: PROG, affiliate_id: 'aff-2', contact_email: 'New@OnFile.invalid', display_name: 'Newt', needs_signup: false },
+    ], error: null },
+    affiliate_portal_issue_mailed_token: { data: 'id', error: null },
+    affiliate_issue_access_token: { data: 'id', error: null } },
+    tables: { entities: { title: 'Brand A' } } });
+  const r = await (await createPortalHandler({ service: svc, siteUrl: 'https://app.test', resendKey: 're_x', fetchImpl: mail.fetchImpl })(
+    post({ action: 'signin', email: 'new@onfile.invalid' }))).json();
+  assert.equal(r.status, 'sent_if_eligible', 'the same answer as every other address');
+  assert.equal(mail.sent.length, 2, 'one mail per record on file');
+  const signup = mail.sent.find((m) => /join\.html\?t=/.test(m.body.html));
+  assert.ok(signup, 'the unsigned record is mailed a signup link');
+  assert.ok(!/portal\.html\?t=/.test(signup.body.html), 'and nothing that looks like a portal session');
+  assert.equal(signup.body.to[0], 'New@OnFile.invalid', 'to the address on file');
+  assert.ok(mail.sent.some((m) => /portal\.html\?t=/.test(m.body.html)), 'the signed record still gets its portal link');
+  // A signup token is not mailbox proof, so it is minted through the ordinary
+  // path, not the bound one. The signed record's link still is bound.
+  const plain = svc.log.filter((l) => l.name === 'affiliate_issue_access_token');
+  assert.equal(plain.length, 1);
+  assert.equal(plain[0].args.p_purpose, 'signup');
+  assert.equal(plain[0].args.p_affiliate_id, AFF);
+  assert.equal(svc.log.filter((l) => l.name === 'affiliate_portal_issue_mailed_token').length, 1);
+  // The mail is recorded as an invite, which the database counts toward the
+  // same ten-minute cooldown.
+  assert.ok(svc.log.some((l) => l.table === 'affiliate_notifications' && l.op === 'insert' && l.payload?.kind === 'signup_invite'),
+    'recorded as an invite, which the database counts toward the same ten-minute cooldown');
 });
 
 // 20261120030000: a product the COMPANY shared comes back from the database

@@ -32,9 +32,12 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 const ROW = 'planning/revenue-projections';
 const SCENARIOS = 'planning/scenarios';
+// 2026-11-28: both rows open the rebuilt pages. The ids are what this suite
+// is really about -- they did not change -- but the hrefs are asserted as
+// literals so a row that silently stops opening the promoted page is caught.
 const TABS = [
-  [ROW, '/v2/projections.html'],
-  [SCENARIOS, '/v2/planning-scenarios.html'],
+  [ROW, '/v2/projections-v2.html'],
+  [SCENARIOS, '/v2/planning-scenarios-v2.html'],
 ];
 const PROFILES = ['standard', 'grandfathered'];
 

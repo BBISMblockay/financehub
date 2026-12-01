@@ -244,6 +244,23 @@ jobs:
       # suite serves a deliberately broken copy of the real page to the browser
       # and must fail on each break. A mutation that leaves it green means the
       # guard it removes is untested.
+      # The pay gate shares `inert` with the chrome's workspace-changed notice
+      # and must fail OPEN. Both guards are invisible until one exact sequence
+      # happens: a workspace switched in another tab, or an entitlement read
+      # that fails after a wall was already drawn.
+      - name: Pay gate guards (mutations)
+        run: |
+          set -u
+          for m in shared-inert own-inert-anyway stale-wall; do
+            out="$(PAY_GATE_MUTATION="$m" node v2/tests/browser/pay-gate-ui.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
       - name: Email & SMS vendor guards (mutations)
         run: |
           set -u

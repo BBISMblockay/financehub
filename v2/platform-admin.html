@@ -265,6 +265,34 @@
     return `<span class="${cls}">${s}${plan}</span>`;
   }
 
+  // The PAY GATE's own state, which is not the subscription's: a workspace can
+  // be subscribed and still carry a gate row, and a workspace with no row at
+  // all is not "exempt" -- there is nothing switched off, it predates the gate
+  // (20261129213000). Urgency is coloured only when nobody is paying yet,
+  // because a trial running out under an active subscription costs nothing.
+  function gateLabel(c) {
+    const paying = c.subscription_status === 'active' || c.subscription_status === 'trialing';
+    if (!c.gate_has_row) return { cls: 'bcn-pill', text: 'ungated' };
+    if (!c.gate_required) return { cls: 'bcn-pill bcn-pill--pos', text: 'exempt' };
+    const ends = c.gate_trial_ends_at ? new Date(c.gate_trial_ends_at) : null;
+    if (!ends || Number.isNaN(ends.getTime())) {
+      return { cls: paying ? 'bcn-pill' : 'bcn-pill bcn-pill--neg', text: 'no trial' };
+    }
+    // Days LEFT, rounded up, to agree with billing_entitlement().
+    const days = Math.ceil((ends.getTime() - Date.now()) / 86400000);
+    if (days <= 0) return { cls: paying ? 'bcn-pill' : 'bcn-pill bcn-pill--neg', text: 'trial ended' };
+    const cls = (!paying && days <= 3) ? 'bcn-pill bcn-pill--accent' : 'bcn-pill';
+    return { cls, text: `trial ${days}d` };
+  }
+
+  // <input type="date"> wants a local yyyy-mm-dd, never an ISO instant.
+  function dateInputValue(v) {
+    const d = v ? new Date(v) : null;
+    if (!d || Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
   function setStatus(msg, type = 'info', ms = 0) {
     const n = el('status');
     n.className = `bcn-status bcn-status--${type}`;
@@ -393,6 +421,7 @@
         : '<span class="bcn-pill">none</span>';
       const syncLabel = c.last_sync_at ? esc(day(c.last_sync_at)) : '<span class="ws-you">never</span>';
       const owners = noOwner ? '<strong>none</strong>' : esc(c.owner_admin_count);
+      const gate = gateLabel(c);
       return `<div class="plat-co-row${noOwner ? ' plat-warn' : ''}" role="listitem">
         <div>
           <div class="plat-co-title">${esc(c.title || '(untitled)')}</div>
@@ -402,7 +431,31 @@
           <span>${esc(c.member_count)} members (${esc(c.active_member_count)} active) · owners ${owners}</span>
           <span class="ws-you">${settings} · last sync ${syncLabel}</span>
         </div>
-        <div class="plat-co-end">${sub}<div class="ws-you">created ${esc(day(c.created_at))}</div></div>
+        <div class="plat-co-end">
+          ${sub}
+          <span class="${gate.cls}" title="pay gate">${esc(gate.text)}</span>
+          <div class="ws-you">created ${esc(day(c.created_at))}</div>
+          <button type="button" class="bcn-btn bcn-btn--ghost plat-gate-btn"
+            data-gate-open="${esc(c.entity_id)}">Pay gate</button>
+        </div>
+        <div class="plat-gate-edit" data-gate-panel="${esc(c.entity_id)}" hidden>
+          <label class="plat-gate-check">
+            <input type="checkbox" data-gate-required ${c.gate_required === true ? 'checked' : ''} />
+            Billing required
+          </label>
+          <label class="plat-gate-field">Trial ends
+            <input type="date" data-gate-trial value="${esc(dateInputValue(c.gate_trial_ends_at))}"
+              data-gate-trial-was="${esc(dateInputValue(c.gate_trial_ends_at))}" />
+          </label>
+          <label class="plat-gate-field plat-gate-note">Note
+            <input type="text" data-gate-note maxlength="200" value="${esc(c.gate_note || '')}"
+              placeholder="why" />
+          </label>
+          <button type="button" class="bcn-btn bcn-btn--primary"
+            data-gate-save="${esc(c.entity_id)}">Save</button>
+          <button type="button" class="bcn-btn bcn-btn--ghost"
+            data-gate-cancel="${esc(c.entity_id)}">Cancel</button>
+        </div>
       </div>`;
     }).join('') : '<div class="plat-empty">No companies.</div>';
     refreshKpis(rows, lastInviteRows);
@@ -648,6 +701,90 @@
         await loadInvites();
       } catch (e) { setStatus(e?.message || String(e), 'neg', 12000); }
     }
+    // ── Pay gate, per workspace ──────────────────────────────────────────
+    // The write is billing_set_company_gate(), which is platform-admin only in
+    // the database; this is a form on it, not a second rule. Keeping it here
+    // rather than on Billing is deliberate: a tenant admin must never see a
+    // control that lifts their own wall.
+    let gateBusy = false;
+    el('tblCompanies').addEventListener('click', async (event) => {
+      const open = event.target.closest('[data-gate-open]');
+      if (open) {
+        const panel = el('tblCompanies')
+          .querySelector(`[data-gate-panel="${CSS.escape(open.dataset.gateOpen)}"]`);
+        if (panel) {
+          panel.hidden = !panel.hidden;
+          if (!panel.hidden) panel.querySelector('input')?.focus();
+        }
+        return;
+      }
+
+      const cancel = event.target.closest('[data-gate-cancel]');
+      if (cancel) {
+        // Reload rather than hide: the inputs are rendered from the row, so a
+        // re-render is what actually throws the edits away.
+        await loadCompanies();
+        return;
+      }
+
+      const save = event.target.closest('[data-gate-save]');
+      if (!save || gateBusy) return;
+      const company = save.dataset.gateSave;
+      const panel = save.closest('[data-gate-panel]');
+      const required = panel.querySelector('[data-gate-required]').checked;
+      const trialBox = panel.querySelector('[data-gate-trial]');
+      const dateText = trialBox.value;
+      const note = panel.querySelector('[data-gate-note]').value.trim();
+
+      // Requiring billing with no end date is an IMMEDIATE wall:
+      // billing_set_company_gate writes the row, and billing_entitlement reads
+      // a required row with no future end as 'locked'. That is one careless
+      // Save away on a grandfathered workspace, whose members would simply
+      // find SILO shut. Refuse it and say what a deliberate lock looks like.
+      if (required && !dateText) {
+        setStatus('Set a trial end date first — requiring billing with no end locks this workspace '
+          + 'for everyone straight away. A date in the past is how you do that on purpose.', 'neg', 14000);
+        return;
+      }
+
+      // Only send a date the admin actually CHANGED. The box holds a calendar
+      // day, the column holds an instant, so resending an untouched box would
+      // move a trial that ends at noon to the end of that day -- a silent
+      // extension every time somebody edits the note.
+      let trialEnds = null;
+      if (dateText && dateText !== trialBox.dataset.gateTrialWas) {
+        // End of the chosen day in the browser's zone, so "trial ends Dec 7"
+        // means Dec 7 is still a trial day.
+        const [y, m, d] = dateText.split('-').map(Number);
+        const at = new Date(y, m - 1, d, 23, 59, 59);
+        if (Number.isNaN(at.getTime())) { setStatus('That is not a date.', 'neg', 6000); return; }
+        trialEnds = at.toISOString();
+      }
+      gateBusy = true;
+      save.disabled = true;
+      try {
+        const { error } = await db.rpc('billing_set_company_gate', {
+          p_company: company,
+          p_required: required,
+          p_trial_ends_at: trialEnds,
+          // The empty string, not null: billing_set_company_gate coalesces a
+          // null onto the stored note, so clearing the box would do nothing
+          // and the old reason would come back on the next read.
+          p_note: note,
+        });
+        if (error) throw error;
+        setStatus(required
+          ? 'Pay gate saved: billing required.'
+          : 'Pay gate saved: this workspace is exempt.', 'pos', 6000);
+        await loadCompanies();
+      } catch (e) {
+        setStatus(e?.message || String(e), 'neg', 12000);
+      } finally {
+        gateBusy = false;
+        save.disabled = false;
+      }
+    });
+
     el('tblPlatformInvites').addEventListener('click', onRevoke);
     el('listInvitesPending').addEventListener('click', onRevoke);
   })().catch((e) => {

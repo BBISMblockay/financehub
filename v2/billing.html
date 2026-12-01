@@ -27,7 +27,7 @@
     .bil-fact-note { font-size: 11px; color: var(--bcn-ink-3); }
 
     .bil-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
-    .bil-plan { border: 1px solid var(--bcn-border); border-radius: 10px; padding: 14px;
+    .bil-plan { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); padding: 14px;
       display: flex; flex-direction: column; gap: 8px; }
     .bil-plan--current { border-color: var(--bcn-accent); }
     .bil-plan-name { font-weight: 650; font-size: 14px; }
@@ -44,9 +44,6 @@
     .bil-note { font-size: 12px; color: var(--bcn-ink-3); line-height: 1.55; max-width: 76ch; }
 
     /* AI credit. Two rows: credit + plan, usage + On Deck cap. */
-    .bil-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 20px; align-items: stretch; }
-    .bil-grid > .bil-card { min-width: 0; }
-    @media (max-width: 960px) { .bil-grid { grid-template-columns: minmax(0, 1fr); } }
     .bil-credit { background: var(--bcn-band); color: var(--bcn-band-ink); border-color: var(--bcn-band-hi); }
     .bil-credit .bil-card-head { border-bottom-color: var(--bcn-band-hi); }
     .bil-credit .bil-sub, .bil-credit .bil-fact-label, .bil-credit .bil-fact-note { color: var(--bcn-band-ink-2); }
@@ -97,6 +94,8 @@
   <script src="payments-ui.js"></script>
   <script src="ai-credit.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="on-deck-briefing.js"></script>
+  <script src="on-deck-settings.js"></script>
   <script src="/pages/config.js"></script>
 </head>
 <body>
@@ -116,21 +115,15 @@
       <div class="bil-page">
         <div class="bcn-status" id="status" role="status" hidden></div>
 
-        <div class="bil-grid">
+        <div class="ws-cols">
+          <div>
+
           <div class="bcn-card bil-card bil-credit" id="creditCard" aria-labelledby="creditTitle">
             <div class="bil-card-head">
               <div class="bil-title" id="creditTitle">AI credit</div>
               <div class="bil-sub">Workspace balance</div>
             </div>
             <div class="bil-body" id="credit"><div class="bil-empty">Loading…</div></div>
-          </div>
-
-          <div class="bcn-card bil-card bil-hero">
-            <div class="bil-card-head">
-              <div class="bil-title">Your plan</div>
-              <div class="bil-sub" id="subSynced"></div>
-            </div>
-            <div class="bil-body" id="current"><div class="bil-empty">Loading…</div></div>
           </div>
 
           <div class="bcn-card bil-card" id="usageCard" hidden>
@@ -144,6 +137,36 @@
             <div class="bil-body" id="usage"></div>
           </div>
 
+          <div class="bcn-card bil-card" id="studioCard" hidden>
+            <div class="bil-card-head">
+              <div>
+                <div class="bil-title">Affiliate Studio</div>
+                <div class="bil-sub">Find creators, Discovery and Ask SILO in Studio · your limits</div>
+              </div>
+            </div>
+            <div class="bil-body" id="studio"></div>
+          </div>
+
+        <section class="bcn-card bil-card" id="on-deck-settings" hidden>
+          <div class="bil-card-head"><div class="bil-title">On Deck · Background preparation</div><div class="bil-sub">Owner controls</div></div>
+          <form class="bil-body" id="od-settings-form">
+            <label class="ws-note"><input id="od-enabled" type="checkbox" disabled> Enable preparation</label>
+            <p class="ws-note">Screens daily and drafts the strongest opportunities. Revisions run hourly when the scheduler is active.</p>
+            <div class="ws-grid">
+              <label class="ws-field"><span class="ws-label">Monthly AI cap · USD (maximum $100)</span><input id="od-cap" class="bcn-field" type="number" min="0" max="100" step="0.01" required disabled></label>
+              <label class="ws-field"><span class="ws-label" id="od-budget-label">Per-product restock cost ceiling</span><input id="od-budget" class="bcn-field" type="number" min="0.01" step="0.01" placeholder="Required for restock suggestions" aria-describedby="od-budget-help od-budget-warning" disabled></label>
+            </div>
+            <fieldset style="border:0;padding:14px 0"><legend class="ws-label">Workflows</legend><div class="ws-actions">
+              <label><input type="checkbox" name="od-workflow" value="restock" disabled> Restock</label><label><input type="checkbox" name="od-workflow" value="launch" disabled> Launch</label><label><input type="checkbox" name="od-workflow" value="seo" disabled> SEO</label><label><input type="checkbox" name="od-workflow" value="ads" disabled> Ads</label>
+            </div></fieldset>
+            <details class="ws-note"><summary>Usage &amp; cost records</summary><p id="od-usage"></p><p id="od-accounting"></p><p id="od-usage-workflows"></p><p>UTC month. Revisions and failures count toward the cap; uncertain calls retain a $0.25 reservation until reconciled.</p></details>
+            <p class="ws-note" id="od-budget-help">Maximum estimated restock cost for one product, in your saved company currency. This filters suggestions; it is not a currency selector or total purchasing budget and authorizes no purchase.</p>
+            <p class="ws-note" id="od-budget-warning" role="status" hidden></p>
+            <p class="ws-note" id="od-current-status"></p>
+            <div class="ws-actions" style="margin-top:14px"><button type="submit" class="bcn-btn bcn-btn--primary" disabled>Save On Deck settings</button><span class="ws-you" id="od-settings-status" role="status" aria-live="polite"></span></div>
+          </form>
+        </section>
+
           <div class="bcn-card bil-card" id="capCard" hidden>
             <div class="bil-card-head">
               <div>
@@ -153,35 +176,50 @@
             </div>
             <div class="bil-body" id="cap"></div>
           </div>
-        </div>
 
-        <div class="bcn-card bil-card" id="studioCard" hidden>
-          <div class="bil-card-head">
-            <div>
-              <div class="bil-title">Affiliate Studio</div>
-              <div class="bil-sub">Find creators, Discovery and Ask SILO in Studio · your limits</div>
-            </div>
           </div>
-          <div class="bil-body" id="studio"></div>
-        </div>
-        <div class="bcn-card bil-card" id="planCard">
-          <div class="bil-card-head">
-            <div>
-              <div class="bil-title">Plans</div>
-              <div class="bil-sub">Secure checkout with Stripe.</div>
-            </div>
-          </div>
-          <div class="bil-body"><div class="bil-plans" id="plans"></div></div>
-        </div>
+          <div>
 
-        <div class="bcn-card bil-card">
-          <div class="bil-card-head">
-            <div class="bil-title"><span data-pay-icon="invoice"></span> Invoice history</div>
-            <div class="bil-sub" id="invCount"></div>
+          <div class="bcn-card bil-card bil-hero">
+            <div class="bil-card-head">
+              <div class="bil-title">Your plan</div>
+              <div class="bil-sub" id="subSynced"></div>
+            </div>
+            <div class="bil-body" id="current"><div class="bil-empty">Loading…</div></div>
           </div>
-          <div class="pay-scroll" tabindex="0" role="region" aria-label="Invoice history"><table class="bil-table" id="tblInvoices">
-            <tbody><tr><td class="bil-empty">Loading…</td></tr></tbody>
-          </table></div>
+
+          <div class="bcn-card bil-card" id="planCard">
+            <div class="bil-card-head">
+              <div>
+                <div class="bil-title">Plans</div>
+                <div class="bil-sub">Secure checkout with Stripe.</div>
+              </div>
+            </div>
+            <div class="bil-body"><div class="bil-plans" id="plans"></div></div>
+          </div>
+
+          <div class="bcn-card bil-card" id="invUsageCard" hidden>
+            <div class="bil-card-head">
+              <div>
+                <div class="bil-title">Usage on your invoice</div>
+                <div class="bil-sub">AI usage, added daily and charged with your monthly subscription</div>
+              </div>
+              <div class="bil-sub" id="invUsagePeriod"></div>
+            </div>
+            <div class="bil-body" id="invUsage"></div>
+          </div>
+
+          <div class="bcn-card bil-card">
+            <div class="bil-card-head">
+              <div class="bil-title"><span data-pay-icon="invoice"></span> Invoice history</div>
+              <div class="bil-sub" id="invCount"></div>
+            </div>
+            <div class="pay-scroll" tabindex="0" role="region" aria-label="Invoice history"><table class="bil-table" id="tblInvoices">
+              <tbody><tr><td class="bil-empty">Loading…</td></tr></tbody>
+            </table></div>
+          </div>
+
+          </div>
         </div>
 
         <div class="pay-footnote"><span data-pay-icon="lock"></span> Card details stay with Stripe.</div>
@@ -621,6 +659,88 @@
       </form>
     </div>`;
   }
+  /* Usage billed on the invoice (20261130043000). Each night the days of
+     metered AI usage that are over are added to this workspace's open Stripe
+     invoice, so they arrive with the monthly charge instead of separately.
+     billing_usage_summary() is customer dollars only -- no provider cost, rate
+     or multiplier -- and a database without the migration leaves the card out. */
+  let _invUsage = null;
+  async function loadInvoiceUsage() {
+    _invUsage = null;
+    try {
+      const { data, error } = await sb.rpc('billing_usage_summary');
+      if (!error && data && typeof data === 'object' && !Array.isArray(data) && data.ok) _invUsage = data;
+    } catch (_) { _invUsage = null; }
+  }
+  const LINE_NAMES = { ai: 'SILO AI usage', affiliate_studio: 'Affiliate Studio' };
+  function renderInvoiceUsage() {
+    const card = el('invUsageCard');
+    if (!_invUsage) { card.hidden = true; return; }
+    card.hidden = false;
+    const u = _invUsage;
+    const billed = u.billed_cents || {};
+    const pending = u.unbilled_micros || {};
+    const ceiling = u.monthly_ceiling_micros == null ? null : Number(u.monthly_ceiling_micros);
+    const held = Number(u.held_micros || 0);
+    const dis = u.can_edit ? '' : ' disabled';
+    el('invUsagePeriod').textContent = u.period_start && u.period_end
+      ? `${dateText(u.period_start)} – ${dateText(u.period_end)}` : '';
+
+    const lines = ['ai', 'affiliate_studio'].map((k) => {
+      const onInvoice = Number(billed[k] || 0) * 10000;
+      const notYet = Number(pending[k] || 0);
+      if (!onInvoice && !notYet) return '';
+      // Nothing billed yet leads with what HAS been measured. A "$0.00 on this
+      // invoice" would read as a bill that was sent and came to nothing.
+      const value = onInvoice || notYet;
+      const note = onInvoice
+        ? `on this invoice${notYet ? ` · ${AI.fmtMicros(notYet, { exact: true })} measured since, not billed yet` : ''}`
+        : 'measured, not billed yet';
+      return `<div class="bil-fact"><span class="bil-fact-label">${esc(LINE_NAMES[k])}</span>
+        <span class="bil-fact-value">${AI.fmtMicros(value, { exact: true })}</span>
+        <span class="bil-fact-note">${note}</span></div>`;
+    }).join('');
+
+    el('invUsage').innerHTML = `<div class="bil-studio">
+      <div>
+        <div class="bil-studio-facts">${lines
+          || '<div class="bil-fact"><span class="bil-fact-label">Nothing yet</span><span class="bil-fact-note">No AI usage has been billed in this period.</span></div>'}</div>
+        ${held ? `<div class="bil-callout">${AI.fmtMicros(held, { exact: true })} is waiting at your monthly ceiling. It is not charged yet, and it is not written off — raise the ceiling and it goes on your next invoice.</div>` : ''}
+        <p class="bil-note" style="margin-top:12px">${u.enabled
+          ? 'A day is added once it is over, so today is always still being counted. Everything added here arrives with your subscription charge, not as a second one.'
+          : 'Usage is being measured but nothing is being charged for it. Switch this on to have it billed with your subscription.'}</p>
+      </div>
+      <form class="bil-studio-form" id="invUsageForm">
+        <div class="bil-group">Billing</div>
+        <label class="bil-check"><input type="checkbox" id="iuOn"${u.enabled ? ' checked' : ''}${dis} /> Charge AI usage with my monthly subscription</label>
+        <label>Monthly ceiling ($, blank = none)<input class="bcn-field" type="number" id="iuCeiling" min="0.01" step="0.01" value="${ceiling ? usd(ceiling) : ''}"${dis} /></label>
+        <div class="bil-save">${u.can_edit
+          ? '<button class="bcn-btn bcn-btn--primary" type="submit" id="iuSave">Save</button>'
+          : '<span class="bil-fact-note">A workspace owner or admin can change these.</span>'}</div>
+      </form>
+    </div>`;
+  }
+  async function saveInvoiceUsage(e) {
+    e.preventDefault();
+    const btn = el('iuSave'); if (!btn) return;
+    const ceiling = el('iuCeiling').value.trim();
+    btn.disabled = true;
+    try {
+      setStatus('Saving usage billing…', 'info');
+      const { data, error } = await sb.rpc('billing_usage_set', {
+        p_enabled: el('iuOn').checked,
+        p_monthly_ceiling_usd: ceiling === '' ? null : Number(ceiling),
+      });
+      if (error) throw new Error(error.message);
+      _invUsage = data;
+      renderInvoiceUsage();
+      setStatus('Usage billing saved.', 'pos', 5000);
+    } catch (err) {
+      btn.disabled = false;
+      setStatus(err.message, 'neg', 12000);
+    }
+  }
+
   async function saveStudio(e) {
     e.preventDefault();
     const btn = el('stSave'); if (!btn) return;
@@ -698,9 +818,11 @@
     await loadCredit();
     await loadMcp();
     await loadStudio();
+    await loadInvoiceUsage();
     renderCredit();
     renderCap();
     renderStudio();
+    renderInvoiceUsage();
     renderCurrent();
     renderPlans();
     await renderInvoices();
@@ -748,6 +870,27 @@
 
     await load();
 
+    // On Deck moved here from Company (2026-11-30): it is an AI SPEND control,
+    // so it belongs beside the Affiliate Studio limits and the credit balance.
+    // Its own RPC (on_deck_can_review) decides whether it draws at all, and the
+    // section stays hidden otherwise -- this only supplies what Company used
+    // to: the company, whether the viewer may write, and the currency its cost
+    // ceiling is quoted in.
+    try {
+      const [membership, settings] = await Promise.all([
+        sb.from('entity_memberships').select('role')
+          .eq('entity_id', _co?.id || '').eq('user_id', user.id).maybeSingle(),
+        sb.from('company_settings').select('default_currency')
+          .eq('company_entity_id', _co?.id || '').maybeSingle(),
+      ]);
+      await window.SiloOnDeckSettings?.mount({
+        db: sb,
+        companyId: _co?.id,
+        canEdit: membership?.data?.role === 'owner_admin',
+        currency: settings?.data?.default_currency || '',
+      });
+    } catch (_) { /* On Deck is one section; the rest of Billing still renders */ }
+
     el('plans').addEventListener('click', async (e) => {
       if (e.target.closest('[data-portal]')) { openPortal(); return; }
       const b = e.target.closest('[data-plan]');
@@ -766,6 +909,7 @@
     el('btnPortal').addEventListener('click', openPortal);
 
     el('studio').addEventListener('submit', (e) => { if (e.target.id === 'studioForm') saveStudio(e); });
+    el('invUsage').addEventListener('submit', (e) => { if (e.target.id === 'invUsageForm') saveInvoiceUsage(e); });
 
     el('credit').addEventListener('click', (e) => {
       const b = e.target.closest('[data-pack]');

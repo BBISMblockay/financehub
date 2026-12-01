@@ -1520,6 +1520,128 @@ Also removed: the expired-invite `status = 'expired'` UPDATE, which the `raise`
 on the next line rolled back. It read like bookkeeping and never persisted;
 expiry is derived from `expires_at` everywhere it is shown.
 
+## Usage billed monthly on the card (`20261130043000`)
+
+`migrations/20261130043000_billing_usage_invoicing.sql` is what makes metered
+AI usage reach a customer's card. **It changes nothing about metering.** Usage
+has been priced and recorded on every operation since `20261001120000` --
+1,019 of them -- with nothing charged, because `ai_billing_settings.mode` is
+`'shadow'`. Shadow is exactly right for postpaid (price and record, hold
+nothing), so the mode is untouched and none of the credit machinery is read or
+written. `'enforce'` remains what it always was: the PREPAID path, holds
+against a balance, never used (0 ledger rows, 0 accounts, 0 grants).
+
+What it adds is one switch per workspace and a daily record of what was billed:
+
+- `billing_usage_settings` — `enabled` (no row means not switched on) and an
+  optional `monthly_ceiling_micros`. Set through `billing_usage_set()`, which an
+  owner or admin of that workspace calls. The ceiling PACES the bill: a day over
+  it is recorded `held` and its whole amount carries forward, so charges wait
+  and are never forgiven. That is a different thing from Affiliate Studio's own
+  monthly cap (`20261125040000`), which stops the WORK happening.
+- `billing_usage_postings` — one row per `(company_entity_id, usage_date, line)`,
+  which is the primary key and so the idempotency key: a retried night, a double
+  invoke and a replayed workflow all land on the row already there, and
+  `billing_usage_record()` answers `repeated` without touching Stripe. `line` is
+  `'ai'` or `'affiliate_studio'` (the Studio line is `feature =
+  'affiliate_research'`, kept apart because Affiliate Studio reads as one thing).
+  **`billing_usage_nothing_lost` is the constraint to know about**: `micros +
+  carried_micros = cents * 10000 + remainder_micros`. Usage is metered in micros
+  and billed in cents, so most days do not divide; what does not divide carries
+  to the next day, and the invariant is in the schema rather than in the code
+  that writes it.
+
+- `billing_usage_attempts` — one row per `(company_entity_id, usage_date, line)`
+  while a night is in the middle of sending that day to Stripe, written BEFORE
+  the create and deleted by `billing_usage_record()` in the same transaction as
+  the posting. So "a row here and none in `billing_usage_postings`" is durable
+  evidence that Stripe may be holding an invoice item nobody wrote down, and
+  `first_attempt_at` is how far back the night's Stripe search reaches.
+  **`first_attempt_at` is never moved** — `billing_usage_attempt_note()` bumps
+  `attempts` and `last_attempt_at` only, because moving the first one forward on
+  each retry is exactly how an orphaned item would age out of reach. No RLS
+  policy and no grant for either browser role: it is the night's own record, and
+  a client that could write it could send the night searching the wrong window
+  or none. Both heuristics that tried to do without it failed in opposite
+  directions — a search reaching back to the usage day cannot finish for a
+  workspace catching up months of usage, and a search reaching back a fixed
+  number of days ages the orphan out once a fault outlasts the window.
+
+The functions, all service-role only except the last two:
+
+- `billing_usage_next_day(company, line, as_of)` — the one definition of which
+  day a line bills next: the oldest day that is OVER in the workspace's own
+  timezone, after everything already billed, that has usage or a carry worth a
+  cent. Days with neither are skipped rather than written down. Both the night's
+  list and the recorder that enforces it call this, so "the next day due" cannot
+  mean two things.
+- `billing_usage_day_plan(company, line, as_of)` — **the one place money is
+  worked out**: the day, what came in, what carried, the cents to charge, what
+  carries on, and whether the ceiling holds it. Both the night's list and the
+  recorder call this. If the recorder had its own copy, the STATUS would be a
+  decision its caller makes, and a caller that said `posted` about a day the
+  ceiling holds would charge it anyway.
+- `billing_usage_next_due(company, as_of)` — the plan per line plus the Stripe
+  facts a create needs (customer, currency, period). Only closed days, which is
+  what makes the answer immutable under its caller.
+- `billing_usage_record(company, day, line, status, invoice_item, note, as_of)` —
+  writes it down. The caller supplies the Stripe invoice-item id and nothing else
+  that matters: the day, the amounts and the status all come from
+  `billing_usage_day_plan()`, and `status` is only CHECKED against it. A caller
+  that claimed `posted` about a held day, or named a day out of turn, is refused
+  rather than believed — out of turn matters because the night only walks
+  forward, so a day written early is a day never billed.
+- `billing_usage_attempt_seen(company, day, line)` /
+  `billing_usage_attempt_note(company, day, line, cents, at)` — read the attempt
+  record, and write it. `seen` answers null in every ordinary night, which is
+  what keeps the Stripe search off the normal path entirely; `note` must succeed
+  before anything is created, because a create with no row behind it is an item
+  nothing can find again. `at` exists so a test can hold two clocks over one
+  retry; it sets the timestamps on the first attempt only.
+- `billing_usage_companies()` — the workspaces a night visits: switched on, with
+  a Stripe customer and a live subscription.
+- `billing_usage_summary()` / `billing_usage_set(enabled, ceiling_usd)` —
+  `authenticated`, for `/v2/billing.html`: what is on this invoice per line, what
+  is measured but not billed yet, what a ceiling is holding, and the switch.
+  Customer dollars only; no provider cost, rate or multiplier.
+
+The night itself is `supabase/functions/billing-usage-post/` driven by
+`scripts/billing-usage-post.mjs` from `.github/workflows/billing-usage-post.yml`
+(09:40 UTC, after yesterday has closed in Pacific). The function holds the
+Stripe secret so Actions never needs a second copy of a key that can charge
+customers, creates a PENDING invoice item (which rides the next renewal rather
+than charging separately), and sends Stripe an idempotency key built from the
+workspace, line and day.
+
+Requires `20260919120000` (`billing_subscriptions`) and `20261001120000`
+(`ai_credit_reservations`).
+
+## The pay gate: a seven-day trial, then Billing (`20261129213000`)
+
+`migrations/20261129213000_pay_gate_trial.sql` turns `is_entitled` from a
+display fact into a gate. Before it, paying SILO was voluntary and nothing in
+the product cared.
+
+| Table / function | What it is |
+|---|---|
+| `billing_gate_defaults` | Singleton: `trial_days` (7) and `gate_new_companies`. The trial length is **data**, so changing it, or switching the gate off for new signups, needs no deploy. |
+| `billing_company_gate` | One row per company: `billing_required`, `trial_started_at`, `trial_ends_at`. **No row means not gated** — that is how every company created before the gate stays open, with no date and no company list in code. |
+| `billing_gate_for_new_company()` | Trigger on `entities`, so a company created by any future path is gated without that path remembering to. |
+| `billing_entitlement()` | The ONE answer: `subscribed` / `not_required` / `trialing` / `payment_issue` / `locked`, with `days_left`. SECURITY DEFINER, because the lock has to reach a member who cannot read `billing_subscriptions` at all. Returns no amount, price or Stripe id. |
+| `billing_set_company_gate()` | `is_platform_admin()` only — a tenant admin must not lift their own wall. Exempt a workspace, extend a trial, or bring a grandfathered company in. `trial_started_at` is never rewritten. |
+| `billing_trial_end_for_checkout()` | Service role only. The remaining trial end, which `stripe-billing` passes to Checkout as an **absolute** `trial_end`, so subscribing on day 3 of 7 still bills on day 7 and waiting buys no extra free days. Inside 48 hours the handler drops the trial, because Stripe refuses one that close and a refused checkout at the moment someone is paying is the worse failure. |
+| `billing_ungated_companies_v` | Platform admin only: who the gate does not cover, so a trigger miss is visible rather than silent. |
+
+Two deliberate decisions. **`past_due` does not lock** — Stripe is still
+retrying the renewal and its own dunning handles it better than a wall;
+`unpaid`, `canceled` and `incomplete_expired` are Stripe giving up, and those
+lock. And **the lock is UI, not RLS**: `v2/billing-gate.js`, loaded by the
+chrome, draws a banner while trialing and a wall after. A pay wall is a
+commercial rule, not a permission — a locked tenant's data is still theirs —
+so the gate fails open if the module or the RPC fails, and RLS is untouched as
+the security boundary. The way to pay (Billing, the workspace picker,
+onboarding) is never walled.
+
 ## Stripe: subscription billing and Connect invoicing (`20260919120000`)
 
 `migrations/20260919120000_stripe_billing_and_connect.sql` adds two Stripe
@@ -3000,6 +3122,25 @@ connects the store another way. Both tables and both functions are service-role
 only. Verified by `scripts/tests/shopify-install-database.test.mjs` and the
 `shopify_app_install` verify row.
 
+## Shopify expiring offline tokens — `20261130200000_shopify_expiring_offline_tokens.sql`
+
+Shopify stopped accepting non-expiring Admin API access tokens from new public
+apps. Measured live 2026-11-30 on the public app's first install: the install
+succeeded and the first Admin API call came back *"Non-expiring access tokens
+are no longer accepted for the Admin API"*. The token exchange now sends
+`expiring=1`, which returns a 1-hour access token plus a 90-day refresh token,
+and `ensureShopifyAccessToken` trades the refresh token for a new access token
+before each use — the same place that has always re-minted client-credentials
+tokens, so every reader was already covered. Adds `refresh_token` and
+`refresh_token_expires_at` to `shopify_connections` and `shopify_pending_installs`,
+and `shopify_claim_pending_install()` carries them across.
+
+ADDITIVE for every store already connected: `tokenNeedsRefresh` keys off the
+presence of a refresh token rather than off `auth_method`, so a connection made
+before this keeps using the token it holds, untouched. Those have their own
+deadline — Shopify refuses non-expiring tokens from 2027-04-01 — and migrating
+them is separate work.
+
 ## Meta Ads OAuth state — `20261007130000_meta_oauth_states.sql`
 
 ADDITIVE. Adds `meta_ads` to `ad_platform_oauth_states_platform_check` so the
@@ -4472,3 +4613,70 @@ fail at the invite. The migration ends by closing the drafts already open, which
 nothing, because those rows are no longer live). No table, column, policy or grant change, and no deploy.
 
 **Freight is a bank of bills that get spent:** `migrations/20261128040000_landed_cost_bill_bank.sql` adds `landed_cost_bills` (one row per freight / duty invoice, mirrored from its `inventory_freight` payment request by the AFTER trigger `zz_landed_cost_bill_sync`, upserted on `payment_request_id`; `source` `payment_request` / `manual` / `legacy`, `kind` `freight` / `duty` / `tariff` / `brokerage` / `other`) and `landed_cost_allocations` (one row per (bill, PO) or (bill, PO, shipment) — a consolidated container carrying four POs is four rows off one invoice, and a PO shipped in two containers takes each container's bill on that container's units only; `shipment_id` null means the whole PO). `zz_landed_cost_allocation_guard` is a BEFORE trigger that takes `for update` on the bill and refuses any row putting the allocated total over it — the lock is what makes two simultaneous allocations safe — and refuses a bill and a PO from different companies, or a shipment that does not belong to its PO; two partial unique indexes stop the same bill landing on the same target twice. `silo_allocate_landed_cost_bill(bill, rows)` (SECURITY INVOKER, so RLS and `po_costing_can_write()` decide; revoked from `public` and `anon`) re-states a bill's whole split in one transaction, so a refusal leaves the previous split intact. Views `v_landed_cost_bill_balance` (allocated / remaining / `over`-`allocated`-`partial`-`unallocated`), `v_po_landed_cost_allocations` and `v_po_landed_cost_totals`, all `security_invoker`. Both trigger functions are revoked from `public` as well as from `anon` and `authenticated`: Postgres grants EXECUTE on every new function to PUBLIC, so revoking the two Supabase roles by name leaves them holding it anyway — `verify_v2_schema.sql` catches that. `landed_cost_bill_guard()` keeps AP's figures AP's: a `payment_request`-sourced bill's amount, vendor, reference, date and identity cannot be changed from costing, and no bill with allocations on it can be deleted — the mirror trigger signals itself with the transaction-local `silo.landed_cost_sync`, so it alone may write those fields. `landed_cost_sync_po_costing()` keeps `po_costing`'s stored freight / misc / duty / landed totals equal to the bills on each PO, for every PO an allocation touches rather than only the one somebody has open, because those columns are reportable. `shipment_detached` is set by the guard when a container is deleted out from under an allocation: `shipment_id` is ON DELETE SET NULL and a null shipment otherwise means "the whole PO", so without the flag one container's freight would silently respread over both containers' units. The backfill CORRECTS rather than preserves: each paid invoice is matched to the POs that typed it (by reference, or by N POs carrying the identical amount where that equals the invoice exactly — one PO alone is never matched by amount) and allocated once across them by factory value, evenly where any PO in the group has no costed lines. What matches nothing keeps its number on a `legacy` bill and says so. Every correction is recorded in `landed_cost_backfill_log` (PO, freight before, freight after, the bill, and whether it matched by `reference` or by `identical amount`), so what moved can be read and reversed. The per-LINE shares of every affected PO are restated too — the ONLY place that split is written outside `pages/po-costing-lib.js`, deliberately narrow (whole-PO, by factory value) and using the same largest-remainder tie-break as `allocateToCents`, so a later save from the page produces identical numbers; where a PO's `alloc_method` is not proportional the shares are set to NULL instead of a figure that would not match. It also restores `po_lines.unit_cost` on the lines the costing page's deleted "push landed cost to PO lines" default had overwritten, from `po_costing_lines.fob_unit`, only where the two still agree to within half a cent. Applies on merge.
+
+## The pay gate gets a control surface — `20261130220000_paygate_admin_ui.sql`
+
+`20261129213000` shipped the gate as data plus one platform-admin RPC
+(`billing_set_company_gate`) and no UI, so the only way to exempt a workspace or
+extend a trial was a hand-written call. Found live on 2026-11-30: the **Shopify
+App Review** workspace, the one Shopify's reviewers sign into, had a trial
+ending 2026-12-07 — mid-review — and nothing in SILO could show it, let alone
+move it.
+
+The migration changes no rule and no authority. It appends four columns to
+`platform_list_companies()` — `gate_has_row`, `gate_required`,
+`gate_trial_ends_at`, `gate_note` — so the Companies tab of
+`/v2/platform-admin.html` can draw each workspace's gate state and write it
+back through `billing_set_company_gate()`, which is still `is_platform_admin()`
+only. A tenant admin never sees a control that lifts their own wall.
+
+Two things to know:
+
+- **DROP then CREATE, not `create or replace`.** A set-returning function's OUT
+  columns are part of its return type, which replace cannot change. The columns
+  are appended, so every existing column keeps its position, and the grants are
+  re-stated in the file because a drop takes them with it.
+- **`gate_has_row` false is not "exempt".** A workspace created before the gate
+  existed has no row at all; there is nothing switched off. The UI says
+  *ungated* for that and *exempt* only for `billing_required = false`, and
+  `WS_MUTATION=platform-list-gate-ungated` in
+  `scripts/tests/workspace-settings-database.test.mjs` exists to keep the two
+  apart.
+
+### Amazon Ads connection — 2026-11-20
+
+`20261120050000_amazon_ads_connection.sql` makes Amazon Ads the fourth ad
+platform. It adds **no table**: `marketing_kpis_daily.platform` has been a
+name-shape CHECK since `20261103080000`, so `amazon_ads` rows need nothing
+there, and Amazon's figures are the same campaign-per-day grain as Google,
+Meta and TikTok. What it does add is `amazon_ads` to the platform CHECK on
+both `ad_platform_connections` and `ad_platform_oauth_states`, the pair
+`amazon_profile_id` / `amazon_region` on the connection, a CHECK restricting
+the region to `NA` / `EU` / `FE`, `amazon_ads_kpis` to `sync_jobs.job_type`, and
+`amazon_ads` to `integration_bootstrap_jobs.integration` (both extended by
+reading the live constraint, never by re-typing the list).
+
+Without that last one the account picker saves the profile and then cannot
+queue the first import, leaving a connection that tests fine and syncs nothing
+until the nightly.
+
+**Why the region is a column.** Amazon Ads has three independent API hosts
+(`advertising-api{,-eu,-fe}.amazon.com`) and a profile exists behind exactly
+one of them, so a profile id alone cannot be turned into a request — the wrong
+host 401s. `amazon-oauth-callback` asks all three which profiles the grant can
+reach and stores each with the region that answered; the Integrations picker
+writes the two together or neither.
+
+Both columns are nullable because the OAuth callback inserts the row before the
+profile is chosen, the same two-step every ad platform here follows: choosing
+the profile is what switches `sync_enabled` on and queues the first import.
+
+Apply before deploying `amazon-oauth-start` / `amazon-oauth-callback` and the
+updated `test-ad-platform-connection`. Verified by the "amazon ads connection"
+check in `verify_v2_schema.sql`. Run `refresh_chat_schema_catalog()` after
+applying (the migration does). Rollback: drop `amazon_ads` from the two
+platform CHECKs, `alter table public.ad_platform_connections drop column
+amazon_profile_id, drop column amazon_region;`, and remove `amazon_ads_kpis`
+from the `sync_jobs` job_type list, and remove it from
+`integration_bootstrap_jobs.integration`.
+

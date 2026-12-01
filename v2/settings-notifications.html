@@ -27,90 +27,84 @@
         </div>
       </header>
 
-      <div class="ws-page">
+      <div class="ws-page ws-page--wide">
         <div class="bcn-status" id="status" role="status" aria-live="polite" hidden></div>
 
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Reply-to contacts</div>
-            <div class="ws-sub" id="replySub">Where replies land</div>
+        <div class="ws-cols" style="grid-template-columns:minmax(380px,1.08fr) minmax(380px,1fr);">
+          <div>
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Reply-to contacts</div>
+                <div class="ws-sub" id="replySub">Where replies land</div>
+              </div>
+              <div class="ws-rows" id="tblReply" style="--ws-key:190px;">
+                <div class="ws-row"><div class="ws-k">Loading…</div><div class="ws-v"></div><div class="ws-e"></div></div>
+              </div>
+              <div class="ws-foot">
+                Notifications send from SILO under your company's name; replies go wherever you send
+                them here. Prefer a group address you control (<code>finance@yourcompany.com</code>) over
+                one person's. Leave one blank and SILO falls back to general operations, then to whoever
+                triggered the notification, then to an owner-admin. Never to a SILO address —
+                <code>support@get-silo.com</code> is platform support, not your invoices.
+              </div>
+            </div>
           </div>
-          <div class="ws-body">
-            <p class="ws-note" style="margin-bottom:14px;">
-              Notifications send from <strong>SILO</strong> under your company's name. Replies go
-              wherever you send them here. Prefer a group address you control
-              (<code>finance@yourcompany.com</code>) over one person's — it keeps staff changes out of
-              SILO and makes replies predictable.
-            </p>
-            <table class="ws-table" id="tblReply">
-              <thead><tr><th>Kind</th><th>Replies go to</th><th></th></tr></thead>
-              <tbody><tr><td colspan="3" class="ws-empty">Loading…</td></tr></tbody>
-            </table>
-            <p class="ws-note" style="margin-top:12px;">
-              Leave one blank and SILO falls back to your general contact, then to whoever triggered
-              the notification, then to an owner-admin. It never falls back to a SILO address —
-              <code>support@get-silo.com</code> is for platform support only, not for your invoices.
-            </p>
-          </div>
-        </div>
 
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Company recipients</div>
-            <div class="ws-sub">Based on team assignments</div>
-          </div>
-          <div class="ws-body">
-            <p class="ws-note" style="margin-bottom:14px;">
-              Team notifications follow the department assignments shown in
-              <a href="/v2/settings-team.html">Team</a>. This list shows who will receive them today.
-            </p>
-            <table class="ws-table" id="tblRecipients">
-              <thead><tr><th>Notification</th><th>Goes to</th><th>Currently</th></tr></thead>
-              <tbody><tr><td colspan="3" class="ws-empty">Loading…</td></tr></tbody>
-            </table>
-          </div>
-        </div>
+          <div>
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Company recipients</div>
+                <div class="ws-sub">Based on team assignments</div>
+              </div>
+              <table class="ws-table" id="tblRecipients">
+                <thead><tr><th>Notification</th><th>Goes to</th><th>Currently</th></tr></thead>
+                <tbody><tr><td colspan="3" class="ws-empty">Loading…</td></tr></tbody>
+              </table>
+              <div class="ws-foot">
+                Follows the department assignments in <a href="/v2/settings-team.html">Team</a>.
+              </div>
+            </div>
 
-        <div class="ws-card">
-          <div class="ws-card-head"><div class="ws-title">Direct notifications</div></div>
-          <div class="ws-body">
-            <p class="ws-note">
-              These are addressed to a specific person by the record itself, so there is nothing to
-              configure at company level:
-            </p>
-            <ul class="ws-note" style="margin-top:8px;padding-left:18px;line-height:1.8;">
-              <li><strong>Payment request receipts and paid notices</strong> — the person who submitted the request.</li>
-              <li data-grandfathered><strong>Compensation decisions</strong> — the manager who raised the request.</li>
-              <li><strong>Mail routing</strong> — the assignee, or the submitter once it is done.</li>
-              <li><strong>Sample updates</strong> — the assignee when one is set (email, plus a Slack DM where Slack is configured).</li>
-              <li data-grandfathered><strong>Performance reviews</strong> — the employee, then their manager on signature.</li>
-            </ul>
-          </div>
-        </div>
+            <div class="ws-card">
+              <div class="ws-card-head"><div class="ws-title">Sender</div></div>
+              <div class="ws-rows" style="--ws-key:150px;">
+                <!-- Labelled as the FALLBACK, not as the current sender. The ten
+                     functions that send mail read a deployment-level sender
+                     setting and fall back to this literal; that setting is
+                     readable only inside the function, so a deployment that has
+                     set it sends from an address this page cannot see. -->
+                <div class="ws-row"><div class="ws-k">From</div>
+                  <div class="ws-v"><span id="factSender">Loading…</span></div><div class="ws-e"></div></div>
+                <div class="ws-row"><div class="ws-k">Delivery</div>
+                  <div class="ws-v">Resend</div><div class="ws-e"></div></div>
+                <div class="ws-row"><div class="ws-k">Display name</div>
+                  <div class="ws-v">Built from your company name</div><div class="ws-e"></div></div>
+              </div>
+              <div class="ws-foot">
+                The address stays SILO's because the sending domain has to be one SILO authenticates
+                (SPF/DKIM). Reply-To carries no such constraint.
+              </div>
+            </div>
 
-        <div class="ws-card">
-          <div class="ws-card-head"><div class="ws-title">Sender</div></div>
-          <div class="ws-body">
-            <dl class="ws-grid">
-              <!-- Labelled as the FALLBACK, not as the current sender. The ten
-                   functions that send mail read a deployment-level sender
-                   setting and fall back to this literal; that setting is
-                   readable only inside the function, so a deployment that has
-                   set it sends from an address this page cannot see. Printing the constant as a fact would make the one
-                   screen someone checks notification configuration on the one
-                   screen that is confidently wrong. -->
-              <div class="ws-field"><span class="ws-label">From</span>
-                <span id="factSender">Loading…</span>
-                <span class="ws-you">built from your company name</span></div>
-              <div class="ws-field"><span class="ws-label">Delivery</span><span>Resend</span></div>
-            </dl>
-            <p class="ws-note" style="margin-top:12px;">
-              The display name is your company's; the address is SILO's and stays SILO's, because the
-              sending domain has to be one SILO authenticates (SPF/DKIM). Reply-To carries no such
-              constraint, which is why replies can go to you while the From stays here. Shown above is
-              the real header, read from the same function that builds it at send time — not a
-              description of it. Custom per-customer sending domains are not offered.
-            </p>
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Direct notifications</div>
+                <div class="ws-sub">Not configurable</div>
+              </div>
+              <div class="ws-rows" style="--ws-key:minmax(0,1fr);">
+                <div class="ws-row"><div class="ws-k ws-k--plain">Payment request receipts and paid notices</div>
+                  <div class="ws-v"></div><div class="ws-e"><span class="ws-perm-hint">submitter</span></div></div>
+                <div class="ws-row" data-grandfathered><div class="ws-k ws-k--plain">Compensation decisions</div>
+                  <div class="ws-v"></div><div class="ws-e"><span class="ws-perm-hint">manager who raised it</span></div></div>
+                <div class="ws-row"><div class="ws-k ws-k--plain">Mail routing</div>
+                  <div class="ws-v"></div><div class="ws-e"><span class="ws-perm-hint">assignee, then submitter</span></div></div>
+                <div class="ws-row"><div class="ws-k ws-k--plain">Sample updates</div>
+                  <div class="ws-v"></div><div class="ws-e"><span class="ws-perm-hint">assignee, plus Slack DM where configured</span></div></div>
+                <div class="ws-row" data-grandfathered><div class="ws-k ws-k--plain">Performance reviews</div>
+                  <div class="ws-v"></div><div class="ws-e"><span class="ws-perm-hint">employee, then manager</span></div></div>
+              </div>
+              <div class="ws-foot">Addressed by the record itself — there is nothing to configure here.</div>
+            </div>
           </div>
         </div>
       </div>
@@ -190,32 +184,39 @@
     el('factSender').textContent = first?.from_header || 'Not resolved';
     el('replySub').textContent = _canEdit ? 'Editable' : 'Read only — admins can change these';
 
-    el('tblReply').querySelector('tbody').innerHTML = PURPOSES.map((p) => {
+    // One value row per purpose: the stored address reads as text, and Edit
+    // swaps in the input that was in the DOM all along (see SiloSettingsRows).
+    el('tblReply').innerHTML = PURPOSES.map((p) => {
       const set = _contacts[p.key] || '';
       const r = resolved[p.key] || {};
       // An unset purpose is not blank: it says which rung is answering, so
       // "nobody configured this" and "this reaches an owner-admin" are
       // distinguishable at a glance.
-      const effective = set
-        ? ''
-        : r.reply_to
-          ? `<div class="ws-you">falls back to ${esc(r.reply_to)}${r.reply_to_source === 'general_ops'
-              ? ' (general operations)' : r.reply_to_source === 'owner_admin' ? ' (owner-admin)' : ''}</div>`
-          : '<div class="ws-you">no reply address at all — replies would bounce</div>';
-      const cell = _canEdit
-        ? `<input class="bcn-field" type="email" id="rt_${p.key}" value="${esc(set)}"
-             placeholder="finance@yourcompany.com" style="min-width:240px" />${effective}`
-        : `${set ? esc(set) : '<span class="ws-you">not set</span>'}${effective}`;
-      const action = _canEdit
-        ? `<button class="bcn-btn" data-save="${p.key}">Save</button>`
+      const empty = r.reply_to
+        ? `falls back to ${r.reply_to}${r.reply_to_source === 'general_ops'
+            ? ' (general operations)' : r.reply_to_source === 'owner_admin' ? ' (owner-admin)' : ''}`
+        : 'no reply address at all — replies would bounce';
+      const edit = _canEdit
+        ? `<span class="ws-v-edit"><input class="bcn-field" type="email" id="rt_${p.key}"
+             value="${esc(set)}" placeholder="finance@yourcompany.com" /></span>`
         : '';
-      return `<tr><td>${esc(p.label)}<div class="ws-you">${esc(p.hint)}</div></td>
-        <td>${cell}</td><td>${action}</td></tr>`;
+      const action = _canEdit
+        ? `<button type="button" class="ws-link" data-ws-edit>Edit</button>
+           <button class="bcn-btn bcn-btn--primary" data-save="${p.key}">Save</button>`
+        : '';
+      // Only an editable row gets data-ws-row: the helper paints a row's
+      // read-out FROM its field, and a read-only row has no field -- it would
+      // paint the fallback over the address we just wrote.
+      return `<div class="ws-row"${_canEdit ? ` data-ws-row data-ws-empty="${esc(empty)}"` : ''}>
+        <div class="ws-k">${esc(p.label)}<span class="ws-you">${esc(p.hint)}</span></div>
+        <div class="ws-v"><span class="ws-v-read">${_canEdit ? '' : esc(set || empty)}</span>${edit}</div>
+        <div class="ws-e">${action}</div></div>`;
     }).join('');
 
     el('tblReply').querySelectorAll('[data-save]').forEach((b) => {
       b.addEventListener('click', () => saveContact(b.getAttribute('data-save')));
     });
+    window.SiloSettingsRows?.refresh();
   }
 
   async function saveContact(purpose) {
@@ -241,6 +242,7 @@
         }
         setStatus('Saved.', 'pos', 3000);
       }
+      window.SiloSettingsRows?.close();
       await loadReplyContacts();
     } catch (e) {
       setStatus(e?.message || String(e), 'neg');

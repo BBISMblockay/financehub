@@ -67,3 +67,118 @@
 
   window.SiloWorkspaceSettings = { contains, mount };
 })();
+
+/* ---------------------------------------------------------------------------
+   Value rows (2026-11-30).
+
+   The settings tabs used to show every saved setting as a filled-in input
+   sitting in a form. They now show the VALUE, with an Edit beside it that
+   reveals the field. The point of doing it here, rather than per page, is that
+   THE INPUT NEVER LEAVES THE DOM: it is hidden by CSS, so every page's existing
+   script keeps reading `el(id).value`, keeps the listeners it attached and
+   keeps its save path untouched. This file only decides which of the two --
+   the read-out or the field -- is visible.
+
+   Markup a page provides:
+
+     <div class="ws-row" data-ws-row>
+       <div class="ws-k">Company name</div>
+       <div class="ws-v">
+         <span class="ws-v-read"></span>
+         <span class="ws-v-edit"><input id="fldName" class="bcn-field" /></span>
+       </div>
+       <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+     </div>
+
+   A page calls SiloSettingsRows.refresh() once after it has loaded its values,
+   because assigning `.value` in script fires no event and nothing else can know
+   the read-out is stale. Everything after that is handled here.
+   ------------------------------------------------------------------------- */
+(function () {
+  'use strict';
+
+  const FIELD = 'input, select, textarea';
+
+  /* What a control reads as when nobody is editing it. A select shows its
+     chosen option's LABEL, not its value -- 'America/Los_Angeles' is a value a
+     person recognises, but 'owner_admin' is not. */
+  function readOut(field) {
+    if (!field) return '';
+    if (field.type === 'checkbox') return field.checked ? 'On' : 'Off';
+    if (field.tagName === 'SELECT') {
+      const opt = field.selectedOptions && field.selectedOptions[0];
+      return opt ? opt.textContent.trim() : '';
+    }
+    if (field.type === 'password') return field.value ? '••••••••' : '';
+    return field.value || '';
+  }
+
+  function paint(row) {
+    const read = row.querySelector('.ws-v-read');
+    if (!read) return;
+    // A row may hold SEVERAL fields that read as one thing -- a postal address
+    // is four inputs and one sentence. data-ws-join is what goes between them,
+    // and a blank field drops out rather than leaving a stray separator.
+    const join = row.getAttribute('data-ws-join');
+    const fields = [...row.querySelectorAll('.ws-v-edit ' + FIELD)];
+    const text = (join === null
+      ? readOut(fields[0])
+      : fields.map(readOut).map((v) => v.trim()).filter(Boolean).join(join)).trim();
+    // A blank setting says so in words. An empty cell reads as a page that
+    // failed to load, which is the one thing a settings screen must not do.
+    const empty = row.getAttribute('data-ws-empty') || 'Not set';
+    read.textContent = text || empty;
+    read.classList.toggle('ws-v-empty', !text);
+  }
+
+  function rows(root) {
+    return (root || document).querySelectorAll('.ws-row[data-ws-row]');
+  }
+
+  /** Re-read every row's control. Call after loading values into the fields. */
+  function refresh(root) { rows(root).forEach(paint); }
+
+  /** Leave edit mode on every row, discarding nothing: the field keeps its value. */
+  function close(root) {
+    rows(root).forEach((row) => { row.classList.remove('ws-row-edit'); paint(row); });
+  }
+
+  function open(row) {
+    row.classList.add('ws-row-edit');
+    const field = row.querySelector('.ws-v-edit ' + FIELD);
+    if (field && !field.disabled) { try { field.focus(); } catch (_) { /* not focusable */ } }
+  }
+
+  window.SiloSettingsRows = { refresh, close, paint };
+
+  // The strip is also loaded into bare vm contexts by scripts/tests, whose
+  // document is a stub with no event API. Nothing below is needed to expose
+  // the helper, so a missing addEventListener must not take the file down
+  // with it -- that would break the tab strip itself.
+  if (typeof document.addEventListener !== 'function') return;
+
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-ws-edit]');
+    if (!btn) return;
+    const row = btn.closest('.ws-row[data-ws-row]');
+    if (!row) return;
+    ev.preventDefault();
+    if (row.classList.contains('ws-row-edit')) { row.classList.remove('ws-row-edit'); paint(row); }
+    else open(row);
+  });
+
+  /* Typing keeps the read-out honest for the moment the row closes, and Escape
+     closes the row without touching the value -- the page's own Save is still
+     the only thing that writes. */
+  document.addEventListener('input', (ev) => {
+    const row = ev.target.closest && ev.target.closest('.ws-row[data-ws-row]');
+    if (row) paint(row);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    const row = ev.target.closest && ev.target.closest('.ws-row[data-ws-row].ws-row-edit');
+    if (row) { row.classList.remove('ws-row-edit'); paint(row); }
+  });
+
+  document.addEventListener('DOMContentLoaded', () => refresh());
+})();

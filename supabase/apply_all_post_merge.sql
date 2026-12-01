@@ -19879,6 +19879,10 @@ $c$select (select count(*) from v_po_header_summary
 -- often" and "what time" are two controls. Needs the generic computeNextRunAt
 -- (three copies) deployed with it.
 \i migrations/20261120040000_report_email_cadence_matrix.sql
+-- 20261120050000: Amazon Ads as the fourth ad platform -- the two platform
+-- CHECKs, the profile/region pair on the connection, and the nightly's
+-- job_type. Apply BEFORE deploying amazon-oauth-start / amazon-oauth-callback.
+\i migrations/20261120050000_amazon_ads_connection.sql
 -- 20261121210000: per-program staff scope and a per-creator audience on a
 -- share. Both mean "everything" when null, so applying it changes nobody's
 -- access until somebody narrows it deliberately.
@@ -20013,6 +20017,37 @@ $c$select (select count(*) from v_po_header_summary
 -- sent. SILO sends nothing. Apply BEFORE deploying mcp and po-document; the
 -- scope cannot be granted until it is applied.
 \i migrations/20261128050000_po_email_send_scope.sql
+-- 20261129213000: the pay gate. A company created from here on gets a
+-- seven-day trial (billing_company_gate, written by a trigger on entities) and
+-- is then locked to Billing by the chrome until it subscribes;
+-- billing_entitlement() is the one answer that decides, and
+-- billing_trial_end_for_checkout() is what stripe-billing hands Stripe as an
+-- absolute trial end. Companies that predate it have no gate row and are not
+-- gated. REQUIRES 20260919120000 (billing_subscriptions).
+\i migrations/20261129213000_pay_gate_trial.sql
+-- 20261130043000: usage billed monthly on the card. Metering is unchanged
+-- (ai_billing_settings stays in 'shadow': priced and recorded, nothing held);
+-- what is new is billing_usage_settings, one switch and ceiling per workspace,
+-- and billing_usage_postings, one row per workspace per day per line, whose
+-- primary key is what stops a retried night billing a day twice and whose
+-- CHECK holds micros + carried = cents * 10000 + remainder. The nightly
+-- billing-usage-post function reads billing_usage_next_due() and writes through
+-- billing_usage_record(), which recomputes every figure itself.
+-- REQUIRES 20260919120000 (billing_subscriptions) and 20261001120000
+-- (ai_credit_reservations).
+\i migrations/20261130043000_billing_usage_invoicing.sql
+-- 20261130200000: Shopify stopped accepting non-expiring Admin API tokens
+-- from new public apps, so the public install now asks for an expiring one
+-- and stores the refresh token beside it. Additive: a connection without a
+-- refresh token keeps the token it already holds.
+\i migrations/20261130200000_shopify_expiring_offline_tokens.sql
+-- 20261130220000: the pay gate gets a control surface. platform_list_companies()
+-- now also returns each workspace's gate state, so the Companies tab of
+-- /v2/platform-admin.html can show it and write it through
+-- billing_set_company_gate(). DROP then CREATE, because a set-returning
+-- function's OUT columns are part of its return type. REQUIRES
+-- 20260920120000 (the function) and 20261129213000 (the gate table).
+\i migrations/20261130220000_paygate_admin_ui.sql
 -- 20261201194000: the four queue policies above call an INTERNAL authority
 -- function, which a browser session may not execute -- so Queue email was
 -- refused for everyone. Replaces them with a browser-facing predicate that

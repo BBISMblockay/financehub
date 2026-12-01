@@ -975,7 +975,13 @@ const field = (label, inner) => `<div class="bcn-field-group"><label class="bcn-
 // The same, with the sentence that used to sit under the field on hover
 // instead. `label` is still text: only the hint is markup.
 const fieldTip = (label, tip, inner) => `<div class="bcn-field-group"><label class="bcn-label">${esc(label)}${info(tip)}</label>${inner}</div>`;
-const input = (id, attrs = '') => `<input class="bcn-field" id="${id}" ${attrs} />`;
+// No field on this page is a sign-in field, so nothing here should ever be
+// autofilled with the signed-in user's own name or email. NOFILL turns off the
+// browser's autofill and tells the password managers (1Password, LastPass,
+// Bitwarden, Dashlane) to skip the field, which otherwise re-fill it the moment
+// it is cleared or focused (Blake 2026-11-30).
+const NOFILL = 'autocomplete="off" autocorrect="off" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"';
+const input = (id, attrs = '') => `<input class="bcn-field" ${NOFILL} id="${id}" ${attrs} />`;
 const pill = (t, kind = '') => `<span class="bcn-pill${kind ? ` bcn-pill--${kind}` : ''}">${esc(t)}</span>`;
 // The explanation a line used to carry, on hover instead (Blake 2026-11-20:
 // shorter instructions, info hovers as needed). Never the only place
@@ -2300,7 +2306,7 @@ const setRow = (label, control, id = '') => `<div class="af-set-row"${id ? ` id=
 // form reads, and a press sets it and announces the change.
 const seg = (id, options, cur, dis) => `<div class="af-seg" role="radiogroup" data-seg-for="${id}">${options.map(([v, label]) => `<button type="button" class="af-seg-btn${String(cur ?? '') === String(v) ? ' is-on' : ''}" role="radio" aria-checked="${String(cur ?? '') === String(v)}" data-seg="${id}" data-v="${esc(v)}" ${dis}>${esc(label)}</button>`).join('')}</div><input type="hidden" id="${id}" value="${esc(cur ?? '')}" />`;
 const PLATFORM_NAMES = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', twitch: 'Twitch', x: 'X', pinterest: 'Pinterest', blog: 'Blog', web: 'Web' };
-const setInput = (id, attrs = '') => `<input class="bcn-field af-set-input" id="${id}" ${attrs} />`;
+const setInput = (id, attrs = '') => `<input class="bcn-field af-set-input" ${NOFILL} id="${id}" ${attrs} />`;
 function syncCommissionFields() {
   const kind = $('pKind')?.value;
   const pct = $('rowPct'); const fix = $('rowFixed');

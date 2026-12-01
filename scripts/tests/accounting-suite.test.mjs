@@ -41,7 +41,7 @@ test('all accounting destinations are one click away and the current page is ide
     // updated with it, so the suite had been red on main. Kept as a literal
     // rather than pages().length -- the point is that every destination is one
     // click away, and comparing the list to itself would assert nothing.
-    assert.equal(m.links.length,10);assert.equal(m.links.filter(l=>l.attributes['aria-current']==='page').length,1);
+    assert.equal(m.links.length,11);assert.equal(m.links.filter(l=>l.attributes['aria-current']==='page').length,1);
     assert.ok(m.links.every(l=>l.href.startsWith('/v2/')));
     const first=m.nav;m.remount();assert.equal(first,m.nav);
     assert.equal(m.window.SiloAccounting.contains('inventory/overview'),false);
@@ -75,7 +75,7 @@ test('the close tabs are on the row and the rest sit under More',()=>{
   assert.equal(more.tag,'details');
   assert.equal(more.children[0].textContent,'More');
   assert.deepEqual(more.children[1].children.map(l=>l.dataset.label),
-    ['Shopify journal','Schedules','Fixed assets','Cash forecast']);
+    ['Shopify journal','QuickBooks sync','Schedules','Fixed assets','Cash forecast']);
   assert.equal(more.dataset.current,undefined,'a close page does not light up More');
   assert.equal(nav.children.length,3,'links, the disclosure, and setup');
   // A page INSIDE the disclosure names itself on the tab, so the strip never

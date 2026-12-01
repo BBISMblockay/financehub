@@ -106,7 +106,7 @@ Deno.serve(async (req) => {
         });
       }
       try {
-        access_token = await ensureShopifyAccessToken(admin, conn) ?? '';
+        access_token = await ensureShopifyAccessToken(admin, conn, { env: { SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '', SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '' } }) ?? '';
       } catch (err) {
         const message = err instanceof ShopifyTokenError ? err.message : String(err);
         return new Response(JSON.stringify({ ok: false, error: message }), {

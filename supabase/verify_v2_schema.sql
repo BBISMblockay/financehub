@@ -3544,6 +3544,68 @@ select
     else 'ok'
   end as search_console_connection;
 
+-- ── Amazon Ads connection (20261120050000) ──────────────────────────────────
+-- Amazon adds no table: marketing_kpis_daily.platform has been a name-shape
+-- CHECK since 20261103080000, so 'amazon_ads' needs nothing there. What it
+-- does need is the two platform CHECKs, the profile/region pair, and the
+-- nightly's job_type -- and each one fails in a way that is hard to read from
+-- the outside. Without the connections CHECK the OAuth callback dies on its
+-- insert with a constraint error and no OAuth error to point at; without the
+-- states CHECK amazon-oauth-start cannot even mint a nonce; without
+-- amazon_region the sync has a profile id and no host to send it to; without
+-- the job_type the nightly's own sync_jobs insert is refused AFTER the data
+-- has been fetched and written.
+select
+  case
+    when not exists (select 1 from pg_constraint
+                     where conname = 'ad_platform_connections_platform_check'
+                       and pg_get_constraintdef(oid) like '%amazon_ads%')
+      then 'MISSING — ad_platform_connections rejects platform=amazon_ads'
+    when not exists (select 1 from pg_constraint
+                     where conname = 'ad_platform_oauth_states_platform_check'
+                       and pg_get_constraintdef(oid) like '%amazon_ads%')
+      then 'MISSING — ad_platform_oauth_states rejects platform=amazon_ads, '
+        || 'so amazon-oauth-start cannot mint a CSRF nonce for it'
+    -- Same re-typing risk as the Search Console block above, now including
+    -- search_console itself: the list is replaced, never appended to.
+    when not exists (select 1 from pg_constraint
+                     where conname = 'ad_platform_connections_platform_check'
+                       and pg_get_constraintdef(oid) like '%google_ads%'
+                       and pg_get_constraintdef(oid) like '%meta_ads%'
+                       and pg_get_constraintdef(oid) like '%tiktok_ads%'
+                       and pg_get_constraintdef(oid) like '%ga4%'
+                       and pg_get_constraintdef(oid) like '%search_console%')
+      then 'MISSING — extending the platform CHECK for Amazon dropped an existing platform'
+    when (select count(*) from information_schema.columns
+          where table_schema = 'public'
+            and table_name = 'ad_platform_connections'
+            and column_name in ('amazon_profile_id', 'amazon_region')) < 2
+      then 'MISSING — ad_platform_connections.amazon_profile_id / amazon_region'
+    -- A region outside Amazon's three hosts is a connection that 401s on
+    -- every call, so the column refuses one rather than storing it.
+    when not exists (select 1 from pg_constraint
+                     where conname = 'ad_platform_connections_amazon_region_check'
+                       and pg_get_constraintdef(oid) like '%NA%'
+                       and pg_get_constraintdef(oid) like '%EU%'
+                       and pg_get_constraintdef(oid) like '%FE%')
+      then 'MISSING — ad_platform_connections.amazon_region accepts any region'
+    when not exists (select 1 from pg_constraint
+                     where conname = 'sync_jobs_job_type_check'
+                       and conrelid = 'public.sync_jobs'::regclass
+                       and pg_get_constraintdef(oid) like '%amazon_ads_kpis%')
+      then 'MISSING — sync_jobs rejects job_type=amazon_ads_kpis, so the nightly Amazon sync cannot record a run'
+    -- Without this the account picker saves the profile and then cannot queue
+    -- the first import, leaving a connection that tests fine and imports
+    -- nothing until the nightly.
+    when not exists (select 1 from pg_constraint
+                     where conrelid = 'public.integration_bootstrap_jobs'::regclass
+                       and contype = 'c'
+                       and pg_get_constraintdef(oid) like '%integration%'
+                       and pg_get_constraintdef(oid) like '%amazon_ads%')
+      then 'MISSING — integration_bootstrap_jobs rejects integration=amazon_ads, so a new Amazon connection cannot queue its first import'
+    else 'ok'
+  end as amazon_ads_connection;
+
 -- ── Search Console daily tables (20260910180000) ────────────────────────────
 -- Three grains, three tables, and the site table carrying the per-day
 -- attribution the probe measured (query cut recovers 56.9% of clicks). The
@@ -4528,6 +4590,20 @@ select
     when not exists (select 1 from pg_proc where proname = 'shopify_claim_pending_install'
                        and prosrc like '%request.jwt.claim.sub%')
       then 'STALE — shopify_claim_pending_install no longer records the admin who claimed the install (updated_by)'
+    -- Expiring offline tokens (20261130200000). A public-app access token
+    -- lasts an hour; without the refresh token carried onto the connection
+    -- the store goes dead an hour after it is claimed, and only a reinstall
+    -- brings it back.
+    when not exists (select 1 from information_schema.columns
+                       where table_schema = 'public' and table_name = 'shopify_connections'
+                         and column_name = 'refresh_token')
+      or not exists (select 1 from information_schema.columns
+                       where table_schema = 'public' and table_name = 'shopify_pending_installs'
+                         and column_name = 'refresh_token')
+      then 'MISSING — run 20261130200000_shopify_expiring_offline_tokens.sql'
+    when not exists (select 1 from pg_proc where proname = 'shopify_claim_pending_install'
+                       and prosrc like '%refresh_token%')
+      then 'STALE — shopify_claim_pending_install drops the refresh token; the store dies an hour after it is claimed'
     when has_function_privilege('authenticated', 'public.shopify_claim_pending_install(text,uuid,uuid)', 'execute')
       or has_function_privilege('anon', 'public.shopify_claim_pending_install(text,uuid,uuid)', 'execute')
       then 'CRITICAL — a client role can execute shopify_claim_pending_install(); it attaches a store to any company'
@@ -11407,4 +11483,229 @@ select 'Landed cost bill bank' as check_name,
       where h.company_entity_id is distinct from b.company_entity_id)
       then 'CRITICAL: a freight bill is spent on another company''s purchase order'
     else 'ok'
+  end as status;
+
+-- =============================================================================
+-- The pay gate (20261129213000)
+-- Seven free days, then the workspace is locked to Billing -- for companies
+-- created from here on. Everything below exists so the gate cannot be lifted by
+-- the tenant it applies to, and cannot wall a tenant it does not apply to.
+-- =============================================================================
+select 'Pay gate and trial' as check_name,
+  case
+    when to_regclass('public.billing_company_gate') is null
+      or to_regclass('public.billing_gate_defaults') is null
+      then 'BROKEN — the pay gate tables are missing; apply 20261129213000'
+    when not exists (select 1 from public.billing_gate_defaults where id)
+      then 'BROKEN — the gate defaults row is missing, so a new workspace gets no trial'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'trg_billing_gate_for_new_company'
+                        and tgrelid = to_regclass('public.entities'))
+      then 'BROKEN — a new workspace is created with no trial window, so it is never gated'
+    when exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public' and c.relname = 'billing_company_gate'
+                    and not c.relrowsecurity)
+      then 'CRITICAL: row level security is off on the pay gate table'
+    when exists (select 1 from pg_policy p join pg_class c on c.oid = p.polrelid
+                  where c.relname = 'billing_company_gate' and p.polcmd <> 'r')
+      then 'CRITICAL: a client can write the pay gate -- a tenant could exempt itself'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.billing_company_gate', 'insert')
+                     or has_table_privilege(r.role, 'public.billing_company_gate', 'update')
+                     or has_table_privilege(r.role, 'public.billing_company_gate', 'delete'))
+      then 'CRITICAL: a browser role holds a write grant on the pay gate'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.billing_gate_defaults', 'select'))
+      then 'BROKEN — a browser role can read the gate defaults'
+    when not (select prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.proname = 'billing_entitlement')
+      then 'BROKEN — billing_entitlement() is not SECURITY DEFINER, so a member reads "unknown" and walks through the lock'
+    when not has_function_privilege('authenticated', 'public.billing_entitlement()'::regprocedure, 'execute')
+      then 'BROKEN — the chrome cannot ask whether this workspace is paid up'
+    when has_function_privilege('anon', 'public.billing_entitlement()'::regprocedure, 'execute')
+      then 'BROKEN — a signed-out role can ask about a company''s trial'
+    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text)'::regprocedure)
+           not like '%is_platform_admin%'
+      then 'CRITICAL: the pay gate setter no longer requires a platform admin -- a tenant admin could lift its own wall'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_function_privilege(r.role, 'public.billing_trial_end_for_checkout(uuid)'::regprocedure, 'execute'))
+      then 'BROKEN — a browser role can read a checkout trial end'
+    when pg_get_functiondef('public.billing_trial_end_for_checkout(uuid)'::regprocedure)
+           not like '%trial_ends_at > now()%'
+      then 'BROKEN — checkout could be handed a trial end that has already passed'
+    when exists (
+      select 1 from public.billing_company_gate
+       where trial_ends_at is not null and trial_ends_at < trial_started_at)
+      then 'BROKEN — a trial window ends before it starts'
+    -- 20261130220000: the gate is only operable if a platform admin can SEE
+    -- it. Without these columns the Companies tab draws every workspace as
+    -- "ungated" and a trial runs out with nobody watching, which is exactly
+    -- what happened to the Shopify review workspace on 2026-11-30.
+    when not exists (
+      select 1 from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+        cross join unnest(p.proargnames) an(name)
+       where n.nspname = 'public' and p.proname = 'platform_list_companies'
+         and an.name = 'gate_required')
+      then 'BROKEN — platform_list_companies() does not report the pay gate, so the admin UI shows every workspace as ungated; apply 20261130220000'
+    when has_function_privilege('anon', 'public.platform_list_companies()'::regprocedure, 'execute')
+      then 'CRITICAL: a signed-out role can list every tenant and its pay gate'
+    when not has_function_privilege('authenticated', 'public.platform_list_companies()'::regprocedure, 'execute')
+      then 'BROKEN — the platform admin page cannot list companies; a drop/create lost the grant'
+    else 'ok'
+  end as status;
+
+-- ── Usage billed monthly on the card (20261130043000) ────────────────────────
+-- The three things that make this billing rather than arithmetic: a day cannot
+-- be billed twice, no micro is lost, and a workspace cannot bill or unbill
+-- itself. Each is a structure rather than a habit, so each can be checked here.
+select 'Usage billed on the invoice' as check_name,
+  case
+    when to_regclass('public.billing_usage_postings') is null
+      or to_regclass('public.billing_usage_settings') is null
+      or to_regclass('public.billing_usage_attempts') is null
+      then 'BROKEN — 20261130043000 has not been applied; metered usage reaches no invoice'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and contype = 'p'
+         and pg_get_constraintdef(oid) like '%company_entity_id%usage_date%line%')
+      then 'CRITICAL: billing_usage_postings lost its (company, day, line) key -- a retried night can bill a day twice'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and conname = 'billing_usage_nothing_lost')
+      then 'CRITICAL: the check that every micro is billed or carried is gone -- sub-cent usage can be rounded away'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and conname = 'billing_usage_posted_has_item')
+      then 'BROKEN — a day can be recorded as billed with no Stripe invoice item to show for it'
+    when exists (
+      select 1 from public.billing_usage_postings
+       where micros + carried_micros <> cents * 10000 + remainder_micros)
+      then 'CRITICAL: a posting bills an amount that does not match the usage behind it'
+    when not (select relrowsecurity from pg_class where oid = 'public.billing_usage_postings'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.billing_usage_settings'::regclass)
+      then 'BROKEN — usage billing tables without RLS: one workspace can read another''s bill'
+    when exists (
+      select 1 from pg_policy
+       where polrelid in ('public.billing_usage_postings'::regclass,
+                          'public.billing_usage_settings'::regclass)
+         and polcmd <> 'r')
+      then 'CRITICAL: a non-SELECT policy on a usage billing table -- a workspace could write its own bill'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_table_privilege(r.role, 'public.billing_usage_postings', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_postings', 'update')
+          or has_table_privilege(r.role, 'public.billing_usage_settings', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_settings', 'update'))
+      then 'CRITICAL: a browser role can write a usage billing table'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_next_due(uuid,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_companies()'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can drive the nightly billing functions'
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%billing_usage_day_plan%'
+      then 'CRITICAL: the recorder has stopped reading the one place money is worked out -- it bills what its caller claims, and days can be skipped for good'
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%p_status <> (v_plan->>''status'')%'
+      then 'CRITICAL: the recorder believes its caller about whether a day is charged -- a held day can be billed anyway'
+    when pg_get_functiondef('public.billing_usage_next_due(uuid,timestamptz)'::regprocedure)
+           not like '%billing_usage_day_plan%'
+      then 'CRITICAL: the night''s list works money out separately from the recorder -- the two can disagree'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_day_plan(uuid,text,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_next_day(uuid,text,timestamptz)'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can read the billing plan functions'
+    when pg_get_functiondef('public.billing_usage_set(boolean,numeric)'::regprocedure)
+           not like '%is_owner_admin_of_active_company%'
+      then 'BROKEN — anyone in a workspace can switch its usage billing on or off'
+    -- The attempt record: the only durable evidence that a run reached Stripe.
+    -- Without the delete in the recorder, every night searches Stripe for days
+    -- that are already settled; with first_attempt_at movable, an orphan ages
+    -- out of that search and gets charged a second time.
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%delete from public.billing_usage_attempts%'
+      then 'CRITICAL: the recorder no longer clears the attempt record -- a settled day looks like an item Stripe may be holding, for ever'
+    when pg_get_functiondef('public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure)
+           like '%first_attempt_at =%'
+      then 'CRITICAL: an attempt''s first timestamp can move -- it is the far edge of the Stripe search, and moving it ages an unrecorded item out of reach'
+    when exists (
+      select 1 from pg_policy where polrelid = 'public.billing_usage_attempts'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.billing_usage_attempts'::regclass)
+      then 'BROKEN — the attempts table is reachable from a browser; it is the night''s own record and nobody else''s'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_table_privilege(r.role, 'public.billing_usage_attempts', 'select')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'update')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'delete'))
+      then 'CRITICAL: a browser role can reach the attempts table -- it could send the night searching the wrong window, or none'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_attempt_seen(uuid,date,text)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can drive the attempt record'
+    else 'ok'
+  end as status;
+
+-- ---------------------------------------------------------------------------
+-- Check: every column of a column-granted table is either granted to
+-- `authenticated` or deliberately withheld.
+--
+-- WHY THIS EXISTS. On 2026-12-01 the Integrations page went blank for every
+-- workspace for four minutes. ad_platform_connections grants SELECT COLUMN BY
+-- COLUMN -- access_token and refresh_token are withheld on purpose -- and the
+-- migration that added amazon_profile_id / amazon_region granted neither.
+-- Postgres answers a select that merely NAMES an ungranted column with
+-- "permission denied for table", so the one query that loads every ad
+-- connection failed outright and no card rendered, Amazon's or anyone's.
+-- Nothing in the repo could see it: the table existed, the columns existed,
+-- RLS was right.
+--
+-- So: a column on one of these tables must appear in WITHHELD below or be
+-- granted. Withholding a new column is a one-line addition here, which is the
+-- point -- it makes the decision visible instead of accidental.
+with withheld(table_name, column_name) as (
+  values
+    -- OAuth and API credentials. A browser must never read these; the edge
+    -- functions use the service role.
+    ('ad_platform_connections','access_token'), ('ad_platform_connections','refresh_token'),
+    ('klaviyo_connections','access_token'), ('klaviyo_connections','refresh_token'),
+    ('klaviyo_connections','api_key'),
+    ('quickbooks_connections','access_token'), ('quickbooks_connections','refresh_token'),
+    ('shopify_connections','access_token'), ('shopify_connections','refresh_token'),
+    ('shopify_connections','refresh_token_expires_at'),
+    -- What a scan cost us, not the customer's business.
+    ('affiliate_customer_scans','cost_usd'),
+    -- The vendor-document link's own secrets and send bookkeeping.
+    ('po_vendor_emails','doc_token_hash'), ('po_vendor_emails','doc_token_expires_at'),
+    ('po_vendor_emails','claimed_by_grant_id'), ('po_vendor_emails','idempotency_key')
+), granted as (
+  select p.table_name, p.column_name
+    from information_schema.column_privileges p
+   where p.table_schema = 'public' and p.grantee = 'authenticated'
+     and p.privilege_type = 'SELECT'
+), column_granted_tables as (
+  -- Only tables that grant per column. A table granted wholesale cannot have
+  -- this problem, and a table granted to nobody is not browser-facing at all.
+  select distinct table_name from granted
+), gaps as (
+  select c.table_name || '.' || c.column_name as col
+    from information_schema.columns c
+    join column_granted_tables t on t.table_name = c.table_name
+    left join granted g on g.table_name = c.table_name and g.column_name = c.column_name
+    left join withheld w on w.table_name = c.table_name and w.column_name = c.column_name
+   where c.table_schema = 'public' and g.column_name is null and w.column_name is null
+)
+select
+  'ad/connection column grants' as check_name,
+  case when not exists (select 1 from gaps) then 'ok'
+       else 'CRITICAL: a browser cannot select these columns, which breaks every query that names them, for every workspace: '
+            || (select string_agg(col, ', ' order by col) from gaps)
+            || ' -- grant select (<column>) on public.<table> to authenticated, or add it to the withheld list in this check'
   end as status;
