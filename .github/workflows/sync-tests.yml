@@ -3351,6 +3351,24 @@ jobs:
       - name: Edge functions pair apikey with bearer
         run: node scripts/tests/edge-apikey-pairing.test.mjs
 
+      # The notification bell (20261201230000). Its suite landed on main with
+      # no workflow step, which is what turned the Unit job's "every suite is
+      # invoked" contract red for every branch. Carried here because this job
+      # already installs PGlite, and with the six mutations the suite's own
+      # header promises CI runs: routing-is-data, the targeted-row boundary,
+      # idempotency, nobody-notified-of-their-own-act, fail-soft and the
+      # assignee given at INSERT.
+      - name: Notification bell routing, boundary and fail-soft regressions
+        run: |
+          node scripts/tests/notification-bell-database.test.mjs
+          for mutation in noidem selfnotify leakexec hardfail lifetimeuq noassignee; do
+            if BELL_DB_MUTATION="$mutation" node scripts/tests/notification-bell-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::$mutation did not fail the notification bell suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+
   # The reconcile pass end to end: the real script and the real Supabase
   # client against a PostgREST stand-in, so a forgotten column, a probe that
   # drops its company filter or a queue row in the wrong shape fails here
