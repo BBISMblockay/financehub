@@ -11906,5 +11906,17 @@ select 'Notification bell' as check_name,
    then 'STALE — re-run 20261201230000_notification_bell.sql: the product default routes are gone, so no department sees anything'
   when position('''America/Los_Angeles''' in coalesce(pg_get_viewdef('public.silo_notifications_v'::regclass), '')) > 0
    then 'CRITICAL: the notification feed hardcodes a timezone'
+  -- The four writers are SECURITY DEFINER trigger functions, and Supabase's
+  -- default privileges grant EXECUTE on a new public function to anon and
+  -- authenticated unless it is revoked. 20261201230000 shipped without the
+  -- revoke and turned the definer-reachability check red the same evening;
+  -- 20261202003000 is the revoke. Asked per role so a partial revoke is named.
+  when (select bool_or(has_function_privilege('anon', p.oid, 'execute')
+                    or has_function_privilege('authenticated', p.oid, 'execute'))
+          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+         where n.nspname = 'public'
+           and p.proname in ('tg_notify_payment_request','tg_notify_launch_task',
+                             'tg_notify_comp_request','tg_notify_on_deck'))
+   then 'STALE — run 20261202003000_notification_bell_trigger_grants.sql: a bell trigger function is still EXECUTE-able by a browser role'
   else 'ok' end as status;
 -- End notification bell checks.

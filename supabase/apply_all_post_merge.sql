@@ -20073,4 +20073,12 @@ $c$select (select count(*) from v_po_header_summary
 -- revoked writer, and each swallows its own errors so a bell row can never
 -- fail the business write it describes.
 \i migrations/20261201230000_notification_bell.sql
+-- 20261202003000: the four bell trigger functions are SECURITY DEFINER and
+-- shipped WITHOUT a revoke, so Supabase's default privileges left them
+-- EXECUTE-able by anon and authenticated -- red on the definer-reachability
+-- check the same evening. Nothing was reachable through them (a trigger
+-- function raises before its body when called outside a trigger), and
+-- CREATE TRIGGER is where EXECUTE is checked, so revoking does not disturb
+-- the live triggers.
+\i migrations/20261202003000_notification_bell_trigger_grants.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
