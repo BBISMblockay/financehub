@@ -356,6 +356,20 @@
     return queries.length - 1;
   }
 
+  // Keep the answer's datasets, not its failed attempts or schema inspection.
+  // An identical statement retried successfully is one dataset, not two tiles.
+  function reportPartOptions(queries, successfulIndices) {
+    if (!Array.isArray(queries)) return [];
+    const allowed = Array.isArray(successfulIndices) ? new Set(successfulIndices) : null;
+    const seen = new Set();
+    return queries.flatMap((sql, index) => {
+      if (typeof sql !== 'string' || !sql.trim() || isSchemaProbe(sql) ||
+          (allowed && !allowed.has(index)) || seen.has(sql)) return [];
+      seen.add(sql);
+      return [{ index, title: 'Result ' + (index + 1), chart: true }];
+    });
+  }
+
   // ── Plumbing columns ─────────────────────────────────────────────────
   // Every synced table carries the same scaffolding: a surrogate key, the
   // tenant id, sync bookkeeping, audit stamps. The build pane was showing
@@ -475,7 +489,7 @@
   }
 
   global.SiloReportBuilder = {
-    isPlumbing, businessColumns, PLUMBING_NAMES, isSchemaProbe, defaultQueryIndex,
+    isPlumbing, businessColumns, PLUMBING_NAMES, isSchemaProbe, defaultQueryIndex, reportPartOptions,
     buildSql, checkRawSqlScope, metadataFromCatalog, validateParameters,
     metadataForMeasures, semanticForColumn, measureAlias, calcFor, CALCS,
     AGGREGATES, OPERATORS, DATE_RANGES, qIdent, qLit,

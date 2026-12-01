@@ -5535,6 +5535,89 @@ select 'Definer functions reachable by anon' as check_name,
    then 'CRITICAL: a SECURITY DEFINER function is executable by anon and is not on the reviewed allowlist'
  else 'ok' end as status;
 
+-- ── An RLS policy the BROWSER can actually satisfy ──────────────────────────
+-- A policy is evaluated AS THE CALLER, so every function it names must be
+-- EXECUTE-able by that caller. Postgres does not refuse the policy when it is
+-- not: the SELECT, INSERT or UPDATE fails at request time with
+-- "permission denied for function", for every person the policy was written
+-- for, and nothing about the policy's own definition looks wrong. Tests run as
+-- the database OWNER never see it, which is why this has to be asked of the
+-- live grants.
+--
+-- That is what shipped to production on 2026-12-01: the three po_vendor_emails
+-- queue policies asked the right question, but through
+-- silo_api_may_set_po_status(uuid,uuid,uuid) -- internal to the
+-- developer-platform tools and deliberately not granted to `authenticated` --
+-- so nobody could queue a purchase-order email at all. 20261201194000 fixed
+-- that one instance with may_queue_po_vendor_email(), a browser-facing
+-- wrapper. This check is the CLASS: every policy on every table, forever.
+--
+-- The functions are taken from pg_depend, which records the exact pg_proc the
+-- policy expression resolved to, so a signature nobody may call is not
+-- excused by a same-named overload that everybody may (and built-ins need no
+-- special case: everyone holds EXECUTE in pg_catalog).
+--
+-- EACH browser role is judged on its own. `authenticated` is subject to a
+-- policy written `to public` as well as to one naming it.
+--
+-- `anon` is judged where a policy NAMES anon, and -- because PostgreSQL
+-- applies a `to public` policy to anon too -- on EVERY policy of a table that
+-- has at least one policy naming anon. That one policy is what makes the table
+-- an intended anonymous surface (`access_requests` is the only one today), and
+-- on such a table a `to public` policy calling something only `authenticated`
+-- may execute would refuse anonymous requests for real. A `to public` policy
+-- on an internal table is NOT such a surface: Supabase's default grants leave
+-- anon holding table privileges across `public`, so ~180 operational policies
+-- are refusing anon through active_company_id() exactly as intended, and
+-- judging those would bury the signal.
+--
+-- A pair is only a fault where that role also holds the table privilege the
+-- policy's command needs -- without the grant the policy never runs for it.
+with pol as (
+  select c.oid as reloid, c.relname as tbl, p.oid as poloid, p.polname, p.polcmd, p.polroles
+    from pg_policy p
+    join pg_class c on c.oid = p.polrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public'
+), applies as (
+  select pol.*, 'authenticated'::name as rolname
+    from pol
+   where pol.polroles = '{0}'::oid[]
+      or exists (select 1 from pg_roles r
+                  where r.oid = any(pol.polroles) and r.rolname = 'authenticated')
+  union all
+  select pol.*, 'anon'::name
+    from pol
+   where exists (select 1 from pg_roles r
+                  where r.oid = any(pol.polroles) and r.rolname = 'anon')
+      or (pol.polroles = '{0}'::oid[]
+          and exists (select 1 from pg_policy p2
+                       where p2.polrelid = pol.reloid
+                         and exists (select 1 from pg_roles r2
+                                      where r2.oid = any(p2.polroles)
+                                        and r2.rolname = 'anon')))
+), subject as (
+  select applies.*
+    from applies
+   where has_table_privilege(applies.rolname, applies.reloid,
+           case applies.polcmd when 'r' then 'select' when 'a' then 'insert'
+                               when 'w' then 'update' when 'd' then 'delete'
+                               else 'select, insert, update, delete' end)
+), unreachable as (
+  select subject.tbl, subject.polname, subject.rolname,
+         d.refobjid::regprocedure::text as fn
+    from subject
+    join pg_depend d on d.classid = 'pg_policy'::regclass
+                    and d.objid = subject.poloid
+                    and d.refclassid = 'pg_proc'::regclass
+   where not has_function_privilege(subject.rolname, d.refobjid, 'execute')
+)
+select 'RLS policies name only functions the browser may execute' as check_name,
+       coalesce('CRITICAL: an RLS policy calls a function the browser may not execute, so that table refuses the people it is written for: '
+                  || string_agg(distinct tbl || '.' || polname || ' (' || rolname || ') -> ' || fn, ', '),
+                'ok') as status
+  from unreachable;
+
 -- Security audit 2026-10-08 (20261008120000). An invite must not grant more
 -- than its sender holds, and the retired `using (true)` PO / Launch policies
 -- must stay gone (permissive policies OR together, so one of them back would

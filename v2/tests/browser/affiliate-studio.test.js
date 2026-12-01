@@ -3055,7 +3055,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await recTab(st, 'messages');
     R.has(await text(st, '#recordsBody'), 'Not downloaded', 'a claimed batch that was never delivered says so');
     await st.click('#recordsBody [data-act="batch-finish"][data-id="b9"]');
-    await st.waitForFunction(() => (window.__names || []).some((n) => /^outreach-.*\.csv$/.test(n)), null, { timeout: 5000 });
+    // __names is pushed synchronously by the click; __files only once
+    // Blob.text() resolves, so waiting on the name alone read the file list
+    // while it was still empty (flaked on 2026-12-01). Wait for the CONTENT.
+    await st.waitForFunction(() => (window.__names || []).some((n) => /^outreach-.*\.csv$/.test(n))
+      && (window.__files || []).length > 0, null, { timeout: 5000 });
     const back = await st.evaluate(() => window.__files.join('\n'));
     R.has(back, 'stuck@creator.invalid', 'and its messages come back in a file');
     R.has(back, 'https://get-silo.invalid/join?t=again', 'with a working personal link');
@@ -3312,7 +3316,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       });
       await ex.click('#outreachBody [data-act="q-msg-export"]');
       await ex.click('#outreachBody [data-act="q-msg-export"]');
-      await ex.waitForFunction(() => (window.__names || []).some((n) => /^outreach-.*\.csv$/.test(n)), null, { timeout: 5000 }).catch(async () => { throw new Error('no CSV: ' + (await ex.evaluate(() => document.getElementById('status')?.textContent))); });
+      // The content, not just the name: __files is filled when Blob.text()
+      // resolves, one microtask after the click that pushed the name.
+      await ex.waitForFunction(() => (window.__names || []).some((n) => /^outreach-.*\.csv$/.test(n))
+        && (window.__files || []).length > 0, null, { timeout: 5000 }).catch(async () => { throw new Error('no CSV: ' + (await ex.evaluate(() => document.getElementById('status')?.textContent))); });
       const file = await ex.evaluate(() => window.__files.join('\n'));
       R.has(file, 'sam@creator.invalid', 'the CSV carries the ticked message\'s email');
       R.has(file, 'https://get-silo.invalid/join?t=abc', 'and its personal sign-up link');

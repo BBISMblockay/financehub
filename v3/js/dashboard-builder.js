@@ -390,14 +390,14 @@
       openInspector(widget.id);
     }
 
-    async function addWidgetFromReport(report, queryIndex) {
+    async function addWidgetFromReport(report, queryIndex, options = {}) {
       closeAddWidget();
       const widget = {
         id: uid(),
         dashboard_id: dashboard.id,
         report_id: report.id,
         query_index: queryIndex,
-        title: report.title,
+        title: options.title || report.title,
         visual_type: 'table',
         visual_config: {},
         layout: { w: 6, h: 4 },
@@ -419,7 +419,7 @@
       // returned and pick a visual from the shape of the data. No LLM call
       // -- the columns are right there.
       const rows = runtime.rowsFor(widget.id);
-      if (rows && rows.length) {
+      if (rows && rows.length && options.chart !== false) {
         const semantics = runtime.semanticsFor(widget, rows);
         const rec = window.SiloChart.recommend(rows, semantics);
         runtime.updateWidget(widget.id, { visual_type: rec.visual_type, visual_config: rec.visual_config });
@@ -1457,9 +1457,8 @@
      * returns, and SAVES immediately -- the user came from another page and
      * has no reason to expect a Save button is still waiting on them.
      *
-     * Deliberately defaults to query 0 on a multi-query report rather than
-     * interrupting the hand-off with a picker: the inspector can switch it,
-     * and the status message says so.
+     * A declared multi-part report publishes one tile per named dataset.
+     * A legacy SQL transcript still publishes only the suggested query.
      */
     async function addReportById(reportId) {
       const { data: report, error } = await sb.from('silo_chat_saved_reports_v')
@@ -1477,17 +1476,18 @@
         setStatus(`"${report.title}" has no stored SQL, so there is nothing for a widget to run.`, 'neg', 6000);
         return false;
       }
-      // Not 0: for a multi-query answer the closing query is the answer and
-      // an opening information_schema lookup is not. See defaultQueryIndex.
-      await addWidgetFromReport(report, window.SiloReportBuilder.defaultQueryIndex(report.queries_run));
+      const parts = window.SiloReportPreview?.declaredQueries(report);
+      if (parts) {
+        for (const part of parts) await addWidgetFromReport(report, part.index, part);
+      } else {
+        await addWidgetFromReport(report, window.SiloReportBuilder.defaultQueryIndex(report.queries_run));
+      }
       const saved = await save();
-      if (saved && (report.queries_run || []).length > 1) {
-        // Name WHICH query is showing. "the first is showing" was true when
-        // this always took index 0; it no longer does, and a status line that
-        // quietly lies about which dataset is on screen is worse than none.
+      if (saved && parts) {
+        setStatus(`Added "${report.title}" and saved all ${parts.length} results.`, 'pos', 9000);
+      } else if (saved && report.queries_run.length > 1) {
         const shown = window.SiloReportBuilder.defaultQueryIndex(report.queries_run) + 1;
-        setStatus(`Added "${report.title}" and saved. It ran ${report.queries_run.length} queries — `
-          + `query ${shown} is showing; switch with the Query dropdown in the panel.`, 'info', 9000);
+        setStatus(`Added "${report.title}" and saved. Query ${shown} is showing; switch with the Query dropdown in the panel.`, 'info', 9000);
       }
       return saved;
     }
