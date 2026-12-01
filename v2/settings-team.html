@@ -24,97 +24,124 @@
       <header class="bcn-header">
         <div class="bcn-header-title">
           <div>Team</div>
-          <div class="bcn-header-sub bcn-header-sub--trimmed">Who is in this workspace, and what they can do here.</div>
+          <div class="bcn-header-sub bcn-header-sub--trimmed">Who can get into this workspace, and what they can reach.</div>
         </div>
         <div class="bcn-header-actions">
+          <div class="ws-kpis">
+            <div class="ws-kpi"><b id="kpiMembers">—</b><span>members</span></div>
+            <div class="ws-kpi"><b id="kpiPending">—</b><span>pending</span></div>
+            <div class="ws-kpi"><b id="kpiAdmins">—</b><span>admins</span></div>
+          </div>
           <button class="bcn-btn bcn-btn--ghost" id="btnReload">Reload</button>
+          <button class="bcn-btn bcn-btn--dark" id="btnOpenInvite">+ Invite</button>
         </div>
       </header>
 
-      <div class="ws-page">
+      <div class="ws-page" id="teamRoot">
         <div class="bcn-status" id="status" role="status" aria-live="polite" hidden></div>
 
-        <div class="ws-card" id="inviteCard">
+        <div class="ws-controls">
+          <input id="teamSearch" class="bcn-field ws-search" type="search" placeholder="Search people" aria-label="Search people" />
+          <select id="fltRole" class="bcn-field" aria-label="Filter by role">
+            <option value="">Role: all</option>
+            <option value="owner_admin">Owner</option>
+            <option value="admin">Admin</option>
+            <option value="member">Member</option>
+            <option value="viewer">Viewer</option>
+          </select>
+          <select id="fltStatus" class="bcn-field" aria-label="Filter by status">
+            <option value="">Status: all</option>
+            <option value="active">Active</option>
+            <option value="deactivated">Deactivated</option>
+            <option value="invited">Invited</option>
+          </select>
+          <span class="ws-spacer"></span>
+          <span class="ws-you" id="teamShown"></span>
+        </div>
+
+        <div class="ws-card">
           <div class="ws-card-head">
-            <div class="ws-title">Invite a teammate</div>
-            <div class="ws-sub">They join this workspace only.</div>
+            <div class="ws-title">People</div>
+            <div class="ws-sub" id="memberCount"></div>
           </div>
-          <div class="ws-body">
-            <div class="ws-grid">
-              <label class="ws-field"><span class="ws-label">Email</span>
-                <input id="invEmail" class="bcn-field" type="email" placeholder="teammate@company.com" /></label>
-              <label class="ws-field"><span class="ws-label">Workspace role</span>
+          <table class="ws-table" id="tblMembers">
+            <colgroup><col style="width:28%" /><col style="width:11%" /><col style="width:13%" />
+              <col class="ws-perm-col" style="width:20%" /><col style="width:11%" /><col style="width:17%" /></colgroup>
+            <thead><tr id="membersHeadRow">
+              <th>Person</th><th>Role here</th><th>Department</th>
+              <th class="ws-perm-col" hidden title="Narrow grants on top of role and department">Feature access</th>
+              <th>Status</th><th></th>
+            </tr></thead>
+            <tbody><tr><td colspan="6" class="ws-empty">Loading…</td></tr></tbody>
+          </table>
+          <table class="ws-table ws-table--cont" id="tblInvites">
+            <colgroup><col style="width:28%" /><col style="width:11%" /><col style="width:13%" />
+              <col class="ws-perm-col" style="width:20%" /><col style="width:11%" /><col style="width:17%" /></colgroup>
+            <thead hidden><tr><th>Email</th><th>Role</th><th>Department</th><th>Access</th><th>Status</th><th></th></tr></thead>
+            <tbody><tr><td colspan="6" class="ws-empty">Loading…</td></tr></tbody>
+          </table>
+          <div class="ws-list-foot">
+            <span id="inviteCount"></span>
+            <span id="featureAccessNote" hidden>
+              Feature access adds narrow grants on top of workspace role and department. Ask SILO and SEO
+              need an Owner or Executive profile on the person making the change. Owners inherit all three;
+              an Executive profile inherits Ask SILO and SEO, and Finance also follows the
+              <span class="ws-perm-hint">finance</span> / <span class="ws-perm-hint">ops</span> department.
+            </span>
+            Removing somebody takes them out of this workspace only — it does not touch any other company
+            they belong to. Department and Finance are shared across workspaces, so they lock for anyone who
+            belongs to more than one. The last Owner cannot be demoted or removed.
+          </div>
+        </div>
+      </div>
+
+      <div class="ws-drawer-scrim" id="drawerScrim" hidden></div>
+      <aside class="ws-drawer" id="teamDrawer" hidden aria-label="Member details">
+        <div class="ws-drawer-top">
+          <div class="ws-drawer-name" id="drawerName"></div>
+          <button type="button" class="ws-drawer-x" id="drawerClose" aria-label="Close">×</button>
+        </div>
+        <div class="ws-drawer-body" id="drawerBody">
+          <div class="ws-pane" id="inviteCard" data-pane="__invite" hidden>
+            <div class="ws-pane-sec">
+              <div class="ws-pane-row ws-pane-row--stack">
+                <span class="ws-pane-label">Email</span>
+                <input id="invEmail" class="bcn-field" type="email" placeholder="teammate@company.com" />
+              </div>
+              <div class="ws-pane-row ws-pane-row--stack">
+                <span class="ws-pane-label">Workspace role</span>
                 <select id="invRole" class="bcn-field">
                   <option value="user">Member</option>
                   <option value="admin">Admin</option>
                   <option value="owner">Owner</option>
-                </select></label>
-              <label class="ws-field"><span class="ws-label">Department</span>
+                </select>
+              </div>
+              <div class="ws-pane-row ws-pane-row--stack">
+                <span class="ws-pane-label">Department</span>
                 <select id="invDept" class="bcn-field">
                   <option value="ops">ops</option><option value="finance">finance</option>
                   <option value="logistics">logistics</option><option value="marketing">marketing</option>
                   <option value="retail">retail</option><option value="exec">exec</option>
-                </select></label>
-            </div>
-            <div class="ws-actions" style="margin-top:14px;">
-              <button class="bcn-btn bcn-btn--primary" id="btnInvite">Create invite</button>
-              <span class="ws-you" id="inviteHint"></span>
-            </div>
-            <div id="linkBox" hidden style="margin-top:12px;">
-              <div class="ws-label">Invite link — copy it now, it is shown once</div>
-              <div class="ws-actions" style="margin-top:6px;">
-                <input id="inviteLink" class="bcn-field" readonly style="flex:1;min-width:260px;" />
-                <button class="bcn-btn" id="btnCopy">Copy</button>
-                <button class="bcn-btn" id="btnEmail">Email it</button>
+                </select>
               </div>
+              <div class="ws-pane-row">
+                <button class="bcn-btn bcn-btn--primary" id="btnInvite">Create invite</button>
+                <span class="ws-you" id="inviteHint"></span>
+              </div>
+              <div class="ws-pane-row ws-pane-row--stack" id="linkBox" hidden>
+                <span class="ws-pane-label">Invite link — copy it now, it is shown once</span>
+                <input id="inviteLink" class="bcn-field" readonly />
+                <div class="ws-pane-row" style="margin-top:8px;padding:0;">
+                  <button class="bcn-btn" id="btnCopy">Copy</button>
+                  <button class="bcn-btn" id="btnEmail">Email it</button>
+                </div>
+              </div>
+              <div class="ws-pane-note">They join this workspace only.</div>
             </div>
           </div>
+          <div id="memberPanes"></div>
         </div>
-
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Members</div>
-            <div class="ws-sub" id="memberCount"></div>
-          </div>
-          <table class="ws-table" id="tblMembers">
-            <thead><tr id="membersHeadRow">
-              <th>Person</th><th>Workspace role</th><th>Department</th>
-              <th class="ws-perm-col" hidden title="Can teach and edit Ask SILO notes">Ask SILO</th>
-              <th class="ws-perm-col" hidden title="Can approve SEO workflow tasks">SEO</th>
-              <th class="ws-perm-col" hidden title="Finance-sensitive tools and data (department)">Finance</th>
-              <th>Status</th><th></th>
-            </tr></thead>
-            <tbody><tr><td colspan="8" class="ws-empty">Loading…</td></tr></tbody>
-          </table>
-          <div class="ws-body" id="featureAccessNote" hidden style="border-top:1px solid var(--bcn-border);padding-top:12px;">
-            <div class="ws-title" style="font-size:13px;margin-bottom:6px;">Feature access</div>
-            <p class="ws-note" style="margin:0;">
-              Checkboxes add narrow grants on top of workspace role and department.
-              Ask SILO and SEO checkboxes need an Owner or Executive profile on the person making the change (same rule as the legacy backend page).
-              Workspace Owners inherit Ask SILO, SEO, and Finance here regardless of global profile.
-              Executive profile inherits Ask SILO and SEO. Finance also follows department
-              (<span class="ws-perm-hint">finance</span> / <span class="ws-perm-hint">ops</span>) when it is not already included with the Owner role.
-              Department and Finance checkboxes are disabled when the person belongs to more than one workspace, because their department is shared globally.
-            </p>
-          </div>
-        </div>
-
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Pending invitations</div>
-            <div class="ws-sub" id="inviteCount"></div>
-          </div>
-          <table class="ws-table" id="tblInvites">
-            <thead><tr><th>Email</th><th>Role</th><th>Department</th><th>Expires</th><th></th></tr></thead>
-            <tbody><tr><td colspan="5" class="ws-empty">Loading…</td></tr></tbody>
-          </table>
-        </div>
-
-        <p class="ws-note">
-          A workspace role decides what somebody can do <em>here</em>. Removing a member removes them
-          from this workspace only — it does not touch any other company they belong to.
-        </p>
-      </div>
+      </aside>
     </main>
   </div>
 
@@ -142,6 +169,11 @@
     ['viewer', 'Viewer'],
   ];
   const DEPTS = ['ops', 'finance', 'logistics', 'marketing', 'retail', 'exec'];
+  // An invitation stores its role in create_org_invite's vocabulary, which is
+  // not the membership vocabulary the filter offers. Without this an invite
+  // that SAYS admin is hidden by the Admin filter -- the row disagrees with
+  // the control that is meant to find it.
+  const INVITE_ROLE = { owner: 'owner_admin', admin: 'admin', user: 'member' };
   const roleLabel = (r) => (ROLES.find(([v]) => v === r) || [null, r || '—'])[1];
   const TFA = () => window.SiloTeamFeatureAccess;
 
@@ -164,6 +196,33 @@
     n.textContent = msg;
     n.hidden = false;
     if (ms) setTimeout(() => { n.hidden = true; }, ms);
+  }
+
+  // --- drawer ------------------------------------------------------------
+  // Opening a pane only unhides markup loadMembers already built, so every
+  // control inside it is the one the server-gated render decided on.
+  let _openPane = null;
+
+  function openDrawer(key) {
+    const pane = document.querySelector(`.ws-pane[data-pane="${CSS.escape(key)}"]`);
+    // The person this pane belonged to can be gone by the time we reopen it --
+    // removing somebody re-renders the list. Close rather than leave an empty
+    // drawer standing over the page.
+    if (!pane) { closeDrawer(); return; }
+    for (const n of document.querySelectorAll('.ws-pane')) n.hidden = n !== pane;
+    pane.hidden = false;
+    _openPane = key;
+    el('drawerName').textContent = key === '__invite'
+      ? 'Invite a teammate' : (pane.dataset.name || '');
+    el('teamDrawer').hidden = false;
+    el('drawerScrim').hidden = false;
+  }
+
+  function closeDrawer() {
+    _openPane = null;
+    el('teamDrawer').hidden = true;
+    el('drawerScrim').hidden = true;
+    for (const n of document.querySelectorAll('.ws-pane')) n.hidden = true;
   }
 
   async function loadOtherOrgUserIds(userIds) {
@@ -215,14 +274,25 @@
       .sort((a, b) => String(a.profile?.email || '').localeCompare(String(b.profile?.email || '')));
 
     el('memberCount').textContent = rows.length + (rows.length === 1 ? ' member' : ' members');
+    el('kpiMembers').textContent = rows.length;
+    el('kpiAdmins').textContent = (memberships || [])
+      .filter((m) => m.role === 'owner_admin' || m.role === 'admin').length;
     const [otherOrg] = await Promise.all([loadOtherOrgUserIds(ids), loadFeatureGrants(ids)]);
     const access = TFA();
     const body = el('tblMembers').querySelector('tbody');
+    const panes = el('memberPanes');
     const showPerms = _canGrantSiloSeo || _isAdmin;
-    const colSpan = showPerms ? 8 : 5;
-    if (!rows.length) { body.innerHTML = `<tr><td colspan="${colSpan}" class="ws-empty">No members.</td></tr>`; return; }
+    const colSpan = 6;
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="${colSpan}" class="ws-empty">No members.</td></tr>`;
+      panes.innerHTML = '';
+      applyFilters();
+      return;
+    }
 
-    body.innerHTML = rows.map((r) => {
+    const cells = [];
+    const paneHtml = [];
+    for (const r of rows) {
       const p = r.profile;
       const isSelf = r.user_id === _me.id;
       // Who may change what mirrors the RPCs exactly, so the UI never offers a
@@ -254,9 +324,10 @@
               + `${restricted ? ' disabled' : ''}>${d}</option>`;
           }).join('')
           + '</select>'
-        : `<span class="ws-perm-hint"${deptTitle ? ` title="${esc(deptTitle)}"` : ''}>${esc(p?.department || '—')}${deptBlocked ? ' · shared' : ''}</span>`;
+        : `<span class="ws-perm-hint"${deptTitle ? ` title="${esc(deptTitle)}"` : ''}>${esc(p?.department || '—')}</span>`;
 
-      let permCells = '';
+      let permRows = '';
+      let permTags = '<span class="ws-perm-hint">—</span>';
       if (showPerms) {
         const execInherited = access.targetIsExecOrOwner(r.role, p);
         const finInheritedOwner = access.financeInheritedFromWorkspace(r.role, p);
@@ -289,22 +360,105 @@
         const finCell = finEditable
           ? permCheckbox('finance', r.user_id, p, finChecked, false, finTitle)
           : `<span class="ws-perm-hint"${finTitle ? ` title="${esc(finTitle)}"` : ''}>${finChecked ? 'yes' : '—'}</span>`;
-        permCells = `<td class="ws-perm-cell">${siloCell}</td><td class="ws-perm-cell">${seoCell}</td><td class="ws-perm-cell">${finCell}</td>`;
+        permRows = permRow('Ask SILO', 'teach and edit notes', siloCell, siloTitle)
+          + permRow('SEO approvals', 'approve SEO workflow tasks', seoCell, seoTitle)
+          + permRow('Finance', 'sets department to finance', finCell, finTitle);
+        const tags = [];
+        if (siloChecked) tags.push('<span class="ws-tag ws-tag--on">Ask SILO</span>');
+        if (seoChecked) tags.push('<span class="ws-tag ws-tag--on">SEO</span>');
+        if (finChecked) tags.push('<span class="ws-tag ws-tag--on">Finance</span>');
+        if (tags.length) permTags = `<div class="ws-tags">${tags.join('')}</div>`;
       }
 
-      return `<tr>
-        <td><div>${esc(p?.name || p?.email || r.user_id)}</div>
-            <div class="ws-you">${esc(p?.email || '')}${isSelf ? ' · you' : ''}</div></td>
-        <td>${select}</td>
-        <td>${deptCell}</td>
-        ${permCells}
-        <td>${p && p.is_active === false ? 'Deactivated' : 'Active'}</td>
-        <td style="text-align:right;">${mayRemove
+      const name = p?.name || p?.email || r.user_id;
+      const deactivated = p && p.is_active === false;
+      const statusTag = deactivated
+        ? '<span class="ws-tag ws-tag--off">Deactivated</span>'
+        : '<span class="ws-tag ws-tag--on">Active</span>';
+      const hay = `${name} ${p?.email || ''} ${p?.department || ''} ${roleLabel(r.role)}`.toLowerCase();
+
+      cells.push(`<tr data-tm-role="${esc(r.role)}" data-tm-status="${deactivated ? 'deactivated' : 'active'}"
+        data-tm-text="${esc(hay)}">
+        <td><div class="ws-person">
+              <span class="ws-face" style="background:${faceColor(p?.email || r.user_id)}">${esc(initials(name))}</span>
+              <span><span class="ws-person-name">${esc(name)}</span>
+                <span class="ws-you" style="display:block;">${esc(p?.email || '')}${isSelf ? ' · you' : ''}</span></span>
+            </div></td>
+        <td>${esc(roleLabel(r.role))}</td>
+        <td><span class="ws-perm-hint"${deptTitle ? ` title="${esc(deptTitle)}"` : ''}>${esc(p?.department || '—')}${deptBlocked ? ' · shared' : ''}</span></td>
+        <td class="ws-perm-col"${showPerms ? '' : ' hidden'}>${permTags}</td>
+        <td>${statusTag}</td>
+        <td style="text-align:right;"><button type="button" class="ws-more" data-open="${esc(r.user_id)}"
+              aria-label="Open ${esc(name)}">⋯</button></td>
+      </tr>`);
+
+      paneHtml.push(`<div class="ws-pane" data-pane="${esc(r.user_id)}" data-name="${esc(name)}" hidden>
+        <div class="ws-pane-sec">
+          <div class="ws-pane-head">Workspace</div>
+          <div class="ws-pane-row ws-pane-row--stack">
+            <span class="ws-pane-label">Role here</span>${select}
+          </div>
+          <div class="ws-pane-row ws-pane-row--stack">
+            <span class="ws-pane-label">Department</span>${deptCell}
+          </div>
+          ${deptBlocked ? `<div class="ws-pane-note">${esc(deptTitle)}</div>` : ''}
+          ${lastOwner ? '<div class="ws-pane-note">The last Owner cannot be demoted or removed.</div>' : ''}
+        </div>
+        ${showPerms ? `<div class="ws-pane-sec"><div class="ws-pane-head">Feature access</div>${permRows}</div>` : ''}
+        <div class="ws-pane-sec">
+          <div class="ws-pane-head">Account</div>
+          <div class="ws-pane-row"><div class="ws-pane-k"><b>Email</b></div>
+            <span class="ws-perm-hint">${esc(p?.email || '—')}</span></div>
+          <div class="ws-pane-row"><div class="ws-pane-k"><b>Status</b></div>${statusTag}</div>
+        </div>
+        ${mayRemove
           ? `<button class="bcn-btn bcn-btn--danger" data-remove="${esc(r.user_id)}"
-               data-label="${esc(p?.email || r.user_id)}">Remove</button>`
-          : `<span class="ws-you">${lastOwner ? 'last owner' : (isSelf ? '—' : '')}</span>`}</td>
-      </tr>`;
-    }).join('');
+               data-label="${esc(p?.email || r.user_id)}">Remove from workspace</button>`
+          : `<p class="ws-note" style="margin:0;">${isSelf
+            ? 'You cannot remove yourself from this workspace.'
+            : (lastOwner ? 'The last Owner cannot be removed.' : 'You do not have access to change this person.')}</p>`}
+      </div>`);
+    }
+
+    body.innerHTML = cells.join('');
+    panes.innerHTML = paneHtml.join('');
+    applyFilters();
+    if (_openPane && _openPane !== '__invite') openDrawer(_openPane);
+  }
+
+  // One feature-access row of the drawer. The control handed in is the REAL
+  // checkbox the delegated change handler reads -- this only frames it.
+  function permRow(label, sub, control, title) {
+    return `<div class="ws-pane-row"${title ? ` title="${esc(title)}"` : ''}>
+      <div class="ws-pane-k"><b>${esc(label)}</b><span class="ws-you">${esc(sub)}</span></div>
+      ${control}</div>`;
+  }
+
+  function initials(name) {
+    const parts = String(name || '').trim().split(/[\s@._-]+/).filter(Boolean);
+    return ((parts[0] || '?')[0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
+  }
+
+  function faceColor(seed) {
+    let h = 0;
+    for (const ch of String(seed || '')) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    return `hsl(${h} 52% 46%)`;
+  }
+
+  function applyFilters() {
+    const q = (el('teamSearch')?.value || '').trim().toLowerCase();
+    const role = el('fltRole')?.value || '';
+    const status = el('fltStatus')?.value || '';
+    let shown = 0, total = 0;
+    for (const tr of document.querySelectorAll('#tblMembers tbody tr[data-tm-text], #tblInvites tbody tr[data-tm-text]')) {
+      total += 1;
+      const ok = (!q || tr.dataset.tmText.includes(q))
+        && (!role || tr.dataset.tmRole === role)
+        && (!status || tr.dataset.tmStatus === status);
+      tr.hidden = !ok;
+      if (ok) shown += 1;
+    }
+    el('teamShown').textContent = total ? `${shown} of ${total}` : '';
   }
 
   async function setDepartment(userId, department) {
@@ -369,22 +523,37 @@
     const body = el('tblInvites').querySelector('tbody');
     if (!_isAdmin) {
       el('inviteCount').textContent = '';
-      body.innerHTML = '<tr><td colspan="5" class="ws-empty">Only an admin can see pending invitations.</td></tr>';
+      el('kpiPending').textContent = '—';
+      body.innerHTML = '<tr><td colspan="6" class="ws-empty">Only an admin can see pending invitations.</td></tr>';
+      applyFilters();
       return;
     }
     const { data, error } = await db.rpc('list_org_invites');
-    if (error) { body.innerHTML = `<tr><td colspan="5" class="ws-empty">${esc(error.message)}</td></tr>`; return; }
+    if (error) { body.innerHTML = `<tr><td colspan="6" class="ws-empty">${esc(error.message)}</td></tr>`; return; }
     const rows = data || [];
-    el('inviteCount').textContent = rows.length ? `${rows.length} pending` : 'none pending';
-    body.innerHTML = rows.length ? rows.map((i) => `<tr>
-        <td>${esc(i.email)}</td><td>${esc(i.role)}</td><td>${esc(i.department)}</td>
-        <td>${i.expires_at ? new Date(i.expires_at).toLocaleDateString() : '—'}</td>
-        <td style="text-align:right;">
-          <button class="bcn-btn" data-resend="${esc(i.email)}" data-role="${esc(i.role)}"
+    el('inviteCount').textContent = rows.length ? `${rows.length} pending invitation${rows.length === 1 ? '' : 's'}.` : '';
+    el('kpiPending').textContent = rows.length;
+    // Invitations sit in the SAME list as members, one row each, so the page is
+    // one place to look. The role here is the invite's own role vocabulary
+    // (user/admin/owner), untouched -- resend replays exactly what was stored.
+    body.innerHTML = rows.length ? rows.map((i) => `<tr data-tm-role="${esc(INVITE_ROLE[i.role] || '')}" data-tm-status="invited"
+        data-tm-text="${esc(`${i.email} ${i.role} ${i.department}`.toLowerCase())}">
+        <td><div class="ws-person">
+              <span class="ws-face ws-face--invite">✉</span>
+              <span><span class="ws-person-name">${esc(i.email)}</span>
+                <span class="ws-you" style="display:block;">invited${i.expires_at
+                  ? ` · expires ${esc(new Date(i.expires_at).toLocaleDateString())}` : ''}</span></span>
+            </div></td>
+        <td>${esc(i.role)}</td><td><span class="ws-perm-hint">${esc(i.department)}</span></td>
+        <td class="ws-perm-col"><span class="ws-perm-hint">—</span></td>
+        <td><span class="ws-tag ws-tag--warn">Invited</span></td>
+        <td style="text-align:right;white-space:nowrap;">
+          <button class="bcn-btn bcn-btn--ghost" data-resend="${esc(i.email)}" data-role="${esc(i.role)}"
             data-dept="${esc(i.department)}">Resend</button>
           <button class="bcn-btn bcn-btn--danger" data-revoke="${esc(i.id)}">Revoke</button>
         </td></tr>`).join('')
-      : '<tr><td colspan="5" class="ws-empty">No pending invitations.</td></tr>';
+      : '';
+    applyFilters();
   }
 
   async function reload() {
@@ -469,6 +638,7 @@
 
     if (!_isAdmin) {
       el('inviteCard').hidden = true;
+      el('btnOpenInvite').hidden = true;
       setStatus('You can see who is in this workspace. Changing roles or inviting needs admin access.', 'info');
     }
     if (!_isOwner) {
@@ -484,6 +654,18 @@
     await reload();
 
     el('btnReload').addEventListener('click', reload);
+    el('btnOpenInvite').addEventListener('click', () => openDrawer('__invite'));
+    el('drawerClose').addEventListener('click', closeDrawer);
+    el('drawerScrim').addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeDrawer(); });
+    el('teamRoot').addEventListener('click', (ev) => {
+      const open = ev.target.closest('[data-open]');
+      if (open) openDrawer(open.dataset.open);
+    });
+    for (const id of ['teamSearch', 'fltRole', 'fltStatus']) {
+      el(id).addEventListener('input', applyFilters);
+    }
+
     el('btnCopy').addEventListener('click', () => {
       el('inviteLink').select();
       navigator.clipboard?.writeText(el('inviteLink').value);
@@ -519,7 +701,7 @@
       } catch (e) { setStatus(e?.message || String(e), 'neg', 12000); }
     });
 
-    el('tblMembers').addEventListener('change', async (ev) => {
+    el('teamDrawer').addEventListener('change', async (ev) => {
       const sel = ev.target.closest('[data-role-for]');
       const dept = ev.target.closest('[data-dept-for]');
       const perm = ev.target.closest('[data-perm]');
@@ -563,12 +745,12 @@
       finally { sel.disabled = false; await loadMembers(); }
     });
 
-    el('tblMembers').addEventListener('focusin', (ev) => {
+    el('teamDrawer').addEventListener('focusin', (ev) => {
       const dept = ev.target.closest('[data-dept-for]');
       if (dept) dept.dataset.prev = dept.value;
     });
 
-    el('tblMembers').addEventListener('click', async (ev) => {
+    el('teamDrawer').addEventListener('click', async (ev) => {
       const btn = ev.target.closest('[data-remove]');
       if (!btn) return;
       if (!confirm(`Remove ${btn.dataset.label} from this workspace?\n\n`

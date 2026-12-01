@@ -26,31 +26,35 @@
 /* Shared page furniture for the settings tabs that are NEW pages (Company,
    Team, Notifications). Integrations and Billing keep their own layouts
    untouched -- adapting their headers to the strip is the whole change there. */
-.workspace-settings .ws-page {flex:1;min-height:0;overflow:auto;background:var(--bcn-bg);padding:16px 20px 64px;}
+.workspace-settings .ws-page {flex:1;min-height:0;overflow:auto;background:var(--bcn-bg);padding:14px 20px 56px;}
 .workspace-settings .ws-card {background:var(--bcn-surface);border:1px solid var(--bcn-border);
-  border-radius:10px;overflow:hidden;margin-bottom:14px;max-width:980px;}
-.workspace-settings .ws-card-head {padding:10px 14px;border-bottom:1px solid var(--bcn-border);
-  display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
-.workspace-settings .ws-title {font-weight:650;font-size:14px;}
-.workspace-settings .ws-sub {font-family:var(--bcn-mono);font-size:11px;color:var(--bcn-ink-3);}
-.workspace-settings .ws-body {padding:16px;}
+  border-radius:var(--bcn-radius);overflow:hidden;margin-bottom:12px;max-width:980px;}
+.workspace-settings .ws-card-head {padding:7px 12px;border-bottom:1px solid var(--bcn-border);
+  background:var(--bcn-sunken);
+  display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;}
+.workspace-settings .ws-title {font-family:var(--bcn-mono);font-size:9.5px;font-weight:500;
+  text-transform:uppercase;letter-spacing:.07em;color:var(--bcn-ink-3);}
+.workspace-settings .ws-sub {font-family:var(--bcn-mono);font-size:10px;color:var(--bcn-ink-3);}
+.workspace-settings .ws-body {padding:12px;}
 .workspace-settings .ws-note {font-size:12px;color:var(--bcn-ink-3);line-height:1.55;max-width:76ch;}
 .workspace-settings .ws-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;}
 .workspace-settings .ws-field {display:flex;flex-direction:column;gap:5px;}
 .workspace-settings .ws-label {font-family:var(--bcn-mono);font-size:10px;text-transform:uppercase;
   letter-spacing:.04em;color:var(--bcn-ink-3);}
 .workspace-settings .ws-table {width:100%;border-collapse:collapse;font-size:12px;}
-.workspace-settings .ws-table th {text-align:left;background:var(--bcn-sunken);font-family:var(--bcn-mono);
-  font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--bcn-ink-3);
-  padding:7px 10px;border-bottom:1px solid var(--bcn-border);}
-.workspace-settings .ws-table td {padding:7px 10px;border-bottom:1px solid var(--bcn-border);vertical-align:middle;}
+.workspace-settings .ws-table th {text-align:left;font-family:var(--bcn-mono);font-weight:500;
+  font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:var(--bcn-ink-3);
+  padding:6px 12px;border-bottom:1px solid var(--bcn-border);}
+.workspace-settings .ws-table td {padding:8px 12px;border-bottom:1px solid var(--bcn-border);vertical-align:middle;}
+.workspace-settings .ws-table tbody tr:last-child td {border-bottom:0;}
+.workspace-settings .ws-table tbody tr:hover td {background:var(--bcn-sunken);}
 .workspace-settings .ws-empty {padding:26px;text-align:center;color:var(--bcn-ink-3);font-size:13px;}
 .workspace-settings .ws-actions {display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
 /* The attribution store choices: a plain column of checkboxes. Each row is one
    store, its name first and its domain beneath, because two Baseballism stores
    read the same at a glance and only the domain separates them. */
 .workspace-settings .ws-stores {display:flex;flex-direction:column;gap:2px;max-width:76ch;}
-.workspace-settings .ws-store {display:flex;gap:9px;align-items:flex-start;padding:7px 9px;border-radius:7px;}
+.workspace-settings .ws-store {display:flex;gap:9px;align-items:flex-start;padding:7px 9px;border-radius:var(--bcn-radius-sm);}
 .workspace-settings .ws-store:hover {background:var(--bcn-band);}
 .workspace-settings .ws-store input {margin-top:2px;flex:none;}
 .workspace-settings .ws-store-name {font-size:13px;line-height:1.35;}
@@ -78,9 +82,10 @@
 .connect-ai-page .ws-body--tight {padding:12px 14px 14px;}
 .connect-ai-page .ws-note--tight {margin:0 0 10px;font-size:11.5px;line-height:1.5;}
 .connect-ai-page .ca-legacy-note {margin:10px 0 0;font-size:10.5px;color:var(--bcn-ink-4);}
-.connect-ai-page .ca-layout {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(260px,.9fr);gap:12px;align-items:start;}
+.connect-ai-page .ca-layout {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);gap:12px;align-items:start;}
+.connect-ai-page .ca-main {display:flex;flex-direction:column;gap:12px;min-width:0;}
 .connect-ai-page .ca-aside {display:flex;flex-direction:column;gap:12px;min-width:0;}
-.connect-ai-page .ca-hero {margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid var(--bcn-border);}
+.connect-ai-page .ca-hero {margin:0;}
 .connect-ai-page .ca-hero-note {margin:8px 0 0;font-size:11.5px;color:var(--bcn-ink-3);line-height:1.45;}
 .connect-ai-page .ca-url {display:flex;gap:8px;align-items:stretch;flex-wrap:wrap;margin-top:4px;}
 .connect-ai-page .ca-url input {flex:1 1 280px;min-width:0;max-width:100%;font-family:var(--bcn-mono);font-size:11.5px;}
@@ -88,7 +93,7 @@
 .connect-ai-page .ca-row {display:grid;grid-template-columns:28px minmax(0,1fr) var(--ca-act-width);gap:10px 16px;
   align-items:start;padding:12px 0;border-top:1px solid var(--bcn-border);}
 .connect-ai-page .ca-row:first-child {border-top:0;padding-top:0;}
-.connect-ai-page .ca-row-mark {grid-column:1;grid-row:1 / span 2;align-self:start;width:28px;height:28px;border-radius:6px;background:var(--bcn-sunken);
+.connect-ai-page .ca-row-mark {grid-column:1;grid-row:1 / span 2;align-self:start;width:28px;height:28px;border-radius:var(--bcn-radius);background:var(--bcn-sunken);
   display:flex;align-items:center;justify-content:center;}
 .connect-ai-page .ca-row-text {grid-column:2;grid-row:1;min-width:0;padding-top:1px;}
 .connect-ai-page .ca-row-name {font-size:13px;font-weight:650;line-height:1.3;}
@@ -114,7 +119,7 @@
 .connect-ai-page .cn-app {display:grid;grid-template-columns:32px minmax(0,1fr) var(--ca-act-width);gap:10px 16px;padding:12px 0;
   border:0;border-radius:0;border-bottom:1px solid var(--bcn-border);background:transparent;align-items:start;}
 .connect-ai-page .cn-app:last-child {border-bottom:0;}
-.connect-ai-page .cn-mark {grid-column:1;grid-row:1 / span 2;width:32px;height:32px;border-radius:7px;background:var(--bcn-sunken);
+.connect-ai-page .cn-mark {grid-column:1;grid-row:1 / span 2;width:32px;height:32px;border-radius:var(--bcn-radius);background:var(--bcn-sunken);
   display:flex;align-items:center;justify-content:center;}
 .connect-ai-page .cn-body {grid-column:2;grid-row:1;min-width:0;padding-top:1px;}
 .connect-ai-page .cn-name {font-size:13px;font-weight:650;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
@@ -133,8 +138,8 @@
 .connect-ai-page .cn-actions .bcn-btn {width:100%;justify-content:center;box-sizing:border-box;}
 .connect-ai-page .cn-ask {font-size:11px;color:var(--bcn-ink-2);}
 .connect-ai-page .cn-empty {padding:18px 12px;text-align:center;color:var(--bcn-ink-3);font-size:12px;
-  border:1px dashed var(--bcn-border);border-radius:8px;background:var(--bcn-bg);}
-.connect-ai-page .btn-xs {padding:5px 10px;font-size:11px;border-radius:6px;min-height:0;line-height:1.2;}
+  border:1px dashed var(--bcn-border);border-radius:var(--bcn-radius);background:var(--bcn-bg);}
+.connect-ai-page .btn-xs {padding:5px 10px;font-size:11px;border-radius:var(--bcn-radius-sm);min-height:0;line-height:1.2;}
 .connect-ai-page .bcn-btn--ghost.bcn-btn--danger {color:var(--bcn-neg);border-color:transparent;}
 .connect-ai-page .bcn-btn--ghost.bcn-btn--danger:hover {background:var(--bcn-neg-soft);color:var(--bcn-neg);}
 .connect-ai-page .ca-connections {margin-top:20px;padding-top:20px;border-top:1px solid var(--bcn-border-strong);}
@@ -161,3 +166,185 @@
   .connect-ai-page .ca-row-mark {grid-row:1;}
   .connect-ai-page .cn-mark {grid-row:1;}
 }
+
+
+/* ---------------------------------------------------------------------------
+   Value rows -- the read-first primitive (2026-11-30).
+
+   A saved setting is shown as a VALUE with an Edit beside it, not as a filled-in
+   input sitting in a form. The input is still in the DOM, hidden, so every
+   page's existing script keeps reading `el(id).value`, keeps its listeners and
+   keeps its save path: this is presentation, not a new data flow. `ws-row-edit`
+   on the row swaps which of the two is shown.
+
+   Three columns -- label, value, action -- so every row in a section lines up
+   whatever its value is. Stretch, not center, or a two-line value drags its own
+   border out of line with its neighbours.
+   ------------------------------------------------------------------------- */
+.workspace-settings .ws-rows {display:grid;grid-template-columns:var(--ws-key,170px) minmax(0,1fr) auto;
+  align-items:stretch;}
+.workspace-settings .ws-row {display:contents;}
+.workspace-settings .ws-row > * {padding:8px 12px;border-bottom:1px solid var(--bcn-border);min-height:34px;}
+.workspace-settings .ws-rows .ws-row:last-child > * {border-bottom:0;}
+.workspace-settings .ws-row .ws-k {font-family:var(--bcn-mono);font-size:9.5px;text-transform:uppercase;
+  letter-spacing:.05em;color:var(--bcn-ink-3);line-height:1.6;}
+.workspace-settings .ws-row .ws-v {font-size:12.5px;line-height:1.55;min-width:0;overflow-wrap:anywhere;}
+.workspace-settings .ws-row .ws-e {display:flex;justify-content:flex-end;align-items:flex-start;gap:8px;}
+.workspace-settings .ws-row .ws-v-read {display:block;}
+.workspace-settings .ws-row .ws-v-edit {display:none;}
+.workspace-settings .ws-row.ws-row-edit .ws-v-read {display:none;}
+.workspace-settings .ws-row.ws-row-edit .ws-v-edit {display:block;}
+.workspace-settings .ws-v-empty {color:var(--bcn-ink-4);}
+/* A field inside a value row is sized, not greedy: bcn-field fills its
+   container by default, which here would push the Edit column off on its own. */
+.workspace-settings .ws-v-edit .bcn-field {max-width:360px;}
+.workspace-settings .ws-link {background:none;border:0;padding:0;font:inherit;font-size:11.5px;
+  font-weight:600;color:var(--bcn-accent);cursor:pointer;white-space:nowrap;}
+.workspace-settings .ws-link:hover {text-decoration:underline;}
+.workspace-settings .ws-link:disabled {color:var(--bcn-ink-4);cursor:not-allowed;text-decoration:none;}
+
+/* A closing note belongs to its section, so it sits inside the card on the same
+   fill as the head rather than floating under it as loose page text. */
+.workspace-settings .ws-foot {margin:0;padding:9px 12px;border-top:1px solid var(--bcn-border);
+  background:var(--bcn-sunken);font-size:11px;line-height:1.55;color:var(--bcn-ink-3);}
+.workspace-settings .ws-foot:first-child {border-top:0;}
+
+/* Two columns of sections on a wide screen, one on a narrow one. */
+.workspace-settings .ws-cols {display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));
+  gap:0 12px;align-items:start;max-width:1500px;}
+.workspace-settings .ws-cols > div {min-width:0;}
+.workspace-settings .ws-page--wide .ws-card {max-width:none;}
+
+/* Header strip counts, so a band of tiles stops eating the top of the page. */
+.workspace-settings .ws-kpis {display:flex;border:1px solid var(--bcn-border);border-radius:var(--bcn-radius);
+  background:var(--bcn-surface);overflow:hidden;}
+.workspace-settings .ws-kpi {padding:5px 13px;border-right:1px solid var(--bcn-border);min-width:76px;}
+.workspace-settings .ws-kpi:last-child {border-right:0;}
+.workspace-settings .ws-kpi b {display:block;font-family:var(--bcn-mono);font-size:15px;font-weight:600;
+  line-height:1.15;font-variant-numeric:tabular-nums;}
+.workspace-settings .ws-kpi span {font-family:var(--bcn-mono);font-size:9px;text-transform:uppercase;
+  letter-spacing:.05em;color:var(--bcn-ink-3);}
+
+/* One control row per tab: search, filters, then whatever sits on the right. */
+.workspace-settings .ws-controls {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;}
+.workspace-settings .ws-controls .ws-search {width:230px;max-width:100%;}
+.workspace-settings .ws-controls .ws-spacer {flex:1;}
+
+@media (max-width:860px) {
+  .workspace-settings .ws-cols {grid-template-columns:1fr;}
+  .workspace-settings .ws-rows {grid-template-columns:1fr;}
+  .workspace-settings .ws-row > * {border-bottom:0;padding:3px 12px;min-height:0;}
+  .workspace-settings .ws-row > .ws-k {padding-top:9px;}
+  .workspace-settings .ws-row > .ws-e {padding-bottom:9px;justify-content:flex-start;
+    border-bottom:1px solid var(--bcn-border);}
+  .workspace-settings .ws-rows .ws-row:last-child > .ws-e {border-bottom:0;}
+}
+
+/* The action strip at the foot of a section: Save plus whatever the page needs
+   to say about permission. Sits on the surface, above any ws-foot note. */
+.workspace-settings .ws-card-foot {display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+  padding:10px 12px;border-top:1px solid var(--bcn-border);}
+.workspace-settings .ws-card-foot .ws-you {margin-left:2px;}
+.workspace-settings .ws-stores {padding:6px;}
+
+/* --- Team: one people list, with the edits in a right drawer -------------
+   The drawer is not a second copy of anything: loadMembers renders each
+   person's REAL controls (the same <select data-role-for> and
+   <input data-perm> the delegated handlers read) into their pane, and the
+   row shows a read-only summary. Opening a pane only unhides it, so a
+   control that is disabled stays disabled wherever it sits. */
+.workspace-settings .ws-person {display:flex;gap:9px;align-items:center;min-width:0;}
+.workspace-settings .ws-face {flex:none;width:26px;height:26px;border-radius:var(--bcn-radius-sm);
+  display:flex;align-items:center;justify-content:center;font-family:var(--bcn-mono);font-size:9.5px;
+  font-weight:600;color:#fff;letter-spacing:.02em;}
+.workspace-settings .ws-face--invite {background:var(--bcn-ink-4);}
+.workspace-settings .ws-person-name {font-size:13px;line-height:1.3;overflow-wrap:anywhere;}
+.workspace-settings .ws-tags {display:flex;gap:4px;flex-wrap:wrap;}
+.workspace-settings .ws-tag {font-family:var(--bcn-mono);font-size:9px;text-transform:uppercase;
+  letter-spacing:.05em;padding:2px 6px;border-radius:var(--bcn-radius-sm);
+  border:1px solid var(--bcn-border);color:var(--bcn-ink-2);background:var(--bcn-surface);}
+.workspace-settings .ws-tag--on {border-color:color-mix(in srgb, var(--bcn-pos) 40%, transparent);
+  color:var(--bcn-pos);background:color-mix(in srgb, var(--bcn-pos) 8%, transparent);}
+.workspace-settings .ws-tag--warn {border-color:color-mix(in srgb, var(--bcn-warn) 45%, transparent);
+  color:var(--bcn-warn);background:color-mix(in srgb, var(--bcn-warn) 10%, transparent);}
+.workspace-settings .ws-tag--off {color:var(--bcn-ink-3);}
+.workspace-settings .ws-more {background:none;border:1px solid transparent;border-radius:var(--bcn-radius-sm);
+  padding:1px 7px;font-size:14px;line-height:1.4;color:var(--bcn-ink-3);cursor:pointer;}
+.workspace-settings .ws-more:hover {border-color:var(--bcn-border);color:var(--bcn-ink);}
+.workspace-settings .ws-more[disabled] {opacity:.35;cursor:default;}
+.workspace-settings .ws-list-foot {padding:10px 12px;border-top:1px solid var(--bcn-border);
+  background:var(--bcn-sunken);font-size:11.5px;line-height:1.55;color:var(--bcn-ink-3);}
+
+.workspace-settings .ws-drawer {position:fixed;top:0;right:0;bottom:0;width:380px;max-width:100%;
+  background:var(--bcn-surface);border-left:1px solid var(--bcn-border);z-index:60;
+  display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(0,0,0,.08);}
+.workspace-settings .ws-drawer[hidden] {display:none;}
+.workspace-settings .ws-drawer-top {display:flex;align-items:center;gap:10px;
+  padding:12px 14px;border-bottom:1px solid var(--bcn-border);}
+.workspace-settings .ws-drawer-name {font-size:14px;font-weight:700;flex:1;min-width:0;overflow-wrap:anywhere;}
+.workspace-settings .ws-drawer-x {background:none;border:0;font-size:17px;line-height:1;color:var(--bcn-ink-3);
+  cursor:pointer;padding:2px 6px;}
+.workspace-settings .ws-drawer-body {flex:1;overflow:auto;padding:14px;}
+.workspace-settings .ws-pane[hidden] {display:none;}
+.workspace-settings .ws-pane-sec {border:1px solid var(--bcn-border);border-radius:var(--bcn-radius);margin-bottom:12px;}
+.workspace-settings .ws-pane-head {font-family:var(--bcn-mono);font-size:9.5px;text-transform:uppercase;
+  letter-spacing:.07em;color:var(--bcn-ink-3);padding:7px 12px;background:var(--bcn-sunken);
+  border-bottom:1px solid var(--bcn-border);}
+.workspace-settings .ws-pane-sec > .ws-pane-row {padding:9px 12px;border-bottom:1px solid var(--bcn-border);}
+.workspace-settings .ws-pane-sec > .ws-pane-row:last-child {border-bottom:0;}
+.workspace-settings .ws-pane-row {display:flex;gap:10px;align-items:center;}
+.workspace-settings .ws-pane-row.ws-pane-row--stack {display:block;}
+.workspace-settings .ws-pane-row .ws-pane-k {flex:1;min-width:0;}
+.workspace-settings .ws-pane-row .ws-pane-k b {display:block;font-size:12.5px;font-weight:600;line-height:1.4;}
+.workspace-settings .ws-pane-label {font-family:var(--bcn-mono);font-size:9.5px;text-transform:uppercase;
+  letter-spacing:.05em;color:var(--bcn-ink-3);display:block;margin-bottom:5px;}
+.workspace-settings .ws-pane-note {padding:9px 12px;font-size:11.5px;line-height:1.5;color:var(--bcn-ink-3);
+  border-top:1px solid var(--bcn-border);background:var(--bcn-sunken);}
+.workspace-settings .ws-drawer-scrim {position:fixed;inset:0;z-index:55;background:rgba(15,20,28,.18);}
+.workspace-settings .ws-drawer-scrim[hidden] {display:none;}
+@media (max-width:860px) {
+  .workspace-settings .ws-drawer {width:100%;}
+}
+/* Team's feature-access column is a pill list, not the old 72px checkbox
+   column -- but it keeps .ws-perm-col so the same unhide loop reveals it. */
+.workspace-settings #tblMembers th.ws-perm-col,
+.workspace-settings #tblMembers td.ws-perm-col {text-align:left;width:auto;}
+.workspace-settings .ws-table--cont thead[hidden] {display:none;}
+.workspace-settings .ws-drawer .ws-pane-row label.ws-perm {flex:none;}
+/* Members and invitations are two tables that read as one list, so they share
+   a fixed column grid -- otherwise each would size its own columns. */
+.workspace-settings #tblMembers, .workspace-settings #tblInvites {table-layout:fixed;}
+.workspace-settings #tblInvites {border-top:0;}
+.workspace-settings .ws-controls select.bcn-field {width:auto;min-width:118px;}
+.workspace-settings .ws-controls .ws-search {flex:none;}
+/* Settings headers carry counts and actions on the right, so the title takes
+   the slack instead of sitting against them. */
+.workspace-settings .bcn-header > .bcn-header-title {flex:1;min-width:0;}
+.workspace-settings .bcn-header-actions {align-items:center;flex-wrap:wrap;}
+.workspace-settings #tblInvites .bcn-btn {padding:3px 9px;font-size:11px;}
+.workspace-settings .ws-drawer .ws-pane-row--stack .bcn-field {width:100%;}
+/* A display rule must never beat [hidden]: panes and link boxes are shown by
+   removing the attribute, and .ws-pane-row--stack would otherwise override it. */
+.workspace-settings [hidden] {display:none !important;}
+/* A value row whose action is a save: Edit shows the field, Save commits it,
+   and only one of the two is ever on screen. */
+.workspace-settings .ws-row .ws-e [data-save] {display:none;}
+.workspace-settings .ws-row.ws-row-edit .ws-e [data-save] {display:inline-flex;}
+.workspace-settings .ws-row.ws-row-edit .ws-e [data-ws-edit] {display:none;}
+.workspace-settings .ws-row .ws-k .ws-you {display:block;margin-top:2px;text-transform:none;letter-spacing:0;}
+.workspace-settings .ws-row .ws-k--plain {font-family:var(--bcn-font);font-size:12.5px;text-transform:none;
+  letter-spacing:0;color:var(--bcn-ink);}
+/* Connect AI: the setup column and the connections column read side by side,
+   so nothing about this page is below the fold. */
+.connect-ai-page .ca-scopes {margin:0;padding:0;list-style:none;}
+.connect-ai-page .ca-scope {display:flex;gap:10px;align-items:center;justify-content:space-between;
+  padding:8px 12px;border-bottom:1px solid var(--bcn-border);}
+.connect-ai-page .ca-scopes .ca-scope:last-child {border-bottom:0;}
+.connect-ai-page .ca-scope-k {min-width:0;}
+.connect-ai-page .ca-scope-k b {display:block;font-size:12.5px;font-weight:600;line-height:1.35;}
+.connect-ai-page .ca-scope-sub {display:block;font-family:var(--bcn-mono);font-size:10px;
+  line-height:1.45;color:var(--bcn-ink-3);}
+.connect-ai-page .ca-row-act {flex-direction:row;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;}
+.connect-ai-page .cn-grid {padding:0;}
+.connect-ai-page .ws-sr-head {position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);
+  clip-path:inset(50%);white-space:nowrap;}

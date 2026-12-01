@@ -22,14 +22,15 @@
 <body>
   <div class="silo-app" id="silo-app">
     <main class="silo-main workspace-settings">
-      <header class="bcn-header sm-header">
+      <header class="bcn-header">
         <div class="bcn-header-title">
-          <div>Silo Modules</div>
+          <div>SILO Modules</div>
           <div class="bcn-header-sub bcn-header-sub--trimmed" id="module-company">Workspace</div>
-          <p class="sm-lede">Choose which modules are active for everyone in this workspace.</p>
+          <p class="sm-lede">Which modules are active for everyone in this workspace.</p>
         </div>
-        <div class="sm-header-act">
+        <div class="bcn-header-actions">
           <span class="bcn-pill" id="module-permission" hidden></span>
+          <button class="bcn-btn bcn-btn--ghost" id="module-reload" type="button">Reload</button>
         </div>
       </header>
 
@@ -38,22 +39,25 @@
 
         <div class="sm-layout">
           <div class="ws-card sm-catalog">
-            <div class="ws-body">
-              <div id="module-controls" class="sm-module-list" aria-label="Workspace modules"></div>
+            <div class="ws-card-head">
+              <div class="ws-title">Modules</div>
+              <div class="ws-sub" id="module-count"></div>
             </div>
+            <div id="module-controls" class="sm-module-list" aria-label="Workspace modules"></div>
           </div>
 
           <aside class="ws-card sm-aside">
-            <div class="ws-card-head sm-aside-head">
+            <div class="ws-card-head">
               <div class="ws-title">Always on</div>
             </div>
-            <div class="ws-body ws-body--tight">
-              <ul class="sm-core-list" aria-label="Areas not controlled by module toggles">
-                <li class="sm-core-row"><span class="sm-core-name">Home &amp; reports</span></li>
-                <li class="sm-core-row"><span class="sm-core-name">Ask SILO</span><span class="sm-core-meta">Grants</span></li>
-                <li class="sm-core-row"><span class="sm-core-name">Settings</span></li>
-              </ul>
-              <button class="bcn-btn bcn-btn--ghost sm-reload" id="module-reload" type="button">Reload</button>
+            <ul class="sm-core-list" aria-label="Areas not controlled by module toggles">
+              <li class="sm-core-row"><span class="sm-core-name">Home &amp; reports</span><span class="sm-core-meta">always</span></li>
+              <li class="sm-core-row"><span class="sm-core-name">Ask SILO</span><span class="sm-core-meta">by grant</span></li>
+              <li class="sm-core-row"><span class="sm-core-name">Settings</span><span class="sm-core-meta">always</span></li>
+            </ul>
+            <div class="ws-foot">
+              Turning a module off hides its menu for everyone here. It does not delete data, and RLS still
+              decides what each person can reach.
             </div>
           </aside>
         </div>

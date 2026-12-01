@@ -8,11 +8,20 @@
   <link rel="stylesheet" href="silo-brand.css" />
   <link rel="stylesheet" href="workspace-settings.css" />
   <style>
-    /* Company logo preview: the logo itself, or the initial badge it replaces. */
-    .ws-logo-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-    .ws-logo-box { width: 160px; height: 64px; border: 1px solid var(--bcn-border); border-radius: 10px; background: var(--bcn-surface); display: grid; place-items: center; overflow: hidden; }
-    .ws-logo-box img { max-width: 140px; max-height: 48px; object-fit: contain; display: block; }
-    .ws-logo-initial { width: 40px; height: 40px; border-radius: 10px; background: var(--bcn-ink); color: var(--bcn-surface); display: grid; place-items: center; font-weight: 700; font-size: 18px; }
+    /* The logo sits above the value rows as its own band: an image is not a
+       value row, and a 64px preview in a 34px row would set the height of
+       every row under it. */
+    .workspace-settings .ws-logo-row {display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+      padding:12px;border-bottom:1px solid var(--bcn-border);}
+    .workspace-settings .ws-logo-box {width:140px;height:52px;border:1px solid var(--bcn-border);
+      border-radius:var(--bcn-radius-sm);background:var(--bcn-surface);display:grid;place-items:center;overflow:hidden;flex:none;}
+    .workspace-settings .ws-logo-box img {max-width:124px;max-height:40px;object-fit:contain;display:block;}
+    .workspace-settings .ws-logo-initial {width:34px;height:34px;border-radius:var(--bcn-radius-sm);
+      background:var(--bcn-ink);color:var(--bcn-surface);display:grid;place-items:center;font-weight:700;font-size:16px;}
+    .workspace-settings .ws-logo-note {margin-top:6px;font-size:11px;color:var(--bcn-ink-3);line-height:1.5;}
+    /* Several inputs in ONE value row (the address, the purchasing contact)
+       stack while the row is open and read as a single line when it is shut. */
+    .workspace-settings .ws-v-edit input + input {margin-top:6px;}
   </style>
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
@@ -20,8 +29,6 @@
   <script src="nav-config.js"></script>
   <script src="avatar.js"></script>
   <script src="workspace-settings.js"></script>
-  <script src="on-deck-briefing.js"></script>
-  <script src="on-deck-settings.js"></script>
   <script src="silo-chrome.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="/pages/config.js"></script>
@@ -36,197 +43,190 @@
         </div>
       </header>
 
-      <div class="ws-page">
+      <div class="ws-page ws-page--wide">
         <div class="bcn-status" id="status" role="status" aria-live="polite" hidden></div>
 
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Company profile</div>
-            <div class="ws-sub" id="companyKey"></div>
-          </div>
-          <div class="ws-body">
-            <div class="ws-grid">
-              <label class="ws-field">
-                <span class="ws-label">Company name</span>
-                <input id="fldName" class="bcn-field" type="text" maxlength="120" autocomplete="organization" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Business timezone</span>
-                <select id="fldTimezone" class="bcn-field"></select>
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Reporting currency</span>
-                <input id="fldCurrency" class="bcn-field" type="text" maxlength="3" spellcheck="false" />
-              </label>
-            </div>
-            <p class="ws-note" style="margin-top:14px;">
-              Your timezone keeps dates and daily reports aligned with your business day.
-            </p>
-            <p class="ws-note" id="currencyNote" hidden></p>
-            <div class="ws-actions" style="margin-top:14px;">
-              <button class="bcn-btn bcn-btn--primary" id="btnSave" disabled>Save changes</button>
-              <span class="ws-you" id="saveHint"></span>
-            </div>
-          </div>
-        </div>
+        <div class="ws-cols">
+          <div>
 
-        <div class="ws-card" id="logoCard">
-          <div class="ws-card-head">
-            <div class="ws-title">Logo</div>
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Profile</div>
+                <div class="ws-sub" id="companyKey"></div>
+              </div>
+
+              <div class="ws-logo-row" id="logoCard">
+                <div class="ws-logo-box" id="logoPreview"></div>
+                <div>
+                  <div class="ws-actions">
+                    <input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp" hidden />
+                    <button class="bcn-btn" id="btnLogo" disabled>Upload logo</button>
+                    <button class="bcn-btn bcn-btn--ghost" id="btnLogoRemove" hidden disabled>Remove</button>
+                  </div>
+                  <div class="ws-logo-note">PNG, JPG or WebP, up to 1 MB &middot; shown on your affiliate emails, signup page and portal</div>
+                  <div class="ws-you" id="logoHint"></div>
+                </div>
+              </div>
+
+              <div class="ws-rows">
+                <div class="ws-row" data-ws-row>
+                  <div class="ws-k">Company name</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit"><input id="fldName" class="bcn-field" type="text" maxlength="120" autocomplete="organization" aria-label="Company name" /></span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+                <div class="ws-row" data-ws-row>
+                  <div class="ws-k">Business timezone</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit"><select id="fldTimezone" class="bcn-field" aria-label="Business timezone"></select></span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+                <div class="ws-row" data-ws-row>
+                  <div class="ws-k">Reporting currency</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit"><input id="fldCurrency" class="bcn-field" type="text" maxlength="3" spellcheck="false" aria-label="Reporting currency" /></span>
+                    <p class="ws-note" id="currencyNote" hidden></p>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+              </div>
+
+              <div class="ws-card-foot">
+                <button class="bcn-btn bcn-btn--primary" id="btnSave" disabled>Save changes</button>
+                <span class="ws-you" id="saveHint"></span>
+              </div>
+              <p class="ws-foot">Your timezone keeps dates and daily reports aligned with your business day.</p>
+            </div>
+
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Purchase order details</div>
+                <div class="ws-sub">printed on the vendor PDF</div>
+              </div>
+              <div class="ws-rows">
+                <div class="ws-row" data-ws-row data-ws-empty="Uses the company name">
+                  <div class="ws-k">Legal name</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit"><input data-col="legal_name" class="bcn-field" type="text" maxlength="160" autocomplete="organization" aria-label="Legal name" /></span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+                <div class="ws-row" data-ws-row data-ws-join=", " data-ws-empty="Not configured">
+                  <div class="ws-k">Ship-to address</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit">
+                      <input data-col="address_line1" class="bcn-field" type="text" maxlength="160" autocomplete="address-line1" placeholder="Address line 1" aria-label="Address line 1" />
+                      <input data-col="address_line2" class="bcn-field" type="text" maxlength="160" autocomplete="address-line2" placeholder="Address line 2" aria-label="Address line 2" />
+                      <input data-col="city" class="bcn-field" type="text" maxlength="80" autocomplete="address-level2" placeholder="City" aria-label="City" />
+                      <input data-col="region" class="bcn-field" type="text" maxlength="80" autocomplete="address-level1" placeholder="State / region" aria-label="State or region" />
+                      <input data-col="postal_code" class="bcn-field" type="text" maxlength="20" autocomplete="postal-code" placeholder="Postal code" aria-label="Postal code" />
+                      <input data-col="country" class="bcn-field" type="text" maxlength="80" autocomplete="country-name" placeholder="Country" aria-label="Country" />
+                    </span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+                <div class="ws-row" data-ws-row>
+                  <div class="ws-k">Phone</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit"><input data-col="phone" class="bcn-field" type="text" maxlength="40" autocomplete="tel" aria-label="Phone" /></span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+                <div class="ws-row" data-ws-row data-ws-join=" &middot; " data-ws-empty="Whoever generates the PO">
+                  <div class="ws-k">Purchasing contact</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit">
+                      <input data-col="purchasing_contact_name" class="bcn-field" type="text" maxlength="120" placeholder="Name" aria-label="Purchasing contact name" />
+                      <input data-col="purchasing_contact_phone" class="bcn-field" type="text" maxlength="40" placeholder="Phone" aria-label="Purchasing contact phone" />
+                      <input data-col="purchasing_contact_email" class="bcn-field" type="email" maxlength="160" placeholder="Email" aria-label="Purchasing contact email" />
+                    </span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+              </div>
+              <div class="ws-card-foot">
+                <button class="bcn-btn bcn-btn--primary" id="btnSaveDocs" disabled>Save changes</button>
+                <span class="ws-you" id="docsHint"></span>
+              </div>
+              <p class="ws-foot">
+                The legal name prints in the PDF header and footer, then the ship-to block and the buyer
+                contact. A blank address is shown to the vendor as not configured.
+              </p>
+            </div>
+
           </div>
-          <div class="ws-body">
-            <div class="ws-logo-row">
-              <div class="ws-logo-box" id="logoPreview"></div>
-              <div class="ws-actions">
-                <input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp" hidden />
-                <button class="bcn-btn bcn-btn--primary" id="btnLogo" disabled>Upload logo</button>
-                <button class="bcn-btn bcn-btn--ghost" id="btnLogoRemove" hidden disabled>Remove</button>
-                <span class="ws-you" id="logoHint"></span>
+          <div>
+
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Bill pay forwarding</div>
+                <div class="ws-sub">your bill intake inbox</div>
+              </div>
+              <div class="ws-rows">
+                <div class="ws-row" data-ws-row>
+                  <div class="ws-k">Provider</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit"><select id="billPayProvider" class="bcn-field" aria-label="Bill pay provider">
+                      <option value="">Not configured</option>
+                      <option value="melio">Melio</option>
+                      <option value="bill">BILL</option>
+                    </select></span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+                <div class="ws-row" data-ws-row data-ws-empty="Not configured">
+                  <div class="ws-k">Bill intake email</div>
+                  <div class="ws-v">
+                    <span class="ws-v-read"></span>
+                    <span class="ws-v-edit"><input id="billPayEmail" class="bcn-field" type="email" maxlength="254" autocomplete="off" placeholder="Your provider's inbox address" aria-label="Bill intake email" /></span>
+                  </div>
+                  <div class="ws-e"><button type="button" class="ws-link" data-ws-edit>Edit</button></div>
+                </div>
+              </div>
+              <div class="ws-card-foot">
+                <button class="bcn-btn bcn-btn--primary" id="btnSaveBillPay" disabled>Save forwarding</button>
+                <span class="ws-you" id="billPayHint"></span>
+              </div>
+              <p class="ws-foot">Forwarding sends submitted documents for review. It does not schedule or make a payment.</p>
+            </div>
+
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Attribution reporting</div>
+                <div class="ws-sub">which stores Attribution opens on</div>
+              </div>
+              <div id="attrStores" class="ws-stores"></div>
+              <div class="ws-card-foot">
+                <button class="bcn-btn bcn-btn--primary" id="btnSaveAttrStores" disabled>Save stores</button>
+                <span class="ws-you" id="attrStoresHint"></span>
+              </div>
+              <p class="ws-foot">
+                Pick none and Attribution uses every store with collected sales. This is reporting only
+                &mdash; every connected store keeps collecting its history either way.
+              </p>
+            </div>
+
+            <div class="ws-card">
+              <div class="ws-card-head"><div class="ws-title">Workspace</div></div>
+              <div class="ws-rows" style="--ws-key:150px;">
+                <div class="ws-row"><div class="ws-k">Members</div><div class="ws-v" id="factMembers">&mdash;</div><div class="ws-e"></div></div>
+                <div class="ws-row"><div class="ws-k">Created</div><div class="ws-v" id="factCreated">&mdash;</div><div class="ws-e"></div></div>
+                <div class="ws-row"><div class="ws-k">Your role here</div><div class="ws-v" id="factRole">&mdash;</div><div class="ws-e"></div></div>
               </div>
             </div>
-            <p class="ws-note" style="margin-top:14px;">
-              Shown on your affiliate emails, signup page and affiliate portal. PNG, JPG or WebP, up to 1 MB; a wide logo on a transparent background works best.
-            </p>
+
           </div>
         </div>
-
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Documents</div>
-            <div class="ws-sub">What a vendor sees on your purchase orders</div>
-          </div>
-          <div class="ws-body">
-            <div class="ws-grid">
-              <label class="ws-field">
-                <span class="ws-label">Legal name</span>
-                <input data-col="legal_name" class="bcn-field" type="text" maxlength="160" autocomplete="organization" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Phone</span>
-                <input data-col="phone" class="bcn-field" type="text" maxlength="40" autocomplete="tel" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Ship-to address</span>
-                <input data-col="address_line1" class="bcn-field" type="text" maxlength="160" autocomplete="address-line1" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Address line 2</span>
-                <input data-col="address_line2" class="bcn-field" type="text" maxlength="160" autocomplete="address-line2" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">City</span>
-                <input data-col="city" class="bcn-field" type="text" maxlength="80" autocomplete="address-level2" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">State / region</span>
-                <input data-col="region" class="bcn-field" type="text" maxlength="80" autocomplete="address-level1" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Postal code</span>
-                <input data-col="postal_code" class="bcn-field" type="text" maxlength="20" autocomplete="postal-code" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Country</span>
-                <input data-col="country" class="bcn-field" type="text" maxlength="80" autocomplete="country-name" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Purchasing contact</span>
-                <input data-col="purchasing_contact_name" class="bcn-field" type="text" maxlength="120" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Contact phone</span>
-                <input data-col="purchasing_contact_phone" class="bcn-field" type="text" maxlength="40" />
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Contact email</span>
-                <input data-col="purchasing_contact_email" class="bcn-field" type="email" maxlength="160" />
-              </label>
-            </div>
-            <p class="ws-note" style="margin-top:14px;">
-              Printed on the PO Builder's vendor PDF: the legal name in the header and footer, the ship-to
-              block, and the buyer contact. Leave the legal name blank to use the company name above; leave
-              the contact blank to print whoever generates the PO. A blank address is shown as not configured.
-            </p>
-            <div class="ws-actions" style="margin-top:14px;">
-              <button class="bcn-btn bcn-btn--primary" id="btnSaveDocs" disabled>Save changes</button>
-              <span class="ws-you" id="docsHint"></span>
-            </div>
-          </div>
-        </div>
-
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Bill pay forwarding</div>
-            <div class="ws-sub">Send a payment request's invoice to your bill intake inbox</div>
-          </div>
-          <div class="ws-body">
-            <div class="ws-grid">
-              <label class="ws-field">
-                <span class="ws-label">Provider</span>
-                <select id="billPayProvider" class="bcn-field">
-                  <option value="">Not configured</option>
-                  <option value="melio">Melio</option>
-                  <option value="bill">BILL</option>
-                </select>
-              </label>
-              <label class="ws-field">
-                <span class="ws-label">Bill intake email</span>
-                <input id="billPayEmail" class="bcn-field" type="email" maxlength="254" autocomplete="off" placeholder="Your provider's inbox address" />
-              </label>
-            </div>
-            <p class="ws-note" style="margin-top:14px;">Use the inbox address shown in your Melio or BILL account. Forwarding sends submitted documents for review there; it does not schedule or make a payment.</p>
-            <div class="ws-actions" style="margin-top:14px;">
-              <button class="bcn-btn bcn-btn--primary" id="btnSaveBillPay" disabled>Save forwarding</button>
-              <span class="ws-you" id="billPayHint"></span>
-            </div>
-          </div>
-        </div>
-
-        <div class="ws-card">
-          <div class="ws-card-head">
-            <div class="ws-title">Attribution reporting</div>
-            <div class="ws-sub">Which stores the Attribution page reports on</div>
-          </div>
-          <div class="ws-body">
-            <p class="ws-note">Pick the stores you actually read attribution for. The Attribution page then opens on them instead of asking every visit, and a single store means no picker at all. This changes reporting only &mdash; every connected store keeps collecting its history either way.</p>
-            <div id="attrStores" class="ws-stores" style="margin-top:14px;"></div>
-            <div class="ws-actions" style="margin-top:14px;">
-              <button class="bcn-btn bcn-btn--primary" id="btnSaveAttrStores" disabled>Save stores</button>
-              <span class="ws-you" id="attrStoresHint"></span>
-            </div>
-          </div>
-        </div>
-
-        <div class="ws-card">
-          <div class="ws-card-head"><div class="ws-title">Workspace</div></div>
-          <div class="ws-body">
-            <dl class="ws-grid">
-              <div class="ws-field"><span class="ws-label">Members</span><span id="factMembers">—</span></div>
-              <div class="ws-field"><span class="ws-label">Created</span><span id="factCreated">—</span></div>
-              <div class="ws-field"><span class="ws-label">Your role here</span><span id="factRole">—</span></div>
-            </dl>
-          </div>
-        </div>
-        <section class="ws-card" id="on-deck-settings" hidden>
-          <div class="ws-card-head"><div class="ws-title">On Deck · Background preparation</div><div class="ws-sub">Owner controls</div></div>
-          <form class="ws-body" id="od-settings-form">
-            <label class="ws-note"><input id="od-enabled" type="checkbox" disabled> Enable preparation</label>
-            <p class="ws-note">Screens daily and drafts the strongest opportunities. Revisions run hourly when the scheduler is active.</p>
-            <div class="ws-grid">
-              <label class="ws-field"><span class="ws-label">Monthly AI cap · USD (maximum $100)</span><input id="od-cap" class="bcn-field" type="number" min="0" max="100" step="0.01" required disabled></label>
-              <label class="ws-field"><span class="ws-label" id="od-budget-label">Per-product restock cost ceiling</span><input id="od-budget" class="bcn-field" type="number" min="0.01" step="0.01" placeholder="Required for restock suggestions" aria-describedby="od-budget-help od-budget-warning" disabled></label>
-            </div>
-            <fieldset style="border:0;padding:14px 0"><legend class="ws-label">Workflows</legend><div class="ws-actions">
-              <label><input type="checkbox" name="od-workflow" value="restock" disabled> Restock</label><label><input type="checkbox" name="od-workflow" value="launch" disabled> Launch</label><label><input type="checkbox" name="od-workflow" value="seo" disabled> SEO</label><label><input type="checkbox" name="od-workflow" value="ads" disabled> Ads</label>
-            </div></fieldset>
-            <details class="ws-note"><summary>Usage &amp; cost records</summary><p id="od-usage"></p><p id="od-accounting"></p><p id="od-usage-workflows"></p><p>UTC month. Revisions and failures count toward the cap; uncertain calls retain a $0.25 reservation until reconciled.</p></details>
-            <p class="ws-note" id="od-budget-help">Maximum estimated restock cost for one product, in your saved company currency. This filters suggestions; it is not a currency selector or total purchasing budget and authorizes no purchase.</p>
-            <p class="ws-note" id="od-budget-warning" role="status" hidden></p>
-            <p class="ws-note" id="od-current-status"></p>
-            <div class="ws-actions" style="margin-top:14px"><button type="submit" class="bcn-btn bcn-btn--primary" disabled>Save On Deck settings</button><span class="ws-you" id="od-settings-status" role="status" aria-live="polite"></span></div>
-          </form>
-        </section>
-
       </div>
     </main>
   </div>
@@ -298,6 +298,8 @@
       : _canEdit ? '' : 'Only a workspace owner can change these settings.';
     el('saveHint').textContent = _canEdit
       ? '' : 'Only a workspace owner can change these settings.';
+    // An Edit that opens a field somebody may not change is a dead control.
+    for (const b of document.querySelectorAll('[data-ws-edit]')) b.disabled = !_canEdit;
     el('btnSaveAttrStores').disabled = true;
     for (const n of attrBoxes()) n.disabled = !_canEdit || !_attrAvailable;
     el('attrStoresHint').textContent = !_attrAvailable
@@ -499,7 +501,6 @@
 
     el('fldName').value = _loaded.title;
     el('fldCurrency').value = _loaded.default_currency;
-    window.SiloOnDeckSettings.setCurrency(_loaded.default_currency);
     el('companyKey').textContent = entity?.entity_key || '';
     el('factMembers').textContent = members == null ? '—' : String(members);
     el('factCreated').textContent = entity?.created_at
@@ -567,6 +568,10 @@
     const pending = _attrAvailable && attrBoxes().length && attrDirty() ? new Set(attrChosen()) : null;
     _attrLoaded = [...(attrRead.data?.attribution_store_ids || [])].filter((id) => live.has(id)).sort();
     renderAttrStores(pending);
+    // Assigning `.value` in script fires no event, so nothing else can know the
+    // value rows are now showing stale text. This is the one call the row
+    // helper needs from a page.
+    window.SiloSettingsRows?.refresh();
   }
 
   async function saveBillPay() {
@@ -584,6 +589,7 @@
       });
       if (error) throw error;
       _billPayLoaded = { provider, email };
+      window.SiloSettingsRows?.close();
       await load();
       setStatus('Bill pay forwarding saved.', 'pos', 5000);
     } catch (e) {
@@ -635,6 +641,7 @@
       setStatus(e?.message || String(e), 'neg', 15000);
     } finally {
       el('btnSave').disabled = !dirty();
+      if (!dirty()) window.SiloSettingsRows?.close();
       el('btnSaveDocs').disabled = !dirty();
     }
   }
@@ -672,7 +679,6 @@
 
     await load();
     applyPermission();
-    await window.SiloOnDeckSettings.mount({ db, companyId: _co.id, canEdit: _canEdit, currency: _loaded.default_currency });
 
     const refreshButtons = () => { const off = !_canEdit || !dirty(); el('btnSave').disabled = off; el('btnSaveDocs').disabled = off; };
     for (const n of [el('fldName'), el('fldTimezone'), el('fldCurrency'), ...docInputs()]) {

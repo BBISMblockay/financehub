@@ -15,19 +15,15 @@
   const MODULE_COPY = {
     marketing: {
       desc: 'Campaigns, ads, and search',
-      icon: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3 5h2v14H3zm4 0h2l7 12V5h2v14h-2l-7-12v12H7z"/></svg>',
     },
     finance: {
       desc: 'Books, customers, and requests',
-      icon: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4 4h16v16H4zm2 2v12h12V6zm1.5 2h9v2h-9zm0 4h9v2h-9zm0 4h6v2h-6z"/></svg>',
     },
     purchasing_inventory: {
       desc: 'Buy, stock, and catalog',
-      icon: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4 8h16l-1.5 10H5.5zm2.2-4h11.6L19 6H5z"/></svg>',
     },
     planning: {
       desc: 'Calendar, plans, and tasks',
-      icon: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M7 2h2v2h6V2h2v2h3v18H4V4h3zm13 8H6v10h14zm0-4H6v2h14z"/></svg>',
     },
   };
 
@@ -44,6 +40,9 @@
       if (!card) continue;
       card.classList.toggle('is-off', !on);
     }
+    const on = nav.MODULES.filter((m) => visibility[m.id] !== false).length;
+    const count = $('module-count');
+    if (count) count.textContent = `${on} of ${nav.MODULES.length} on`;
   }
 
   // ensureActiveCompany can fall back to cache on network errors. The fresh
@@ -81,14 +80,10 @@
   }
 
   for (const module of nav.MODULES) {
-    const copy = MODULE_COPY[module.id] || { desc: '', icon: '' };
+    const copy = MODULE_COPY[module.id] || { desc: '' };
     const article = document.createElement('article');
     article.className = 'sm-module';
     article.dataset.moduleId = module.id;
-
-    const mark = document.createElement('div');
-    mark.className = 'sm-module-mark';
-    mark.innerHTML = copy.icon || '';
 
     const body = document.createElement('div');
     body.className = 'sm-module-body';
@@ -115,7 +110,7 @@
     switchEl.setAttribute('aria-hidden', 'true');
     toggle.append(input, switchEl);
 
-    article.append(mark, body, toggle);
+    article.append(body, toggle);
     $('module-controls').append(article);
     cards.set(module.id, article);
     controls.push(input);
