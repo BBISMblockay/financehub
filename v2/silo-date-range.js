@@ -31,6 +31,21 @@
        earliest: async () => '2024-01-01',   // optional, for { preset: 'all' }
      });
      await dr.applyFromUrl(location.search, { fallbackDays: 30 });
+
+   Three optional hooks, all defaulting to the behaviour above so the pages
+   that mounted this before them are unchanged:
+     anchor:        () => '2026-11-29'      -- the day a rolling pick ENDS on.
+                                               Default today. Attribution's
+                                               sync is a day or two behind, and
+                                               a window ending today would open
+                                               on days it has not collected.
+     resolvePreset: (key) => ({start,end})  -- a named preset this control does
+                                               not know (Attribution's 'mtd' and
+                                               'lastmonth'). Returning null
+                                               leaves the selection alone.
+     limit(min,max)                         -- min/max on the two fields, so the
+                                               calendar itself cannot offer a day
+                                               outside what a page actually holds.
 */
 (function () {
   'use strict';
@@ -131,9 +146,18 @@
 
     // Resolve a selection into a real start/end. Returns null when it cannot
     // (an unknown preset, a backwards range), and the caller keeps what it had.
+    // The day a rolling quick pick ends on. Today unless the page says
+    // otherwise; a hook that throws or answers with something that is not a
+    // calendar day falls back to today rather than breaking the control.
+    async function anchorDay() {
+      let day = null;
+      try { day = await o.anchor?.(); } catch { day = null; }
+      return isIsoDay(day) ? day : today();
+    }
+
     async function resolve(sel) {
       const s = sel || {};
-      const now = today();
+      const now = await anchorDay();
       if (isDays(s.days)) {
         return { start: addDays(now, -(Number(s.days) - 1)), end: now, preset: String(s.days) };
       }
@@ -145,13 +169,24 @@
         try { first = await o.earliest?.(); } catch { first = null; }
         return { start: isIsoDay(first) ? first : addDays(now, -365), end: now, preset: 'all' };
       }
+      // A preset only this page knows (Attribution's month presets). It is
+      // asked for dates; anything else it returns leaves the selection alone.
+      if (s.preset && !isDays(s.preset) && s.preset !== 'ytd' && s.preset !== 'all' && !isIsoDay(s.start)) {
+        let own = null;
+        try { own = await o.resolvePreset?.(String(s.preset), now); } catch { own = null; }
+        if (!own || !isIsoDay(own.start) || !isIsoDay(own.end) || own.start > own.end) return null;
+        return { start: own.start, end: own.end, preset: String(s.preset) };
+      }
       if (isIsoDay(s.start) && isIsoDay(s.end) && s.start <= s.end) {
         // `preset` with explicit dates is for a page whose rolling window is
         // anchored on something other than today -- Search performance ends on
         // the newest day Google has FINALISED, two or three days back. It
         // shows the days it really loaded while the quick pick stays lit, so
         // the link keeps rolling and the fields are not telling a small lie.
-        return { start: s.start, end: s.end, preset: isDays(s.preset) || s.preset === 'ytd' || s.preset === 'all' ? String(s.preset) : null };
+        // A page-owned preset ('mtd') counts here too: the page resolved it to
+        // these exact dates, so the quick pick is telling the truth.
+        const known = isDays(s.preset) || s.preset === 'ytd' || s.preset === 'all' || (s.preset && typeof o.resolvePreset === 'function');
+        return { start: s.start, end: s.end, preset: known ? String(s.preset) : null };
       }
       return null;
     }
@@ -192,16 +227,26 @@
         // showing rather than loading something nobody asked for.
         if (!s || !e || s > e) { paint(); return; }
         if (s === state.start && e === state.end && state.preset == null) return;
-        pick({ start: s, end: e });
+        return pick({ start: s, end: e });
       };
       startEl.addEventListener('change', onTyped);
       endEl.addEventListener('change', onTyped);
       for (const b of btns) {
-        b.addEventListener('click', () => pick(b.dataset.days ? { days: b.dataset.days } : { preset: b.dataset.preset }));
+        b.addEventListener('click', () => pick(b.dataset.days ? { days: b.dataset.days } : { preset: b.dataset.preset }));  // returns the promise, for the same reason
       }
     }
 
-    return { get, urlParams, apply, pick, applyFromUrl, paint, el: wrap };
+    // min/max on the fields themselves, so the native calendar cannot offer a
+    // day the page has no data for. Either bound may be null to clear it.
+    function limit(min, max) {
+      for (const el of [startEl, endEl]) {
+        if (!el) continue;
+        if (isIsoDay(min)) el.min = min; else el.removeAttribute('min');
+        if (isIsoDay(max)) el.max = max; else el.removeAttribute('max');
+      }
+    }
+
+    return { get, urlParams, apply, pick, applyFromUrl, paint, limit, el: wrap, inputs: { start: startEl, end: endEl } };
   }
 
   window.SiloDateRange = { create, iso, today, addDays, spanDays, isDays, isIsoDay };

@@ -16,9 +16,42 @@ const firstOfMonth = (day) => day.slice(0, 8) + '01';
    longer preset would compute a range the report can never serve: cycle 1 of the review caught
    a 'Last 90 days' option that deterministically answered "Choose an inclusive period of 1-31
    days". Lifting that limit is a separate change that has to prove the longer load first.
-   silo-attribution-period.test.mjs asserts this list against the page's own <option> values and
-   against the loader's guard, so neither can drift from the other. */
+   silo-attribution-period.test.mjs asserts this list against QUICK_PICKS (the buttons the page
+   actually builds) and against the loader's guard, so none of the three can drift. */
 export const PERIODS = ['7', '30', 'mtd', 'lastmonth', 'custom'];
+
+/* The same presets as quick-pick buttons for the shared date control
+   (v2/silo-date-range.js), in the order they are shown. 'custom' is not a
+   button: the start and end fields are always on screen now, so typing a range
+   IS the custom case and needs nothing to switch into. A day-count pick is
+   handed to the control as `days` so it rolls; a month pick is a named preset
+   the control asks this module to resolve.
+   silo-attribution-period.test.mjs asserts this list against PERIODS and
+   against the loader's 1-31 day guard, so the buttons cannot drift from either. */
+export const QUICK_PICKS = [
+  { days: 7, label: '7d', title: 'Last 7 collected days' },
+  { days: 30, label: '30d', title: 'Last 30 collected days' },
+  { preset: 'mtd', label: 'MTD', title: 'This month so far' },
+  { preset: 'lastmonth', label: 'Last mo', title: 'The whole of last month' },
+];
+
+/* The longest report the loader will serve, in inclusive days. One fact, read
+   by the date control's bounds, by the coverage line and by loadRows(). */
+export const MAX_PERIOD_DAYS = 31;
+
+/* How much history a store actually has, as the one sentence the filter bar
+   shows. Takes what the coverage query returned for the SELECTED store; a
+   store with nothing collected says so instead of printing an empty range. */
+export function coverageNote(coverage, { maxDays = MAX_PERIOD_DAYS, format = (d) => d } = {}) {
+  const first = coverage?.first_day, last = coverage?.last_day;
+  const days = Number(coverage?.days_collected || 0);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(first || '')) || !/^\d{4}-\d{2}-\d{2}$/.test(String(last || '')) || !days) {
+    return 'No days collected for this store yet.';
+  }
+  const span = Math.round((Date.parse(last) - Date.parse(first)) / 86400000) + 1;
+  const gaps = span > days ? ` (${(span - days).toLocaleString()} day${span - days === 1 ? '' : 's'} missing)` : '';
+  return `${days.toLocaleString()} day${days === 1 ? '' : 's'} available: ${format(first)} – ${format(last)}${gaps}. Up to ${maxDays} days per report.`;
+}
 
 /* Returns {start, end} for a preset, or null for 'custom' and anything
    unrecognised -- a null means "leave the dates alone", which is what keeps a
