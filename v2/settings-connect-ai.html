@@ -35,14 +35,14 @@
 
         <div class="ca-layout" id="caSetup">
           <div class="ca-main">
-            <div class="ws-card ws-card--flat">
+            <div class="ws-card">
               <div class="ws-card-head">
-                <div class="ws-title">Connect an app</div>
+                <div class="ws-title">Server address</div>
                 <div class="ws-sub" id="clientSub">Read-only · this company · as you</div>
               </div>
               <div class="ws-body ws-body--tight">
                 <div class="ca-hero">
-                  <label class="ws-label" for="mcpUrl">Server address</label>
+                  <label class="ws-label" for="mcpUrl">Paste this into your app</label>
                   <div class="ca-url">
                     <input type="text" class="bcn-field" id="mcpUrl" readonly value="Loading…"
                            aria-label="SILO MCP server address" />
@@ -50,73 +50,65 @@
                   </div>
                   <p class="ca-hero-note" id="heroMfaNote">Checking two-step login…</p>
                 </div>
-                <div class="ca-rows" id="clientRows"></div>
               </div>
             </div>
-          </div>
 
-          <aside class="ca-aside">
-            <div class="ws-card ws-card--flat">
+            <div class="ws-card">
               <div class="ws-card-head">
                 <div class="ws-title">Access</div>
                 <div class="ws-sub" id="scopeSub">Loading access…</div>
               </div>
-              <div class="ws-body ws-body--tight">
-                <p class="ws-note ws-note--tight">
-                  What you approve is read-only for <strong id="coName">this company</strong>, as you —
-                  no writes, no secrets. Sessions end after 90 days or 30 days idle.
-                </p>
-                <ul class="ca-scopes" id="scopeList" aria-label="What an approved app can do"></ul>
+              <ul class="ca-scopes" id="scopeList" aria-label="What an approved app can do"></ul>
+              <div class="ws-foot">
+                What you approve is read-only for <strong id="coName">this company</strong>, as you —
+                no writes, no secrets. Sessions end after 90 days or 30 days idle. Apps connected
+                before 30 Oct 2026 need connecting again to run queries.
                 <p class="ws-note ws-note--tight ca-mfa-note" id="mfaNote" hidden
                    title="Connecting an outside app needs your authenticator code at approval time. Set up two-step login under Two-step login in My profile."></p>
                 <details class="ca-reports" id="reportsBox">
                   <summary id="reportsSummary">Loading the report list…</summary>
                   <ul id="reportsList"></ul>
                 </details>
-                <p class="ws-note ws-note--tight ca-legacy-note">Apps connected before 30 Oct 2026 need connecting again to run queries.</p>
               </div>
             </div>
-
-            <div class="ws-card ws-card--flat">
-              <div class="ws-card-head">
-                <div class="ws-title">Try asking</div>
-                <div class="ws-sub">Copy into your app</div>
-              </div>
-              <div class="ws-body ws-body--tight">
-                <div id="prompts" class="ca-prompt-list"></div>
-              </div>
-            </div>
-          </aside>
-        </div>
-
-        <section class="ca-connections" aria-labelledby="caConnectionsTitle">
-          <div class="ca-connections-head">
-            <h2 class="ca-connections-title" id="caConnectionsTitle">Connected apps</h2>
-            <p class="ca-connections-lede">Your connections and, for admins, everyone else in this workspace.</p>
           </div>
 
-          <div class="ca-connections-grid">
-            <div class="ws-card ws-card--flat">
+          <aside class="ca-aside" aria-labelledby="caConnectionsTitle">
+            <h2 class="ca-connections-title ws-sr-head" id="caConnectionsTitle">Connected apps</h2>
+
+            <div class="ws-card">
               <div class="ws-card-head">
                 <div class="ws-title">Your apps</div>
                 <div class="ws-sub" id="mineSub">—</div>
               </div>
-              <div class="ws-body ws-body--tight ca-apps-scroll">
-                <div class="cn-grid" id="gridMine"><div class="cn-empty">Loading…</div></div>
-              </div>
+              <div class="cn-grid" id="gridMine"><div class="cn-empty">Loading…</div></div>
             </div>
 
-            <div class="ws-card ws-card--flat" id="cardCompany" hidden>
+            <div class="ws-card" id="cardCompany" hidden>
               <div class="ws-card-head">
                 <div class="ws-title">Everyone’s apps</div>
                 <div class="ws-sub" id="coSub">—</div>
               </div>
-              <div class="ws-body ws-body--tight ca-apps-scroll ca-apps-scroll--company">
-                <div class="cn-grid" id="gridCompany"><div class="cn-empty">Loading…</div></div>
-              </div>
+              <div class="cn-grid" id="gridCompany"><div class="cn-empty">Loading…</div></div>
             </div>
-          </div>
-        </section>
+
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Apps you can connect</div>
+                <div class="ws-sub">One address, any MCP client</div>
+              </div>
+              <div class="ca-rows" id="clientRows"></div>
+            </div>
+
+            <div class="ws-card">
+              <div class="ws-card-head">
+                <div class="ws-title">Try asking</div>
+                <div class="ws-sub">Copy into your app</div>
+              </div>
+              <div id="prompts" class="ca-prompt-list"></div>
+            </div>
+          </aside>
+        </div>
       </div>
     </main>
   </div>
@@ -925,16 +917,20 @@
     });
   }
 
+  // Name, then what it actually does. The "only if you tick it when approving"
+  // part is the ROW'S STATE, not more prose: every write scope is unticked on
+  // the approval screen, and the two read scopes are not optional at all.
   const SCOPE_LABEL = {
-    'reports:read': 'SILO reports (run and read results)',
-    'data:read': 'Company data (read-only lookups)',
-    'work:write': 'Open tasks (only if you tick it when approving)',
-    'outreach:send': 'Send approved affiliate outreach from your own mailbox (only if you tick it when approving)',
-    'codes:create': 'Create affiliate codes in your own Shopify store (only if you tick it when approving)',
-    'receiving:write': 'Draft a delivery against a purchase order, for someone to confirm in PO Report (only if you tick it when approving)',
-    'po_status:write': 'Move a purchase order to a step you allow an AI to set, applied straight away (only if you tick it when approving)',
-    'po_email:send': 'Take the purchase-order emails you queued in SILO, with the PO to attach, to send from your own mailbox, and record each one as sent (only if you tick it when approving)',
+    'reports:read': ['Read your reports', 'run SILO reports and read the results'],
+    'data:read': ['Read your data', 'company tables and live connections, as you'],
+    'work:write': ['work:write', 'open a task in SILO'],
+    'outreach:send': ['outreach:send', 'send approved affiliate outreach from your own mailbox'],
+    'codes:create': ['codes:create', 'create affiliate discount codes in your own Shopify'],
+    'receiving:write': ['receiving:write', 'draft a delivery against a PO, for someone to confirm'],
+    'po_status:write': ['po_status:write', 'move a PO to a step you allow, applied straight away'],
+    'po_email:send': ['po_email:send', 'send the PO emails you queued, from your own mailbox'],
   };
+  const ALWAYS_SCOPES = new Set(['reports:read', 'data:read']);
 
   function renderGrantedScopes() {
     /* Writing is listed last and named as optional, because it is the one
@@ -944,8 +940,13 @@
       K.PO_STATUS_SCOPE || 'po_status:write', K.PO_EMAIL_SCOPE || 'po_email:send']);
     const items = keys.map((key) => {
       const detail = (K.SCOPE_COPY && K.SCOPE_COPY[key]) || key;
-      const label = SCOPE_LABEL[key] || key;
-      return '<li title="' + esc(detail) + '">' + esc(label) + '</li>';
+      const [label, sub] = SCOPE_LABEL[key] || [key, ''];
+      const always = ALWAYS_SCOPES.has(key);
+      return '<li class="ca-scope" title="' + esc(detail) + '">'
+        + '<span class="ca-scope-k"><b>' + esc(label) + '</b>'
+        + '<span class="ca-scope-sub">' + esc(sub) + '</span></span>'
+        + '<span class="ws-tag' + (always ? ' ws-tag--on' : '') + '">'
+        + (always ? 'always' : 'at approval') + '</span></li>';
     });
     el('scopeList').innerHTML = items.join('');
   }
