@@ -209,11 +209,11 @@ const TABLES = {
   work.once('dialog',d=>d.accept());
   await work.click('#btnPost');
   await work.waitForFunction(()=>document.getElementById('status').textContent.includes('Fixture posting unavailable'));
-  // name and body, not the whole record: the harness also records each
-  // call's url and headers (2026-12-01), and a deep-equal over everything
-  // it happens to log turns red on a harness change with nothing wrong here.
-  assert.deepEqual(await work.evaluate(()=>window.__EDGE_CALLS__.map(c=>({name:c.name,body:c.body}))),
-    [{name:'quickbooks-post-journal',body:{batch_id:'batch-1'}}]);
+  const posts=await work.evaluate(()=>window.__EDGE_CALLS__);
+  assert.equal(posts.length,1,'one post, one batch');
+  assert.equal(posts[0].name,'quickbooks-post-journal');
+  assert.deepEqual(posts[0].body,{batch_id:'batch-1'});
+  assert.match(posts[0].headers.Authorization,/^Bearer /,'the poster\u2019s own session goes with it, so RLS decides');
   assert.match(await work.locator('#status').innerText(),/Post failed/,'failed posting is not shown as success');
   console.log('PASS transaction design: retained fields, wide register, overlay drawer, themes, mobile.');
  } finally {await suite.close();}
