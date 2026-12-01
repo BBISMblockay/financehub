@@ -26,7 +26,9 @@
 //   5  overloads are judged by SIGNATURE: a callable overload clears a policy
 //      that calls it, and does NOT excuse one that calls the revoked sibling
 //   6  `anon` is judged on its own, for a policy that names anon and on a
-//      table anon can actually reach
+//      table anon can actually reach -- including a `to public` policy on a
+//      table that HAS an anon surface, which PostgreSQL applies to anon too,
+//      while a `to public` policy on an internal table is left alone
 //
 // Mutations (CI runs each and requires this suite to FAIL):
 //   POLICY_REACHABLE_MUTATION=authenticated-only  anon is never judged
@@ -34,6 +36,7 @@
 //   POLICY_REACHABLE_MUTATION=ignore-grant        the EXECUTE grant is not consulted
 //   POLICY_REACHABLE_MUTATION=any-overload        any same-named overload excuses the call
 //   POLICY_REACHABLE_MUTATION=ignore-table-grant  the role's table privilege is not consulted
+//   POLICY_REACHABLE_MUTATION=public-is-anon       every `to public` policy is judged for anon
 //
 // Run:  npm ci --prefix scripts/tests/finance-db --ignore-scripts
 //       node scripts/tests/policy-browser-reachable.test.mjs
@@ -51,13 +54,20 @@ const TABLE_GRANT = `   where has_table_privilege(applies.rolname, applies.reloi
 const AUTH_ROLES = `   where pol.polroles = '{0}'::oid[]
       or exists (select 1 from pg_roles r
                   where r.oid = any(pol.polroles) and r.rolname = 'authenticated')`;
-const ANON_BRANCH = `  union all
+const ANON_BRANCH_HEAD = `  union all
   select pol.*, 'anon'::name
     from pol
-   where exists (select 1 from pg_roles r
-                  where r.oid = any(pol.polroles) and r.rolname = 'anon')`;
+`;
+const PUBLIC_IS_ANON_SURFACE = `      or (pol.polroles = '{0}'::oid[]
+          and exists (select 1 from pg_policy p2
+                       where p2.polrelid = pol.reloid
+                         and exists (select 1 from pg_roles r2
+                                      where r2.oid = any(p2.polroles)
+                                        and r2.rolname = 'anon')))`;
 const ANON_ROLES = `   where exists (select 1 from pg_roles r
-                  where r.oid = any(pol.polroles) and r.rolname = 'anon')`;
+                  where r.oid = any(pol.polroles) and r.rolname = 'anon')
+${PUBLIC_IS_ANON_SURFACE}`;
+const ANON_BRANCH = ANON_BRANCH_HEAD + ANON_ROLES;
 
 const MUT = process.env.POLICY_REACHABLE_MUTATION || '';
 const MUTATIONS = {
@@ -71,6 +81,9 @@ const MUTATIONS = {
                       where p2.proname = (select p3.proname from pg_proc p3 where p3.oid = d.refobjid)
                         and has_function_privilege(subject.rolname, p2.oid, 'execute'))`]],
   'ignore-table-grant': [[TABLE_GRANT, '   where true']],
+  // Every `to public` policy treated as an anonymous surface -- which on
+  // production would bury ~180 policies that refuse anon by design.
+  'public-is-anon': [[PUBLIC_IS_ANON_SURFACE, "      or pol.polroles = '{0}'::oid[]"]],
 };
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
@@ -232,6 +245,36 @@ await check('and anon IS judged where the policy names it and anon holds the gra
   `);
   const s = await status();
   assert.ok(s.includes('public_read.public_read_select'), `the policy must be named: ${s}`);
+  assert.ok(s.includes('(anon)'), `anon must be named as the role it breaks: ${s}`);
+});
+
+await check('7. a `to public` policy on an internal table is not anon\'s business', async () => {
+  await db.exec(`
+    drop policy public_read_select on public.public_read;
+    create table public.open_tbl (id uuid primary key default gen_random_uuid(),
+                                  company_entity_id uuid not null, row_id uuid not null);
+    alter table public.open_tbl enable row level security;
+    grant select on public.open_tbl to anon, authenticated;
+    -- The production shape: a company-scoped policy written TO PUBLIC, whose
+    -- gate only signed-in people may execute. anon holds SELECT (Supabase's
+    -- default grants) and is refused -- by design, not by mistake.
+    create policy open_tbl_select on public.open_tbl for select
+      using (public.internal_may_act(company_entity_id, row_id, ${NOBODY}));
+  `);
+  assert.equal(await status(), 'ok',
+    'anon being refused by an internal table\'s `to public` policy is the intent');
+});
+
+await check('but it IS, once that table has an anon surface of its own', async () => {
+  // PostgreSQL applies a `to public` policy to anon as well, so on a table
+  // somebody has deliberately opened to anon, a `to public` policy calling an
+  // authenticated-only function refuses real anonymous requests.
+  await db.exec(`
+    create policy open_tbl_anon_insert on public.open_tbl for insert to anon
+      with check (true);
+  `);
+  const s = await status();
+  assert.ok(s.includes('open_tbl.open_tbl_select'), `the policy must be named: ${s}`);
   assert.ok(s.includes('(anon)'), `anon must be named as the role it breaks: ${s}`);
 });
 

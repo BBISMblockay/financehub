@@ -5558,9 +5558,19 @@ select 'Definer functions reachable by anon' as check_name,
 -- special case: everyone holds EXECUTE in pg_catalog).
 --
 -- EACH browser role is judged on its own. `authenticated` is subject to a
--- policy written `to public` as well as to one naming it. `anon` is judged
--- only where a policy NAMES anon: a `to public` policy on an internal table is
--- not an anonymous surface, and anon failing it is the intent, not a fault.
+-- policy written `to public` as well as to one naming it.
+--
+-- `anon` is judged where a policy NAMES anon, and -- because PostgreSQL
+-- applies a `to public` policy to anon too -- on EVERY policy of a table that
+-- has at least one policy naming anon. That one policy is what makes the table
+-- an intended anonymous surface (`access_requests` is the only one today), and
+-- on such a table a `to public` policy calling something only `authenticated`
+-- may execute would refuse anonymous requests for real. A `to public` policy
+-- on an internal table is NOT such a surface: Supabase's default grants leave
+-- anon holding table privileges across `public`, so ~180 operational policies
+-- are refusing anon through active_company_id() exactly as intended, and
+-- judging those would bury the signal.
+--
 -- A pair is only a fault where that role also holds the table privilege the
 -- policy's command needs -- without the grant the policy never runs for it.
 with pol as (
@@ -5580,6 +5590,12 @@ with pol as (
     from pol
    where exists (select 1 from pg_roles r
                   where r.oid = any(pol.polroles) and r.rolname = 'anon')
+      or (pol.polroles = '{0}'::oid[]
+          and exists (select 1 from pg_policy p2
+                       where p2.polrelid = pol.reloid
+                         and exists (select 1 from pg_roles r2
+                                      where r2.oid = any(p2.polroles)
+                                        and r2.rolname = 'anon')))
 ), subject as (
   select applies.*
     from applies
