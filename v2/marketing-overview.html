@@ -140,6 +140,22 @@
       <div data-panel="overview">
         <div class="bcn-card" style="margin-bottom:12px">
           <div class="bcn-card-header">
+            <h2>By platform</h2>
+            <span id="statusText" class="bcn-card-meta" style="margin-left:auto;font-family:var(--bcn-mono);font-size:11.5px;color:var(--bcn-ink-3)">Loading…</span>
+          </div>
+          <div class="bcn-card-body" style="padding:0;overflow:auto">
+            <table class="mo-tbl">
+              <thead><tr>
+                <th>Platform</th><th>Account</th><th>Spend</th><th>Impressions</th><th>Clicks</th>
+                <th>CTR</th><th>Conversions</th><th>Conv. Value</th><th>ROAS</th>
+              </tr></thead>
+              <tbody id="platformBody"><tr><td class="mo-empty" colspan="9"><span class="mo-spinner"></span>Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bcn-card">
+          <div class="bcn-card-header">
             <h2 id="dailyTitle">Daily spend vs. revenue</h2>
             <a class="mo-next" id="dailyReportsLink" style="margin-left:auto" href="/v3/dashboards.html"
                title="Charted views, saved reports and scheduled dashboards live in Reports">Charts &amp; dashboards in Reports →</a>
@@ -151,22 +167,6 @@
                 <th id="dailyValueHead">Revenue</th><th title="Revenue ÷ ad spend for that day">MER</th>
               </tr></thead>
               <tbody id="dailyBody"><tr><td class="mo-empty" colspan="6"><span class="mo-spinner"></span>Loading…</td></tr></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="bcn-card">
-          <div class="bcn-card-header">
-            <h2>By platform</h2>
-            <span id="statusText" class="bcn-card-meta" style="margin-left:auto;font-family:var(--bcn-mono);font-size:11.5px;color:var(--bcn-ink-3)">Loading…</span>
-          </div>
-          <div class="bcn-card-body" style="padding:0;overflow:auto">
-            <table class="mo-tbl">
-              <thead><tr>
-                <th>Platform</th><th>Account</th><th>Spend</th><th>Impressions</th><th>Clicks</th>
-                <th>CTR</th><th>Conversions</th><th>Conv. Value</th><th>ROAS</th>
-              </tr></thead>
-              <tbody id="platformBody"><tr><td class="mo-empty" colspan="9"><span class="mo-spinner"></span>Loading…</td></tr></tbody>
             </table>
           </div>
         </div>
