@@ -38,6 +38,10 @@ concurrency:
 jobs:
   migrate:
     runs-on: ubuntu-latest
+    # The Supabase and Shopify app secrets live in the `sync` environment, the
+    # same one every Shopify workflow uses. Without this line they arrive
+    # EMPTY and the run dies on the Supabase check (measured: run 46734382470).
+    environment: sync
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
