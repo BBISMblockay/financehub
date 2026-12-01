@@ -164,7 +164,7 @@
             <table class="mo-tbl mo-tbl--sticky">
               <thead><tr>
                 <th>Day</th><th>Ad spend</th><th>Conversions</th><th>Cost per conv.</th>
-                <th id="dailyValueHead">Revenue</th><th title="Revenue ÷ ad spend for that day">MER</th>
+                <th id="dailyValueHead">Revenue</th><th id="dailyRatioHead" title="Revenue ÷ ad spend for that day">MER</th>
               </tr></thead>
               <tbody id="dailyBody"><tr><td class="mo-empty" colspan="6"><span class="mo-spinner"></span>Loading…</td></tr></tbody>
             </table>
@@ -792,24 +792,39 @@
   function renderDailyTable(rows, merRows){
     const hasShopify = (merRows||[]).some(r => Number(r.online_net_sales||0) > 0);
     const hasGa4 = rows.some(r => r.platform === 'ga4');
+    // ONE source for the whole column, chosen once for the window. Falling
+    // back per day would put Shopify sales and GA4 revenue in the same column
+    // and the same total under one heading, and would read a real zero-sales
+    // day as GA4 revenue. A day the chosen source has no row for shows "—"
+    // and stays out of the total; a day it reports as zero shows $0.
+    const SRC = hasShopify ? 'shopify' : hasGa4 ? 'ga4' : 'platform';
     el('dailyTitle').textContent = isFixedRange() ? `Daily spend vs. revenue — ${windowLabel()}` : `Daily spend vs. revenue — last ${WINDOW_DAYS} days`;
     el('dailyValueHead').textContent =
-      hasShopify ? 'Online net sales (Shopify)' : hasGa4 ? 'Site revenue (GA4)' : 'Conversion value (platform-attributed)';
+      SRC === 'shopify' ? 'Online net sales (Shopify)' : SRC === 'ga4' ? 'Site revenue (GA4)' : 'Conversion value (platform-attributed)';
+    // Only a ledger revenue figure is MER. Platform-attributed value ÷ spend
+    // is ROAS, and saying otherwise would contradict the KPI band, which
+    // leaves MER blank in exactly this case.
+    el('dailyRatioHead').textContent = SRC === 'platform' ? 'ROAS' : 'MER';
+    el('dailyRatioHead').title = SRC === 'platform'
+      ? 'Platform-attributed conversion value ÷ ad spend for that day. Not MER — no ledger revenue is connected.'
+      : 'Revenue ÷ ad spend for that day';
 
     const byDay = new Map();
-    const day = d => { if (!byDay.has(d)) byDay.set(d, { day:d, spend:0, conv:0, shopify:0, ga4:0, platform:0 }); return byDay.get(d); };
+    const day = d => { if (!byDay.has(d)) byDay.set(d, { day:d, spend:0, conv:0, shopify:0, ga4:0, platform:0, hasShopify:false, hasGa4:false, hasPlatform:false }); return byDay.get(d); };
     for (const r of rows){
       const agg = day(r.day_date);
       agg.spend += Number(r.spend||0);
       // GA4 carries no spend and its "conversions" are site events, so the
       // paid count and cost per conversion exclude it — the same pick the KPI
       // band makes.
-      if (r.platform === 'ga4') agg.ga4 += Number(r.conversion_value||0);
-      else { agg.platform += Number(r.conversion_value||0); agg.conv += Number(r.conversions||0); }
+      if (r.platform === 'ga4') { agg.ga4 += Number(r.conversion_value||0); agg.hasGa4 = true; }
+      else { agg.platform += Number(r.conversion_value||0); agg.conv += Number(r.conversions||0); agg.hasPlatform = true; }
     }
-    for (const m of (merRows||[])) day(m.day_date).shopify += Number(m.online_net_sales||0);
+    for (const m of (merRows||[])){ const agg = day(m.day_date); agg.shopify += Number(m.online_net_sales||0); agg.hasShopify = true; }
     for (const agg of byDay.values()){
-      agg.value = agg.shopify > 0 ? agg.shopify : (agg.ga4 > 0 ? agg.ga4 : (hasShopify || hasGa4 ? 0 : agg.platform));
+      agg.value = SRC === 'shopify' ? (agg.hasShopify ? agg.shopify : null)
+                : SRC === 'ga4'     ? (agg.hasGa4 ? agg.ga4 : null)
+                :                     (agg.hasPlatform ? agg.platform : null);
     }
 
     const days = [...byDay.values()].sort((a,b)=>a.day<b.day?-1:1);
@@ -829,19 +844,23 @@
       <td>${money(d.spend)}</td>
       <td>${numFmt(d.conv)}</td>
       <td>${d.conv ? money(d.spend/d.conv) : '—'}</td>
-      <td>${money(d.value)}</td>
-      <td>${ratioFmt(d.spend ? d.value/d.spend : null)}</td>
+      <td>${d.value == null ? '—' : money(d.value)}</td>
+      <td>${ratioFmt(d.value != null && d.spend ? d.value/d.spend : null)}</td>
     </tr>`).join('');
     const totSpend = days.reduce((a,d)=>a+d.spend,0);
-    const totValue = days.reduce((a,d)=>a+d.value,0);
     const totConv  = days.reduce((a,d)=>a+d.conv,0);
+    // The ratio is taken over the days the source actually covers, so a day
+    // with spend and no revenue row cannot drag the window's MER down.
+    const valued = days.filter(d => d.value != null);
+    const totValue = valued.reduce((a,d)=>a+d.value,0);
+    const valuedSpend = valued.reduce((a,d)=>a+d.spend,0);
     el('dailyBody').innerHTML = rowsHtml + `<tr class="mo-total">
       <td>${days.length} day${days.length===1?'':'s'}</td>
       <td>${money(totSpend)}</td>
       <td>${numFmt(totConv)}</td>
       <td>${totConv ? money(totSpend/totConv) : '—'}</td>
-      <td>${money(totValue)}</td>
-      <td>${ratioFmt(totSpend ? totValue/totSpend : null)}</td>
+      <td>${valued.length ? money(totValue) : '—'}</td>
+      <td>${ratioFmt(valued.length && valuedSpend ? totValue/valuedSpend : null)}</td>
     </tr>`;
   }
 
