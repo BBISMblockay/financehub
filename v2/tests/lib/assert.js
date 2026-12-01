@@ -9,6 +9,9 @@
 function createReporter(suiteName) {
   let pass = 0;
   let fail = 0;
+  // Non-zero while test() is running its body, so an assertion it makes is
+  // counted once, by test(), and not again by the assertion itself.
+  let depth = 0;
   const failures = [];
 
   /** Assert a condition. `detail` is printed only on failure. */
@@ -25,30 +28,48 @@ function createReporter(suiteName) {
 
   /** Run `fn`, counting a throw as a failure with its message. */
   function test(name, fn) {
+    depth += 1;
     try { fn(); pass += 1; if (process.env.V2_TEST_VERBOSE) console.log('  ok   ' + name); }
     catch (err) {
       fail += 1;
       failures.push(name);
       console.log('  FAIL ' + name + '\n        ' + (err && err.message ? err.message : String(err)));
-    }
+    } finally { depth -= 1; }
   }
+
+  /* eq / has / not / truthy THROW, which aborts the suite -- deliberately, so
+     a page that is already wrong is not driven further. They must still be
+     COUNTED, both ways:
+       - a suite written only in these read "0/0 passed" and looked like a
+         suite that asserts nothing (integrations-klaviyo-card and
+         integrations-ad-platform-cards both did, over the Integrations page
+         that had just broken for every tenant);
+       - a failure counted here is a failure in summary(), so the runner's own
+         exit code no longer depends on each suite remembering to set one.
+     `depth` keeps a call made INSIDE test() from being counted twice: test()
+     already counts its own pass or failure. */
+  const count = (ok, name) => {
+    if (depth) return;
+    if (ok) { pass += 1; if (process.env.V2_TEST_VERBOSE) console.log('  ok   ' + (name || '')); }
+    else { fail += 1; failures.push(name || 'assertion'); }
+  };
+  const throwing = (ok, name, message) => {
+    count(ok, name);
+    if (!ok) throw new Error(message);
+  };
 
   const eq = (actual, expected, msg) => {
     const a = JSON.stringify(actual);
     const e = JSON.stringify(expected);
-    if (a !== e) throw new Error(`${msg ? msg + ': ' : ''}expected ${e}, got ${a}`);
+    throwing(a === e, msg, `${msg ? msg + ': ' : ''}expected ${e}, got ${a}`);
   };
-  const has = (haystack, needle, msg) => {
-    if (!String(haystack).includes(needle)) {
-      throw new Error(`${msg ? msg + ': ' : ''}expected to contain ${JSON.stringify(needle)}\n        got: ${haystack}`);
-    }
-  };
-  const not = (haystack, needle, msg) => {
-    if (String(haystack).includes(needle)) {
-      throw new Error(`${msg ? msg + ': ' : ''}expected NOT to contain ${JSON.stringify(needle)}\n        got: ${haystack}`);
-    }
-  };
-  const truthy = (v, msg) => { if (!v) throw new Error(msg || 'expected truthy'); };
+  const has = (haystack, needle, msg) => throwing(
+    String(haystack).includes(needle), msg,
+    `${msg ? msg + ': ' : ''}expected to contain ${JSON.stringify(needle)}\n        got: ${haystack}`);
+  const not = (haystack, needle, msg) => throwing(
+    !String(haystack).includes(needle), msg,
+    `${msg ? msg + ': ' : ''}expected NOT to contain ${JSON.stringify(needle)}\n        got: ${haystack}`);
+  const truthy = (v, msg) => throwing(!!v, msg, msg || 'expected truthy');
 
   function summary() {
     const total = pass + fail;

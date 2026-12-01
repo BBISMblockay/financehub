@@ -144,6 +144,11 @@ on:
       - 'supabase/migrations/*wow_channel_resolver.sql'
       - 'supabase/migrations/*wow_channel_tags_hoist.sql'
       - 'supabase/verify_v2_schema.sql'
+      # edge-apikey-pairing.test.mjs reads EVERY function's header objects, so
+      # any function source has to run it -- 91 individual function paths are
+      # listed here already, and the one not listed is exactly the one whose
+      # mismatched (apikey, bearer) pair would reach production.
+      - 'supabase/functions/**'
       # Both Marketing Report suites lift their subject out of this page's
       # shipped source text, so a change to the page alone has to run them --
       # it did not, until 2026-10-12.
@@ -3317,6 +3322,34 @@ jobs:
           mutate "if (as !== null && bs !== null && as !== bs) return as - bs;" "" "a style's lines lose their size order"
           mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"
           cp /tmp/render.bak "$R"
+      # TWO CLASS-LEVEL GUARDS, both written after 2026-12-01, when four of
+      # the day's five faults were of a kind no existing test could see.
+      #
+      # An RLS policy is evaluated AS THE CALLER, so a function it names that
+      # `authenticated` may not EXECUTE makes the table refuse every signed-in
+      # person -- while the policy reads perfectly and a test running as the
+      # database owner passes. verify_v2_schema.sql now asks that of every
+      # policy on every table; this runs that check against a PostgreSQL that
+      # HAS the fault, so the check is proved by what it catches.
+      - name: RLS policies the browser can satisfy (real PostgreSQL)
+        run: node scripts/tests/policy-browser-reachable.test.mjs
+      - name: The policy-reachability check, blunted, must break it
+        run: |
+          set -u
+          for m in authenticated-only all-roles ignore-grant any-overload ignore-table-grant public-is-anon; do
+            if POLICY_REACHABLE_MUTATION="$m" node scripts/tests/policy-browser-reachable.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- that part of the check is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # The Data API authorizes from the (apikey, bearer) PAIR: the public key
+      # beside a service-role bearer is a 401 before anything reaches Postgres,
+      # which is why every po-document link answered 502 on 2026-12-01. This
+      # reads every function's header objects and proves its own teeth on
+      # fixtures.
+      - name: Edge functions pair apikey with bearer
+        run: node scripts/tests/edge-apikey-pairing.test.mjs
 
   # The reconcile pass end to end: the real script and the real Supabase
   # client against a PostgREST stand-in, so a forgotten column, a probe that
