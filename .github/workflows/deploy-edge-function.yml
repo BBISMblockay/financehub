@@ -20,6 +20,19 @@ name: Deploy Edge Function
 # CLAUDE.md that merging a PR does NOT deploy a function.
 
 on:
+  # Called by auto-apply-migrations.yml after a merge applies its migrations,
+  # so the --no-verify-jwt list below has exactly one home.
+  workflow_call:
+    inputs:
+      function_name:
+        description: Function slug to deploy, or "all" for every function in supabase/functions
+        required: true
+        type: string
+      project_ref:
+        description: Supabase project ref (defaults to the Silo production project)
+        required: false
+        type: string
+        default: mkquclffrvlzyecnabyf
   workflow_dispatch:
     inputs:
       function_name:
@@ -90,7 +103,8 @@ jobs:
           # be deployed with --no-verify-jwt on EVERY path, "all" included:
           #   shopify-compliance-webhook -- Shopify signs with X-Shopify-Hmac-Sha256,
           #     checked against SILO's app secrets; that is its only auth.
-          #   plaid-scheduled-sync, card-coding-prepare-scheduled -- validate a
+          #   plaid-scheduled-sync, card-coding-prepare-scheduled,
+          #   quickbooks-ledger-mirror-scheduled -- validate a
           #     GitHub RS256 identity (OIDC, pinned to their workflows on main)
           #     before any DB access.
           #   onboarding-interest -- public contact intake; bounded validation
@@ -105,7 +119,7 @@ jobs:
           #     a signed-in admin created is the authorization.
           #   amazon-oauth-callback -- Login with Amazon redirects the browser
           #     here; same single-use state nonce as the others above.
-          NO_JWT_FUNCTIONS="shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback mcp"
+          NO_JWT_FUNCTIONS="shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled quickbooks-ledger-mirror-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback mcp po-document"
           if [ "$FN" = "all" ]; then
             supabase functions deploy --project-ref "$PROJECT_REF" --yes
             # A plain deploy applies the default verify_jwt, which would leave

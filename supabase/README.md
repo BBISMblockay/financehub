@@ -93,9 +93,29 @@
 
 **A paydown is matched to the payment that NAMES it:** `migrations/20261125090000_card_payment_match_names.sql` replaces the two candidate queries and the offers call with `card_payment_match_options()`, `card_payment_settlement_options()` and `card_payment_offers()`, all carrying a `name_signal`. Amount and date alone were offering a 15,000.00 card paydown against a bank line paid to a different creditor, with a one-click Confirm on both. What counts as a name is built from the company's OWN accounts — every word in a source's display name, QuickBooks account name, vendor, Plaid account and institution name, and its mask — and a word is a name only where it belongs to exactly ONE source, which is what lets it tell them apart (`card_payment_source_names()`). So FLEX names the Flex account, 2008 names Spark Cash Plus, while CAPITAL (two cards) and the company's own vendor name (three accounts) say nothing; words under four characters and words that are generic in banking are dropped. A candidate is `named`, `unknown` (names none of them — still offered, because most CSV sources have no distinctive word anywhere) or `other_source` (names a DIFFERENT account — never offered, still listed in the picker, because a name is evidence about which row to offer, never a rule about which pairing is legal; the record's integrity trigger is untouched). `card_payment_offers()` also marks a counterpart that could settle more than one row as `contested` — the question is asked of the COUNTERPART, not of the rows in the call, because a screen holds one account and counting the claims in front of it would miss a paydown on another card's screen: it stays listed and is a one-click for none of them, where before the second press was refused after the fact. New names and the old functions dropped, because these gain columns and a `create or replace` cannot — dropping is what stays safe under `apply_all_post_merge.sql`, which re-runs every file in order. Verified by the "Card paydown match" check; regressions in `scripts/tests/card-payment-match-database.test.mjs` (mutations `names-ignored`, `names-shared`, `contest-ignored`) and `scripts/tests/card-payment-match-ui.test.mjs`.
 
+**Imported-history read policy, once per query:** `migrations/20261125160000_history_read_policy_once_per_query.sql` rewrites `history_finance_read` on `qbo_history_imports` and `qbo_history_lines` with each gate call in a scalar sub-select, so it runs once per query instead of once per row. Same predicate, same readers; a read of the whole books as a signed-in finance user was 11.9s before it.
+
+**QuickBooks sent-entries check, fast:** `migrations/20261127200000_quickbooks_sent_entries_check_fast.sql` replaces `quickbooks_sent_entries_check_v` with the same columns, rows and rules, reading the company's chart once and computing each step once. The first version took 16 s on production against the 8 s limit of a signed-in user, so the sync page got no answer and showed no agree / Differs by.
+
+**SILO against QuickBooks, account by account:** `migrations/20261127213000_quickbooks_balance_check.sql` adds `quickbooks_ledger_mirror_balances` (QuickBooks' own Profit and Loss and Trial Balance figures per month and account, written only by the service-role function `quickbooks_ledger_mirror_balances_store`, and only for the read that still holds the month's `read_token`, which `quickbooks_ledger_mirror_read_store` (the line store plus a token, one transaction) hands out, so overlapping reads cannot cross, read by the company's finance users), four columns on `quickbooks_ledger_mirror_periods` (`balances_read_at`, `balances_hash`, `balances_error`, `read_token`), and the `security_invoker` views `quickbooks_balance_check_v` (per account: SILO's movement, QuickBooks' movement, `match` / `differs` / `not_compared`) and `quickbooks_balance_check_months_v` (one row a month for the sync page). `quickbooks_ledger_mirror_due` gains one reason: a read month with no balances and no recorded failure. Balances count only for the ledger lines they were read beside (`balances_hash = content_hash`). Nothing writes to QuickBooks. Applies on merge.
+
+**QuickBooks settle and Mirror now:** `migrations/20261125235000_quickbooks_settle_and_mirror_now.sql` (1) patches `quickbooks_ledger_mirror_store` in place so its one UPDATE without a WHERE says `where true` (production's safeupdate refused it, so the first read-back stored no month) and clears that error from the months it failed so they are due at once; (2) adds `quickbooks_ledger_mirror_my_due(since, months_back)` (signed-in finance user, own active company only; the next month not attempted since `since`), which the `quickbooks-ledger-mirror-scheduled` function calls with the caller's own token for the sync page's **Mirror now**; (3) adds `quickbooks_sent_entries_check_v` (`security_invoker`; one row per entry SILO posted: `unread` / `as_sent` / `changed` / `settled`), the table `quickbooks_entry_settlements` (finance read, no client write) and `quickbooks_accept_quickbooks_version(posting_id, expected_state)` (finance; records the exact QuickBooks state accepted, so a later change in QuickBooks flags the entry again). Nothing writes to QuickBooks. Rollback: drop the function, view, table and `my_due`; the `where true` patch needs no rollback.
+
+**SILO's books read QuickBooks back each night:** `migrations/20261125150000_quickbooks_ledger_mirror.sql` adds `quickbooks_ledger_mirror_periods` and `quickbooks_ledger_mirror_lines` (a replaceable mirror of QuickBooks' general ledger, one calendar month per company and connection; finance read, no client write), `quickbooks_ledger_mirror_store(company, connection, period_start, read_through, report, account_types)` (service role only; replaces a month only when the report ties out and balances, otherwise keeps the last accepted read and records why), `quickbooks_ledger_mirror_failed(...)` (records a read that never reached the store), `quickbooks_ledger_mirror_due(months_back, limit)` (which months to read next), and the view `silo_books_ledger_v` (`security_invoker`): a read month from the mirror, every other day from `accounting_ledger_v`, each line carrying `source` = `silo` / `quickbooks_edited` / `quickbooks` / `history`. Fed by the `quickbooks-ledger-mirror-scheduled` edge function from `quickbooks-ledger-mirror.yml` (nightly, GitHub OIDC, read only toward QuickBooks). No data is changed by the migration itself. Rollback: drop the view, the three functions and the two tables.
+
+**The continuous ledger counts each imported day once:** `migrations/20261125140000_ledger_history_one_import_per_day.sql` replaces `accounting_ledger_v` (same columns, same grants) and regenerates the "No imported history is hidden by the cut-over" tie-out. `qbo_history_imports` / `qbo_history_lines` are immutable, so importing a period again leaves both copies, and the view summed them: with nine overlapping imports one company's 2026 history read at four times its size (224,795 lines for 97,517 real ones). Now, among the imports of the same company AND the same QuickBooks connection whose `period_start..period_end` covers a line's date, only the newest (`created_at`, then `id`) supplies that day; an older, wider import still supplies days no newer one reaches, and another connection (another QuickBooks company file) never replaces this one. Nothing is deleted. No data change, no deploy. Rollback: re-run the view and the last tie-out from `20261113200000`.
+
+**Saved rules run without a page, and an entry made by hand can be marked:** `migrations/20261125130000_rules_auto_apply_and_entered_by_hand.sql` adds `card_coding_infer_treatment()` (the page's `inferTreatment()` in SQL, parity-tested), `apply_saved_card_coding_rules(limit)` (service-role only; the page's `applyRules()` for the scheduler, writing through `apply_card_coding`, and only for rows with `updated_by is null` on accounts with `auto_prepare_coding`), the table `quickbooks_entered_by_hand` (RLS on, finance read, no write policy), `set_entry_entered_in_quickbooks(kind, id, marked)` (finance only) and the claim guard `qbo_entered_by_hand_claim` on `quickbooks_journal_postings`, which refuses to send a marked entry (`P0PS3`). A mark is bound to the content it was made on (`snapshot`: a journal entry's approval hash, or `card_import_content_fingerprint()` for a month); once the entry changes the mark stops counting until a person marks it again. The page reads marks through `quickbooks_entered_by_hand_list()`. The mark and a claim for the same entry take one advisory lock (`quickbooks_entry_lock`), so one always sees the other. Additive: no existing function is replaced. Verified by the "Saved rules auto-apply and entered by hand" check; regressions in `scripts/tests/card-rules-auto-apply-database.test.mjs`. Rollback: `drop trigger qbo_entered_by_hand_claim on quickbooks_journal_postings;` then drop the four functions and the table.
+
 **View as rep:** `migrations/20261125030000_affiliate_view_as_rep.sql` lets staff open one affiliate's portal read-only. `affiliate_access_tokens.purpose` gains `'preview'`, and `affiliate_issue_preview_token(p_affiliate_id, p_token_hash)` (SECURITY DEFINER, authenticated only) stores the sha-256 of a browser-made token as a one-hour preview link for a signed-up (`active`/`paused`, terms accepted) affiliate of the active company, for a manager of that affiliate's program. The four portal READS (`affiliate_portal_content`, `_feed`, `_orders`, `_seeds`) are rewritten from their live definitions to accept `purpose in ('portal', 'preview')`; every portal WRITE, the brand list, link switching and renewal still demand `'portal'`, so a preview link is read-only by construction. The rep's own links are never touched. Edge function: `affiliate-portal` refuses every non-read action for a preview before it reaches the database (deploy it; until then preview links are refused everywhere, which fails closed). Verified by the "Affiliate view as rep" check in `verify_v2_schema.sql`; regressions in `scripts/tests/affiliate-view-as-rep-database.test.mjs`.
 
-**Affiliate Studio spend:** `migrations/20261125040000_affiliate_studio_spend.sql` makes everything Affiliate Studio does ONE bill line (credit feature `affiliate_research`: Find creators among customers and Discovery outward, searches and AI together, never split). `affiliate_studio_spend_settings` (RLS: members of the company read; no client writes) holds each company's nightly Find switch (off by default), customers per night (300), spend per night ($3) and an optional monthly cap, in customer micro-USD; `affiliate_studio_set_spend(p_nightly, p_night_customers, p_night_usd, p_month_usd)` is the only write, owner/admin of the active company only. `affiliate_studio_spend_summary()` (authenticated) is what Billing shows: this month's Studio usage in customer dollars (charged where enforced, priced where in shadow), the limits, the last nightly run -- never provider cost, rates or the multiplier. `affiliate_studio_spend(p_company, p_scan)` is the same figure plus one scan's own spend, service role only, for the edge function's limit checks. The `affiliate-research` function meters its Google searches through the credit RPCs as model `dataforseo-serp` (usage `web_search`): price it with an `ai_provider_rates` row (`web_search_micros_per_request`) at rollout -- until then searches are recorded unpriced and charged nothing. Nightly job: `.github/workflows/affiliate-nightly-find.yml` → `scripts/affiliate-nightly-find.mjs`. Verified by the "Affiliate Studio spend" check in `verify_v2_schema.sql`; regressions in `scripts/tests/affiliate-studio-spend-database.test.mjs`.
+**Customer find decisions:** `migrations/20261125210000_affiliate_customer_review.sql` adds `affiliate_customer_social.review` (`shortlisted` / `not_fit` / `suppressed`, NULL = to review) with `reviewed_at`/`reviewed_by`, and `affiliate_customer_social_review(p_keys text[], p_review text)` (SECURITY DEFINER, `can_manage_affiliate_programs()`, active company only; NULL restores Not a fit only). It backfills finds already added to a program (Shortlisted) and finds on the do-not-contact list by email (Archive). The scan never writes these columns. Your customers > Find creators shows the undecided on Likely / Check / Under the bar, and the rest on Shortlisted and Archive (with Not them, `status = 'rejected'`).
+
+**Content offers and post numbers:** `migrations/20261125230000_affiliate_content_offers_stats.sql` adds offer columns (`offer_cents`, `offer_currency`, `offer_state` open/accepted/declined/withdrawn, `offered_at`, `offered_by`, `offer_answered_at`) and post numbers (`view_count`, `like_count`, `comment_count`, `duration_seconds`, `thumbnail_url` on `i.ytimg.com` only, `stats_source`, `stats_at`; NULL = not measured) to `affiliate_content_submissions`. `affiliate_content_offer(p_id, p_cents)` (Studio manager AND `can_approve_affiliate_commissions()`, active company; NULL withdraws) names a price for one post; `affiliate_portal_content_answer(p_token_hash, p_id, p_accept, p_offer_cents)` (service role, the affiliate's own `portal` link; refused if the price shown is no longer the offer) accepts it, writing the price once to `affiliate_commission_ledger` as a `manual_adjustment` and marking the post `used`, or declines it. Any decision on the post after the offer voids it. Numbers are written only by `affiliate-research` (`content_stats`, YouTube Data API).
+
+**Customer-find guards:** `migrations/20261125233000_affiliate_customer_tables_guards.sql` runs `attach_affiliate_same_company_twins()` so `affiliate_customer_scans` and `affiliate_customer_social` get same-company twins, and revokes client EXECUTE on the trigger functions `affiliate_payout_account_mirror()` and `affiliate_person_email_follows()`. The two customer tables are company-level (program_id is history only), so `attach_affiliate_program_scope_triggers()` now skips them by name and they carry no program-scope trigger: one would refuse a scoped manager's company-wide "Not them". Verify #357 reads them as company-level and fails if a scope trigger is ever put on them. Clears drift-check rows #212, #352 and #357.
+
+**Affiliate Studio spend:** `migrations/20261125040000_affiliate_studio_spend.sql` makes everything Affiliate Studio does ONE bill line (credit feature `affiliate_research`: Find creators among customers and Discovery outward, searches and AI together, never split). `affiliate_studio_spend_settings` (RLS: members of the company read; no client writes) holds each company's nightly Find switch (off by default), customers per night (300), spend per night ($3) and an optional monthly cap, in customer micro-USD; `affiliate_studio_set_spend(p_nightly, p_night_customers, p_night_usd, p_month_usd)` is the only write, owner/admin of the active company only. `affiliate_studio_spend_summary()` (authenticated) is what Billing shows: this month's Studio usage in customer dollars (charged where enforced, priced where in shadow), the limits, the last nightly run -- never provider cost, rates or the multiplier. `affiliate_studio_spend(p_company, p_scan)` is the same figure plus one scan's own spend, service role only, for the edge function's limit checks. The `affiliate-research` function meters its Google searches through the credit RPCs as model `dataforseo-serp` (usage `web_search`): price it with an `ai_provider_rates` row (`web_search_micros_per_request`) at rollout -- until then searches are recorded unpriced and charged nothing. Nightly job: `.github/workflows/affiliate-nightly-find.yml` → `scripts/affiliate-nightly-find.mjs`. Verified by the "Affiliate Studio spend" check in `verify_v2_schema.sql`; regressions in `scripts/tests/affiliate-studio-spend-database.test.mjs`. **Nightly Discovery** (`migrations/20261125100000_affiliate_studio_nightly_discovery.sql`): its own switch and limits beside nightly Find (`discovery_nightly_enabled`, `discovery_night_creators` default 10, `discovery_night_max_micros` default $1), off by default; `affiliate_discovery_runs.nightly` marks the runs the schedule started; `affiliate_studio_spend(p_company, p_scan)` now also counts a still-running run's recorded usage toward its own figure; `affiliate_studio_set_spend` takes the Discovery settings (null = keep). The monthly cap still covers everything.
 
 **Posted transaction reclass:** `migrations/20261013180000_card_transaction_reclass.sql` adds `card_transaction_reclasses` (client read-only, company-scoped) and `card_transaction_reclasses_v`, plus `stage_card_transaction_reclass()` (finance-gated): a transaction in a POSTED card/bank period is moved to another category by a two-line DRAFT journal adjustment (`accounting_source = 'card_reclass'`) that goes through the existing composer review and `quickbooks-post-journal`. The posted entry and the transaction row never change. Two BEFORE triggers guard it: approval refuses a reclass adjustment whose lines, connection or date no longer match its record (or whose period is no longer posted), a reclass cannot be unposted under a later one, and a period with an active reclass cannot be reopened for recoding. Not a SILO ledger entry (Books counts the posted journal). No edge function change. Verified by the "Posted transaction reclass" check in `verify_v2_schema.sql`; runbook [docs/ops/transaction-reclass.md](../docs/ops/transaction-reclass.md).
 
@@ -1499,6 +1519,128 @@ three of which no earlier cycle had raised:
 Also removed: the expired-invite `status = 'expired'` UPDATE, which the `raise`
 on the next line rolled back. It read like bookkeeping and never persisted;
 expiry is derived from `expires_at` everywhere it is shown.
+
+## Usage billed monthly on the card (`20261130043000`)
+
+`migrations/20261130043000_billing_usage_invoicing.sql` is what makes metered
+AI usage reach a customer's card. **It changes nothing about metering.** Usage
+has been priced and recorded on every operation since `20261001120000` --
+1,019 of them -- with nothing charged, because `ai_billing_settings.mode` is
+`'shadow'`. Shadow is exactly right for postpaid (price and record, hold
+nothing), so the mode is untouched and none of the credit machinery is read or
+written. `'enforce'` remains what it always was: the PREPAID path, holds
+against a balance, never used (0 ledger rows, 0 accounts, 0 grants).
+
+What it adds is one switch per workspace and a daily record of what was billed:
+
+- `billing_usage_settings` — `enabled` (no row means not switched on) and an
+  optional `monthly_ceiling_micros`. Set through `billing_usage_set()`, which an
+  owner or admin of that workspace calls. The ceiling PACES the bill: a day over
+  it is recorded `held` and its whole amount carries forward, so charges wait
+  and are never forgiven. That is a different thing from Affiliate Studio's own
+  monthly cap (`20261125040000`), which stops the WORK happening.
+- `billing_usage_postings` — one row per `(company_entity_id, usage_date, line)`,
+  which is the primary key and so the idempotency key: a retried night, a double
+  invoke and a replayed workflow all land on the row already there, and
+  `billing_usage_record()` answers `repeated` without touching Stripe. `line` is
+  `'ai'` or `'affiliate_studio'` (the Studio line is `feature =
+  'affiliate_research'`, kept apart because Affiliate Studio reads as one thing).
+  **`billing_usage_nothing_lost` is the constraint to know about**: `micros +
+  carried_micros = cents * 10000 + remainder_micros`. Usage is metered in micros
+  and billed in cents, so most days do not divide; what does not divide carries
+  to the next day, and the invariant is in the schema rather than in the code
+  that writes it.
+
+- `billing_usage_attempts` — one row per `(company_entity_id, usage_date, line)`
+  while a night is in the middle of sending that day to Stripe, written BEFORE
+  the create and deleted by `billing_usage_record()` in the same transaction as
+  the posting. So "a row here and none in `billing_usage_postings`" is durable
+  evidence that Stripe may be holding an invoice item nobody wrote down, and
+  `first_attempt_at` is how far back the night's Stripe search reaches.
+  **`first_attempt_at` is never moved** — `billing_usage_attempt_note()` bumps
+  `attempts` and `last_attempt_at` only, because moving the first one forward on
+  each retry is exactly how an orphaned item would age out of reach. No RLS
+  policy and no grant for either browser role: it is the night's own record, and
+  a client that could write it could send the night searching the wrong window
+  or none. Both heuristics that tried to do without it failed in opposite
+  directions — a search reaching back to the usage day cannot finish for a
+  workspace catching up months of usage, and a search reaching back a fixed
+  number of days ages the orphan out once a fault outlasts the window.
+
+The functions, all service-role only except the last two:
+
+- `billing_usage_next_day(company, line, as_of)` — the one definition of which
+  day a line bills next: the oldest day that is OVER in the workspace's own
+  timezone, after everything already billed, that has usage or a carry worth a
+  cent. Days with neither are skipped rather than written down. Both the night's
+  list and the recorder that enforces it call this, so "the next day due" cannot
+  mean two things.
+- `billing_usage_day_plan(company, line, as_of)` — **the one place money is
+  worked out**: the day, what came in, what carried, the cents to charge, what
+  carries on, and whether the ceiling holds it. Both the night's list and the
+  recorder call this. If the recorder had its own copy, the STATUS would be a
+  decision its caller makes, and a caller that said `posted` about a day the
+  ceiling holds would charge it anyway.
+- `billing_usage_next_due(company, as_of)` — the plan per line plus the Stripe
+  facts a create needs (customer, currency, period). Only closed days, which is
+  what makes the answer immutable under its caller.
+- `billing_usage_record(company, day, line, status, invoice_item, note, as_of)` —
+  writes it down. The caller supplies the Stripe invoice-item id and nothing else
+  that matters: the day, the amounts and the status all come from
+  `billing_usage_day_plan()`, and `status` is only CHECKED against it. A caller
+  that claimed `posted` about a held day, or named a day out of turn, is refused
+  rather than believed — out of turn matters because the night only walks
+  forward, so a day written early is a day never billed.
+- `billing_usage_attempt_seen(company, day, line)` /
+  `billing_usage_attempt_note(company, day, line, cents, at)` — read the attempt
+  record, and write it. `seen` answers null in every ordinary night, which is
+  what keeps the Stripe search off the normal path entirely; `note` must succeed
+  before anything is created, because a create with no row behind it is an item
+  nothing can find again. `at` exists so a test can hold two clocks over one
+  retry; it sets the timestamps on the first attempt only.
+- `billing_usage_companies()` — the workspaces a night visits: switched on, with
+  a Stripe customer and a live subscription.
+- `billing_usage_summary()` / `billing_usage_set(enabled, ceiling_usd)` —
+  `authenticated`, for `/v2/billing.html`: what is on this invoice per line, what
+  is measured but not billed yet, what a ceiling is holding, and the switch.
+  Customer dollars only; no provider cost, rate or multiplier.
+
+The night itself is `supabase/functions/billing-usage-post/` driven by
+`scripts/billing-usage-post.mjs` from `.github/workflows/billing-usage-post.yml`
+(09:40 UTC, after yesterday has closed in Pacific). The function holds the
+Stripe secret so Actions never needs a second copy of a key that can charge
+customers, creates a PENDING invoice item (which rides the next renewal rather
+than charging separately), and sends Stripe an idempotency key built from the
+workspace, line and day.
+
+Requires `20260919120000` (`billing_subscriptions`) and `20261001120000`
+(`ai_credit_reservations`).
+
+## The pay gate: a seven-day trial, then Billing (`20261129213000`)
+
+`migrations/20261129213000_pay_gate_trial.sql` turns `is_entitled` from a
+display fact into a gate. Before it, paying SILO was voluntary and nothing in
+the product cared.
+
+| Table / function | What it is |
+|---|---|
+| `billing_gate_defaults` | Singleton: `trial_days` (7) and `gate_new_companies`. The trial length is **data**, so changing it, or switching the gate off for new signups, needs no deploy. |
+| `billing_company_gate` | One row per company: `billing_required`, `trial_started_at`, `trial_ends_at`. **No row means not gated** — that is how every company created before the gate stays open, with no date and no company list in code. |
+| `billing_gate_for_new_company()` | Trigger on `entities`, so a company created by any future path is gated without that path remembering to. |
+| `billing_entitlement()` | The ONE answer: `subscribed` / `not_required` / `trialing` / `payment_issue` / `locked`, with `days_left`. SECURITY DEFINER, because the lock has to reach a member who cannot read `billing_subscriptions` at all. Returns no amount, price or Stripe id. |
+| `billing_set_company_gate()` | `is_platform_admin()` only — a tenant admin must not lift their own wall. Exempt a workspace, extend a trial, or bring a grandfathered company in. `trial_started_at` is never rewritten. |
+| `billing_trial_end_for_checkout()` | Service role only. The remaining trial end, which `stripe-billing` passes to Checkout as an **absolute** `trial_end`, so subscribing on day 3 of 7 still bills on day 7 and waiting buys no extra free days. Inside 48 hours the handler drops the trial, because Stripe refuses one that close and a refused checkout at the moment someone is paying is the worse failure. |
+| `billing_ungated_companies_v` | Platform admin only: who the gate does not cover, so a trigger miss is visible rather than silent. |
+
+Two deliberate decisions. **`past_due` does not lock** — Stripe is still
+retrying the renewal and its own dunning handles it better than a wall;
+`unpaid`, `canceled` and `incomplete_expired` are Stripe giving up, and those
+lock. And **the lock is UI, not RLS**: `v2/billing-gate.js`, loaded by the
+chrome, draws a banner while trialing and a wall after. A pay wall is a
+commercial rule, not a permission — a locked tenant's data is still theirs —
+so the gate fails open if the module or the RPC fails, and RLS is untouched as
+the security boundary. The way to pay (Billing, the workspace picker,
+onboarding) is never walled.
 
 ## Stripe: subscription billing and Connect invoicing (`20260919120000`)
 
@@ -2980,6 +3122,25 @@ connects the store another way. Both tables and both functions are service-role
 only. Verified by `scripts/tests/shopify-install-database.test.mjs` and the
 `shopify_app_install` verify row.
 
+## Shopify expiring offline tokens — `20261130200000_shopify_expiring_offline_tokens.sql`
+
+Shopify stopped accepting non-expiring Admin API access tokens from new public
+apps. Measured live 2026-11-30 on the public app's first install: the install
+succeeded and the first Admin API call came back *"Non-expiring access tokens
+are no longer accepted for the Admin API"*. The token exchange now sends
+`expiring=1`, which returns a 1-hour access token plus a 90-day refresh token,
+and `ensureShopifyAccessToken` trades the refresh token for a new access token
+before each use — the same place that has always re-minted client-credentials
+tokens, so every reader was already covered. Adds `refresh_token` and
+`refresh_token_expires_at` to `shopify_connections` and `shopify_pending_installs`,
+and `shopify_claim_pending_install()` carries them across.
+
+ADDITIVE for every store already connected: `tokenNeedsRefresh` keys off the
+presence of a refresh token rather than off `auth_method`, so a connection made
+before this keeps using the token it holds, untouched. Those have their own
+deadline — Shopify refuses non-expiring tokens from 2027-04-01 — and migrating
+them is separate work.
+
 ## Meta Ads OAuth state — `20261007130000_meta_oauth_states.sql`
 
 ADDITIVE. Adds `meta_ads` to `ad_platform_oauth_states_platform_check` so the
@@ -3806,7 +3967,8 @@ What this adds, all additive and read-only:
   to SILO, because a balance sheet or GL recon for a full year spans the cut-over and had to be
   stitched by hand. `origin` is `qbo_history` for the ledger the company kept in QuickBooks before
   it migrated (imported line by line — real transactions with type, document number, counterparty,
-  memo and split account, not one-line summaries; 224,795 lines here, back to 2023) and `silo` for
+  memo and split account, not one-line summaries; 97,517 lines here once each day is counted from
+  its newest import -- see `20261125140000` -- back to 2023) and `silo` for
   every line posted since. `cutover_on` is on every row and is **derived, never a constant**: the
   company's `silo_takeover_on`, else `accounting_start_date`, else the earliest entry SILO posted
   (2026-08-01 here). Imported rows are taken only BEFORE it, so the two eras add up rather than
@@ -3946,6 +4108,82 @@ skipped. The AI matches the document to lines itself; SILO stores the text it
 read, flags a line whose text does not resemble the line chosen, and flags
 over-receipts and packing-list (vs counted) quantities. Apply before deploying
 `mcp`; the scope cannot be granted until it is applied.
+
+### A purchase order's step, set by a connected AI — 2026-11-25
+
+`20261125234500_po_status_write_scope.sql` adds the `po_status:write` scope,
+`po_status_options` and `po_status_changes`. Two things come with it. First, the
+steps are COMPANY DATA: the eleven-step list that lived in `v2/po-builder.html`
+is seeded per company into `po_status_options` (`is_open`, `ai_settable`,
+`needs_receipt`, `is_final`), the builder reads it with that list only as a fallback, and
+`po_status_default_options()` is SILO's default rather than any company's, and `po_status_options_ensure()` seeds a workspace that had no POs when this was applied (the company-taking form is the definer tools'; the browser's takes none, so nobody seeds another tenant).
+Second, `silo_api_set_po_status()` APPLIES the step — Blake, 2026-11-25: "if
+they approve in their llm to mark as something, it shouldn't require them to
+then go into silo to approve second time" — so the fence is the scope's own
+consent box, `ai_settable` (approving, closing and cancelling are not),
+`needs_receipt` (a step meaning units arrived is refused with a pointer to
+`record_shipment_receipt`), `silo_api_may_set_po_status()` (the approving
+person must be admin of the GRANT's company or the PO's creator, which is what
+`po_headers`' UPDATE policy allows), one write against the connection's daily
+cap, and a required idempotency key. Each change is recorded in
+`po_status_changes` with the reason and the document, and the PO's own
+`po_status_history` row is stamped with the approving person and "Via <app>" in
+place of the trigger's defaults. `silo_po_status_changes_recent()` is the card
+PO Report shows afterwards. The same migration corrects
+`log_po_status_change()` itself, which exists in no migration and had stamped
+`changed_by` with the PO's **creator** for every status change since it was
+written (566 rows on production, 2026-11-25): it now records whoever made the
+change, falling back to the creator only where there is no session at all (a
+sync script), and takes `company_entity_id` from the PO rather than the
+session's active company. Apply before deploying `mcp`; the scope cannot be
+granted until it is applied.
+
+`20261126000500_po_status_tables_revoke_defaults.sql` takes back what Supabase's default privileges handed out on those two tables: the migration above granted what each role needs and never revoked the rest, so `anon` held select/insert/update/delete on `po_status_options` and `po_status_changes`, and `authenticated` held insert/update/delete on `po_status_changes`. Nothing leaked — RLS is on and every policy on both tables names `authenticated` only, with no INSERT policy at all — but `verify_v2_schema.sql` reads CRITICAL until the grants match, and a grant nobody intended is one policy mistake away from being real. Revoke explicitly from BOTH `anon` and `authenticated` on any new public table.
+
+### A purchase order emailed to its factory, by the person's own AI — 2026-11-28
+
+`20261128050000_po_email_send_scope.sql` adds the `po_email:send` scope, the
+`po_vendor_emails` queue, `po_vendor_email_draft()`, `po_vendor_send_step()`,
+`po_status_options.is_vendor_send`, and the two connection tools
+`silo_api_po_emails_to_send()` / `silo_api_mark_po_email_sent()`. Blake,
+2026-11-28: "Factories need modernized upgraded and email mcp prompt for their
+pos unsent etc ... it would attach said pos with drafted copy based on po
+factors etc".
+
+**SILO sends nothing**, exactly as with `outreach:send`. A person opens a PO on
+`/v2/factories.html`, reads the drafted copy, and queues it; the connection
+they approved takes it, sends it from THEIR OWN mailbox, and records what it
+sent. So the authority to queue one, and the authority to take one, are both
+`silo_api_may_set_po_status()` — the same rule that governs moving that PO's
+step — and `po_vendor_emails`' policies name it directly. A partial unique
+index (`po_vendor_emails_one_live_per_po`) means a PO can have only one queued
+or claimed email at a time, so nothing is sent twice.
+
+The copy comes from the database, not from either surface: the page and the MCP
+tool both read `po_vendor_email_draft()`, which composes the subject and body
+from the PO's own factors (dates, styles, units, the new-product flag, its
+notes, its top lines, the other POs still open with that factory, the factory's
+terms, the company's purchasing contact) and returns `missing[]` rather than
+inventing anything. Wording a company wants to change lives in
+`company_settings.po_email_greeting` / `po_email_signoff`; nothing is
+hardcoded per company.
+
+The attachment is the first SERVER-SIDE purchase order SILO has had — until now
+the PO was only a browser print window. `silo_api_po_emails_to_send()` mints a
+32-byte token, stores only its sha256, and returns a path to the `po-document`
+edge function (`verify_jwt` off, because this caller has no Supabase JWT). That
+link opens exactly one PO, dies after 24 hours, and is retired the moment the
+email is marked sent. `po-document` also serves a person's own session, and
+then reads the PO with THAT token so RLS decides.
+
+Recording a send needs evidence (the sent message's id), accepts it only from
+the connection that claimed it, replays on a second call, and moves the PO to
+`po_vendor_send_step()` — the step flagged `is_vendor_send`, else the first
+open, `ai_settable`, non-`needs_receipt` step by `sort_order`. No status NAME
+appears in any of this. A claim costs one write against the connection's daily
+cap (`kind = 'po_email_claim'`, which is why the migration re-states
+`silo_api_writes_kind_check` in full). Apply before deploying `mcp` and
+`po-document`; the scope cannot be granted until it is applied.
 
 ### Affiliate creator codes — 2026-11-17
 
@@ -4357,6 +4595,37 @@ sync and edge function this closes everything.
 runs inside the transaction that creates the membership, so leaving it in would make inviting a suppressed person
 fail at the invite. The migration ends by closing the drafts already open, which is idempotent (a second run matches
 nothing, because those rows are no longer live). No table, column, policy or grant change, and no deploy.
+
+**Freight is a bank of bills that get spent:** `migrations/20261128040000_landed_cost_bill_bank.sql` adds `landed_cost_bills` (one row per freight / duty invoice, mirrored from its `inventory_freight` payment request by the AFTER trigger `zz_landed_cost_bill_sync`, upserted on `payment_request_id`; `source` `payment_request` / `manual` / `legacy`, `kind` `freight` / `duty` / `tariff` / `brokerage` / `other`) and `landed_cost_allocations` (one row per (bill, PO) or (bill, PO, shipment) — a consolidated container carrying four POs is four rows off one invoice, and a PO shipped in two containers takes each container's bill on that container's units only; `shipment_id` null means the whole PO). `zz_landed_cost_allocation_guard` is a BEFORE trigger that takes `for update` on the bill and refuses any row putting the allocated total over it — the lock is what makes two simultaneous allocations safe — and refuses a bill and a PO from different companies, or a shipment that does not belong to its PO; two partial unique indexes stop the same bill landing on the same target twice. `silo_allocate_landed_cost_bill(bill, rows)` (SECURITY INVOKER, so RLS and `po_costing_can_write()` decide; revoked from `public` and `anon`) re-states a bill's whole split in one transaction, so a refusal leaves the previous split intact. Views `v_landed_cost_bill_balance` (allocated / remaining / `over`-`allocated`-`partial`-`unallocated`), `v_po_landed_cost_allocations` and `v_po_landed_cost_totals`, all `security_invoker`. Both trigger functions are revoked from `public` as well as from `anon` and `authenticated`: Postgres grants EXECUTE on every new function to PUBLIC, so revoking the two Supabase roles by name leaves them holding it anyway — `verify_v2_schema.sql` catches that. `landed_cost_bill_guard()` keeps AP's figures AP's: a `payment_request`-sourced bill's amount, vendor, reference, date and identity cannot be changed from costing, and no bill with allocations on it can be deleted — the mirror trigger signals itself with the transaction-local `silo.landed_cost_sync`, so it alone may write those fields. `landed_cost_sync_po_costing()` keeps `po_costing`'s stored freight / misc / duty / landed totals equal to the bills on each PO, for every PO an allocation touches rather than only the one somebody has open, because those columns are reportable. `shipment_detached` is set by the guard when a container is deleted out from under an allocation: `shipment_id` is ON DELETE SET NULL and a null shipment otherwise means "the whole PO", so without the flag one container's freight would silently respread over both containers' units. The backfill CORRECTS rather than preserves: each paid invoice is matched to the POs that typed it (by reference, or by N POs carrying the identical amount where that equals the invoice exactly — one PO alone is never matched by amount) and allocated once across them by factory value, evenly where any PO in the group has no costed lines. What matches nothing keeps its number on a `legacy` bill and says so. Every correction is recorded in `landed_cost_backfill_log` (PO, freight before, freight after, the bill, and whether it matched by `reference` or by `identical amount`), so what moved can be read and reversed. The per-LINE shares of every affected PO are restated too — the ONLY place that split is written outside `pages/po-costing-lib.js`, deliberately narrow (whole-PO, by factory value) and using the same largest-remainder tie-break as `allocateToCents`, so a later save from the page produces identical numbers; where a PO's `alloc_method` is not proportional the shares are set to NULL instead of a figure that would not match. It also restores `po_lines.unit_cost` on the lines the costing page's deleted "push landed cost to PO lines" default had overwritten, from `po_costing_lines.fob_unit`, only where the two still agree to within half a cent. Applies on merge.
+
+## The pay gate gets a control surface — `20261130220000_paygate_admin_ui.sql`
+
+`20261129213000` shipped the gate as data plus one platform-admin RPC
+(`billing_set_company_gate`) and no UI, so the only way to exempt a workspace or
+extend a trial was a hand-written call. Found live on 2026-11-30: the **Shopify
+App Review** workspace, the one Shopify's reviewers sign into, had a trial
+ending 2026-12-07 — mid-review — and nothing in SILO could show it, let alone
+move it.
+
+The migration changes no rule and no authority. It appends four columns to
+`platform_list_companies()` — `gate_has_row`, `gate_required`,
+`gate_trial_ends_at`, `gate_note` — so the Companies tab of
+`/v2/platform-admin.html` can draw each workspace's gate state and write it
+back through `billing_set_company_gate()`, which is still `is_platform_admin()`
+only. A tenant admin never sees a control that lifts their own wall.
+
+Two things to know:
+
+- **DROP then CREATE, not `create or replace`.** A set-returning function's OUT
+  columns are part of its return type, which replace cannot change. The columns
+  are appended, so every existing column keeps its position, and the grants are
+  re-stated in the file because a drop takes them with it.
+- **`gate_has_row` false is not "exempt".** A workspace created before the gate
+  existed has no row at all; there is nothing switched off. The UI says
+  *ungated* for that and *exempt* only for `billing_required = false`, and
+  `WS_MUTATION=platform-list-gate-ungated` in
+  `scripts/tests/workspace-settings-database.test.mjs` exists to keep the two
+  apart.
 
 ### Amazon Ads connection — 2026-11-20
 

@@ -59,6 +59,12 @@
 //   AFFILIATE_RESEARCH_MUTATION=knownkept    a creator the company already has is stored again
 //   AFFILIATE_RESEARCH_MUTATION=knownbrief   the AI is not told who the company already has
 //   AFFILIATE_RESEARCH_MUTATION=knownallco   known creators are read across every company
+//   AFFILIATE_RESEARCH_MUTATION=discoff      nightly Discovery runs with its switch off
+//   AFFILIATE_RESEARCH_MUTATION=discnolimit  a nightly Discovery run does not stop at its dollar limit
+//   AFFILIATE_RESEARCH_MUTATION=discpress    a person's press is held to the nightly dollar limit
+//   AFFILIATE_RESEARCH_MUTATION=discrotate   the same program is picked every night
+//   AFFILIATE_RESEARCH_MUTATION=discpaused   a paused program is researched at night
+//   AFFILIATE_RESEARCH_MUTATION=discanyone   a person's token can start the nightly Discovery
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -70,6 +76,12 @@ const ROOT = new URL('../../', import.meta.url);
 const FN = new URL('supabase/functions/affiliate-research/', ROOT);
 const CORE = 'lib/affiliate-research-core.mjs';
 const MUTS = {
+  discoff: ['handler.mjs', "if (spend.discovery_nightly_enabled !== true) return reply({ skipped: 'off' });", ''],
+  discnolimit: ['handler.mjs', 'if (hit) { limitHit = hit; return false; }', ''],
+  discpress: ['handler.mjs', 'await studioSpend(company, nightly ? row.id : null), { nightly: !!nightly, nightMax: nightly?.max }', 'await studioSpend(company, row.id), { nightly: true, nightMax: nightly?.max ?? 1 }'],
+  discrotate: ['handler.mjs', 'const program = [...programs].sort((a, b) => (lastAt.get(a.id) ?? 0) - (lastAt.get(b.id) ?? 0))[0];', 'const program = programs[0];'],
+  discpaused: ['handler.mjs', ".eq('company_entity_id', company).eq('status', 'active').order('created_at', { ascending: true }).limit(200);", ".eq('company_entity_id', company).order('created_at', { ascending: true }).limit(200);"],
+  discanyone: ['handler.mjs', "    if (body?.action === 'customer_scan') return customerScan({ company, body, callerId: who?.user?.id ?? null, authHeader });", "    if (body?.action === 'nightly_discovery') return nightlyDiscovery({ body: { company } });\n    if (body?.action === 'customer_scan') return customerScan({ company, body, callerId: who?.user?.id ?? null, authHeader });"],
   ytthumb: ['lib/affiliate-photo-core.mjs', 'knownImageUrl: p.evidence?.youtube?.thumbnail_url, fetchImpl });', 'fetchImpl });'],
   gateorder: ['handler.mjs', '    const caller = userClientFor(authHeader);\n', "    await service.from('affiliate_programs').select('id');\n    const caller = userClientFor(authHeader);\n"],
   bodycompany: ['handler.mjs', ".eq('id', programId).eq('company_entity_id', company).maybeSingle();", ".eq('id', programId).eq('company_entity_id', body?.company_entity_id || company).maybeSingle();"],
@@ -114,6 +126,10 @@ const MUTS = {
   leanoff: [CORE, '(leads?.length || 0) >= clampCount(wanted);', 'false;'],
   leanalways: [CORE, '(leads?.length || 0) >= clampCount(wanted);', 'true;'],
   nocache: [CORE, "    cache_control: { type: 'ephemeral' },\n", ''],
+  postco: ['lib/affiliate-youtube-core.mjs', ".select('id, link_url, stats_at').eq('company_entity_id', company).eq('kind', 'link')", ".select('id, link_url, stats_at').eq('kind', 'link')"],
+  postthumb: ['lib/affiliate-youtube-core.mjs', "thumbnail_url: thumb && YT_THUMB_RE.test(thumb) ? thumb : null,", "thumbnail_url: thumb || null,"],
+  postids: ['lib/affiliate-youtube-core.mjs', "  if (Array.isArray(ids)) q = q.in('id', ids.slice(0, VIDEO_BATCH));", ''],
+  postzero: ['lib/affiliate-youtube-core.mjs', "    like_count: intOrNull(st.likeCount),", "    like_count: intOrNull(st.likeCount) ?? 0,"],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let LIVE = FN; // the folder under test: the mutated copy when a mutation runs
@@ -154,7 +170,9 @@ function fakeService(seed, log, rpcs) {
     const run = () => {
       log.push(`service:${op}:${table}`);
       const rows = (tables[table] ||= []);
-      const match = (r) => filters.every(([k, v, kind]) => (kind === 'in' ? v.includes(r[k]) : r[k] === v));
+      const one = (r, [k, v, kind]) => (kind === 'in' ? v.includes(r[k]) : kind === 'neq' ? r[k] !== v
+        : kind === 'or' ? v.some((f) => one(r, f)) : kind === 'isnull' ? r[k] == null : kind === 'lt' ? r[k] != null && r[k] < v : r[k] === v);
+      const match = (r) => filters.every((f) => one(r, f));
       if (op === 'select') {
         let out = rows.filter(match).map((r) => ({ ...r }));
         if (ord) out.sort((a, b) => (a[ord.k] < b[ord.k] ? 1 : -1) * (ord.asc ? -1 : 1));
@@ -174,6 +192,9 @@ function fakeService(seed, log, rpcs) {
     const b = {
       select() { return b; }, insert(p) { op = 'insert'; payload = p; return b; }, update(p) { op = 'update'; payload = p; return b; },
       eq(k, v) { filters.push([k, v, 'eq']); return b; }, in(k, v) { filters.push([k, v, 'in']); return b; },
+      neq(k, v) { filters.push([k, v, 'neq']); return b; },
+      // PostgREST or=(a.is.null,a.lt.X): the two shapes the handler sends.
+      or(expr) { filters.push([null, expr.split(',').map((t) => { const [k, o, ...v] = t.split('.'); return [k, v.join('.'), o === 'is' ? 'isnull' : o]; }), 'or']); return b; },
       order(k, o) { ord = { k, asc: o?.ascending !== false }; return b; }, limit(x) { lim = x; return b; },
       single() { single = true; return b; }, maybeSingle() { maybe = true; return b; },
       then(res, rej) { try { res(run()); } catch (e) { rej(e); } },
@@ -280,6 +301,7 @@ function setup({ company = CO_A, gateError = null, apiKey = 'k', script = SCRIPT
     photoFetch,
     youtubeKey,
     ...(youtubeFetch ? { youtubeFetch } : {}),
+    nightlyKey: 'svc-key',
   });
   const call = async (body, auth = 'Bearer t') => {
     const r = await handler(new Request('https://x/fn', { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
@@ -719,6 +741,49 @@ await test('YouTube: a quota error stops the batch and changes nothing', async (
   assert.ok(out.checked <= 4, `the batch stops at the quota (checked ${out.checked})`);
 });
 
+await test('Post numbers: a YouTube link gets its own video numbers, other links stay blank, this company only', async () => {
+  const asked = [];
+  const api = async (url) => {
+    const u = new URL(url); asked.push(u);
+    return { ok: true, status: 200, json: async () => ({ items: [
+      { id: 'dQw4w9WgXcQ', snippet: { thumbnails: { medium: { url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg' } } }, statistics: { viewCount: '12400', likeCount: '600', commentCount: '45' }, contentDetails: { duration: 'PT1M12S' } },
+      { id: 'hiddenLikes', snippet: { thumbnails: { medium: { url: 'https://evil.example/x.jpg' } } }, statistics: { viewCount: '900', commentCount: '3' }, contentDetails: { duration: 'PT45S' } },
+    ] }) };
+  };
+  const s = setup({ youtubeKey: 'yt-key', youtubeFetch: api });
+  const t = (s.service.tables.affiliate_content_submissions = []);
+  const base = { company_entity_id: CO_A, kind: 'link', state: 'submitted', submitted_at: '2026-11-09', stats_at: null };
+  t.push({ id: '0c000000-0000-4000-8000-000000000001', ...base, link_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+    { id: '0c000000-0000-4000-8000-000000000002', ...base, link_url: 'https://youtube.com/shorts/hiddenLikes' },
+    { id: '0c000000-0000-4000-8000-000000000003', ...base, link_url: 'https://www.tiktok.com/@a/video/123' },
+    { id: '0c000000-0000-4000-8000-000000000004', ...base, link_url: 'https://youtu.be/goneVideo00' },
+    { id: '0c000000-0000-4000-8000-000000000005', ...base, link_url: 'https://www.youtube.com/watch?v=freshVideo0', stats_at: '2026-11-10T11:00:00Z', view_count: 5 },
+    { id: '0c000000-0000-4000-8000-00000000000b', ...base, company_entity_id: CO_B, link_url: 'https://www.youtube.com/watch?v=otherCoVid0' });
+  const out = await (await s.call({ action: 'content_stats' })).json();
+  assert.equal(out.checked, 3, 'three stale YouTube links of this company');
+  assert.equal(asked.length, 1, 'one videos.list call for all of them');
+  assert.equal(asked[0].searchParams.get('id').split(',').sort().join(','), 'dQw4w9WgXcQ,goneVideo00,hiddenLikes');
+  const name = { '0c000000-0000-4000-8000-000000000001': 'c1', '0c000000-0000-4000-8000-000000000002': 'c2', '0c000000-0000-4000-8000-000000000003': 'c3', '0c000000-0000-4000-8000-000000000004': 'c4', '0c000000-0000-4000-8000-000000000005': 'c5', '0c000000-0000-4000-8000-00000000000b': 'cb' };
+  const by = Object.fromEntries(t.map((r) => [name[r.id], r]));
+  assert.deepEqual([by.c1.view_count, by.c1.like_count, by.c1.comment_count, by.c1.duration_seconds], [12400, 600, 45, 72]);
+  assert.equal(by.c1.thumbnail_url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg');
+  assert.equal(by.c1.stats_source, 'youtube_api');
+  assert.equal(by.c2.like_count, null, 'hidden likes stay null, never 0');
+  assert.equal(by.c2.thumbnail_url, null, 'a thumbnail from any other host is dropped');
+  assert.equal(by.c3.stats_at, null, 'a TikTok link is not asked about');
+  assert.ok(by.c4.stats_at && by.c4.view_count == null, 'a video the API does not know is stamped with no numbers');
+  assert.equal(by.c5.view_count, 5, 'a fresh one is left alone');
+  assert.equal(by.cb.stats_at, null, 'another company is untouched');
+  // Scoped to the posts on screen: another program's newer links cannot use up this one's turn.
+  for (const r of t) r.stats_at = null;
+  asked.length = 0;
+  const scoped = await (await s.call({ action: 'content_stats', ids: ['0c000000-0000-4000-8000-000000000002', '0c000000-0000-4000-8000-00000000000b', 'not-a-uuid'] })).json();
+  assert.equal(scoped.checked, 1, 'only the post named, and only inside this company');
+  assert.equal(asked[0].searchParams.get('id'), 'hiddenLikes');
+  const off = setup({});
+  assert.equal((await (await off.call({ action: 'content_stats' })).json()).unavailable, true, 'no key: says so, changes nothing');
+});
+
 await test('photo and stats jobs running at once keep each other\'s results', async () => {
   const YT = await import(new URL('lib/affiliate-youtube-core.mjs', LIVE));
   const LPH = await import(new URL('lib/affiliate-photo-core.mjs', LIVE));
@@ -852,6 +917,83 @@ await test('Discovery is the same Affiliate Studio usage: its Google searches ar
     assert.equal(res.status, 402);
     assert.equal((await res.json()).limit_reached, true);
     assert.equal(c.searches.length + c.calls.length, 0, 'nothing searched, no model call');
+  } finally { delete globalThis.__studioSpend; }
+});
+
+// ── Nightly Discovery (20261125100000) ───────────────────────────────────
+const SVC = 'Bearer svc-key';
+const nightRuns = (x) => x.service.tables.affiliate_discovery_runs.filter((r) => r.nightly === true);
+await test('nightly Discovery: only the schedule starts it, only where its own switch is on', async () => {
+  globalThis.__studioSpend = () => ({ discovery_nightly_enabled: true });
+  try {
+    const a = setup();
+    const res = await a.call({ action: 'nightly_discovery', company: CO_A, program_id: PA });
+    assert.notEqual(res.status, 202, 'a person cannot start the nightly run');
+    assert.equal(a.service.tables.affiliate_discovery_runs.length, 0);
+  } finally { delete globalThis.__studioSpend; }
+  const off = setup();
+  assert.deepEqual(await (await off.call({ action: 'nightly_discovery', company: CO_A }, SVC)).json(), { skipped: 'off' });
+  assert.equal(off.calls.length + off.service.tables.affiliate_discovery_runs.length, 0);
+});
+
+await test('nightly Discovery: modest by its own settings, one active program, no person', async () => {
+  globalThis.__studioSpend = () => ({ discovery_nightly_enabled: true, discovery_night_creators: 7, discovery_night_max_micros: 1_000_000 });
+  try {
+    const s = setup();
+    s.service.tables.affiliate_programs.unshift({ id: 'p-paused-old', company_entity_id: CO_A, name: 'Old', status: 'paused', niche: 'x', platforms: [], geographies: [], created_at: '2026-01-01' });
+    const res = await s.call({ action: 'nightly_discovery', company: CO_A }, SVC);
+    assert.equal(res.status, 202);
+    const [run] = nightRuns(s);
+    assert.equal(run.program_id, PA, 'an active program of this company, never a paused one');
+    const open = s.rpcs.find((x) => x.name === 'ai_credit_open' && x.args.p_model !== 'dataforseo-serp');
+    assert.equal(open.args.p_user, null);
+    assert.equal(open.args.p_feature, 'affiliate_research', 'the same one Studio line');
+    assert.match(JSON.stringify(s.calls[0]), /\b7\b/, 'asks for the nightly number of creators');
+  } finally { delete globalThis.__studioSpend; }
+});
+
+await test('nightly Discovery: each active program takes its turn', async () => {
+  globalThis.__studioSpend = () => ({ discovery_nightly_enabled: true });
+  try {
+    const s = setup({ runs: [{ id: 'old', company_entity_id: CO_A, program_id: PA, provider: 'anthropic', status: 'ok', nightly: true, started_at: '2026-11-09T13:20:00Z' }] });
+    s.service.tables.affiliate_programs.push({ id: 'p-second', company_entity_id: CO_A, name: 'Second', status: 'active', niche: 'softball', platforms: ['tiktok'], geographies: [] });
+    await s.call({ action: 'nightly_discovery', company: CO_A }, SVC);
+    assert.equal(nightRuns(s).at(-1).program_id, 'p-second', 'the program not yet researched at night goes first');
+  } finally { delete globalThis.__studioSpend; }
+});
+
+await test('nightly Discovery stops at its dollar limit while running; a press does not', async () => {
+  const three = () => [SCRIPT()[0], SCRIPT()[0], SCRIPT()[1]];
+  globalThis.__studioSpend = (a) => ({ discovery_nightly_enabled: true, discovery_night_max_micros: 1_000_000, scan_micros: a.p_scan ? 1_500_000 : null });
+  try {
+    const n = setup({ script: three() });
+    await n.call({ action: 'nightly_discovery', company: CO_A }, SVC);
+    const [run] = nightRuns(n);
+    assert.ok(n.rpcs.some((x) => x.name === 'affiliate_studio_spend' && x.args.p_scan === run.id), "checks this run's own spend");
+    assert.ok(n.calls.length < 3, 'stopped investigating at the limit');
+    assert.match(run.error || '', /Stopped at tonight's Affiliate Studio limit/);
+    const p = setup({ script: three() });
+    await p.call({ action: 'research', program_id: PA, count: 5 });
+    assert.ok(p.calls.length >= 3, 'a press is never held to the nightly limit');
+    assert.ok(!p.rpcs.some((x) => x.name === 'affiliate_studio_spend' && x.args.p_scan), 'a press checks only the month');
+    assert.doesNotMatch(p.service.tables.affiliate_discovery_runs[0].error || '', /limit/);
+  } finally { delete globalThis.__studioSpend; }
+});
+
+await test('the monthly cap stops any run partway, and refuses the nightly one up front', async () => {
+  let n = 0;
+  globalThis.__studioSpend = (a) => ({ discovery_nightly_enabled: true, month_cap_micros: 5_000_000, month_micros: a.p_scan === undefined || n++ < 1 ? 0 : 6_000_000 });
+  try {
+    const p = setup({ script: [SCRIPT()[0], SCRIPT()[0], SCRIPT()[1]] });
+    await p.call({ action: 'research', program_id: PA, count: 5 });
+    assert.ok(p.calls.length < 3);
+    assert.match(p.service.tables.affiliate_discovery_runs[0].error || '', /Stopped at this month's Affiliate Studio limit/);
+  } finally { delete globalThis.__studioSpend; }
+  globalThis.__studioSpend = () => ({ discovery_nightly_enabled: true, month_cap_micros: 5_000_000, month_micros: 5_000_000 });
+  try {
+    const c = setup();
+    assert.equal((await c.call({ action: 'nightly_discovery', company: CO_A }, SVC)).status, 402);
+    assert.equal(c.calls.length + c.service.tables.affiliate_discovery_runs.length, 0);
   } finally { delete globalThis.__studioSpend; }
 });
 

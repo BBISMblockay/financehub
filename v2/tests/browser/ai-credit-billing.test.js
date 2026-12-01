@@ -186,7 +186,7 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
     page = await suite.open('/v2/billing.html', withCredit(withStudio), { rpc: studioRpc(studio), ready: () => !document.querySelector('#credit .bil-empty') && !document.getElementById('studioCard').hidden });
     await check('Affiliate Studio: one usage line for Find and Discovery, in customer dollars', async () => {
       const usage = (await page.locator('#usage').textContent()).replace(/\s+/g, ' ');
-      assert.match(usage, /Affiliate Studio\s*Find creators and Discovery \$4\.25/);
+      assert.match(usage, /Affiliate Studio\s*Find creators, Discovery and Ask SILO in Studio \$4\.25/);
       assert.equal((usage.match(/Affiliate Studio/g) || []).length, 1, 'never split into Find and Discovery');
       const card = (await page.locator('#studio').textContent()).replace(/\s+/g, ' ');
       assert.match(card, /Used this month\s*\$4\.25 of a \$20\.00 cap/);
@@ -208,6 +208,35 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
       assert.deepEqual(await page.evaluate(() => window.__studioSaved), { p_nightly: false, p_night_customers: 150, p_night_usd: 1.5, p_month_usd: null });
       assert.match(await page.locator('#studio').textContent(), /No monthly cap/);
     });
+    await check('Affiliate Studio: before the Discovery update, no Discovery fields and none sent', async () => {
+      assert.equal(await page.locator('#stDisc').count(), 0);
+      assert.doesNotMatch(await page.locator('#studio').textContent(), /new creators/);
+    });
+    await page.close();
+    // Nightly Discovery (20261125100000): its own switch and limits, modest
+    // by default; the last run shows counts only.
+    const disc = { ...studio, discovery_nightly_enabled: false, discovery_night_creators: 10, discovery_night_max_micros: 1000000,
+      last_discovery: { started_at: '2026-10-06T13:20:00Z', status: 'ok', new: 7, program: 'Coaches' } };
+    page = await suite.open('/v2/billing.html', withCredit(withStudio), { rpc: studioRpc(disc), ready: () => !document.querySelector('#credit .bil-empty') && !document.getElementById('studioCard').hidden });
+    await check('Affiliate Studio: nightly Discovery has its own switch and limits, saved with the rest', async () => {
+      const card = (await page.locator('#studio').textContent()).replace(/\s+/g, ' ');
+      assert.match(card, /Last night · new creators\s*Oct 6, 2026 · 7 new · Coaches/);
+      // Each switch sits under its own heading: customers (Find), then new creators (Discovery).
+      const form = (await page.locator('#studioForm').textContent()).replace(/\s+/g, ' ');
+      assert.match(form, /Your customers · Find\s*Check my customers for creators every night.*New creators · Discovery\s*Discover new creators every night.*All Affiliate Studio use/);
+      assert.doesNotMatch(card, /provider|multiplier|markup|rate/i);
+      assert.equal(await page.locator('#stDisc').isChecked(), false);
+      assert.equal(await page.locator('#stDiscN').inputValue(), '10');
+      assert.equal(await page.locator('#stDiscUsd').inputValue(), '1');
+      await page.locator('#stDisc').check();
+      await page.locator('#stDiscN').fill('20');
+      await page.locator('#stDiscUsd').fill('2.5');
+      await page.locator('#stSave').click();
+      await page.waitForFunction(() => /limits saved/.test(document.getElementById('status').textContent));
+      assert.deepEqual(await page.evaluate(() => window.__studioSaved), { p_nightly: true, p_night_customers: 300, p_night_usd: 3, p_month_usd: 20,
+        p_discovery: true, p_discovery_creators: 20, p_discovery_usd: 2.5 });
+    });
+    await page.locator('#studioCard').screenshot({ path: path.join(dir, 'billing-affiliate-studio.png') });
     await page.close();
     page = await suite.open('/v2/billing.html', withCredit(withStudio), { rpc: studioRpc({ ...studio, can_edit: false }), ready: () => !document.querySelector('#credit .bil-empty') && !document.getElementById('studioCard').hidden });
     await check('Affiliate Studio: anyone else reads the limits, cannot change them', async () => {
@@ -221,6 +250,81 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
       assert.equal(await page.locator('#studioCard').isHidden(), true);
     });
     await page.close();
+
+    // ── Usage billed on the invoice (20261130043000) ───────────────────────
+    // The card has to say three different things apart: what is already on
+    // this invoice, what has been measured since and is not billed yet, and
+    // what a ceiling is holding. A single total would read as a bill.
+    const usageSummary = {
+      ok: true, enabled: true, can_edit: true, monthly_ceiling_micros: null,
+      period_start: '2026-11-01T00:00:00Z', period_end: '2026-12-01T00:00:00Z',
+      billed_cents: { ai: 2213, affiliate_studio: 8273 },
+      held_micros: 0,
+      unbilled_micros: { ai: 9000000, affiliate_studio: 0 },
+    };
+    const usageRpc = (sum) => ({ ...rpcFor(active),
+      billing_usage_summary: Function('return () => (' + JSON.stringify(sum) + ')')(),
+      billing_usage_set: Function('return (args) => { window.__usageSaved = args; return ('
+        + JSON.stringify({ ...sum, enabled: false }) + '); }')() });
+    const openUsage = (sum) => suite.open('/v2/billing.html', withCredit(active), {
+      rpc: usageRpc(sum),
+      ready: () => !document.getElementById('invUsageCard').hidden,
+    });
+
+    page = await openUsage(usageSummary);
+    await check('usage on the invoice: what is billed, what is only measured so far', async () => {
+      const card = (await page.locator('#invUsage').textContent()).replace(/\s+/g, ' ');
+      assert.match(card, /SILO AI usage \$22\.13 on this invoice · \$9\.00 measured since, not billed yet/);
+      assert.match(card, /Affiliate Studio \$82\.73 on this invoice/);
+      assert.match(card, /today is always still being counted/);
+      assert.doesNotMatch(card, /provider|multiplier|markup|rate/i, 'nothing about what SILO pays');
+      assert.equal(await page.locator('#invUsagePeriod').textContent() !== '', true);
+    });
+
+    page = await openUsage({ ...usageSummary, held_micros: 82731031, monthly_ceiling_micros: 10000000 });
+    await check('a ceiling says the money is waiting, not written off', async () => {
+      const card = (await page.locator('#invUsage').textContent()).replace(/\s+/g, ' ');
+      assert.match(card, /\$82\.73 is waiting at your monthly ceiling/);
+      assert.match(card, /not written off/);
+      assert.equal(await page.locator('#iuCeiling').inputValue(), '10');
+    });
+
+    page = await openUsage({ ...usageSummary, enabled: false, billed_cents: {},
+      unbilled_micros: { ai: 9000000, affiliate_studio: 0 } });
+    await check('switched off, it says usage is measured and nothing is charged', async () => {
+      const card = (await page.locator('#invUsage').textContent()).replace(/\s+/g, ' ');
+      assert.match(card, /nothing is being charged for it/);
+      assert.equal(await page.locator('#iuOn').isChecked(), false);
+      assert.doesNotMatch(card, /\$0\.00 on this invoice/,
+        'a zero on an invoice line reads as a bill that was sent');
+    });
+
+    await check('the switch and the ceiling save as dollars, and the card redraws', async () => {
+      await page.locator('#iuOn').check();
+      await page.locator('#iuCeiling').fill('250');
+      await page.locator('#iuSave').click();
+      await page.waitForFunction(() => !!window.__usageSaved);
+      assert.deepEqual(await page.evaluate(() => window.__usageSaved),
+        { p_enabled: true, p_monthly_ceiling_usd: 250 });
+    });
+
+    page = await openUsage({ ...usageSummary, can_edit: false });
+    await check('a member sees the figures and no way to change them', async () => {
+      assert.equal(await page.locator('#iuSave').count(), 0);
+      assert.equal(await page.locator('#iuOn').isDisabled(), true);
+      assert.match(await page.locator('#invUsage').textContent(), /owner or admin can change/);
+    });
+
+    await check('a database without the migration leaves the card out entirely', async () => {
+      const p2 = await suite.open('/v2/billing.html', withCredit(active), {
+        rpc: { ...rpcFor(active), billing_usage_summary: () => ({
+          __error: { message: 'Could not find the function public.billing_usage_summary', code: 'PGRST202' } }) },
+        ready: () => !document.querySelector('#credit .bil-empty'),
+      });
+      assert.equal(await p2.locator('#invUsageCard').isHidden(), true);
+      assert.equal(await p2.locator('#credit .bil-empty').count(), 0, 'and the rest of Billing still works');
+      await p2.close();
+    });
 
     page = await open(active, [{ ...packs[0], title: '<img src=x onerror="window.__XSS__=true">' }]);
     await check('untrusted pack titles render as text', async () => {

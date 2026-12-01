@@ -61,7 +61,13 @@ const INSTRUCTIONS = [
   'YOU to create in the person\'s own Shopify (with a Shopify tool), and mark_affiliate_code_created records each one. Where',
   'they granted receiving:write, pos_awaiting_receipt and po_lines_for_receiving read a purchase order\'s lines and',
   'record_shipment_receipt DRAFTS a delivery against them for a person to confirm in SILO -- it creates no shipment and',
-  'changes no purchase order, so say it is waiting for them and send the link. Nothing',
+  'changes no purchase order, so say it is waiting for them and send the link. Where they granted po_status:write,',
+  'po_status_options and purchase_orders_for_status read the steps this company allows and the POs that can move, and',
+  'set_po_status moves one STRAIGHT AWAY -- there is no confirmation in SILO, so only call it for a step the person has',
+  'just asked for, and never a step that means units arrived (record that with record_shipment_receipt). Where they',
+  'granted po_email:send, po_emails_to_send hands over the purchase-order emails a person queued in SILO, each with the',
+  'PO as a PDF to attach, for YOU to send from the person\'s own mailbox, and mark_po_email_sent records each one you',
+  'sent and moves that PO on. Nothing',
   'else it can do changes anything: no edits, no completing or reassigning work, no money, no approvals,',
   'and SILO itself sends nothing. Asked for one of those, say what you would do and give the person the SILO link.',
   'Reading, in order of use:',
@@ -419,6 +425,103 @@ export const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'po_status_options',
+    title: 'Read the purchase-order steps this company uses',
+    description: 'This company\'s own purchase-order steps in order -- its wording, not a fixed list -- with which of them '
+      + 'count as an open order, which you may set yourself (ai_settable) and which mean units arrived and so have to go '
+      + 'through a confirmed delivery instead (needs_receipt). Read this before set_po_status and use a name exactly as it '
+      + 'appears here. Needs the po_status:write permission, which the person grants separately. Reads only.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'purchase_orders_for_status',
+    title: 'List purchase orders whose step can be moved',
+    description: 'The purchase orders whose step can still move -- a draft included, a closed or cancelled one not -- with '
+      + 'the factory, the current step, the line count and whether the person who connected this application may move that '
+      + 'PO in SILO. Use it to find the PO the person means, then call set_po_status. Needs the po_status:write permission. '
+      + 'Reads only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        search: { type: 'string', description: 'Text in the PO name or the factory name.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 25 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'set_po_status',
+    title: 'Move a purchase order to a step',
+    description: 'Moves ONE purchase order to one of the steps po_status_options marks ai_settable -- for example that the '
+      + 'order is now with the factory, or in production, or has shipped. IT IS APPLIED IMMEDIATELY: the PO changes in SILO '
+      + 'as soon as this returns, nobody confirms it afterwards, and everyone in the company sees it. So call it only for a '
+      + 'step the person has just told you to set, and tell them it is done. A step that means units arrived is refused: '
+      + 'record that with record_shipment_receipt against the PO\'s lines, so a person confirms the delivery. A PO the '
+      + 'connecting person may not change in SILO is refused too -- give them the SILO link instead. Pass reason (why, in a '
+      + 'few words) and, where you read it from a document, source_label and source_url: SILO shows both beside the change. '
+      + 'Needs the po_status:write permission, which the person grants separately; one write against the connection\'s 50 a '
+      + 'day. Pass idempotency_key and REUSE THE SAME ONE if you retry.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        po_header_id: { type: 'string', description: 'The purchase order, from purchase_orders_for_status.' },
+        status: { type: 'string', description: 'The step to set, exactly as po_status_options names it.' },
+        idempotency_key: { type: 'string', description: 'Your own id for this change, up to 100 characters. Required; the same key returns the first change.' },
+        reason: { type: 'string', description: 'Why the step is being set, in a few words. Shown to the person in SILO.' },
+        source_label: { type: 'string', description: 'Where you read it, in a few words (a factory email, a chat message).' },
+        source_url: { type: 'string', description: 'An https link to that document. SILO never fetches it.' },
+      },
+      required: ['po_header_id', 'status', 'idempotency_key'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'po_emails_to_send',
+    title: 'Take the purchase-order emails waiting to go to a factory',
+    description: 'Hands you up to 10 purchase-order emails a person ALREADY QUEUED in SILO, each with the factory '
+      + 'address, the subject and body they approved, and a link to that purchase order as a PDF. SILO does not send '
+      + 'them: download each attachment, then send that email from the person\'s own mailbox (for example with a Gmail '
+      + 'tool), exactly as written, to the "to" address only -- no extra recipients, no BCC, no rewording, no '
+      + 'follow-ups -- and then call mark_po_email_sent for each one you actually sent. You cannot queue, write or '
+      + 'change an email here; when nothing is waiting, say so and point the person to the Factories page in SILO. '
+      + 'Each email handed over is one of the connection\'s writes for the day (50). The attachment link is good for '
+      + '24 hours, is that purchase order only, and stops working once the email is marked sent. Needs the '
+      + 'po_email:send permission, which the person grants separately. Pass idempotency_key and REUSE IT if you '
+      + 'retry: the same key returns the same emails with fresh links instead of taking more.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 10, default: 10, description: 'How many emails to take, 1 to 10.' },
+        idempotency_key: { type: 'string', description: 'Your own id for this claim, up to 100 characters.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'mark_po_email_sent',
+    title: 'Record a purchase-order email as sent',
+    description: 'After you sent an email from po_emails_to_send, records it in SILO as sent by the person who '
+      + 'connected you, marked as this application, and moves that purchase order to the step this company uses for '
+      + '"the factory has it" when that step allows it -- the answer says which, or why it did not move. evidence is '
+      + 'the sent message\'s id from the mail tool (or another reference a person can look up in their Sent folder). '
+      + 'Only for a message you actually sent, and only for an email this connection took. Calling it again for the '
+      + 'same email returns the first record.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draft_id: { type: 'string', description: 'draft_id from po_emails_to_send.' },
+        evidence: { type: 'string', description: 'The sent message id, up to 500 characters.' },
+      },
+      required: ['draft_id', 'evidence'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 /* Tools that need a scope the connection may not have been given. Only
@@ -434,6 +537,11 @@ const TOOL_SCOPE = {
   pos_awaiting_receipt: 'receiving:write',
   po_lines_for_receiving: 'receiving:write',
   record_shipment_receipt: 'receiving:write',
+  po_status_options: 'po_status:write',
+  purchase_orders_for_status: 'po_status:write',
+  set_po_status: 'po_status:write',
+  po_emails_to_send: 'po_email:send',
+  mark_po_email_sent: 'po_email:send',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -948,6 +1056,111 @@ export function createMcpHandler({ env, fetchImpl }) {
         body.p_source_url = url;
       }
       const r = await callRpc(authorization, 'silo_api_record_shipment_receipt', body);
+      if (!r.ok) return refusalResponse(id, r, true);
+      return rpcResult(id, toolOk(r.data));
+    }
+
+    if (name === 'po_status_options') {
+      const r = await callRpc(authorization, 'silo_api_po_status_options', {});
+      if (!r.ok) return refusalResponse(id, r, true);
+      return rpcResult(id, toolOk(r.data));
+    }
+
+    if (name === 'purchase_orders_for_status') {
+      const body = {};
+      if (args.search != null) {
+        if (typeof args.search !== 'string' || args.search.trim().length < 2) {
+          return rpcResult(id, toolErr('search must be text of 2 or more characters.'));
+        }
+        body.p_search = args.search.trim();
+      }
+      if (args.limit != null) {
+        if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100) {
+          return rpcResult(id, toolErr('limit must be a whole number from 1 to 100.'));
+        }
+        body.p_limit = args.limit;
+      }
+      const r = await callRpc(authorization, 'silo_api_pos_for_status', body);
+      if (!r.ok) return refusalResponse(id, r, true);
+      return rpcResult(id, toolOk(r.data));
+    }
+
+    if (name === 'set_po_status') {
+      const po = String(args.po_header_id ?? '').trim();
+      if (!UUID.test(po)) return rpcResult(id, toolErr('po_header_id must be a purchase order id from purchase_orders_for_status.'));
+      // The step list is COMPANY DATA, so the allowed names are not knowable
+      // here: the database holds the list and names the one it refused. This
+      // only checks the shape.
+      const status = typeof args.status === 'string' ? args.status.trim() : '';
+      if (!status || status.length > 60) {
+        return rpcResult(id, toolErr('status must be a step from po_status_options, up to 60 characters, spelled as it appears there.'));
+      }
+      const key = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
+      if (!key || key.length > 100) {
+        return rpcResult(id, toolErr('idempotency_key must be your own id for this change, up to 100 characters. Reuse it if you retry.'));
+      }
+      const body = { p_po_header_id: po, p_status: status, p_idempotency_key: key };
+      for (const [arg, param] of [['reason', 'p_reason'], ['source_label', 'p_source_label']]) {
+        if (args[arg] == null) continue;
+        if (typeof args[arg] !== 'string' || args[arg].length > 2000) {
+          return rpcResult(id, toolErr(arg + ' must be text up to 2000 characters.'));
+        }
+        body[param] = args[arg];
+      }
+      if (args.source_url != null) {
+        const url = String(args.source_url).trim();
+        if (!/^https:\/\/[^\s<>"]{4,492}$/.test(url)) {
+          return rpcResult(id, toolErr('source_url must be an https link to the document, up to 500 characters.'));
+        }
+        body.p_source_url = url;
+      }
+      const r = await callRpc(authorization, 'silo_api_set_po_status', body);
+      if (!r.ok) return refusalResponse(id, r, true);
+      return rpcResult(id, toolOk(r.data));
+    }
+
+    if (name === 'po_emails_to_send') {
+      const body = {};
+      if (args.limit != null) {
+        if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 10) {
+          return rpcResult(id, toolErr('limit must be a whole number from 1 to 10.'));
+        }
+        body.p_limit = args.limit;
+      }
+      if (args.idempotency_key != null) {
+        const key = String(args.idempotency_key).trim();
+        if (!key || key.length > 100) {
+          return rpcResult(id, toolErr('idempotency_key must be your own id for this claim, up to 100 characters.'));
+        }
+        body.p_idempotency_key = key;
+      }
+      const r = await callRpc(authorization, 'silo_api_po_emails_to_send', body);
+      if (!r.ok) return refusalResponse(id, r, true);
+      // The database hands back a PATH for the attachment, never a host: the
+      // project's address belongs to whatever is serving this call, and a
+      // literal in a migration would be wrong the day SILO moves. Making it
+      // absolute is this handler's job, once, where `base` already is.
+      const data = r.data;
+      if (data && Array.isArray(data.claimed)) {
+        for (const row of data.claimed) {
+          const att = row && row.attachment;
+          if (att && typeof att.url_path === 'string') {
+            att.url = base + att.url_path;
+            delete att.url_path;
+          }
+        }
+      }
+      return rpcResult(id, toolOk(data));
+    }
+
+    if (name === 'mark_po_email_sent') {
+      const draft = String(args.draft_id ?? '').trim();
+      if (!UUID.test(draft)) return rpcResult(id, toolErr('draft_id must be a draft_id from po_emails_to_send.'));
+      const evidence = typeof args.evidence === 'string' ? args.evidence.trim() : '';
+      if (!evidence || evidence.length > 500) {
+        return rpcResult(id, toolErr('evidence must be the sent message\'s id, up to 500 characters.'));
+      }
+      const r = await callRpc(authorization, 'silo_api_mark_po_email_sent', { p_draft_id: draft, p_evidence: evidence });
       if (!r.ok) return refusalResponse(id, r, true);
       return rpcResult(id, toolOk(r.data));
     }

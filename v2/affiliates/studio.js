@@ -12,9 +12,10 @@ import {
   pagedCollect, OV_PAGE_SIZE,
   ovWeeklySellers, ovPerAffiliate, ovReachOut, ovMessage, OV_REASONS, OV_EARNING_BASES, displayImage, suggestCode, seedView,
   customerQuerySpec, customerConsentView, CUSTOMER_CONSENTS, CUSTOMER_PAGE_SIZE, CUSTOMER_SORTS,
-  identityKeys, groupPeople, assignedProspectRow,
+  identityKeys, groupPeople, dropClosedRows, assignedProspectRow,
   customerOutreachTemplate, customerSuppressed, customerProspectRow, customerContactPath, customerNoPathReason, customerDisplayName, customerOrdersLine, customerTemplateRow,
   customerSocialView, customerScanLine, huntLine, huntProgress, LIKELY_SCORE, liveScan, scanTermsFromRead, huntCounts,
+  postPlatform, postStats, compactCount, clockDuration, POST_SORTS, sortPosts, offerOpen, postNeedsStats, parseSiloPeople, askSources,
 } from './studio-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -435,10 +436,14 @@ const findProgram = () => openPrograms().find((x) => x.id === S.programId) || op
 async function loadPrograms() {
   S.programs = must(await db.from('affiliate_programs').select('*').eq('company_entity_id', CO).order('created_at'));
   const qp = new URLSearchParams(location.search).get('program');
-  if (!isAll() && !S.programs.some((p) => p.id === S.programId)) S.programId = (S.programs.find((p) => p.id === qp) || S.programs[0])?.id || null;
+  // An open program is the default; a closed one is only ever picked on purpose.
+  if (!isAll() && !S.programs.some((p) => p.id === S.programId)) S.programId = (S.programs.find((p) => p.id === qp) || openPrograms()[0] || S.programs[0])?.id || null;
+  const opt = (p) => `<option value="${p.id}"${p.id === S.programId ? ' selected' : ''}>${esc(p.name)} · ${esc(p.status)}</option>`;
+  const closed = S.programs.filter((p) => p.status === 'closed');
   $('programSel').innerHTML = S.programs.length
     ? (S.programs.length > 1 ? `<option value="${ALL}"${isAll() ? ' selected' : ''}>All programs</option>` : '')
-      + S.programs.map((p) => `<option value="${p.id}"${p.id === S.programId ? ' selected' : ''}>${esc(p.name)} · ${esc(p.status)}</option>`).join('')
+      + openPrograms().map(opt).join('')
+      + (closed.length ? `<optgroup label="Closed">${closed.map(opt).join('')}</optgroup>` : '')
     : '<option value="">No programs yet</option>';
   $('btnNewProgram').hidden = !MANAGE;
 }
@@ -813,7 +818,8 @@ function ctxProgram(ds) {
 // A box with nothing in it is not drawn (Blake, 2026-11-17: "a lot of shit
 // to look at"). A tab left with nothing says so once (see render()).
 const EMPTY_ONLY = /^\s*<div class="bcn-empty">[^<]*<\/div>\s*$/;
-const card = (title, body, meta = '', extraClass = '') => (EMPTY_ONLY.test(body) ? '' : `<div class="bcn-card${extraClass ? ` ${extraClass}` : ''}"><div class="bcn-card-header"><h2>${esc(title)}</h2>${meta ? `<span class="bcn-card-meta">${meta}</span>` : ''}</div><div class="bcn-card-body">${body}</div></div>`);
+// `icon` is trusted markup (a source's logo, e.g. shopifyMark()) drawn before the title.
+const card = (title, body, meta = '', extraClass = '', icon = '') => (EMPTY_ONLY.test(body) ? '' : `<div class="bcn-card${extraClass ? ` ${extraClass}` : ''}"><div class="bcn-card-header"><h2>${icon}${esc(title)}</h2>${meta ? `<span class="bcn-card-meta">${meta}</span>` : ''}</div><div class="bcn-card-body">${body}</div></div>`);
 // An empty box can carry the one button that fills it (audit finding 12,
 // 2026-11-25). `go` is that button; a box with one is never dropped as empty,
 // which is the point of it.
@@ -931,6 +937,15 @@ document.addEventListener('error', (ev) => {
   box.classList.add('af-ctile-media--none');
   box.textContent = t.tagName === 'VIDEO' ? 'Video' : 'Photo';
 }, true);
+// An uploaded video's length comes from the file itself once the browser has
+// read its header; until then (or if it cannot) the badge stays hidden.
+document.addEventListener('loadedmetadata', (ev) => {
+  const t = ev.target;
+  if (t?.tagName !== 'VIDEO' || !t.classList?.contains('af-content-media')) return;
+  const badge = t.closest('.af-ctile-media')?.querySelector('.af-ctile-dur');
+  if (!badge || !Number.isFinite(t.duration) || t.duration <= 0) return;
+  badge.textContent = clockDuration(t.duration); badge.hidden = false;
+}, true);
 // Tiles or a list (table with the same photos). Remembered per viewer.
 // Lists by default: tiles take three times the height for the same rows
 // (Blake 2026-11-20, "tiles are way large"). The choice is still remembered.
@@ -960,13 +975,19 @@ const field = (label, inner) => `<div class="bcn-field-group"><label class="bcn-
 // The same, with the sentence that used to sit under the field on hover
 // instead. `label` is still text: only the hint is markup.
 const fieldTip = (label, tip, inner) => `<div class="bcn-field-group"><label class="bcn-label">${esc(label)}${info(tip)}</label>${inner}</div>`;
-const input = (id, attrs = '') => `<input class="bcn-field" id="${id}" ${attrs} />`;
+// No field on this page is a sign-in field, so nothing here should ever be
+// autofilled with the signed-in user's own name or email. NOFILL turns off the
+// browser's autofill and tells the password managers (1Password, LastPass,
+// Bitwarden, Dashlane) to skip the field, which otherwise re-fill it the moment
+// it is cleared or focused (Blake 2026-11-30).
+const NOFILL = 'autocomplete="off" autocorrect="off" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"';
+const input = (id, attrs = '') => `<input class="bcn-field" ${NOFILL} id="${id}" ${attrs} />`;
 const pill = (t, kind = '') => `<span class="bcn-pill${kind ? ` bcn-pill--${kind}` : ''}">${esc(t)}</span>`;
 // The explanation a line used to carry, on hover instead (Blake 2026-11-20:
 // shorter instructions, info hovers as needed). Never the only place
 // something important is said -- it is detail, not the instruction.
 const info = (text) => `<span class="af-info" tabindex="0" role="note" title="${esc(text)}" aria-label="${esc(text)}">i</span>`;
-const STATUS_TONE = { active: 'pos', approved: 'pos', signed_up: 'pos', marked_paid: 'pos', sent: 'accent', exported: 'accent', invited: 'accent', qualified: 'accent', under_review: 'accent', rejected: 'neg', suppressed: 'neg', terminated: 'neg', void: 'neg', bounced: 'neg', declined: 'neg' };
+const STATUS_TONE = { applied: 'accent', active: 'pos', approved: 'pos', signed_up: 'pos', marked_paid: 'pos', sent: 'accent', exported: 'accent', invited: 'accent', qualified: 'accent', under_review: 'accent', rejected: 'neg', suppressed: 'neg', terminated: 'neg', void: 'neg', bounced: 'neg', declined: 'neg' };
 const statusPill = (s) => pill(s, STATUS_TONE[s] || '');
 // A creator SILO found is not an approved anything yet: shortlisting them
 // only lines them up for a message (Blake 2026-11-20). The stored status is
@@ -1039,10 +1060,10 @@ const recSortRows = (rows, getters) => {
 // `actions` are buttons that belong to the whole list and stay in its header,
 // so a control like Export never hides at the bottom of a card (audit
 // finding 5).
-const surface = (title, body, meta = '', id = '', actions = '') => {
+const surface = (title, body, meta = '', id = '', actions = '', icon = '') => {
   if (EMPTY_ONLY.test(body) && !actions) return '';
   const idAttr = id ? ` id="${esc(id)}"` : '';
-  return `<section class="af-surface"${idAttr}><header class="af-surface-head"><h2>${esc(title)}</h2>${meta ? `<span class="af-muted">${esc(meta)}</span>` : ''}${actions ? `<div class="af-surface-acts">${actions}</div>` : ''}</header><div class="af-surface-body">${body}</div></section>`;
+  return `<section class="af-surface"${idAttr}><header class="af-surface-head"><h2>${icon}${esc(title)}</h2>${meta ? `<span class="af-muted">${esc(meta)}</span>` : ''}${actions ? `<div class="af-surface-acts">${actions}</div>` : ''}</header><div class="af-surface-body">${body}</div></section>`;
 };
 const val = (id) => ($(id)?.value ?? '').trim();
 const today = () => new Date().toISOString().slice(0, 10);
@@ -1267,16 +1288,32 @@ const custFiltersOn = (c, spec) => {
 };
 const custState = () => (S.cust ||= CUST_DEFAULTS());
 const SOCIAL_COLS = 'id, customer_key, status, match_basis, match_score, platform, handle, profile_url, followers, followers_approx, followers_quote, source_url, checked_at';
+// The decision on each find (review: shortlisted / not_fit / suppressed,
+// 20261125210000). Probed once: before that migration the column is not
+// there, and the page keeps working exactly as before, with no Shortlisted
+// or Archive tab.
+let custReview = null;
+async function reviewReady() {
+  if (custReview === null) {
+    try {
+      const r = await db.from('affiliate_customer_social').select('review').eq('company_entity_id', CO).limit(1);
+      custReview = !r.error;
+    } catch (_) { custReview = false; }
+  }
+  return custReview;
+}
+const socialCols = () => (custReview ? `${SOCIAL_COLS}, review` : SOCIAL_COLS);
 const SCAN_COLS = 'id, status, requested, checked, found, below, no_count, ambiguous, not_found, failed, min_followers, filters, error_message, started_at, heartbeat_at, finished_at';
 // The scan row and the page's result rows, read together. Fail-soft: either
 // read failing leaves the list as it was and hides only the scan bar.
 let scanTimer = null;
 async function loadSocial(c, keys) {
+  await reviewReady();
   const [scan, soc] = await Promise.all([
     db.from('affiliate_customer_scans').select(SCAN_COLS).eq('company_entity_id', CO)
       .order('started_at', { ascending: false }).limit(1),
     keys.length
-      ? db.from('affiliate_customer_social').select(SOCIAL_COLS).eq('company_entity_id', CO).in('customer_key', keys)
+      ? db.from('affiliate_customer_social').select(socialCols()).eq('company_entity_id', CO).in('customer_key', keys)
       : Promise.resolve({ data: [], error: null }),
   ]);
   if (scan.error || soc.error) { c.scanReady = false; c.scan = null; c.social = {}; return; }
@@ -1295,10 +1332,18 @@ async function loadSocial(c, keys) {
 // Over the bar splits by the match score: Likely (LIKELY_SCORE and up, or an
 // unscored older row with a second signal) or Check (everything else over the
 // bar). Only Likely counts toward the finds asked for.
-const HUNT_TIERS = { top: ['found'], check: ['found'], more: ['below', 'no_count'] };
+// Shortlisted and Archive (Blake 2026-11-25: "an archive style tab - so
+// lists don't just grow on working queues") hold the finds already decided:
+// added to a program, or Not a fit / Not them / Do not contact. The three
+// working tabs hold only the undecided.
+const HUNT_TIERS = { top: ['found'], check: ['found'], more: ['below', 'no_count'], shortlisted: [], archive: [] };
+const HUNT_DONE = ['shortlisted', 'archive'];
 function huntTier(q, tier) {
-  const t = HUNT_TIERS[tier] ? tier : 'top';
+  const t = HUNT_TIERS[tier] && (custReview || !HUNT_DONE.includes(tier)) ? tier : 'top';
+  if (t === 'shortlisted') return q.eq('review', 'shortlisted').neq('status', 'rejected');
+  if (t === 'archive') return q.or('status.eq.rejected,review.eq.not_fit,review.eq.suppressed');
   q = q.in('status', HUNT_TIERS[t]);
+  if (custReview) q = q.is('review', null);
   if (t === 'top') return q.gte('match_score', LIKELY_SCORE);
   // Unscored (older) rows are Check too, as the scan counts them.
   if (t === 'check') return q.or(`match_score.is.null,match_score.lt.${LIKELY_SCORE}`);
@@ -1314,7 +1359,7 @@ async function huntHidden() {
   // writes between two reads never repeats one; de-duplicated all the same.
   const byId = new Map();
   for (let after = null; ;) {
-    let q = db.from('affiliate_customer_social').select('id, customer_key, status, match_score')
+    let q = db.from('affiliate_customer_social').select(custReview ? 'id, customer_key, status, match_score, review' : 'id, customer_key, status, match_score')
       .eq('company_entity_id', CO).in('status', ['found', 'below', 'no_count']);
     if (after !== null) q = q.gt('id', after);
     const { data: page, error } = await q.order('id', { ascending: true }).limit(1000);
@@ -1338,16 +1383,20 @@ async function huntHidden() {
 // Reads only; returns null when the scan tables are not there yet (a
 // database before the migration), so the caller falls back to the full list.
 async function readHunt(tier) {
+  await reviewReady();
   const finds = (t) => huntTier(db.from('affiliate_customer_social').select('customer_key', { count: 'exact', head: true })
     .eq('company_entity_id', CO), t);
-  const [scan, top, check, more, hits] = await Promise.all([
+  const none = Promise.resolve({ count: null, error: null });
+  const [scan, top, check, more, listed, archived, hits] = await Promise.all([
     db.from('affiliate_customer_scans').select(SCAN_COLS).eq('company_entity_id', CO)
       .order('started_at', { ascending: false }).limit(1),
     finds('top'),
     finds('check'),
     finds('more'),
+    custReview ? finds('shortlisted') : none,
+    custReview ? finds('archive') : none,
     // Likely finds most-sure first; the rest biggest first.
-    huntTier(db.from('affiliate_customer_social').select(SOCIAL_COLS).eq('company_entity_id', CO), tier)
+    huntTier(db.from('affiliate_customer_social').select(socialCols()).eq('company_entity_id', CO), tier)
       .order(tier === 'top' ? 'match_score' : 'followers', { ascending: false, nullsFirst: false })
       .order('followers', { ascending: false, nullsFirst: false }).order('checked_at', { ascending: false }).limit(HUNT_LIMIT),
   ]);
@@ -1379,8 +1428,15 @@ async function readHunt(tier) {
     scan: sc, rows, recent,
     social: Object.fromEntries((hits.data || []).map((r) => [r.customer_key, r])),
     // NULL means the count did not come back, never zero.
-    counts: huntCounts({ top: top.count ?? null, check: check.count ?? null, more: more.count ?? null }, hidden),
+    counts: huntCounts({ top: top.count ?? null, check: check.count ?? null, more: more.count ?? null, shortlisted: listed.count ?? null, archive: archived.count ?? null }, hidden),
   };
+}
+// One decision on many finds (affiliate_customer_social_review), in parts
+// the function accepts. Returns how many rows changed.
+async function markCustomers(keys, review) {
+  let n = 0;
+  for (const part of chunk(keys, 500)) n += Number(must(await db.rpc('affiliate_customer_social_review', { p_keys: part, p_review: review })) || 0);
+  return n;
 }
 function applyHunt(c, h) {
   c.scanReady = true; c.scan = h.scan; c.social = h.social; c.rows = h.rows; c.total = h.rows.length; c.hunt = h;
@@ -1537,13 +1593,32 @@ function customerProgramsPill(x) {
     }
     progsByEmail = { rows, map };
   }
-  const ids = progsByEmail.map.get(e) || [];
+  const all = progsByEmail.map.get(e) || [];
+  const open = all.filter((id) => S.programs.find((y) => y.id === id)?.status !== 'closed');
+  const ids = open.length ? open : all;
   return ids.length ? ` ${pill(`In ${ids.map(progName).join(', ')}`, '')}` : '';
 }
-function custAddButtons() {
+// One bulk bar for every customer list (Blake 2026-11-25: "shouldn't all
+// customers bulk actions be same as find creators, or discovery"): Shortlist,
+// Add to program, Not a fit, Not them, Do not contact. Archive offers Restore.
+function custBulkBar(c, tier) {
+  const n = c.sel.size;
+  if (!MANAGE || !n) return '';
+  const acts = tier === 'archive'
+    ? `${btn('Restore', 'cust-review', { s: '' }, 'primary', { title: 'Back to the working lists. Only Not a fit can be restored here; Do not contact is undone on the do-not-contact list.' })}`
+    : `${tier === 'shortlisted' ? custAddButtons('add') : custAddButtons()}${custReview ? btn('Not a fit', 'cust-review', { s: 'not_fit' }) : ''}${btn('Not them', 'cust-bulk-notthem', {}, 'surface', { title: 'The account found is somebody else. They are not searched again.' })}${btn('Do not contact', 'cust-dnc', {}, 'surface', { confirm: true })}`;
+  return `<div class="af-row af-bulk"><span class="af-mono">${num(n)} selected</span>${acts}${btn('Clear', 'cust-select-none')}</div>`;
+}
+// Shortlist puts the ticked finds into a program's outreach (a prospect row
+// and a drafted message), as Shortlist does on Discovery. With several open
+// programs it is Shortlist into the first and Add to each of the others.
+// `mode` 'add' (on Shortlisted) offers only the Add to buttons.
+function custAddButtons(mode = '') {
   const list = openPrograms();
-  if (list.length <= 1) return list.length ? btn('Add to outreach', 'cust-add', { pg: list[0].id }, 'primary') : '';
-  return list.map((y, i) => btn(`Add to ${y.name}`, 'cust-add', { pg: y.id }, i === 0 ? 'primary' : 'surface')).join('');
+  if (!list.length) return '';
+  const first = mode === 'add' ? [] : [btn('Shortlist', 'cust-add', { pg: list[0].id }, 'primary', { title: `Adds them to ${list[0].name} and drafts their message` })];
+  const rest = (mode === 'add' ? list : list.slice(1)).map((y) => btn(`Add to ${y.name}`, 'cust-add', { pg: y.id }));
+  return [...first, ...(list.length > 1 || mode === 'add' ? rest : [])].join('');
 }
 // The Hunt view: the slice to hunt, a live module while it runs, then only
 // the people it brought back.
@@ -1574,28 +1649,43 @@ function huntBody({ c, spec, filters, running, socialCell, consentCell, pickable
       </div>`
     : '';
   const counts = c.hunt?.counts || {};
-  const tiers = subtabs('Finds', [['top', `Likely · ${bar}+`, counts.top], ['check', `Check · ${bar}+`, counts.check], ['more', 'Under the bar', counts.more]], 'cust-hunt-tier', c.huntTier);
+  const tierList = [['top', `Likely · ${bar}+`, counts.top], ['check', `Check · ${bar}+`, counts.check], ['more', 'Under the bar', counts.more]];
+  if (custReview) tierList.push(['shortlisted', 'Shortlisted', counts.shortlisted], ['archive', 'Archive', counts.archive]);
+  const tiers = subtabs('Finds', tierList, 'cust-hunt-tier', c.huntTier);
+  // Sort by a column header, as on Discovery: numbers biggest first, words A to Z.
+  const SORT = {
+    customer: (x) => (customerDisplayName(x) || x.email_lc || '').toLowerCase(),
+    match: (x) => { const r = c.social[x.customer_key]; return r?.match_score ?? -1; },
+    followers: (x) => Number(c.social[x.customer_key]?.followers ?? -1),
+    orders: (x) => Number(x.order_count || 0),
+    spend: (x) => Number(x.lifetime_spend || 0),
+    last: (x) => String(x.last_order_at || ''),
+  };
+  const hs = c.hSort;
+  const shown = hs && SORT[hs.k]
+    ? [...c.rows].sort((a, b) => { const x = SORT[hs.k](a); const y = SORT[hs.k](b); return (x < y ? -1 : x > y ? 1 : 0) * hs.dir; })
+    : c.rows;
+  const allPicked = MANAGE && !!shown.length && shown.every((x) => c.sel.has(x.customer_key));
   const list = table([
-    ...(MANAGE ? [{ h: '', f: (x) => (pickable(x)
-      ? `<input type="checkbox" class="af-pick" data-act="cust-pick" data-k="${esc(x.customer_key)}" aria-label="Select ${esc(customerDisplayName(x) || x.email_lc)}"${c.sel.has(x.customer_key) ? ' checked' : ''} />`
-      : '')}] : []),
-    { left: true, h: 'Customer', f: (x) => `${esc(customerDisplayName(x) || '—')}${customerProgramsPill(x)}<div class="af-muted">${esc([x.email_lc, noPath(x)].filter(Boolean).join(' · ') || '—')}</div>` },
-    { left: true, h: 'Account', f: socialCell },
+    // Every find can be ticked: Not a fit, Not them and Do not contact need
+    // no way to reach them. Adding to a program still skips anyone it cannot
+    // reach, and says how many.
+    ...(MANAGE ? [{ hHtml: allPicked
+      ? '<input type="checkbox" class="af-pick" data-act="cust-select-none" aria-label="Clear selection" checked />'
+      : `<input type="checkbox" class="af-pick" data-act="cust-select-all" data-all="1" aria-label="Select all ${num(shown.length)}" />`,
+    h: '', f: (x) => `<input type="checkbox" class="af-pick" data-act="cust-pick" data-k="${esc(x.customer_key)}" aria-label="Select ${esc(customerDisplayName(x) || x.email_lc)}"${c.sel.has(x.customer_key) ? ' checked' : ''} />` }] : []),
+    { left: true, h: 'Customer', sort: 'customer', f: (x) => `${esc(customerDisplayName(x) || '—')}${customerProgramsPill(x)}<div class="af-muted">${esc([x.email_lc, noPath(x)].filter(Boolean).join(' · ') || '—')}</div>` },
+    { left: true, h: 'Account', sort: 'match', f: socialCell },
     // Everyone found is listed; this tag decides email or DM.
     { left: true, h: 'Status', f: consentCell },
-    { num: true, h: 'Orders', f: (x) => num(x.order_count) },
-    { num: true, h: 'Lifetime spend', f: (x) => custMoney(x.lifetime_spend) },
-    { h: 'Last order', f: (x) => fmtDate(x.last_order_at) },
-  ], c.rows, c.loading ? 'Loading…' : (c.huntTier === 'top'
+    { num: true, h: 'Orders', sort: 'orders', f: (x) => num(x.order_count) },
+    { num: true, h: 'Lifetime spend', sort: 'spend', f: (x) => custMoney(x.lifetime_spend) },
+    { h: 'Last order', sort: 'last', f: (x) => fmtDate(x.last_order_at) },
+  ], shown, c.loading ? 'Loading…' : (c.huntTier === 'top'
     ? (running ? 'Nobody over the bar yet. Finds appear here as they come back.' : 'Nobody over the bar yet. Press Find to check more customers.')
-    : 'Nobody here yet.'));
-  const onPage = c.rows.filter((x) => pickable(x));
-  const bulk = MANAGE && onPage.length
-    ? `<div class="af-row af-bulk">
-        ${btn(`Select all ${onPage.length}`, 'cust-select-all')}
-        ${c.sel.size ? `<span class="af-mono">${num(c.sel.size)} selected</span>${custAddButtons()}${btn('Clear', 'cust-select-none')}` : ''}
-      </div>`
-    : '';
+    : c.huntTier === 'archive' ? 'Nothing archived. Not a fit, Not them and Do not contact land here.'
+      : c.huntTier === 'shortlisted' ? 'Nobody shortlisted yet. Tick finds and press Shortlist.' : 'Nobody here yet.'), { act: 'cust-hsort', k: hs?.k || '', dir: hs?.dir || -1 });
+  const bulk = custBulkBar(c, c.huntTier);
   const more = c.total != null && (counts[c.huntTier] ?? counts.top) > c.total
     ? `<p class="af-muted">Showing the top ${num(c.total)}.</p>` : '';
   return `${c.error ? `<div class="bcn-status bcn-status--neg">${esc(c.error)}</div>` : ''}
@@ -1650,9 +1740,10 @@ function renderCustomers() {
     const r = c.social[row.customer_key];
     // The tier and why, on every find a profile was chosen for: "Likely" only
     // with a second signal, otherwise "Name match" to check by eye.
-    const tierPill = v.trust ? `${pill(v.pill, v.trust === 'likely' ? 'pos' : 'warn')} ` : '';
+    const tierPill = v.trust ? `<span class="bcn-pill bcn-pill--${v.trust === 'likely' ? 'pos' : 'warn'} af-score-pill" title="${esc(v.tip || v.why || '')}">${esc(v.pill)}</span> ` : '';
     const title = [v.why, v.quote].filter(Boolean).join(' · ');
-    const notThem = MANAGE && v.rejectable && r?.id ? ` ${btn('Not them', 'cust-social-reject', { id: r.id }, 'ghost')}` : '';
+    // A red x on the match (Blake 2026-11-25); the hover says what it does.
+    const notThem = MANAGE && v.rejectable && r?.id ? ` ${btn('✕', 'cust-social-reject', { id: r.id }, 'ghost', { title: 'Not them: remove this match. They are not searched again.', cls: 'af-x-btn' })}` : '';
     return `${tierPill}<span class="af-mono"${title ? ` title="${esc(title)}"` : ''}>${text}</span>${v.note ? ` <span class="af-muted">${esc(v.note)}</span>` : ''}${notThem}`;
   };
   const consentCell = (row) => {
@@ -1669,10 +1760,18 @@ function renderCustomers() {
   // instead of offering an action that would fail.
   const pickable = (x) => MANAGE && !!customerContactPath(x, c.social[x.customer_key], S.d?.suppressions || []);
   const noPath = (x) => customerNoPathReason(x, c.social[x.customer_key], S.d?.suppressions || []);
+  // As on Find creators: Select all is the header box and the bar is the
+  // same. Here somebody SILO cannot reach (no email and no account found, or
+  // on the do-not-contact list) still has no tick box, and the row says why.
+  const onPage = c.rows.filter((x) => pickable(x));
+  const allTicked = MANAGE && !!onPage.length && onPage.every((x) => c.sel.has(x.customer_key));
   const rows = table([
-    ...(MANAGE ? [{ h: '', f: (x) => (pickable(x)
+    ...(MANAGE ? [{ hHtml: !onPage.length ? '' : allTicked
+      ? '<input type="checkbox" class="af-pick" data-act="cust-select-none" aria-label="Clear selection" checked />'
+      : `<input type="checkbox" class="af-pick" data-act="cust-select-all" aria-label="Select all ${num(onPage.length)} on this page" />`,
+    h: '', f: (x) => (pickable(x)
       ? `<input type="checkbox" class="af-pick" data-act="cust-pick" data-k="${esc(x.customer_key)}" aria-label="Select ${esc(customerDisplayName(x) || x.email_lc)}"${c.sel.has(x.customer_key) ? ' checked' : ''} />`
-      : '')}] : []),
+      : '') }] : []),
     { left: true, h: 'Customer', f: (x) => `${esc(customerDisplayName(x) || '—')}${customerProgramsPill(x)}<div class="af-muted">${esc([x.email_lc, noPath(x)].filter(Boolean).join(' · ') || '—')}</div>` },
     { num: true, h: 'Orders', f: (x) => num(x.order_count) },
     { num: true, h: 'Lifetime spend', f: (x) => custMoney(x.lifetime_spend) },
@@ -1685,13 +1784,7 @@ function renderCustomers() {
   // customer, and the drafts wait on Outreach exactly like a creator's would
   // (Blake 2026-11-24: "no matter where they lead from discovery or customer
   // routes").
-  const onPage = c.rows.filter((x) => pickable(x));
-  const bulk = MANAGE && onPage.length
-    ? `<div class="af-row af-bulk">
-        ${btn(`Select all ${onPage.length} on this page`, 'cust-select-all')}
-        ${c.sel.size ? `<span class="af-mono">${num(c.sel.size)} selected</span>${custAddButtons()}${btn('Clear', 'cust-select-none')}` : ''}
-      </div>`
-    : '';
+  const bulk = custBulkBar(c, 'all');
   const pages = c.total === null ? null : Math.max(1, Math.ceil(c.total / CUSTOMER_PAGE_SIZE));
   const foot = pages && pages > 1
     ? `<div class="af-list-foot af-cust-pager">
@@ -1729,7 +1822,7 @@ function renderCustomers() {
     : '';
   const hunting = c.view === 'hunt' && c.scanReady;
   if (hunting) body.innerHTML = surface('Your customers', `${views}${huntBody({ c, spec, filters, running, socialCell, consentCell, pickable, noPath })}`,
-    c.hunt?.counts?.top == null ? '' : `${num(c.hunt.counts.top)} over the bar`, 'afCustomers');
+    c.hunt?.counts?.top == null ? '' : `${num(c.hunt.counts.top)} over the bar`, 'afCustomers', '', shopifyMark('af-head-mark'));
   else body.innerHTML = surface('Your customers',
     `${views}
      ${c.error ? `<div class="bcn-status bcn-status--neg">${esc(c.error)}</div>` : ''}
@@ -1740,7 +1833,7 @@ function renderCustomers() {
      ${bulk}
      ${rows}
      ${foot}`,
-    c.total === null ? '' : `${num(c.total)} match these filters`, 'afCustomers');
+    c.total === null ? '' : `${num(c.total)} match these filters`, 'afCustomers', '', shopifyMark('af-head-mark'));
   if (keepId) {
     const back = $(keepId);
     if (back) {
@@ -1893,7 +1986,7 @@ function dialogSpec() {
   // one again.
   if (S.contentOpen) {
     const x = (d.content || []).find((y) => y.id === S.contentOpen);
-    if (x) return { key: `post:${x.id}:${x.state}`, title: 'Post', body: contentOpenBody(x) };
+    if (x) return { key: `post:${x.id}:${x.state}:${x.offer_state || ''}:${x.offer_cents || ''}:${x.stats_at || ''}`, title: 'Post', body: contentOpenBody(x) };
   }
   const a = S.affTool ? d.affById[S.affTool.id] : null;
   if (a) {
@@ -1975,6 +2068,9 @@ function renderAllHome() {
       owed: sumBy(bal, (r) => Number(r.unclaimed_cents) > 0, (r) => r.unclaimed_cents),
     };
   });
+  // A closed program drops off the table once it owes nothing; the totals
+  // above still count everything it earned.
+  const progRows = perProg.filter((r) => r.p.status !== 'closed' || r.owed > 0);
   const tot = (k, cur) => perProg.filter((r) => r.p.currency === cur).reduce((n, r) => n + r[k], 0);
   const moneyLine = (k) => curs.map((c) => formatMoney(tot(k, c), c)).join(' · ') || formatMoney(0, 'USD');
   const k = (label, v) => `<div class="bcn-kpi"><div class="bcn-kpi-label">${esc(label)}</div><div class="bcn-kpi-value">${v}</div></div>`;
@@ -1989,7 +2085,7 @@ function renderAllHome() {
       { h: 'Earned', num: true, f: (r) => esc(formatMoney(r.earned, r.p.currency)) },
       { h: 'Owed', num: true, f: (r) => esc(formatMoney(r.owed, r.p.currency)) },
       { h: '', f: (r) => btn('Setup', 'pick-program', { id: r.p.id, t: 'program' }, 'surface') },
-    ], perProg, 'No programs yet.'), 'All time'),
+    ], progRows, 'No programs yet.'), 'All time'),
   ].join('');
 }
 // The same table on the company view of Program, where it is the program
@@ -2009,11 +2105,15 @@ function byProgramCard() {
       owed: bal.reduce((n, r) => n + (Number(r.unclaimed_cents) > 0 ? Number(r.unclaimed_cents) : 0), 0),
     };
   });
+  // A closed program stays only while it still owes money; the total line
+  // still counts everything every program did.
+  const allRows = rows.splice(0, rows.length);
+  rows.push(...allRows.filter((r) => r.p.status !== 'closed' || r.owed > 0));
   // A total line, only where every program is in the same currency: money is
   // summed per currency, never across.
   const curs = [...new Set(S.programs.map((x) => (x.currency || 'USD').toUpperCase()))];
-  const sum = (k) => rows.reduce((n, r) => n + Number(r[k] || 0), 0);
-  const all = curs.length === 1 && rows.length > 1
+  const sum = (k) => allRows.reduce((n, r) => n + Number(r[k] || 0), 0);
+  const all = curs.length === 1 && allRows.length > 1
     ? [{ total: true, p: { name: 'All programs', currency: curs[0] }, people: sum('people'), orders: sum('orders'), sales: sum('sales'), owed: sum('owed') }]
     : [];
   return card('By program', table([
@@ -2187,7 +2287,7 @@ const storesCard = (p, dis) => {
   // answer whether or not the list was opened.
   return card('Stores', setRow('Counts orders from', `<div class="af-chips-tog">${shown.map(chip).join('')}${
     hidden.length ? `<button type="button" class="af-chip-tog af-chip-more" data-act="stores-all">+${num(hidden.length)} more</button>` : ''}</div>${
-    hidden.length ? `<div class="af-chips-off">${hidden.map(chip).join('')}</div>` : ''}`));
+    hidden.length ? `<div class="af-chips-off">${hidden.map(chip).join('')}</div>` : ''}`), '', '', shopifyMark('af-head-mark'));
 };
 const hasOutreachMessage = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'outreach_body'));
 // Setup is a settings page, not a form (Blake, 2026-11-13: "looks like 98
@@ -2206,7 +2306,7 @@ const setRow = (label, control, id = '') => `<div class="af-set-row"${id ? ` id=
 // form reads, and a press sets it and announces the change.
 const seg = (id, options, cur, dis) => `<div class="af-seg" role="radiogroup" data-seg-for="${id}">${options.map(([v, label]) => `<button type="button" class="af-seg-btn${String(cur ?? '') === String(v) ? ' is-on' : ''}" role="radio" aria-checked="${String(cur ?? '') === String(v)}" data-seg="${id}" data-v="${esc(v)}" ${dis}>${esc(label)}</button>`).join('')}</div><input type="hidden" id="${id}" value="${esc(cur ?? '')}" />`;
 const PLATFORM_NAMES = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', twitch: 'Twitch', x: 'X', pinterest: 'Pinterest', blog: 'Blog', web: 'Web' };
-const setInput = (id, attrs = '') => `<input class="bcn-field af-set-input" id="${id}" ${attrs} />`;
+const setInput = (id, attrs = '') => `<input class="bcn-field af-set-input" ${NOFILL} id="${id}" ${attrs} />`;
 function syncCommissionFields() {
   const kind = $('pKind')?.value;
   const pct = $('rowPct'); const fix = $('rowFixed');
@@ -2257,6 +2357,11 @@ function renderProgram(isNew = S.creating) {
     setRow('Countries', setInput('pGeo', `${dis} value="${esc((p.geographies || []).join(', '))}" placeholder="US, CA"`)),
     setRow('Platforms', `<div class="af-chips-tog">${plats.map((x) => `<button type="button" class="af-chip-tog pPlat${(p.platforms || []).includes(x) ? ' is-on' : ''}" data-plat="${x}" aria-pressed="${(p.platforms || []).includes(x)}" ${dis}>${esc(PLATFORM_NAMES[x] || x)}</button>`).join('')}</div>`),
   ].join(''));
+  // Automatic searches are set per company on Billing, not per program
+  // (Blake 2026-11-25: "in setup -- instruct/ link to billing ... for auto
+  // discovery search etc."). Setup says where, rather than repeating them.
+  const auto = isNew ? '' : card('Automatic searches', `<p class="af-muted">Nightly Find on your customers, nightly Discovery of new creators and the monthly spending limit are set once for the whole company, in Workspace Settings under Billing. Everything Affiliate Studio does is one line on your bill there.</p>
+    <div class="af-row"><a class="bcn-btn bcn-btn--primary" href="../billing.html#studioCard">Open Billing settings</a></div>`);
   // The message to creators is prepped on Comms now (Blake, 2026-11-17).
   const message = '';
   // The agreement: written terms, a PDF the brand uploads (20261119010000),
@@ -2280,7 +2385,7 @@ function renderProgram(isNew = S.creating) {
   const saved = !isNew && MANAGE ? '<span class="af-set-saved" id="setSaved" aria-live="polite"></span>' : '';
   $('programBody').innerHTML = `<div class="af-settings">${saved}
     <div class="af-settings-col">${program}${storesCard(p, dis)}${pay}${seeding}${codes}${create}</div>
-    <div class="af-settings-col">${recruit}${message}${terms}${access}</div></div>`;
+    <div class="af-settings-col">${recruit}${auto}${message}${terms}${access}</div></div>`;
   syncCommissionFields();
 }
 
@@ -2324,6 +2429,11 @@ document.addEventListener('change', (ev) => {
   c.page = 0;
   clearTimeout(custTimer);
   custTimer = setTimeout(() => loadCustomers(true), 250);
+});
+// Posts from affiliates: sort by newest, views or engagement.
+document.addEventListener('change', (ev) => {
+  if (ev.target.id !== 'contentSort') return;
+  S.contentSort = ev.target.value; render();
 });
 // "From search" picks out one search's results on the prospect list.
 document.addEventListener('change', (ev) => {
@@ -2414,7 +2524,11 @@ function readProgramForm() {
 // ── Prospects ────────────────────────────────────────────────────────────
 // The Discovery filters. Applications wait on Outreach > Inbound (Blake,
 // 2026-11-17), not under To review.
-const PROSPECT_GROUPS = { new: ['new', 'qualified'], approved: ['approved', 'invited', 'signed_up'], all: null };
+// Archive holds Not a fit and Do not contact (Blake 2026-11-25), so the
+// working filters only grow with open work. Somebody who signed up is an
+// affiliate now and lives on Affiliates, not anywhere in Discovery.
+const PROSPECT_GROUPS = { new: ['new', 'qualified'], approved: ['approved', 'invited'], archive: ['rejected', 'suppressed'], all: ['new', 'qualified', 'approved', 'invited', 'rejected', 'suppressed'] };
+const PROSPECT_OPEN = ['new', 'qualified', 'approved', 'invited'];
 const prospectInGroup = (x, g) => (!PROSPECT_GROUPS[g] || PROSPECT_GROUPS[g].includes(x.status)) && !(g === 'new' && x.source === 'applied');
 // A bulk press on people becomes their program rows: each row in the filter
 // on screen, or every row for Do not contact (which is company-wide anyway).
@@ -2460,18 +2574,24 @@ function renderProspects() {
   // platform, program, has an email, follower floor. The status chips below
   // count what these leave.
   const F = (S.dFilt ||= { plat: '', prog: '', email: false, minF: 0 });
-  const allPeople = groupPeople(d.prospects, d.suppressions);
+  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));
   const followersOf = (g) => Math.max(0, ...g.rows.map((x) => Number(followersFrom(x.evidence)?.count) || 0));
   const engagementOf = (g) => { const r = g.rows.map((x) => creatorStats(x.evidence)?.rate).filter((v) => v != null); return r.length ? Math.max(...r) : null; };
   const emailOf = (g) => g.rows.map((x) => x.contact_email).find(Boolean) || '';
   const plats = [...new Set(allPeople.flatMap((g) => g.rows.map((x) => x.platform)).filter(Boolean))].sort();
   if (F.plat && !plats.includes(F.plat)) F.plat = '';
-  if (F.prog && !S.programs.some((y) => y.id === F.prog)) F.prog = '';
+  if (F.prog && !openPrograms().some((y) => y.id === F.prog)) F.prog = '';
   const people = allPeople.filter((g) => (!F.plat || g.rows.some((x) => x.platform === F.plat))
     && (!F.prog || g.programIds.includes(F.prog))
     && (!F.email || !!emailOf(g))
     && (!F.minF || followersOf(g) >= F.minF));
-  const inGroup = (g, f) => g.rows.some((x) => prospectInGroup(x, f));
+  // A person is archived only when none of their programs still has them in
+  // open work; Do not contact archives the whole person, company-wide.
+  const inGroup = (g, f) => {
+    if (g.suppressed) return f === 'archive' || f === 'all';
+    if (f === 'archive') return g.rows.some((x) => prospectInGroup(x, f)) && !g.rows.some((x) => PROSPECT_OPEN.includes(x.status));
+    return g.rows.some((x) => prospectInGroup(x, f));
+  };
   // The search a prospect came from, so one search's results can be picked out.
   const fromQuery = (x) => String(x.evidence?.last_seen_query || x.evidence?.query || '').trim();
   const queries = [...new Set(people.filter((g) => inGroup(g, filter)).flatMap((g) => g.rows.map(fromQuery)).filter(Boolean))].slice(0, 30);
@@ -2523,7 +2643,8 @@ function renderProspects() {
   // "Add to program…" moved off the row and into More (Blake 2026-11-25): it
   // is still one menu per person, just not one open on every row.
   const actions = (g) => (g.suppressed ? '' : rowActions(shownRow(g), g));
-  const headPill = (g) => prospectPill(g.suppressed ? 'suppressed' : shownRow(g).status);
+  // An application not yet decided reads "applied", the ladder's second step.
+const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppressed ? 'suppressed' : r.source === 'applied' && ['new', 'qualified'].includes(r.status) ? 'applied' : r.status); };
   const programsOf = (g) => [...new Set(g.rows.map((x) => progName(x.program_id)))].filter(Boolean).join(', ');
   const who = (x) => {
     const link = x.profile_url ? ext(x.profile_url, x.display_name || x.handle || x.profile_url) : esc(x.display_name || x.handle);
@@ -2547,7 +2668,7 @@ function renderProspects() {
   const researching = S.watching && d.runs.some((r) => r.id === S.watching);
   // "Approved" read as a decision about the person; at this point it only
   // means they are lined up for outreach (Blake 2026-11-20).
-  const filters = [['new', 'To review'], ['approved', 'Shortlisted'], ['all', 'All']];
+  const filters = [['new', 'To review'], ['approved', 'Shortlisted'], ['archive', 'Archive'], ['all', 'All']];
   const runs = d.runs.slice(0, 10);
   const prospectCard = (g) => {
     const x = g.x;
@@ -2580,7 +2701,7 @@ function renderProspects() {
       <div class="af-kv-line"><span class="bcn-num">${followersVal}</span> followers · <span class="bcn-num">${pct}</span> engagement</div>
       ${facts.length ? `<div class="af-muted af-catalog-facts">${facts.join(' · ')}</div>` : ''}
       <div class="af-muted">${sourceLine(x)}</div>
-      ${S.programs.length > 1 ? `<div class="af-kv-line"><span class="af-muted">Program</span> ${esc(programsOf(g))}</div>` : ''}
+      ${openPrograms().length > 1 ? `<div class="af-kv-line"><span class="af-muted">Program</span> ${esc(programsOf(g))}</div>` : ''}
       <footer class="af-item-foot af-catalog-foot">${actions(g)}</footer>
     </article>`;
   };
@@ -2589,7 +2710,7 @@ function renderProspects() {
   const anyFilter = F.plat || F.prog || F.email || F.minF;
   const dFilterRow = `<div class="af-dfilters">${[
     plats.length > 1 ? seg('Platform', 'plat', [['', 'All'], ...plats.map((x) => [x, PLATFORM_NAMES[x] || x])]) : '',
-    S.programs.length > 1 ? seg('Program', 'prog', [['', 'All'], ...S.programs.map((y) => [y.id, y.name])]) : '',
+    openPrograms().length > 1 ? seg('Program', 'prog', [['', 'All'], ...openPrograms().map((y) => [y.id, y.name])]) : '',
     seg('Email', 'email', [[false, 'Any'], [true, 'Has email']]),
     seg('Followers', 'minF', [[0, 'Any'], [1000, '1k+'], [10000, '10k+'], [100000, '100k+']]),
     anyFilter ? btn('Clear filters', 'd-filter-clear', {}, 'ghost') : '',
@@ -2633,7 +2754,7 @@ function renderProspects() {
     findRow}${filtOpen ? `<div class="af-panelette">${dFilterRow}</div>` : ''}`;
   // The program a row is in is worth a column only when the rows differ; one
   // program repeated down every row says nothing.
-  const showProgramCol = S.programs.length > 1 && new Set(list.map((g) => programsOf(g))).size > 1;
+  const showProgramCol = openPrograms().length > 1 && new Set(list.map((g) => programsOf(g))).size > 1;
   // Everything this row tells you about the person, in one cell: their state
   // when it is not already the filter you are in, whether they have bought
   // from you, how engaged their audience is, and their email if we have one.
@@ -2652,7 +2773,7 @@ function renderProspects() {
   $('prospectsBody').innerHTML = [
     surface('Creators', `${ctlRow}
       ${MANAGE && S.sel.size ? `<div class="af-row af-bulk">
-        <span class="af-mono">${num(S.sel.size)} selected</span>${btn('Shortlist', 'prospect-bulk', { s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-bulk', { s: 'rejected' })}${S.programs.length > 1 && !d.supUnknown ? openPrograms().map((y) => btn(`Add to ${y.name}`, 'prospect-bulk-assign', { to: y.id })).join('') : ''}${btn('Do not contact', 'prospect-bulk', { s: 'suppressed' }, 'surface', { confirm: true })}${btn('Clear', 'prospect-select-none')}
+        <span class="af-mono">${num(S.sel.size)} selected</span>${btn('Shortlist', 'prospect-bulk', { s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-bulk', { s: 'rejected' })}${openPrograms().length > 1 && !d.supUnknown ? openPrograms().map((y) => btn(`Add to ${y.name}`, 'prospect-bulk-assign', { to: y.id })).join('') : ''}${btn('Do not contact', 'prospect-bulk', { s: 'suppressed' }, 'surface', { confirm: true })}${btn('Clear', 'prospect-select-none')}
       </div>` : ''}
       ${S.view === 'list'
         ? table([
@@ -2673,7 +2794,7 @@ function renderProspects() {
       ${listFoot}
       <div id="signupOut"></div>`, `${list.length} in this view · ${people.length} people`, 'afCreatorsList'),
     more('Recruiting tools', [
-    card('Recent runs', itemList(runs, (r) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${S.programs.length > 1 ? `${esc(progName(r.program_id))} · ` : ''}${esc(r.query || '—')} ${r.dry_run ? pill('dry run') : pill(runKindLabel(r), 'accent')}</div><div class="af-muted">${fmtTime(r.started_at)} · ${statusPill(r.status)}</div><div class="af-kv-line">${num(r.prospects_new)} new · ${num(r.results_returned)} results · ${num(r.emails_found)} emails${r.error ? ` · ${esc(friendlySearchError(r.error))}` : ''}</div></div></article>`, 'Discovery has not run yet.')),
+    card('Recent runs', itemList(runs, (r) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${openPrograms().length > 1 ? `${esc(progName(r.program_id))} · ` : ''}${esc(r.query || '—')} ${r.dry_run ? pill('dry run') : pill(runKindLabel(r), 'accent')}</div><div class="af-muted">${fmtTime(r.started_at)} · ${statusPill(r.status)}</div><div class="af-kv-line">${num(r.prospects_new)} new · ${num(r.results_returned)} results · ${num(r.emails_found)} emails${r.error ? ` · ${esc(friendlySearchError(r.error))}` : ''}</div></div></article>`, 'Discovery has not run yet.')),
     card('Do-not-contact list', `
       ${itemList(d.suppressions, (s) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head"><span class="af-mono">${esc(s.value_normalized)}</span> ${pill(s.kind)}</div><div class="af-muted">${esc(s.reason)} · ${fmtDate(s.created_at)}</div></div><div class="af-item-foot">${MANAGE ? btn('Remove', 'suppression-remove', { id: s.id }, 'surface', { confirm: true }) : ''}</div></article>`, 'Nobody is on the list.')}
       <div class="af-row" style="margin-top:8px;">${field('Type', '<select class="bcn-field" id="supKind"><option>email</option><option>domain</option><option>handle</option><option value="profile_url">profile URL</option></select>')}${field('Value', input('supVal'))}${field('Reason', '<select class="bcn-field" id="supReason"><option value="opted_out">asked not to be contacted</option><option value="bounced">bounced</option><option value="complained">complained</option><option value="competitor">competitor</option><option value="do_not_contact">do not contact</option><option value="manual">other</option></select>')}${btn('Add', 'suppression-add')}</div>`),
@@ -2957,63 +3078,151 @@ async function contentDecide(ids, decision) {
   if (error) throw new Error(error.message.replace(/^affiliate_content_\w+:\s*/, ''));
   qsel('content').clear();
   const n = Number(data?.decided || 0); const skipped = Number(data?.skipped || 0); const paid = Number(data?.bonus_cents || 0);
-  const word = { approve: 'kept', use: 'paid', decline: 'marked not used' }[decision];
+  const word = { approve: 'kept', use: 'bought', decline: 'marked not used' }[decision];
   return `${num(n)} ${word}.${paid ? ` ${money(paid)} in bonuses added; it pays with the next payout.` : ''}${skipped ? ` ${num(skipped)} skipped (already decided).` : ''}`;
 }
 // "Submitted / approved / used" read as three decisions about the same post
 // (Blake 2026-11-20: "approved pending picked is a bit odd"). The states are
 // unchanged in the database; on screen they say what has happened to it.
-const CONTENT_PILL = { submitted: ['New', 'accent'], approved: ['Kept', 'accent'], used: ['Paid', 'pos'], declined: ['Not used', ''] };
-const CONTENT_FILTERS = [['new', 'New', ['submitted']], ['kept', 'Kept', ['approved']], ['paid', 'Paid', ['used']], ['no', 'Not used', ['declined']], ['all', 'All', null]];
+// A used post is one the brand bought (Blake 2026-11-25 mockup: "Purchased").
+const CONTENT_PILL = { submitted: ['New', 'accent'], approved: ['Kept', 'accent'], used: ['Purchased', 'pos'], declined: ['Not used', ''] };
+const CONTENT_FILTERS = [['new', 'New', ['submitted']], ['kept', 'Kept', ['approved']], ['paid', 'Purchased', ['used']], ['no', 'Not used', ['declined']], ['all', 'All', null]];
+const CONTENT_VIEW_KEY = 'silo_af_content_view';
+function readContentView() { try { return localStorage.getItem(CONTENT_VIEW_KEY) === 'list' ? 'list' : 'tiles'; } catch { return 'tiles'; } }
+// What one post is, for the tile: the file, the platform's own thumbnail for
+// a YouTube link, else the platform's name.
+function postMedia(x, big = false) {
+  const d = S.d;
+  const open = big ? '' : `data-act="content-open" data-id="${esc(x.id)}"`;
+  const tag = big ? 'div' : 'button';
+  const attrs = big ? '' : `type="button" ${open}`;
+  const st = postStats(x);
+  const dur = `<span class="af-ctile-dur af-mono"${st.seconds === null ? ' hidden' : ''}>${esc(clockDuration(st.seconds))}</span>`;
+  if (x.kind === 'link') {
+    const plat = postPlatform(x.link_url) || 'Link';
+    if (x.thumbnail_url) return `<${tag} class="af-ctile-media" ${attrs} aria-label="Open this post"><img class="af-content-media" src="${esc(x.thumbnail_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" /><span class="af-ctile-play" aria-hidden="true">▶</span>${dur}</${tag}>`;
+    return `<${tag} class="af-ctile-media af-ctile-media--none" ${attrs} aria-label="Open this post">${esc(plat)}</${tag}>`;
+  }
+  const u = d.contentUrl?.[x.storage_path];
+  const video = /^video\//.test(x.file_type || '');
+  if (!u) return `<${tag} class="af-ctile-media af-ctile-media--none" ${attrs} aria-label="Open this post">${video ? 'Video' : 'Photo'}</${tag}>`;
+  return `<${tag} class="af-ctile-media" ${attrs} aria-label="Open this ${video ? 'video' : 'photo'}">${video
+    ? `<video class="af-content-media" src="${esc(u)}#t=0.1" muted playsinline preload="metadata"></video><span class="af-ctile-play" aria-hidden="true">▶</span>${dur}`
+    : `<img class="af-content-media" src="${esc(u)}" alt="" loading="lazy" />`}</${tag}>`;
+}
+// Views and engagement only where SILO measured them; blank otherwise.
+function postNumbers(x) {
+  const st = postStats(x);
+  const parts = [st.views !== null ? `${compactCount(st.views)} views` : '', st.eng !== null ? `${(st.eng * 100).toFixed(1)}% eng.` : ''].filter(Boolean);
+  return parts.join(' · ');
+}
+const postWho = (x) => S.d.affById[x.affiliate_id];
+const postHandle = (a) => (a?.handle ? `@${String(a.handle).replace(/^@/, '')}` : '');
+// What the post can still have done to it, by the server's own rules.
+function postMoney(x) {
+  const p = prog(); const bonus = Number(p.content_bonus_cents || 0);
+  const live = ['submitted', 'approved'].includes(x.state);
+  return { bonus, live, canBuy: MANAGE && live && (!bonus || MONEY), canOffer: MANAGE && MONEY && live, open: offerOpen(x) };
+}
+function postStatePill(x) {
+  if (x.state === 'used' && x.bonus_cents) return pill(`✓ Purchased ${formatMoney(x.bonus_cents, x.currency)}`, 'pos');
+  if (offerOpen(x)) return pill(`Offered ${formatMoney(x.offer_cents, x.offer_currency)}`, 'warn');
+  const [label, tone] = CONTENT_PILL[x.state] || [x.state, ''];
+  return pill(label, tone);
+}
+function postButtons(x) {
+  const m = postMoney(x);
+  return [
+    m.canBuy && m.bonus ? btn(`Buy ${money(m.bonus)}`, 'content-decide', { id: x.id, k: 'use' }, 'primary', { confirm: true }) : '',
+    m.canOffer ? btn(m.open ? 'Change offer' : 'Offer', 'content-offer-open', { id: x.id }, 'ghost') : '',
+  ].join('');
+}
+// Numbers for the YouTube posts on screen, once per page load: the video's
+// own public counts, read by SILO with the official API. Fail-soft: no key,
+// no quota, no numbers.
+// Each post is asked about once per page load, by its own id, in batches of
+// 50 (the API's limit), so every unmeasured post the page holds gets a turn,
+// however many a program has, and no program can use up another's.
+const STATS_BATCH = 50;
+async function ensureContentStats() {
+  S.contentStatsAsked ||= new Set();
+  const want = (S.d?.content || []).filter((x) => postNeedsStats(x) && !S.contentStatsAsked.has(x.id)).map((x) => x.id);
+  if (!want.length) return;
+  want.forEach((id) => S.contentStatsAsked.add(id));
+  let updated = 0;
+  try {
+    for (let i = 0; i < want.length; i += STATS_BATCH) {
+      const out = await invoke('affiliate-research', { action: 'content_stats', ids: want.slice(i, i + STATS_BATCH) });
+      if (out?.unavailable) break;
+      updated += Number(out?.updated) || 0;
+    }
+  } catch { /* numbers are extra; the posts are the point */ }
+  if (!updated) return;
+  try {
+    const { data } = await db.from('affiliate_content_submissions').select('id, view_count, like_count, comment_count, duration_seconds, thumbnail_url, stats_at')
+      .eq('company_entity_id', CO).in('id', want);
+    const byId = new Map((data || []).map((r) => [r.id, r]));
+    S.d.content = S.d.content.map((x) => ({ ...x, ...(byId.get(x.id) || {}) }));
+    if (S.tab === 'share' && S.shareTab === 'content') render();
+  } catch { /* numbers are extra; the posts are the point */ }
+}
 function contentCard() {
   const d = S.d; const p = prog();
   if (!d.content) return '';
   const bonus = Number(p.content_bonus_cents || 0);
-  // The tile OPENS the post rather than leaving for a new tab: a hundred of
-  // these are reviewed in one sitting, and a tab per post is not a review
-  // (Blake 2026-11-23). The file itself is still one click away, inside.
-  const media = (x) => {
-    const open = `data-act="content-open" data-id="${esc(x.id)}"`;
-    if (x.kind === 'link') return `<button type="button" class="af-ctile-media af-ctile-media--none" ${open} aria-label="Open this post">Link</button>`;
-    const u = d.contentUrl?.[x.storage_path];
-    const video = /^video\//.test(x.file_type || '');
-    if (!u) return `<button type="button" class="af-ctile-media af-ctile-media--none" ${open} aria-label="Open this post">${video ? 'Video' : 'Photo'}</button>`;
-    return `<button type="button" class="af-ctile-media" ${open} aria-label="Open this ${video ? 'video' : 'photo'}">${video
-      ? `<video class="af-content-media" src="${esc(u)}#t=0.1" muted playsinline preload="metadata"></video>`
-      : `<img class="af-content-media" src="${esc(u)}" alt="" loading="lazy" />`}</button>`;
-  };
-  // One tile: the post, who sent it, where it stands. The caption and the link
-  // are in the opened view -- on a wall of a hundred they are noise.
+  // One tile: the post, who sent it, its numbers, where it stands. The
+  // caption and the link are in the opened view (Blake 2026-11-23); the tile
+  // OPENS the post rather than leaving for a new tab.
   const row = (x) => {
-    const [label, tone] = CONTENT_PILL[x.state] || [x.state, ''];
-    const a = d.affById[x.affiliate_id];
-    const paid = x.state === 'used' && x.bonus_cents ? `+${esc(formatMoney(x.bonus_cents, x.currency))}` : '';
-    return `<article class="af-ctile" role="listitem">${media(x)}
-      <div class="af-ctile-txt"><div class="af-ctile-who">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<span class="af-ctile-name">${esc(a?.display_name || '—')}</span></div>
-      <div class="af-ctile-foot">${pill(label, tone)}<span class="af-muted">${fmtDate(x.submitted_at)}${paid ? ` · ${paid}` : ''}</span></div></div></article>`;
+    const a = postWho(x);
+    const nums = postNumbers(x);
+    return `<article class="af-ctile" role="listitem">${postMedia(x)}
+      <div class="af-ctile-txt"><div class="af-ctile-who">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<span class="af-ctile-name">${esc(postHandle(a) || a?.display_name || '—')}</span></div>
+      <div class="af-ctile-nums af-mono">${nums ? esc(nums) : '&nbsp;'}</div>
+      <div class="af-ctile-foot">${postStatePill(x)}<span class="af-muted">${fmtDate(x.submitted_at)}</span></div>
+      ${(() => { const b = postButtons(x); return b ? `<div class="af-ctile-acts">${b}</div>` : ''; })()}</div></article>`;
   };
   const counts = Object.fromEntries(CONTENT_FILTERS.map(([k, , states]) => [k, states ? d.content.filter((x) => states.includes(x.state)).length : d.content.length]));
   // Open on whichever list has something waiting, so the first thing on
   // screen is the thing to do.
   const want = S.contentFilter || (counts.new ? 'new' : 'all');
   const states = (CONTENT_FILTERS.find(([k]) => k === want) || [])[2];
-  const list = states ? d.content.filter((x) => states.includes(x.state)) : d.content;
+  const sortK = S.contentSort || 'new';
+  const list = sortPosts(states ? d.content.filter((x) => states.includes(x.state)) : d.content, sortK);
   const chips = CONTENT_FILTERS.filter(([k]) => k === 'all' || counts[k])
     .map(([k, label]) => `<button type="button" class="bcn-btn af-filter-chip${k === want ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="content-filter" data-f="${k}">${esc(label)} <span class="af-mono">${num(counts[k])}</span></button>`).join('');
+  const sortSel = `<select class="bcn-field af-content-sort" id="contentSort" aria-label="Sort posts">${POST_SORTS.map(([k, l]) => `<option value="${k}"${k === sortK ? ' selected' : ''}>Sort: ${esc(l)}</option>`).join('')}</select>`;
+  const view = S.contentView || readContentView();
+  const viewTog = `<div class="af-view-toggle" role="group" aria-label="View">${[['tiles', 'Tiles'], ['list', 'List']].map(([v, label]) => `<button type="button" class="bcn-btn${view === v ? ' bcn-btn--primary' : ' bcn-btn--ghost'}" data-act="content-view" data-v="${v}" aria-pressed="${view === v}">${label}</button>`).join('')}</div>`;
   // Paying the bonus is a money decision: only payout approvers.
   const canUse = MANAGE && (!bonus || MONEY);
-  const payLabel = bonus ? `Pay ${money(bonus)} each` : 'Mark as used';
+  const payLabel = bonus ? `Buy ${money(bonus)} each` : 'Mark as used';
   // The same rule as one post's own buttons: on a list of declined posts the
-  // only thing the server will do is keep them, and a paid post is final.
+  // only thing the server will do is keep them, and a bought post is final.
   const acts = !MANAGE ? [] : [
     ...(canUse && !['paid', 'no'].includes(want) ? [[payLabel, 'q-content-use', 'primary', { confirm: bonus > 0 }]] : []),
     ...(['new', 'all', 'no'].includes(want) ? [[want === 'no' ? 'Keep after all' : 'Keep', 'q-content-ok']] : []),
     ...(!['paid', 'no'].includes(want) ? [['Not used', 'q-content-no']] : []),
   ];
-  const meta = bonus ? `A post you pay for earns ${money(bonus)}` : 'No bonus set for posts';
+  const emptyText = want === 'new' ? 'Nothing new. Affiliates post from their portal.' : 'Nothing here.';
+  const cols = [
+    { h: 'Post', f: (x) => `<span class="af-ctile af-ctile--row">${postMedia(x)}</span>` },
+    { h: 'Creator', left: true, f: (x) => { const a = postWho(x); return `<span class="af-ctile-who">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<span>${esc(a?.display_name || '—')}${postHandle(a) ? ` <span class="af-muted">${esc(postHandle(a))}</span>` : ''}</span></span>`; } },
+    { h: 'Views', num: true, f: (x) => { const v = postStats(x).views; return v === null ? '' : esc(compactCount(v)); } },
+    { h: 'Eng.', num: true, f: (x) => { const e = postStats(x).eng; return e === null ? '' : `${(e * 100).toFixed(1)}%`; } },
+    { h: 'Length', num: true, f: (x) => esc(clockDuration(postStats(x).seconds)) },
+    { h: 'Sent', f: (x) => fmtDate(x.submitted_at) },
+    { h: 'Status', f: (x) => postStatePill(x) },
+    { h: '', f: (x) => `<span class="af-row-acts">${postButtons(x)}${btn('Open', 'content-open', { id: x.id }, 'ghost')}</span>` },
+  ];
+  const body = view === 'list'
+    ? queueTable('content', shareCap(list), cols, acts, emptyText)
+    : queue('content', shareCap(list), row, acts, emptyText, { grid: true });
+  const meta = bonus ? `A post you buy earns ${money(bonus)}` : 'No set price for posts';
+  queueMicrotask(() => { ensureContentStats(); });
   return surface('Posts from affiliates', [
-    `<div class="af-filter-bar">${chips}${info('Affiliates share posts from their own portal. Keep the ones you like; paying one adds the bonus to their next payout.')}</div>`,
-    queue('content', shareCap(list), row, acts, want === 'new' ? 'Nothing new. Affiliates post from their portal.' : 'Nothing here.', { grid: true }),
+    `<div class="af-filter-bar">${chips}<span class="af-filter-gap"></span>${sortSel}${viewTog}${info('Affiliates share posts from their own portal. Buy one at the program price, or offer a price for one post: they accept in their portal and it pays with their next payout. Views come from YouTube for YouTube links; other posts have no numbers SILO can read, so they stay blank.')}</div>`,
+    body,
     shareMore(list.length),
   ].join(''), meta);
 }
@@ -3021,39 +3230,172 @@ function contentCard() {
 // that one post. The wall is for picking which one to open; this is where a
 // post is judged (Blake 2026-11-23).
 function contentOpenBody(x) {
-  const d = S.d; const p = prog();
-  const a = d.affById[x.affiliate_id];
-  const [label, tone] = CONTENT_PILL[x.state] || [x.state, ''];
-  const bonus = Number(p.content_bonus_cents || 0);
-  const canUse = MANAGE && (!bonus || MONEY);
+  const d = S.d;
+  const a = postWho(x);
+  const m = postMoney(x);
   const u = x.kind === 'link' ? null : d.contentUrl?.[x.storage_path];
   const video = /^video\//.test(x.file_type || '');
   const big = x.kind === 'link'
-    ? `<p>${ext(x.link_url, x.link_url)}</p>`
+    ? `${x.thumbnail_url ? `<div class="af-copen-media">${postMedia(x, true)}</div>` : ''}<p>${ext(x.link_url, x.link_url)}</p>`
     : u
       ? `<div class="af-copen-media">${video
           ? `<video src="${esc(u)}" controls playsinline preload="metadata"></video>`
           : `<img src="${esc(u)}" alt="" />`}</div>`
       : `<p class="af-muted">The ${video ? 'video' : 'photo'} could not be loaded. It is still on file.</p>`;
-  const paid = x.state === 'used' && x.bonus_cents ? ` · +${esc(formatMoney(x.bonus_cents, x.currency))}` : '';
   const act = (lbl, k, kind, opts) => btn(lbl, 'content-decide', { id: x.id, k }, kind, opts);
   // Only what the server will actually do to a post in THIS state
   // (affiliate_content_decide, 20261117050000): a declined post can only be
-  // kept, a paid one is final, and one still uploading is nobody's decision
-  // yet. Offering the rest made the button do nothing and say "1 skipped".
-  const live = ['submitted', 'approved'].includes(x.state);
+  // kept, a bought one is final, and one still uploading is nobody's
+  // decision yet. Offering the rest made the button do nothing.
   const acts = !MANAGE ? '' : [
-    ...(canUse && live ? [act(bonus ? `Pay ${money(bonus)}` : 'Mark as used', 'use', 'primary', { confirm: bonus > 0 })] : []),
+    ...(m.canBuy ? [act(m.bonus ? `Buy ${money(m.bonus)}` : 'Mark as used', 'use', 'primary', { confirm: m.bonus > 0 })] : []),
     ...(['submitted', 'declined'].includes(x.state) ? [act(x.state === 'declined' ? 'Keep after all' : 'Keep', 'approve')] : []),
-    ...(live ? [act('Not used', 'decline')] : []),
+    ...(m.live ? [act('Not used', 'decline')] : []),
   ].join('');
+  const cur = prog().currency || 'USD';
+  // An offer is a payment once accepted, so only payout approvers make one.
+  const offerBox = !m.canOffer ? '' : `<div class="af-offer-box" id="offerBox">
+      <div class="af-row">${field(m.open ? `Offer sent: ${formatMoney(x.offer_cents, x.offer_currency)}. Change it` : 'Offer a price for this post', `<div class="af-set-unit">${input('offerAmt', `inputmode="decimal" placeholder="350" value="${m.open ? esc(String(Number(x.offer_cents) / minorUnits(x.offer_currency))) : ''}"`)}<span>${esc(cur)}</span></div>`)}
+      ${btn(m.open ? 'Update offer' : 'Send offer', 'content-offer', { id: x.id }, 'primary')}${m.open ? btn('Withdraw', 'content-offer-withdraw', { id: x.id }, 'ghost') : ''}</div>
+      <p class="af-muted">${esc(a?.display_name || 'They')} accept${a?.display_name ? 's' : ''} or decline${a?.display_name ? 's' : ''} it in their portal. Nothing is owed until they accept; then it pays with their next payout. Keep, Not used or Buy on this post withdraws an open offer.</p></div>`;
+  const offerNote = x.offer_state === 'declined' ? `<p class="af-muted">They declined the ${esc(formatMoney(x.offer_cents, x.offer_currency))} offer.</p>`
+    : x.offer_state === 'accepted' ? `<p class="af-muted">They accepted the ${esc(formatMoney(x.offer_cents, x.offer_currency))} offer.</p>` : '';
+  const nums = postNumbers(x);
+  const st = postStats(x);
   return `${big}
-    <div class="af-ctile-who" style="margin-top:10px;">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<strong>${esc(a?.display_name || '—')}</strong>${pill(label, tone)}</div>
-    <div class="af-muted">${fmtDate(x.submitted_at)}${paid}</div>
+    <div class="af-ctile-who" style="margin-top:10px;">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<strong>${esc(a?.display_name || '—')}</strong>${postHandle(a) ? `<span class="af-muted">${esc(postHandle(a))}</span>` : ''}${postStatePill(x)}</div>
+    <div class="af-muted">${fmtDate(x.submitted_at)}${nums ? ` · <span class="af-mono">${esc(nums)}</span>` : ''}${st.seconds !== null ? ` · ${esc(clockDuration(st.seconds))}` : ''}${x.stats_source === 'youtube_api' && x.stats_at ? ` · from YouTube, ${fmtDate(x.stats_at)}` : ''}</div>
     ${x.caption ? `<p>${esc(x.caption)}</p>` : ''}
+    ${offerNote}${offerBox}
     ${u ? `<p class="af-muted">${ext(u, video ? 'Open the video on its own' : 'Open the photo on its own')}</p>` : ''}
     ${dlgFoot(`${acts}${btn('Close', 'dialog-close')}`)}`;
 }
+async function contentOffer(id, cents) {
+  const { data, error } = await db.rpc('affiliate_content_offer', { p_id: id, p_cents: cents });
+  if (error) throw new Error(error.message.replace(/^affiliate_content_\w+:\s*/, ''));
+  return data;
+}
+
+// ── Ask SILO, from Affiliate Studio (20261125230000) ──────────────────────
+// The same Ask SILO, asked with workflow 'affiliate_studio': it knows it is on
+// affiliates, reads this company's data under the asker's own RLS, and its
+// usage is billed on the Affiliate Studio line. The answer names people in a
+// silo-people block; each is looked up in what THIS page holds and shown as a
+// row with the page's own buttons. An id the page does not hold is dropped.
+// SILO suggests; every Shortlist / Not a fit / Do not contact is a press.
+const ASK = { history: [], busy: false, answer: null, people: [], sources: [], error: null, customers: {} };
+const ASK_WAIT_MS = 240000;
+async function askSilo(question) {
+  const { data: fresh } = await db.auth.getSession();
+  const token = fresh?.session?.access_token;
+  if (!token) throw new Error('Your sign-in has expired. Reload the page and sign in again.');
+  const requestId = crypto.randomUUID ? crypto.randomUUID() : null;
+  const history = [...ASK.history, { role: 'user', content: question }].slice(-8);
+  const started = Date.now();
+  const res = await fetch(`${cfg.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/silo-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ history, workflow: 'affiliate_studio', company_entity_id: CO, ...(requestId ? { request_id: requestId, async: true } : {}) }),
+  });
+  let body = await res.json().catch(() => ({}));
+  let status = Number(body?.http_status) || res.status;
+  // A long answer is committed to silo_chat_responses and collected by id
+  // (the asker's own row under RLS), as Ask SILO itself does.
+  if (res.status === 202 && body?.pending && requestId) {
+    let polls = 0; let got = null;
+    while (Date.now() - started < ASK_WAIT_MS) {
+      await new Promise((r) => setTimeout(r, polls < 10 ? 2000 : 4000));
+      polls += 1;
+      const { data, error } = await db.from('silo_chat_responses').select('http_status, response').eq('request_id', requestId).maybeSingle();
+      if (error) break;
+      if (data?.response) { got = data; break; }
+    }
+    if (!got) throw new Error('This is taking longer than expected. It may still finish; ask again in a minute.');
+    body = got.response; status = Number(got.http_status) || 200;
+  }
+  if (status < 200 || status >= 300 || body?.error) throw new Error(body?.error || `Ask SILO could not answer (${status}).`);
+  if (!body?.answer) throw new Error('No answer came back. Try again.');
+  return { history, body };
+}
+async function askRun() {
+  const q = val('askQ');
+  if (!q || ASK.busy) return;
+  ASK.busy = true; ASK.error = null; renderAsk();
+  try {
+    const { history, body } = await askSilo(q);
+    const parsed = parseSiloPeople(body.answer);
+    ASK.history = [...history, { role: 'assistant', content: body.answer }];
+    ASK.question = q; ASK.answer = parsed.text; ASK.people = parsed.people;
+    ASK.sources = askSources(body.queries_run);
+    // Customer finds are not all on the page: read just the ones named, as
+    // the asker, in the active company.
+    const keys = parsed.people.filter((x) => x.kind === 'customer').map((x) => x.id);
+    ASK.customers = {};
+    if (keys.length) {
+      const { data } = await db.from('affiliate_customer_social').select('customer_key, display_name, city, platform, handle, profile_url, followers, match_score, status, review')
+        .eq('company_entity_id', CO).in('customer_key', keys);
+      for (const r of data || []) ASK.customers[r.customer_key] = r;
+    }
+    const q2 = $('askQ'); if (q2) q2.value = '';
+  } catch (e) { ASK.error = friendly(e); }
+  finally { ASK.busy = false; renderAsk(); }
+}
+// One named person, from the page's own data, or null when it holds none.
+function askPerson(x) {
+  const d = S.d || {};
+  if (x.kind === 'affiliate') {
+    const a = d.affById?.[x.id]; if (!a) return null;
+    return { name: a.display_name || a.contact_email || 'Affiliate', sub: [postHandle(a), progName(a.program_id)].filter(Boolean).join(' · '), photo: affiliatePhotoUrl(a), email: a.contact_email,
+      tag: pill(a.status === 'active' ? 'Affiliate' : a.status, a.status === 'active' ? 'pos' : ''), acts: btn('···', 'aff-more', { id: a.id }, 'ghost', { title: 'More' }) };
+  }
+  if (x.kind === 'prospect') {
+    const p = d.prospectById?.[x.id]; if (!p) return null;
+    const open = ['new', 'qualified'].includes(p.status);
+    const off = p.status === 'suppressed';
+    return { name: p.display_name || p.handle || p.contact_email || 'Creator', sub: [p.handle, p.platform, p.followers ? `${compactCount(p.followers)} followers` : ''].filter(Boolean).join(' · '),
+      photo: prospectPhotoUrl(p.evidence), email: p.contact_email,
+      tag: pill(off ? 'Do not contact' : p.status === 'approved' || p.status === 'invited' ? 'Shortlisted' : open ? 'To review' : p.status, off ? 'neg' : open ? 'accent' : ''),
+      acts: !MANAGE || off ? '' : `${open ? `${btn('Shortlist', 'prospect-status', { id: p.id, s: 'approved', pg: p.program_id }, 'primary')}${btn('Not a fit', 'prospect-status', { id: p.id, s: 'rejected', pg: p.program_id }, 'ghost')}` : ''}${btn('···', 'prospect-more', { id: p.id }, 'ghost', { title: 'More' })}` };
+  }
+  const c = ASK.customers[x.id]; if (!c || c.status === 'rejected') return null;
+  const off = c.review === 'suppressed';
+  return { name: c.display_name || c.handle || 'Customer', sub: [c.handle, c.platform, c.followers ? `${compactCount(c.followers)} followers` : '', c.city].filter(Boolean).join(' · '), photo: null, email: null,
+    tag: pill(off ? 'Do not contact' : c.review === 'shortlisted' ? 'Shortlisted' : c.review === 'not_fit' ? 'Not a fit' : 'Customer', off ? 'neg' : 'accent'),
+    acts: !MANAGE || off ? '' : `${!c.review ? btn('Not a fit', 'ask-cust-notfit', { k: c.customer_key }, 'ghost') : ''}${btn('Open', 'ask-cust-open', { q: c.display_name || c.handle || '' }, 'ghost')}` };
+}
+// Light formatting for the answer: paragraphs, bullets and **bold**, all
+// escaped first. The answer is text from the model, never markup.
+function askText(t) {
+  const lines = esc(t).replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').split('\n');
+  let html = ''; let inList = false;
+  for (const l of lines) {
+    const li = /^\s*[-*•]\s+(.*)$/.exec(l);
+    if (li) { if (!inList) { html += '<ul>'; inList = true; } html += `<li>${li[1]}</li>`; continue; }
+    if (inList) { html += '</ul>'; inList = false; }
+    if (l.trim()) html += `<p>${l}</p>`;
+  }
+  return inList ? `${html}</ul>` : html;
+}
+function renderAsk() {
+  const el = $('askBody'); if (!el) return;
+  const rows = ASK.people.map((x) => ({ x, v: askPerson(x) })).filter((r) => r.v);
+  const dropped = ASK.people.length - rows.length;
+  const list = rows.length ? `<div class="af-ask-rows" role="list">${rows.map(({ x, v }) => `<div class="af-ask-row" role="listitem">
+      ${listThumb({ name: v.name, email: v.email }, v.photo)}
+      <div class="af-ask-who"><strong>${esc(v.name)}</strong>${v.sub ? `<span class="af-muted">${esc(v.sub)}</span>` : ''}${x.why ? `<span class="af-ask-why">${esc(x.why)}</span>` : ''}</div>
+      ${v.tag}<span class="af-row-acts">${v.acts}</span></div>`).join('')}</div>` : '';
+  el.innerHTML = [
+    ASK.busy ? '<p class="af-muted af-ask-busy">SILO is reading your data…</p>' : '',
+    ASK.error ? `<p class="bcn-status bcn-status--neg">${esc(ASK.error)}</p>` : '',
+    !ASK.busy && ASK.answer ? `<div class="af-ask-answer">${ASK.question ? `<p class="af-muted">${esc(ASK.question)}</p>` : ''}${askText(ASK.answer)}</div>${list}${
+      dropped ? `<p class="af-muted">${num(dropped)} named ${dropped === 1 ? 'person is' : 'people are'} not on this page, so ${dropped === 1 ? 'is' : 'are'} not shown.</p>` : ''}${
+      ASK.sources.length ? `<div class="af-ask-src"><span class="af-muted">Read</span>${ASK.sources.map((x) => pill(x)).join('')}</div>` : ''}
+      <div class="af-ask-foot"><span class="af-muted">SILO suggests; nothing is changed until you press a button.</span>${btn('Clear', 'ask-clear', {}, 'ghost')}</div>` : '',
+  ].join('');
+  el.hidden = !(ASK.busy || ASK.error || ASK.answer);
+  const go = $('askGo'); if (go) { go.disabled = ASK.busy; go.textContent = ASK.busy ? 'Asking…' : 'Ask'; }
+}
+$('askForm')?.addEventListener('submit', (ev) => { ev.preventDefault(); askRun(); });
 
 // The one store this program sells through: its own pick, else the company's
 // only store. Null means the company has several and the program has not said
@@ -3143,10 +3485,12 @@ function affStuck(a) {
     const code = liveCodeOf(a.id);
     if (a.status === 'terminated') return { sub: a.terms_accepted_at ? 'ended' : 'ended before signing up' };
     if (!a.terms_accepted_at) {
-      const sub = invite && invite.status !== 'sent' ? `invite not delivered · ${invite.reason || invite.to_email || ''}`
-        : invite ? `invite sent ${fmtDate(invite.created_at)} · not signed up yet`
-        : 'no invite email on record';
-      return { sub, bad: !!(invite && invite.status !== 'sent'), from, act: canInvite ? btn(invite || a.status === 'invited' ? 'Resend' : 'Send invite', 'invite-send', { id: from.id }, 'primary') : '' };
+      if (invite && invite.status !== 'sent') return { sub: `invite not delivered · ${invite.reason || invite.to_email || ''}`, bad: true, from, act: canInvite ? btn('Resend', 'invite-send', { id: from.id }, 'primary') : '' };
+      // The link went out: the next step is the rep's, not ours, so the row
+      // says so and offers no button. Resend stays in the ··· menu (Blake
+      // 2026-11-25: "no action on silo user, on rep at this invited step").
+      if (invite) return { sub: `${affPath(a)} · waiting on ${repName(a)} · sent ${fmtDate(invite.created_at)}`, from };
+      return { sub: 'no invite email on record', from, act: canInvite ? btn(a.status === 'invited' ? 'Resend' : 'Send invite', 'invite-send', { id: from.id }, 'primary') : '' };
     }
     const signed = `joined ${fmtDate(a.terms_accepted_at)}`;
     if (waiting.length) return { sub: `${signed} · code ${waiting[0].code} not in Shopify yet`, bad: true, act: MANAGE ? btn('Retry code', 'code-make', { id: waiting[0].id }, 'primary') : '' };
@@ -3154,9 +3498,25 @@ function affStuck(a) {
     const used = codesOf(a).find((c) => c.code === code)?.verified_at;
     return { sub: `${signed} · ${code} live · ${used ? 'used on an order' : 'no orders yet'}` };
 }
+// Who the next step belongs to, in words: a person's first name, or the
+// whole name when it is not a plain two- or three-word person's name.
+function repName(a) {
+  const n = String(a.contact_name || a.display_name || '').trim();
+  const w = n.split(/\s+/);
+  return w.length >= 2 && w.length <= 3 && w.every((x) => /^[A-Z][A-Za-z.'-]*$/.test(x)) ? w[0] : (n || 'them');
+}
+// One ladder for both ways in (Blake 2026-11-25): invited (we reached out)
+// -> applied (in Inbound, ours to decide) -> approved (link sent, theirs to
+// sign up) -> active. The pill is one word; how they came in is the subline.
+const affApplied = (a) => S.d.prospectById[a.from_prospect_id]?.source === 'applied';
+const affPath = (a) => (affApplied(a) ? 'via Sign-up' : 'via Outreach');
+function affPill(a) {
+  if (a.status !== 'invited' || a.terms_accepted_at) return statusPill(a.status);
+  return pill(affApplied(a) ? 'approved' : 'invited', 'accent');
+}
 function affSignal(a) {
   const st = affStuck(a);
-  return `<div class="af-signal">${statusPill(a.status)}</div><div class="af-sub${st.bad ? ' af-sub--bad' : ''}">${esc(st.sub)}</div>`;
+  return `<div class="af-signal">${affPill(a)}</div><div class="af-sub${st.bad ? ' af-sub--bad' : ''}">${esc(st.sub)}</div>`;
 }
 // One button -- the thing that moves this person along -- and a menu with
 // everything else, the same shape Discovery uses.
@@ -3177,7 +3537,7 @@ const affStuckLine = (a) => affStuck(a).sub;
 const sameAffiliatePerson = (x, y) => String(x.contact_email || x.id).trim().toLowerCase() === String(y.contact_email || y.id).trim().toLowerCase();
 // What the More menu shows for one membership: where they are stuck, then
 // every button, stacked so each is easy to hit.
-const affMoreBody = (a, addProgram = true) => `${affSteps(a)}<div class="af-actions" style="flex-direction:column;align-items:stretch;">${affActions(a, addProgram).replace('<div class="af-actions">', '').replace(/<\/div>$/, '')}</div>`;
+const affMoreBody = (a, addProgram = true) => `${affSteps(a, true)}<div class="af-actions" style="flex-direction:column;align-items:stretch;">${affActions(a, addProgram).replace('<div class="af-actions">', '').replace(/<\/div>$/, '')}</div>`;
 function affActions(a, addProgram = true) {
   const d = S.d;
   const codesOf = (x) => d.codes.filter((c) => c.affiliate_id === x.id);
@@ -3204,7 +3564,7 @@ function affActions(a, addProgram = true) {
     return `<div class="af-actions">${b.join('')}</div>`;
   }
 
-function affSteps(a) {
+function affSteps(a, inMenu = false) {
   const d = S.d;
   const codesOf = (x) => d.codes.filter((c) => c.affiliate_id === x.id);
     // Where this person is stuck, and the one thing that unsticks them
@@ -3217,7 +3577,7 @@ function affSteps(a) {
     const step1 = a.terms_accepted_at ? `${pill('Signed up', 'pos')} <span class="af-muted">${fmtDate(a.terms_accepted_at)}</span>`
       : a.status === 'terminated' ? pill('Ended before signing up')
       : invite && invite.status !== 'sent' ? `${pill('Invite not delivered', 'neg')} <span class="af-muted">${esc(invite.reason || invite.to_email || '')}</span>${fixEmail}${canInvite ? btn('Resend', 'invite-send', { id: from.id }) : ''}`
-      : invite ? `${pill('Invite sent', 'accent')} <span class="af-muted">${fmtDate(invite.created_at)} to ${esc(invite.to_email || a.contact_email)} · not signed up yet</span>${fixEmail}${canInvite ? btn('Resend', 'invite-send', { id: from.id }) : ''}`
+      : invite ? `${pill(from?.source === 'applied' ? 'Approved, link sent' : 'Invite sent', 'accent')} <span class="af-muted">${fmtDate(invite.created_at)} to ${esc(invite.to_email || a.contact_email)} · waiting on ${esc(repName(a))} to sign up</span>${inMenu ? `${fixEmail}${canInvite ? btn('Resend', 'invite-send', { id: from.id }) : ''}` : ''}`
       : `${pill(a.status === 'invited' ? 'Invited' : 'Not signed up', 'accent')} <span class="af-muted">no invite email on record</span>${fixEmail}${canInvite ? btn(a.status === 'invited' ? 'Resend' : 'Send invite', 'invite-send', { id: from.id }) : ''}`;
     const code = liveCodeOf(a.id);
     const all = codesOf(a);
@@ -3262,7 +3622,7 @@ function renderAffiliates() {
           <div class="af-catalog-sub">${esc(a.contact_email)}</div>
           <div class="af-catalog-meta">${esc(terms)}</div>
         </div>
-        ${statusPill(a.status)}
+        ${affPill(a)}
       </header>
       ${steps}
       <div class="af-codes">${codesHtml}</div>
@@ -3283,7 +3643,7 @@ function renderAffiliates() {
   const shownP = (showEnded ? endedP : currentP).map((x) => ({ ...x, all: x.rows, rows: showEnded ? x.rows : x.rows.filter((a) => a.status !== 'terminated') }));
   const ended = d.affiliates.filter((a) => a.status === 'terminated');
   const affShown = shownP.flatMap((x) => x.rows);
-  const membership = (a, addProgram) => `<div class="af-allprog"><div class="af-allprog-row"><div class="af-allprog-name">${esc(progName(a.program_id))}<div class="af-muted">${esc(effRate(a))} · ${esc(termsOf(a))}</div></div>${statusPill(a.status)}</div>
+  const membership = (a, addProgram) => `<div class="af-allprog"><div class="af-allprog-row"><div class="af-allprog-name">${esc(progName(a.program_id))}<div class="af-muted">${esc(effRate(a))} · ${esc(termsOf(a))}</div></div>${affPill(a)}</div>
       <div class="af-sub">${esc(affStuckLine(a))}</div><div class="af-codes">${codesHtmlOf(a)}</div>${linksBlockOf(a) ? `<div class="af-catalog-links">${linksBlockOf(a)}</div>` : ''}${affRowActions(a)}</div>`;
   const personCard = (x) => {
     const a = x.rows[0];
@@ -3491,7 +3851,7 @@ async function renderShare() {
     ads: () => card('Recent ads', capped(ads, 'No recent ads with a picture.')),
     products: () => card('Products', `<div class="af-row">${field('Find a product', input('prodQ', `placeholder="Name" value="${esc(sh.q)}"`))}${btn('Search', 'prod-search', {}, 'surface')}</div>${
       products.length ? capped(products, '') : (sh.q ? empty(sh.otherStore ? `Nothing by that name in ${esc(shopLabel())}.` : 'No products match.') : '<p class="af-muted">Search to pick products.</p>')}${
-      sh.otherStore ? `<p class="af-muted">${num(sh.otherStore)} match in your other stores. This program\u2019s codes are made in ${esc(shopLabel())}, so only what that store sells can be shared here \u2014 and one product can be named differently from store to store.</p>` : ''}`),
+      sh.otherStore ? `<p class="af-muted">${num(sh.otherStore)} match in your other stores. This program\u2019s codes are made in ${esc(shopLabel())}, so only what that store sells can be shared here \u2014 and one product can be named differently from store to store.</p>` : ''}`, '', '', shopifyMark('af-head-mark')),
   };
   $('shareBody').innerHTML = [
     storeLine,
@@ -3610,7 +3970,7 @@ function commissionsBodyHtml() {
       order: (r) => String(r.order_number || r.order_id || ''),
       who: (r) => String(d.affById[r.affiliate_id]?.display_name || '').toLowerCase(),
       base: (r) => Number(r.commissionable_cents || 0),
-    }), recWin().custom ? 'No orders on those dates, within the latest 300.' : 'No orders matched yet.', recSortSpec())}`, recWin().custom ? `${fmtDate(recWin().from)} – ${fmtDate(recWin().to)} · of the latest 300` : 'latest 300')]),
+    }), recWin().custom ? 'No orders on those dates, within the latest 300.' : 'No orders matched yet.', recSortSpec())}`, recWin().custom ? `${fmtDate(recWin().from)} – ${fmtDate(recWin().to)} · of the latest 300` : 'latest 300', '', shopifyMark('af-head-mark'))]),
     more('Periods and ledger', [
       card('Review periods', `${itemList(d.periods, periodRow, 'No periods yet.')}
       ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${field('Start', input('perStart', 'type="date"'))}${field('End', input('perEnd', 'type="date"'))}${btn('Open period', 'period-add', {}, 'primary')}</div>` : ''}`),
@@ -4475,6 +4835,23 @@ const A = {
   'q-seed-no': async () => { const ids = picked('seeds'); if (!ids.length) return 'Tick at least one.'; const m = await seedDecide(ids, false); qsel('seeds').clear(); return m; },
   'content-filter': ({ f }) => { S.contentFilter = f; qsel('content').clear(); render(); return null; },
   'content-open': ({ id }) => { S.contentOpen = id; render(); return null; },
+  'ask-clear': () => { ASK.history = []; ASK.answer = null; ASK.people = []; ASK.sources = []; ASK.error = null; renderAsk(); return null; },
+  'ask-cust-notfit': async ({ k }) => { await markCustomers([k], 'not_fit'); if (ASK.customers[k]) ASK.customers[k].review = 'not_fit'; renderAsk(); return 'Marked not a fit. It is in Archive on Your customers.'; },
+  'ask-cust-open': async ({ q }) => {
+    S.peopleSub = 'customers'; await goTab('people');
+    const box = $('studioQ'); if (box) box.value = q || ''; S.find = q || ''; render(); return null;
+  },
+  'content-view': ({ v }) => { S.contentView = v === 'list' ? 'list' : 'tiles'; try { localStorage.setItem(CONTENT_VIEW_KEY, S.contentView); } catch { /* per viewer only */ } render(); return null; },
+  'content-offer-open': ({ id }) => { S.contentOpen = id; render(); setTimeout(() => $('offerAmt')?.focus(), 0); return null; },
+  'content-offer': async ({ id }) => {
+    const x = (S.d.content || []).find((y) => y.id === id);
+    const cur = prog().currency || 'USD';
+    const cents = parseMajorToMinor(val('offerAmt'), cur);
+    if (!Number.isFinite(cents) || cents === null || cents < 1) throw new Error('Enter the amount to offer.');
+    await contentOffer(id, cents);
+    return `Offer of ${formatMoney(cents, cur)} sent. ${postWho(x || {})?.display_name || 'They'} can accept it in their portal.`;
+  },
+  'content-offer-withdraw': async ({ id }) => { await contentOffer(id, null); return 'Offer withdrawn.'; },
   // One post's own decision. Clearing what is open first means the reload the
   // dispatcher runs draws the wall, not a dialog over a post that just moved.
   'content-decide': async ({ id, k }) => { const m = await contentDecide([id], k); S.contentOpen = null; return m; },
@@ -4652,7 +5029,70 @@ const A = {
   // reload() of the whole program.
   'cust-sort': ({ k }) => { const c = custState(); c.sort = k; c.page = 0; loadCustomers(true); return null; },
   'cust-pick': ({ k }) => { const c = custState(); if (c.sel.has(k)) c.sel.delete(k); else c.sel.add(k); renderCustomers(); return null; },
-  'cust-select-all': () => { const c = custState(); for (const x of c.rows) if (customerContactPath(x, c.social[x.customer_key], S.d?.suppressions || [])) c.sel.add(x.customer_key); renderCustomers(); return null; },
+  // On Find creators every find can be ticked (data-all); on All customers
+  // only those SILO can reach, as before.
+  'cust-select-all': ({ all } = {}) => { const c = custState(); for (const x of c.rows) if (all || customerContactPath(x, c.social[x.customer_key], S.d?.suppressions || [])) c.sel.add(x.customer_key); renderCustomers(); return null; },
+  'cust-hsort': ({ k }) => {
+    const c = custState();
+    const first = ['customer'].includes(k) ? 1 : -1;
+    c.hSort = c.hSort?.k === k ? { k, dir: -c.hSort.dir } : { k, dir: first };
+    renderCustomers(); return null;
+  },
+  // Not a fit, or Restore ('' -- only Not a fit comes back).
+  'cust-review': async ({ s: to }) => {
+    const c = custState();
+    const keys = [...c.sel];
+    if (!keys.length) return 'Tick at least one customer.';
+    const n = await markCustomers(keys, to || null);
+    c.sel.clear();
+    loadCustomers(true);
+    if (!to) return `${num(n)} restored to the working lists.${n < keys.length ? ` ${num(keys.length - n)} were not Not a fit, so they stay.` : ''}`;
+    // On All customers a ticked customer may never have been searched: there
+    // is no find to mark, and the message says so rather than counting them.
+    return `${num(n)} marked Not a fit and moved to Archive.${n < keys.length ? ` ${num(keys.length - n)} had no find to mark (not searched yet, or already decided).` : ''}`;
+  },
+  // "Not them" on every ticked find that has an account matched.
+  'cust-bulk-notthem': async () => {
+    const c = custState();
+    const ids = [...c.sel].map((k) => c.social[k]).filter((r) => r?.id && ['found', 'below', 'no_count', 'ambiguous'].includes(r.status)).map((r) => r.id);
+    if (!ids.length) return 'None of the ticked finds has an account to reject.';
+    let done = 0; let failed = 0;
+    for (const id of ids) { try { must(await db.rpc('affiliate_customer_social_reject', { p_id: id })); done += 1; } catch (_) { failed += 1; } }
+    c.sel.clear();
+    loadCustomers(true);
+    return `${num(done)} marked Not them and moved to Archive. They will not be searched again.${failed ? ` ${num(failed)} could not be changed.` : ''}`;
+  },
+  // Do not contact: their email (and the account found) on the company's
+  // do-not-contact list, the same list Discovery uses, then Archive.
+  'cust-dnc': async () => {
+    const c = custState();
+    const keys = [...c.sel];
+    if (!keys.length) return 'Tick at least one customer.';
+    const byKey = new Map(c.rows.map((x) => [x.customer_key, x]));
+    // Only a find whose do-not-contact entries all landed (or were already
+    // there) is archived: one with nothing to list, or a refused insert,
+    // stays on the working list, so the list and the archive never disagree.
+    const listed = []; let failed = 0;
+    for (const k of keys) {
+      const x = byKey.get(k); const r = c.social[k];
+      const rows = [];
+      if (x?.email_lc) rows.push({ kind: 'email', value_normalized: x.email_lc });
+      if (r?.profile_url) rows.push({ kind: 'profile_url', value_normalized: r.profile_url });
+      if (!rows.length) { failed += 1; continue; }
+      try {
+        for (const row of rows) {
+          const { error } = await db.from('affiliate_suppressions').insert({ ...row, company_entity_id: CO, reason: 'do_not_contact', source: 'affiliate_studio', created_by: me.id });
+          if (error && error.code !== '23505') throw error;
+        }
+        listed.push(k);
+      } catch (_) { failed += 1; }
+    }
+    const done = listed.length;
+    if (custReview && listed.length) await markCustomers(listed, 'suppressed').catch(() => {});
+    c.sel.clear();
+    loadCustomers(true);
+    return `${num(done)} added to the do-not-contact list and moved to Archive.${failed ? ` ${num(failed)} could not be added.` : ''}`;
+  },
   'cust-select-none': () => { custState().sel.clear(); renderCustomers(); return null; },
   // Picked customers enter the SAME outreach flow a creator does: a prospect
   // row and a draft, and nothing else differs after this point. The draft is
@@ -4662,9 +5102,9 @@ const A = {
   // Each customer is its own insert pair rather than one bulk insert, so one
   // row the database refuses -- a suppressed address, a constraint -- does not
   // discard the rest, and the count reported is what actually landed.
-  'cust-add': async () => {
+  'cust-add': async ({ pg } = {}) => {
     const c = custState();
-    const p = prog();
+    const p = openPrograms().find((x) => x.id === pg) || prog();
     if (!p) throw new Error('Pick a program first.');
     if (!c.sel.size) return 'Tick at least one customer.';
     const sup = S.d?.suppressions || [];
@@ -4701,6 +5141,7 @@ const A = {
     const picked = picked0.filter((x) => nowConsent.has(x.customer_key))
       .map((x) => ({ ...x, email_consent_state: nowConsent.get(x.customer_key) }));
     let added = 0; let resumed = 0; let skippedSup = 0; let skippedDupe = 0; let failed = 0; let noWay = picked0.length - picked.length; let dms = 0;
+    const done = [];
     for (const x of picked) {
       if (x.email_lc && customerSuppressed(x.email_lc, sup)) { skippedSup += 1; continue; }
       // The consent tag decides the path: email where it allows, otherwise a
@@ -4743,7 +5184,7 @@ const A = {
           // this for the common case; beyond that window, the database does.
           const has = drafted.has(id) || (must(await db.from('affiliate_outreach_drafts').select('id')
             .eq('company_entity_id', CO).eq('prospect_id', id).limit(1)) || []).length > 0;
-          if (has) { drafted.add(id); skippedDupe += 1; continue; }
+          if (has) { drafted.add(id); skippedDupe += 1; done.push(x.customer_key); continue; }
         }
         const { tpl, vars } = draftFor({ ...row, id, program_id: p.id });
         try {
@@ -4757,13 +5198,17 @@ const A = {
           // means the message this press would have written is already
           // waiting, which is not a failure to report.
           if (e?.code !== '23505') throw e;
-          drafted.add(id); skippedDupe += 1; continue;
+          drafted.add(id); skippedDupe += 1; done.push(x.customer_key); continue;
         }
         drafted.add(id);
         if (path.channel === 'dm') dms += 1;
         if (fresh) added += 1; else resumed += 1;
+        done.push(x.customer_key);
       } catch (_) { failed += 1; }
     }
+    // Everyone now in a program (new, finished, or already there) moves to
+    // Shortlisted. A failure here leaves them on the working list, no worse.
+    if (custReview && done.length) await markCustomers(done, 'shortlisted').catch(() => {});
     c.sel.clear();
     loadCustomers(true);
     const bits = [`${num(added)} draft${added === 1 ? '' : 's'} created in ${p.name}`];
@@ -4814,7 +5259,7 @@ const A = {
     S.custFiltOpen = !on; renderCustomers(); return null;
   },
   'cust-view': ({ k }) => { const c = custState(); c.view = k === 'all' ? 'all' : 'hunt'; c.sel.clear(); c.page = 0; loadCustomers(true); return null; },
-  'cust-hunt-tier': ({ k }) => { const c = custState(); c.huntTier = ['check', 'more'].includes(k) ? k : 'top'; c.sel.clear(); loadCustomers(true); return null; },
+  'cust-hunt-tier': ({ k }) => { const c = custState(); c.huntTier = ['check', 'more', ...(custReview ? HUNT_DONE : [])].includes(k) ? k : 'top'; c.sel.clear(); loadCustomers(true); return null; },
   'cust-page': ({ p }) => { const c = custState(); c.page = Math.max(0, Number(p) || 0); loadCustomers(true); return null; },
   'prospect-show-all': () => { S.prospectShowAll = true; render(); scrollWorkflowTo('afCreatorsList'); return null; },
   'prospect-show-fewer': () => { S.prospectShowAll = false; render(); scrollWorkflowTo('afCreatorsList'); return null; },

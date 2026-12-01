@@ -1002,6 +1002,9 @@ export function socialTrust(row) {
 // queries make): 'top' (Likely), 'check', 'more' (under the bar), or null.
 export function huntTierOf(row) {
   if (!row) return null;
+  // A decided find sits under Shortlisted or Archive, never a working tab.
+  if (row.status === 'rejected' || row.review === 'not_fit' || row.review === 'suppressed') return 'archive';
+  if (row.review === 'shortlisted') return 'shortlisted';
   if (row.status === 'below' || row.status === 'no_count') return 'more';
   if (row.status !== 'found') return null;
   return socialTrust(row) === 'likely' ? 'top' : 'check';
@@ -1010,7 +1013,7 @@ export function huntTierOf(row) {
 // the list never shows (an opt-out since their search, Blake 2026-11-24: "check
 // says 76 then shows 67"). A count that did not come back stays null.
 export function huntCounts(raw, hiddenRows = []) {
-  const out = { top: raw?.top ?? null, check: raw?.check ?? null, more: raw?.more ?? null };
+  const out = { top: raw?.top ?? null, check: raw?.check ?? null, more: raw?.more ?? null, shortlisted: raw?.shortlisted ?? null, archive: raw?.archive ?? null };
   for (const r of hiddenRows || []) {
     const t = huntTierOf(r);
     if (t && out[t] != null) out[t] = Math.max(0, out[t] - 1);
@@ -1041,6 +1044,20 @@ export function compactCount(n) {
   if (v >= 1e3) return `${(Math.floor(v / 100) / 10).toString()}K`;
   return String(Math.floor(v));
 }
+// The hover on a Likely / Check tag: how sure, and why (Blake 2026-11-25:
+// "when hover, explain why on confidence level"). Built from what is stored:
+// the score and the strongest signal (match_basis).
+export function socialScoreTip(row) {
+  const basis = SOCIAL_BASIS[row?.match_basis] || SOCIAL_BASIS.name_only;
+  const score = socialScore(row);
+  const head = score === null
+    ? 'Found before match scores existed, so it needs a check.'
+    : `${score}% sure this account is your customer.`;
+  const rule = score !== null && score >= LIKELY_SCORE
+    ? `${LIKELY_SCORE}% and up is Likely: the name matches and a second signal backs it up.`
+    : `Under ${LIKELY_SCORE}% is Check: look at the profile before you reach out.`;
+  return `${head} ${basis.why}. ${rule}`;
+}
 // What the Social column says for one customer. `row` is their
 // affiliate_customer_social row for this program, or undefined if never
 // scanned. Only http(s) links are ever handed back as `url`.
@@ -1055,7 +1072,7 @@ export function customerSocialView(row) {
   const basis = SOCIAL_BASIS[row.match_basis] || SOCIAL_BASIS.name_only;
   const trust = socialTrust(row);
   const score = socialScore(row);
-  const tier = { trust, why: basis.why, score, pill: `${trust === 'likely' ? 'Likely' : 'Check'}${score === null ? '' : ` ${score}`}`, rejectable: true };
+  const tier = { trust, why: basis.why, score, pill: `${trust === 'likely' ? 'Likely' : 'Check'}${score === null ? '' : ` ${score}%`}`, tip: socialScoreTip(row), rejectable: true };
   switch (row.status) {
     case 'found': return { label: `${who} · ${count}`, tone: trust === 'likely' ? 'pos' : 'warn', url, scanned: true, quote: row.followers_quote || '', ...tier };
     case 'below': return { label: `${who} · ${count}`, tone: 'muted', url, scanned: true, quote: row.followers_quote || '', note: 'under your bar', ...tier };
@@ -1220,6 +1237,27 @@ export function groupPeople(rows, suppressions = []) {
 }
 
 /**
+ * A closed program leaves nothing behind on the people lists (Blake
+ * 2026-11-25: "remove remnants of test program ... but keep people found
+ * from it"). A person who also has a row in an open program shows only
+ * their open rows; somebody only ever in closed programs still shows, so
+ * nobody found is lost. Do not contact stays judged on every row.
+ */
+export function dropClosedRows(groups, closedIds) {
+  const closed = closedIds instanceof Set ? closedIds : new Set(closedIds || []);
+  if (!closed.size) return groups;
+  for (const g of groups || []) {
+    const open = g.rows.filter((x) => !closed.has(x.program_id));
+    if (open.length && open.length < g.rows.length) {
+      g.rows = open;
+      g.x = open[0];
+      g.programIds = [...new Set(open.map((x) => x.program_id))];
+    }
+  }
+  return groups;
+}
+
+/**
  * The row a person gets in `programId` when they are added to it from
  * another program: who they are and the evidence, never that program's
  * decisions (status, review, invite) or its search (source_id).
@@ -1250,4 +1288,111 @@ export function assignedProspectRow(x, programId, status = 'approved') {
     customer_matched_at: x.customer_matched_at ?? null,
     status,
   };
+}
+
+// ── Posts from affiliates: numbers, sort, offers (20261125230000) ─────────
+// Views and engagement exist only where SILO can read them (a YouTube link,
+// from the official API). Everything else is null: shown blank, sorted last,
+// never 0.
+export function postPlatform(link) {
+  let h = ''; try { h = new URL(String(link || '')).hostname.toLowerCase().replace(/^(www|m)\./, ''); } catch { return null; }
+  if (h === 'youtu.be' || h === 'youtube.com' || h.endsWith('.youtube.com')) return 'YouTube';
+  if (h === 'tiktok.com' || h.endsWith('.tiktok.com')) return 'TikTok';
+  if (h === 'instagram.com') return 'Instagram';
+  if (h === 'facebook.com' || h === 'fb.watch') return 'Facebook';
+  if (h === 'x.com' || h === 'twitter.com') return 'X';
+  return null;
+}
+const nn = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+/** { views, eng, seconds } for one post. eng is pooled from its parts and
+ *  null unless views, likes and comments are all measured. */
+export function postStats(x) {
+  const views = nn(x?.view_count); const likes = nn(x?.like_count); const comments = nn(x?.comment_count);
+  const eng = views && views > 0 && likes !== null && comments !== null ? (likes + comments) / views : null;
+  return { views, eng, seconds: nn(x?.duration_seconds) };
+}
+/** 72 -> "1:12", 3725 -> "1:02:05". */
+export function clockDuration(s) {
+  if (s === null || s === undefined || !Number.isFinite(Number(s)) || Number(s) < 0) return '';
+  const t = Math.round(Number(s)); const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+export const POST_SORTS = [['new', 'Newest'], ['views', 'Most viewed'], ['eng', 'Most engaged']];
+/** A sorted copy. Unmeasured posts go last, newest first among themselves. */
+export function sortPosts(rows, k) {
+  const key = k === 'views' ? (x) => postStats(x).views : k === 'eng' ? (x) => postStats(x).eng : null;
+  const t = (x) => Date.parse(x?.submitted_at || '') || 0;
+  return [...(rows || [])].sort((a, b) => {
+    if (key) {
+      const va = key(a); const vb = key(b);
+      if (va === null && vb !== null) return 1;
+      if (vb === null && va !== null) return -1;
+      if (va !== null && vb !== null && va !== vb) return vb - va;
+    }
+    return t(b) - t(a);
+  });
+}
+/** Is this post's offer still one the affiliate can accept? The database rule
+ *  (affiliate_portal_content_answer): open, the post undecided since. */
+export function offerOpen(x) {
+  if (x?.offer_state !== 'open' || !['submitted', 'approved'].includes(x?.state)) return false;
+  const dec = Date.parse(x?.decided_at || ''); const off = Date.parse(x?.offered_at || '');
+  return !(Number.isFinite(dec) && Number.isFinite(off) && dec > off);
+}
+/** A YouTube link whose numbers are missing or older than `hours`. */
+export function postNeedsStats(x, now = Date.now(), hours = 12) {
+  if (x?.kind !== 'link' || postPlatform(x?.link_url) !== 'YouTube' || x?.state === 'declined') return false;
+  const at = Date.parse(x?.stats_at || '');
+  return !Number.isFinite(at) || now - at > hours * 3600e3;
+}
+
+// ── Ask SILO in Affiliate Studio (20261125230000) ─────────────────────────
+// The answer ends with a ```silo-people block naming people by id. This only
+// READS that block: the page looks each id up in its own data and drops any
+// it does not hold, so a line can point at a real person but never make one.
+const ASK_KINDS = new Set(['affiliate', 'prospect', 'customer']);
+const UUID_RE_ASK = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const ASK_MAX_PEOPLE = 25;
+/** { text, people: [{ kind, id, why }] }. text is the answer without the block. */
+export function parseSiloPeople(answer) {
+  const src = String(answer ?? '');
+  const re = /```silo-people[^\n]*\n([\s\S]*?)(?:```|$)/i;
+  const m = re.exec(src);
+  if (!m) return { text: src.trim(), people: [] };
+  const people = []; const seen = new Set();
+  for (const raw of m[1].split('\n')) {
+    const line = raw.trim().replace(/^[-*]\s*/, '');
+    if (!line) continue;
+    const [head, ...rest] = line.split('|');
+    const [kindRaw, idRaw] = head.trim().split(/\s+/);
+    const kind = String(kindRaw || '').toLowerCase(); const id = String(idRaw || '').trim();
+    if (!ASK_KINDS.has(kind) || !id) continue;
+    if (kind !== 'customer' && !UUID_RE_ASK.test(id)) continue;
+    if (kind === 'customer' && !/^[\w:.@+-]{1,200}$/.test(id)) continue;
+    const key = `${kind}:${id.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    people.push({ kind, id: kind === 'customer' ? id : id.toLowerCase(), why: rest.join('|').trim().slice(0, 140) });
+    if (people.length >= ASK_MAX_PEOPLE) break;
+  }
+  return { text: (src.slice(0, m.index) + src.slice(m.index + m[0].length)).trim(), people };
+}
+// Where an answer's figures came from, by the relations its queries read,
+// named the way SILO's UI names them. Only sources actually read.
+const ASK_SOURCES = [
+  [/^affiliate_/, 'Affiliate Studio'], [/^(shopify_|sales_|orders?\b|order_|customers?\b|customer_)/, 'Shopify'],
+  [/^klaviyo_/, 'Klaviyo'], [/^(meta_|marketing_|ad_|ads_|tiktok_|google_ads)/, 'Ads'], [/^(search_console|seo_|serp_)/, 'Search'],
+  [/^launch/, 'Launch calendar'],
+];
+export function askSources(queries) {
+  const out = [];
+  for (const q of Array.isArray(queries) ? queries : []) {
+    const sql = typeof q === 'string' ? q : String(q?.sql || q?.query || '');
+    for (const mm of sql.matchAll(/\b(?:from|join)\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?/gi)) {
+      const rel = mm[1].toLowerCase();
+      const hit = ASK_SOURCES.find(([r]) => r.test(rel));
+      if (hit && !out.includes(hit[1])) out.push(hit[1]);
+    }
+  }
+  return out;
 }

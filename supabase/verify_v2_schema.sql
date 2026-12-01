@@ -4590,6 +4590,20 @@ select
     when not exists (select 1 from pg_proc where proname = 'shopify_claim_pending_install'
                        and prosrc like '%request.jwt.claim.sub%')
       then 'STALE — shopify_claim_pending_install no longer records the admin who claimed the install (updated_by)'
+    -- Expiring offline tokens (20261130200000). A public-app access token
+    -- lasts an hour; without the refresh token carried onto the connection
+    -- the store goes dead an hour after it is claimed, and only a reinstall
+    -- brings it back.
+    when not exists (select 1 from information_schema.columns
+                       where table_schema = 'public' and table_name = 'shopify_connections'
+                         and column_name = 'refresh_token')
+      or not exists (select 1 from information_schema.columns
+                       where table_schema = 'public' and table_name = 'shopify_pending_installs'
+                         and column_name = 'refresh_token')
+      then 'MISSING — run 20261130200000_shopify_expiring_offline_tokens.sql'
+    when not exists (select 1 from pg_proc where proname = 'shopify_claim_pending_install'
+                       and prosrc like '%refresh_token%')
+      then 'STALE — shopify_claim_pending_install drops the refresh token; the store dies an hour after it is claimed'
     when has_function_privilege('authenticated', 'public.shopify_claim_pending_install(text,uuid,uuid)', 'execute')
       or has_function_privilege('anon', 'public.shopify_claim_pending_install(text,uuid,uuid)', 'execute')
       then 'CRITICAL — a client role can execute shopify_claim_pending_install(); it attaches a store to any company'
@@ -7118,18 +7132,24 @@ select 'Affiliate view as rep' as check_name,
   else 'ok' end as status;
 -- End affiliate view as rep checks.
 
--- Affiliate Studio spend (20261125040000): one Studio figure in customer
--- dollars, limits only the company's owner/admin can change, the cap-check
--- figure service-only, and nightly Find off unless a company turned it on.
+-- Affiliate Studio spend (20261125040000, nightly Discovery 20261125100000):
+-- one Studio figure in customer dollars, limits only the company's owner/admin
+-- can change, the cap-check figure service-only, and nightly Find and nightly
+-- Discovery off unless a company turned them on.
 select 'Affiliate Studio spend' as check_name,
  case when to_regclass('public.affiliate_studio_spend_settings') is null
         or to_regprocedure('public.affiliate_studio_spend(uuid,uuid)') is null
-        or to_regprocedure('public.affiliate_studio_set_spend(boolean,integer,numeric,numeric)') is null
         or to_regprocedure('public.affiliate_studio_spend_summary()') is null
    then 'MISSING — run 20261125040000_affiliate_studio_spend.sql'
+  when to_regprocedure('public.affiliate_studio_set_spend(boolean,integer,numeric,numeric,boolean,integer,numeric)') is null
+        or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_studio_spend_settings' and column_name = 'discovery_nightly_enabled')
+        or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_discovery_runs' and column_name = 'nightly')
+   then 'MISSING — run 20261125100000_affiliate_studio_nightly_discovery.sql'
+  when to_regprocedure('public.affiliate_studio_set_spend(boolean,integer,numeric,numeric)') is not null
+   then 'STALE — re-run 20261125100000_affiliate_studio_nightly_discovery.sql: the old 4-argument limits function is still there'
   when not exists (select 1 from pg_class where oid = 'public.affiliate_studio_spend_settings'::regclass and relrowsecurity)
    then 'CRITICAL: affiliate_studio_spend_settings has RLS off'
-  when has_function_privilege('anon', 'public.affiliate_studio_set_spend(boolean,integer,numeric,numeric)', 'execute')
+  when has_function_privilege('anon', 'public.affiliate_studio_set_spend(boolean,integer,numeric,numeric,boolean,integer,numeric)', 'execute')
     or has_function_privilege('anon', 'public.affiliate_studio_spend_summary()', 'execute')
     or has_function_privilege('anon', 'public.affiliate_studio_spend(uuid,uuid)', 'execute')
     or has_function_privilege('authenticated', 'public.affiliate_studio_spend(uuid,uuid)', 'execute')
@@ -7137,12 +7157,57 @@ select 'Affiliate Studio spend' as check_name,
   when has_table_privilege('authenticated', 'public.affiliate_studio_spend_settings', 'INSERT')
     or has_table_privilege('authenticated', 'public.affiliate_studio_spend_settings', 'UPDATE')
    then 'CRITICAL: a browser can write Affiliate Studio limits without the owner/admin check'
-  when position('is_owner_admin_of_active_company' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_studio_set_spend(boolean,integer,numeric,numeric)')), '')) = 0
-   then 'STALE — re-run 20261125040000_affiliate_studio_spend.sql: changing the limits is not owner/admin only'
-  when position('provider' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_studio_spend(uuid,uuid)')), '')) > 0
+  when position('is_owner_admin_of_active_company' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_studio_set_spend(boolean,integer,numeric,numeric,boolean,integer,numeric)')), '')) = 0
+   then 'STALE — re-run 20261125100000_affiliate_studio_nightly_discovery.sql: changing the limits is not owner/admin only'
+  when position('provider_cost_micros' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_studio_spend(uuid,uuid)')), '')) > 0
    then 'CRITICAL: the Studio spend figure reads provider cost'
+  when position('open_run' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_studio_spend(uuid,uuid)')), '')) = 0
+   then 'STALE — re-run 20261125100000_affiliate_studio_nightly_discovery.sql: a running run''s own spend is not counted'
   else 'ok' end as status;
 -- End Affiliate Studio spend checks.
+
+-- Customer finds carry a decision (20261125210000): Shortlisted / Not a fit /
+-- Do not contact move a find off the working lists; only a Studio manager
+-- writes it, never anon.
+select 'Affiliate customer review' as check_name,
+ case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_customer_social' and column_name = 'review')
+        or to_regprocedure('public.affiliate_customer_social_review(text[],text)') is null
+   then 'MISSING — run 20261125210000_affiliate_customer_review.sql'
+  when not exists (select 1 from pg_constraint where conname = 'affiliate_customer_social_review_check')
+   then 'STALE — re-run 20261125210000_affiliate_customer_review.sql: review has no check'
+  when has_function_privilege('anon', 'public.affiliate_customer_social_review(text[],text)', 'execute')
+   then 'CRITICAL: anon can change customer find decisions'
+  when position('can_manage_affiliate_programs' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_customer_social_review(text[],text)')), '')) = 0
+        or position('active_company_id' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_customer_social_review(text[],text)')), '')) = 0
+   then 'CRITICAL: customer find decisions are not limited to Studio managers of the active company'
+  when exists (select 1 from pg_policy where polrelid = 'public.affiliate_customer_social'::regclass and polcmd <> 'r')
+   then 'CRITICAL: affiliate_customer_social is writable from the browser'
+  else 'ok' end as status;
+-- End affiliate customer review checks.
+
+-- Content offers and post numbers (20261125230000): an offer is a payment
+-- once accepted, so only a payout approver makes one; only the affiliate's own
+-- portal link answers it.
+select 'Affiliate content offers' as check_name,
+ case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_content_submissions' and column_name = 'offer_state')
+        or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_content_submissions' and column_name = 'view_count')
+        or to_regprocedure('public.affiliate_content_offer(uuid,bigint)') is null
+        or to_regprocedure('public.affiliate_portal_content_answer(text,uuid,boolean,bigint)') is null
+   then 'MISSING — run 20261125230000_affiliate_content_offers_stats.sql'
+  when not exists (select 1 from pg_constraint where conname = 'affiliate_content_offer_shape')
+        or not exists (select 1 from pg_constraint where conname = 'affiliate_content_stats_shape')
+   then 'STALE — re-run 20261125230000_affiliate_content_offers_stats.sql: a check is missing'
+  when has_function_privilege('anon', 'public.affiliate_content_offer(uuid,bigint)', 'execute')
+   then 'CRITICAL: anon can make content offers'
+  when has_function_privilege('anon', 'public.affiliate_portal_content_answer(text,uuid,boolean,bigint)', 'execute')
+        or has_function_privilege('authenticated', 'public.affiliate_portal_content_answer(text,uuid,boolean,bigint)', 'execute')
+   then 'CRITICAL: a browser session can answer an offer for an affiliate'
+  when position('can_approve_affiliate_commissions' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_content_offer(uuid,bigint)')), '')) = 0
+   then 'CRITICAL: a content offer does not need payout approval'
+  when position('offer_state' in coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_portal_content(text)')), '')) = 0
+   then 'STALE — re-run 20261125230000_affiliate_content_offers_stats.sql: the portal does not show offers'
+  else 'ok' end as status;
+-- End affiliate content offer checks.
 
 -- SILO ledger mirrors journal adjustments (20261014040000): every posted
 -- adjustment is a ledger entry, recorded by trigger, internals not client-callable.
@@ -7768,6 +7833,25 @@ select 'Ledger cut-over is derived, not hardcoded' as check_name,
    then 'CRITICAL: accounting_ledger_v names a company id'
  when (select d from def) not like '%active_company_id()%'
    then 'BROKEN: accounting_ledger_v does not scope its settings read by company'
+ else 'ok' end as status;
+-- 20261125140000: a day of history imported more than once is counted ONCE.
+-- Imports are immutable, so a re-import leaves both copies in the table; the
+-- view must pick the newest import per day, and the tie-out that compares
+-- raw lines with the ledger must apply the same rule or it reads red on a
+-- correct ledger.
+with def as (select pg_get_viewdef(to_regclass('public.accounting_ledger_v'), true) as d)
+select 'Ledger counts each imported day once' as check_name,
+ case when (select d from def) is null
+   then 'MISSING: accounting_ledger_v'
+ when (select d from def) not like '%qbo_history_imports%'
+   or (select d from def) not like '%period_start%'
+   or (select d from def) not like '%qbo_connection_id%'
+   then 'BROKEN: accounting_ledger_v sums every import of a period -- run 20261125140000_ledger_history_one_import_per_day.sql'
+ when exists (select 1 from public.silo_report_tieouts t
+               where t.report_id='c7000000-0000-4000-a000-000000000005' and t.enabled
+                 and t.name='No imported history is hidden by the cut-over'
+                 and t.check_sql not like '%qbo_history_imports%')
+   then 'BROKEN: the cut-over tie-out still counts every import -- run 20261125140000_ledger_history_one_import_per_day.sql'
  else 'ok' end as status;
 
 
@@ -9959,11 +10043,20 @@ select 'Affiliate program scope' as check_name,
     when exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
                   where n.nspname = 'public' and c.relkind = 'r'
                     and (c.relname = 'affiliates' or c.relname like 'affiliate\_%')
+                    -- Company-level customer tables: program_id is history
+                    -- only (20261124210000, 20261125233000).
+                    and c.relname not in ('affiliate_customer_scans', 'affiliate_customer_social')
                     and exists (select 1 from pg_attribute a where a.attrelid = c.oid
                                  and a.attname = 'program_id' and not a.attisdropped)
                     and (select count(*) from pg_trigger t where t.tgrelid = c.oid
                           and t.tgname like '%\_program\_scope\_%' and t.tgenabled <> 'D') <> 3)
       then 'BROKEN — an affiliate table with a program has no scope guard, so a definer RPC can write across programs'
+    -- And the reverse: a scope guard on a company-level customer table refuses
+    -- a scoped manager's company-wide "Not them" (review of #1412).
+    when exists (select 1 from pg_trigger t
+                  where t.tgrelid in (to_regclass('public.affiliate_customer_scans'), to_regclass('public.affiliate_customer_social'))
+                    and t.tgname like '%\_program\_scope\_%')
+      then 'BROKEN — a company-level customer table carries a program-scope guard, so a scoped manager cannot decide a customer find'
     when has_function_privilege('anon', 'public.affiliate_feed_set_audience(uuid,uuid[],uuid[])', 'execute')
       then 'BROKEN — anon can change who a share is for'
     else 'ok'
@@ -10952,5 +11045,586 @@ select 'ad metric adjustments' as check_name,
                   where has_function_privilege(r.role, 'public.apply_ad_metric_adjustments(uuid,uuid)'::regprocedure, 'execute')
                      or has_function_privilege(r.role, 'public.restore_ad_metric_adjustment(uuid,text)'::regprocedure, 'execute'))
       then 'CRITICAL: a browser role or an AI connection can rewrite stored ad metrics'
+    else 'ok'
+  end as status;
+
+-- Saved rules without a page, and "already in QuickBooks" (20261125130000). The rule function
+-- categorizes rows with no person present, so it must be the scheduler's alone and must keep
+-- its two fences (rows no person has saved; accounts that are switched on). The by-hand mark
+-- only means anything while the claim guard is attached: without it a marked entry posts twice.
+select 'Saved rules auto-apply and entered by hand' as check_name,
+  case
+    when to_regprocedure('public.apply_saved_card_coding_rules(integer)') is null
+      or to_regprocedure('public.card_coding_infer_treatment(text,text,text,numeric)') is null
+      or to_regprocedure('public.set_entry_entered_in_quickbooks(text,uuid,boolean)') is null
+      or to_regprocedure('public.quickbooks_entered_by_hand_list()') is null
+      or to_regprocedure('public.card_import_content_fingerprint(uuid,uuid)') is null
+      or to_regclass('public.quickbooks_entered_by_hand') is null
+      or not exists (select 1 from information_schema.columns where table_schema = 'public'
+                      and table_name = 'quickbooks_entered_by_hand' and column_name = 'snapshot')
+      then 'MISSING — run 20261125130000_rules_auto_apply_and_entered_by_hand.sql'
+    when has_function_privilege('anon', 'public.apply_saved_card_coding_rules(integer)'::regprocedure, 'execute')
+      or has_function_privilege('authenticated', 'public.apply_saved_card_coding_rules(integer)'::regprocedure, 'execute')
+      then 'CRITICAL: a browser can categorize every switched-on account from saved rules'
+    when position('x.updated_by is null' in pg_get_functiondef('public.apply_saved_card_coding_rules(integer)'::regprocedure)) = 0
+      or position('xs.auto_prepare_coding' in pg_get_functiondef('public.apply_saved_card_coding_rules(integer)'::regprocedure)) = 0
+      then 'BROKEN — saved rules would re-categorize rows a person cleared, or accounts that are switched off'
+    when not exists (select 1 from pg_class where oid = to_regclass('public.quickbooks_entered_by_hand') and relrowsecurity)
+      then 'CRITICAL: quickbooks_entered_by_hand has RLS off'
+    when has_table_privilege('anon', 'public.quickbooks_entered_by_hand', 'SELECT')
+      or has_table_privilege('authenticated', 'public.quickbooks_entered_by_hand', 'INSERT')
+      or has_table_privilege('authenticated', 'public.quickbooks_entered_by_hand', 'DELETE')
+      or has_function_privilege('anon', 'public.set_entry_entered_in_quickbooks(text,uuid,boolean)'::regprocedure, 'execute')
+      then 'CRITICAL: the by-hand mark can be read or written outside its function'
+    when not exists (select 1 from pg_trigger where tgrelid = 'public.quickbooks_journal_postings'::regclass
+                      and tgname = 'qbo_entered_by_hand_claim' and not tgisinternal)
+      then 'BROKEN — an entry marked as entered by hand can still be sent to QuickBooks'
+    when position('v_now = v_snapshot' in pg_get_functiondef('public.quickbooks_entered_by_hand_claim_guard()'::regprocedure)) = 0
+      then 'BROKEN — a by-hand mark would hold back content it was never made on'
+    when has_function_privilege('anon', 'public.quickbooks_entered_by_hand_list()'::regprocedure, 'execute')
+      or has_function_privilege('authenticated', 'public.card_import_content_fingerprint(uuid,uuid)'::regprocedure, 'execute')
+      then 'CRITICAL: by-hand marks or another company''s month contents are readable without the finance gate'
+    else 'ok'
+  end as status;
+
+-- 20261125160000: the imported-history read policy must ask who the reader is
+-- once per query. With the calls bare it asks once per row, and a read of the
+-- whole books runs past the browser's 8s limit.
+select 'History read policy runs once per query' as check_name,
+  case
+    when to_regclass('public.qbo_history_lines') is null then 'MISSING: QBO history migration'
+    when exists (
+      select 1 from (values ('qbo_history_imports'), ('qbo_history_lines')) t(name)
+       where not exists (
+         select 1 from pg_policy p
+          where p.polrelid = to_regclass('public.' || t.name) and p.polname = 'history_finance_read'
+            and p.polcmd = 'r'
+            and pg_get_expr(p.polqual, p.polrelid) ilike '%select%active_company_id()%'
+            and pg_get_expr(p.polqual, p.polrelid) ilike '%select%can_manage_journal_entries()%'
+            and pg_get_expr(p.polqual, p.polrelid) ilike '%select%is_exec_or_owner()%'))
+      then 'BROKEN: history_finance_read calls its gates per row -- run 20261125160000_history_read_policy_once_per_query.sql'
+    else 'ok'
+  end as status;
+
+-- QuickBooks ledger mirror (20261125150000): SILO's books read QuickBooks back each night.
+-- The mirror is written by one function that keeps the last good read whenever it refuses a
+-- report, so that function must be the scheduler's alone and must keep its three checks
+-- (sections tie, the month balances, every account has a side). The books view must take a
+-- read month from the mirror ONLY -- reading it from the ledger as well counts it twice.
+-- to_regprocedure / to_regclass throughout: a cast would abort this script where it is absent.
+select 'QuickBooks ledger mirror' as check_name,
+  case
+    when to_regclass('public.quickbooks_ledger_mirror_periods') is null
+      or to_regclass('public.quickbooks_ledger_mirror_lines') is null
+      or to_regclass('public.silo_books_ledger_v') is null
+      or to_regprocedure('public.quickbooks_ledger_mirror_store(uuid,uuid,date,date,jsonb,jsonb)') is null
+      or to_regprocedure('public.quickbooks_ledger_mirror_failed(uuid,uuid,date,text)') is null
+      or to_regprocedure('public.quickbooks_ledger_mirror_due(integer,integer)') is null
+      then 'MISSING — run 20261125150000_quickbooks_ledger_mirror.sql'
+    when exists (select 1 from pg_proc p
+                  where p.oid in (to_regprocedure('public.quickbooks_ledger_mirror_store(uuid,uuid,date,date,jsonb,jsonb)'),
+                                  to_regprocedure('public.quickbooks_ledger_mirror_failed(uuid,uuid,date,text)'),
+                                  to_regprocedure('public.quickbooks_ledger_mirror_due(integer,integer)'))
+                    and (has_function_privilege('anon', p.oid, 'execute')
+                      or has_function_privilege('authenticated', p.oid, 'execute')))
+      then 'CRITICAL: a browser can write or steer the QuickBooks ledger mirror'
+    when exists (select 1 from pg_class c
+                  where c.oid in (to_regclass('public.quickbooks_ledger_mirror_periods'),
+                                  to_regclass('public.quickbooks_ledger_mirror_lines'))
+                    and (not c.relrowsecurity
+                      or has_table_privilege('anon', c.oid, 'SELECT')
+                      or has_table_privilege('authenticated', c.oid, 'INSERT,UPDATE,DELETE')))
+      then 'CRITICAL: the QuickBooks ledger mirror is open (RLS off, readable by anon, or writable by a browser)'
+    when (select count(*) from pg_policy
+           where polrelid in (to_regclass('public.quickbooks_ledger_mirror_periods'),
+                              to_regclass('public.quickbooks_ledger_mirror_lines'))
+             and pg_get_expr(polqual, polrelid) like '%active_company_id()%'
+             and pg_get_expr(polqual, polrelid) like '%can_manage_journal_entries()%') <> 2
+      then 'CRITICAL: the QuickBooks ledger mirror is not limited to the company''s finance users'
+    when position('do not add up to its total' in pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_store(uuid,uuid,date,date,jsonb,jsonb)'))) = 0
+      or position('the month does not balance' in pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_store(uuid,uuid,date,date,jsonb,jsonb)'))) = 0
+      or position('has no known debit or credit side' in pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_store(uuid,uuid,date,date,jsonb,jsonb)'))) = 0
+      then 'BROKEN — a QuickBooks report that does not tie out could replace a good month'
+    when not exists (select 1 from pg_class c where c.oid = to_regclass('public.silo_books_ledger_v')
+                      and c.reloptions @> array['security_invoker=true'])
+      or has_table_privilege('anon', to_regclass('public.silo_books_ledger_v'), 'SELECT')
+      then 'CRITICAL: silo_books_ledger_v is not security_invoker, or anon can read it'
+    when pg_get_viewdef(to_regclass('public.silo_books_ledger_v'), true) not like '%read_through%'
+      or pg_get_viewdef(to_regclass('public.silo_books_ledger_v'), true) not like '%NOT (EXISTS%'
+      then 'BROKEN — silo_books_ledger_v would count a month SILO has read back twice'
+    when pg_get_viewdef(to_regclass('public.silo_books_ledger_v'), true) ~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+      then 'CRITICAL: silo_books_ledger_v names a company id'
+    else 'ok'
+  end as status;
+
+-- QuickBooks settle and Mirror now (20261125235000). The read-back's store function must not
+-- carry an UPDATE without a WHERE (production refuses one, and then no month is ever stored);
+-- only a signed-in finance user may start a read or accept QuickBooks' version of an entry,
+-- and only the accept function writes acceptances.
+select 'QuickBooks settle and Mirror now' as check_name,
+  case
+    when to_regclass('public.quickbooks_entry_settlements') is null
+      or to_regclass('public.quickbooks_sent_entries_check_v') is null
+      or to_regprocedure('public.quickbooks_ledger_mirror_my_due(timestamptz,integer)') is null
+      or to_regprocedure('public.quickbooks_accept_quickbooks_version(uuid,text)') is null
+      then 'MISSING — run 20261125235000_quickbooks_settle_and_mirror_now.sql'
+    when position('chart AS MATERIALIZED' in pg_get_viewdef(to_regclass('public.quickbooks_sent_entries_check_v'))) = 0
+      then 'BROKEN — the sent-entries check reads the chart per account and times out for a signed-in user; run 20261127200000_quickbooks_sent_entries_check_fast.sql'
+    when position('::numeric, 0) where true;' in coalesce(pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_store(uuid,uuid,date,date,jsonb,jsonb)')), '')) = 0
+      then 'BROKEN — the QuickBooks read-back cannot store a month (UPDATE without WHERE); re-run 20261125235000'
+    when has_function_privilege('anon', to_regprocedure('public.quickbooks_ledger_mirror_my_due(timestamptz,integer)'), 'execute')
+      or has_function_privilege('anon', to_regprocedure('public.quickbooks_accept_quickbooks_version(uuid,text)'), 'execute')
+      then 'CRITICAL: a signed-out caller can start a QuickBooks read or settle an entry'
+    when position('can_manage_journal_entries()' in pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_my_due(timestamptz,integer)'))) = 0
+      or position('can_manage_journal_entries()' in pg_get_functiondef(to_regprocedure('public.quickbooks_accept_quickbooks_version(uuid,text)'))) = 0
+      or position('active_company_id()' in pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_my_due(timestamptz,integer)'))) = 0
+      or position('active_company_id()' in pg_get_functiondef(to_regprocedure('public.quickbooks_accept_quickbooks_version(uuid,text)'))) = 0
+      then 'CRITICAL: starting a QuickBooks read or settling an entry is not limited to the company''s finance users'
+    when position('p_expected_state' in pg_get_functiondef(to_regprocedure('public.quickbooks_accept_quickbooks_version(uuid,text)'))) = 0
+      or position('moved_on' in pg_get_functiondef(to_regprocedure('public.quickbooks_accept_quickbooks_version(uuid,text)'))) = 0
+      then 'BROKEN — an acceptance could cover a QuickBooks version the person never saw'
+    when exists (select 1 from pg_class c where c.oid = to_regclass('public.quickbooks_entry_settlements')
+                    and (not c.relrowsecurity
+                      or has_table_privilege('anon', c.oid, 'SELECT')
+                      or has_table_privilege('authenticated', c.oid, 'INSERT,UPDATE,DELETE')))
+      then 'CRITICAL: quickbooks_entry_settlements is open (RLS off, readable by anon, or writable by a browser)'
+    when not exists (select 1 from pg_class c where c.oid = to_regclass('public.quickbooks_sent_entries_check_v')
+                      and c.reloptions @> array['security_invoker=true'])
+      or has_table_privilege('anon', to_regclass('public.quickbooks_sent_entries_check_v'), 'SELECT')
+      then 'CRITICAL: quickbooks_sent_entries_check_v is not security_invoker, or anon can read it'
+    else 'ok'
+  end as status;
+
+-- 20261127213000: SILO against QuickBooks account by account. QuickBooks' own
+-- balances per month are written only by the service role, read only by the
+-- company's finance users, and count only for the lines they were read beside.
+select 'QuickBooks balance check' as check_name,
+  case
+    when to_regclass('public.quickbooks_ledger_mirror_balances') is null
+      or to_regclass('public.quickbooks_balance_check_v') is null
+      or to_regclass('public.quickbooks_balance_check_months_v') is null
+      or to_regprocedure('public.quickbooks_ledger_mirror_balances_store(uuid,uuid,date,date,uuid,jsonb,text)') is null
+      or to_regprocedure('public.quickbooks_ledger_mirror_read_store(uuid,uuid,date,date,jsonb,jsonb)') is null
+      then 'MISSING — run 20261127213000_quickbooks_balance_check.sql'
+    when has_function_privilege('anon', to_regprocedure('public.quickbooks_ledger_mirror_balances_store(uuid,uuid,date,date,uuid,jsonb,text)'), 'execute')
+      or has_function_privilege('authenticated', to_regprocedure('public.quickbooks_ledger_mirror_balances_store(uuid,uuid,date,date,uuid,jsonb,text)'), 'execute')
+      or has_function_privilege('anon', to_regprocedure('public.quickbooks_ledger_mirror_read_store(uuid,uuid,date,date,jsonb,jsonb)'), 'execute')
+      or has_function_privilege('authenticated', to_regprocedure('public.quickbooks_ledger_mirror_read_store(uuid,uuid,date,date,jsonb,jsonb)'), 'execute')
+      then 'CRITICAL: a browser can write QuickBooks balances'
+    when exists (select 1 from pg_class c where c.oid = to_regclass('public.quickbooks_ledger_mirror_balances')
+                    and (not c.relrowsecurity
+                      or has_table_privilege('anon', c.oid, 'SELECT')
+                      or has_table_privilege('authenticated', c.oid, 'INSERT,UPDATE,DELETE')))
+      then 'CRITICAL: quickbooks_ledger_mirror_balances is open (RLS off, readable by anon, or writable by a browser)'
+    when exists (select 1 from pg_class c
+                  where c.oid in (to_regclass('public.quickbooks_balance_check_v'), to_regclass('public.quickbooks_balance_check_months_v'))
+                    and (not coalesce(c.reloptions @> array['security_invoker=true'], false)
+                      or has_table_privilege('anon', c.oid, 'SELECT')))
+      then 'CRITICAL: a balance check view is not security_invoker, or anon can read it'
+    when position('balances_hash' in pg_get_viewdef(to_regclass('public.quickbooks_balance_check_v'))) = 0
+      then 'BROKEN — balances read beside other ledger lines would count; re-run 20261127213000'
+    when position('read_token' in pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_balances_store(uuid,uuid,date,date,uuid,jsonb,text)'))) = 0
+      then 'BROKEN — an older read could overwrite or clear a newer balance check; re-run 20261127213000'
+    when position('balances_read_at' in pg_get_functiondef(to_regprocedure('public.quickbooks_ledger_mirror_due(integer,integer)'))) = 0
+      then 'BROKEN — months read before balances existed are never read again for them; re-run 20261127213000'
+    else 'ok'
+  end as status;
+
+-- A purchase order's step set by a connected AI (po_status:write,
+-- 20261125234500): the scope is grantable and on its own path, the steps are
+-- COMPANY DATA rather than a list in code, a step that means units arrived
+-- cannot be set without a confirmed delivery, the authority is the approving
+-- person's, and no browser role can call the connection's tools.
+select 'PO step set by AI' as check_name,
+  case
+    when to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)') is null
+      or to_regprocedure('public.silo_api_po_status_options()') is null
+      or to_regprocedure('public.silo_api_pos_for_status(text,integer)') is null
+      or to_regprocedure('public.silo_api_may_set_po_status(uuid,uuid,uuid)') is null
+      or to_regclass('public.po_status_options') is null
+      or to_regclass('public.po_status_changes') is null
+      then 'MISSING — run 20261125234500_po_status_write_scope.sql'
+    when position('po_status:write' in pg_get_functiondef(to_regprocedure('public.silo_api_consent(text,text[])'))) = 0
+      then 'BROKEN — the consent screen cannot grant po_status:write'
+    when position('/rpc/silo_api_set_po_status' in pg_get_functiondef('public.silo_api_path_allowed()'::regprocedure)) = 0
+      then 'BROKEN — the PO step tools are not on the API path allowlist'
+    when position('po_status' in pg_get_constraintdef((select oid from pg_constraint where conname = 'silo_api_writes_kind_check' and conrelid = 'public.silo_api_writes'::regclass))) = 0
+      then 'BROKEN — a step set by a connection does not count against its daily writes'
+    when position('v_opt.needs_receipt' in pg_get_functiondef(to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)'))) = 0
+      then 'CRITICAL: a connection could mark units as arrived without a delivery anyone confirmed'
+    when position('v_opt.ai_settable' in pg_get_functiondef(to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)'))) = 0
+      then 'CRITICAL: a connection could set any purchase-order step, including approved or cancelled'
+    when position('silo_api_may_set_po_status' in pg_get_functiondef(to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)'))) = 0
+      then 'CRITICAL: a connection could move a PO its own person may not change in SILO'
+    when position('pg_advisory_xact_lock' in pg_get_functiondef(to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)'))) = 0
+      then 'BROKEN — two calls may both take a connection''s last free write'
+    when position('v_grant.company_entity_id' in pg_get_functiondef(to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)'))) = 0
+      or position('active_company_id' in pg_get_functiondef(to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)'))) > 0
+      then 'CRITICAL: the company follows the approver''s session instead of the grant'
+    when exists (select 1 from unnest(array['anon', 'authenticated']) r(role)
+                  where has_function_privilege(r.role, to_regprocedure('public.silo_api_set_po_status(uuid,text,text,text,text,text)'), 'execute')
+                     or has_function_privilege(r.role, to_regprocedure('public.silo_api_may_set_po_status(uuid,uuid,uuid)'), 'execute'))
+      then 'BROKEN — a browser role can call the connection''s step tools'
+    when has_function_privilege('silo_integration', to_regprocedure('public.silo_po_status_changes_recent(integer,integer)'), 'execute')
+      then 'BROKEN — a connection can read the card meant for the person'
+    when not (select relrowsecurity from pg_class where oid = 'public.po_status_options'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.po_status_changes'::regclass)
+      then 'CRITICAL: the PO step tables have RLS off'
+    when has_table_privilege('anon', 'public.po_status_options', 'select')
+      or has_table_privilege('anon', 'public.po_status_changes', 'select')
+      or has_table_privilege('silo_integration', 'public.po_status_options', 'select')
+      then 'CRITICAL: the PO step tables are readable by anon or by an AI connection directly'
+    when has_table_privilege('authenticated', 'public.po_status_changes', 'insert,update,delete')
+      then 'CRITICAL: a browser can write the record of what a connection changed'
+    when has_table_privilege('authenticated', 'public.po_status_options', 'truncate')
+      or has_table_privilege('authenticated', 'public.po_status_changes', 'truncate')
+      then 'CRITICAL: a signed-in role could empty a PO step table -- RLS does not cover TRUNCATE'
+    when not has_table_privilege('authenticated', 'public.po_status_options', 'select')
+      then 'BROKEN — PO Builder cannot read this company''s steps'
+    when exists (select 1 from public.po_headers h
+                  where h.company_entity_id is not null
+                    and coalesce(btrim(h.status), '') <> ''
+                    and not exists (select 1 from public.po_status_options o
+                                     where o.company_entity_id = h.company_entity_id
+                                       and o.name = btrim(h.status)))
+      then 'BROKEN — a purchase order is at a step this company''s list does not have, so PO Builder cannot show it'
+    when exists (select 1 from public.po_status_options o
+                  where o.ai_settable and o.needs_receipt)
+      then 'CRITICAL: a step that means units arrived is also settable by a connection'
+    when position('coalesce(auth.uid(), new.created_by)' in pg_get_functiondef('public.log_po_status_change()'::regprocedure)) = 0
+      then 'BROKEN — a PO status change is logged against the PO''s creator instead of whoever made it'
+    when position('new.company_entity_id' in pg_get_functiondef('public.log_po_status_change()'::regprocedure)) = 0
+      then 'BROKEN — a PO status history row takes its company from the session, not from the PO'
+    else 'ok'
+  end as status;
+
+-- A purchase order emailed to its factory by the person's OWN AI from their
+-- OWN mailbox (po_email:send, 20261128050000). SILO sends nothing: a person
+-- queues the email in /v2/factories.html, the connection takes it, sends it,
+-- and records what it sent. So the checks are: the scope is grantable and on
+-- its own paths, a claim counts against the daily cap, the authority to queue
+-- or take one is the same authority that moves that PO's step, the attachment
+-- link is stored HASHED and dies with the send, the step a sent PO moves to is
+-- COMPANY DATA, and no browser role can call the connection's tools or read
+-- the token columns.
+select 'PO emailed to factory by AI' as check_name,
+  case
+    when to_regprocedure('public.silo_api_po_emails_to_send(integer,text)') is null
+      or to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)') is null
+      or to_regprocedure('public.silo_api_po_email_grant()') is null
+      or to_regprocedure('public.po_vendor_email_draft(uuid)') is null
+      or to_regprocedure('public.po_vendor_send_step(uuid)') is null
+      or to_regclass('public.po_vendor_emails') is null
+      then 'MISSING — run 20261128050000_po_email_send_scope.sql'
+    when position('po_email:send' in pg_get_functiondef(to_regprocedure('public.silo_api_consent(text,text[])'))) = 0
+      then 'BROKEN — the consent screen cannot grant po_email:send'
+    when position('/rpc/silo_api_po_emails_to_send' in pg_get_functiondef('public.silo_api_path_allowed()'::regprocedure)) = 0
+      or position('/rpc/silo_api_mark_po_email_sent' in pg_get_functiondef('public.silo_api_path_allowed()'::regprocedure)) = 0
+      then 'BROKEN — the PO email tools are not on the API path allowlist'
+    when position('po_email_claim' in pg_get_constraintdef((select oid from pg_constraint where conname = 'silo_api_writes_kind_check' and conrelid = 'public.silo_api_writes'::regclass))) = 0
+      then 'BROKEN — a PO email taken by a connection cannot be recorded, so every claim fails'
+    when not exists (select 1 from pg_class where oid = 'public.po_vendor_emails'::regclass and relrowsecurity)
+      then 'CRITICAL: the PO email queue has RLS off'
+    when has_table_privilege('anon', 'public.po_vendor_emails', 'select')
+      or has_table_privilege('silo_integration', 'public.po_vendor_emails', 'select')
+      then 'CRITICAL: the PO email queue is readable by anon or directly by an AI connection'
+    when has_table_privilege('authenticated', 'public.po_vendor_emails', 'truncate')
+      then 'CRITICAL: a signed-in role could empty the PO email queue -- RLS does not cover TRUNCATE'
+    when exists (select 1 from unnest(array['doc_token_hash', 'doc_token_expires_at', 'sent_evidence']) c(col)
+                  where has_column_privilege('authenticated', 'public.po_vendor_emails', c.col, 'update'))
+      then 'CRITICAL: a browser could mint or extend a PO document link, or rewrite what a connection recorded'
+    when exists (select 1 from unnest(array['anon', 'authenticated']) r(role)
+                  where has_function_privilege(r.role, to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'), 'execute')
+                     or has_function_privilege(r.role, to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'), 'execute')
+                     or has_function_privilege(r.role, to_regprocedure('public.silo_api_po_email_grant()'), 'execute'))
+      then 'BROKEN — a browser role can call the connection''s PO email tools'
+    when not has_function_privilege('authenticated', to_regprocedure('public.po_vendor_email_draft(uuid)'), 'execute')
+      then 'BROKEN — the Factories page cannot draft a PO email'
+    when position('silo_api_may_set_po_status' in pg_get_functiondef(to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'))) = 0
+      then 'CRITICAL: a connection could take an email for a PO its own person may not change in SILO'
+    when position('extensions.digest' in pg_get_functiondef(to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'))) = 0
+      then 'CRITICAL: the PO document link is stored as given, so anyone who can read the row can fetch the PO'
+    when position('doc_token_hash = null' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'))) = 0
+      then 'BROKEN — a PO document link outlives the email it was minted for'
+    when position('claimed_by_grant_id' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'))) = 0
+      then 'CRITICAL: any connection could record a send against an email another one took'
+    when position('pg_advisory_xact_lock' in pg_get_functiondef(to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'))) = 0
+      then 'BROKEN — two calls may both take a connection''s last free write'
+    when position('v_grant.company_entity_id' in pg_get_functiondef(to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'))) = 0
+      or position('active_company_id' in pg_get_functiondef(to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'))) > 0
+      then 'CRITICAL: the company follows the approver''s session instead of the grant'
+    when position('po_vendor_send_step' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'))) = 0
+      then 'BROKEN — a sent PO does not move on, so the same email is sent again tomorrow'
+    when not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'po_status_options'
+                    and column_name = 'is_vendor_send')
+      then 'BROKEN — a company cannot say which of its steps means the factory has the PO'
+    when not exists (select 1 from pg_indexes where schemaname = 'public'
+                      and indexname = 'po_vendor_emails_one_live_per_po')
+      then 'BROKEN — one purchase order could have two live emails, and be sent twice'
+    else 'ok'
+  end as status;
+
+-- =============================================================================
+-- Landed-cost bill bank (20261128040000)
+-- A freight / duty invoice is a BILL, sourced from its inventory_freight payment
+-- request, and is SPENT across purchase orders and containers. Everything here
+-- exists so the shares can never exceed the bill and can never cross a tenant.
+-- =============================================================================
+select 'Landed cost bill bank' as check_name,
+  case
+    when to_regclass('public.landed_cost_bills') is null
+      or to_regclass('public.landed_cost_allocations') is null
+      then 'MISSING — the bill bank tables are not applied'
+    when to_regclass('public.v_landed_cost_bill_balance') is null
+      or to_regclass('public.v_po_landed_cost_allocations') is null
+      or to_regclass('public.v_po_landed_cost_totals') is null
+      then 'MISSING — a bill bank view is not applied'
+    when to_regprocedure('public.silo_allocate_landed_cost_bill(uuid,jsonb)') is null
+      then 'MISSING — the allocation RPC is not applied'
+    when not (select relrowsecurity from pg_class where oid = 'public.landed_cost_bills'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.landed_cost_allocations'::regclass)
+      then 'CRITICAL: the bill bank tables have RLS off'
+    when has_table_privilege('anon', 'public.landed_cost_bills', 'select')
+      or has_table_privilege('anon', 'public.landed_cost_allocations', 'select')
+      then 'CRITICAL: a signed-out role can read what this company paid in freight'
+    when not exists (select 1 from pg_trigger
+                      where tgrelid = 'public.landed_cost_allocations'::regclass
+                        and tgname = 'zz_landed_cost_allocation_guard' and not tgisinternal)
+      then 'CRITICAL: nothing stops a bill being allocated for more than it is worth'
+    when position('for update' in pg_get_functiondef('public.landed_cost_allocation_guard()'::regprocedure)) = 0
+      then 'BROKEN — two allocations at once can both pass the overspend check'
+    when position('company_entity_id' in pg_get_functiondef('public.landed_cost_allocation_guard()'::regprocedure)) = 0
+      then 'CRITICAL: a bill from one company could be spent on another company''s purchase order'
+    when not exists (select 1 from pg_trigger
+                      where tgrelid = 'public.payment_requests'::regclass
+                        and tgname = 'zz_landed_cost_bill_sync' and not tgisinternal)
+      then 'BROKEN — a freight payment request no longer becomes a bill'
+    when not exists (select 1 from pg_trigger
+                      where tgrelid = 'public.landed_cost_bills'::regclass
+                        and tgname = 'zz_landed_cost_bill_guard' and not tgisinternal)
+      then 'CRITICAL: costing can rewrite what a freight invoice says the company owes'
+    when not exists (select 1 from pg_trigger
+                      where tgrelid = 'public.landed_cost_allocations'::regclass
+                        and tgname = 'zz_landed_cost_sync_po_costing' and not tgisinternal)
+      then 'BROKEN — a PO''s stored freight no longer follows the bills allocated to it'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'landed_cost_allocations'
+                        and column_name = 'shipment_detached')
+      then 'BROKEN — deleting a container respreads its freight over the whole PO'
+    when to_regclass('public.landed_cost_backfill_log') is null
+      then 'MISSING — the record of what the freight correction changed'
+    when not (select relrowsecurity from pg_class where oid = 'public.landed_cost_backfill_log'::regclass)
+      or has_table_privilege('anon', 'public.landed_cost_backfill_log', 'select')
+      or has_table_privilege('authenticated', 'public.landed_cost_backfill_log', 'insert,update,delete')
+      then 'CRITICAL: the correction record is readable by anon, or writable from a browser'
+    when exists (
+      select 1 from public.po_costing pc
+      join public.po_costing_lines cl on cl.po_costing_id = pc.id
+      where coalesce(pc.alloc_method, 'proportional') = 'proportional'
+        and cl.freight_alloc is not null
+      group by pc.id, pc.freight_amount
+      having abs(sum(cl.freight_alloc) - coalesce(pc.freight_amount, 0)) > 0.02)
+      then 'BROKEN — a purchase order''s per-SKU freight shares do not add up to its freight'
+    when exists (
+      select 1 from public.po_costing pc
+      left join public.v_po_landed_cost_totals t on t.po_header_id = pc.po_header_id
+      where coalesce(pc.freight_amount, 0) is distinct from coalesce(t.freight_allocated, 0))
+      then 'BROKEN — a purchase order''s stored freight disagrees with the bills on it'
+    when not exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
+                      where i.indrelid = 'public.landed_cost_allocations'::regclass
+                        and c.relname = 'landed_cost_allocations_po_key')
+      or not exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
+                      where i.indrelid = 'public.landed_cost_allocations'::regclass
+                        and c.relname = 'landed_cost_allocations_shipment_key')
+      then 'BROKEN — the same bill can be put on the same purchase order twice'
+    when exists (select 1 from unnest(array['anon', 'authenticated']) r(role)
+                  where has_function_privilege(r.role, 'public.landed_cost_allocation_guard()'::regprocedure, 'execute')
+                     or has_function_privilege(r.role, 'public.landed_cost_bill_sync()'::regprocedure, 'execute'))
+      then 'BROKEN — a browser role can call a trigger function directly'
+    when has_function_privilege('anon', 'public.silo_allocate_landed_cost_bill(uuid,jsonb)'::regprocedure, 'execute')
+      then 'CRITICAL: a signed-out role can spend a freight bill'
+    when not has_function_privilege('authenticated', 'public.silo_allocate_landed_cost_bill(uuid,jsonb)'::regprocedure, 'execute')
+      then 'BROKEN — the costing page cannot allocate a bill'
+    when exists (
+      select 1 from public.landed_cost_bills b
+      join (select bill_id, sum(amount) as spent from public.landed_cost_allocations group by bill_id) a
+        on a.bill_id = b.id
+      where a.spent > b.amount + 0.005)
+      then 'BROKEN — a bill is allocated for more than it is worth'
+    when exists (
+      select 1 from public.landed_cost_allocations a
+      join public.landed_cost_bills b on b.id = a.bill_id
+      join public.po_headers h on h.id = a.po_header_id
+      where h.company_entity_id is distinct from b.company_entity_id)
+      then 'CRITICAL: a freight bill is spent on another company''s purchase order'
+    else 'ok'
+  end as status;
+
+-- =============================================================================
+-- The pay gate (20261129213000)
+-- Seven free days, then the workspace is locked to Billing -- for companies
+-- created from here on. Everything below exists so the gate cannot be lifted by
+-- the tenant it applies to, and cannot wall a tenant it does not apply to.
+-- =============================================================================
+select 'Pay gate and trial' as check_name,
+  case
+    when to_regclass('public.billing_company_gate') is null
+      or to_regclass('public.billing_gate_defaults') is null
+      then 'BROKEN — the pay gate tables are missing; apply 20261129213000'
+    when not exists (select 1 from public.billing_gate_defaults where id)
+      then 'BROKEN — the gate defaults row is missing, so a new workspace gets no trial'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'trg_billing_gate_for_new_company'
+                        and tgrelid = to_regclass('public.entities'))
+      then 'BROKEN — a new workspace is created with no trial window, so it is never gated'
+    when exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public' and c.relname = 'billing_company_gate'
+                    and not c.relrowsecurity)
+      then 'CRITICAL: row level security is off on the pay gate table'
+    when exists (select 1 from pg_policy p join pg_class c on c.oid = p.polrelid
+                  where c.relname = 'billing_company_gate' and p.polcmd <> 'r')
+      then 'CRITICAL: a client can write the pay gate -- a tenant could exempt itself'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.billing_company_gate', 'insert')
+                     or has_table_privilege(r.role, 'public.billing_company_gate', 'update')
+                     or has_table_privilege(r.role, 'public.billing_company_gate', 'delete'))
+      then 'CRITICAL: a browser role holds a write grant on the pay gate'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.billing_gate_defaults', 'select'))
+      then 'BROKEN — a browser role can read the gate defaults'
+    when not (select prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.proname = 'billing_entitlement')
+      then 'BROKEN — billing_entitlement() is not SECURITY DEFINER, so a member reads "unknown" and walks through the lock'
+    when not has_function_privilege('authenticated', 'public.billing_entitlement()'::regprocedure, 'execute')
+      then 'BROKEN — the chrome cannot ask whether this workspace is paid up'
+    when has_function_privilege('anon', 'public.billing_entitlement()'::regprocedure, 'execute')
+      then 'BROKEN — a signed-out role can ask about a company''s trial'
+    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text)'::regprocedure)
+           not like '%is_platform_admin%'
+      then 'CRITICAL: the pay gate setter no longer requires a platform admin -- a tenant admin could lift its own wall'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_function_privilege(r.role, 'public.billing_trial_end_for_checkout(uuid)'::regprocedure, 'execute'))
+      then 'BROKEN — a browser role can read a checkout trial end'
+    when pg_get_functiondef('public.billing_trial_end_for_checkout(uuid)'::regprocedure)
+           not like '%trial_ends_at > now()%'
+      then 'BROKEN — checkout could be handed a trial end that has already passed'
+    when exists (
+      select 1 from public.billing_company_gate
+       where trial_ends_at is not null and trial_ends_at < trial_started_at)
+      then 'BROKEN — a trial window ends before it starts'
+    -- 20261130220000: the gate is only operable if a platform admin can SEE
+    -- it. Without these columns the Companies tab draws every workspace as
+    -- "ungated" and a trial runs out with nobody watching, which is exactly
+    -- what happened to the Shopify review workspace on 2026-11-30.
+    when not exists (
+      select 1 from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+        cross join unnest(p.proargnames) an(name)
+       where n.nspname = 'public' and p.proname = 'platform_list_companies'
+         and an.name = 'gate_required')
+      then 'BROKEN — platform_list_companies() does not report the pay gate, so the admin UI shows every workspace as ungated; apply 20261130220000'
+    when has_function_privilege('anon', 'public.platform_list_companies()'::regprocedure, 'execute')
+      then 'CRITICAL: a signed-out role can list every tenant and its pay gate'
+    when not has_function_privilege('authenticated', 'public.platform_list_companies()'::regprocedure, 'execute')
+      then 'BROKEN — the platform admin page cannot list companies; a drop/create lost the grant'
+    else 'ok'
+  end as status;
+
+-- ── Usage billed monthly on the card (20261130043000) ────────────────────────
+-- The three things that make this billing rather than arithmetic: a day cannot
+-- be billed twice, no micro is lost, and a workspace cannot bill or unbill
+-- itself. Each is a structure rather than a habit, so each can be checked here.
+select 'Usage billed on the invoice' as check_name,
+  case
+    when to_regclass('public.billing_usage_postings') is null
+      or to_regclass('public.billing_usage_settings') is null
+      or to_regclass('public.billing_usage_attempts') is null
+      then 'BROKEN — 20261130043000 has not been applied; metered usage reaches no invoice'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and contype = 'p'
+         and pg_get_constraintdef(oid) like '%company_entity_id%usage_date%line%')
+      then 'CRITICAL: billing_usage_postings lost its (company, day, line) key -- a retried night can bill a day twice'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and conname = 'billing_usage_nothing_lost')
+      then 'CRITICAL: the check that every micro is billed or carried is gone -- sub-cent usage can be rounded away'
+    when not exists (
+      select 1 from pg_constraint
+       where conrelid = 'public.billing_usage_postings'::regclass
+         and conname = 'billing_usage_posted_has_item')
+      then 'BROKEN — a day can be recorded as billed with no Stripe invoice item to show for it'
+    when exists (
+      select 1 from public.billing_usage_postings
+       where micros + carried_micros <> cents * 10000 + remainder_micros)
+      then 'CRITICAL: a posting bills an amount that does not match the usage behind it'
+    when not (select relrowsecurity from pg_class where oid = 'public.billing_usage_postings'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.billing_usage_settings'::regclass)
+      then 'BROKEN — usage billing tables without RLS: one workspace can read another''s bill'
+    when exists (
+      select 1 from pg_policy
+       where polrelid in ('public.billing_usage_postings'::regclass,
+                          'public.billing_usage_settings'::regclass)
+         and polcmd <> 'r')
+      then 'CRITICAL: a non-SELECT policy on a usage billing table -- a workspace could write its own bill'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_table_privilege(r.role, 'public.billing_usage_postings', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_postings', 'update')
+          or has_table_privilege(r.role, 'public.billing_usage_settings', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_settings', 'update'))
+      then 'CRITICAL: a browser role can write a usage billing table'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_next_due(uuid,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_companies()'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can drive the nightly billing functions'
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%billing_usage_day_plan%'
+      then 'CRITICAL: the recorder has stopped reading the one place money is worked out -- it bills what its caller claims, and days can be skipped for good'
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%p_status <> (v_plan->>''status'')%'
+      then 'CRITICAL: the recorder believes its caller about whether a day is charged -- a held day can be billed anyway'
+    when pg_get_functiondef('public.billing_usage_next_due(uuid,timestamptz)'::regprocedure)
+           not like '%billing_usage_day_plan%'
+      then 'CRITICAL: the night''s list works money out separately from the recorder -- the two can disagree'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_day_plan(uuid,text,timestamptz)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_next_day(uuid,text,timestamptz)'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can read the billing plan functions'
+    when pg_get_functiondef('public.billing_usage_set(boolean,numeric)'::regprocedure)
+           not like '%is_owner_admin_of_active_company%'
+      then 'BROKEN — anyone in a workspace can switch its usage billing on or off'
+    -- The attempt record: the only durable evidence that a run reached Stripe.
+    -- Without the delete in the recorder, every night searches Stripe for days
+    -- that are already settled; with first_attempt_at movable, an orphan ages
+    -- out of that search and gets charged a second time.
+    when pg_get_functiondef('public.billing_usage_record(uuid,date,text,text,text,text,timestamptz)'::regprocedure)
+           not like '%delete from public.billing_usage_attempts%'
+      then 'CRITICAL: the recorder no longer clears the attempt record -- a settled day looks like an item Stripe may be holding, for ever'
+    when pg_get_functiondef('public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure)
+           like '%first_attempt_at =%'
+      then 'CRITICAL: an attempt''s first timestamp can move -- it is the far edge of the Stripe search, and moving it ages an unrecorded item out of reach'
+    when exists (
+      select 1 from pg_policy where polrelid = 'public.billing_usage_attempts'::regclass)
+      or not (select relrowsecurity from pg_class where oid = 'public.billing_usage_attempts'::regclass)
+      then 'BROKEN — the attempts table is reachable from a browser; it is the night''s own record and nobody else''s'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_table_privilege(r.role, 'public.billing_usage_attempts', 'select')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'insert')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'update')
+          or has_table_privilege(r.role, 'public.billing_usage_attempts', 'delete'))
+      then 'CRITICAL: a browser role can reach the attempts table -- it could send the night searching the wrong window, or none'
+    when exists (
+      select 1 from unnest(array['anon','authenticated']) r(role)
+       where has_function_privilege(r.role, 'public.billing_usage_attempt_seen(uuid,date,text)'::regprocedure, 'execute')
+          or has_function_privilege(r.role, 'public.billing_usage_attempt_note(uuid,date,text,bigint,timestamptz)'::regprocedure, 'execute'))
+      then 'CRITICAL: a browser role can drive the attempt record'
     else 'ok'
   end as status;

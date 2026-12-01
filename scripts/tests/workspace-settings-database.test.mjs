@@ -48,6 +48,7 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 const mutation = process.env.WS_MUTATION || '';
 assert.ok(['', 'role-writes-global-always', 'allow-last-owner-demote', 'strip-removal-guards',
   'allow-self-remove', 'admin-grants-owner', 'platform-list-any-admin', 'remove-keeps-invite',
+  'platform-list-no-gate', 'platform-list-gate-ungated',
 ].includes(mutation), `Unknown workspace-settings mutation: ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
@@ -177,6 +178,39 @@ await db.exec(sql);
 // Applied twice on a clean run, because create-or-replace is the only thing
 // making this file re-runnable and a fresh CREATE would hide a conflict.
 if (!mutation) await db.exec(sql);
+
+// ── The pay gate's control surface (20261129213000 + 20261130220000) ────────
+// platform_list_companies() is where a platform admin SEES whether a workspace
+// is about to be walled, so the gate columns are part of this function's
+// contract, not a cosmetic addition. The gate table has to exist first.
+// WS_MUTATION=platform-list-no-gate skips 20261130220000 entirely, which is
+// the state production was in on 2026-11-30: a trial ran out on the workspace
+// Shopify's reviewers use and the admin page could not show it.
+// The company stamp the gate migration closes with. A no-op here: no table in
+// this fixture needs it, and the real one has its own test.
+await db.exec(`create or replace function public.attach_stamp_company_entity_id_triggers()
+               returns void language sql as $stamp$ select $stamp$;`);
+await db.exec(await readFile(
+  new URL('supabase/migrations/20261129213000_pay_gate_trial.sql', root), 'utf8'));
+if (mutation !== 'platform-list-no-gate') {
+  let gateUi = await readFile(
+    new URL('supabase/migrations/20261130220000_paygate_admin_ui.sql', root), 'utf8');
+  if (mutation === 'platform-list-any-admin') {
+    // 20261130220000 drops and recreates platform_list_companies(), so it
+    // carries the same is_platform_admin() guard and would REPAIR the mutation
+    // applied above -- the suite would pass and report the guard as untested.
+    // A later migration that replaces a gated function has to be mutated with
+    // it, or the mutation proves nothing.
+    gateUi = gateUi.replace(/if not public\.is_platform_admin\(\) then/, 'if not public.is_admin() then');
+  }
+  if (mutation === 'platform-list-gate-ungated') {
+    // The subtler break: the column is there but never distinguishes "no gate
+    // row" from "exempt", so the UI draws a grandfathered tenant as exempt.
+    gateUi = gateUi.replace('(g.company_entity_id is not null),', 'true,');
+  }
+  await db.exec(gateUi);
+  if (!mutation) await db.exec(gateUi);
+}
 
 // ── 1. A role change does not reach into another company ────────────────────
 await test('a workspace role change writes the membership and leaves the other company alone', async () => {
@@ -327,6 +361,48 @@ await refused(
   () => as(bbAdmin, () => q(`select * from public.platform_list_companies()`)),
   /not authorized/,
   'an ordinary admin of the platform admin\'s own company reading it');
+
+// ── 5b. The pay gate, as the platform admin sees and sets it ────────────────
+// 20261129213000 put the gate in data with one RPC and no UI, so on
+// 2026-11-30 the workspace Shopify's reviewers sign into was five days from a
+// wall and /v2/platform-admin.html could not say so. These four facts are what
+// the Companies tab draws, so each is asserted here rather than in the page.
+await test('the company list reports each workspace\'s pay gate, and a platform admin can move it', async () => {
+  // Founded AFTER the gate migration, so the trigger on `entities` gives it a
+  // trial; bbism and blockay were inserted before it and have no gate row.
+  const newCo = randomUUID();
+  await q(`insert into public.entities(id,module,entity_type,entity_key,source,title)
+           values ($1,'finance_hub','company','gated-co','platform_invite','Gated Co')`, [newCo]);
+
+  const list = async () => as(blake, () => q(`select * from public.platform_list_companies()`));
+  let rows = await list();
+  const gated = rows.find((r) => r.entity_key === 'gated-co');
+  const old = rows.find((r) => r.entity_key === 'baseballism');
+
+  assert.equal(gated.gate_has_row, true, 'a workspace founded after the gate carries one');
+  assert.equal(gated.gate_required, true);
+  assert.ok(gated.gate_trial_ends_at, 'the admin has to be able to see WHEN it ends');
+  // The distinction the UI turns on: no row is "predates the gate", which is
+  // not the same as a row that says billing is not required.
+  assert.equal(old.gate_has_row, false, 'a grandfathered workspace must not read as exempt');
+  assert.equal(old.gate_required, null);
+
+  // Exempting it is the whole point of the control. Through the RPC, as the
+  // page does it -- not a write to the table, which no client may do.
+  await as(blake, () => q(
+    `select public.billing_set_company_gate($1, false, null, 'Shopify review')`, [newCo]));
+  rows = await list();
+  const after = rows.find((r) => r.entity_key === 'gated-co');
+  assert.equal(after.gate_required, false, 'the exemption shows up in the list the admin reads');
+  assert.equal(after.gate_note, 'Shopify review', 'the reason is carried, so the next admin knows why');
+  assert.ok(after.gate_trial_ends_at, 'the trial window is kept, so turning it back on does not restart it');
+});
+
+await refused(
+  () => as(bbAdmin, () => q(
+    `select public.billing_set_company_gate($1, false, null, null)`, [bbism])),
+  /platform admin/,
+  'a tenant admin lifting their own workspace\'s pay wall');
 
 // ── 6. The verify check, actually executed ──────────────────────────────────
 // A check that sits in verify_v2_schema.sql and has never run is a check

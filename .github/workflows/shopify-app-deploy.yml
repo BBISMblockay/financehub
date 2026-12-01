@@ -1,0 +1,78 @@
+# Publishes a version of SILO's PUBLIC Shopify app from shopify.app.toml.
+#
+# Why this exists: the Dev Dashboard has no UI field for the three mandatory
+# compliance webhooks, so the only way to register them is the Shopify CLI,
+# and nobody here runs Node locally.
+#
+# MANUAL DISPATCH ONLY, deliberately. A push trigger would republish the app on
+# every unrelated commit, and `shopify app deploy` overwrites the app's whole
+# configuration from the file -- including scopes, which Shopify then re-asks
+# every merchant to approve.
+#
+# The credential is an App Automation Token, which is scoped to ONE app: it
+# cannot read or change any other app in the organization, and it cannot touch
+# the legacy custom app that current tenants' connections belong to.
+name: Deploy Shopify public app
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "deploy" to publish a new app version'
+        required: true
+        default: ''
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse without an explicit confirmation
+        if: inputs.confirm != 'deploy'
+        run: |
+          echo "::error::Type 'deploy' to confirm. This republishes the app's whole configuration."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Refuse an unconfigured app id
+        run: |
+          if grep -q 'REPLACE_WITH_PUBLIC_APP_CLIENT_ID' shopify.app.toml; then
+            echo "::error::shopify.app.toml still has the placeholder client_id."
+            exit 1
+          fi
+
+      - name: Check the scopes match the code
+        # The TOML and PUBLIC_SCOPES drifting apart is silent and expensive:
+        # the app would ask merchants for one set and the sync would expect
+        # another. Fail here instead.
+        run: node --test scripts/tests/shopify-app-toml.test.mjs
+
+      - name: Deploy
+        env:
+          # The CLI renamed this variable and REFUSES TO RUN if both the old
+          # and the new name are set, so only the new one is exported. The
+          # repository secret keeps its original name; nobody has to re-add it.
+          SHOPIFY_SERVICE_ACCOUNT_TOKEN: ${{ secrets.SHOPIFY_APP_AUTOMATION_TOKEN }}
+        run: |
+          if [ -z "$SHOPIFY_SERVICE_ACCOUNT_TOKEN" ]; then
+            echo "::error::Set the SHOPIFY_APP_AUTOMATION_TOKEN repository secret (Dev Dashboard -> the app -> Settings -> App Automation Token)."
+            exit 1
+          fi
+          # --allow-updates is the CLI's own recommendation for CI: a version
+          # may add or change configuration without a prompt, but NOT delete
+          # (that is --allow-deletes, deliberately not used -- a deploy here
+          # must never be able to remove an extension or a webhook).
+          # --no-input makes a missing answer an error rather than a hang.
+          # What the app holds TODAY, before anything is changed. The deploy
+          # replaces the app's configuration from shopify.app.toml, so this is
+          # the record of what it replaced.
+          npx --yes @shopify/cli@latest app info --json || true
+          # --no-release creates the version WITHOUT making it live, so a
+          # person can read the diff in the Dev Dashboard and release it. It is
+          # also one of the three flags the CLI accepts in a non-interactive
+          # environment. Releasing is a separate, deliberate step.
+          npx --yes @shopify/cli@latest app deploy --no-release --no-input

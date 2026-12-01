@@ -47,7 +47,26 @@ const t = (name, fn) => { fn(); passed++; console.log('ok -', name); };
 
 t('Shopify scopes equal PUBLIC_SCOPES', () => {
   assert.deepEqual([...G.SHOPIFY_SCOPES].sort(), [...PUBLIC_SCOPES].sort());
-  for (const s of PUBLIC_SCOPES) assert.ok(G.SHOPIFY_OWN_APP_SCOPES.includes(s), `own-app route includes ${s}`);
+  // The own-app route carries every READ of PUBLIC_SCOPES. write_discounts is
+  // deliberately NOT in its base list: a store's own app grants the one write
+  // only if it uses Affiliate Studio, which is the separate optional step.
+  for (const s of PUBLIC_SCOPES) {
+    if (s === 'write_discounts') continue;
+    assert.ok(G.SHOPIFY_OWN_APP_SCOPES.includes(s), `own-app route includes ${s}`);
+  }
+  assert.ok(!G.SHOPIFY_OWN_APP_SCOPES.includes('write_discounts'),
+    'the own-app base list stays read-only; the write is its own opt-in step');
+  // A duplicated scope is pasted into Shopify as a duplicate, so every list a
+  // merchant copies must be unique.
+  for (const [name, list] of [
+    ['SHOPIFY_SCOPES', G.SHOPIFY_SCOPES],
+    ['SHOPIFY_OWN_APP_SCOPES', G.SHOPIFY_OWN_APP_SCOPES],
+    ['SHOPIFY_AFFILIATE_SCOPES', G.SHOPIFY_AFFILIATE_SCOPES],
+  ]) {
+    assert.equal(new Set(list).size, list.length, `${name} has a duplicate scope`);
+  }
+  assert.ok(G.SHOPIFY_AFFILIATE_SCOPES.includes('write_discounts'),
+    'the affiliate opt-in list is the one that adds the write');
 });
 
 t('Meta Ads guide runs Business app before system user hub', () => {
@@ -98,7 +117,12 @@ t('every guide renders with steps and https-only links', () => {
 });
 
 t('the own-app route asks for read_all_orders (full history backfill)', () => {
-  assert.deepEqual([...G.SHOPIFY_OWN_APP_SCOPES].sort(), [...PUBLIC_SCOPES, 'read_all_orders'].sort());
+  // Every READ of PUBLIC_SCOPES plus read_all_orders. The write is not here:
+  // a store's own app grants it only through the Affiliate Studio step.
+  assert.deepEqual([...G.SHOPIFY_OWN_APP_SCOPES].sort(),
+    [...PUBLIC_SCOPES.filter((x) => x !== 'write_discounts'), 'read_all_orders'].sort());
+  assert.deepEqual([...G.SHOPIFY_AFFILIATE_SCOPES].sort(),
+    [...PUBLIC_SCOPES, 'read_all_orders'].sort(), 'the opt-in list is the own-app list plus the write');
   // Shopify rejects read_all_orders on a brand-new app, so the guide creates the
   // app without it and adds it in a later version. The first scoped step must
   // leave it out; the last one must carry it.

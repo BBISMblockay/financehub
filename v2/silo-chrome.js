@@ -21,6 +21,11 @@
    ======================================================================== */
 
 (function () {
+  // Captured at load, while document.currentScript is still this file: the pay
+  // gate is its own module next to this one, and a classic script's dynamic
+  // import() resolves against the DOCUMENT, which is the wrong base for any
+  // page served from outside /v2/.
+  const SELF_SRC = (document.currentScript && document.currentScript.src) || '';
   const Nav = window.SiloNav;
   if (!Nav) {
     console.error('SiloChrome: load nav-config.js before silo-chrome.js');
@@ -888,6 +893,17 @@
 
     reconcileCompanyRoleAndNav();
     window.addEventListener('silo:modules:changed', reconcileCompanyRoleAndNav);
+
+    // The pay gate. Its decision is billing_entitlement()'s and its drawing is
+    // billing-gate.js's -- no rule about who pays lives in this file, which is
+    // the same line nav gating is held to. It fails open: a module that cannot
+    // load leaves the page as it is, because RLS, not a wall, is what protects
+    // data.
+    if (opts.supabaseClient && SELF_SRC) {
+      import(new URL('billing-gate.js', SELF_SRC).href)
+        .then((m) => m.applyBillingGate({ db: opts.supabaseClient, appEl }))
+        .catch(() => {});
+    }
 
     // Cross-tab wake-up: v2/company-picker.html writes this key to
     // localStorage (shared across tabs, unlike sessionStorage) right after

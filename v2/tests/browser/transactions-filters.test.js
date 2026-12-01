@@ -625,7 +625,7 @@ const TABLES = {
       r.eq(await page.$$eval('.accounting-suite-links a', links=>links.map(a=>a.textContent.trim())),
         ['Overview','Bank activity','Invoices','Financial reports','Month-end']);
       r.eq(await page.$$eval('.accounting-suite-menu a', links=>links.map(a=>a.textContent.trim())),
-        ['Shopify journal','Schedules','Fixed assets','Cash forecast']);
+        ['Shopify journal','QuickBooks sync','Schedules','Fixed assets','Cash forecast']);
       r.eq(await page.$eval('.accounting-suite-more summary', n=>n.textContent.trim()), 'More');
       r.eq(await page.locator('[data-accounting-suite] a[href="/v2/schedules.html"]').isVisible(), false,
         'a closed disclosure hides its links');

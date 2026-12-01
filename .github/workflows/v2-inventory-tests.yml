@@ -50,6 +50,10 @@ on:
       # Ask SILO's save dialog offers to make a frozen date adjustable using
       # this file's rules; v2/silo-chat.html is useless without it.
       - 'pages/report-date-freeze.js'
+      # landed-cost-split drives the freight-bill split that /v2/po-costing.html
+      # runs on; the math lives in this shared file, so a change to it alone
+      # must still run the suite that pins a split totalling the invoice.
+      - 'pages/po-costing-lib.js'
       # Ask SILO's saved-report rerun substitutes declared parameters through
       # this file, so a change to it can break Refresh data on a report saved
       # with an adjustable window. ask-silo-saved-report-refresh drives it.
@@ -76,6 +80,10 @@ on:
       # Ask SILO's save dialog offers to make a frozen date adjustable using
       # this file's rules; v2/silo-chat.html is useless without it.
       - 'pages/report-date-freeze.js'
+      # landed-cost-split drives the freight-bill split that /v2/po-costing.html
+      # runs on; the math lives in this shared file, so a change to it alone
+      # must still run the suite that pins a split totalling the invoice.
+      - 'pages/po-costing-lib.js'
       # Ask SILO's saved-report rerun substitutes declared parameters through
       # this file, so a change to it can break Refresh data on a report saved
       # with an adjustable window. ask-silo-saved-report-refresh drives it.
@@ -178,7 +186,7 @@ jobs:
         run: |
           set -u
           i=0
-          for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany pushalways ordersrestart ordersshut ordersgid checkfromcache qmsgsent qcodesall qpayanycur autopaymoney autopayearly offsetpage seedpush seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain makeall resumenomake endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice loadgen prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone; do
+          for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany pushalways ordersrestart ordersshut ordersgid checkfromcache qmsgsent qcodesall qpayanycur autopaymoney autopayearly offsetpage seedpush seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain makeall resumenomake endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice loadgen prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid; do
             i=$((i + 1)); [ $(( (i - 1) % 12 )) = "${{ matrix.shard }}" ] || continue
             AFFILIATE_UI_MUTATION="$m" node v2/tests/browser/affiliate-studio.test.js >/dev/null 2>&1 && code=0 || code=$?
             if [ "$code" = "0" ]; then
@@ -236,6 +244,23 @@ jobs:
       # suite serves a deliberately broken copy of the real page to the browser
       # and must fail on each break. A mutation that leaves it green means the
       # guard it removes is untested.
+      # The pay gate shares `inert` with the chrome's workspace-changed notice
+      # and must fail OPEN. Both guards are invisible until one exact sequence
+      # happens: a workspace switched in another tab, or an entitlement read
+      # that fails after a wall was already drawn.
+      - name: Pay gate guards (mutations)
+        run: |
+          set -u
+          for m in shared-inert own-inert-anyway stale-wall; do
+            out="$(PAY_GATE_MUTATION="$m" node v2/tests/browser/pay-gate-ui.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
       - name: Email & SMS vendor guards (mutations)
         run: |
           set -u

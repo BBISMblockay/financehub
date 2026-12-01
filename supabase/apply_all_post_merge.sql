@@ -19955,4 +19955,97 @@ $c$select (select count(*) from v_po_header_summary
 -- 20261125040000: Affiliate Studio spend -- one bill line (Find + Discovery),
 -- each company's own nightly Find switch and limits, owner/admin-only edits.
 \i migrations/20261125040000_affiliate_studio_spend.sql
+-- 20261125100000: nightly Discovery -- its own switch and limits beside nightly
+-- Find; a running run's spend so far counts toward its own limit.
+\i migrations/20261125100000_affiliate_studio_nightly_discovery.sql
+-- 20261125130000: saved rules categorize at bank sync without a page (only rows
+-- no person has saved, only switched-on accounts), and an entry made by hand in
+-- QuickBooks can be marked so no page can send it a second time.
+\i migrations/20261125130000_rules_auto_apply_and_entered_by_hand.sql
+-- 20261125140000: the continuous ledger counts a day of imported history once
+-- (the newest import covering it), instead of once per overlapping import.
+\i migrations/20261125140000_ledger_history_one_import_per_day.sql
+-- 20261125150000: SILO's books read QuickBooks back each night -- a replaceable
+-- mirror of QuickBooks' ledger per month, and silo_books_ledger_v on top of it.
+\i migrations/20261125150000_quickbooks_ledger_mirror.sql
+
+-- 20261125160000: the imported-history read policy asks who the reader is once
+-- per query instead of once per row (same predicate, hoisted).
+\i migrations/20261125160000_history_read_policy_once_per_query.sql
+
+-- 20261125235000: the QuickBooks read-back can store a month on production (its UPDATE gets a
+-- WHERE), a finance user can start a read (Mirror now), and an entry changed in QuickBooks can
+-- be settled to QuickBooks' version. Must run AFTER 20261125150000, which it patches.
+\i migrations/20261125235000_quickbooks_settle_and_mirror_now.sql
+
+-- 20261127200000: the sent-entries check view answers inside a signed-in user's 8 s limit
+-- (same rows; the chart is read once). Must run AFTER 20261125235000, which it replaces.
+\i migrations/20261127200000_quickbooks_sent_entries_check_fast.sql
+
+-- 20261127213000: SILO against QuickBooks account by account (QuickBooks' own balances per
+-- month beside the ledger lines, and the views that compare them with SILO's books). Must run
+-- AFTER 20261125150000 (its tables and due function) and after silo_books_ledger_v exists.
+\i migrations/20261127213000_quickbooks_balance_check.sql
+
+-- 20261125210000: a decision per customer find (Shortlisted / Not a fit / Do
+-- not contact), so worked finds leave Affiliate Studio's working lists.
+\i migrations/20261125210000_affiliate_customer_review.sql
+-- 20261125230000: a price offered for one affiliate post (accepted in their
+-- portal), and the views / engagement SILO reads for a YouTube post link.
+\i migrations/20261125230000_affiliate_content_offers_stats.sql
+-- 20261125233000: same-company twins and program-scope triggers on the
+-- customer-find tables; two trigger functions lose their client grants.
+\i migrations/20261125233000_affiliate_customer_tables_guards.sql
+-- 20261125234500: po_status:write -- a connected AI moves a purchase order to
+-- one of the steps the company allows (po_status_options), applied straight
+-- away with no second confirmation, recorded in po_status_changes. Apply
+-- BEFORE deploying mcp, and the scope cannot be granted until it is applied.
+\i migrations/20261125234500_po_status_write_scope.sql
+-- 20261126000500: takes back the grants Supabase's default privileges handed
+-- anon and authenticated on po_status_options / po_status_changes.
+\i migrations/20261126000500_po_status_tables_revoke_defaults.sql
+-- 20261128040000: the landed-cost bill bank. A freight / duty invoice is a row
+-- sourced from its inventory_freight payment request (landed_cost_bills) and is
+-- SPENT across purchase orders and containers (landed_cost_allocations), guarded
+-- so the shares can never exceed the bill. Backfills bills from existing payment
+-- requests without moving any PO's freight number, and restores the po_lines
+-- unit costs the old "push landed cost" default overwrote.
+\i migrations/20261128040000_landed_cost_bill_bank.sql
+-- 20261128050000: po_email:send -- a person queues a purchase order's email to
+-- its factory in /v2/factories.html, and their OWN AI takes it, sends it from
+-- their OWN mailbox with the PO attached (po-document), and records what it
+-- sent. SILO sends nothing. Apply BEFORE deploying mcp and po-document; the
+-- scope cannot be granted until it is applied.
+\i migrations/20261128050000_po_email_send_scope.sql
+-- 20261129213000: the pay gate. A company created from here on gets a
+-- seven-day trial (billing_company_gate, written by a trigger on entities) and
+-- is then locked to Billing by the chrome until it subscribes;
+-- billing_entitlement() is the one answer that decides, and
+-- billing_trial_end_for_checkout() is what stripe-billing hands Stripe as an
+-- absolute trial end. Companies that predate it have no gate row and are not
+-- gated. REQUIRES 20260919120000 (billing_subscriptions).
+\i migrations/20261129213000_pay_gate_trial.sql
+-- 20261130043000: usage billed monthly on the card. Metering is unchanged
+-- (ai_billing_settings stays in 'shadow': priced and recorded, nothing held);
+-- what is new is billing_usage_settings, one switch and ceiling per workspace,
+-- and billing_usage_postings, one row per workspace per day per line, whose
+-- primary key is what stops a retried night billing a day twice and whose
+-- CHECK holds micros + carried = cents * 10000 + remainder. The nightly
+-- billing-usage-post function reads billing_usage_next_due() and writes through
+-- billing_usage_record(), which recomputes every figure itself.
+-- REQUIRES 20260919120000 (billing_subscriptions) and 20261001120000
+-- (ai_credit_reservations).
+\i migrations/20261130043000_billing_usage_invoicing.sql
+-- 20261130200000: Shopify stopped accepting non-expiring Admin API tokens
+-- from new public apps, so the public install now asks for an expiring one
+-- and stores the refresh token beside it. Additive: a connection without a
+-- refresh token keeps the token it already holds.
+\i migrations/20261130200000_shopify_expiring_offline_tokens.sql
+-- 20261130220000: the pay gate gets a control surface. platform_list_companies()
+-- now also returns each workspace's gate state, so the Companies tab of
+-- /v2/platform-admin.html can show it and write it through
+-- billing_set_company_gate(). DROP then CREATE, because a set-returning
+-- function's OUT columns are part of its return type. REQUIRES
+-- 20260920120000 (the function) and 20261129213000 (the gate table).
+\i migrations/20261130220000_paygate_admin_ui.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

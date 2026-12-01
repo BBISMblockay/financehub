@@ -77,7 +77,7 @@ console.log('\n-- the OAuth app requests only read scopes --');
 // Two apps request scopes: the legacy custom app (LEGACY_SCOPES in the start
 // function) and the public app (PUBLIC_SCOPES in the shared auth lib). Both
 // lists are checked; a Dev Dashboard app's scopes are set by the store owner
-// in Shopify and are shown to them as the same eight PUBLIC_SCOPES.
+// in Shopify and are shown to them as the same PUBLIC_SCOPES.
 for (const [label, path, name] of [
   ['legacy app', 'supabase/functions/shopify-oauth-start/index.ts', 'LEGACY_SCOPES'],
   ['public app', 'scripts/lib/shopify-auth-lib.mjs', 'PUBLIC_SCOPES'],
@@ -99,7 +99,9 @@ for (const [label, path, name] of [
         'put it on a separate narrowly-scoped credential instead.',
       );
     }
-    console.log(`       (${scopes.length} scopes, all read_*)`);
+    const writeCount = scopes.filter((s) => !s.startsWith('read_')).length;
+    console.log(`       (${scopes.length} scopes, ${scopes.length - writeCount} read_*`
+      + `${writeCount ? `, ${writeCount} write: ${scopes.filter((s) => !s.startsWith('read_')).join(', ')}` : ''})`);
   });
 }
 
