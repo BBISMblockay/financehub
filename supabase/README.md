@@ -4140,6 +4140,19 @@ granted until it is applied.
 
 `20261126000500_po_status_tables_revoke_defaults.sql` takes back what Supabase's default privileges handed out on those two tables: the migration above granted what each role needs and never revoked the rest, so `anon` held select/insert/update/delete on `po_status_options` and `po_status_changes`, and `authenticated` held insert/update/delete on `po_status_changes`. Nothing leaked — RLS is on and every policy on both tables names `authenticated` only, with no INSERT policy at all — but `verify_v2_schema.sql` reads CRITICAL until the grants match, and a grant nobody intended is one policy mistake away from being real. Revoke explicitly from BOTH `anon` and `authenticated` on any new public table.
 
+### Taking a claimed PO email back — 2026-12-01
+
+`20261201200000_po_vendor_email_take_back.sql`. A connection claims a queued
+email and then does not send it; the row stays `claimed`, the browser's UPDATE
+policy allows only `('queued', 'cancelled')` in USING, and
+`po_vendor_emails_one_live_per_po` blocks queueing another — so the purchase
+order is stranded. `po_vendor_email_take_back(id)` puts it back under the same
+authority as queueing it, and **retires the document link that claim was
+given**, which is why it is a SECURITY DEFINER function rather than a policy
+change: the browser has no UPDATE grant on the token columns and must not get
+one. A claim nobody takes back still sits there; a timeout is a separate
+decision and was not made here.
+
 ### The browser's authority to queue a PO email — 2026-12-01
 
 `20261201194000_po_vendor_email_queue_authority.sql` fixes the four

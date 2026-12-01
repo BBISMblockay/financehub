@@ -20053,4 +20053,9 @@ $c$select (select count(*) from v_po_header_summary
 -- refused for everyone. Replaces them with a browser-facing predicate that
 -- asks the same question about the caller.
 \i migrations/20261201194000_po_vendor_email_queue_authority.sql
+-- 20261201200000: a claimed PO email a person can put back. A connection that
+-- claims one and never sends it would otherwise strand the purchase order:
+-- the browser cannot move a claimed row and one-live-per-PO blocks another.
+-- Retires the document link that claim was given. REQUIRES 20261201194000.
+\i migrations/20261201200000_po_vendor_email_take_back.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

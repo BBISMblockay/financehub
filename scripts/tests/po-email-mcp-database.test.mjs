@@ -42,6 +42,8 @@
 //   PO_EMAIL_MUTATION=two-live       a PO can have two live emails at once
 //   PO_EMAIL_MUTATION=any-company    another company's queue is reachable
 //   PO_EMAIL_MUTATION=browser-locked  a browser session cannot reach the authority check
+//   PO_EMAIL_MUTATION=keep-claim-token taking an email back leaves its document link alive
+//   PO_EMAIL_MUTATION=take-back-any   anyone may take another person's claimed email back
 //
 // Run:  npm ci --prefix scripts/tests/finance-db --ignore-scripts
 //       node scripts/tests/po-email-mcp-database.test.mjs
@@ -316,6 +318,24 @@ if (MUT === 'browser-locked') {
 }
 await db.exec(fix);
 await db.exec(fix);
+
+// 20261201200000: a claimed email a person can put back. Without it a claim
+// that is never sent strands the purchase order -- the browser cannot move a
+// claimed row and one-live-per-PO blocks queueing another.
+let back = await readFile(new URL('../../supabase/migrations/20261201200000_po_vendor_email_take_back.sql', import.meta.url), 'utf8');
+if (MUT === 'keep-claim-token') {
+  back = back.replace('         doc_token_hash = null,          -- the link minted for that claim dies with it\n         doc_token_expires_at = null,\n', '');
+  back = back.slice(0, back.indexOf('-- -- Verify'));
+}
+if (MUT === 'take-back-any') {
+  back = back.replace(`  if not public.may_queue_po_vendor_email(v_row.company_entity_id, v_row.po_header_id) then
+    raise exception 'not_allowed: you may not change this purchase order'
+      using errcode = 'insufficient_privilege';
+  end if;`, '');
+  back = back.slice(0, back.indexOf('-- -- Verify'));
+}
+await db.exec(back);
+await db.exec(back);
 
 // `set local test.grant = ...` will not parse (grant is a reserved word).
 const asGrant = async (g) => db.exec(`select set_config('test.grant', '${g}', true)`);
@@ -611,6 +631,69 @@ await check('R1 a person reads only their own company\'s queue', async () => {
 });
 
 // ── the production check itself ───────────────────────────────────────────
+// ── T · a claim a person can take back (20261201200000) ───────────────────
+await check('T1 a claimed email that is never sent can be put back', async () => {
+  // queue one, let a connection claim it, then take it back as the person
+  await asBrowser(U.adminA);
+  const q = await queue(PO.ready);
+  const id = q.rows[0].id;
+  await db.exec('commit');
+
+  await db.exec('begin');
+  await asGrant(G.mail);
+  const j = await one(`select public.silo_api_po_emails_to_send(10, 'take-back-claim') j`);
+  assert.equal(j.j.claimed.length, 1, 'the connection took it');
+  await db.exec('commit');
+
+  const claimed = await one(`select status, doc_token_hash from po_vendor_emails where id = '${id}'`);
+  assert.equal(claimed.status, 'claimed');
+  assert.ok(claimed.doc_token_hash, 'it was given a document link');
+
+  await asBrowser(U.adminA);
+  const out = await one(`select public.po_vendor_email_take_back('${id}') j`);
+  assert.equal(out.j.status, 'queued');
+  assert.equal(out.j.changed, true);
+  await db.exec('commit');
+
+  const after = await one(`select status, doc_token_hash, doc_token_expires_at, claimed_by_grant_id, claimed_by_app, idempotency_key
+                             from po_vendor_emails where id = '${id}'`);
+  assert.equal(after.status, 'queued', 'it is waiting again');
+  assert.equal(after.doc_token_hash, null, 'the link that claim was given is dead');
+  assert.equal(after.doc_token_expires_at, null);
+  assert.equal(after.claimed_by_grant_id, null, 'no connection holds it');
+  assert.equal(after.claimed_by_app, null);
+  assert.equal(after.idempotency_key, null, 'the old key cannot replay onto it');
+});
+
+await check('T2 someone who may not change that PO may not take its email back', async () => {
+  const id = (await one(`select id from po_vendor_emails where po_header_id = '${PO.ready}' and status = 'queued'`)).id;
+  await asBrowser(U.memberA);
+  await refused(`select public.po_vendor_email_take_back('${id}')`, [], 'not_allowed');
+  await db.exec('rollback');
+});
+
+await check('T3 taking back one that is already waiting changes nothing', async () => {
+  const id = (await one(`select id from po_vendor_emails where po_header_id = '${PO.ready}' and status = 'queued'`)).id;
+  await asBrowser(U.adminA);
+  const out = await one(`select public.po_vendor_email_take_back('${id}') j`);
+  assert.equal(out.j.changed, false);
+  assert.equal(out.j.status, 'queued');
+  await db.exec('commit');
+});
+
+await check('T4 a sent email cannot be taken back, and nor can another company\'s', async () => {
+  const id = (await one(`select id from po_vendor_emails where po_header_id = '${PO.ready}' and status = 'queued'`)).id;
+  await db.exec(`update po_vendor_emails set status = 'sent', sent_at = now(), sent_evidence = 'msg-1' where id = '${id}'`);
+  await asBrowser(U.adminA);
+  await refused(`select public.po_vendor_email_take_back('${id}')`, [], 'already_sent');
+  await db.exec('rollback');
+
+  await asBrowser(U.ownerB);
+  await refused(`select public.po_vendor_email_take_back('${id}')`, [], 'unknown_email');
+  await db.exec('rollback');
+  await db.exec(`delete from po_vendor_emails where id = '${id}'`);
+});
+
 await check('verify_v2_schema.sql\'s own check passes against this schema', async () => {
   // The block the drift check runs on production every day. Running it here
   // proves it parses and agrees with what the migration builds, rather than

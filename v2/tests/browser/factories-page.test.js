@@ -116,7 +116,10 @@ const tables = (over = {}) => Object.assign({
 /* open()'s rpc fixtures are eval'd in the page, so each value is SOURCE, not
  * an object: a plain object arrives as "[object Object]" and the page then
  * fails to parse it. */
-const RPCS = { po_vendor_email_draft: `(() => (${JSON.stringify(DRAFT)}))` };
+const RPCS = {
+  po_vendor_email_draft: `(() => (${JSON.stringify(DRAFT)}))`,
+  po_vendor_email_take_back: `(() => ({ id: 'em-1', status: 'queued', changed: true }))`,
+};
 
 const READY = { rpc: RPCS, ready: () => document.querySelectorAll('#factoryTbody tr[data-row-id]').length > 0 };
 
@@ -408,6 +411,33 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
     R.test('an unreadable count means no Delete, because that is the safe way to be wrong', () => {
       R.eq(brokenActs.includes('delete'), false);
       R.truthy(brokenActs.includes('archive'), 'archive is still there');
+    });
+    await page.close();
+
+    // ── 13. a claim that is never sent is not a dead end ──────────────────
+    // em-1 is claimed. Without a way back the browser cannot move it and
+    // one-live-per-PO blocks queueing another, so po-1 would be stranded.
+    page = await suite.open('/v2/factories.html', tables(), READY);
+    await page.click('tr[data-row-id="fac-1"]');
+    await page.waitForFunction(() => !document.getElementById('facDrawer').hidden);
+    const claimedRow = await page.evaluate(() => {
+      const back = document.querySelector('#dPoWrap [data-take-back]');
+      return { has: !!back, id: back && back.getAttribute('data-take-back'),
+               pill: !!document.querySelector('#dPoWrap .bcn-pill--accent') };
+    });
+    R.test('a claimed email offers a way back', () => {
+      R.truthy(claimedRow.pill, 'it still says an AI has it');
+      R.truthy(claimedRow.has, 'and it offers Take it back');
+      R.eq(claimedRow.id, 'em-1');
+    });
+
+    await page.click('#dPoWrap [data-take-back]');
+    await page.waitForFunction(() => window.__QUERIES__
+      .some((q) => q._op === 'rpc' && q.table === 'rpc:po_vendor_email_take_back'));
+    const backCall = await page.evaluate(() => window.__QUERIES__
+      .filter((q) => q._op === 'rpc' && q.table === 'rpc:po_vendor_email_take_back').map((q) => q.args)[0]);
+    R.test('taking it back goes through the database, which also kills its link', () => {
+      R.eq(backCall && backCall.p_id, 'em-1');
     });
     await page.close();
 
