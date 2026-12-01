@@ -185,6 +185,18 @@ const READY = () => {
         const inputs = await page.$$eval('#panel input', (ns) => ns.map((n) => n.value));
         truthy(inputs.includes('USD'), 'the real currency is offered: ' + inputs.join(','));
       });
+      // Every way out of the conversation is a new tab, links included: one of
+      // them navigating away would lose the place in the setup.
+      await test('the module link beside it opens in its own tab', async () => {
+        const links = await page.$$eval('#thread a', (ns) => ns.map((n) => ({
+          text: n.textContent, target: n.getAttribute('target'), rel: n.getAttribute('rel'),
+        })));
+        truthy(links.some((l) => /Workspace settings/.test(l.text)), JSON.stringify(links));
+        for (const l of links) {
+          eq(l.target, '_blank', l.text);
+          truthy(/noopener/.test(l.rel || ''), l.text);
+        }
+      });
       await test('the settings step offers a save that writes where Workspace settings writes', async () => {
         await page.$eval('#panel input', (n) => { n.value = 'Renamed Workspace'; });
         await page.$$eval('#panel button', (ns) => { const b = ns.find((x) => /Save settings/.test(x.textContent)); if (b) b.click(); });
@@ -532,7 +544,11 @@ const READY = () => {
       }), { ready: READY, rpc: rpcs() });
       await test('a deferred setup resumes on the step it left, not at the top', async () => {
         eq(await text(page, '#stepPill'), 'team');
-        eq(await page.$eval('#panelTitle', (n) => n.textContent), 'Invite a teammate');
+        has(await text(page, '#panel'), 'Invited, not joined');
+        truthy(await page.evaluate(() => {
+          const p = document.getElementById('panel');
+          return !!p && !!p.closest('#thread');
+        }), 'the controls belong to the conversation, not a side panel');
       });
       await test('and it still remembers the deferral it was given', async () => {
         has(await text(page, '#thread'), 'I will connect apps later');

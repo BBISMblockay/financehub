@@ -13,7 +13,7 @@
        bubbles); only the two-column frame and the panels are page-local.
        Tokens only -- no new CSS variables, 4px corners, Beacon spacing. */
     .onb-wrap { flex: 1; min-height: 0; display: grid;
-                grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+                grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
                 gap: 14px; align-items: stretch; padding: 12px 18px 18px; }
     /* Stacked, the chat stops being the thing that scrolls and the page is,
        which is the right behaviour on a phone. */
@@ -22,6 +22,14 @@
       .onb-wrap .ac-card { flex: 0 0 auto; }
       .onb-wrap .ac-log { max-height: none; }
     }
+    /* The controls sit IN the conversation, under the message that asks for
+       them, aligned with the bubble above (26px avatar + 10px gap). They are
+       not a bubble: a form inside a speech bubble reads as something SILO
+       said, rather than something you do. */
+    .onb-inline { margin: -4px 0 0 36px; max-width: 560px; }
+    .onb-inline:empty { display: none; }
+    @media (max-width: 1040px) { .onb-inline { margin-left: 0; max-width: none; } }
+
     .onb-side { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; }
     .onb-side > .bcn-card { flex: 0 0 auto; }
 
@@ -106,11 +114,8 @@
         </section>
 
         <div class="onb-side">
-          <section class="bcn-card" id="panelCard">
-            <div class="bcn-card-header"><span id="panelTitle">Next</span></div>
-            <div class="bcn-card-body" id="panel"></div>
-          </section>
-
+          <!-- Progress only. The controls themselves live in the conversation,
+               under the message that asks for them. -->
           <section class="bcn-card">
             <div class="bcn-card-header">
               <span>Progress</span>
@@ -616,12 +621,11 @@
   // ── The action panel: the REAL control for the current step ───────────────
   function renderPanel() {
     const step = _session?.step || 'settings';
+    // The host lives INSIDE the thread, under the message that asks for it,
+    // so it exists only once the conversation has been rendered.
     const host = el('panel');
+    if (!host) return;
     host.textContent = '';
-    const title = { settings: 'Workspace settings', billing: 'Plan and billing', apps: 'Connect apps',
-      tasks: 'Make SILO correct', team: 'Invite a teammate', confirm: 'Where things stand',
-      dashboard: 'Your first dashboard' }[step] || 'Next';
-    el('panelTitle').textContent = title;
 
     if (step === 'settings') return panelSettings(host);
     if (step === 'billing') return panelBilling(host);
@@ -682,8 +686,7 @@
     save.type = 'button';
     save.disabled = !canEdit;
     save.addEventListener('click', () => saveSettings(name, tz, cur, save));
-    const open = node('a', 'bcn-btn bcn-btn--ghost', 'Open Workspace settings');
-    open.href = '/v2/settings-company.html';
+    const open = moduleLink('Open Workspace settings', '/v2/settings-company.html', 'Workspace settings', 'ghost');
     row.append(save, open);
     host.append(row);
   }
@@ -743,8 +746,7 @@
       + 'or switch usage billing on because setup finished — both of those live on the Billing tab and '
       + 'need you to do them deliberately.'));
     const row = node('div', 'onb-actions');
-    const open = node('a', 'bcn-btn bcn-btn--primary', 'Open Billing');
-    open.href = '/v2/billing.html';
+    const open = moduleLink('Open Billing', '/v2/billing.html', 'Billing', 'primary');
     row.append(open);
     host.append(row);
   }
@@ -808,6 +810,18 @@
    * re-derives every task the moment they return. noopener because the opened
    * page must not be able to reach back into this one.
    */
+  /** A real link (middle-click, copy, open in background all work) that still
+   *  opens in its own tab, so the conversation is never navigated away from. */
+  function moduleLink(text, url, label, kind) {
+    const a = node('a', 'bcn-btn bcn-btn--' + (kind || 'ghost'), text);
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.addEventListener('click', () => setStatus(
+      'Opened ' + label + ' in a new tab. Come back here when you are done and I will re-check.', 'info', 8000));
+    return a;
+  }
+
   function openModule(url, label) {
     const w = window.open(url, '_blank', 'noopener');
     if (!w) {
@@ -857,12 +871,6 @@
           ? 'SILO could not check ' + sum.unknown.length + ' of these, so it is not claiming they are done.'
           : sum.requiredDone + ' of ' + sum.requiredTotal + ' needed settings are done. These are read from your own records — finish one in its own tab and come back, and it ticks itself.'));
     }
-    const row = node('div', 'onb-actions');
-    const again = node('button', 'bcn-btn bcn-btn--ghost', 'Check again');
-    again.type = 'button';
-    again.addEventListener('click', () => refresh());
-    row.append(again);
-    host.append(row);
   }
 
   function panelTeam(host) {
@@ -935,8 +943,7 @@
       _pendingInvite = { email: addr, role: role.value, department: dept.value || null };
       renderPanel();
     });
-    const open = node('a', 'bcn-btn bcn-btn--ghost', 'Open Team');
-    open.href = '/v2/settings-team.html';
+    const open = moduleLink('Open Team', '/v2/settings-team.html', 'Team', 'ghost');
     row.append(review, open);
     host.append(row);
   }
@@ -999,8 +1006,7 @@
   function panelDashboard(host) {
     if (_state.firstDashboardId) {
       host.append(hint('Saved privately to you, over ' + WINDOW_TEXT + '. Opened and re-read under your own access.'));
-      const link = node('a', 'bcn-btn bcn-btn--primary', 'Open your dashboard');
-      link.href = '/v3/dashboard.html?id=' + encodeURIComponent(_state.firstDashboardId);
+      const link = moduleLink('Open your dashboard', '/v3/dashboard.html?id=' + encodeURIComponent(_state.firstDashboardId), 'your dashboard', 'primary');
       const row = node('div', 'onb-actions');
       row.append(link);
       host.append(row);
@@ -1105,6 +1111,7 @@
      Text goes in through textContent, never innerHTML -- a workspace name, a
      shop domain and a recorded sync error all land in these bubbles, and none
      of them is ours to trust. */
+  let _stickToBottom = true;
   function renderThread() {
     const host = el('thread');
     const wasAtBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 40;
@@ -1117,6 +1124,14 @@
       row.append(body);
       host.append(row);
     }
+    /* The controls for the step go here: under SILO's last message, inside the
+       conversation, because that is where the person is already reading. The
+       id is kept so every re-render path (an invite confirmed, a dashboard
+       built) still finds its host. */
+    const inline = node('div', 'onb-inline');
+    inline.id = 'panel';
+    host.append(inline);
+
     /* The dots while an import is actually running. They say "wait" without
        inventing a percentage or an eta, and they stop the moment the derived
        state says the sync finished, failed or came back empty. */
@@ -1131,7 +1146,15 @@
       host.append(row);
     }
     // Follow the conversation, unless the person has scrolled up to re-read it.
-    if (wasAtBottom) host.scrollTop = host.scrollHeight;
+    // Deferred, because the controls for this step are filled into the thread
+    // AFTER it renders -- scrolling now would stop short of them.
+    _stickToBottom = wasAtBottom;
+  }
+
+  function stickToBottom() {
+    if (!_stickToBottom) return;
+    const host = el('thread');
+    if (host) host.scrollTop = host.scrollHeight;
   }
 
   function renderChips() {
@@ -1196,6 +1219,7 @@
       renderChips();
       renderPanel();
       renderSummary();
+      stickToBottom();
       schedulePoll();
       if (!opts.quiet) { /* nothing: the page itself is the feedback */ }
     } catch (e) {
