@@ -486,6 +486,11 @@
            months later when the numbers stopped moving. Ticked by
            default: a rolling window is almost always what was wanted, and
            the exact window stays one click away. -->
+      <fieldset class="bcn-field-group" id="saveDialogPartsWrap" hidden>
+        <legend class="bcn-label">Results to keep</legend>
+        <small id="saveDialogPartsNote"></small>
+        <div id="saveDialogParts"></div>
+      </fieldset>
       <div class="bcn-field-group" id="saveDialogFreezeWrap" hidden>
         <label class="ac-save-vis-opt" for="saveDialogRelative">
           <input type="checkbox" id="saveDialogRelative" checked />
@@ -516,6 +521,7 @@
      SAME typed path v3 uses, so a report saved with an adjustable window reruns
      here instead of sending {{tokens}} to Postgres. -->
 <script src="../v3/js/report-params.js?v=20261014d"></script>
+<script src="../v3/js/report-builder.js?v=20261201report"></script>
 <script src="../pages/report-date-freeze.js?v=20261014d"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
@@ -800,7 +806,7 @@
     history.forEach((m, i) => {
       if (m.role === 'assistant') {
         const question = [...history.slice(0, i)].reverse().find(x => x.role === 'user')?.content || '';
-        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports });
+        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices });
       } else {
         renderMessage({ role: 'user', content: m.content, images: m.imageUrls });
       }
@@ -1110,7 +1116,7 @@
     pill.dataset.level = lvl || '';
   }
 
-  function renderMessage({ role, content, queries, isError, retryable, saveCtx, images, concepts, sources, suggestWorkflow, credit, siloReports }) {
+  function renderMessage({ role, content, queries, isError, retryable, saveCtx, images, concepts, sources, suggestWorkflow, credit, siloReports, successfulIndices }) {
     el('emptyState')?.remove();
     const wrap = document.createElement('div');
     wrap.className = `ac-msg ac-msg--${isError ? 'error' : role}`;
@@ -1170,9 +1176,10 @@
     // Only answers that ran real SQL are worth pinning -- a clarification
     // reply with no queries has nothing to re-run later.
     let saveHtml = '';
-    if (saveCtx && queries && queries.length) {
+    const parts = window.SiloReportBuilder?.reportPartOptions(queries, successfulIndices) || [];
+    if (saveCtx && parts.length) {
       const ctxId = ++saveContextSeq;
-      saveContexts.set(ctxId, { question: saveCtx.question, answer: content, queries });
+      saveContexts.set(ctxId, { question: saveCtx.question, answer: content, queries, parts, verified: Array.isArray(successfulIndices) });
       saveHtml = `<div class="ac-answer-actions"><button type="button" class="ac-save-btn" data-save-id="${ctxId}">Save report</button></div>`;
     }
     // Errors get a short next-step note -- a retry button when the request
@@ -1361,6 +1368,7 @@
     unansweredEntry = null;
     const historyEntry = { role: 'assistant', content: recovered.answer };
     if (recovered.queries_run?.length) historyEntry.queries = recovered.queries_run;
+    if (Array.isArray(recovered.successful_query_indices)) historyEntry.successfulIndices = recovered.successful_query_indices;
     if (recovered.concepts?.length) historyEntry.concepts = recovered.concepts;
     if (recovered.sources?.length) historyEntry.sources = recovered.sources;
     // Only a stored response carries ai_credit; an audit-log recovery has none
@@ -1371,7 +1379,7 @@
     saveHistoryToSession();
     const question = [...history].reverse().find(m => m.role === 'user')?.content || '';
     renderMessage({ role: 'assistant', content: recovered.answer, queries: recovered.queries_run, saveCtx: { question },
-      concepts: recovered.concepts, sources: recovered.sources, credit: recovered.ai_credit, siloReports: recovered.silo_reports_used });
+      concepts: recovered.concepts, sources: recovered.sources, credit: recovered.ai_credit, siloReports: recovered.silo_reports_used, successfulIndices: recovered.successful_query_indices });
     // The request ran (and may have been charged) while this tab was not
     // listening, so the balance shown is stale whatever the source was.
     refreshCreditPill();
@@ -1610,6 +1618,7 @@
       }
       const historyEntry = { role: 'assistant', content: data.answer };
       if (data.queries_run && data.queries_run.length) historyEntry.queries = data.queries_run;
+      if (Array.isArray(data.successful_query_indices)) historyEntry.successfulIndices = data.successful_query_indices;
       // Product Concepts: persist the concept rows alongside the answer for
       // the same reason `queries` is persisted -- without this the card is
       // rendered once and then lost on the next page load, since restore
@@ -1626,7 +1635,7 @@
       unansweredEntry = null;
       saveHistoryToSession();
       const question = [...history].reverse().find(m => m.role === 'user')?.content || '';
-      renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used });
+      renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices });
       if (data.ai_credit && data.ai_credit.status !== 'not_metered') refreshCreditPill();
       // The edge function only sends this when the audit INSERT was rejected.
       // It means this answer is not in the log, so a later "Try again" cannot
@@ -1889,10 +1898,11 @@
   // report or a personal one ("My reports", visibility=private) -- see the
   // dialog markup above for why the split exists.
   let pendingSave = null;
+  let saveInFlight = false;
 
   function saveReport(btn) {
     const ctx = saveContexts.get(Number(btn.dataset.saveId));
-    if (!ctx) return;
+    if (!ctx || saveInFlight) return;
     pendingSave = { ctx, btn };
     const defaultTitle = ctx.question.length > 70 ? ctx.question.slice(0, 67) + '…' : ctx.question;
     el('saveDialogName').value = defaultTitle;
@@ -1900,34 +1910,39 @@
     el('saveDialogDashboard').value = '';
     el('saveDialogNewDashWrap').hidden = true;
     el('btnConfirmSave').textContent = 'Save';
-    // Only offer the rewrite when there IS one to offer. parameterize()
-    // refuses anything but a clean two-date window, so asking it now
-    // rather than at Save means the dialog never promises a fix it will
-    // then decline to make.
-    pendingSave.relative = null;
-    const freezeWrap = el('saveDialogFreezeWrap');
-    freezeWrap.hidden = true;
-    const F = window.SiloReportDateFreeze;
-    if (F) {
-      const info = F.inspect(ctx.queries, []);
-      if (info.frozen) {
-        const plan = F.parameterize(ctx.queries);
-        if (plan.queries) {
-          pendingSave.relative = plan;
-          el('saveDialogRelative').checked = true;
-          el('saveDialogFreezeNote').textContent =
-            `It asks about ${info.from} → ${info.to}. Saved as it is, it reports that window `
-            + 'forever. Adjustable, it opens on the same length of time ending yesterday, and '
-            + 'you can change it on the report.';
-          freezeWrap.hidden = false;
-        }
-      }
-    }
+    el('saveDialogPartsWrap').hidden = ctx.parts.length < 2;
+    el('saveDialogRelative').checked = true;
+    el('saveDialogPartsNote').textContent = ctx.verified
+      ? 'Each result stays a separate dataset. Uncheck any you don’t need.'
+      : 'This answer does not record which queries succeeded. Review the results before keeping more.';
+    el('saveDialogParts').innerHTML = ctx.parts.map(p =>
+      `<label class="ac-save-vis-opt"><input type="checkbox" value="${p.index}" ${ctx.verified || p === ctx.parts.at(-1) ? 'checked' : ''} />
+      <span><strong>${esc(p.title)}</strong><small>${esc(ctx.queries[p.index].replace(/\s+/g, ' ').slice(0, 115))}</small></span></label>`).join('');
+    updateSaveParts();
     el('saveDialogBackdrop').classList.add('open');
     el('saveDialogName').focus();
     el('saveDialogName').select();
     loadDashboardTargets();
   }
+
+  function updateSaveParts() {
+    if (!pendingSave) return;
+    const { ctx } = pendingSave;
+    const selected = new Set([...el('saveDialogParts').querySelectorAll('input:checked')].map(x => Number(x.value)));
+    pendingSave.parts = ctx.parts.filter(part => selected.has(part.index));
+    const sql = pendingSave.parts.map(part => ctx.queries[part.index]);
+    const F = window.SiloReportDateFreeze;
+    const info = F?.inspect(sql, []);
+    const plan = info?.frozen ? F.parameterize(sql) : null;
+    const freezeWrap = el('saveDialogFreezeWrap');
+    pendingSave.relative = plan?.queries ? plan : null;
+    freezeWrap.hidden = !pendingSave.relative;
+    if (pendingSave.relative) {
+      el('saveDialogFreezeNote').textContent = `Fixed dates: ${info.from} → ${info.to}. Adjustable dates open on a window of the same length ending yesterday.`;
+    }
+    el('btnConfirmSave').disabled = saveInFlight || !sql.length;
+  }
+  el('saveDialogParts').addEventListener('change', updateSaveParts);
 
   // Only dashboards this user could actually add a widget to -- the RLS
   // update policy is creator-or-exec, so offering someone else's dashboard
@@ -1952,28 +1967,31 @@
   }
 
   function closeSaveDialog() {
+    if (saveInFlight) return;
     el('saveDialogBackdrop').classList.remove('open');
     pendingSave = null;
   }
 
   async function confirmSave() {
-    if (!pendingSave) return;
+    if (saveInFlight || !pendingSave?.parts?.length || el('btnConfirmSave').disabled) return;
     const title = el('saveDialogName').value.trim();
     if (!title) { el('saveDialogName').focus(); return; }
     const visibility = document.querySelector('input[name="saveVisibility"]:checked')?.value === 'private'
       ? 'private' : 'company';
-    const { ctx, btn } = pendingSave;
+    const { ctx, btn, parts } = pendingSave;
     // The rewrite, when it was offered AND left ticked. Anything else
     // saves exactly what ran, which is the existing behaviour.
     const plan = pendingSave.relative && el('saveDialogRelative')?.checked
       ? pendingSave.relative : null;
+    saveInFlight = true;
     el('btnConfirmSave').disabled = true;
     const { data: saved, error } = await sb.from('silo_chat_saved_reports').insert({
       title,
       question: ctx.question,
       answer: ctx.answer,
-      queries_run: plan ? plan.queries : ctx.queries,
+      queries_run: plan ? plan.queries : parts.map(part => ctx.queries[part.index]),
       parameters: plan ? plan.parameters : null,
+      columns_metadata: parts.length > 1 ? { _queries: parts.map((part, index) => ({ ...part, index })) } : null,
       visibility,
       // Explicit rather than leaning on the column default: this row's
       // provenance is the point now that the table serves several
@@ -1981,7 +1999,8 @@
       source: 'ask_silo',
     }).select('id').single();
     if (error) {
-      el('btnConfirmSave').disabled = false;
+      saveInFlight = false;
+      updateSaveParts();
       setStatus('Could not save report: ' + error.message, 'neg', 4000);
       return;
     }
@@ -1997,6 +2016,7 @@
       const { data: dash, error: dErr } = await sb.from('dashboards')
         .insert({ name, description: null, visibility }).select('id').single();
       if (dErr) {
+        saveInFlight = false;
         el('btnConfirmSave').disabled = false;
         setStatus(`Report saved, but the dashboard could not be created: ${dErr.message}`, 'neg', 6000);
         closeSaveDialog();
@@ -2005,6 +2025,7 @@
       dashboardId = dash.id;
     }
 
+    saveInFlight = false;
     el('btnConfirmSave').disabled = false;
     btn.disabled = true;
     btn.textContent = 'Saved ✓';

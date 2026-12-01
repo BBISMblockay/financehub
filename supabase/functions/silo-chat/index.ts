@@ -1687,6 +1687,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       return reply({
         answer,
         queries_run: queriesRun,
+        successful_query_indices: queryLog.flatMap((q) => q.ok === true && typeof q.result_id === 'string'
+          && /^R[1-9]\d*$/.test(q.result_id) ? [Number(q.result_id.slice(1)) - 1] : []),
         // The SILO reports the answer ran, so the page can say where the
         // figures came from. Absent when none were used.
         ...(siloReportsUsed.length ? { silo_reports_used: siloReportsUsed } : {}),
