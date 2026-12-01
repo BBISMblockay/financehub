@@ -20048,4 +20048,9 @@ $c$select (select count(*) from v_po_header_summary
 -- function's OUT columns are part of its return type. REQUIRES
 -- 20260920120000 (the function) and 20261129213000 (the gate table).
 \i migrations/20261130220000_paygate_admin_ui.sql
+-- 20261201194000: the four queue policies above call an INTERNAL authority
+-- function, which a browser session may not execute -- so Queue email was
+-- refused for everyone. Replaces them with a browser-facing predicate that
+-- asks the same question about the caller.
+\i migrations/20261201194000_po_vendor_email_queue_authority.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

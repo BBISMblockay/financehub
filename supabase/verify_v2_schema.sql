@@ -11362,6 +11362,30 @@ select 'PO emailed to factory by AI' as check_name,
     when not exists (select 1 from pg_indexes where schemaname = 'public'
                       and indexname = 'po_vendor_emails_one_live_per_po')
       then 'BROKEN — one purchase order could have two live emails, and be sent twice'
+    -- 20261201194000. The queue policies ask the same question as po_headers'
+    -- UPDATE rule, but they must ask it through the BROWSER-FACING predicate:
+    -- silo_api_may_set_po_status takes the user as an argument and is internal,
+    -- so a policy calling it directly is refused for every signed-in person
+    -- (which is what happened on production, 2026-12-01).
+    when to_regprocedure('public.may_queue_po_vendor_email(uuid,uuid)') is null
+      or not has_function_privilege('authenticated', to_regprocedure('public.may_queue_po_vendor_email(uuid,uuid)'), 'execute')
+      then 'BROKEN — nobody can queue a PO email: the browser cannot reach the authority check'
+    when has_function_privilege('anon', to_regprocedure('public.may_queue_po_vendor_email(uuid,uuid)'), 'execute')
+      then 'BROKEN — a signed-out caller can ask who may queue a PO email'
+    when has_function_privilege('authenticated', to_regprocedure('public.silo_api_may_set_po_status(uuid,uuid,uuid)'), 'execute')
+      then 'CRITICAL: silo_api_may_set_po_status is client-callable, so anyone signed in can probe another person''s authority'
+    when exists (select 1 from pg_policy p
+                  where p.polrelid = 'public.po_vendor_emails'::regclass
+                    and p.polname in ('po_vendor_emails_queue_insert', 'po_vendor_emails_queue_update',
+                                      'po_vendor_emails_queue_delete')
+                    and pg_get_expr(coalesce(p.polqual, p.polwithcheck), p.polrelid) like '%silo_api_may_set_po_status%')
+      then 'BROKEN — a queue policy calls the internal authority function, which the browser may not execute'
+    when (select count(*) from pg_policy p
+           where p.polrelid = 'public.po_vendor_emails'::regclass
+             and p.polname in ('po_vendor_emails_queue_insert', 'po_vendor_emails_queue_update',
+                               'po_vendor_emails_queue_delete')
+             and pg_get_expr(coalesce(p.polqual, p.polwithcheck), p.polrelid) like '%may_queue_po_vendor_email%') <> 3
+      then 'CRITICAL: a queue policy does not check who is queueing'
     else 'ok'
   end as status;
 
