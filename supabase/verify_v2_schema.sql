@@ -11785,7 +11785,7 @@ select 'Notification bell' as check_name,
         or to_regclass('public.silo_notification_reads') is null
         or to_regclass('public.silo_notification_routes') is null
         or to_regclass('public.silo_notifications_v') is null
-        or to_regprocedure('public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid)') is null
+        or to_regprocedure('public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid,text)') is null
         or to_regprocedure('public.silo_notifications_mark_read(uuid[])') is null
         or to_regprocedure('public.silo_notification_counts()') is null
    then 'MISSING — run 20261201230000_notification_bell.sql'
@@ -11793,8 +11793,10 @@ select 'Notification bell' as check_name,
     or not exists (select 1 from pg_class where oid = 'public.silo_notification_reads'::regclass and relrowsecurity)
     or not exists (select 1 from pg_class where oid = 'public.silo_notification_routes'::regclass and relrowsecurity)
    then 'CRITICAL: a notification table has RLS off'
-  when has_function_privilege('anon', 'public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid)', 'execute')
-    or has_function_privilege('authenticated', 'public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid)', 'execute')
+  when to_regprocedure('public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid)') is not null
+   then 'STALE — re-run 20261201230000_notification_bell.sql: the old 9-argument writer is still there, unrevoked'
+  when has_function_privilege('anon', 'public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid,text)', 'execute')
+    or has_function_privilege('authenticated', 'public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid,text)', 'execute')
     or has_function_privilege('authenticated', 'public.silo_notification_department(uuid,text)', 'execute')
     or has_function_privilege('authenticated', 'public.silo_notifications_purge()', 'execute')
    then 'CRITICAL: a browser can post or route its own notifications'
@@ -11814,6 +11816,9 @@ select 'Notification bell' as check_name,
                   where polrelid = 'public.silo_notifications'::regclass limit 1), '')
        !~ 'target_user_id IS NULL\) AND (public\.)?is_exec_or_owner'
    then 'CRITICAL: exec/owner can read notifications targeted at another person, not only unclaimed work'
+  when not exists (select 1 from information_schema.columns
+                    where table_schema = 'public' and table_name = 'silo_notifications' and column_name = 'event_key')
+   then 'STALE — re-run 20261201230000_notification_bell.sql: without event_key a draft that becomes ready a second time never notifies again'
   when not exists (select 1 from public.silo_notification_routes where company_entity_id is null)
    then 'STALE — re-run 20261201230000_notification_bell.sql: the product default routes are gone, so no department sees anything'
   when position('''America/Los_Angeles''' in coalesce(pg_get_viewdef('public.silo_notifications_v'::regclass), '')) > 0

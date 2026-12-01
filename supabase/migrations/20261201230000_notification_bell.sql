@@ -61,6 +61,11 @@ create table if not exists public.silo_notifications (
   target_user_id     uuid references public.profiles(id) on delete cascade,
   department         text,
   actor_user_id      uuid references public.profiles(id) on delete set null,
+  -- Which CHANGE of the source row this is. The writer's idempotency key:
+  -- a replayed trigger for the same statement repeats it, while a later
+  -- transition carries a new one. Each trigger passes the marker its own
+  -- table maintains (On Deck's `version`, everyone else's `updated_at`).
+  event_key          text,
   created_at         timestamptz not null default now(),
   constraint silo_notifications_severity_ck check (severity in ('info','warn','alert')),
   constraint silo_notifications_title_ck check (btrim(title) <> ''),
@@ -70,12 +75,21 @@ create table if not exists public.silo_notifications (
     check (target_user_id is not null or department is not null)
 );
 
--- Idempotency: the same event for the same audience can only exist once, so a
--- replayed update, a double trigger or a re-run adds nothing.
+-- `create table if not exists` adds no column to a table that already exists.
+alter table public.silo_notifications add column if not exists event_key text;
+
+-- Idempotency, WITHOUT silencing a real second event. A replayed update, a
+-- double trigger or a re-run repeats the event_key and is refused; a draft
+-- that goes ready -> needs_info -> ready again carries a new one and notifies
+-- again, which is the whole point of the bell. Keying on
+-- (company, kind, source, audience) alone would have made the corrected draft
+-- silent forever once the first notification was read.
+drop index if exists public.silo_notifications_event_uq;
 create unique index if not exists silo_notifications_event_uq
   on public.silo_notifications
      (company_entity_id, kind, coalesce(source_id, '00000000-0000-0000-0000-000000000000'::uuid),
-      coalesce(target_user_id, '00000000-0000-0000-0000-000000000000'::uuid));
+      coalesce(target_user_id, '00000000-0000-0000-0000-000000000000'::uuid),
+      coalesce(event_key, ''));
 
 create index if not exists silo_notifications_target_idx
   on public.silo_notifications (company_entity_id, target_user_id, created_at desc);
@@ -231,7 +245,8 @@ create or replace function public.silo_notify(
   p_source_id    uuid default null,
   p_target_user  uuid default null,
   p_severity     text default 'info',
-  p_actor        uuid default null
+  p_actor        uuid default null,
+  p_event_key    text default null
 )
 returns uuid
 language plpgsql
@@ -262,12 +277,12 @@ begin
 
   insert into public.silo_notifications
     (company_entity_id, kind, title, url, source_table, source_id,
-     target_user_id, department, severity, actor_user_id)
+     target_user_id, department, severity, actor_user_id, event_key)
   values
     (p_company, p_kind, btrim(p_title), p_url, p_source_table, p_source_id,
      p_target_user, v_dept,
      case when p_severity in ('info','warn','alert') then p_severity else 'info' end,
-     coalesce(p_actor, auth.uid()))
+     coalesce(p_actor, auth.uid()), nullif(btrim(coalesce(p_event_key, '')), ''))
   on conflict do nothing
   returning id into v_id;
 
@@ -275,7 +290,10 @@ begin
 end;
 $$;
 
-revoke execute on function public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid)
+-- The older 9-argument signature would otherwise survive a re-apply as a
+-- second, UNREVOKED overload.
+drop function if exists public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid);
+revoke execute on function public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid, text)
   from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
@@ -371,18 +389,33 @@ begin
       if new.imported_at is not null or new.legacy_request_id is not null then
         return null;
       end if;
-      perform public.silo_notify(
-        new.company_entity_id, 'payment_request.new',
-        v_label || ' needs review',
-        '/v2/request_manager.html?request=' || new.id,
-        'payment_requests', new.id, null, 'info', new.created_by);
+      -- A request can arrive WITH an assignee (the mail intake and the
+      -- importers both set one). Telling the department it is unclaimed
+      -- would be wrong, and the assignee would hear nothing at all, since
+      -- the targeted event only ever fired on a later UPDATE.
+      if new.assigned_to is not null then
+        perform public.silo_notify(
+          new.company_entity_id, 'payment_request.assigned',
+          v_label || ' was assigned to you',
+          '/v2/request_manager.html?request=' || new.id,
+          'payment_requests', new.id, new.assigned_to, 'info', new.created_by,
+          new.updated_at::text);
+      else
+        perform public.silo_notify(
+          new.company_entity_id, 'payment_request.new',
+          v_label || ' needs review',
+          '/v2/request_manager.html?request=' || new.id,
+          'payment_requests', new.id, null, 'info', new.created_by,
+          new.updated_at::text);
+      end if;
 
     elsif new.assigned_to is distinct from old.assigned_to and new.assigned_to is not null then
       perform public.silo_notify(
         new.company_entity_id, 'payment_request.assigned',
         v_label || ' was assigned to you',
         '/v2/request_manager.html?request=' || new.id,
-        'payment_requests', new.id, new.assigned_to, 'info', auth.uid());
+        'payment_requests', new.id, new.assigned_to, 'info', auth.uid(),
+        new.updated_at::text);
 
     elsif new.workflow_status is distinct from old.workflow_status
       and new.workflow_status = 'needs_info' then
@@ -390,7 +423,8 @@ begin
         new.company_entity_id, 'payment_request.needs_info',
         v_label || ' needs more information from you',
         '/v2/request_manager.html?request=' || new.id,
-        'payment_requests', new.id, new.created_by, 'warn', auth.uid());
+        'payment_requests', new.id, new.created_by, 'warn', auth.uid(),
+        new.updated_at::text);
     end if;
   exception when others then
     null;   -- a notification must never block a payment request
@@ -421,7 +455,8 @@ begin
         'Task “' || coalesce(nullif(btrim(new.task_title), ''), 'Untitled') || '” was assigned to you'
           || coalesce(', due ' || to_char(new.due_date, 'Mon DD'), ''),
         '/v2/tasks.html?task=' || new.id,
-        'launch_tasks', new.id, new.assigned_to_user_id, 'info', auth.uid());
+        'launch_tasks', new.id, new.assigned_to_user_id, 'info', auth.uid(),
+        new.updated_at::text);
     end if;
   exception when others then
     null;
@@ -449,7 +484,8 @@ begin
         new.company_entity_id, 'comp_request.submitted',
         'A compensation request was submitted for review',
         '/v2/comp-requests.html?request=' || new.id,
-        'comp_adjustment_requests', new.id, null, 'info', auth.uid());
+        'comp_adjustment_requests', new.id, null, 'info', auth.uid(),
+        new.updated_at::text);
     end if;
   exception when others then
     null;
@@ -482,7 +518,11 @@ begin
         '/v2/on-deck.html?proposal=' || new.id,
         'on_deck_proposals', new.id, null,
         case when new.status = 'failed' then 'warn' else 'info' end,
-        auth.uid());
+        auth.uid(),
+        -- On Deck keeps no updated_at trigger; `version` is its own
+        -- optimistic-concurrency counter and moves on every revision, so a
+        -- re-prepared draft that becomes ready again is a NEW event.
+        new.version::text);
     end if;
   exception when others then
     null;

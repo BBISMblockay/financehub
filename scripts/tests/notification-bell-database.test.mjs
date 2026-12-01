@@ -21,6 +21,9 @@
 //   BELL_DB_MUTATION=selfnotify the writer notifies the actor
 //   BELL_DB_MUTATION=leakexec   exec/owner also see targeted rows
 //   BELL_DB_MUTATION=hardfail   a trigger stops swallowing its errors
+//   BELL_DB_MUTATION=lifetimeuq the idempotency key drops the revision, so a
+//                               draft that becomes ready again stays silent
+//   BELL_DB_MUTATION=noassignee an assignee given at INSERT is ignored
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -89,15 +92,17 @@ create table public.launch_tasks (
   id uuid primary key default gen_random_uuid(),
   company_entity_id uuid not null,
   task_title text, status text default 'open', due_date date,
-  assigned_to_user_id uuid
+  assigned_to_user_id uuid, updated_at timestamptz default now()
 );
 create table public.comp_adjustment_requests (
   id uuid primary key default gen_random_uuid(),
-  company_entity_id uuid not null, status text default 'draft', created_by uuid
+  company_entity_id uuid not null, status text default 'draft', created_by uuid,
+  updated_at timestamptz default now()
 );
 create table public.on_deck_proposals (
   id uuid primary key default gen_random_uuid(),
-  company_entity_id uuid not null, kind text, title text, status text default 'preparing'
+  company_entity_id uuid not null, kind text, title text, status text default 'preparing',
+  version integer not null default 1
 );
 `);
 
@@ -111,7 +116,8 @@ if (MUT === 'selfnotify') {
   await db.exec(`create or replace function public.silo_notify(
       p_company uuid, p_kind text, p_title text, p_url text default null,
       p_source_table text default null, p_source_id uuid default null,
-      p_target_user uuid default null, p_severity text default 'info', p_actor uuid default null)
+      p_target_user uuid default null, p_severity text default 'info', p_actor uuid default null,
+      p_event_key text default null)
     returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
     declare v_dept text; v_id uuid;
     begin
@@ -120,8 +126,8 @@ if (MUT === 'selfnotify') {
         if v_dept is null then return null; end if;
       end if;
       insert into public.silo_notifications
-        (company_entity_id, kind, title, url, source_table, source_id, target_user_id, department, severity, actor_user_id)
-      values (p_company, p_kind, btrim(p_title), p_url, p_source_table, p_source_id, p_target_user, v_dept, 'info', coalesce(p_actor, auth.uid()))
+        (company_entity_id, kind, title, url, source_table, source_id, target_user_id, department, severity, actor_user_id, event_key)
+      values (p_company, p_kind, btrim(p_title), p_url, p_source_table, p_source_id, p_target_user, v_dept, 'info', coalesce(p_actor, auth.uid()), p_event_key)
       on conflict do nothing returning id into v_id;
       return v_id;
     end; $$;`);
@@ -133,6 +139,27 @@ if (MUT === 'leakexec') {
            and (target_user_id = auth.uid()
                 or (target_user_id is null and department is not null and department = public.silo_my_department())
                 or public.is_exec_or_owner()));`);
+}
+if (MUT === 'lifetimeuq') {
+  await db.exec(`drop index public.silo_notifications_event_uq;
+    create unique index silo_notifications_event_uq on public.silo_notifications
+      (company_entity_id, kind, coalesce(source_id, '00000000-0000-0000-0000-000000000000'::uuid),
+       coalesce(target_user_id, '00000000-0000-0000-0000-000000000000'::uuid));`);
+}
+if (MUT === 'noassignee') {
+  await db.exec(`create or replace function public.tg_notify_payment_request() returns trigger
+    language plpgsql security definer set search_path = public, pg_temp as $$
+    begin
+      begin
+        if tg_op = 'INSERT' then
+          perform public.silo_notify(new.company_entity_id, 'payment_request.new',
+            coalesce(new.vendor_name, 'Unknown vendor') || ' needs review',
+            '/v2/request_manager.html?request=' || new.id,
+            'payment_requests', new.id, null, 'info', new.created_by, new.updated_at::text);
+        end if;
+      exception when others then null; end;
+      return null;
+    end; $$;`);
 }
 if (MUT === 'hardfail') {
   await db.exec(`create or replace function public.tg_notify_launch_task() returns trigger
@@ -214,11 +241,42 @@ const od = (await rows(
   `insert into public.on_deck_proposals (company_entity_id, kind, title) values ($1,'restock','Restock draft') returning id`,
   [CO_A]))[0];
 await db.query(`update public.on_deck_proposals set status='ready' where id=$1`, [od.id]);
+// A replay of the SAME change -- same version -- adds nothing.
 await db.query(`update public.on_deck_proposals set status='needs_info' where id=$1`, [od.id]);
 await db.query(`update public.on_deck_proposals set status='ready' where id=$1`, [od.id]);
 await asSuper();
-const odRows = await rows(`select kind from public.silo_notifications where source_id=$1 and kind='on_deck.ready'`, [od.id]);
-assert.equal(odRows.length, 1, 'the same event twice is one row');
+assert.equal((await rows(
+  `select 1 from public.silo_notifications where source_id=$1 and kind='on_deck.ready'`, [od.id])).length, 1,
+  'the same change replayed is one row');
+
+// But a REVISION that becomes ready again is a new event, even after the
+// first one was read -- otherwise the corrected draft is silent forever.
+await as(U_EXEC);
+await db.query(`select public.silo_notifications_mark_read()`);
+await db.query(`update public.on_deck_proposals set status='needs_info', version = version + 1 where id=$1`, [od.id]);
+await db.query(`update public.on_deck_proposals set status='ready', version = version + 1 where id=$1`, [od.id]);
+await asSuper();
+const odRows = await rows(
+  `select event_key from public.silo_notifications where source_id=$1 and kind='on_deck.ready' order by created_at`, [od.id]);
+assert.equal(odRows.length, 2, 'a draft that becomes ready again notifies again');
+assert.notEqual(odRows[0].event_key, odRows[1].event_key, 'the two are told apart by the revision, not by time');
+await as(U_EXEC);
+assert.ok(Number((await rows(`select * from public.silo_notification_counts()`))[0].department) >= 1,
+  'and it comes back unread after the first was marked read');
+
+// A request that arrives already assigned goes to the assignee, not to the
+// department -- the mail intake and the importers both set one on insert.
+await as(U_EXEC);
+await db.query(
+  `insert into public.payment_requests (company_entity_id, vendor_name, created_by, assigned_to) values ($1,'Assigned on arrival',$2,$3)`,
+  [CO_A, U_EXEC, U_FIN]);
+await asSuper();
+const arrived = await rows(
+  `select kind, target_user_id, department from public.silo_notifications where title like 'Assigned on arrival%'`);
+assert.equal(arrived.length, 1, 'exactly one notification for a request that arrives assigned');
+assert.equal(arrived[0].kind, 'payment_request.assigned');
+assert.equal(arrived[0].target_user_id, U_FIN, 'it goes to the person it was assigned to');
+assert.equal(arrived[0].department, null, 'and not to the department as unclaimed work');
 
 // ---------------------------------------------------------------------------
 // D. no self-notification
@@ -281,8 +339,8 @@ assert.ok(Number((await rows(`select * from public.silo_notification_counts()`))
 // G. grants
 // ---------------------------------------------------------------------------
 for (const [fn, who] of [
-  ['public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid)', 'authenticated'],
-  ['public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid)', 'anon'],
+  ['public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid, text)', 'authenticated'],
+  ['public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid, text)', 'anon'],
   ['public.silo_notification_department(uuid, text)', 'authenticated'],
   ['public.silo_notifications_purge()', 'authenticated'],
 ]) {
