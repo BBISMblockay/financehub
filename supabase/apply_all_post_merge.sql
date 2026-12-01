@@ -20065,4 +20065,12 @@ $c$select (select count(*) from v_po_header_summary
 -- and a PayPal payout that came back AFTER it succeeded, which the recorder
 -- used to refuse, leaving SILO showing an affiliate as paid.
 \i migrations/20261201214000_close_drift_gaps_and_payout_returns.sql
+-- 20261201233000: the conversational onboarding pilot's own storage -- one
+-- session row per owner per workspace, plus onboarding_first_dashboard(), the
+-- SECURITY INVOKER function that creates the first dashboard exactly once (it
+-- claims the id on the session row inside one transaction, so a double click,
+-- a refresh and two tabs cannot make two boards). Nothing reads it unless a
+-- workspace is opted in through entities.meta.onboarding_chat, so applying
+-- this turns nothing on.
+\i migrations/20261201233000_onboarding_sessions.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

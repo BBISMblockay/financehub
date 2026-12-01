@@ -1425,6 +1425,22 @@
       loadQboConnection();
       loadStripe();
 
+      /** The onboarding pilot's way back, or null. Fresh (30 minutes), for
+       *  THIS workspace, and consumed whether or not it is used so a stale
+       *  marker cannot bounce a later, unrelated connect. */
+      function onboardingReturn() {
+        let raw = null;
+        try { raw = localStorage.getItem('silo:onboarding:return'); } catch (_) { return null; }
+        if (!raw) return null;
+        try { localStorage.removeItem('silo:onboarding:return'); } catch (_) {}
+        let mark = null;
+        try { mark = JSON.parse(raw); } catch (_) { return null; }
+        if (!mark || mark.to !== '/v2/onboarding.html') return null;
+        if (!_co?.id || mark.company_entity_id !== _co.id) return null;
+        if (!Number.isFinite(Number(mark.at)) || Date.now() - Number(mark.at) > 30 * 60 * 1000) return null;
+        return mark;
+      }
+
       // Handle OAuth redirect-back (Shopify + ad platforms share the params;
       // ad-platform callbacks add &platform=)
       const urlParams = new URLSearchParams(window.location.search);
@@ -1443,6 +1459,22 @@
           afterAdOauth(oauthPlatform, urlParams.get('connection_id'), urlParams.get('reconnected') === '1');
         } else {
           setStatus('✓ Shopify store connected — enable sync when ready.', 'pos', 8000);
+          // Guided setup (the onboarding pilot) sent them here. Take them back
+          // to the same conversation rather than leaving them on a page they
+          // did not choose to be on.
+          //
+          // Deliberately NOT a change to the OAuth callback's redirect: that
+          // is an edge function, it is shared by every workspace, and changing
+          // it would redeploy it. The marker is written only by the onboarding
+          // page, which is itself behind the rollout flag, so a workspace
+          // without the pilot can never take this branch. Everything about it
+          // fails soft -- a blocked or cleared localStorage simply leaves the
+          // owner here, which is where they are today.
+          if (onboardingReturn()) {
+            history.replaceState({}, '', window.location.pathname);
+            window.location.href = '/v2/onboarding.html?returned=shopify';
+            return;
+          }
         }
         history.replaceState({}, '', window.location.pathname);
       } else if (urlParams.get('qbo_connected')) {
