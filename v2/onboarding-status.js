@@ -336,6 +336,170 @@
 
   /** The compact progress summary. Only a verified step counts as done, and
    *  'unknown' never does. A deferral is its own state, not a tick. */
+  /* ── The small settings that decide whether SILO is CORRECT ─────────────
+   *
+   * Connecting a store is the visible half of setup. The other half is the
+   * handful of per-workspace settings nobody knows to look for, each of which
+   * makes a whole area quietly wrong when it is missing -- unmapped Shopify
+   * locations leave orders with no location tag, no `online` location leaves
+   * every Marketing report empty, an unset attribution choice silently keeps
+   * legacy behaviour. They are small, they are one-time, and they are exactly
+   * what a new workspace gets wrong.
+   *
+   * Each task is a LABEL, the one sentence of why it matters, the module that
+   * owns it, and a state derived from that module's own records:
+   *
+   *   done     the records say it is configured
+   *   partial  configured, but SILO can see something still unclassified
+   *   todo     the records say it is not configured
+   *   unknown  the read failed. NEVER done, never todo.
+   *
+   * `applies` keeps a task out of the list when it cannot apply to this
+   * workspace (an attribution choice with one store, books with no ledger
+   * connected), so nobody is handed a chore that is not theirs.
+   *
+   * Nothing here names a company, a store or a vendor: a task is a table and a
+   * page, and every workspace is judged by its own rows.
+   */
+  function taskState(probe, isDone, isPartial) {
+    if (probeFailed(probe)) return 'unknown';
+    if (isDone && isPartial) return 'partial';
+    return isDone ? 'done' : 'todo';
+  }
+
+  function judgeTasks(input) {
+    var i = input || {};
+    var stores = arr(i.stores);
+    var out = [];
+
+    // 1. Shopify locations -> SILO locations. Without a mapping an order
+    //    carries no location tag, so every channel-scoped number is undefined.
+    (function () {
+      var p = i.locationMappings;
+      var n = probeFailed(p) ? null : arr(p && p.value).length;
+      out.push({
+        key: 'locations', label: 'Map your store locations', required: true,
+        url: '/v2/integrations.html#shopify', module: 'Integrations',
+        why: 'Orders arrive with a Shopify location on them. Until each one points at a SILO location, your sales are not attached to a store.',
+        state: taskState(p, !!n, false),
+        detail: n == null ? 'Could not read your location mappings.'
+          : n ? n + ' location' + (n === 1 ? '' : 's') + ' mapped.'
+              : 'No location is mapped yet.',
+      });
+    }());
+
+    // 2. The online channel. wow_channel_status() is the DATABASE's own answer
+    //    to "what does online mean here" -- deliberately not re-derived in JS,
+    //    which is how a second copy of that rule drifts from the first.
+    (function () {
+      var p = i.channel;
+      var v = (p && p.value) || null;
+      var configured = !!(v && v.configured);
+      var unclassified = v ? Number(v.unclassified_count || 0) : 0;
+      var tags = arr(v && v.location_tags);
+      out.push({
+        key: 'channel', label: 'Say which locations are your online store', required: true,
+        url: '/v2/integrations.html#shopify', module: 'Integrations',
+        why: 'Every marketing report is scoped to the online channel. With no location marked online, those reports are empty rather than wrong — which is harder to notice.',
+        state: taskState(p, configured, unclassified > 0),
+        detail: probeFailed(p) ? 'Could not read your channel setup.'
+          : !configured ? 'No location is marked as your online store yet.'
+          : unclassified > 0
+            ? (tags.length + ' location' + (tags.length === 1 ? '' : 's') + ' online, but ' + unclassified
+               + ' selling location' + (unclassified === 1 ? '' : 's') + ' still belong to no channel.')
+            : ('Online resolves to ' + tags.join(', ') + '.'),
+      });
+    }());
+
+    // 3. Which stores Attribution reports on. Only a question once there is
+    //    more than one store -- with one, there is nothing to choose.
+    (function () {
+      var p = i.settings;
+      var v = (p && p.value) || null;
+      var chosen = arr(v && v.attribution_store_ids).length;
+      out.push({
+        key: 'attribution', label: 'Choose the stores Attribution reports on', required: false,
+        applies: stores.length > 1,
+        url: '/v2/settings-company.html', module: 'Company settings',
+        why: 'You have more than one store, so Attribution needs to know which of them its numbers are about.',
+        state: taskState(p, chosen > 0, false),
+        detail: probeFailed(p) ? 'Could not read your company settings.'
+          : chosen ? chosen + ' store' + (chosen === 1 ? '' : 's') + ' chosen.'
+                   : 'Not chosen yet, so Attribution keeps its old behaviour.',
+      });
+    }());
+
+    // 4. The details SILO prints on a document someone outside the company
+    //    reads. Missing, the first purchase order goes out with holes in it.
+    (function () {
+      var p = i.settings;
+      var v = (p && p.value) || null;
+      var have = !!(v && str(v.legal_name).trim() && str(v.address_line1).trim());
+      out.push({
+        key: 'identity', label: 'Add the details SILO prints on documents', required: false,
+        url: '/v2/settings-company.html', module: 'Company settings',
+        why: 'Your legal name and address go on every purchase order a vendor receives.',
+        state: taskState(p, have, false),
+        detail: probeFailed(p) ? 'Could not read your company settings.'
+          : have ? 'Legal name and address are set.' : 'Legal name or address is still blank.',
+      });
+    }());
+
+    // 5. Who a notification actually reaches. An empty list is not an error
+    //    anywhere -- the emails simply go nowhere.
+    (function () {
+      var p = i.notifyContacts;
+      var n = probeFailed(p) ? null : arr(p && p.value).length;
+      out.push({
+        key: 'notify', label: 'Say who SILO’s emails come from', required: false,
+        url: '/v2/settings-notifications.html', module: 'Notifications',
+        why: 'Without a contact, a notification SILO sends has nobody to reply to.',
+        state: taskState(p, !!n, false),
+        detail: n == null ? 'Could not read your notification contacts.'
+          : n ? n + ' contact' + (n === 1 ? '' : 's') + ' set.' : 'No contact set yet.',
+      });
+    }());
+
+    // 6. Books. Only once a ledger is connected: a workspace with no ledger
+    //    has no opening date to set.
+    (function () {
+      var p = i.accounting;
+      var v = (p && p.value) || null;
+      out.push({
+        key: 'books', label: 'Set where your books start', required: false,
+        applies: !!i.hasLedger,
+        url: '/v2/accounting-books.html', module: 'Books & setup',
+        why: 'The start date decides which period SILO posts into, and nothing before it is touched.',
+        state: taskState(p, !!(v && v.accounting_start_date), false),
+        detail: probeFailed(p) ? 'Could not read your accounting settings.'
+          : (v && v.accounting_start_date) ? 'Books start ' + v.accounting_start_date + '.'
+                                           : 'No start date set yet.',
+      });
+    }());
+
+    return out.filter(function (t) { return t.applies !== false; });
+  }
+
+  /** How the task list reads as one line. Required tasks only: an optional one
+   *  left undone is a choice, not an unfinished setup. */
+  function tasksSummary(tasks) {
+    var list = arr(tasks);
+    var required = list.filter(function (t) { return t.required; });
+    var open = required.filter(function (t) { return t.state === 'todo' || t.state === 'partial'; });
+    var unknown = required.filter(function (t) { return t.state === 'unknown'; });
+    return {
+      total: list.length,
+      done: list.filter(function (t) { return t.state === 'done'; }).length,
+      requiredTotal: required.length,
+      requiredDone: required.filter(function (t) { return t.state === 'done'; }).length,
+      // Settled means every REQUIRED task is done and none of them is a
+      // question mark. An unreadable task is never settled.
+      settled: required.length > 0 && open.length === 0 && unknown.length === 0,
+      open: open,
+      unknown: unknown,
+    };
+  }
+
   function progress(state) {
     var s = state || {};
     var rows = [
@@ -360,6 +524,14 @@
         text: (s.shopify && s.shopify.data === 'ready')
           ? 'Verified for the dashboard window'
           : ((s.shopify && s.shopify.detail) || '') },
+      { key: 'tasks', label: 'Setup details',
+        // Required tasks only, and never ticked from an unreadable read.
+        done: !!(s.tasksSummary && s.tasksSummary.settled),
+        deferred: !!(s.deferred && s.deferred.tasks),
+        text: s.tasksSummary
+          ? (s.tasksSummary.requiredDone + ' of ' + s.tasksSummary.requiredTotal + ' needed settings done'
+             + (s.tasksSummary.unknown.length ? ', ' + s.tasksSummary.unknown.length + ' SILO could not check' : ''))
+          : '' },
       { key: 'team', label: 'Teammates',
         done: !!(s.team && s.team.state === 'joined'),
         deferred: !!(s.deferred && s.deferred.invites),
@@ -401,6 +573,8 @@
     judgeTeam: judgeTeam,
     judgeSettings: judgeSettings,
     judgeBilling: judgeBilling,
+    judgeTasks: judgeTasks,
+    tasksSummary: tasksSummary,
     isEligible: isEligible,
     progress: progress,
     canBuildDashboard: canBuildDashboard,

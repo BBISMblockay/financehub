@@ -22,7 +22,8 @@
       .onb-wrap .ac-card { flex: 0 0 auto; }
       .onb-wrap .ac-log { max-height: none; }
     }
-    .onb-side { display: grid; gap: 14px; align-content: start; min-height: 0; overflow-y: auto; }
+    .onb-side { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; }
+    .onb-side > .bcn-card { flex: 0 0 auto; }
 
     /* One row per step: a mark, then the label with its evidence underneath.
        The evidence is a whole sentence often enough that a right-aligned
@@ -222,7 +223,7 @@
   // or naming is assumed anywhere.
   const PREFERRED_REPORT = '5110de50-0000-4000-a000-000000000001';
 
-  const STEPS = ['settings', 'billing', 'apps', 'team', 'confirm', 'dashboard', 'finish'];
+  const STEPS = ['settings', 'billing', 'apps', 'tasks', 'team', 'confirm', 'dashboard', 'finish'];
   const stepIndex = (s) => Math.max(0, STEPS.indexOf(s));
 
   function answers() { return (_session && _session.answers) || {}; }
@@ -301,7 +302,8 @@
       probe(async () => must(await db.from('entity_memberships').select('role')
         .eq('entity_id', _co.id).eq('user_id', uid).maybeSingle())),
       probe(async () => must(await db.from('company_settings')
-        .select('business_timezone, default_currency').eq('company_entity_id', _co.id).maybeSingle())),
+        .select('business_timezone, default_currency, attribution_store_ids, legal_name, address_line1')
+        .eq('company_entity_id', _co.id).maybeSingle())),
       probe(async () => must(await db.from('supported_business_timezones')
         .select('tz_name').eq('is_supported', true).order('tz_name')) || []),
       probe(async () => must(await db.from('shopify_connections')
@@ -336,6 +338,24 @@
         : { ok: true, value: [] },
     ]);
 
+    /* The small settings, read from the modules that own them. Each probe is
+       independent and fail-soft: one unreadable table makes ONE task say "I
+       could not check", never the whole list say "not done". */
+    const [locationMappings, channel, notifyContacts, ledgers, accounting] = await Promise.all([
+      ids.length
+        ? probe(async () => must(await db.from('shopify_location_mappings')
+            .select('id, connection_id, location_id')
+            .eq('company_entity_id', _co.id).in('connection_id', ids)) || [])
+        : { ok: true, value: [] },
+      probe(async () => must(await db.rpc('wow_channel_status', { p_channel: 'online' }))),
+      probe(async () => must(await db.from('company_notification_contacts')
+        .select('id').eq('company_entity_id', _co.id)) || []),
+      probe(async () => must(await db.from('quickbooks_connections')
+        .select('id, is_active').eq('company_entity_id', _co.id)) || []),
+      probe(async () => must(await db.from('accounting_settings')
+        .select('accounting_start_date').eq('company_entity_id', _co.id).maybeSingle())),
+    ]);
+
     _settings = settings.ok ? settings.value : null;
     _tz = tz.ok ? (tz.value || []).map((r) => r.tz_name) : [];
 
@@ -356,11 +376,17 @@
       billing: S.judgeBilling({ entitlement, usage }),
       shopify: S.judgeShopify({ connections, bootstrapJobs, salesJobs, dataProbe }),
       team: S.judgeTeam({ members, invites }),
+      tasks: S.judgeTasks({
+        stores: live,
+        locationMappings, channel, settings, notifyContacts, accounting,
+        hasLedger: ledgers.ok && S.liveConnections(ledgers.value).length > 0,
+      }),
       deferred: deferred(),
       firstDashboardId: _session?.first_dashboard_id || null,
       usage: usage.ok ? usage.value : null,
       entitlement: entitlement.ok ? entitlement.value : null,
     };
+    _state.tasksSummary = S.tasksSummary(_state.tasks);
   }
 
   /** The sales report the first dashboard is built from.
@@ -450,6 +476,23 @@
     if (a.apps_deferred) you('Not now — I will connect apps later.');
     else if (at > stepIndex('apps')) you(a.apps_said || 'Store connected.');
 
+    /* The small settings. Said as one sentence each, because the point is
+       that the owner does not have to know these exist -- SILO names them,
+       says what each one decides, opens the module that owns it, and then
+       reads the answer back out of their own records. */
+    if (at >= stepIndex('tasks')) {
+      const sum = _state.tasksSummary;
+      const open = (sum?.open || []).map((t) => t.label.toLowerCase());
+      say('Now the small settings that decide whether SILO is right rather than just connected. '
+        + (!sum ? 'I could not check them.'
+          : sum.settled ? 'Yours are already done: ' + (_state.tasks || []).filter((t) => t.state === 'done').length + ' of them, checked against your own records.'
+          : open.length
+            ? 'Each one opens in its own tab, and ticks itself when I can see it done. Still to do: ' + open.join('; ') + '.'
+            : 'I could not check some of them, so I am not calling them done.'));
+    }
+    if (a.tasks_deferred) you('Skip these for now.');
+    else if (at > stepIndex('tasks')) you(a.tasks_said || 'Those are done.');
+
     if (at >= stepIndex('team')) {
       say('Teammates next. An invitation is not a teammate — I will show sent and joined separately, and I will not send anything until you confirm the address and the role. '
         + (_state.team?.detail || ''));
@@ -517,12 +560,27 @@
     } else if (step === 'apps') {
       const connected = _state.shopify?.connected === 'connected';
       chip(connected ? 'Continue' : 'I have connected what I need', connected ? 'primary' : 'ghost', async () => {
-        if (await saveSession({ step: 'team', answers: { apps_deferred: false, apps_said: connected ? 'Store connected.' : 'Moving on.' } })) await refresh();
+        if (await saveSession({ step: 'tasks', answers: { apps_deferred: false, apps_said: connected ? 'Store connected.' : 'Moving on.' } })) await refresh();
       });
       chip('Not now', 'ghost', async () => {
-        if (await saveSession({ step: 'team', answers: { apps_deferred: true } })) await refresh();
+        if (await saveSession({ step: 'tasks', answers: { apps_deferred: true } })) await refresh();
       });
       chip('Back', 'ghost', async () => { if (await saveSession({ step: 'billing' })) await refresh(); });
+    } else if (step === 'tasks') {
+      // The settled/not-settled wording is the SUMMARY's, so the button cannot
+      // say "all set" over a list that still has an open or unreadable row.
+      const settled = !!_state.tasksSummary?.settled;
+      chip(settled ? 'Continue' : 'Check again', settled ? 'primary' : 'ghost', async () => {
+        if (settled) {
+          if (await saveSession({ step: 'team', answers: { tasks_deferred: false, tasks_said: 'Those are done.' } })) await refresh();
+        } else { await refresh(); }
+      });
+      if (!settled) {
+        chip('Skip these for now', 'ghost', async () => {
+          if (await saveSession({ step: 'team', answers: { tasks_deferred: true } })) await refresh();
+        });
+      }
+      chip('Back', 'ghost', async () => { if (await saveSession({ step: 'apps' })) await refresh(); });
     } else if (step === 'team') {
       chip('Continue', 'primary', async () => {
         if (await saveSession({ step: 'confirm', answers: { invites_deferred: false } })) await refresh();
@@ -530,7 +588,7 @@
       chip('Not now', 'ghost', async () => {
         if (await saveSession({ step: 'confirm', answers: { invites_deferred: true } })) await refresh();
       });
-      chip('Back', 'ghost', async () => { if (await saveSession({ step: 'apps' })) await refresh(); });
+      chip('Back', 'ghost', async () => { if (await saveSession({ step: 'tasks' })) await refresh(); });
     } else if (step === 'confirm') {
       chip('Yes, done for now', 'primary', async () => {
         if (await saveSession({ step: 'dashboard', answers: { confirm_said: 'Yes, done for now.' } })) await refresh();
@@ -561,12 +619,14 @@
     const host = el('panel');
     host.textContent = '';
     const title = { settings: 'Workspace settings', billing: 'Plan and billing', apps: 'Connect apps',
-      team: 'Invite a teammate', confirm: 'Where things stand', dashboard: 'Your first dashboard' }[step] || 'Next';
+      tasks: 'Make SILO correct', team: 'Invite a teammate', confirm: 'Where things stand',
+      dashboard: 'Your first dashboard' }[step] || 'Next';
     el('panelTitle').textContent = title;
 
     if (step === 'settings') return panelSettings(host);
     if (step === 'billing') return panelBilling(host);
     if (step === 'apps') return panelApps(host);
+    if (step === 'tasks') return panelTasks(host);
     if (step === 'team') return panelTeam(host);
     if (step === 'confirm') return panelConfirm(host);
     if (step === 'dashboard') return panelDashboard(host);
@@ -739,6 +799,70 @@
       }));
     } catch (_) { /* a blocked localStorage costs the return trip, nothing else */ }
     location.href = '/v2/integrations.html#shopify';
+  }
+
+  /** Open a module in its OWN tab, and say so.
+   *
+   * A new tab, not a navigation: the conversation stays where it is, so coming
+   * back is a tab switch rather than a journey, and the focus listener already
+   * re-derives every task the moment they return. noopener because the opened
+   * page must not be able to reach back into this one.
+   */
+  function openModule(url, label) {
+    const w = window.open(url, '_blank', 'noopener');
+    if (!w) {
+      setStatus('Your browser blocked the new tab. Open ' + label + ' yourself at ' + url + '.', 'warn', 12000);
+      return;
+    }
+    setStatus('Opened ' + label + ' in a new tab. Come back here when you are done and I will re-check.', 'info', 8000);
+  }
+
+  /* The small settings, one row each: what it is, why it matters, where it
+     lives, and what the records currently say. Nothing here is ticked by
+     pressing anything on this page -- the only way a row goes green is the
+     module's own records changing. */
+  function panelTasks(host) {
+    const tasks = _state.tasks || [];
+    const sum = _state.tasksSummary;
+    if (!tasks.length) {
+      host.append(hint('Nothing to set here yet. Connect a store first and these appear.'));
+      return;
+    }
+
+    for (const t of tasks) {
+      const box = node('div', 'onb-store');
+      const head = node('div', 'onb-store-pills');
+      head.append(
+        t.state === 'done' ? pill('Done', 'pos')
+          : t.state === 'partial' ? pill('Partly done', 'accent')
+          : t.state === 'unknown' ? pill('Could not check')
+          : pill(t.required ? 'Needed' : 'Optional', t.required ? 'accent' : null));
+      box.append(node('div', 'onb-store-name', t.label), head);
+      box.append(hint(t.why));
+      box.append(hint(t.detail));
+      const row = node('div', 'onb-actions');
+      const open = node('button', 'bcn-btn ' + (t.required && t.state !== 'done' ? 'bcn-btn--primary' : 'bcn-btn--ghost'),
+        (t.state === 'done' ? 'Review in ' : 'Open ') + t.module);
+      open.type = 'button';
+      open.addEventListener('click', () => openModule(t.url, t.module));
+      row.append(open);
+      box.append(row);
+      host.append(box);
+    }
+
+    if (sum) {
+      host.append(hint(sum.settled
+        ? 'Every needed setting is done. The optional ones can wait.'
+        : sum.unknown.length
+          ? 'SILO could not check ' + sum.unknown.length + ' of these, so it is not claiming they are done.'
+          : sum.requiredDone + ' of ' + sum.requiredTotal + ' needed settings are done. These are read from your own records — finish one in its own tab and come back, and it ticks itself.'));
+    }
+    const row = node('div', 'onb-actions');
+    const again = node('button', 'bcn-btn bcn-btn--ghost', 'Check again');
+    again.type = 'button';
+    again.addEventListener('click', () => refresh());
+    row.append(again);
+    host.append(row);
   }
 
   function panelTeam(host) {

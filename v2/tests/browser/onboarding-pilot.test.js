@@ -62,6 +62,10 @@ function tables(over = {}) {
     company_settings: [{ company_entity_id: CO, business_timezone: 'America/Phoenix', default_currency: 'USD' }],
     supported_business_timezones: [{ tz_name: 'America/Phoenix', is_supported: true }, { tz_name: 'America/New_York', is_supported: true }],
     shopify_connections: [],
+    shopify_location_mappings: [],
+    company_notification_contacts: [],
+    quickbooks_connections: [],
+    accounting_settings: [],
     integration_bootstrap_jobs: [],
     sync_jobs: [],
     silo_chat_saved_reports: [REPORT],
@@ -85,6 +89,7 @@ function rpcs(over = {}) {
     is_exec_or_owner: () => true,
     chat_run_readonly_query: () => [{ day_date: '2026-11-20', net_sales: 1234.5 }],
     set_workspace_company_name: () => ({}),
+    wow_channel_status: () => ({ configured: false, location_tags: [], location_tag_count: 0, unclassified_count: 0, unclassified_tags: [] }),
     create_org_invite: () => ({ email: 'new@example.com', invite_id: 'inv-1', token: 'tok-1' }),
   }, over);
 }
@@ -249,6 +254,8 @@ const READY = () => {
       });
       await test('it asks the agreed question once apps and teammates are passed', async () => {
         await clickChip(page, 'Not now');            // apps deferred
+        await page.waitForFunction(() => document.getElementById('stepPill').textContent === 'tasks', null, { timeout: 10000 });
+        await clickChip(page, 'Skip these for now'); // the small settings deferred
         await page.waitForFunction(() => document.getElementById('stepPill').textContent === 'team', null, { timeout: 10000 });
         await clickChip(page, 'Not now');            // invites deferred
         await page.waitForFunction(() => document.getElementById('stepPill').textContent === 'confirm', null, { timeout: 10000 });
@@ -267,6 +274,119 @@ const READY = () => {
         has(body, 'import is running');
         const buttons = await page.$$eval('#panel button, #panel a', (ns) => ns.map((n) => n.textContent));
         truthy(!buttons.includes('Build my first dashboard'), buttons.join(','));
+      });
+      await page.close();
+    }
+
+    /* ── the small settings, and the fact that NOTHING on this page ticks them
+       The point of this step is that an owner who has never heard of a
+       location mapping ends up with one. SILO names each setting, says what it
+       decides, opens the module that owns it in its own tab, and then reads
+       the answer back out of that module's records. */
+    console.log('\n── the small settings are named, opened and read back ──');
+    {
+      const page = await open('/v2/onboarding.html', tables({
+        shopify_connections: [STORE],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'tasks', answers: {}, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+
+      await test('an unconfigured workspace is told which settings are missing, and why', async () => {
+        const body = await text(page, '#panel');
+        has(body, 'Map your store locations');
+        has(body, 'Say which locations are your online store');
+        has(body, 'Every marketing report is scoped to the online channel');
+        has(body, 'No location is mapped yet.');
+      });
+      await test('a one-store workspace is not handed a choice it does not have', async () => {
+        const body = await text(page, '#panel');
+        truthy(!body.includes('Attribution reports on'), 'attribution needs two stores');
+        truthy(!body.includes('where your books start'), 'books need a ledger');
+      });
+      await test('each one opens its own module in a NEW tab, not by navigating away', async () => {
+        const opened = await page.evaluate(() => {
+          window.__OPENED__ = [];
+          window.open = (url, target, feat) => { window.__OPENED__.push({ url, target, feat }); return {}; };
+          const b = [...document.querySelectorAll('#panel button')].find((x) => /^Open Integrations/.test(x.textContent));
+          b.click();
+          return window.__OPENED__;
+        });
+        eq(opened.length, 1);
+        has(opened[0].url, '/v2/integrations.html');
+        eq(opened[0].target, '_blank', 'a new tab, so the conversation is still there to come back to');
+        has(opened[0].feat, 'noopener');
+      });
+      await test('pressing Open ticks nothing — the records decide', async () => {
+        const body = await text(page, '#panel');
+        has(body, 'No location is mapped yet.');
+        const rows = await page.$$eval('.onb-sum-row', (ns) => ns.map((n) => n.textContent));
+        const setup = rows.find((x) => x.includes('Setup details'));
+        truthy(!setup.includes('\u2713'), setup);
+        has(setup, '0 of 2 needed');
+      });
+      // The side column once squeezed its own cards: with four tasks the panel
+      // was clipped at the viewport and the last two were unreachable, border
+      // and all. Measured rather than eyeballed, because it looked fine.
+      await test('every task is actually reachable, not clipped by the column', async () => {
+        const m = await page.evaluate(() => {
+          const b = document.getElementById('panel');
+          return { scroll: b.scrollHeight, height: Math.round(b.getBoundingClientRect().height),
+                   cards: document.querySelectorAll('#panel .onb-store').length };
+        });
+        eq(m.cards, 4, 'two needed settings and two optional ones');
+        truthy(m.scroll - m.height < 2, 'panel clipped: ' + JSON.stringify(m));
+      });
+      await test('and it will not move on while a needed setting is open', async () => {
+        const labels = await chips(page);
+        truthy(!labels.includes('Continue'), labels.join(','));
+        truthy(labels.includes('Check again') && labels.includes('Skip these for now'), labels.join(','));
+      });
+      await page.close();
+    }
+
+    /* The same step on a workspace whose records say the work is done: the
+       rows tick themselves, with no press on this page involved. */
+    {
+      const page = await open('/v2/onboarding.html', tables({
+        shopify_connections: [STORE],
+        shopify_location_mappings: [{ id: 'map-1', company_entity_id: CO, connection_id: 'conn-1', location_id: 'loc-1' }],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'tasks', answers: {}, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs({
+        wow_channel_status: () => ({ configured: true, location_tags: ['web'], location_tag_count: 1, unclassified_count: 0, unclassified_tags: [] }),
+      }) });
+      await persistSessions(page);
+      await test('settings done in their own module tick themselves here', async () => {
+        const body = await text(page, '#panel');
+        has(body, '1 location mapped.');
+        has(body, 'Online resolves to web.');
+        const rows = await page.$$eval('.onb-sum-row', (ns) => ns.map((n) => n.textContent));
+        const setup = rows.find((x) => x.includes('Setup details'));
+        has(setup, '\u2713');
+        has(setup, '2 of 2 needed');
+      });
+      await test('only then does it offer to move on', async () => {
+        truthy((await chips(page)).includes('Continue'), (await chips(page)).join(','));
+      });
+      await page.close();
+    }
+
+    /* A setting SILO cannot read is the one thing it must never call done. */
+    {
+      const page = await open('/v2/onboarding.html', tables({
+        shopify_connections: [STORE],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'tasks', answers: {}, first_dashboard_id: null }],
+      }), { ready: READY, broken: ['shopify_location_mappings'], rpc: rpcs({
+        wow_channel_status: () => ({ configured: true, location_tags: ['web'], location_tag_count: 1, unclassified_count: 0, unclassified_tags: [] }),
+      }) });
+      await persistSessions(page);
+      await test('a setting it could not read says so, and is not counted as done', async () => {
+        const body = await text(page, '#panel');
+        has(body, 'Could not check');
+        const rows = await page.$$eval('.onb-sum-row', (ns) => ns.map((n) => n.textContent));
+        const setup = rows.find((x) => x.includes('Setup details'));
+        truthy(!setup.includes('\u2713'), setup);
+        has(setup, 'could not check');
+        truthy(!(await chips(page)).includes('Continue'), 'an unreadable setting is not a finished one');
       });
       await page.close();
     }

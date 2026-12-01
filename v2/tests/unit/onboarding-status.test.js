@@ -305,4 +305,92 @@ r.test('each unready state names itself, and only an actionable one offers a ret
   r.eq(S.dashboardBlocker({ shopify: { data: 'ready' } }), null);
 });
 
+console.log('\n── the small settings SILO checks on the owner’s behalf ──');
+
+const TASKS = (over) => Object.assign({
+  stores: [STORE],
+  locationMappings: ok([]),
+  channel: ok({ configured: false, unclassified_count: 0, location_tags: [] }),
+  settings: ok({ attribution_store_ids: [], legal_name: '', address_line1: '' }),
+  notifyContacts: ok([]),
+  accounting: ok(null),
+  hasLedger: false,
+}, over);
+const byKey = (tasks) => Object.fromEntries(tasks.map((t) => [t.key, t]));
+
+r.test('an unconfigured workspace is told exactly which settings are missing', () => {
+  const t = byKey(S.judgeTasks(TASKS()));
+  r.eq(t.locations.state, 'todo');
+  r.eq(t.channel.state, 'todo');
+  r.eq(t.notify.state, 'todo');
+  r.truthy(t.locations.required && t.channel.required, 'mapping and channel are what make reports correct');
+  r.truthy(!t.notify.required, 'a reply-to contact is a choice, not a blocker');
+  r.truthy(/integrations\.html/.test(t.locations.url), t.locations.url);
+});
+
+r.test('a read that FAILED is unknown — never done, and never "not set"', () => {
+  const t = byKey(S.judgeTasks(TASKS({
+    locationMappings: failed('permission denied'),
+    channel: failed('function missing'),
+    settings: failed('denied'),
+  })));
+  for (const k of ['locations', 'channel', 'identity']) r.eq(t[k].state, 'unknown', k);
+  r.truthy(/could not/i.test(t.locations.detail), t.locations.detail);
+});
+
+r.test('online resolved but a selling location in no channel is PARTLY done, not done', () => {
+  const t = byKey(S.judgeTasks(TASKS({
+    locationMappings: ok([{ id: 'm1' }]),
+    channel: ok({ configured: true, location_tags: ['web'], unclassified_count: 2 }),
+  })));
+  r.eq(t.channel.state, 'partial');
+  r.truthy(/2 selling locations/.test(t.channel.detail), t.channel.detail);
+  r.eq(t.locations.state, 'done');
+});
+
+r.test('a task that cannot apply to this workspace is not shown at all', () => {
+  const one = byKey(S.judgeTasks(TASKS()));
+  r.eq(one.attribution, undefined, 'one store has no attribution choice to make');
+  r.eq(one.books, undefined, 'no ledger connected, no books to open');
+  const many = byKey(S.judgeTasks(TASKS({ stores: [STORE, OTHER], hasLedger: true })));
+  r.truthy(!!many.attribution && !!many.books, 'two stores and a ledger bring both back');
+  r.eq(many.attribution.state, 'todo');
+});
+
+r.test('settled means every NEEDED setting is done and none is a question mark', () => {
+  const allDone = S.judgeTasks(TASKS({
+    locationMappings: ok([{ id: 'm1' }]),
+    channel: ok({ configured: true, location_tags: ['web'], unclassified_count: 0 }),
+  }));
+  r.eq(S.tasksSummary(allDone).settled, true);
+  r.eq(S.tasksSummary(allDone).requiredDone, 2);
+
+  const oneUnknown = S.judgeTasks(TASKS({
+    locationMappings: failed('denied'),
+    channel: ok({ configured: true, location_tags: ['web'], unclassified_count: 0 }),
+  }));
+  r.eq(S.tasksSummary(oneUnknown).settled, false, 'a setting SILO could not read is not a finished one');
+  r.eq(S.tasksSummary(oneUnknown).unknown.length, 1);
+
+  const partial = S.judgeTasks(TASKS({
+    locationMappings: ok([{ id: 'm1' }]),
+    channel: ok({ configured: true, location_tags: ['web'], unclassified_count: 1 }),
+  }));
+  r.eq(S.tasksSummary(partial).settled, false, 'partly done is not done');
+});
+
+r.test('the progress row counts needed settings only, and never ticks on an unknown', () => {
+  const rows = (tasks) => Object.fromEntries(
+    S.progress({ tasks, tasksSummary: S.tasksSummary(tasks) }).rows.map((x) => [x.key, x]));
+  const open = rows(S.judgeTasks(TASKS()));
+  r.eq(open.tasks.done, false);
+  r.truthy(/0 of 2 needed/.test(open.tasks.text), open.tasks.text);
+
+  const settled = rows(S.judgeTasks(TASKS({
+    locationMappings: ok([{ id: 'm1' }]),
+    channel: ok({ configured: true, location_tags: ['web'], unclassified_count: 0 }),
+  })));
+  r.eq(settled.tasks.done, true);
+});
+
 process.exit(r.summary().fail ? 1 : 0);
