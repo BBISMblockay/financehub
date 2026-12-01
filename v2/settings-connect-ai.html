@@ -254,6 +254,7 @@
         + esc(ago(g.last_used_at)) + '</span>'
         + ' · <span title="' + esc(exact(g.consented_at)) + '">added '
         + esc(ago(g.consented_at)) + '</span></div>'
+        + scopeTags(g)
         + writeLine(g)
         + activityLine(g)
         + '</div>'
@@ -290,6 +291,15 @@
     if (act) act.onclick = () => showCalls(card, g);
     const wr = card.querySelector('[data-writes]');
     if (wr) wr.onclick = () => toggleWrites(card, g);
+    const what = card.querySelector('[data-what]');
+    if (what) {
+      what.onclick = () => {
+        const box = card.querySelector('[data-what-for]');
+        if (!box) return;
+        box.hidden = !box.hidden;
+        what.textContent = box.hidden ? 'What it can do' : 'Hide';
+      };
+    }
   }
 
   /* A removed application LEAVES the page, both copies of it: the person said
@@ -544,6 +554,37 @@
         : 'It cannot change anything that exists');
   }
 
+  /* What a connection may do, as the scope names the approval screen used --
+     14 connections each repeating the same paragraph is a wall of identical
+     prose, and the thing that actually DIFFERS between two rows is which
+     scopes they hold (Blake, 2026-12-01: "seems very repetetive lol"). The
+     sentence is still here, one click away on the row it belongs to. */
+  const SCOPE_TAGS = [
+    [() => K.WRITE_SCOPE, 'work:write'],
+    [() => OUTREACH, 'outreach:send'],
+    [() => CODES, 'codes:create'],
+    [() => RECEIVING, 'receiving:write'],
+    [() => PO_STATUS, 'po_status:write'],
+    [() => PO_EMAIL, 'po_email:send'],
+  ];
+
+  function scopeTags(g) {
+    const off = !!_paused[g.id];
+    const tags = [];
+    for (const [key, label] of SCOPE_TAGS) {
+      const scope = key();
+      if (scope && hasScope(g, scope)) {
+        tags.push('<span class="ws-tag' + (off ? ' ws-tag--off' : ' ws-tag--warn') + '">'
+          + esc(label) + '</span>');
+      }
+    }
+    // "read-only" only where it is the whole story -- on a row that also
+    // holds write scopes it is one more identical tag to read past.
+    if (!tags.length) return '<div class="cn-scopes"><span class="ws-tag ws-tag--on">read-only</span></div>';
+    return '<div class="cn-scopes">' + tags.join('')
+      + (off ? '<span class="ws-tag ws-tag--off">writing paused</span>' : '') + '</div>';
+  }
+
   function writeLine(g) {
     if (!canWrite(g)) return '';
     const off = !!_paused[g.id];
@@ -552,10 +593,11 @@
         + (off ? 'Allow writing' : 'Pause writing') + '</button>'
       : '';
     return '<div class="cn-meta cn-activity">'
-      + (off
-        ? 'Writing paused \u2014 it can still read'
-        : writeWhat(g))
-      + btn + '</div>';
+      + '<button class="cn-link" type="button" data-what="' + esc(g.id) + '">What it can do</button>'
+      + btn
+      + '<div class="cn-what" data-what-for="' + esc(g.id) + '" hidden>'
+      + (off ? 'Writing paused \u2014 it can still read' : writeWhat(g))
+      + '</div></div>';
   }
 
   async function toggleWrites(card, g) {
