@@ -574,6 +574,11 @@
     _lastInvite = { email: data.email, token: data.token, invite_id: data.invite_id, link };
     el('inviteLink').value = link;
     el('linkBox').hidden = false;
+    // The link box and Email it live in the invite pane, and Resend is clicked
+    // from a ROW, with that pane shut -- so the one-time link was being shown
+    // inside a closed drawer. The token is a sha256 hash in the database: this
+    // link cannot be produced again, so it has to be on screen now.
+    openDrawer('__invite');
     setStatus(`${resent ? 'New link for' : 'Invited'} ${data.email}. Copy the link, or email it.`, 'pos', 12000);
     await loadInvites();
   }

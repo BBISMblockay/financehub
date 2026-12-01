@@ -37,7 +37,11 @@ const shown = (page) => page.locator('#tblMembers tbody tr:not([hidden]), #tblIn
   try {
     const page = await suite.open('/v2/settings-team.html', tables, {
       ready: () => /^[0-9]+$/.test(document.querySelector('#kpiPending')?.textContent || ''),
-      rpc: { is_exec_or_owner: () => true, list_org_invites: listInvites },
+      rpc: {
+        is_exec_or_owner: () => true,
+        list_org_invites: listInvites,
+        create_org_invite: () => ({ email: 'kyle@acme.test', token: 'tok-abc123', invite_id: 'i3' }),
+      },
     });
 
     assert.equal(await page.locator('#tblMembers tbody tr').count(), 4); checks++;
@@ -88,6 +92,18 @@ const shown = (page) => page.locator('#tblMembers tbody tr:not([hidden]), #tblIn
     assert.equal(await page.locator('#inviteCard').isVisible(), true); checks++;
     assert.equal(await page.locator('#linkBox').isVisible(), false,
       'the one-time link box stays shut until an invite is made'); checks++;
+    await page.click('#drawerClose');
+
+    // Resend is clicked from a ROW, but the one-time link and Email it live in
+    // the invite pane. Shipped shut, the status line said "copy the link" with
+    // no link anywhere -- and the token is a hash, so it cannot be made again.
+    await page.click('[data-resend]');
+    await page.waitForFunction(() => !document.getElementById('linkBox').hidden, null, { timeout: 5000 });
+    assert.equal(await page.locator('#teamDrawer').isVisible(), true); checks++;
+    assert.equal(await page.locator('#linkBox').isVisible(), true); checks++;
+    assert.match(await page.locator('#inviteLink').inputValue(), /invite=tok-/); checks++;
+    assert.equal(await page.locator('#btnEmail').isVisible(), true,
+      'and the way to send it is on screen with it'); checks++;
     await page.close();
 
     // A member sees the list, no invitations and no way to open the drawer.
