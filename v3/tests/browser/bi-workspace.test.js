@@ -44,7 +44,14 @@ const ok = (n, c, extra) => {
     await page.waitForTimeout(500);
   };
 
-  const rpcQueries = () => page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+  // Filtered by NAME, like every other v3 suite: this helper means "the SQL
+  // the dashboard ran", and the chrome now calls an RPC of its own on every
+  // page (the notification bell's unread counts), which has no `query` and is
+  // not the dashboard's. Mapping every call blind made an unrelated chrome
+  // feature fail this suite.
+  const rpcQueries = () => page.evaluate(() => window.__FAKE_DB__.rpcCalls
+    .filter((c) => c.name === 'chat_run_readonly_query')
+    .map((c) => (c.args || {}).query));
   const clearRpc = () => page.evaluate(() => { window.__FAKE_DB__.rpcCalls.length = 0; });
 
   // ══════════════════════════════════════════════════════════════════════
