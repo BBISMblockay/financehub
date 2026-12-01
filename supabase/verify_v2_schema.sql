@@ -11858,6 +11858,57 @@ select
             || ' -- grant select (<column>) on public.<table> to authenticated, or add it to the withheld list in this check'
   end as status;
 
+-- The notification bell (20261201230000): a feed of events in two scopes.
+-- Three things must hold or the bell is either blind or a leak: routing lives
+-- in data (not code), only the revoked writer can post a row, and a person
+-- reads their own items plus their department's UNCLAIMED work -- never a row
+-- targeted at somebody else.
+select 'Notification bell' as check_name,
+ case when to_regclass('public.silo_notifications') is null
+        or to_regclass('public.silo_notification_reads') is null
+        or to_regclass('public.silo_notification_routes') is null
+        or to_regclass('public.silo_notifications_v') is null
+        or to_regprocedure('public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid,text)') is null
+        or to_regprocedure('public.silo_notifications_mark_read(uuid[])') is null
+        or to_regprocedure('public.silo_notification_counts()') is null
+   then 'MISSING — run 20261201230000_notification_bell.sql'
+  when not exists (select 1 from pg_class where oid = 'public.silo_notifications'::regclass and relrowsecurity)
+    or not exists (select 1 from pg_class where oid = 'public.silo_notification_reads'::regclass and relrowsecurity)
+    or not exists (select 1 from pg_class where oid = 'public.silo_notification_routes'::regclass and relrowsecurity)
+   then 'CRITICAL: a notification table has RLS off'
+  when to_regprocedure('public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid)') is not null
+   then 'STALE — re-run 20261201230000_notification_bell.sql: the old 9-argument writer is still there, unrevoked'
+  when has_function_privilege('anon', 'public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid,text)', 'execute')
+    or has_function_privilege('authenticated', 'public.silo_notify(uuid,text,text,text,text,uuid,uuid,text,uuid,text)', 'execute')
+    or has_function_privilege('authenticated', 'public.silo_notification_department(uuid,text)', 'execute')
+    or has_function_privilege('authenticated', 'public.silo_notifications_purge()', 'execute')
+   then 'CRITICAL: a browser can post or route its own notifications'
+  when has_table_privilege('authenticated', 'public.silo_notifications', 'INSERT')
+    or has_table_privilege('authenticated', 'public.silo_notifications', 'UPDATE')
+    or has_table_privilege('anon', 'public.silo_notifications', 'SELECT')
+   then 'CRITICAL: the notification feed is writable from a browser, or readable by anon'
+  when (select count(*) from pg_policy where polrelid = 'public.silo_notifications'::regclass) <> 1
+   then 'CRITICAL: silo_notifications must carry exactly one policy (select); any write policy is a way to forge a notification'
+  when position('silo_my_department' in coalesce(
+         (select pg_get_expr(polqual, polrelid) from pg_policy
+           where polrelid = 'public.silo_notifications'::regclass limit 1), '')) = 0
+   then 'STALE — re-run 20261201230000_notification_bell.sql: the feed no longer scopes by department'
+  -- The regex, not a substring: whether the deparse qualifies the function
+  -- with `public.` depends on the search_path this file is run under.
+  when coalesce((select pg_get_expr(polqual, polrelid) from pg_policy
+                  where polrelid = 'public.silo_notifications'::regclass limit 1), '')
+       !~ 'target_user_id IS NULL\) AND (public\.)?is_exec_or_owner'
+   then 'CRITICAL: exec/owner can read notifications targeted at another person, not only unclaimed work'
+  when not exists (select 1 from information_schema.columns
+                    where table_schema = 'public' and table_name = 'silo_notifications' and column_name = 'event_key')
+   then 'STALE — re-run 20261201230000_notification_bell.sql: without event_key a draft that becomes ready a second time never notifies again'
+  when not exists (select 1 from public.silo_notification_routes where company_entity_id is null)
+   then 'STALE — re-run 20261201230000_notification_bell.sql: the product default routes are gone, so no department sees anything'
+  when position('''America/Los_Angeles''' in coalesce(pg_get_viewdef('public.silo_notifications_v'::regclass), '')) > 0
+   then 'CRITICAL: the notification feed hardcodes a timezone'
+  else 'ok' end as status;
+-- End notification bell checks.
+
 -- =============================================================================
 -- Conversational onboarding pilot (20261201233000)
 -- =============================================================================

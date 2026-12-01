@@ -398,6 +398,227 @@
     })[value] || 'Member';
   }
 
+  /* ---- Notification bell -------------------------------------------------
+     Two scopes, one surface: what is targeted at YOU, and what is waiting on
+     your DEPARTMENT with nobody on it. Rows come from silo_notifications_v,
+     which is security_invoker -- the policy on silo_notifications is the only
+     thing deciding what anyone sees, and this code adds no gate of its own.
+
+     Deliberately a feed of EVENTS, not a count of open work: one company had
+     184 open payment requests with zero assigned when this was built, so a
+     backlog badge would have read "300+" forever. Open work and Home's
+     "Needs you" remain the places the work is DONE; the footer links there.
+
+     Fail-soft everywhere: this runs on every page in the product, so a
+     missing table (frontend deployed before its migration applied), a denied
+     policy or an offline client must leave the chrome exactly as it was --
+     no badge, no panel, no console noise beyond one warning.
+  -------------------------------------------------------------------------- */
+
+  const BELL_PAGE_SIZE = 25;
+  let bellState = { open: false, scope: 'mine', counts: null, loading: false, broken: false };
+
+  function bellEls() {
+    return {
+      wrap:  document.querySelector('.silo-bell'),
+      btn:   document.querySelector('[data-silo-action="bell"]'),
+      count: document.querySelector('[data-silo-bell-count]'),
+      panel: document.querySelector('[data-silo-bell-panel]'),
+    };
+  }
+
+  function bellLabel(dept) {
+    const d = (dept || '').trim();
+    if (!d) return 'Department';
+    return d.charAt(0).toUpperCase() + d.slice(1);
+  }
+
+  function bellWhen(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return '';
+    const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    const days = Math.round(hrs / 24);
+    if (days === 1) return 'yesterday';
+    if (days < 7) return `${days}d ago`;
+    return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  // "payment_request.new" -> "Payment request"
+  function bellTag(kind) {
+    const prefix = String(kind || '').split('.')[0].replace(/_/g, ' ').trim();
+    if (!prefix) return 'Update';
+    return prefix.charAt(0).toUpperCase() + prefix.slice(1);
+  }
+
+  async function refreshBellCounts(opts) {
+    const db = opts && opts.supabaseClient;
+    const { count } = bellEls();
+    if (!db || !count || bellState.broken) return;
+    try {
+      const { data, error } = await db.rpc('silo_notification_counts');
+      if (error) throw error;
+      const row = Array.isArray(data) ? data[0] : data;
+      bellState.counts = row || { mine: 0, department: 0, department_label: null };
+      const mine = Number(bellState.counts.mine) || 0;
+      count.textContent = mine > 99 ? '99+' : String(mine);
+      count.hidden = mine === 0;
+    } catch (e) {
+      // Most often: the migration has not applied yet on this environment.
+      bellState.broken = true;
+      count.hidden = true;
+      console.warn('SiloChrome bell: counts unavailable', e && e.message ? e.message : e);
+    }
+  }
+
+  function renderBellRows(rows, scope) {
+    if (!rows.length) {
+      return `<div class="silo-bell-empty">${scope === 'mine'
+        ? 'Nothing is waiting on you.'
+        : 'Nothing is waiting on your department.'}</div>`;
+    }
+    return rows.map((r) => `
+      <a class="silo-bell-row${r.is_read ? '' : ' silo-bell-row--unread'}"
+         href="${escHtml(r.url || '#')}" data-silo-bell-item="${escHtml(r.id)}">
+        <span class="silo-bell-dot"></span>
+        <span class="silo-bell-body">
+          <span class="silo-bell-title">${escHtml(r.title || '')}</span>
+          <span class="silo-bell-meta">
+            <span class="silo-bell-tag${r.severity === 'alert' ? ' silo-bell-tag--alert'
+              : r.severity === 'warn' ? ' silo-bell-tag--warn' : ''}">${escHtml(bellTag(r.kind))}</span>
+            <span>${escHtml(bellWhen(r.created_at))}</span>
+          </span>
+        </span>
+      </a>`).join('');
+  }
+
+  function renderBellPanel(bodyHtml) {
+    const c = bellState.counts || {};
+    const mine = Number(c.mine) || 0;
+    const dept = Number(c.department) || 0;
+    const tab = (scope, label, n) => `
+      <button class="silo-bell-tab" type="button" data-silo-action="bell-tab" data-scope="${scope}"
+              aria-selected="${bellState.scope === scope}">
+        ${escHtml(label)}${n ? ` <b>${n > 99 ? '99+' : n}</b>` : ''}
+      </button>`;
+    return `
+      <div class="silo-bell-tabs">
+        ${tab('mine', 'My items', mine)}
+        ${tab('department', bellLabel(c.department_label), dept)}
+      </div>
+      <div class="silo-bell-head">
+        <span>Recent</span>
+        <button type="button" data-silo-action="bell-read-all">Mark all read</button>
+      </div>
+      <div class="silo-bell-list">${bodyHtml}</div>
+      <div class="silo-bell-foot">
+        <a href="/v2/finance.html">Open work &rarr;</a>
+        <span>Last 30 days</span>
+      </div>`;
+  }
+
+  async function loadBell(opts) {
+    const db = opts && opts.supabaseClient;
+    const { panel } = bellEls();
+    if (!panel) return;
+    if (!db || bellState.broken) {
+      panel.innerHTML = renderBellPanel('<div class="silo-bell-empty">Notifications are unavailable here.</div>');
+      return;
+    }
+    bellState.loading = true;
+    panel.innerHTML = renderBellPanel('<div class="silo-bell-empty">Loading&hellip;</div>');
+    try {
+      let q = db.from('silo_notifications_v')
+                .select('id,kind,title,url,severity,created_at,is_read,is_mine')
+                .order('created_at', { ascending: false })
+                .limit(BELL_PAGE_SIZE);
+      q = bellState.scope === 'mine' ? q.eq('is_mine', true) : q.eq('is_mine', false);
+      const { data, error } = await q;
+      if (error) throw error;
+      panel.innerHTML = renderBellPanel(renderBellRows(data || [], bellState.scope));
+    } catch (e) {
+      bellState.broken = true;
+      panel.innerHTML = renderBellPanel('<div class="silo-bell-empty">Notifications are unavailable here.</div>');
+      console.warn('SiloChrome bell: feed unavailable', e && e.message ? e.message : e);
+    } finally {
+      bellState.loading = false;
+    }
+  }
+
+  function setBellOpen(open, opts) {
+    const { btn, panel } = bellEls();
+    if (!panel || !btn) return;
+    bellState.open = open;
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) loadBell(opts);
+  }
+
+  function toggleBell(opts) {
+    if (bellState.open) { setBellOpen(false, opts); return; }
+    refreshBellCounts(opts).finally(() => setBellOpen(true, opts));
+  }
+
+  function setBellTab(scope, opts) {
+    if (scope !== 'mine' && scope !== 'department') return;
+    bellState.scope = scope;
+    loadBell(opts);
+  }
+
+  async function markBellRead(opts, ids) {
+    const db = opts && opts.supabaseClient;
+    if (!db || bellState.broken) return;
+    try {
+      // null marks everything this person can see; the RPC is SECURITY
+      // INVOKER, so their own RLS decides what that is.
+      await db.rpc('silo_notifications_mark_read', ids ? { p_ids: ids } : {});
+    } catch (e) {
+      console.warn('SiloChrome bell: mark read failed', e && e.message ? e.message : e);
+      return;
+    }
+    await refreshBellCounts(opts);
+    if (bellState.open) await loadBell(opts);
+  }
+
+  function wireBell(opts) {
+    const { wrap, panel } = bellEls();
+    if (!wrap || !panel) return;
+
+    // A click on a row marks just that row read and then follows the link.
+    // Marking first would risk losing it to the navigation, so the navigation
+    // waits for the write -- it is one round trip and the row is already open
+    // in front of the person.
+    panel.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-silo-bell-item]');
+      if (!row) return;
+      const href = row.getAttribute('href');
+      if (!href || href === '#') return;
+      e.preventDefault();
+      markBellRead(opts, [row.getAttribute('data-silo-bell-item')])
+        .finally(() => { window.location.href = href; });
+    });
+
+    // CAPTURE phase on purpose. A click on a tab re-renders the panel in the
+    // bubbling handler above, which DETACHES the clicked element -- so by the
+    // time a bubbling outside-click listener ran, closest('.silo-bell') was
+    // null and switching tabs closed the panel instead of switching it.
+    document.addEventListener('click', (e) => {
+      if (!bellState.open) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (t && t.closest('.silo-bell')) return;
+      setBellOpen(false, opts);
+    }, true);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && bellState.open) setBellOpen(false, opts);
+    });
+
+    refreshBellCounts(opts);
+  }
+
   function renderUtility(opts) {
     const crumbs = (opts.crumbs || []).map((c, i, a) => {
       const last = i === a.length - 1;
@@ -413,7 +634,12 @@
         <div class="silo-utility-divider"></div>
         <span class="bcn-pill" data-silo-role>${escHtml(roleLabel(opts.user && opts.user.role))}</span>
         <button class="silo-icon-btn" type="button" data-silo-action="theme" aria-label="Toggle theme" data-silo-theme-icon>${ICONS.moon}</button>
-        <button class="silo-icon-btn" type="button" data-silo-action="bell" aria-label="Notifications">${ICONS.bell}</button>
+        <span class="silo-bell">
+          <button class="silo-icon-btn" type="button" data-silo-action="bell" aria-label="Notifications"
+                  aria-expanded="false" aria-controls="siloBellPanel">${ICONS.bell}</button>
+          <span class="silo-bell-count" data-silo-bell-count hidden></span>
+          <div class="silo-bell-panel" id="siloBellPanel" data-silo-bell-panel hidden></div>
+        </span>
         <button class="silo-icon-btn" type="button" data-silo-action="signout" aria-label="Sign out" title="Sign out">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="14" height="14">
             <path d="M15 16l4-4-4-4"/><line x1="19" y1="12" x2="9" y2="12"/><path d="M11 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/>
@@ -643,6 +869,7 @@
       const util = el(renderUtility(opts));
       mainEl.prepend(util);
       updateThemeIcon();
+      wireBell(opts);
       window.SiloAccounting?.mount(mainEl, opts.active, { supabaseClient: opts.supabaseClient });
       window.SiloWorkspaceSettings?.mount(mainEl, opts.active);
       window.SiloSeoSuite?.mount(mainEl, opts.active);
@@ -992,7 +1219,9 @@
         if (action === 'nav-toggle') { e.preventDefault(); setNavOpen(!appEl.classList.contains('silo-nav-open')); }
         if (action === 'theme') { e.preventDefault(); toggleTheme(); }
         if (action === 'signout') { e.preventDefault(); signOut(opts); }
-        if (action === 'bell') { e.preventDefault(); /* notifications hook */ }
+        if (action === 'bell') { e.preventDefault(); toggleBell(opts); }
+        if (action === 'bell-tab') { e.preventDefault(); setBellTab(t.getAttribute('data-scope'), opts); }
+        if (action === 'bell-read-all') { e.preventDefault(); markBellRead(opts, null); }
       });
     }
 
