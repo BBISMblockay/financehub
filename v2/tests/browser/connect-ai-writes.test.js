@@ -86,7 +86,9 @@ const stamp = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString();
     // ── 5: the page's list of what a connection can be given ────────────
     const scopes = await text('#scopeList');
     r.test('writing is listed as something a connection can be granted', async () => {});
-    r.ok('and named as the optional one', /Open tasks/.test(scopes) && /tick it/.test(scopes));
+    // The row names the scope the approval screen names, and marks it
+    // optional -- which is the thing that must stay true, whatever the copy.
+    r.ok('and named as the optional one', /work:write/.test(scopes) && /optional/i.test(scopes));
   } catch (err) {
     r.ok('suite ran without throwing', false, err && err.stack);
   } finally {

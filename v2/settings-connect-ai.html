@@ -62,7 +62,8 @@
               <div class="ws-foot">
                 What you approve is read-only for <strong id="coName">this company</strong>, as you —
                 no writes, no secrets. Sessions end after 90 days or 30 days idle. Apps connected
-                before 30 Oct 2026 need connecting again to run queries.
+                before 30 Oct 2026 need connecting again to run queries. An optional scope is unticked
+                on the approval screen — you tick the ones you want that app to have.
                 <p class="ws-note ws-note--tight ca-mfa-note" id="mfaNote" hidden
                    title="Connecting an outside app needs your authenticator code at approval time. Set up two-step login under Two-step login in My profile."></p>
                 <details class="ca-reports" id="reportsBox">
@@ -946,7 +947,7 @@
         + '<span class="ca-scope-k"><b>' + esc(label) + '</b>'
         + '<span class="ca-scope-sub">' + esc(sub) + '</span></span>'
         + '<span class="ws-tag' + (always ? ' ws-tag--on' : '') + '">'
-        + (always ? 'always' : 'at approval') + '</span></li>';
+        + (always ? 'always' : 'optional') + '</span></li>';
     });
     el('scopeList').innerHTML = items.join('');
   }
