@@ -11628,3 +11628,60 @@ select 'Usage billed on the invoice' as check_name,
       then 'CRITICAL: a browser role can drive the attempt record'
     else 'ok'
   end as status;
+
+-- ---------------------------------------------------------------------------
+-- Check: every column of a column-granted table is either granted to
+-- `authenticated` or deliberately withheld.
+--
+-- WHY THIS EXISTS. On 2026-12-01 the Integrations page went blank for every
+-- workspace for four minutes. ad_platform_connections grants SELECT COLUMN BY
+-- COLUMN -- access_token and refresh_token are withheld on purpose -- and the
+-- migration that added amazon_profile_id / amazon_region granted neither.
+-- Postgres answers a select that merely NAMES an ungranted column with
+-- "permission denied for table", so the one query that loads every ad
+-- connection failed outright and no card rendered, Amazon's or anyone's.
+-- Nothing in the repo could see it: the table existed, the columns existed,
+-- RLS was right.
+--
+-- So: a column on one of these tables must appear in WITHHELD below or be
+-- granted. Withholding a new column is a one-line addition here, which is the
+-- point -- it makes the decision visible instead of accidental.
+with withheld(table_name, column_name) as (
+  values
+    -- OAuth and API credentials. A browser must never read these; the edge
+    -- functions use the service role.
+    ('ad_platform_connections','access_token'), ('ad_platform_connections','refresh_token'),
+    ('klaviyo_connections','access_token'), ('klaviyo_connections','refresh_token'),
+    ('klaviyo_connections','api_key'),
+    ('quickbooks_connections','access_token'), ('quickbooks_connections','refresh_token'),
+    ('shopify_connections','access_token'), ('shopify_connections','refresh_token'),
+    ('shopify_connections','refresh_token_expires_at'),
+    -- What a scan cost us, not the customer's business.
+    ('affiliate_customer_scans','cost_usd'),
+    -- The vendor-document link's own secrets and send bookkeeping.
+    ('po_vendor_emails','doc_token_hash'), ('po_vendor_emails','doc_token_expires_at'),
+    ('po_vendor_emails','claimed_by_grant_id'), ('po_vendor_emails','idempotency_key')
+), granted as (
+  select p.table_name, p.column_name
+    from information_schema.column_privileges p
+   where p.table_schema = 'public' and p.grantee = 'authenticated'
+     and p.privilege_type = 'SELECT'
+), column_granted_tables as (
+  -- Only tables that grant per column. A table granted wholesale cannot have
+  -- this problem, and a table granted to nobody is not browser-facing at all.
+  select distinct table_name from granted
+), gaps as (
+  select c.table_name || '.' || c.column_name as col
+    from information_schema.columns c
+    join column_granted_tables t on t.table_name = c.table_name
+    left join granted g on g.table_name = c.table_name and g.column_name = c.column_name
+    left join withheld w on w.table_name = c.table_name and w.column_name = c.column_name
+   where c.table_schema = 'public' and g.column_name is null and w.column_name is null
+)
+select
+  'ad/connection column grants' as check_name,
+  case when not exists (select 1 from gaps) then 'ok'
+       else 'CRITICAL: a browser cannot select these columns, which breaks every query that names them, for every workspace: '
+            || (select string_agg(col, ', ' order by col) from gaps)
+            || ' -- grant select (<column>) on public.<table> to authenticated, or add it to the withheld list in this check'
+  end as status;

@@ -2978,12 +2978,42 @@
     }
 
     let _adRows = [];
+
+    /** The columns this page reads from ad_platform_connections, in two parts.
+     *
+     *  CORE is what a card needs to exist at all: which platform, whether it
+     *  is on, how the last test went. ACCOUNT holds the per-platform account
+     *  identifier shown in the row.
+     *
+     *  They are separate because ad_platform_connections grants SELECT COLUMN
+     *  BY COLUMN (access_token and refresh_token are withheld), and Postgres
+     *  answers a select that merely NAMES an ungranted column with "permission
+     *  denied for TABLE" -- not for the column. So on 2026-12-01 a newly added,
+     *  ungranted amazon_profile_id took down this entire page for every
+     *  workspace: no Google card, no Meta card, nothing, for four minutes.
+     *
+     *  A page that lists every integration must not be destroyed by one
+     *  column. If the full read fails, we read CORE alone and draw the cards
+     *  with their account cells empty, saying so. The grant gap itself is
+     *  caught before merge by the column-grant check in verify_v2_schema.sql;
+     *  this is the second layer, for whatever that check has not thought of. */
+    const AD_CORE_COLUMNS = 'id, platform, display_name, is_active, sync_enabled, last_tested_at, last_test_success, last_test_error, meta';
+    const AD_ACCOUNT_COLUMNS = 'google_customer_id, meta_ad_account_id, tiktok_advertiser_id, ga4_property_id, search_console_site_url, amazon_profile_id, amazon_region, facebook_page_id, instagram_business_account_id';
+
     async function loadAdConnections() {
-      const { data, error } = await db
-        .from('ad_platform_connections')
-        .select('id, platform, display_name, is_active, sync_enabled, last_tested_at, last_test_success, last_test_error, google_customer_id, meta_ad_account_id, tiktok_advertiser_id, ga4_property_id, search_console_site_url, amazon_profile_id, amazon_region, facebook_page_id, instagram_business_account_id, meta')
-        .order('platform').order('created_at');
-      if (error) { setStatus('Failed to load ad connections: ' + error.message, 'neg'); return; }
+      const read = (cols) => db.from('ad_platform_connections')
+        .select(cols).order('platform').order('created_at');
+
+      let { data, error } = await read(AD_CORE_COLUMNS + ', ' + AD_ACCOUNT_COLUMNS);
+      if (error) {
+        const degraded = await read(AD_CORE_COLUMNS);
+        if (degraded.error) {
+          setStatus('Failed to load ad connections: ' + error.message, 'neg');
+          return;
+        }
+        data = degraded.data;
+        setStatus('Account details could not be read (' + error.message + '). Your connections are listed below and still syncing.', 'warn');
+      }
       _adRows = data || [];
       renderPlatformCards(data || []);
       _summaryState.ad = data || [];
