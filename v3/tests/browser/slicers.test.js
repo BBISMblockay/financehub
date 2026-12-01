@@ -74,7 +74,10 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
     'got ' + JSON.stringify(grainOpts));
 
   // ── 3. First load already ran the resolved SQL ───────────────────────
-  let calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+  // Filtered by NAME throughout this file: these assertions count the SQL the
+  // dashboard ran, and the chrome calls an RPC of its own on every page (the
+  // notification bell's unread counts), which carries no `query`.
+  let calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.filter((c) => c.name === 'chat_run_readonly_query').map((c) => (c.args || {}).query));
   ok('first load substituted the date default into real SQL',
     calls.includes(`select metric, current_period from k(d => date '${T}', g => 'week')`),
     'got ' + JSON.stringify(calls));
@@ -87,7 +90,7 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
   await page.evaluate(() => { window.__FAKE_DB__.rpcCalls.length = 0; });
   await page.selectOption('#slicerFields [data-param="grain"]', 'day');
   await page.waitForTimeout(600);
-  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.filter((c) => c.name === 'chat_run_readonly_query').map((c) => (c.args || {}).query));
   ok('changing grain re-ran BOTH widgets that declare it', calls.length === 2, 'got ' + calls.length);
   ok('grain change reached the RPC as a quoted literal',
     calls.includes(`select metric, current_period from k(d => date '${T}', g => 'day')`),
@@ -99,7 +102,7 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
   await page.fill('#slicerFields [data-param="min_sales"]', '500');
   await page.locator('#slicerFields [data-param="min_sales"]').press('Enter');
   await page.waitForTimeout(600);
-  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.filter((c) => c.name === 'chat_run_readonly_query').map((c) => (c.args || {}).query));
   ok('a key only one widget declares re-runs only that widget', calls.length === 1, 'got ' + calls.length);
 
   // ── 5. Validation happens in the RUNTIME, not just in the input ──────
@@ -115,7 +118,7 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
     const key = label.includes('enum') ? 'grain' : 'min_sales';
     await page.evaluate(([k, v]) => window.__siloDashboard.runtime.setParamValues({ [k]: v }), [key, value]);
     await page.waitForTimeout(400);
-    calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+    calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.filter((c) => c.name === 'chat_run_readonly_query').map((c) => (c.args || {}).query));
     ok(`${label} never reaches the RPC`, calls.length === 0, 'got ' + JSON.stringify(calls));
     const body = await page.locator('.dw').allInnerTexts();
     ok(`${label} shows the reason on the tile`, expect.test(body.join(' ')),
@@ -146,7 +149,7 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
   const d7 = new Date(); d7.setDate(d7.getDate() - 7);
   const p = (n) => String(n).padStart(2, '0');
   const want = `${d7.getFullYear()}-${p(d7.getMonth() + 1)}-${p(d7.getDate())}`;
-  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.filter((c) => c.name === 'chat_run_readonly_query').map((c) => (c.args || {}).query));
   ok('…but the RPC got the resolved date',
     calls.some((q) => q.includes(`date '${want}'`)), 'got ' + JSON.stringify(calls));
   ok('the resolved date is shown next to the control',
@@ -165,7 +168,7 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
   const pm = new Date();
   const wantPrior = `${pm.getMonth() === 0 ? pm.getFullYear() - 1 : pm.getFullYear()}-${
     p(pm.getMonth() === 0 ? 12 : pm.getMonth())}-01`;
-  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+  calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.filter((c) => c.name === 'chat_run_readonly_query').map((c) => (c.args || {}).query));
   ok('…and the RPC got the first day of last month',
     calls.some((q) => q.includes(`date '${wantPrior}'`)), 'wanted ' + wantPrior + ', got ' + JSON.stringify(calls));
 
@@ -285,13 +288,13 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
   ok('a 60-day default remains a rolling option',await page.inputValue('[data-param="date_from"]')==='today-60d');
   ok('company-relative dates do not show a browser-local date',
     (await page.textContent('#filterChips')).includes('Company calendar'));
-  calls=await page.evaluate(()=>window.__FAKE_DB__.rpcCalls.map(c=>c.args.query));
+  calls=await page.evaluate(()=>window.__FAKE_DB__.rpcCalls.filter(c=>c.name==='chat_run_readonly_query').map(c=>(c.args||{}).query));
   ok('the actual RPC carries company-relative SQL',calls.some(q=>q.includes('public.silo_business_today()')&&q.includes('- 60')));
   await page.selectOption('[data-param="date_from"]','__custom');
   await page.fill('[data-param-date="date_from"]','2024-02-29');
   await page.locator('[data-param-date="date_from"]').dispatchEvent('change');
   await page.waitForTimeout(500);
-  calls=await page.evaluate(()=>window.__FAKE_DB__.rpcCalls.map(c=>c.args.query));
+  calls=await page.evaluate(()=>window.__FAKE_DB__.rpcCalls.filter(c=>c.name==='chat_run_readonly_query').map(c=>(c.args||{}).query));
   ok('an explicit company date is still an exact override',calls.some(q=>q.includes("date '2024-02-29'")));
   await page.selectOption('[data-param="date_from"]','today-60d');
   await page.waitForTimeout(500);
@@ -338,7 +341,7 @@ const isoToday = () => { const d = new Date(); const p = (n) => String(n).padSta
     await page.waitForTimeout(200);
     await page.selectOption('[data-param="location"]', 'st_louis');
     await page.waitForTimeout(500);
-    const calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.map((c) => c.args.query));
+    const calls = await page.evaluate(() => window.__FAKE_DB__.rpcCalls.filter((c) => c.name === 'chat_run_readonly_query').map((c) => (c.args || {}).query));
     ok('picking one filters the query, quoted as text',
       calls.some((q) => q.includes("location_tag = 'st_louis'")), calls.slice(-2).join(' | '));
 

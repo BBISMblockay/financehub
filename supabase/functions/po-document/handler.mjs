@@ -71,6 +71,45 @@ async function rest(fetchImpl, env, path, auth, apiKey) {
   return body ? JSON.parse(body) : [];
 }
 
+/** The company's own logo, for the footer of every page.
+ *
+ * `logo_url` is a value a person typed or uploaded, so this fetches it ONLY
+ * when it is a public object in this project's own Storage. Anything else --
+ * another host, a signed URL, a redirect target -- is not fetched at all: a
+ * server that follows a URL out of a database row is a server that can be
+ * pointed anywhere.
+ *
+ * It goes through Storage's RENDER endpoint rather than the object itself,
+ * which does two useful things: it caps the pixels, and it hands back PNG or
+ * JPEG to a client that does not advertise WebP -- and pdf-lib can embed only
+ * PNG and JPEG, while plenty of these logos are WebP.
+ *
+ * Returns null for anything it cannot be sure of. A missing logo is a
+ * document without one, never a failed render. */
+export async function fetchCompanyLogo(fetchImpl, env, logoUrl) {
+  const MAX_BYTES = 2 * 1024 * 1024;
+  let u;
+  try { u = new URL(String(logoUrl || '')); } catch { return null; }
+  let base;
+  try { base = new URL(env.SUPABASE_URL); } catch { return null; }
+  if (u.origin !== base.origin) return null;
+  const m = /^\/storage\/v1\/object\/public\/(.+)$/.exec(u.pathname);
+  if (!m) return null;
+  const render = `${base.origin}/storage/v1/render/image/public/${m[1]}?width=420&height=120&resize=contain`;
+  try {
+    const res = await fetchImpl(render, { headers: { accept: 'image/png,image/jpeg' } });
+    if (!res.ok) return null;
+    const type = String(res.headers.get('content-type') || '').toLowerCase();
+    const kind = type.includes('png') ? 'png' : (type.includes('jpeg') || type.includes('jpg')) ? 'jpg' : null;
+    if (!kind) return null;
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (!buf.length || buf.length > MAX_BYTES) return null;
+    return { bytes: buf, kind };
+  } catch {
+    return null;
+  }
+}
+
 export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchaseOrder, identity, cryptoImpl }) {
   const crypto_ = cryptoImpl || globalThis.crypto;
 
@@ -150,11 +189,13 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
       po.factory_id
         ? safe(`factories?select=factory_name,contact_name,contact_email,payment_terms,shipping_terms&id=eq.${po.factory_id}&limit=1`)
         : Promise.resolve([]),
-      safe(`company_settings?select=legal_name,address_line1,address_line2,city,region,postal_code,country,phone,purchasing_contact_name,purchasing_contact_phone,purchasing_contact_email&company_entity_id=eq.${po.company_entity_id}&limit=1`),
+      safe(`company_settings?select=legal_name,logo_url,address_line1,address_line2,city,region,postal_code,country,phone,purchasing_contact_name,purchasing_contact_phone,purchasing_contact_email&company_entity_id=eq.${po.company_entity_id}&limit=1`),
       safe(`entities?select=title&id=eq.${po.company_entity_id}&limit=1`),
     ]);
 
     filename = `${String(po.po_name || 'purchase-order').replace(/[^A-Za-z0-9._-]+/g, '-')}.pdf`;
+
+    const logo = await fetchCompanyLogo(fetchImpl, env, (settings[0] || {}).logo_url);
 
     let bytes;
     try {
@@ -163,6 +204,7 @@ export function createPoDocumentHandler({ env, fetchImpl, pdfLib, renderPurchase
         factory: factories[0] || {},
         lines,
         identity: identity({ settings: settings[0] || {}, entity: entities[0] || {} }),
+        logo,
       }, pdfLib);
     } catch (err) {
       return fail(500, 'render_failed', `Could not build the PDF: ${String(err && err.message || err).slice(0, 200)}`);
