@@ -20,11 +20,14 @@ Deno.serve(createInviteHandler({
   }),
   siteUrl: Deno.env.get('SILO_APP_URL') ?? Deno.env.get('SILO_SITE_URL') ?? 'https://get-silo.com',
   resendKey: Deno.env.get('RESEND_API_KEY') ?? '',
-  // The public app's credentials, for refreshing an expiring offline token
-  // before SILO creates a discount code in the store.
+  // BOTH apps' credentials, for refreshing an expiring offline token before
+  // SILO creates a discount code in the store. A refresh is signed by the app
+  // that ISSUED the token, so the legacy pair is not optional here.
   env: {
     SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '',
     SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '',
+    SHOPIFY_CLIENT_ID: Deno.env.get('SHOPIFY_CLIENT_ID') ?? '',
+    SHOPIFY_CLIENT_SECRET: Deno.env.get('SHOPIFY_CLIENT_SECRET') ?? '',
   },
   serviceKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
   // Whether a key may act as the service role, answered by Auth rather than by

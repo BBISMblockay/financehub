@@ -16,6 +16,19 @@ import { connectionReadyForSync } from './lib/shopify-scopes.mjs';
 import { ensureShopifyAccessToken, mayConnect } from './lib/shopify-auth-lib.mjs';
 import { orderFactsHeldElsewhere } from './lib/shopify-tenant-guard.mjs';
 
+// Both apps' credentials. A refresh is signed by the app that ISSUED the
+// token, so a legacy-app connection needs the legacy pair; passing only the
+// public one is why a migrated legacy store would fail to refresh.
+function shopifyAppEnv() {
+  return {
+    SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '',
+    SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '',
+    SHOPIFY_CLIENT_ID: Deno.env.get('SHOPIFY_CLIENT_ID') ?? '',
+    SHOPIFY_CLIENT_SECRET: Deno.env.get('SHOPIFY_CLIENT_SECRET') ?? '',
+  };
+}
+
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -563,7 +576,7 @@ Deno.serve(async (req) => {
 
     if (action === 'list_shopify_locations') {
       const connection = await assertAdminConnection(userClient, admin, user.id, connectionId);
-      await ensureShopifyAccessToken(admin, connection, { env: { SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '', SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '' } });
+      await ensureShopifyAccessToken(admin, connection, { env: shopifyAppEnv() });
       const locations = await fetchShopifyLocations(connection);
       return json({ ok: true, locations });
     }
@@ -572,7 +585,7 @@ Deno.serve(async (req) => {
     // A client-credentials store's token lasts 24 hours and a public-app
     // store's one hour: mint or refresh with the service role (the only
     // reader of either secret). No-op for every other connection.
-    await ensureShopifyAccessToken(admin, connection, { env: { SHOPIFY_PUBLIC_CLIENT_ID: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_ID') ?? '', SHOPIFY_PUBLIC_CLIENT_SECRET: Deno.env.get('SHOPIFY_PUBLIC_CLIENT_SECRET') ?? '' } });
+    await ensureShopifyAccessToken(admin, connection, { env: shopifyAppEnv() });
 
     // The two actions that write order facts refuse a store whose orders
     // another company already holds: those tables are keyed without the

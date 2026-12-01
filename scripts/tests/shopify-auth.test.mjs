@@ -40,7 +40,8 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
 const mutation = process.env.SHOPIFY_AUTH_MUTATION || '';
-assert.ok(['', 'disabled-admin', 'no-refresh', 'redact-anyway', 'any-domain'].includes(mutation), `Unknown mutation ${mutation}`);
+assert.ok(['', 'disabled-admin', 'no-refresh', 'redact-anyway', 'any-domain',
+  'always-public-app', 'exchange-not-expiring', 'store-half-pair'].includes(mutation), `Unknown mutation ${mutation}`);
 
 let libSrc = read('scripts/lib/shopify-auth-lib.mjs');
 const swap = (from, to) => { assert.ok(libSrc.includes(from), `mutation anchor missing: ${from.slice(0, 60)}`); libSrc = libSrc.replace(from, to); };
@@ -48,9 +49,36 @@ if (mutation === 'disabled-admin') swap("if (!profile || profile.is_active !== t
 if (mutation === 'no-refresh') swap("if (connection?.auth_method !== 'client_credentials') return false;", 'return false;');
 if (mutation === 'redact-anyway') swap('redactOrders: stillLive.length === 0', 'redactOrders: true');
 if (mutation === 'any-domain') swap("return /^[a-z0-9][a-z0-9-]*\\.myshopify\\.com$/.test(s) ? s : null;", 'return s;');
+// Every OAuth connection refreshed as the public app. Shopify refuses a
+// refresh presented by an app that did not issue the token, so this is a dead
+// store for every legacy tenant the moment one is migrated.
+if (mutation === 'always-public-app') swap("const which = connection.oauth_app === 'public' ? 'public' : 'legacy';", "const which = 'public';");
+// The migration hands back another non-expiring token: a no-op that reports
+// success and permanently retires the token it replaced.
+if (mutation === 'exchange-not-expiring') {
+  swap("      // Without this the exchange returns ANOTHER non-expiring token, which\n"
+    + "      // is the one outcome that makes the whole call pointless.\n"
+    + "      expiring: '1',\n", '');
+}
+// The migration script is mutated the same way, and is pointed at the mutated
+// lib rather than the real one, so a mutation of either is visible to both.
+let migSrc = read('scripts/shopify-migrate-offline-tokens.mjs')
+  .replace("./lib/shopify-auth-lib.mjs", './lib.mjs');
+const swapMig = (from, to) => {
+  assert.ok(migSrc.includes(from), `mutation anchor missing: ${from.slice(0, 60)}`);
+  migSrc = migSrc.replace(from, to);
+};
+// The exchange's answer is stored even when it carries no refresh token: a
+// one-hour token with no renewal path, over a token that still worked, and the
+// old one is already retired by the exchange.
+if (mutation === 'store-half-pair') {
+  swapMig("  if (!minted.refreshToken || !minted.refreshTokenExpiresAt) {", '  if (false) {');
+}
+
 const dir = mkdtempSync(join(tmpdir(), 'shopify-auth-'));
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(join(dir, 'lib.mjs'), libSrc);
+writeFileSync(join(dir, 'migrate.mjs'), migSrc);
 const L = await import(pathToFileURL(join(dir, 'lib.mjs')).href);
 
 let n = 0;
@@ -174,10 +202,11 @@ await test('client credentials: the documented request, secret never in an error
   assert.match(sameOrg.message, /SAME Shopify organization/);
 });
 
-function fakeAdmin({ cred = { client_id: 'id', client_secret: 's' }, swapHits = 1, liveRow = null } = {}) {
+function fakeAdmin({ cred = { client_id: 'id', client_secret: 's' }, swapHits = 1, liveRow = null, updateError = null } = {}) {
   const calls = [];
-  return {
+  const self = {
     calls,
+    updateError,
     from(table) {
       const q = { table, filters: [], patch: null };
       Object.assign(q, {
@@ -191,6 +220,7 @@ function fakeAdmin({ cred = { client_id: 'id', client_secret: 's' }, swapHits = 
         // An update returns the rows it actually matched: `swapHits: 0` is a
         // compare-and-swap that lost to another worker.
         then(res) {
+          if (q.patch && self.updateError) return Promise.resolve({ data: null, error: self.updateError }).then(res);
           const data = q.patch ? Array.from({ length: swapHits }, () => ({ id: 'c' })) : null;
           return Promise.resolve({ data, error: null }).then(res);
         },
@@ -198,6 +228,7 @@ function fakeAdmin({ cred = { client_id: 'id', client_secret: 's' }, swapHits = 
       return q;
     },
   };
+  return self;
 }
 const NOW = Date.parse('2026-09-28T12:00:00Z');
 const minted = async () => new Response(JSON.stringify({ access_token: 'fresh', expires_in: 86399 }));
@@ -226,11 +257,18 @@ await test('ensureShopifyAccessToken: reuses a token with time left, mints one n
 });
 
 const PUB_ENV = { SHOPIFY_PUBLIC_CLIENT_ID: 'pub-id', SHOPIFY_PUBLIC_CLIENT_SECRET: 'pub-secret' };
+const BOTH_ENV = {
+  ...PUB_ENV, SHOPIFY_CLIENT_ID: 'legacy-id', SHOPIFY_CLIENT_SECRET: 'legacy-secret',
+};
+// Records which app signed the refresh, because that is the thing being
+// asserted: Shopify refuses a refresh signed by an app that did not issue
+// the token.
+let refreshedAs = null;
 const refreshed = async (_url, init) => {
   const body = Object.fromEntries(new URLSearchParams(init.body));
   assert.equal(body.grant_type, 'refresh_token');
   assert.equal(body.refresh_token, 'ref-old');
-  assert.equal(body.client_id, 'pub-id');
+  refreshedAs = body.client_id;
   return new Response(JSON.stringify({
     access_token: 'rotated', refresh_token: 'ref-new', expires_in: 3600, refresh_token_expires_in: 7776000,
   }));
@@ -270,10 +308,11 @@ await test('a client secret never reaches an error message', async () => {
 await test('ensureShopifyAccessToken: an OAuth connection with a refresh token is refreshed and rotated', async () => {
   const admin = fakeAdmin();
   const conn = {
-    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
+    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', oauth_app: 'public', access_token: 'old',
     refresh_token: 'ref-old', token_expires_at: new Date(NOW + 5 * 60e3).toISOString(),
   };
-  assert.equal(await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: PUB_ENV }), 'rotated');
+  assert.equal(await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: BOTH_ENV }), 'rotated');
+  assert.equal(refreshedAs, 'pub-id', 'a public-app token is refreshed by the public app');
   // Shopify rotates the refresh token on every use; keeping the old one
   // strands the connection at the next refresh.
   assert.equal(conn.refresh_token, 'ref-new');
@@ -290,7 +329,7 @@ await test('ensureShopifyAccessToken: an OAuth connection with NO refresh token 
     id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
     token_expires_at: new Date(NOW - 10 * 3600e3).toISOString(),
   };
-  assert.equal(await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: PUB_ENV }), 'old');
+  assert.equal(await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: BOTH_ENV }), 'old');
   assert.equal(admin.calls.length, 0);
 });
 
@@ -323,11 +362,11 @@ await test('a slow refresh cannot put a retired token back over a newer one', as
   };
   const admin = fakeAdmin({ swapHits: 0, liveRow: live });
   const conn = {
-    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
+    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', oauth_app: 'public', access_token: 'old',
     refresh_token: 'ref-old', token_expires_at: new Date(NOW + 60e3).toISOString(),
   };
   assert.equal(
-    await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: PUB_ENV }),
+    await L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: BOTH_ENV }),
     'other-worker-token',
     'the winner\'s token is adopted rather than overwritten',
   );
@@ -340,15 +379,167 @@ await test('a slow refresh cannot put a retired token back over a newer one', as
 });
 
 await test('ensureShopifyAccessToken: a refresh with no server credentials names the real problem', async () => {
-  const admin = fakeAdmin();
-  const conn = {
-    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'old',
+  const conn = (app) => ({
+    id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', oauth_app: app, access_token: 'old',
     refresh_token: 'ref-old', token_expires_at: new Date(NOW + 5 * 60e3).toISOString(),
-  };
+  });
   await assert.rejects(
-    L.ensureShopifyAccessToken(admin, conn, { fetchImpl: refreshed, now: NOW, env: {} }),
-    /public app credentials are not configured/,
+    L.ensureShopifyAccessToken(fakeAdmin(), conn('public'), { fetchImpl: refreshed, now: NOW, env: {} }),
+    /public app's credentials are not configured.*SHOPIFY_PUBLIC_CLIENT_ID/s,
     'sending someone to reconnect a healthy store would be the wrong instruction',
+  );
+  // And it must name the RIGHT secret. "Add the public app's credentials" sent
+  // after a legacy store failed is an hour of looking in the wrong place.
+  await assert.rejects(
+    L.ensureShopifyAccessToken(fakeAdmin(), conn('legacy'), { fetchImpl: refreshed, now: NOW, env: PUB_ENV }),
+    /legacy app's credentials are not configured.*SHOPIFY_CLIENT_ID/s,
+  );
+});
+
+await test('a refresh is signed by the app that ISSUED the token, not always the public one', async () => {
+  // Shopify refuses a refresh presented by a different app, so a legacy
+  // connection refreshed with the public app's secret is a dead store. The
+  // column is new, and a connection from before it has none: that is legacy.
+  for (const [app, expected] of [['public', 'pub-id'], ['legacy', 'legacy-id'], [undefined, 'legacy-id']]) {
+    refreshedAs = null;
+    const conn = {
+      id: 'c', shop_domain: 'x.myshopify.com', auth_method: 'oauth', oauth_app: app, access_token: 'old',
+      refresh_token: 'ref-old', token_expires_at: new Date(NOW + 60e3).toISOString(),
+    };
+    assert.equal(
+      await L.ensureShopifyAccessToken(fakeAdmin(), conn, { fetchImpl: refreshed, now: NOW, env: BOTH_ENV }),
+      'rotated');
+    assert.equal(refreshedAs, expected, `oauth_app ${String(app)} must refresh as ${expected}`);
+  }
+});
+
+await test('exchangeNonExpiringOfflineToken sends Shopify\'s migration grant, and asks for an expiring result', async () => {
+  // The one-call migration of a token already issued: no merchant, no
+  // reinstall. Every parameter here is required by Shopify, and `expiring`
+  // most of all -- without it the exchange hands back ANOTHER non-expiring
+  // token and the whole exercise is a no-op that looks like a success.
+  let sent = null;
+  const out = await L.exchangeNonExpiringOfflineToken({
+    shop: 'x.myshopify.com', clientId: 'legacy-id', clientSecret: 'legacy-secret', token: 'shpat_old', now: NOW,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://x.myshopify.com/admin/oauth/access_token');
+      sent = Object.fromEntries(new URLSearchParams(init.body));
+      return new Response(JSON.stringify({
+        access_token: 'new-a', refresh_token: 'new-r', expires_in: 3600, refresh_token_expires_in: 7776000,
+      }));
+    },
+  });
+  assert.equal(sent.grant_type, 'urn:ietf:params:oauth:grant-type:token-exchange');
+  assert.equal(sent.subject_token, 'shpat_old');
+  assert.equal(sent.subject_token_type, 'urn:shopify:params:oauth:token-type:offline-access-token');
+  assert.equal(sent.requested_token_type, 'urn:shopify:params:oauth:token-type:offline-access-token');
+  assert.equal(sent.expiring, '1');
+  assert.equal(out.accessToken, 'new-a');
+  assert.equal(out.refreshToken, 'new-r');
+  assert.equal(out.expiresAt, new Date(NOW + 3600e3).toISOString());
+
+  // A response with no expiry would be a non-expiring token wearing the new
+  // call's clothes. Storing it would mean reporting a migration that did not
+  // happen, which is worse than failing.
+  await assert.rejects(L.exchangeNonExpiringOfflineToken({
+    shop: 'x.myshopify.com', clientId: 'legacy-id', clientSecret: 'legacy-secret', token: 'shpat_old', now: NOW,
+    fetchImpl: async () => new Response(JSON.stringify({ access_token: 'a' })),
+  }), /non-expiring/);
+
+  // And the secret stays out of the error, like every other call here.
+  await assert.rejects(L.exchangeNonExpiringOfflineToken({
+    shop: 'x.myshopify.com', clientId: 'legacy-id', clientSecret: 'legacy-secret', token: 'shpat_old', now: NOW,
+    fetchImpl: async () => new Response('invalid_subject_token legacy-secret', { status: 400 }),
+  }), (e) => !String(e.message).includes('legacy-secret'));
+});
+
+// ── The one-call migration of tokens already issued ─────────────────────────
+// scripts/shopify-migrate-offline-tokens.mjs, from the mutated copy written
+// above; the Supabase client it would use is loaded inside main(), which
+// nothing here calls.
+const M = await import(pathToFileURL(join(dir, 'migrate.mjs')).href);
+
+await test('the migration picks exactly the connections that hold a non-expiring token', () => {
+  // An OAuth connection with no refresh token beside it IS a non-expiring one:
+  // Shopify only issues a refresh token for an expiring grant.
+  assert.equal(M.needsMigration({ auth_method: 'oauth', access_token: 'a' }), true);
+  assert.equal(M.needsMigration({ auth_method: 'oauth', access_token: 'a', refresh_token: 'r' }), false,
+    'a connection already migrated must not be exchanged again -- the old token is gone');
+  assert.equal(M.needsMigration({ auth_method: 'oauth' }), false, 'nothing to exchange');
+  assert.equal(M.needsMigration({ auth_method: 'client_credentials', access_token: 'a' }), false,
+    'a client-credentials token already lives 24 hours and has no subject to exchange');
+  assert.equal(M.needsMigration({ access_token: 'shpat_x' }), false,
+    "a merchant's own pasted token belongs to the merchant's app, not to ours");
+  assert.equal(M.appOf({ oauth_app: 'public' }), 'public');
+  assert.equal(M.appOf({}), 'legacy', 'a connection from before the column is a legacy-app one');
+});
+
+await test('migrating a store stores the new pair under the OLD token, and skips an app it has no keys for', async () => {
+  const conn = { id: 'c1', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'shpat_old' };
+
+  // No credentials for the issuing app: report it, exchange nothing. Calling
+  // Shopify first would burn the old token and leave the store with a pair
+  // this process cannot store.
+  const r0 = await M.migrateConnection(fakeAdmin(), conn, {
+    env: PUB_ENV, fetchImpl: async () => { throw new Error('must not call Shopify'); }, now: NOW });
+  assert.equal(r0.outcome, 'skipped');
+  assert.match(r0.reason, /legacy app's credentials/);
+
+  const admin = fakeAdmin();
+  const r = await M.migrateConnection(admin, conn, {
+    env: BOTH_ENV,
+    now: NOW,
+    fetchImpl: async (_u, init) => {
+      const body = Object.fromEntries(new URLSearchParams(init.body));
+      assert.equal(body.client_id, 'legacy-id', 'the exchange is signed by the app that issued the token');
+      assert.equal(body.subject_token, 'shpat_old');
+      return new Response(JSON.stringify({
+        access_token: 'new-a', refresh_token: 'new-r', expires_in: 3600, refresh_token_expires_in: 7776000,
+      }));
+    },
+  });
+  assert.equal(r.outcome, 'migrated');
+  const upd = admin.calls.find((c) => c.table === 'shopify_connections');
+  assert.equal(upd.patch.access_token, 'new-a');
+  assert.equal(upd.patch.refresh_token, 'new-r');
+  assert.equal(upd.patch.token_expires_at, new Date(NOW + 3600e3).toISOString(),
+    'without an expiry nothing would ever refresh it and the store dies in an hour');
+  // Matched on the old token: two runs against the same store must not both
+  // write, because only one of them holds the pair Shopify actually issued.
+  assert.ok(upd.filters.some(([c, v]) => c === 'access_token' && v === 'shpat_old'),
+    'the swap is conditional on the token it started from');
+});
+
+await test('an expiring token with no refresh token is refused, not stored', async () => {
+  // Half a pair is worse than the token we started from: it dies in an hour,
+  // `tokenNeedsRefresh` reads the absent refresh token as "nothing to
+  // refresh", and the old token is already invalidated by the exchange.
+  const admin = fakeAdmin();
+  await assert.rejects(
+    M.migrateConnection(admin, { id: 'c1', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'shpat_old' }, {
+      env: BOTH_ENV,
+      now: NOW,
+      fetchImpl: async () => new Response(JSON.stringify({ access_token: 'new-a', expires_in: 3600 })),
+    }),
+    /no refresh token/,
+  );
+  assert.equal(admin.calls.filter((c) => c.table === 'shopify_connections' && c.patch).length, 0,
+    'nothing is written, so the seven-day repeat of the exchange is still the way back');
+});
+
+await test('a lost write is reported with the seven-day recovery, not swallowed', async () => {
+  const admin = fakeAdmin();
+  admin.updateError = { message: 'connection reset' };
+  await assert.rejects(
+    M.migrateConnection(admin, { id: 'c1', shop_domain: 'x.myshopify.com', auth_method: 'oauth', access_token: 'shpat_old' }, {
+      env: BOTH_ENV,
+      now: NOW,
+      fetchImpl: async () => new Response(JSON.stringify({
+        access_token: 'new-a', refresh_token: 'new-r', expires_in: 3600, refresh_token_expires_in: 7776000,
+      })),
+    }),
+    /seven days/,
+    'Shopify has already retired the old token by now; the operator has to be told the way back',
   );
 });
 
@@ -428,7 +619,29 @@ await test('wiring: every function and entry point uses the rules in the right o
     assert.match(read(p), /await ensureShopifyAccessToken\(supabase, connection, \{ env: process\.env \}\);/, p);
   }
   const run = read('supabase/functions/shopify-sync-run/index.ts');
-  assert.equal((run.match(/await ensureShopifyAccessToken\(admin, connection, \{ env: \{ SHOPIFY_PUBLIC_CLIENT_ID/g) || []).length, 2, 'both sync-run paths refresh the token, with the public app credentials');
+  assert.equal((run.match(/await ensureShopifyAccessToken\(admin, connection, \{ env: shopifyAppEnv\(\) \}\)/g) || []).length, 2,
+    'both sync-run paths refresh the token');
+  // Every consumer has to hand over BOTH apps' credentials. Passing only the
+  // public pair is what would leave a migrated legacy store unable to renew
+  // its hour-long token.
+  for (const p of ['supabase/functions/shopify-sync-run/index.ts', 'supabase/functions/test-shopify-connection/index.ts']) {
+    const src = read(p);
+    for (const key of ['SHOPIFY_PUBLIC_CLIENT_ID', 'SHOPIFY_PUBLIC_CLIENT_SECRET', 'SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET']) {
+      assert.ok(src.includes(key), `${p} must pass ${key}`);
+    }
+  }
+  const invite = read('supabase/functions/affiliate-invite/index.ts');
+  for (const key of ['SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET']) {
+    assert.ok(invite.includes(key), `affiliate-invite must pass ${key}`);
+  }
+  // And so must every workflow that runs a sync script, or the nightly run is
+  // the thing that discovers the gap.
+  for (const wf of ['shopify-sync', 'shopify-orders-backfill', 'shopify-attribution',
+    'shopify-attribution-coverage', 'sales-freshness-check']) {
+    const src = read(`.github/workflows/${wf}.yml`);
+    assert.match(src, /SHOPIFY_CLIENT_ID: \$\{\{ secrets\.SHOPIFY_CLIENT_ID \}\}/, `${wf}.yml`);
+    assert.match(src, /SHOPIFY_PUBLIC_CLIENT_ID: \$\{\{ secrets\.SHOPIFY_PUBLIC_CLIENT_ID \}\}/, `${wf}.yml`);
+  }
 
   // access_token is withheld from members by column privilege: no reader
   // acting as the caller may name it or ask for '*'.
