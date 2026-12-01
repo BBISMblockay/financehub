@@ -2978,6 +2978,10 @@
     }
 
     let _adRows = [];
+    // True when the account columns could not be read (see loadAdConnections).
+    // Absent is then UNKNOWN, not unset, and every control that would write an
+    // account id goes away until a full read succeeds.
+    let _adAccountsUnread = false;
 
     /** The columns this page reads from ad_platform_connections, in two parts.
      *
@@ -3005,6 +3009,7 @@
         .select(cols).order('platform').order('created_at');
 
       let { data, error } = await read(AD_CORE_COLUMNS + ', ' + AD_ACCOUNT_COLUMNS);
+      _adAccountsUnread = false;
       if (error) {
         const degraded = await read(AD_CORE_COLUMNS);
         if (degraded.error) {
@@ -3012,6 +3017,12 @@
           return;
         }
         data = degraded.data;
+        // Every account id came back absent because it was not READ, not
+        // because it is unset. The rows must say so and must not offer to
+        // set one: an admin accepting a "Choose..." prompt here would
+        // overwrite a working account id and point the nightly sync
+        // somewhere else. See adConnectionRow.
+        _adAccountsUnread = true;
         setStatus('Account details could not be read (' + error.message + '). Your connections are listed below and still syncing.', 'warn');
       }
       _adRows = data || [];
@@ -3165,9 +3176,11 @@
       // click deeper than everything else.
       const acctCell = !acctField
         ? '<span class="int-muted">—</span>'
-        : acctVal
-          ? `<span class="int-acct-read">${escHtml(acctVal)}</span>`
-          : `<div class="int-acct">
+        : _adAccountsUnread
+          ? '<span class="int-muted">Account details unavailable</span>'
+          : acctVal
+            ? `<span class="int-acct-read">${escHtml(acctVal)}</span>`
+            : `<div class="int-acct">
               <button class="int-btn int-btn--primary" onclick="openAccountPicker('${row.id}')">Choose…</button>
             </div>${needsChoice}`;
       // What the LAST sync attempt did, written by both the nightly script and
@@ -3212,7 +3225,10 @@
       // instagram_manage_insights and the System User is assigned to the Page
       // in Business Manager. See docs/ops/ad-platform-api-setup.md.
       const span = withPlatform ? 6 : 5;
-      const acctRow = !acctField ? '' : `<div class="int-detail-grp">
+      const acctRow = !acctField ? '' : _adAccountsUnread ? `<div class="int-detail-grp">
+            <span class="int-detail-lbl">${escHtml(AD_ACCOUNT_NOUN[row.platform] || 'Account')}</span>
+            <span class="int-detail-note">— could not be read just now; reload to edit it</span>
+          </div>` : `<div class="int-detail-grp">
             <span class="int-detail-lbl">${escHtml(AD_ACCOUNT_NOUN[row.platform] || 'Account')}</span>
             <input class="bcn-field bcn-field--mono" style="min-width:${wide}px;" value="${escAttr(acctVal)}"
               placeholder="${escAttr(AD_ACCOUNT_PLACEHOLDER[row.platform] || '')}"
@@ -3221,7 +3237,11 @@
             <button class="int-btn ${acctVal ? 'int-btn--ghost' : 'int-btn--primary'}" onclick="openAccountPicker('${row.id}')">${acctVal ? 'Change' : 'Choose…'}</button>
           </div>`;
       // Organic is Meta's alone: no other platform carries a Page.
-      const organicGrp = row.platform !== 'meta_ads' ? '' : `
+      const organicGrp = row.platform !== 'meta_ads' ? '' : _adAccountsUnread ? `
+          <div class="int-detail-grp">
+            <span class="int-detail-lbl">Page</span>
+            <span class="int-detail-note">— could not be read just now; reload to edit it</span>
+          </div>` : `
           <div id="meta-token-${row.id}" class="int-detail-grp" hidden>
             <span class="int-detail-lbl">New token</span>
             <input class="bcn-field bcn-field--mono" style="min-width:260px;font-size:11px;" type="password"

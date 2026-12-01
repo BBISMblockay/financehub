@@ -30,6 +30,7 @@
  *   AD_CARDS_MUTATION=no-error-text the line says a sync failed but not what the provider said
  *   AD_CARDS_MUTATION=no-reload     a retry that succeeds leaves the failure on screen
  *   AD_CARDS_MUTATION=no-fallback   one unreadable column empties the whole page again
+ *   AD_CARDS_MUTATION=degraded-edit an unread account looks unset and can be overwritten
  */
 'use strict';
 const { startSuite } = require('../lib/harness');
@@ -60,7 +61,8 @@ const MUTATIONS = {
   // Removing the fallback read is the outage itself: one ungranted column
   // and every card disappears.
   'no-fallback': [['        const degraded = await read(AD_CORE_COLUMNS);', '        const degraded = { error };']],
-  'no-organic': [["      const organicGrp = row.platform !== 'meta_ads' ? '' : `", "      const organicGrp = true ? '' : `"]],
+  'degraded-edit': [['        _adAccountsUnread = true;', '        _adAccountsUnread = false;']],
+  'no-organic': [["      const organicGrp = row.platform !== 'meta_ads' ? '' : _adAccountsUnread ? `", "      const organicGrp = true ? '' : false ? `"]],
   // The drill-in is only a simplification while it is CLOSED on arrival. A
   // panel that renders open puts Remove and Replace token back under a stray
   // click and undoes the whole change, silently.
@@ -423,6 +425,21 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
       await degraded.evaluate(() => document.getElementById('status')?.hidden),
       false,
       'the page says the account details could not be read',
+    );
+    // ...and an absent account id means UNKNOWN, not unset. A "Choose..."
+    // prompt here would invite an admin to overwrite a working account id and
+    // point the nightly sync at a different account, so every control that
+    // writes one is gone until a full read succeeds.
+    const degradedHtml = await degraded.evaluate(htmlOf, 'google');
+    R.has(degradedHtml, 'Account details unavailable');
+    R.eq(degradedHtml.includes('Choose'), false, 'a degraded row never offers to set an account');
+    R.eq(
+      await degraded.evaluate(() => {
+        const rows = document.querySelectorAll('#google-connections-list .int-detail input, #meta_ads-connections-list .int-detail input');
+        return [...rows].some((i) => /saveAdField/.test(i.getAttribute('onchange') || ''));
+      }),
+      false,
+      'a degraded panel has no editable account field',
     );
     await degraded.close();
   } finally {
