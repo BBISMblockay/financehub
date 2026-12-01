@@ -3336,7 +3336,7 @@ jobs:
       - name: The policy-reachability check, blunted, must break it
         run: |
           set -u
-          for m in all-roles ignore-grant catalog-too; do
+          for m in authenticated-only all-roles ignore-grant any-overload ignore-table-grant; do
             if POLICY_REACHABLE_MUTATION="$m" node scripts/tests/policy-browser-reachable.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- that part of the check is untested"
               exit 1
