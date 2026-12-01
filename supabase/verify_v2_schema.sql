@@ -11386,6 +11386,20 @@ select 'PO emailed to factory by AI' as check_name,
                                'po_vendor_emails_queue_delete')
              and pg_get_expr(coalesce(p.polqual, p.polwithcheck), p.polrelid) like '%may_queue_po_vendor_email%') <> 3
       then 'CRITICAL: a queue policy does not check who is queueing'
+    -- 20261201200000. A claim that is never sent must not strand the PO: the
+    -- browser cannot move a claimed row and one-live-per-PO blocks queueing
+    -- another, so there has to be a way back, and it has to kill the document
+    -- link that claim was given.
+    when to_regprocedure('public.po_vendor_email_take_back(uuid)') is null
+      or not has_function_privilege('authenticated', to_regprocedure('public.po_vendor_email_take_back(uuid)'), 'execute')
+      then 'BROKEN — a claimed PO email that is never sent cannot be put back, and its PO cannot be emailed again'
+    when exists (select 1 from unnest(array['anon', 'silo_integration']) r(role)
+                  where has_function_privilege(r.role, to_regprocedure('public.po_vendor_email_take_back(uuid)'), 'execute'))
+      then 'CRITICAL: a connection or a signed-out caller can take a person''s PO email back'
+    when position('doc_token_hash = null' in pg_get_functiondef(to_regprocedure('public.po_vendor_email_take_back(uuid)'))) = 0
+      then 'CRITICAL: taking a PO email back leaves the document link alive, so a retired claim still opens the PO'
+    when position('may_queue_po_vendor_email' in pg_get_functiondef(to_regprocedure('public.po_vendor_email_take_back(uuid)'))) = 0
+      then 'CRITICAL: anyone signed in could take another person''s claimed PO email back'
     else 'ok'
   end as status;
 

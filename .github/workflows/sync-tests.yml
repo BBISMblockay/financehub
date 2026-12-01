@@ -299,6 +299,7 @@ on:
       # (po-document.test.mjs).
       - 'supabase/migrations/*po_email_send_scope.sql'
       - 'supabase/migrations/*po_vendor_email_queue_authority.sql'
+      - 'supabase/migrations/*po_vendor_email_take_back.sql'
       - 'scripts/tests/po-email-mcp-database.test.mjs'
       - 'scripts/tests/po-document.test.mjs'
       - 'supabase/functions/po-document/**'
@@ -3281,7 +3282,7 @@ jobs:
       - name: The po_email:send guards, removed, must break it
         run: |
           set -u
-          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked; do
+          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any; do
             if PO_EMAIL_MUTATION="$m" node scripts/tests/po-email-mcp-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
