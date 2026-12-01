@@ -1,0 +1,87 @@
+# Trade a store's non-expiring Shopify offline token for an expiring one.
+#
+# Manual only, and DRY RUN unless you tick `confirm`. It exists as a workflow
+# because the exchange has to be signed by the app that issued the token, and
+# the app credentials live here as secrets -- running it anywhere else means
+# copying a client secret around.
+#
+# Scope (measured 2026-12-01): only OAuth connections apply. A merchant-created
+# custom app's token (auth_method null, pasted shpat_) is EXEMPT -- Shopify
+# exempts custom apps created before 2026-12-01 -- and client_credentials
+# connections already mint a short-lived token per use. Neither can be
+# exchanged, and the script skips both by construction.
+#
+# The exchange PERMANENTLY invalidates the old token. The script refuses any
+# connection whose issuing app's credentials are missing from the environment,
+# because migrating a store that then cannot refresh is unrecoverable short of
+# a reinstall. If a write is lost, re-run within seven days with the same old
+# token -- Shopify repeats the response for that long.
+name: Shopify Offline Token Migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      shop:
+        description: Optional single shop domain (e.g. baseballism.myshopify.com). Blank = every eligible connection.
+        required: false
+      confirm:
+        description: Set true to actually migrate. Left false, it only reports what it would do.
+        required: false
+        default: 'false'
+
+concurrency:
+  # A dropped queued run costs nothing here (it is a manual run you can repeat),
+  # while two concurrent runs could both exchange the same token and lose one.
+  group: shopify-token-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SHOPIFY_PUBLIC_CLIENT_ID: ${{ secrets.SHOPIFY_PUBLIC_CLIENT_ID }}
+      SHOPIFY_PUBLIC_CLIENT_SECRET: ${{ secrets.SHOPIFY_PUBLIC_CLIENT_SECRET }}
+      SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+      SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify Supabase envs exist
+        run: |
+          test -n "$SUPABASE_URL" || (echo "Missing SUPABASE_URL" && exit 1)
+          test -n "$SUPABASE_SERVICE_ROLE_KEY" || (echo "Missing SUPABASE_SERVICE_ROLE_KEY" && exit 1)
+          echo "Supabase env vars present"
+
+      - name: Report which app credentials are present
+        run: |
+          # Names only, never values. A missing pair is not fatal here: the
+          # script skips the connections that pair would have signed for, and
+          # says which, which is the report this run exists to produce.
+          for n in SHOPIFY_PUBLIC_CLIENT_ID SHOPIFY_PUBLIC_CLIENT_SECRET SHOPIFY_CLIENT_ID SHOPIFY_CLIENT_SECRET; do
+            if [ -n "${!n}" ]; then echo "$n: set"; else echo "$n: MISSING"; fi
+          done
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Migrate
+        # The inputs go through env, never interpolated into the script body:
+        # a dispatch input is attacker-controlled text as far as the shell is
+        # concerned, and `--shop "$IN_SHOP"` cannot become another command.
+        env:
+          IN_SHOP: ${{ github.event.inputs.shop }}
+          IN_CONFIRM: ${{ github.event.inputs.confirm }}
+        run: |
+          set -eu
+          ARGS=()
+          if [ -n "${IN_SHOP:-}" ]; then ARGS+=(--shop "$IN_SHOP"); fi
+          if [ "${IN_CONFIRM:-false}" = "true" ]; then ARGS+=(--confirm); fi
+          node scripts/shopify-migrate-offline-tokens.mjs "${ARGS[@]}"
