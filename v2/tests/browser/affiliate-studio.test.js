@@ -1695,7 +1695,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       if (body.action === 'resolve' && body.token.startsWith('V')) return reply(200, { purpose: 'preview', preview: true, brand: 'Brand A', brand_logo: LOGO, program, affiliate: { display_name: 'Pat', status: 'active' }, expires_at: now });
       if (body.action === 'resolve') return reply(200, { purpose: body.token.startsWith('P') || body.token.startsWith('N') ? 'portal' : 'signup', brand: 'Brand A', brand_logo: body.token.startsWith('P') ? 'https://evil.test/pixel.png' : LOGO,
         program: body.token.startsWith('F') ? { ...program, terms_file: { name: 'Brand A partnership.pdf', url: 'https://files.invalid/signed/agreement.pdf' } }
-          : body.token.startsWith('B') ? { ...program, terms_file: { name: null, url: null } } : program, affiliate: { display_name: 'Pat', status: 'invited' }, expires_at: now });
+          : body.token.startsWith('B') ? { ...program, terms_file: { name: null, url: null } }
+          : body.token.startsWith('C') ? { ...program, status: 'closed' } : program, affiliate: { display_name: 'Pat', status: 'invited' }, expires_at: now });
       if (body.action === 'accept') return reply(200, { status: 'active', portal_url: 'https://app.test/v2/affiliates/portal.html?t=' + 'P'.repeat(43), confirmation_email: 'sent', codes_live: ['PAT10'] });
       if (body.action === 'statement') return reply(200, { brand: 'Brand A', photo_url: 'https://photos.invalid/samruns.png', photo_own: false, feed: { code: 'PAT10', store_link: 'https://shop.invalid/discount/PAT10?redirect=%2F', items: [
         { id: 'f1', kind: 'launch', title: 'Spring <b>Drop</b>', event_on: '2099-03-01', note: null, image_url: null, link: 'https://shop.invalid/discount/PAT10?redirect=%2Fcollections%2Fspring', claimed: false, push: [] },
@@ -1786,6 +1787,15 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(await text(joinF, '#termsDoc'), 'Brand A partnership.pdf', 'named as the brand uploaded it');
     R.ok('a linked agreement can be signed', await joinF.evaluate(() => !document.getElementById('go').disabled));
     await joinF.close();
+    // A rep the brand invited before it closed the program can still sign
+    // (20261201180000): closing applications is about new applicants.
+    // Ready on anything the page renders, so the refusal is an assertion
+    // failure naming the cause rather than a timeout.
+    const joinC = await suite.open('/v2/affiliates/join.html?t=' + 'C'.repeat(43), {}, { ready: () => !!document.querySelector('#body')?.textContent.trim() });
+    joinC.on('pageerror', (e) => errors.push(e.message));
+    R.ok('a closed program still lets an invited rep sign', !!(await joinC.$('#form #go')) && !(await joinC.evaluate(() => document.getElementById('go').disabled)));
+    R.not(await joinC.evaluate(() => document.body.innerText), 'not taking new partners', 'and is not turned away');
+    await joinC.close();
     const joinB = await suite.open('/v2/affiliates/join.html?t=' + 'B'.repeat(43), {}, { ready: () => !!document.getElementById('form') });
     joinB.on('pageerror', (e) => errors.push(e.message));
     R.ok('an agreement that did not load cannot be signed', await joinB.evaluate(() => document.getElementById('go').disabled));
@@ -3505,6 +3515,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await both.close();
     const closed = await suite.open('/v2/affiliates/apply.html?c=' + PROG + '&p=closed', {}, { ready: () => !!document.getElementById('signin') });
     R.ok('a closed program shows sign-in only, no apply form', !(await closed.$('#form')) && !(await closed.$('#seg button')));
+    R.has(await text(closed, '#foot'), 'Partners can still sign in', 'and says a partner can still get in');
+    await closed.fill('#siEmail', 'lee@creator.invalid'); await closed.click('#siGo');
+    await closed.waitForFunction(() => /sign-in link is on its way/.test(document.getElementById('status').textContent), null, { timeout: 5000 });
+    R.eq(calls.filter((c) => c.action === 'signin').pop()?.email, 'lee@creator.invalid', 'sign-in works with applications closed');
     await closed.close();
 
 

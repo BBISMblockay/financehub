@@ -52,6 +52,9 @@ export const corsHeaders = {
 };
 
 export const PORTAL_LINK_DAYS = 90;
+// A signup link mailed back to an invited rep who has not signed yet, the same
+// life affiliate-invite gives the original (20261201180000).
+export const SIGNUP_LINK_DAYS = 14;
 // What a View-as-rep preview may do: read, nothing else. `brands` answers an
 // empty list for it (the preview is never bound to the rep's mailbox).
 export const PREVIEW_READS = new Set(['resolve', 'statement', 'orders', 'seeds', 'content', 'brands']);
@@ -141,6 +144,38 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
       });
     if (error) throw Object.assign(new Error(error.message), { db: error });
     return { url: portalUrl(raw), raw, expires_at: expires };
+  }
+
+  // A rep who was invited but never finished signing up has no portal yet, so
+  // sign-in mails them their SIGNUP link again (20261201180000). Not bound to
+  // the mailbox: a signup link carries no portal session, and the acceptance
+  // mints the portal link afterwards. Failures are logged, not returned.
+  async function mailSignupLink(subject) {
+    try {
+      const raw = makeToken();
+      const expires = new Date(now().getTime() + SIGNUP_LINK_DAYS * 86400000).toISOString();
+      const { error } = await service.rpc('affiliate_issue_access_token', {
+        p_company_entity_id: subject.company_entity_id, p_program_id: subject.program_id,
+        p_purpose: 'signup', p_token_hash: await sha256hex(raw), p_expires_at: expires,
+        p_affiliate_id: subject.affiliate_id, p_prospect_id: null, p_created_by: null,
+      });
+      if (error) throw Object.assign(new Error(error.message), { db: error });
+      const url = `${siteUrl.replace(/\/$/, '')}/v2/affiliates/join.html?t=${encodeURIComponent(raw)}`;
+      const { data: co } = await service.from('entities').select('title').eq('id', subject.company_entity_id).maybeSingle();
+      const brand = co?.title || 'Affiliate program';
+      const { html, text } = renderMail({
+        brand, eyebrow: 'Finish signing up', heading: `Join the ${brand} affiliate program`,
+        paragraphs: [`Hi ${escapeHtml(subject.display_name)}, you have not finished signing up yet. Open the link to read the terms and sign, and your portal opens straight after.`],
+        cta: { url, label: 'Finish signing up' },
+        footer: `This link is personal to you and works for ${SIGNUP_LINK_DAYS} days. Someone asked to sign in with your email; if it was not you, you can ignore this email.`,
+      });
+      await sendAffiliateMail({ service, resendKey, fetchImpl }, {
+        companyId: subject.company_entity_id, programId: subject.program_id, affiliateId: subject.affiliate_id,
+        kind: 'signup_invite', to: subject.contact_email, subject: `${brand}: finish signing up`, html, text,
+      });
+    } catch (err) {
+      console.error('[affiliate-portal] signup_invite failed', err?.message);
+    }
   }
 
   // Mails a fresh portal link to the affiliate's address ON FILE, never one
@@ -314,7 +349,11 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
       const { data, error } = await service.rpc('affiliate_portal_signin_subjects', { p_email: email });
       if (error) { console.error('[affiliate-portal] signin lookup failed', error.message); return generic; }
       for (const subject of (Array.isArray(data) ? data : []).slice(0, 10)) {
-        await mailPortalLink(subject, 'portal_link', 'Someone asked to sign in to this portal with your email. If it was not you, you can ignore this email.');
+        // A rep the brand invited but who never signed gets the signup link
+        // back, not a portal link: there is no portal until the terms are
+        // accepted, and the database says which case this is.
+        if (subject?.needs_signup === true) await mailSignupLink(subject);
+        else await mailPortalLink(subject, 'portal_link', 'Someone asked to sign in to this portal with your email. If it was not you, you can ignore this email.');
       }
       return generic;
     }

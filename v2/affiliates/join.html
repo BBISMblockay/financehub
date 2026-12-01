@@ -82,7 +82,6 @@ async function load() {
   hero(brand, r.brand_logo, offer, p.currency, p.name);
   $('foot').textContent = 'Your link is personal; please do not share it.';
   if (r.affiliate?.status === 'active') { note('You are already in', 'You signed already. Check your email for your portal link.'); return; }
-  if (p.status !== 'active') { note('Not open right now', 'This program is not taking new partners at the moment. The brand can tell you more.'); return; }
   const ag = agreement(p);
   head('Sign your agreement', `${p.name} · version ${p.terms_version}`);
   $('body').innerHTML = `<form class="ap-form" id="form" novalidate>
