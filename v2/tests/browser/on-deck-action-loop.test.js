@@ -56,7 +56,7 @@ const rpc = {
    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
    await page.locator('[data-view=review]').click();
    await page.getByRole('button', { name: 'Create draft SEO task', exact: true }).click();
-   await page.getByRole('button', { name: 'Confirm · Create draft SEO task' }).click();
+   await page.locator('#decision-dialog').getByRole('button', { name: 'Create draft SEO task', exact: true }).click();
    await page.waitForFunction(() => window.__FIXTURE_TABLES__.on_deck_proposals[0].status === 'completed');
   }); await page.close();
   page = await suite.open('/v2/on-deck.html?proposal=search', tables(), { rpc, ready });

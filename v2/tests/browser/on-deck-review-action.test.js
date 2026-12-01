@@ -72,7 +72,7 @@ const rpc = {
    const data=tables();Object.assign(data.on_deck_proposals[0],{status:'ready',content:{...content(),missing:[],proposed_title:'Classic tees | Example',proposed_meta_description:'Grounded metadata'}});
    page=await open(data);
    const step=page.locator('.od-next-step');
-   assert.match(await step.textContent(),/Nothing is missing/);
+   assert.match(await step.textContent(), /Creates a draft in SEO Tasks\. Nothing changes on your website\./);
    assert.match(await step.textContent(),/publishes nothing/);
    // One button that creates the work, in the one block that says what to do,
    // and it is the primary action -- not the editor.
@@ -85,7 +85,7 @@ const rpc = {
    await page.screenshot({path:path.join(shots,'on-deck-next-step.png'),fullPage:true});
    await create.click();
    assert.equal(await page.evaluate(()=>document.getElementById('edit-dialog').open),false,'the editor was opened on the way to creation');
-   await page.getByRole('button',{name:'Confirm · Create draft SEO task'}).click();
+   await page.locator('#decision-dialog').getByRole('button',{name:'Create draft SEO task',exact:true}).click();
    await page.waitForFunction(()=>window.__FIXTURE_TABLES__.on_deck_proposals[0].status==='completed');
    assert.equal(await page.evaluate(()=>window.__CREATIONS__),1);
    await page.close();});
@@ -125,7 +125,7 @@ const rpc = {
   await test('separate confirmation creates once, retains reviewed fields and links exact result',async()=>{
    await page.getByRole('button',{name:'Create draft SEO task',exact:true}).click();
    await page.evaluate(()=>{const original=window.__SILO_CONFIG__.ensureActiveCompany;window.__SILO_CONFIG__.ensureActiveCompany=async(...a)=>{await new Promise(r=>window.__RELEASE__=r);window.__SILO_CONFIG__.ensureActiveCompany=original;return original(...a);};});
-   await page.getByRole('button',{name:'Confirm · Create draft SEO task'}).click();await page.waitForFunction(()=>!!window.__RELEASE__);
+   await page.locator('#decision-dialog').getByRole('button',{name:'Create draft SEO task',exact:true}).click();await page.waitForFunction(()=>!!window.__RELEASE__);
    assert.equal(await page.locator('#decision-submit').isDisabled(),true);await page.evaluate(()=>document.getElementById('decision-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));await page.keyboard.press('Escape');assert.equal(await page.locator('#decision-dialog').evaluate(d=>d.open),true);await page.evaluate(()=>window.__RELEASE__());await page.waitForFunction(()=>!document.getElementById('decision-dialog').open);
    assert.equal(await page.evaluate(()=>window.__CREATIONS__),1);assert.equal(await page.evaluate(()=>window.__CREATED__.subject),'Reviewed SEO task title');assert.equal(await page.evaluate(()=>window.__CREATED__.review_inputs[0].answer),'Approved brief revision 5 corrects the claim.');
    assert.match(await page.getByRole('link',{name:'Open created SEO task'}).first().getAttribute('href'),new RegExp('/v2/seo-tasks.html\\?task='+outputId+'$'));

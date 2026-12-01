@@ -9,7 +9,14 @@
   const actionLabels = { restock: 'Create draft product brief', launch: 'Create launch tasks', seo: 'Create draft SEO task', ads: 'Create ad idea' };
   const modules = { restock: 'Purchasing', launch: 'Marketing', seo: 'Marketing', ads: 'Marketing' };
   const effect = { restock: 'DRAFT BRIEF', launch: 'TASKS', seo: 'SEO TASK', ads: 'AD IDEA' };
-  const destinations = { restock: ['Product workflow', '/v3/product-workflow.html', 'A draft brief with the complete product spread. Size quantities and PO approval follow there.'], launch: ['Launch calendar', '/v2/launch-calendar.html', 'Open marketing tasks with the exact approved copy. No publishing or messages.'], seo: ['SEO tasks', '/v2/seo-tasks.html', 'An editable SEO task. Publishing requires separate review.'], ads: ['Ad Studio', '/v2/ad-studio.html', 'An idea with a frozen evidence baseline. No campaign or budget changes.'] };
+  // A receipt means the SILO object exists, not that someone ran the work.
+  // Use the same promise before confirming and after opening the receipt.
+  const destinations = {
+    restock: ['Product workflow', '/v3/product-workflow.html', 'Creates a product brief in Product workflow. No stock is ordered.', 'Brief created', 'Review quantities in Product workflow before creating or approving a purchase order.'],
+    launch: ['Launch calendar', '/v2/launch-calendar.html', 'Creates or updates tasks in Launch Calendar. No campaign is published and no messages are sent.', 'Tasks ready', 'Open the linked tasks to assign or do the launch work.'],
+    seo: ['SEO tasks', '/v2/seo-tasks.html', 'Creates a draft in SEO Tasks. Nothing changes on your website.', 'SEO draft created', 'Open the draft in SEO Tasks to review and publish separately.'],
+    ads: ['Ad Studio', '/v2/ad-studio.html', 'Saves the idea in Ad Studio. Nothing is sent to Meta or launched.', 'Ad idea saved', 'Open the idea in Ad Studio. Creating or launching an ad in Meta is a separate step.'],
+  };
   const when = v => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Not yet';
   function node(tag, text, className) { const n = document.createElement(tag); if (text != null) n.textContent = text; if (className) n.className = className; return n; }
   function button(text, fn, primary) { const b = node('button', text, `bcn-btn ${primary ? 'bcn-btn--primary' : 'bcn-btn--ghost'}`); b.type = 'button'; b.addEventListener('click', fn); return b; }
@@ -25,7 +32,10 @@
   async function rpc(name, args) { return check(await state.db.rpc(name, args)); }
   function selected() { return state.rows.find(p => p.id === state.selected); }
   // The single status every surface renders. Never computed inline again.
-  function statusOf(p) { return window.SiloOnDeckBriefing.statusOf(p, { settings: state.settings, review: state.reviewState, now: Date.now() }); }
+  function statusOf(p) {
+    const status = window.SiloOnDeckBriefing.statusOf(p, { settings: state.settings, review: state.reviewState, now: Date.now() });
+    return p.status === 'completed' && p.output && destinations[p.kind] ? { ...status, label: destinations[p.kind][3] } : status;
+  }
   function safeLink(label, href) {
     const a = node('a', label); try { const u = new URL(href, location.origin); if (['http:', 'https:'].includes(u.protocol) && !u.username && !u.password) { a.href = u.href; a.rel = 'noopener noreferrer'; } } catch { /* render plain text */ } return a;
   }
@@ -264,7 +274,7 @@
     });
     done.forEach(p => {
       const c = node('article', null, 'od-after');
-      c.append(node('span', 'Completed', 'od-rpill od-rpill--posted'), node('h3', title(p)), node('p', p.output?.label || 'Action recorded', 'od-rcard-sub'));
+      c.append(node('span', destinations[p.kind]?.[3] || 'Work created', 'od-rpill od-rpill--posted'), node('h3', title(p)), node('p', p.output?.label || 'Action recorded', 'od-rcard-sub'));
       const dl = node('dl'); evidenceCard(dl, 'OWNER', modules[p.kind] || 'Workflow'); c.append(dl, receiptLink(p)); box.append(c);
     });
     const unresolved = state.codingLoaded ? state.coding.items().filter(i => i.stage_reason === 'posting_unresolved').length : 0;
@@ -353,8 +363,8 @@
       const canCreate = editable && p.status === 'ready' && !blockers.length && !denied;
       const asks = B.inputPlan(p).filter(i => i.requirement === 'required' && (i.mode !== 'answered' || String(i.answer || '').trim().length < 4)).length;
       if (blockers.length) { const list = node('ul', null, 'od-input-list'); blockers.forEach(x => list.append(node('li', x))); step.append(node('p', asks ? `Answer ${asks} question${asks === 1 ? '' : 's'} in Review draft. Until then this cannot be created:` : 'Fill these in Review draft. Until then this cannot be created:'), list); }
-      else if (canCreate) step.append(node('p', `Nothing is missing. ${actionLabels[p.kind]}, or edit the draft first. It creates draft work in ${destinations[p.kind][0]} and publishes nothing.`));
-      else if (editable) step.append(node('p', 'Review the evidence and saved work, then confirm creation. Publishing and implementation happen separately.'));
+      else if (canCreate) step.append(node('p', destinations[p.kind][2]));
+      else if (editable) step.append(node('p', destinations[p.kind][2]));
       const approve = button(actionLabels[p.kind], () => decision('approve'), canCreate);
       approve.disabled = !canCreate;
       const review = button('Review draft', openEditor, !canCreate); review.disabled = !editable;
@@ -392,6 +402,7 @@
       if (prev) { const diff = node('details'); diff.append(node('summary', 'Compare with previous draft')); const cols = node('div', null, 'od-diff'); [prev, c].forEach((value, index) => { const col = node('div'); col.append(node('h4', index ? 'CURRENT' : 'PREVIOUS'), node('pre', [value.subject, value.summary, value.body, ...(value.tasks || []).map(t => `${t.title}\n${t.detail}`)].join('\n\n'))); cols.append(col); }); diff.append(cols); panel.append(diff); }
     } else if (state.tab === 'impact') {
       panel.append(node('h3', 'What happened'), node('p', p.output ? p.output.label : p.status === 'dismissed' ? 'Opportunity dismissed; no draft work was created. ' + (p.dismiss_reason || '') : p.status === 'screened' ? 'Skipped after screening; no draft work was created.' : 'No action has been confirmed.'));
+      if (p.output) panel.append(node('h3', 'Next step'), node('p', destinations[p.kind][4]));
       panel.append(node('h3', 'Observed value'), node('p', p.value_minutes == null ? 'No time saving or business outcome has been recorded. Revenue lift is not inferred from an approval.' : `${p.value_minutes} minutes saved, reported ${when(p.value_recorded_at)}.\n${p.value_note || ''}`));
       if (p.status === 'completed') panel.append(button('Record observed value', () => decision('value')));
     } else {
@@ -417,7 +428,7 @@
       footer.append(button('Dismiss', () => decision('dismiss')));
     }
     detail.append(footer);
-    const dest = destinations[p.kind], connected = node('section'); connected.append(node('span', 'ON APPROVAL →', 'od-eyebrow'), node('h3', dest[0]), node('p', 'Creates draft work for final review.')); if (p.output) connected.append(receiptLink(p)); else connected.append(safeLink('Open workspace ↗', dest[1])); rail.append(connected);
+    const dest = destinations[p.kind], connected = node('section'); connected.append(node('span', p.output ? 'WORK CREATED' : 'IF YOU CONFIRM', 'od-eyebrow'), node('h3', dest[0]), node('p', p.output ? dest[4] : dest[2])); if (!p.output) connected.append(safeLink('Open workspace ↗', dest[1])); rail.append(connected);
     const revision = node('section'); revision.append(node('h3', 'Give it a nudge'));
     const field = node('textarea'); field.className = 'bcn-field'; field.rows = 3; field.maxLength = 2000; field.placeholder = 'What would make this stronger?'; field.setAttribute('aria-label', 'Revision instructions');
     const revise = button('Request revision', async () => { if (!field.value.trim()) { message('Describe the revision first.', true); field.focus(); return; } revise.disabled = true; await simpleAction('revise', field.value); }, true);
@@ -485,11 +496,11 @@
     dialogProposal = selected(); dialogAction = action; $('decision-note').value = ''; $('minutes').value = dialogProposal.value_minutes ?? ''; message('', false, 'decision-error');
     const approve = action === 'approve', value = action === 'value';
     $('decision-title').textContent = approve ? actionLabels[dialogProposal.kind] : value ? 'Record observed value' : 'Dismiss proposal';
-    $('decision-explanation').textContent = approve ? `${destinations[dialogProposal.kind][2]} You are approving version ${dialogProposal.version}.` : value ? 'Record time saved and an observed outcome. This is a human report, not automated revenue attribution.' : 'Why is this not worth pursuing? This source will be held for 30 days.';
+    $('decision-explanation').textContent = approve ? destinations[dialogProposal.kind][2] : value ? 'Record time saved and an observed outcome. This is a human report, not automated revenue attribution.' : 'Why is this not worth pursuing? This source will be held for 30 days.';
     $('minutes-label').hidden = !value; $('minutes').required = value; $('decision-note').required = !approve || dialogProposal.kind === 'restock'; $('decision-note').minLength = approve && dialogProposal.kind === 'restock' ? 12 : 1;
     const checks = $('decision-checks'); checks.replaceChildren();
     if (approve && dialogProposal.kind === 'restock') ['I reviewed whole-product demand, including promotions and stockouts.', 'I verified realized margin, seasonality and supplier lead time.', 'I checked incoming purchases and the cash budget. Size allocation is still undecided.'].forEach(label => { const row = node('label', null, 'od-check'), input = node('input'); input.type = 'checkbox'; input.required = true; row.append(input, node('span', label)); checks.append(row); });
-    $('decision-submit').textContent = approve ? `Confirm · ${actionLabels[dialogProposal.kind]}` : value ? 'Save observed value' : 'Dismiss for 30 days'; $('decision-dialog').showModal();
+    $('decision-submit').textContent = approve ? actionLabels[dialogProposal.kind] : value ? 'Save observed value' : 'Dismiss for 30 days'; $('decision-dialog').showModal();
   }
   function addTask(t = { title: '', detail: '' }) {
     if ($('edit-tasks').children.length >= 5) return;
