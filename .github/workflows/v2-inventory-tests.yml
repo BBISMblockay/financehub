@@ -261,6 +261,24 @@ jobs:
             fi
           done
 
+      # The bell runs on EVERY page, so its two guards are the ones that would
+      # be felt everywhere: a badge that counts the department's queue reads
+      # "99+" forever and is ignored, and a feed error that is allowed to
+      # throw takes the chrome down on a workspace whose migration has not
+      # applied yet.
+      - name: Notification bell guards (mutations)
+        run: |
+          set -u
+          for m in countall failclosed; do
+            out="$(BELL_UI_MUTATION="$m" node v2/tests/browser/notification-bell.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
       - name: Email & SMS vendor guards (mutations)
         run: |
           set -u
