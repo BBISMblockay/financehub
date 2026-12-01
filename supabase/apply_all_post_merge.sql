@@ -20065,4 +20065,12 @@ $c$select (select count(*) from v_po_header_summary
 -- and a PayPal payout that came back AFTER it succeeded, which the recorder
 -- used to refuse, leaving SILO showing an affiliate as paid.
 \i migrations/20261201214000_close_drift_gaps_and_payout_returns.sql
+-- 20261201230000: the notification bell becomes a feed of events in two
+-- scopes -- targeted at you, and waiting on your department. Routing a kind of
+-- event to a department is DATA (silo_notification_routes: a product default
+-- row with no company, overridable per company), never code. Triggers on
+-- payment requests, tasks, comp requests and On Deck drafts write through one
+-- revoked writer, and each swallows its own errors so a bell row can never
+-- fail the business write it describes.
+\i migrations/20261201230000_notification_bell.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
