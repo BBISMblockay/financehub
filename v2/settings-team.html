@@ -169,6 +169,11 @@
     ['viewer', 'Viewer'],
   ];
   const DEPTS = ['ops', 'finance', 'logistics', 'marketing', 'retail', 'exec'];
+  // An invitation stores its role in create_org_invite's vocabulary, which is
+  // not the membership vocabulary the filter offers. Without this an invite
+  // that SAYS admin is hidden by the Admin filter -- the row disagrees with
+  // the control that is meant to find it.
+  const INVITE_ROLE = { owner: 'owner_admin', admin: 'admin', user: 'member' };
   const roleLabel = (r) => (ROLES.find(([v]) => v === r) || [null, r || '—'])[1];
   const TFA = () => window.SiloTeamFeatureAccess;
 
@@ -531,7 +536,7 @@
     // Invitations sit in the SAME list as members, one row each, so the page is
     // one place to look. The role here is the invite's own role vocabulary
     // (user/admin/owner), untouched -- resend replays exactly what was stored.
-    body.innerHTML = rows.length ? rows.map((i) => `<tr data-tm-role="" data-tm-status="invited"
+    body.innerHTML = rows.length ? rows.map((i) => `<tr data-tm-role="${esc(INVITE_ROLE[i.role] || '')}" data-tm-status="invited"
         data-tm-text="${esc(`${i.email} ${i.role} ${i.department}`.toLowerCase())}">
         <td><div class="ws-person">
               <span class="ws-face ws-face--invite">✉</span>
