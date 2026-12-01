@@ -21,7 +21,7 @@
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { createPoDocumentHandler } from '../../supabase/functions/po-document/handler.mjs';
-import { renderPurchaseOrder, identity, fmtDate, wrap } from '../../supabase/functions/po-document/render.mjs';
+import { renderPurchaseOrder, identity, poDate, wrap } from '../../supabase/functions/po-document/render.mjs';
 
 let passed = 0;
 async function check(name, fn) {
@@ -61,6 +61,33 @@ function fakePdfLib() {
   };
 }
 
+/** The sheet letter-spaced its small-cap labels, and pdf-lib has no
+ *  letter-spacing, so the renderer places those characters one at a time.
+ *  Runs of single characters on the SAME line, left to right, are glued back
+ *  into the word they spell -- which is what a reader sees. A new line, or a
+ *  jump back to the left or a gap of more than a character (the next column's
+ *  heading) ends the run, so two labels side by side do not run into each
+ *  other. */
+function words(draws) {
+  const out = [];
+  let run = '';
+  let prev = null;
+  const flush = () => { if (run) out.push(run); run = ''; };
+  for (const d of draws) {
+    const lone = String(d.s).length === 1;
+    // Next to the one before it: same line, to its right, and no more than a
+    // character away -- a column apart is a different label, not a word.
+    const joins = lone && prev && prev.y === d.y
+      && d.x >= prev.x && d.x - prev.x <= prev.size * 1.5;
+    if (!lone || !joins) flush();
+    if (lone) { run += d.s; prev = d; continue; }
+    out.push(String(d.s));
+    prev = d;
+  }
+  flush();
+  return out;
+}
+
 const PO = {
   id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
   po_name: 'A-1150',
@@ -85,12 +112,13 @@ const LINES = [
 ];
 
 // ── the renderer ──────────────────────────────────────────────────────────
-await check('a date is written the same way in every timezone', () => {
-  assert.equal(fmtDate('2026-11-25'), '25 Nov 2026');
-  assert.equal(fmtDate('2026-11-25T23:00:00Z'), '25 Nov 2026');   // not the 26th anywhere
-  assert.equal(fmtDate(''), '');
-  assert.equal(fmtDate('not a date'), '');
-  assert.equal(fmtDate('2026-13-01'), '');
+await check('a date is printed exactly as the browser sheet printed it', () => {
+  // The sheet printed the stored value. Reformatting it makes a document that
+  // is not the one people already print (Chris Clements, 2026-12-01).
+  assert.equal(poDate('2026-11-25'), '2026-11-25');
+  assert.equal(poDate('2026-11-25T23:00:00Z'), '2026-11-25');   // not the 26th anywhere
+  assert.equal(poDate(''), '');
+  assert.equal(poDate(null), '');
 });
 
 await check('a word too long for the column is broken across lines, never cut off', () => {
@@ -128,7 +156,7 @@ await check('the cover sheet is the builder\'s cover sheet', async () => {
     { po: PO, factory: FACTORY, lines: LINES, identity: identity({ settings: { legal_name: 'Company A Inc.' } }) },
     fake.lib);
   assert.ok(bytes instanceof Uint8Array && bytes.length > 0, 'it returns bytes');
-  const said = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s);
+  const said = words(fake.drawn.filter((d) => d.kind === 'text'));
   const all = said.join(' | ');
 
   // The same blocks, in the same words, as the sheet v2/po-builder.html printed.
@@ -137,11 +165,16 @@ await check('the cover sheet is the builder\'s cover sheet', async () => {
   assert.ok(said.includes('A-1150'), 'the PO name');
   assert.ok(said.includes('FACTORY & SHIPPING') && all.includes('Incotexco'), 'who it is for');
   assert.ok(said.includes('PO SUMMARY'), 'the summary block');
-  assert.ok(all.includes('25 Nov 2026') && all.includes('22 Jan 2027'), 'its dates');
+  assert.ok(all.includes('2026-11-25') && all.includes('2027-01-22'), 'its dates');
   assert.ok(said.includes('TOTAL STYLES') && said.includes('2'), 'two styles');
   assert.ok(said.includes('TOTAL UNITS') && said.includes('1,550'), 'and the units, grouped');
   assert.ok(said.includes('PRODUCTION REQUIREMENTS') && all.includes('New Product'), 'what kind of order');
   assert.ok(said.includes('VENDOR NOTES') && all.includes('Use the new neck label.'), 'its notes');
+  // LANDSCAPE. This is what the people printing it asked for, and a portrait
+  // page makes every title and SKU wrap two or three lines deep.
+  for (const pg of fake.pages) {
+    assert.ok(pg.size[0] > pg.size[1], `a page is not landscape: ${pg.size.join(' x ')}`);
+  }
   assert.equal(fake.doc.meta.title, 'A-1150');
   assert.equal(fake.doc.meta.producer, 'SILO');
 });
@@ -151,7 +184,7 @@ await check('one detail page per product, its lines in size order', async () => 
   await renderPurchaseOrder(
     { po: PO, factory: FACTORY, lines: LINES, identity: identity({}) }, fake.lib);
   assert.equal(fake.pages.length, 3, 'a cover and one page per product');
-  const said = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s);
+  const said = words(fake.drawn.filter((d) => d.kind === 'text'));
 
   // Products in title order, so the hoodie's page comes before the tee's.
   assert.ok(said.indexOf('Field Hoodie') < said.indexOf('Vintage Tee'), 'products in title order');
@@ -173,7 +206,7 @@ await check('a PO with no factory, no notes and no lines still renders', async (
     { po: { po_name: 'A-2' }, factory: {}, lines: [], identity: identity({}) }, fake.lib);
   assert.ok(bytes.length > 0);
   assert.equal(fake.pages.length, 1, 'the cover on its own');
-  const all = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s).join(' | ');
+  const all = words(fake.drawn.filter((d) => d.kind === 'text')).join(' | ');
   assert.ok(all.includes('A-2'));
   assert.ok(all.includes('0'), 'nought units, not a blank');
   assert.ok(!all.includes('undefined') && !all.includes('null'), `a missing value was printed: ${all}`);
@@ -186,7 +219,7 @@ await check('a style with more lines than a page holds carries on, headed and nu
   }));
   await renderPurchaseOrder({ po: PO, factory: FACTORY, lines: many, identity: identity({}) }, fake.lib);
   assert.ok(fake.pages.length > 2, 'it paginated within the style');
-  const said = fake.drawn.filter((d) => d.kind === 'text').map((d) => d.s);
+  const said = words(fake.drawn.filter((d) => d.kind === 'text'));
   assert.ok(said.filter((s) => s === 'PRODUCT TITLE').length === fake.pages.length - 1,
     'the table header must repeat on every detail page, or a later page is a wall of unlabelled columns');
   for (let i = 2; i <= fake.pages.length; i += 1) {

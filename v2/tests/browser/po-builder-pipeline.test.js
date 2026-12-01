@@ -184,9 +184,16 @@ const status = (page) => page.$eval('#poStatus', (el) => el.textContent);
       dialogAction: 'accept',
       edge: { 'po-document': { status: 200, blob: '%PDF-1.7 fake', contentType: 'application/pdf' } },
     });
+    const popped = page.waitForEvent('popup', { timeout: 8000 });
     await page.click('#btnGeneratePdf');
     await page.waitForFunction(() => (window.__EDGE_CALLS__ || []).length > 0, null, { timeout: 8000 });
     const pdfCall = (await page.evaluate(() => window.__EDGE_CALLS__))[0];
+    const opened = await popped.catch(() => null);
+    R.test('the PDF OPENS, so the print dialog is still there to switch orientation', () => {
+      R.ok('a tab was opened with the document', !!opened, 'nothing opened');
+      R.ok('and it is the file just built', /^blob:/.test((opened && opened.url()) || ''), opened && opened.url());
+    });
+    if (opened) await opened.close();
     R.test('the PDF button asks po-document for THIS PO, with the caller\'s own session', () => {
       R.eq(pdfCall.name, 'po-document');
       R.has(pdfCall.url, 'po=po-496');

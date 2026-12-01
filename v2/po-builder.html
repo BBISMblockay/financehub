@@ -1312,10 +1312,19 @@
         if(!res.ok){ let m=''; try{ m=(await res.json()).message||''; }catch(_){ } throw new Error(m||`The PDF could not be built (${res.status}).`); }
         const blob=await res.blob();
         const url=URL.createObjectURL(blob);
-        const a=document.createElement('a');
-        a.href=url; a.download=`${String(state.currentPO.po_name||'purchase-order').replace(/[^A-Za-z0-9._-]+/g,'-')}.pdf`;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(()=>URL.revokeObjectURL(url),10000);
+        // OPENED, not silently downloaded. The old button opened a print
+        // window, and people relied on the print dialog there -- orientation
+        // above all (Chris Clements, 2026-12-01: "i cant switch orientation
+        // anymore which was a great feature"). A PDF in a tab keeps that: the
+        // viewer prints, saves and switches orientation. A blocked pop-up
+        // falls back to the download, so the button always produces the file.
+        const win=window.open(url,'_blank');
+        if(!win){
+          const a=document.createElement('a');
+          a.href=url; a.download=`${String(state.currentPO.po_name||'purchase-order').replace(/[^A-Za-z0-9._-]+/g,'-')}.pdf`;
+          document.body.appendChild(a); a.click(); a.remove();
+        }
+        setTimeout(()=>URL.revokeObjectURL(url),60000);
       } finally { el.btnGeneratePdf.disabled=false; el.btnGeneratePdf.textContent=prev; }
     }
 

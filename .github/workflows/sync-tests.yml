@@ -3318,6 +3318,7 @@ jobs:
             fi
             echo "$3 failed the suite, as it must"
           }
+          mutate "const A4 = { w: 841.89, h: 595.28 };" "const A4 = { w: 595.28, h: 841.89 };" "the document goes back to portrait"
           mutate "lines.push(head);" "rest='';" "a long SKU is cut off instead of wrapped"
           mutate "if (as !== null && bs !== null && as !== bs) return as - bs;" "" "a style's lines lose their size order"
           mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"

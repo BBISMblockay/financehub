@@ -27,7 +27,13 @@
  * file. Sizes and weights follow the sheet's CSS.
  */
 
-const A4 = { w: 595.28, h: 841.89 };
+// A4 LANDSCAPE. The sheet in po-builder.html was printed from a browser, and
+// the people who print it do so in landscape: the five columns (UPC, title,
+// SKU, variant, qty) are wide ones, and on a portrait page a title and a SKU
+// both wrap two or three lines deep. Landscape is what Blake's users asked
+// for, 2026-12-01. Swapping these two numbers is the whole change -- every
+// position below is derived from them.
+const A4 = { w: 841.89, h: 595.28 };
 const M = 40;                       // page margin (the sheet printed at 14mm)
 const INK = [0.09, 0.09, 0.09];
 const MUTED = [0.45, 0.45, 0.45];
@@ -37,15 +43,12 @@ const RULE_SOFT = [0.925, 0.925, 0.925];
 const clean = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
 const num = (n) => Number(n || 0).toLocaleString('en-US');
 
-/** A date as "25 Nov 2026", or '' — never a locale-dependent string. */
-export function fmtDate(iso) {
-  const s = clean(iso).slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
-  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const [y, m, d] = s.split('-');
-  const mi = Number(m) - 1;
-  if (mi < 0 || mi > 11) return '';
-  return `${Number(d)} ${MONTHS[mi]} ${y}`;
+/** A date exactly as the browser sheet printed it: the stored value, which
+ *  is an ISO date (2026-10-27). It is deliberately NOT reformatted -- this
+ *  document mirrors the sheet, and a prettier date is still a different
+ *  document (Chris Clements, 2026-12-01: "weirder date fields"). */
+export function poDate(value) {
+  return clean(value).slice(0, 10);
 }
 
 /** The company block, by the same rules the browser PO uses. */
@@ -200,6 +203,18 @@ export async function renderPurchaseOrder(data, pdfLib) {
     page.drawText(String(s), { x, y: yy, size, font, color: rgb(...(color || INK)) });
   const rightAt = (s, xRight, yy, size, font, color) =>
     at(s, xRight - font.widthOfTextAtSize(String(s), size), yy, size, font, color);
+  /** The sheet set .18em letter-spacing on its small-cap labels; pdf-lib has
+   *  no letter-spacing, so the characters are placed one at a time. Returns
+   *  the width drawn. */
+  const atWide = (s0, x, yy, size, font, color, em) => {
+    const track = size * (em == null ? 0.18 : em);
+    let cx = x;
+    for (const ch of String(s0)) {
+      page.drawText(ch, { x: cx, y: yy, size, font, color: rgb(...(color || INK)) });
+      cx += font.widthOfTextAtSize(ch, size) + track;
+    }
+    return cx - x - track;
+  };
   const rule = (yy, color, thick) => page.drawLine({
     start: { x: M, y: yy }, end: { x: A4.w - M, y: yy },
     thickness: thick || 0.75, color: rgb(...(color || RULE)),
@@ -212,9 +227,9 @@ export async function renderPurchaseOrder(data, pdfLib) {
   // ── cover ───────────────────────────────────────────────────────────────
   newPage();
   const metaW = 170;
-  if (id.name) at(fit(bold, id.name.toUpperCase(), 8.5, inner - metaW - 20), M, y - 8, 8.5, bold, MUTED);
+  if (id.name) atWide(fit(bold, id.name.toUpperCase(), 8, (inner - metaW - 20) / 1.25), M, y - 8, 8, bold, MUTED, 0.24);
   at('Purchase Order', M, y - 40, 30, bold);
-  at('PO NUMBER', A4.w - M - metaW, y - 8, 7.5, bold, MUTED);
+  atWide('PO NUMBER', A4.w - M - metaW, y - 8, 7.5, bold, MUTED);
   for (const [i, ln] of wrap(bold, clean(po.po_name) || '—', 18, metaW).slice(0, 2).entries()) {
     at(ln, A4.w - M - metaW, y - 28 - i * 20, 18, bold);
   }
@@ -227,17 +242,21 @@ export async function renderPurchaseOrder(data, pdfLib) {
   const keyW = 92;
 
   /** A "key / value" table like the sheet's .info-table. */
-  const infoTable = (x, startY, title, rows) => {
+  const infoTable = (x, startY, title, rows, keepEmpty) => {
     let yy = startY;
-    at(title, x, yy, 7.5, bold, MUTED);
+    atWide(title, x, yy, 7.5, bold, MUTED);
     yy -= 18;
     for (const [k, vals] of rows) {
       const list = (Array.isArray(vals) ? vals : [vals]).map(clean).filter(Boolean);
-      if (!list.length) continue;
-      at(fit(reg, k, 8.5, keyW - 8), x, yy, 8.5, reg, MUTED);
+      // An empty row still prints its label: the sheet's Production
+      // Requirements table showed "Tech Pack" with nothing beside it, and a
+      // row that silently disappears is a different document.
+      if (!list.length && !keepEmpty) continue;
+      at(fit(reg, k, 9.5, keyW - 8), x, yy, 9.5, reg, MUTED);
       let vy = yy;
+      if (!list.length) vy -= 12;
       for (const v of list) {
-        for (const ln of wrap(bold, v, 9.5, colW - keyW)) { at(ln, x + keyW, vy, 9.5, bold); vy -= 12; }
+        for (const ln of wrap(bold, v, 10.5, colW - keyW)) { at(ln, x + keyW, vy, 10.5, bold); vy -= 14; }
       }
       yy = Math.min(yy - 16, vy - 4);
       ruleIn(yy + 8, x, colW);
@@ -253,19 +272,19 @@ export async function renderPurchaseOrder(data, pdfLib) {
 
   // right column: the summary grid, then production requirements
   let ry = y;
-  at('PO SUMMARY', right, ry, 7.5, bold, MUTED);
+  atWide('PO SUMMARY', right, ry, 7.5, bold, MUTED);
   ry -= 20;
   const cellW = (colW - 18) / 2;
   const summary = [
-    ['ORDER DATE', fmtDate(po.order_date) || '—'],
-    ['REQ. SHIP DATE', fmtDate(po.req_ship_date) || '—'],
+    ['ORDER DATE', poDate(po.order_date) || '—'],
+    ['REQ. SHIP DATE', poDate(po.req_ship_date) || '—'],
     ['TOTAL STYLES', num(totalStyles)],
     ['TOTAL UNITS', num(totalUnits)],
   ];
   summary.forEach(([k, v], i) => {
     const x = right + (i % 2) * (cellW + 18);
     const rowY = ry - Math.floor(i / 2) * 44;
-    at(k, x, rowY, 7, bold, MUTED);
+    atWide(k, x, rowY, 7, bold, MUTED);
     at(fit(bold, v, 14, cellW), x, rowY - 18, 14, bold);
     ruleIn(rowY - 26, x, cellW);
   });
@@ -273,14 +292,14 @@ export async function renderPurchaseOrder(data, pdfLib) {
   const reqY = infoTable(right, ry, 'PRODUCTION REQUIREMENTS', [
     ['Order Type', orderType],
     ['Tech Pack', ''],
-  ]);
+  ], true);
 
   y = Math.min(leftY, reqY) - 10;
 
   const notes = clean(po.notes);
   if (notes) {
     rule(y); y -= 20;
-    at('VENDOR NOTES', M, y, 7.5, bold, MUTED); y -= 14;
+    atWide('VENDOR NOTES', M, y, 7.5, bold, MUTED); y -= 14;
     for (const ln of wrap(reg, notes, 9.5, inner)) { at(ln, M, y, 9.5, reg); y -= 13; }
   }
 
@@ -290,7 +309,7 @@ export async function renderPurchaseOrder(data, pdfLib) {
     for (const c of COLS) {
       const w = inner * c.w;
       if (c.right) rightAt(c.h, x + w, y, 7, bold, MUTED);
-      else at(fit(bold, c.h, 7, w - 6), x, y, 7, bold, MUTED);
+      else atWide(fit(bold, c.h, 7, (w - 6) / 1.2), x, y, 7, bold, MUTED);
       x += w;
     }
     y -= 8;
@@ -300,14 +319,14 @@ export async function renderPurchaseOrder(data, pdfLib) {
 
   for (const product of products) {
     newPage();
-    at(fit(bold, (product.type || 'Product').toUpperCase(), 7.5, inner - 180), M, y - 8, 7.5, bold, MUTED);
+    atWide(fit(bold, (product.type || 'Product').toUpperCase(), 7.5, (inner - 180) / 1.2), M, y - 8, 7.5, bold, MUTED);
     let ty = y - 34;
     for (const ln of wrap(bold, product.title, 22, inner - 190).slice(0, 2)) { at(ln, M, ty, 22, bold); ty -= 24; }
 
     const meta = [
       ['PO#: ', clean(po.po_name) || '—'],
-      ['Order Date: ', fmtDate(po.order_date) || '—'],
-      ['Req. Ship Date: ', fmtDate(po.req_ship_date) || '—'],
+      ['Order Date: ', poDate(po.order_date) || '—'],
+      ['Req. Ship Date: ', poDate(po.req_ship_date) || '—'],
       ['Total Units in style: ', num(product.qty)],
     ];
     meta.forEach(([k, v], i) => {
@@ -326,7 +345,7 @@ export async function renderPurchaseOrder(data, pdfLib) {
     [['ORDER TYPE', orderType], ['', ''], ['FACTORY', clean(factory.factory_name) || '—']]
       .forEach(([k, v], i) => {
         if (!k && !v) return;
-        at(k, M + i * stripW, y, 7, bold, MUTED);
+        atWide(k, M + i * stripW, y, 7, bold, MUTED);
         at(fit(bold, v, 10, stripW - 12), M + i * stripW, y - 14, 10, bold);
       });
     y -= 26;
@@ -354,7 +373,7 @@ export async function renderPurchaseOrder(data, pdfLib) {
       const noteLines = wrap(reg, noteText, 7.5, w(1));
 
       const bodyH = Math.max(...COLS.map((c) => cell[c.k].lines.length * cell[c.k].lead));
-      const rowH = bodyH + noteLines.length * 9 + 8;
+      const rowH = bodyH + noteLines.length * 9 + 15;   // the sheet padded rows 10px top and bottom
       if (y - rowH < M + 34) { newPage(); tableHead(); }
 
       let x = M;
