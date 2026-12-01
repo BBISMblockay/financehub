@@ -3182,6 +3182,19 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
+      - name: Notification bell database (real PostgreSQL)
+        run: node scripts/tests/notification-bell-database.test.mjs
+      - name: The notification bell's guards, removed, must break it
+        run: |
+          set -u
+          for m in noidem selfnotify leakexec hardfail lifetimeuq noassignee; do
+            if BELL_DB_MUTATION="$m" node scripts/tests/notification-bell-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
       - name: Affiliate view as rep database (real PostgreSQL)
         run: node scripts/tests/affiliate-view-as-rep-database.test.mjs
       - name: The view-as-rep guards, removed, must break it
@@ -3318,9 +3331,11 @@ jobs:
             fi
             echo "$3 failed the suite, as it must"
           }
+          mutate "const A4 = { w: 841.89, h: 595.28 };" "const A4 = { w: 595.28, h: 841.89 };" "the document goes back to portrait"
           mutate "lines.push(head);" "rest='';" "a long SKU is cut off instead of wrapped"
           mutate "if (as !== null && bs !== null && as !== bs) return as - bs;" "" "a style's lines lose their size order"
           mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"
+          mutate "p.drawImage(logo.img, { x: M, y: M - 30, width: logo.w, height: logo.h });" "" "the company logo stops printing in the footer"
           cp /tmp/render.bak "$R"
       # TWO CLASS-LEVEL GUARDS, both written after 2026-12-01, when four of
       # the day's five faults were of a kind no existing test could see.
