@@ -4233,7 +4233,7 @@ function payoutPayHtml() {
       + `<div class="af-muted af-pay-meter-cap">${formatMoney(paidC, r.currency)} paid of ${formatMoney(earned, r.currency)} earned</div>${ppChip(r.affiliate_id)}</div>`
       + `<div class="af-item-foot">${MANAGE && r.currency === curOf(r) && Number(r.unclaimed_cents) > 0 ? btn('Build payout', 'payout-build', { aff: r.affiliate_id }, 'primary') : ''}</div></article>`;
   };
-  const payoutRow = (x) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head af-list-who">${face(d.affById[x.affiliate_id])}<span>${esc(d.affById[x.affiliate_id]?.display_name || '—')}</span> ${statusPill(x.status)}</div><div class="af-item-stats">${formatMoney(x.amount_cents, x.currency)}${x.method === 'paypal_payouts' ? paypalMark('af-pp-inline') : ''}</div><div class="af-muted">${fmtDate(x.created_at)}${progTag(x)} · ${plural(x.item_count, 'line')}${x.external_reference ? ` · ref ${esc(x.external_reference)}` : ''}${x.void_reason ? ` · ${esc(x.void_reason)}` : ''}</div>${sendLine(x)}</div><div class="af-item-foot">${act(x)}</div></article>`;
+  const payoutRow = (x) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head af-list-who">${face(d.affById[x.affiliate_id])}<span>${esc(d.affById[x.affiliate_id]?.display_name || '—')}</span> ${statusPill(x.status)}</div><div class="af-item-stats">${formatMoney(x.amount_cents, x.currency)}${x.method === 'paypal_payouts' ? paypalMark('af-pp-inline') : ''}</div><div class="af-muted">${fmtDate(x.created_at)}${progTag(x)} · ${plural(x.item_count, 'line')}${x.external_reference ? ` · ref ${esc(x.external_reference)}` : ''}${x.void_reason ? ` · ${esc(x.void_reason)}` : ''}</div>${x.note ? `<div class="af-muted">${esc(x.note)}</div>` : ''}${sendLine(x)}</div><div class="af-item-foot">${act(x)}</div></article>`;
   // Export is a control of the whole list, so it sits in the header and is
   // always there: greyed with the reason when there is nothing approved
   // (audit finding 5 -- Blake could not find the payout CSV because it only
@@ -5751,7 +5751,34 @@ const A = {
     const cents = parseMajorToMinor(val('adjAmt'), prog().currency);
     if (!cents || Number.isNaN(cents)) throw new Error('Enter a non-zero amount.');
     if (!val('adjMemo')) throw new Error('Say why. The reason is kept with the line forever.');
-    must(await db.from('affiliate_commission_ledger').insert({ company_entity_id: CO, program_id: S.programId, affiliate_id: val('adjAff'), kind: 'manual_adjustment', source: 'manual', amount_cents: cents, currency: prog().currency, memo: val('adjMemo'), created_by: me.id }));
+    const aff = val('adjAff'); const memo = val('adjMemo');
+    // A hand-typed bonus is the one money line in Studio with nothing behind
+    // it -- no order, no accrual, no provider -- so typing it twice is both
+    // easy and invisible: the second line just raises what is owed. Before
+    // writing one, look for the same person, the same amount and the same
+    // reason already on the ledger in the last fortnight, and say so. It is a
+    // WARNING, not a rule: a repeat can be deliberate (a second week of the
+    // same bonus), so pressing again goes through.
+    const dupe = await (async () => {
+      try {
+        const since = new Date(Date.now() - 14 * 86400000).toISOString();
+        const { data, error } = await db.from('affiliate_commission_ledger')
+          .select('id, amount_cents, memo, created_at')
+          .eq('company_entity_id', CO).eq('program_id', S.programId).eq('affiliate_id', aff)
+          .eq('kind', 'manual_adjustment').eq('amount_cents', cents)
+          .gte('created_at', since).order('created_at', { ascending: false }).limit(5);
+        if (error || !Array.isArray(data)) return null;
+        const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+        return data.find((r) => same(r.memo, memo)) || null;
+      } catch (_) { return null; }   // a check that cannot run never blocks the write
+    })();
+    const sig = `${aff}|${cents}|${String(memo).trim().toLowerCase()}`;
+    if (dupe && S.adjDupeOk !== sig) {
+      S.adjDupeOk = sig;
+      throw new Error(`${formatMoney(cents, prog().currency)} for the same reason was already added to this person on ${fmtTime(dupe.created_at)}. Press Add adjustment again if you meant to add a second one.`);
+    }
+    S.adjDupeOk = null;
+    must(await db.from('affiliate_commission_ledger').insert({ company_entity_id: CO, program_id: S.programId, affiliate_id: aff, kind: 'manual_adjustment', source: 'manual', amount_cents: cents, currency: prog().currency, memo, created_by: me.id }));
     return 'Adjustment added.';
   },
   // ── The PayPal rail. Every one of these is the edge function's answer, not

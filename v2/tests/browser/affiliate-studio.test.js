@@ -64,6 +64,7 @@
  *   AFFILIATE_UI_MUTATION=qmsgsent    Approve all also approves messages already sent
  *   AFFILIATE_UI_MUTATION=qcodesall   Make codes gives a second code to an affiliate who has one
  *   AFFILIATE_UI_MUTATION=qpayanycur  Build payouts includes balances in another currency
+ *   AFFILIATE_UI_MUTATION=adjdupe     a hand-typed adjustment identical to a recent one is written without a word
  *   AFFILIATE_UI_MUTATION=autopaymoney the Friday auto-pay switch is live for someone who cannot approve money
  *   AFFILIATE_UI_MUTATION=autopayearly the Friday auto-pay switch is shown before its columns exist
  *   AFFILIATE_UI_MUTATION=listnophoto the list view drops the photos
@@ -379,6 +380,8 @@ const MUTATIONS = {
   // The pinched Home (Blake, 2026-11-13).
   qmsgsent: ['/affiliates/studio.js', "    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);", '    const ids = S.d.drafts.map((x) => x.id);'],
   qcodesall: ['/affiliates/studio.js', "    const todo = S.d.affiliates.filter((a) => a.status === 'active' && !coded.has(a.id));", "    const todo = S.d.affiliates.filter((a) => a.status === 'active');"],
+  // The duplicate warning on a hand-typed adjustment (20261201).
+  adjdupe: ['/affiliates/studio.js', '    if (dupe && S.adjDupeOk !== sig) {', '    if (false) {'],
   qpayanycur: ['/affiliates/studio.js', "    const owed = (S.d.balances || []).filter((x) => x.currency === p.currency && Number(x.unclaimed_cents) > 0);", '    const owed = (S.d.balances || []).filter((x) => Number(x.unclaimed_cents) > 0);'],
   autopaymoney: ['/affiliates/studio.js', "${MONEY ? '' : ' disabled title=", "${true ? '' : ' disabled title="],
   // Queues and content (20261117050000).
@@ -433,6 +436,14 @@ const CO = 'test-company';
 const PROG = '11111111-1111-4111-8111-111111111111';
 const AFF = '22222222-2222-4222-8222-222222222222';
 const now = new Date().toISOString();
+// Order days are RELATIVE, because the figures that read them are: Home,
+// Money and Records all measure a rolling window ending today, so a fixture
+// pinned to fixed dates stops meaning what it says the day it falls out of
+// that window. The mixed-currency company figures below were written in
+// November 2026 against '2026-11-01' and went red in December for exactly
+// that reason, with nothing wrong in the page.
+const dayAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+const DAY_A1 = dayAgo(3); const DAY_A2 = dayAgo(2); const DAY_EUR = dayAgo(1);
 const tables = {
   profiles: [{ id: 'u1', name: 'Dana Ops', email: 'dana@brand.invalid', role: 'admin', is_active: true }],
   entities: [{ id: CO, title: 'Brand A' }],
@@ -454,8 +465,8 @@ const tables = {
   affiliate_codes: [{ id: 'c1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, code: 'PAT10', starts_on: '2026-10-01', ends_on: null, status: 'active', verified_at: now, first_seen_order_id: '1001' }],
   affiliate_links: [],
   affiliate_attributions: [
-    { id: 'a1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1001', order_number: '#1001', order_day: '2026-11-01', order_currency: 'USD', codes_on_order: 1, matched_code: 'PAT10', basis: 'single_affiliate_code', gross_subtotal_cents: 5000, refunded_subtotal_cents: 0, commissionable_cents: 5000 },
-    { id: 'a2', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1002', order_number: '#1002', order_day: '2026-11-02', order_currency: 'USD', codes_on_order: 1, matched_code: 'PAT10', basis: 'refunds_not_measured', gross_subtotal_cents: 7000, refunded_subtotal_cents: null, commissionable_cents: null },
+    { id: 'a1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1001', order_number: '#1001', order_day: DAY_A1, order_currency: 'USD', codes_on_order: 1, matched_code: 'PAT10', basis: 'single_affiliate_code', gross_subtotal_cents: 5000, refunded_subtotal_cents: 0, commissionable_cents: 5000 },
+    { id: 'a2', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1002', order_number: '#1002', order_day: DAY_A2, order_currency: 'USD', codes_on_order: 1, matched_code: 'PAT10', basis: 'refunds_not_measured', gross_subtotal_cents: 7000, refunded_subtotal_cents: null, commissionable_cents: null },
   ],
   affiliate_performance_v: [{ company_entity_id: CO, program_id: PROG, affiliate_id: AFF, attributed_orders: 1, orders_with_unknown_base: 0, gross_subtotal_cents: 5000, refunded_subtotal_cents: 0, commissionable_cents: 5000, order_currency: 'USD' }],
   affiliate_commission_periods: [{ id: 'per1', company_entity_id: CO, program_id: PROG, period_start: '2026-10-01', period_end: '2026-10-31', status: 'under_review' }],
@@ -1465,6 +1476,55 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await recTab(pay, 'money');
     R.has(await text(pay, '#recordsBody'), '$1,234.56', 'a period total comes from the database, not the lines on the page');
     await pay.close();
+
+    // ── a hand-typed bonus is not typed in twice ─────────────────────────
+    // A manual adjustment is the one money line in Studio with nothing behind
+    // it: no order, no accrual, no provider. Typing it twice just raises what
+    // is owed, and nothing on the page would say so. The first press warns and
+    // writes nothing; pressing again goes through, because a repeat can be
+    // deliberate.
+    {
+      const dupTables = { ...tables, affiliate_commission_ledger: [...tables.affiliate_commission_ledger,
+        { id: 'adj1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, kind: 'manual_adjustment', source: 'manual',
+          amount_cents: 2500, currency: 'USD', memo: 'Launch bonus', created_at: now }] };
+      const dup = await suite.open('/v2/affiliates/index.html', dupTables, { ready, rpc: {
+        can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+      dup.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(dup);
+      // The adjustment form lives under Records -> Ledger, where the
+      // commission ledger it writes to is shown.
+      await openRecords(dup);
+      await recTab(dup, 'money');
+      await dup.waitForFunction(() => !!document.getElementById('adjAmt'), null, { timeout: 5000 });
+      const typeAdj = async (amt, memo) => dup.evaluate(([a, m]) => {
+        document.getElementById('adjAmt').value = a;
+        document.getElementById('adjMemo').value = m;
+      }, [amt, memo]);
+      const ledgerWrites = () => dup.evaluate(() => (window.__QUERIES__ || [])
+        .filter((q) => q.table === 'affiliate_commission_ledger' && q._op === 'insert').length);
+
+      await typeAdj('25.00', 'Launch bonus');
+      await dup.click('[data-act="adjust"]');
+      await dup.click('[data-act="adjust"]');
+      await dup.waitForFunction(() => /already added/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 });
+      R.has(await text(dup, '#status'), '$25.00', 'the warning names the amount already on the ledger');
+      R.eq(await ledgerWrites(), 0, 'and nothing was written');
+
+      // Pressing again, same amount and reason: the person meant it.
+      await dup.click('[data-act="adjust"]');
+      await dup.click('[data-act="adjust"]');
+      await dup.waitForFunction(() => /Adjustment added/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 });
+      R.eq(await ledgerWrites(), 1, 'a deliberate repeat goes through on the second ask');
+
+      // A DIFFERENT adjustment is never held up.
+      await dup.waitForFunction(() => !!document.getElementById('adjAmt'), null, { timeout: 5000 });
+      await typeAdj('40.00', 'Second week');
+      await dup.click('[data-act="adjust"]');
+      await dup.click('[data-act="adjust"]');
+      await dup.waitForFunction(() => (window.__QUERIES__ || []).filter((q) => q.table === 'affiliate_commission_ledger' && q._op === 'insert').length === 2, null, { timeout: 5000 });
+      R.ok('an adjustment nothing matches is written straight away', true);
+      await dup.close();
+    }
 
     // Money is the company's: one Export press sends every program's
     // approved payouts, one claim and one file per program.
@@ -3074,7 +3134,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         affiliate_programs: [...allTables.affiliate_programs, { ...allTables.affiliate_programs[0], id: PROGC, name: 'Europe', slug: 'europe', currency: 'EUR' }],
         affiliates: [...allTables.affiliates, { ...allTables.affiliates[0], id: AFFC, program_id: PROGC, display_name: 'Eva Euro', contact_email: 'eva@creator.invalid', from_prospect_id: null }],
         affiliate_attributions: [...allTables.affiliate_attributions,
-          { id: 'aE', company_entity_id: CO, program_id: PROGC, affiliate_id: AFFC, order_id: '2001', order_number: '#2001', order_day: '2026-11-03', order_currency: 'EUR', codes_on_order: 1, matched_code: 'EVA10', basis: 'single_affiliate_code', gross_subtotal_cents: 4000, refunded_subtotal_cents: 0, commissionable_cents: 4000 }],
+          { id: 'aE', company_entity_id: CO, program_id: PROGC, affiliate_id: AFFC, order_id: '2001', order_number: '#2001', order_day: DAY_EUR, order_currency: 'EUR', codes_on_order: 1, matched_code: 'EVA10', basis: 'single_affiliate_code', gross_subtotal_cents: 4000, refunded_subtotal_cents: 0, commissionable_cents: 4000 }],
         affiliate_balances_v: [...allTables.affiliate_balances_v,
           { company_entity_id: CO, program_id: PROGC, affiliate_id: AFFC, currency: 'EUR', earned_cents: 600, refund_adjustment_cents: null, claimed_cents: 0, paid_cents: 0, unclaimed_cents: 600 }] };
       const mix = await suite.open('/v2/affiliates/index.html', mixTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });

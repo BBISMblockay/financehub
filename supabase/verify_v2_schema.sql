@@ -4543,11 +4543,22 @@ select
       then 'MISSING — shopify_oauth_states.oauth_app'
     -- The Admin API token: withheld from members by COLUMN privilege, since
     -- the row's SELECT policy admits the whole company.
-    when has_column_privilege('authenticated', 'public.shopify_connections', 'access_token', 'select')
-      or has_column_privilege('anon', 'public.shopify_connections', 'access_token', 'select')
-      then 'CRITICAL — shopify_connections.access_token (a live Admin API token) is client-readable'
+    -- The column list comes from the catalog, never from a literal joined to
+    -- it: has_column_privilege() ERRORS on a column that does not exist, and a
+    -- database built before 20261130200000 has no refresh_token.
+    when exists (select 1 from information_schema.columns c
+                  where c.table_schema='public' and c.table_name='shopify_connections'
+                    and c.column_name in ('access_token', 'refresh_token')
+                    and (has_column_privilege('authenticated', 'public.shopify_connections', c.column_name, 'select')
+                      or has_column_privilege('anon', 'public.shopify_connections', c.column_name, 'select')))
+      then 'CRITICAL — a live Shopify credential column (access_token / refresh_token) is client-readable'
+    -- Every OTHER column is granted, so Integrations can name it. The two
+    -- credentials above are the only withheld ones: 20261130200000 added
+    -- refresh_token and its expiry without re-running the grant block, and
+    -- 20261201214000 granted the expiry and withheld the token.
     when exists (select 1 from information_schema.columns c where c.table_schema='public'
-                   and c.table_name='shopify_connections' and c.column_name <> 'access_token'
+                   and c.table_name='shopify_connections'
+                   and c.column_name not in ('access_token', 'refresh_token')
                    and not has_column_privilege('authenticated', 'public.shopify_connections', c.column_name, 'select'))
       then 'STALE — a shopify_connections column is not granted to authenticated (Integrations names it and fails); re-run the grant block in 20260928120000'
     when to_regprocedure('public.shopify_save_client_credentials_connection(uuid,text,text,text,text,timestamptz,uuid)') is null
@@ -8361,6 +8372,12 @@ select 'developer API boundary' as check_name, case
         -- person to confirm. All three on silo_api_path_allowed().
         'silo_api_pos_awaiting_receipt', 'silo_api_po_lines_for_receiving',
         'silo_api_record_shipment_receipt',
+        -- po_status:write since 20261127213000: the steps this company allows,
+        -- the POs that can move, and moving one. po_email:send since
+        -- 20261128050000: the queued vendor emails and recording a send. All
+        -- five on silo_api_path_allowed().
+        'silo_api_po_status_options', 'silo_api_pos_for_status', 'silo_api_set_po_status',
+        'silo_api_po_emails_to_send', 'silo_api_mark_po_email_sent',
         -- 20261112030000: the MCP server's connect probe and its failure
         -- record. No scope; each touches only the connection's own log.
         -- Both on silo_api_path_allowed().
@@ -8386,6 +8403,8 @@ select 'developer API boundary' as check_name, case
                 'silo_api_codes_to_create', 'silo_api_mark_code_created',
                 'silo_api_pos_awaiting_receipt', 'silo_api_po_lines_for_receiving',
                 'silo_api_record_shipment_receipt',
+                'silo_api_po_status_options', 'silo_api_pos_for_status', 'silo_api_set_po_status',
+                'silo_api_po_emails_to_send', 'silo_api_mark_po_email_sent',
                 'silo_api_connect', 'silo_api_record_failure',
                 'silo_check_request', 'mfa_session_satisfied',
                 'silo_api_claims', 'silo_api_is_integration', 'silo_api_grant',
@@ -9808,6 +9827,27 @@ select 'Affiliate Studio' as check_name,
                                     where t.contype = 'f' and t.conrelid = c.conrelid and t.confrelid = c.confrelid
                                       and array_length(t.conkey, 1) = 2 and t.conkey[1] = c.conkey[1]))
       then 'CRITICAL — an affiliate reference has no same-company twin, so a row can point at another company''s program or affiliate'
+    -- A SET NULL reference's twin must set the same column null
+    -- (20261201214000). Beside CASCADE or RESTRICT, a NO ACTION twin is
+    -- harmless -- the row goes either way, or the delete is refused either way
+    -- -- so those are not asked about. Beside SET NULL it decides whether the
+    -- delete happens at all: it works today only because the SET NULL trigger
+    -- was created first and so fires first, leaving a NULL the composite
+    -- tolerates. Built the other way round the same pair refuses the delete,
+    -- and the guarantee at stake is that deleting a program KEEPS what SILO
+    -- learned about the company's customers.
+    when exists (select 1 from pg_constraint c
+                  join pg_class cl on cl.oid = c.conrelid join pg_namespace n on n.oid = cl.relnamespace
+                  join pg_class pl on pl.oid = c.confrelid
+                  join pg_attribute pa on pa.attrelid = c.confrelid and pa.attnum = c.confkey[1]
+                  join pg_constraint t on t.contype = 'f' and t.conrelid = c.conrelid
+                       and t.confrelid = c.confrelid and array_length(t.conkey, 1) = 2
+                       and t.conkey[1] = c.conkey[1]
+                 where c.contype = 'f' and n.nspname = 'public' and array_length(c.conkey, 1) = 1 and pa.attname = 'id'
+                   and (cl.relname = 'affiliates' or cl.relname like 'affiliate\_%')
+                   and (pl.relname = 'affiliates' or pl.relname like 'affiliate\_%')
+                   and c.confdeltype = 'n' and t.confdeltype <> 'n')
+      then 'CRITICAL — a SET NULL affiliate reference has a NO ACTION same-company twin, so deleting the parent can be refused instead of keeping the row; re-run attach_affiliate_same_company_twins()'
     when exists (select 1 from unnest(array['public.affiliate_accrue_commissions(uuid,date,date,uuid)',
                                             'public.affiliate_build_payout(uuid,date)',
                                             'public.affiliate_approve_payout(uuid)']) f(sig)
@@ -10677,6 +10717,17 @@ select 'Affiliate PayPal payouts' as check_name,
    then 'BROKEN — a settled payout attempt can be rewritten by a later poll'
   when pg_get_functiondef(to_regprocedure('public.affiliate_payout_send_record(uuid,text,text,text,text,text,text,bigint,uuid)')) not like '%marked_paid%'
    then 'BROKEN — the provider''s confirmation no longer records the payout as paid'
+  -- A payment PayPal takes back after it succeeded is the next fact, not a
+  -- stale read (20261201214000). Without this the refresh raised 55006 and
+  -- gave up, so SILO went on showing an affiliate as paid with the money back
+  -- in the sender's balance, and nothing in the product could say otherwise.
+  when pg_get_functiondef(to_regprocedure('public.affiliate_payout_send_record(uuid,text,text,text,text,text,text,bigint,uuid)'))
+         not like '%v_send.state = ''paid'' and p_state = ''returned''%'
+   then 'BROKEN — a returned or reversed PayPal payout cannot be recorded; the payout stays marked paid'
+  -- It must take the payout off paid, and only the one this attempt paid.
+  when pg_get_functiondef(to_regprocedure('public.affiliate_payout_send_record(uuid,text,text,text,text,text,text,bigint,uuid)'))
+         not like '%position(v_send.sender_batch_id in coalesce(v_payout.paid_evidence%'
+   then 'CRITICAL — a returned attempt could unpay a payout that a different attempt, or a person, paid'
   -- And the human path still refuses to assert a machine payment happened.
   when pg_get_functiondef(to_regprocedure('public.affiliate_mark_payout_paid(uuid,text,text)')) not like '%is not implemented%'
    then 'CRITICAL — a person may now mark a provider payout paid by hand'
