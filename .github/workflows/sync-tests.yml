@@ -3293,6 +3293,28 @@ jobs:
       # recording stand-in; Deno's type check covers the import.
       - name: PO document edge function
         run: node scripts/tests/po-document.test.mjs
+      # It is THE purchase order document now -- the PDF button in
+      # po-builder.html downloads these same bytes -- so the parts a factory
+      # acts on must stay proved: a SKU wrapped rather than cut in half, the
+      # lines of a style in size order, one headed page per product.
+      - name: The document's own guards, removed, must break it
+        run: |
+          set -eu
+          R=supabase/functions/po-document/render.mjs
+          cp "$R" /tmp/render.bak
+          mutate() {
+            cp /tmp/render.bak "$R"
+            python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s, sys.argv[2]; open(p,"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' "$R" "$1" "$2"
+            if node scripts/tests/po-document.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation '$3' did not fail the suite -- that guard is untested"
+              cp /tmp/render.bak "$R"; exit 1
+            fi
+            echo "$3 failed the suite, as it must"
+          }
+          mutate "lines.push(head);" "rest='';" "a long SKU is cut off instead of wrapped"
+          mutate "if (as !== null && bs !== null && as !== bs) return as - bs;" "" "a style's lines lose their size order"
+          mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"
+          cp /tmp/render.bak "$R"
 
   # The reconcile pass end to end: the real script and the real Supabase
   # client against a PostgREST stand-in, so a forgotten column, a probe that

@@ -17,6 +17,11 @@
  *   fonts.googleapis.com  empty CSS
  *
  * open() options:
+ *   edge             { 'function-name': { status, body, blob, contentType } }
+ *                    -- answers for an edge function the page calls with its
+ *                    own fetch(). Every call is recorded on
+ *                    window.__EDGE_CALLS__ with its url and headers, so a
+ *                    suite can assert the caller's own token went with it
  *   ready            predicate evaluated in the page to decide "loaded"
  *   rpc              name -> rows (or a function of the args)
  *   broken           table names whose every read errors
@@ -762,7 +767,9 @@ async function startSuite(options = {}) {
           if (!name || !(name in edge)) return realFetch(url, init);
           let body = null;
           try { body = init && init.body ? JSON.parse(init.body) : null; } catch (e) { body = init && init.body; }
-          window.__EDGE_CALLS__.push({ name: name, body: body });
+          window.__EDGE_CALLS__.push({
+            name: name, body: body, url: u, headers: (init && init.headers) || {},
+          });
           const answers = edge[name];
           const n = (seen[name] = (seen[name] || 0) + 1);
           const a = Array.isArray(answers) ? (answers[n - 1] || answers[answers.length - 1]) : answers;
@@ -772,6 +779,12 @@ async function startSuite(options = {}) {
             status: status,
             json: function () { return Promise.resolve((a && a.body) || {}); },
             text: function () { return Promise.resolve(JSON.stringify((a && a.body) || {})); },
+            // A function that answers with a FILE (po-document returns a PDF)
+            // is read with .blob(); `a.blob` is the bytes to hand back.
+            blob: function () {
+              return Promise.resolve(new Blob([(a && a.blob) || JSON.stringify((a && a.body) || {})],
+                { type: (a && a.contentType) || 'application/json' }));
+            },
           });
         };
       }
