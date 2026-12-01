@@ -20,7 +20,7 @@
 // Run: node scripts/tests/po-document.test.mjs
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { createPoDocumentHandler } from '../../supabase/functions/po-document/handler.mjs';
+import { createPoDocumentHandler, fetchCompanyLogo } from '../../supabase/functions/po-document/handler.mjs';
 import { renderPurchaseOrder, identity, poDate, wrap } from '../../supabase/functions/po-document/render.mjs';
 
 let passed = 0;
@@ -39,10 +39,14 @@ function fakePdfLib() {
   const page = () => ({
     drawText: (s, o) => drawn.push({ kind: 'text', s: String(s), ...o }),
     drawLine: (o) => drawn.push({ kind: 'line', ...o }),
+    drawImage: (img, o) => drawn.push({ kind: 'image', img, ...o }),
   });
   const pages = [];
+  const images = [];
   const doc = {
     meta: {},
+    embedPng: async (bytes) => { images.push({ kind: 'png', bytes }); return { width: 400, height: 100 }; },
+    embedJpg: async (bytes) => { images.push({ kind: 'jpg', bytes }); return { width: 400, height: 100 }; },
     setTitle: (t) => { doc.meta.title = t; },
     setProducer: (t) => { doc.meta.producer = t; },
     setCreator: (t) => { doc.meta.creator = t; },
@@ -52,7 +56,7 @@ function fakePdfLib() {
     save: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]),   // "%PDF"
   };
   return {
-    drawn, pages, doc,
+    drawn, pages, doc, images,
     lib: {
       PDFDocument: { create: async () => doc },
       StandardFonts: { Helvetica: 'reg', HelveticaBold: 'bold' },
@@ -228,6 +232,79 @@ await check('a style with more lines than a page holds carries on, headed and nu
   for (const l of many) assert.ok(said.includes(l.sku_snapshot), `${l.sku_snapshot} was lost`);
 });
 
+await check('the company logo is in the footer of every page', async () => {
+  const fake = fakePdfLib();
+  await renderPurchaseOrder(
+    { po: PO, factory: FACTORY, lines: LINES, identity: identity({ settings: { legal_name: 'Company A Inc.' } }),
+      logo: { kind: 'png', bytes: new Uint8Array([1, 2, 3]) } }, fake.lib);
+  const imgs = fake.drawn.filter((d) => d.kind === 'image');
+  assert.equal(fake.images.length, 1, 'embedded once, drawn many times');
+  assert.equal(imgs.length, fake.pages.length, 'every page carries it');
+  for (const d of imgs) {
+    assert.ok(d.x >= 40 - 0.01, 'inside the left margin');
+    assert.ok(d.y >= 0 && d.y + d.height <= 40, 'in the footer band, not over the content');
+  }
+  // The wording moved right to make room; nothing is printed on top of it.
+  const foot = fake.drawn.find((d) => d.kind === 'text' && d.s.startsWith('Company A Inc. Purchase Order'));
+  assert.ok(foot && foot.x > imgs[0].x + imgs[0].width, 'the footer wording sits after the logo');
+});
+
+await check('a JPEG logo embeds as a JPEG, and a broken one loses only itself', async () => {
+  const jpg = fakePdfLib();
+  await renderPurchaseOrder({ po: PO, factory: FACTORY, lines: LINES, identity: identity({}),
+    logo: { kind: 'jpg', bytes: new Uint8Array([9]) } }, jpg.lib);
+  assert.deepEqual(jpg.images.map((i) => i.kind), ['jpg']);
+
+  const broken = fakePdfLib();
+  broken.doc.embedPng = async () => { throw new Error('not a png'); };
+  const bytes = await renderPurchaseOrder({ po: PO, factory: FACTORY, lines: LINES, identity: identity({}),
+    logo: { kind: 'png', bytes: new Uint8Array([0]) } }, broken.lib);
+  assert.ok(bytes.length > 0, 'the purchase order still renders');
+  assert.equal(broken.drawn.filter((d) => d.kind === 'image').length, 0);
+});
+
+await check('nothing is drawn outside the page, on any page', async () => {
+  // "ensure all aligns within the borders" (Blake, 2026-12-01). Every piece of
+  // text, every rule and the logo must sit inside the sheet -- left of the
+  // right edge, right of the left edge, above the bottom.
+  const fake = fakePdfLib();
+  const long = Array.from({ length: 40 }, (_, i) => ({
+    title_snapshot: `An Unusually Long Product Title That Will Not Fit ${i}`,
+    sku_snapshot: `MLB-${i}XL-WS26GogglesTee(Brewers)-Mens-Extra-Long-Code`,
+    variant_title_snapshot: 'WOMENS 2XL', upc_snapshot: '794000209708', qty: 1000 + i,
+    product_type_snapshot: 'A Rather Long Product Type Name',
+    line_notes: 'A note long enough to need wrapping under the product title column.',
+  }));
+  await renderPurchaseOrder({
+    po: { ...PO, po_name: 'A-VERY-LONG-PURCHASE-ORDER-NAME-1150', notes: 'x '.repeat(200) },
+    factory: { factory_name: 'A Factory With A Very Long Registered Name Indeed S.A.S.' },
+    lines: long,
+    identity: identity({ settings: { legal_name: 'A Company With A Very Long Legal Name Incorporated',
+                                     address_line1: '11035 South West 11th Street, Building B, Suite 290',
+                                     city: 'Beaverton', region: 'OR', postal_code: '97005' } }),
+    logo: { kind: 'png', bytes: new Uint8Array([1]) },
+  }, fake.lib);
+
+  const [W, H] = [841.89, 595.28];
+  for (const d of fake.drawn) {
+    if (d.kind === 'text') {
+      const w = d.font.widthOfTextAtSize(d.s, d.size);
+      assert.ok(d.x >= 0 && d.x + w <= W + 0.5, `text runs off the page: "${d.s}" at x=${d.x} width=${w}`);
+      assert.ok(d.y >= 0 && d.y + d.size <= H, `text is off the page vertically: "${d.s}" at y=${d.y}`);
+    }
+    if (d.kind === 'line') {
+      for (const pt of [d.start, d.end]) {
+        assert.ok(pt.x >= 0 && pt.x <= W + 0.5, `a rule runs off the page at x=${pt.x}`);
+        assert.ok(pt.y >= 0 && pt.y <= H, `a rule runs off the page at y=${pt.y}`);
+      }
+    }
+    if (d.kind === 'image') {
+      assert.ok(d.x >= 0 && d.x + d.width <= W, 'the logo runs off the page');
+      assert.ok(d.y >= 0 && d.y + d.height <= H, 'the logo runs off the page vertically');
+    }
+  }
+});
+
 // ── the handler ───────────────────────────────────────────────────────────
 const ENV = {
   SUPABASE_URL: 'https://db.example.test',
@@ -388,6 +465,42 @@ await check('a filename cannot be smuggled through the PO name', async () => {
   const cd = res.headers.get('content-disposition');
   assert.ok(/^attachment; filename="[A-Za-z0-9._-]+\.pdf"$/.test(cd), `unsafe filename: ${cd}`);
   assert.ok(!cd.includes('/') && !cd.includes('"; '), `unsafe filename: ${cd}`);
+});
+
+
+await check('the logo is fetched only from this project\'s own public storage', async () => {
+  const seen = [];
+  const img = (type) => async (u) => {
+    seen.push(String(u));
+    return { ok: true, status: 200, headers: new Map([['content-type', type]]),
+             arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+  };
+  // Headers in Deno are a Headers object; a Map answers .get the same way.
+  const ours = `${ENV.SUPABASE_URL}/storage/v1/object/public/company-logos/co/logo.webp`;
+
+  const got = await fetchCompanyLogo(img('image/jpeg'), ENV, ours);
+  assert.equal(got.kind, 'jpg');
+  assert.ok(seen[0].includes('/storage/v1/render/image/public/company-logos/co/logo.webp'),
+    'it goes through the render endpoint, which caps the pixels and hands back PNG or JPEG');
+
+  // A URL out of a database row must not become a request to anywhere.
+  for (const bad of ['https://evil.test/logo.png',
+                     // the same PATH on another host: the origin is the check, not the shape
+                     'https://evil.test/storage/v1/object/public/company-logos/co/logo.png',
+                     `${ENV.SUPABASE_URL}/rest/v1/profiles?select=*`,
+                     `${ENV.SUPABASE_URL}/storage/v1/object/sign/private/x.png`, '', null, 'not a url']) {
+    seen.length = 0;
+    assert.equal(await fetchCompanyLogo(img('image/png'), ENV, bad), null, `fetched ${bad}`);
+    assert.equal(seen.length, 0, `it reached out for ${bad}`);
+  }
+
+  // Not an image, or too big, is no logo -- never a failed document.
+  assert.equal(await fetchCompanyLogo(img('text/html'), ENV, ours), null);
+  const huge = async () => ({ ok: true, status: 200, headers: new Map([['content-type', 'image/png']]),
+                              arrayBuffer: async () => new Uint8Array(3 * 1024 * 1024).buffer });
+  assert.equal(await fetchCompanyLogo(huge, ENV, ours), null);
+  const dead = async () => { throw new Error('offline'); };
+  assert.equal(await fetchCompanyLogo(dead, ENV, ours), null);
 });
 
 console.log(`\n${passed} checks passed`);

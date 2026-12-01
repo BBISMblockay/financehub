@@ -171,7 +171,7 @@ const COLS = [
 ];
 
 /**
- * @param {object} data   { po, factory, lines, identity }
+ * @param {object} data   { po, factory, lines, identity, logo }
  * @param {object} pdfLib { PDFDocument, StandardFonts, rgb }
  * @returns {Promise<Uint8Array>}
  */
@@ -396,12 +396,36 @@ export async function renderPurchaseOrder(data, pdfLib) {
   }
 
   // ── footer on every page ────────────────────────────────────────────────
+  // The company's own logo sits at the left of it, ahead of the wording, on
+  // every page (Blake, 2026-12-01: "add logo from workspace settings in
+  // footer"). It is whatever that workspace uploaded in Workspace Settings --
+  // no logo, or one the renderer cannot embed, simply leaves the wording
+  // where it already was.
+  const LOGO_H = 20;
+  let logo = null;
+  if (data.logo && data.logo.bytes && data.logo.bytes.length) {
+    try {
+      const img = data.logo.kind === 'jpg' ? await doc.embedJpg(data.logo.bytes) : await doc.embedPng(data.logo.bytes);
+      const scale = LOGO_H / (img.height || LOGO_H);
+      const w = Math.min((img.width || LOGO_H) * scale, 110);
+      logo = { img, w, h: LOGO_H };
+    } catch {
+      logo = null;     // a logo that will not embed is not worth losing the PO over
+    }
+  }
+
   const pages = doc.getPages();
   const poName = clean(po.po_name);
   pages.forEach((p, i) => {
     p.drawLine({ start: { x: M, y: M - 12 }, end: { x: A4.w - M, y: M - 12 }, thickness: 0.75, color: rgb(...RULE) });
+    let lx = M;
+    if (logo) {
+      p.drawImage(logo.img, { x: M, y: M - 30, width: logo.w, height: logo.h });
+      lx += logo.w + 10;
+    }
     const left = i === 0 ? clean(id.footer) : poName;
-    if (left) p.drawText(fit(reg, left, 8, inner * 0.6), { x: M, y: M - 24, size: 8, font: reg, color: rgb(...MUTED) });
+    const room = A4.w - M - lx - inner * 0.35;
+    if (left && room > 40) p.drawText(fit(reg, left, 8, room), { x: lx, y: M - 24, size: 8, font: reg, color: rgb(...MUTED) });
     const label = i === 0 ? poName : `${poName} · Page ${i + 1}`;
     if (label) {
       const lw = reg.widthOfTextAtSize(label, 8);

@@ -1295,9 +1295,9 @@
        file printed here and the file attached to the email are the same
        bytes. The purchase order is read with the person's own session, so RLS
        decides what comes back. */
-    async function generateVendorPdf(){ if(!state.currentPO?.id){ alert('Save and open a PO first.'); return; }
+    async function generateVendorPdf(win){ if(!state.currentPO?.id){ alert('Save and open a PO first.'); win?.close(); return; }
       const missing=state.identity?state.identity.missing:['company name','ship-to address','buyer contact'];
-      if(missing.length && !confirm(`This purchase order is missing: ${missing.join(', ')}. Set them in Workspace Settings → Company. Generate the PDF anyway?`)) return;
+      if(missing.length && !confirm(`This purchase order is missing: ${missing.join(', ')}. Set them in Workspace Settings → Company. Generate the PDF anyway?`)){ win?.close(); return; }
       const cfg=window.__SILO_CONFIG__||{};
       const base=String(cfg.SUPABASE_URL||cfg.supabaseUrl||'').replace(/\/$/,'');
       if(!base) throw new Error('Missing Supabase config');
@@ -1316,16 +1316,22 @@
         // window, and people relied on the print dialog there -- orientation
         // above all (Chris Clements, 2026-12-01: "i cant switch orientation
         // anymore which was a great feature"). A PDF in a tab keeps that: the
-        // viewer prints, saves and switches orientation. A blocked pop-up
-        // falls back to the download, so the button always produces the file.
-        const win=window.open(url,'_blank');
-        if(!win){
+        // viewer prints, saves and switches orientation.
+        //
+        // The tab was opened by the CLICK (see the listener below) and is
+        // only pointed at the file here. Opening it after these awaits is
+        // what a pop-up blocker refuses: by then the click's user activation
+        // may be gone, and the person would silently get a download instead
+        // of the print dialog this exists to give back. If the tab was
+        // blocked anyway, the file still arrives as a download.
+        if(win && !win.closed) win.location=url; else {
           const a=document.createElement('a');
           a.href=url; a.download=`${String(state.currentPO.po_name||'purchase-order').replace(/[^A-Za-z0-9._-]+/g,'-')}.pdf`;
           document.body.appendChild(a); a.click(); a.remove();
         }
         setTimeout(()=>URL.revokeObjectURL(url),60000);
-      } finally { el.btnGeneratePdf.disabled=false; el.btnGeneratePdf.textContent=prev; }
+      } catch(err){ win?.close(); throw err; }
+      finally { el.btnGeneratePdf.disabled=false; el.btnGeneratePdf.textContent=prev; }
     }
 
     document.getElementById('btnTogglePoDrawer')?.addEventListener('click',()=>{
@@ -1344,7 +1350,11 @@
     el.btnNewPO.addEventListener('click',()=>{ resetEditorForNew(); setPoDrawerOpen(false); });
     el.btnToggleHeader.addEventListener('click',()=>{ headerCard.classList.contains('po-header-card--collapsed') ? expandHeader() : collapseHeader(); });
     el.btnSaveHeader.addEventListener('click',async()=>{ try{ await saveHeader(); }catch(e){ console.error(e); alert(e.message||'Save failed'); } });
-    el.btnGeneratePdf.addEventListener('click',async()=>{ try{ await generateVendorPdf(); }catch(e){ console.error(e); alert(e.message||'PDF generation failed'); } });
+    // The blank tab is opened HERE, synchronously, while the click still
+    // carries user activation; generateVendorPdf points it at the PDF once it
+    // has one. A tab opened after the await is the one a blocker refuses.
+    el.btnGeneratePdf.addEventListener('click',async()=>{ const win=window.open('','_blank');
+      try{ await generateVendorPdf(win); }catch(e){ console.error(e); alert(e.message||'PDF generation failed'); } });
     el.btnDuplicatePO.addEventListener('click',async()=>{ try{ await duplicateCurrentPO(); }catch(e){ console.error(e); alert(e.message||'Duplicate failed'); } });
     el.btnAddCatalogLine.addEventListener('click',async()=>{ modalOpen(el.catalogModal); try{ await searchCatalog(); }catch(e){ console.error(e); alert(e.message||'Catalog load failed'); } });
     el.btnBulkSku.addEventListener('click',()=>{ el.bulkSkuResult.textContent=''; modalOpen(el.bulkSkuModal); });

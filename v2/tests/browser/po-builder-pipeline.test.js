@@ -189,9 +189,17 @@ const status = (page) => page.$eval('#poStatus', (el) => el.textContent);
     await page.waitForFunction(() => (window.__EDGE_CALLS__ || []).length > 0, null, { timeout: 8000 });
     const pdfCall = (await page.evaluate(() => window.__EDGE_CALLS__))[0];
     const opened = await popped.catch(() => null);
+    // The tab is opened blank on the click (a tab opened after the awaits is
+    // what a pop-up blocker refuses) and pointed at the file once it is
+    // built, so its URL becomes a blob: one a moment later.
+    let openedUrl = (opened && opened.url()) || '';
+    for (let i = 0; i < 40 && !/^blob:/.test(openedUrl); i += 1) {
+      await page.waitForTimeout(100);
+      openedUrl = (opened && opened.url()) || '';
+    }
     R.test('the PDF OPENS, so the print dialog is still there to switch orientation', () => {
       R.ok('a tab was opened with the document', !!opened, 'nothing opened');
-      R.ok('and it is the file just built', /^blob:/.test((opened && opened.url()) || ''), opened && opened.url());
+      R.ok('and it is the file just built', /^blob:/.test(openedUrl), openedUrl);
     });
     if (opened) await opened.close();
     R.test('the PDF button asks po-document for THIS PO, with the caller\'s own session', () => {
