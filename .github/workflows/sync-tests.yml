@@ -1498,6 +1498,13 @@ jobs:
       - name: Report email deliver core
         run: node scripts/tests/report-email-deliver.test.mjs
 
+      # The runner itself: select due -> claim -> deliver -> retry or reset.
+      # Separate from the core suite because what lost December 2026's send
+      # was not the cadence arithmetic but the WIRING -- a failed delivery
+      # kept the slot its claim had already advanced, and nothing retried it.
+      - name: Report email runner retries a failed send
+        run: node --test scripts/tests/report-email-sync-runner.test.mjs
+
       # Affiliate Studio, no database: order discount codes and refunds from
       # the Shopify sync (and its pinned copy in ad-platform-sync-run), native
       # discovery, the two edge functions, and the page logic. Each suite

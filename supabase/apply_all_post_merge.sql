@@ -20090,4 +20090,8 @@ $c$select (select count(*) from v_po_header_summary
 -- CREATE TRIGGER is where EXECUTE is checked, so revoking does not disturb
 -- the live triggers.
 \i migrations/20261202003000_notification_bell_trigger_grants.sql
+-- 20261202190000: a failed scheduled send retries instead of forfeiting the
+-- slot its claim advanced, and shopify_orders gains the tag index a
+-- tag-filtered report needs to stay inside the 8s `authenticated` allows.
+\i migrations/20261202190000_report_email_retry_and_tag_index.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
