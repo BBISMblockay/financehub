@@ -41,7 +41,26 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     // (it looks the day's order ids up there by id, which is what makes it fast), so it has to be
     // recognised BEFORE the journey read. It answers in chunks of up to 2000 entries, not rows.
     :String(args&&args.query||'').includes('jsonb_array_elements(d.ledger)')?(window.emptyFixture?[]:[{chunk:0,rows:fixture.rows}])
-    :/shopify_attribution_orders/.test(args&&args.query||'')?fixture.records.map(r=>({company_entity_id:r.company_entity_id,connection_id:r.connection_id,order_id:r.order_id,order_evidence:r.evidence.order,own_hosts:r.evidence.own_hosts,fetched_at:window.staleFixture?'changed':r.fetched_at}))
+    // The journey read answers with ONE row: the five fields classify() reads, once per distinct
+    // combination, plus one compact entry per order referring to them by index.
+    :/shopify_attribution_orders/.test(args&&args.query||'')?[(()=>{
+      const PREFIX='gid://shopify/CustomerVisit/',combinations=[],hostsets=[];
+      const originRe=new RegExp('^[a-zA-Z]+://[^/?#]+');
+      const origin=u=>{const m=originRe.exec(String(u==null?'':u));return m?m[0]:null;};
+      const index=(list,value)=>{const key=JSON.stringify(value);const at=list.findIndex(x=>JSON.stringify(x)===key);if(at>=0)return at;list.push(value);return list.length-1;};
+      const orders=fixture.records.map(r=>{
+       const order=r.evidence.order,j=order.customerJourneySummary;
+       const hosts=index(hostsets,r.evidence.own_hosts||[]);
+       const seen=new Map();
+       [j&&j.firstVisit,...((j&&j.moments&&j.moments.nodes)||[]),j&&j.lastVisit].forEach((v,i)=>{if(v&&v.id)seen.set(v.id,{v,i});});
+       const visits=[...seen.values()].sort((a,b)=>a.i-b.i).map(({v})=>[String(v.id).indexOf(PREFIX)===0?String(v.id).slice(PREFIX.length):v.id,Date.parse(v.occurredAt),
+         index(combinations,[v.source==null?null:v.source,v.sourceType==null?null:v.sourceType,(v.utmParameters||{}).source==null?null:v.utmParameters.source,(v.utmParameters||{}).medium==null?null:v.utmParameters.medium,origin(v.referrerUrl)])]);
+       const summary=j&&typeof j==='object'?[j.ready,(j.moments&&j.moments.pageInfo)||null,visits]:(j==null?null:j);
+       return [r.order_id,window.staleFixture?'changed':r.fetched_at,order.id,Date.parse(order.createdAt),hosts,summary];
+      });
+      const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
+      return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
+    })()]
     :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()}),from(table){const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(resolve){
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});

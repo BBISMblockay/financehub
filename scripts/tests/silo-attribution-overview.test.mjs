@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {allocate} from '../../v2/silo-attribution-model.js';
-import {analyzeJourneys,observedJourney,splitCents,touchWeights,loadJourneyRecords} from '../../v2/silo-attribution-overview.js';
+import {allocate,classify} from '../../v2/silo-attribution-model.js';
+import {analyzeJourneys,observedJourney,splitCents,touchWeights,loadJourneyRecords,decodeJourneys} from '../../v2/silo-attribution-overview.js';
 import {channelTeamwork,findings,pathRevenue} from '../../v2/silo-attribution-together.js';
 import {renderPathSpotlight,spotlightStage} from '../../v2/silo-attribution-journey-spotlight.js';
 const company='00000000-0000-0000-0000-000000000001',store='00000000-0000-0000-0000-000000000002';
@@ -56,19 +56,45 @@ test('historical catalog labels must reconcile before changing credit rules',()=
   row.allocation.assisting_channels=['Meta Ads','Historically mapped provider'];
   assert.equal(analyzeJourneys(report,[record]).exclusions[0].reason,'Historical channel mapping unavailable');
 });
-// The server returns the journey already projected to the fields the rollup reads, so the loader
-// rebuilds the `evidence` shape the rest of the module expects.
-const served=record=>({company_entity_id:record.company_entity_id,connection_id:record.connection_id,order_id:record.order_id,order_evidence:record.evidence.order,own_hosts:record.evidence.own_hosts,fetched_at:record.fetched_at});
+// The server no longer sends Shopify's visit objects: it sends the five fields classify() reads,
+// once per DISTINCT combination, and each visit refers to one by index. `encode` below is that
+// encoding done in JS, so these tests drive the real decoder; the same encoding done in SQL is
+// checked against the real tables in scripts/tests/shopify-attribution-database.test.mjs.
+const PREFIX='gid://shopify/CustomerVisit/';
+const origin=url=>{const m=/^[a-zA-Z]+:\/\/[^/?#]+/.exec(String(url??''));return m?m[0]:null;};
+const combinationOf=v=>[v.source??null,v.sourceType??null,v.utmParameters?.source??null,v.utmParameters?.medium??null,origin(v.referrerUrl)];
+function encode(records){
+  const combinations=[],hostsets=[],index=(list,value)=>{
+    const key=JSON.stringify(value),at=list.findIndex(x=>JSON.stringify(x)===key);
+    if(at>=0)return at;list.push(value);return list.length-1;
+  };
+  const orders=records.map(r=>{
+    const order=r.evidence.order,j=order.customerJourneySummary;
+    const hosts=index(hostsets,r.evidence.own_hosts||[]);
+    // firstVisit || nodes || lastVisit, deduped by id keeping the LAST copy, in `seen` order.
+    const seen=new Map();
+    [j?.firstVisit,...(j?.moments?.nodes||[]),j?.lastVisit].forEach((v,i)=>{
+      if(v?.id&&(!v.__typename||v.__typename==='CustomerVisit'))seen.set(v.id,{v,i});
+    });
+    const visits=[...seen.values()].sort((a,b)=>a.i-b.i)
+      .map(({v})=>[v.id.startsWith(PREFIX)?v.id.slice(PREFIX.length):v.id,Date.parse(v.occurredAt),index(combinations,combinationOf(v))]);
+    const summary=j&&typeof j==='object'?[j.ready,j.moments?.pageInfo??null,visits]:(j??null);
+    return [r.order_id,r.fetched_at,order.id,Date.parse(order.createdAt),hosts,summary];
+  });
+  // The shared visit-id prefix is sent once, and only when every id carries it.
+  const prefixed=records.every(r=>(r.evidence.order.customerJourneySummary?.moments?.nodes||[]).every(v=>String(v.id).startsWith(PREFIX)));
+  return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
+}
 function journeyDb(records,calls,track={inFlight:0,peak:0}){
   const byId=new Map(records.map(r=>[r.order_id,r]));
   return {track,rpc(name,args){
     assert.equal(name,'chat_run_readonly_query');
     assert.equal(args.p_offset,0);
-    const ids=[...args.query.matchAll(/'(\d+)'(?=[,)])/g)].map(m=>m[1]);
+    const ids=[...args.query.matchAll(/'(\d+)'(?=[,\]])/g)].map(m=>m[1]);
     calls.push({...args,ids});
     track.inFlight++;track.peak=Math.max(track.peak,track.inFlight);
     // Resolve on a later tick so overlapping requests are observable.
-    return new Promise(resolve=>setTimeout(()=>{track.inFlight--;resolve({data:ids.map(id=>byId.get(id)).filter(Boolean).map(served)});},0));
+    return new Promise(resolve=>setTimeout(()=>{track.inFlight--;resolve({data:[encode(ids.map(id=>byId.get(id)).filter(Boolean))]});},0));
   }};
 }
 test('loader enforces tenant/store scope and asks only for the fields the rollup reads',async()=>{
@@ -78,24 +104,135 @@ test('loader enforces tenant/store scope and asks only for the fields the rollup
   assert.equal(loaded.length,1);
   const [{query}]=calls;
   assert.ok(query.includes(`'${company}'::uuid`)&&query.includes(`'${store}'::uuid`),'both scope predicates must be in the query');
-  // The whole order object is 1.7KB an order after the allocations are gone; the model reads one
-  // order field, three journey fields and seven of each visit.
-  for(const field of ['id','occurredAt','source','sourceType','referrerUrl','landingPage','utmParameters'])
-    assert.ok(query.includes(`'${field}',n->'${field}'`),`visit field ${field} is read by classify() and must be projected`);
-  for(const field of ['ready','pageInfo','createdAt'])assert.ok(query.includes(field),`${field} is read by observedJourney() and must be projected`);
+  // The five fields classify() reads, and the two the chronology and identity checks read. A
+  // field classify() reads that is NOT here would be sent as null and silently change every
+  // channel, which is what the Proxy test below exists to catch.
+  for(const field of ["n->'source'","n->'sourceType'","n->'utmParameters'->'source'","n->'utmParameters'->'medium'","n->>'referrerUrl'"])
+    assert.ok(query.includes(field),`visit field ${field} is read by classify() and must be sent`);
+  for(const field of ["n->>'id'","n->>'occurredAt'"])assert.ok(query.includes(field),`${field} is read by observedJourney() and must be sent`);
+  for(const field of ['ready','pageInfo','createdAt'])assert.ok(query.includes(field),`${field} is read by observedJourney() and must be sent`);
+  // And NOT the fields only the drilldown reads, which were four fifths of the old payload.
+  for(const unread of ["'landingPage'","'campaign'","'content'","'term'"])assert.ok(!query.includes(unread),`${unread} is read only by the drilldown and must not be sent`);
   assert.ok(!/e\.evidence(?!\s*->)/.test(query),'the whole evidence blob must not be requested, only keys of it');
-  assert.ok(query.includes("distinct on (n->>'id')"),'firstVisit and lastVisit repeat two of the nodes');
+  assert.ok(query.includes("distinct on (touched.order_id, n->>'id')"),'firstVisit and lastVisit repeat two of the nodes');
   assert.ok(query.includes("'__typename'='CustomerVisit'"),'a moment that is not a visit must be dropped');
-  // Rebuilt into the shape analyzeJourneys reads, so the rollup is unchanged.
-  assert.deepEqual(loaded[0].evidence.order,record.evidence.order);
-  assert.deepEqual(loaded[0].evidence.own_hosts,record.evidence.own_hosts);
+  assert.ok(/as materialized/.test(query),'the id set must be materialised so the orders side is a pkey lookup');
+  // The decoded journey must roll up to exactly what the whole stored evidence rolls up to.
+  const base={orders:[row],net:row.net_cents,total:row.total_cents,currency:'USD'};
+  const decoded=analyzeJourneys(base,loaded),whole=analyzeJourneys(base,[record]);
+  assert.deepEqual(decoded.paths,whole.paths);assert.deepEqual(decoded.roles,whole.roles);
+  assert.deepEqual(decoded.exclusions,whole.exclusions);assert.equal(decoded.eligible,whole.eligible);
+  for(const model of Object.keys(whole.models))assert.deepEqual([...decoded.models[model]],[...whole.models[model]]);
+  assert.deepEqual([...decoded.journeys.values()],[...whole.journeys.values()]);
   assert.equal(loaded[0].fetched_at,record.fetched_at);
-  assert.deepEqual(analyzeJourneys({orders:[row],net:row.net_cents,total:row.total_cents,currency:'USD'},loaded).paths,analyzeJourneys({orders:[row],net:row.net_cents,total:row.total_cents,currency:'USD'},[record]).paths);
+  assert.equal(loaded[0].evidence.order.id,record.evidence.order.id);
+  assert.deepEqual(loaded[0].evidence.own_hosts,record.evidence.own_hosts);
   await assert.rejects(loadJourneyRecords(db,'other',store,[row]),/scope/);
   // Order ids reach the query as literals, so anything but digits is refused before it gets there.
   await assert.rejects(loadJourneyRecords(db,company,store,[{...row,order_id:"1' or '1"}]),/Unexpected order identifier/);
-  // A response at the engine's 1000-row page cap would be a truncated page, not an answer.
-  await assert.rejects(loadJourneyRecords({rpc:()=>Promise.resolve({data:Array.from({length:2},()=>served(record))})},company,store,[row]),/Unexpected journey response/);
+  // One row of dictionaries and orders is the whole answer; anything else is a shape change.
+  for(const data of [[],[encode([record]),encode([record])],[{combinations:[],hostsets:[],orders:'x'}]])
+    await assert.rejects(loadJourneyRecords({rpc:()=>Promise.resolve({data})},company,store,[row]),/Unexpected journey response/);
+  // An order the request did not ask for is never folded into the rollup.
+  const other={...record,order_id:'999'};
+  await assert.rejects(loadJourneyRecords({rpc:()=>Promise.resolve({data:[encode([other])]})},company,store,[row]),/scope mismatch/);
+});
+// THE GUARD on the whole scheme: the request sends five fields per visit because classify()
+// reads five. If it starts reading a sixth, the decoded visit would carry `undefined` for it and
+// every channel could change without a single test failing. So classify() is run against a visit
+// whose every property access is recorded, and anything outside the sent set fails here by name.
+test('classify() reads only the visit fields the journey request sends',()=>{
+  const sent=new Set(['source','sourceType','utmParameters','referrerUrl','id','occurredAt']);
+  const read=new Set();
+  const watch=obj=>new Proxy(obj,{get(target,key){if(typeof key==='string')read.add(key);return target[key];}});
+  const visits=[
+    {id:'v1',occurredAt:'2026-09-10T10:00:00Z',utmParameters:{source:'facebook',medium:'paid',campaign:'c',content:'ad',term:'t'},source:'facebook',sourceType:'UNKNOWN',referrerUrl:'https://l.facebook.com/x?y=1',landingPage:'https://store.test/a?utm_source=facebook'},
+    {id:'v2',occurredAt:'2026-09-11T10:00:00Z',utmParameters:{},source:'direct',sourceType:'SEO',referrerUrl:null,landingPage:'https://store.test/b'},
+    {id:'v3',occurredAt:'2026-09-12T10:00:00Z',source:'',sourceType:'NEWSLETTER',referrerUrl:'https://mail.google.com/',landingPage:'/c'},
+    {id:'v4',occurredAt:'2026-09-13T10:00:00Z',utmParameters:{source:'klaviyo',medium:'email'},referrerUrl:'https://store.test/d'},
+  ];
+  for(const v of visits)classify(watch(v),{ownHosts:['store.test']});
+  const extra=[...read].filter(k=>!sent.has(k));
+  assert.deepEqual(extra,[],`classify() reads ${extra.join(', ')}, which the journey request does not send`);
+  // utmParameters' own keys, the same way. `source` and `medium` are the two the request sends;
+  // `campaign`, `content` and `term` are read only into classify()'s RETURN value, which this
+  // path never looks at (observedJourney reads `channel` and `reason` alone) -- so they are
+  // allowed to be read and are not sent. A key outside both sets is new, and has to be decided
+  // on rather than silently dropped, which is why this list is exhaustive and not a prefix test.
+  const utmKnown=new Set(['source','medium','campaign','content','term']);
+  const utmRead=new Set();
+  for(const v of visits)classify({...v,utmParameters:new Proxy(v.utmParameters||{},{get(t,k){if(typeof k==='string')utmRead.add(k);return t[k];}})},{ownHosts:[]});
+  const newUtm=[...utmRead].filter(k=>!utmKnown.has(k));
+  assert.deepEqual(newUtm,[],`classify() reads UTM ${newUtm.join(', ')}, which the journey request does not send`);
+  // The property that actually matters: the slim visit must classify exactly as the whole one.
+  for(const v of visits){
+    const slim={id:v.id,occurredAt:v.occurredAt,source:v.source??null,sourceType:v.sourceType??null,
+      utmParameters:{source:v.utmParameters?.source??null,medium:v.utmParameters?.medium??null},referrerUrl:origin(v.referrerUrl)};
+    for(const hosts of [[],['store.test'],['shop.test']]){
+      const a=classify(slim,{ownHosts:hosts}),b=classify(v,{ownHosts:hosts});
+      assert.equal(a.channel,b.channel,`slim visit ${v.id} changed channel with hosts ${hosts}`);
+      assert.equal(a.reason,b.reason,`slim visit ${v.id} changed reason with hosts ${hosts}`);
+    }
+  }
+  // And the cached classification the decoder attaches is the same call, not an approximation:
+  // every visit of every combination must classify exactly as classify() does on its own.
+  const {row,record}=fixture();
+  const mixed={...record,evidence:{...record.evidence,order:{...record.evidence.order,
+    customerJourneySummary:{...record.evidence.order.customerJourneySummary,moments:{pageInfo:{hasNextPage:false},nodes:visits}}}}};
+  const payload=encode([mixed]);
+  const decoded=decodeJourneys(payload,company,store);
+  for(const v of decoded[0].evidence.order.customerJourneySummary.moments.nodes){
+    const direct=classify(v,{ownHosts:record.evidence.own_hosts});
+    assert.equal(v.__classified.channel,direct.channel,`cached channel for ${v.id}`);
+    assert.equal(v.__classified.reason,direct.reason,`cached reason for ${v.id}`);
+  }
+  // The referrer is sent cut to its origin; the HOST is all classify() keeps of it (`domain()` is
+  // `new URL(...).hostname`), so cutting must never change a host. These shapes are not invented:
+  // they are every unusual referrer among the 15,623 distinct ones stored for the largest store
+  // on production (2026-12-02) -- two with no scheme and two with a port -- plus the cases that
+  // would break a naive cut: userinfo, a wrapped URL in the query, a mixed-case host, no path at
+  // all, and a backslash separator.
+  const shapes=['/null','null/','http://192.168.1.249:8880/','http://23.227.38.74:6080/',
+    'https://user:pass@host.test/x?y','https://l.facebook.com/l.php?u=http%3A%2F%2Fevil.test',
+    'https://HOST.TEST/x','https://host.test','https://host.test\\weird','',null];
+  const host=value=>{try{return new URL(value).hostname.toLowerCase();}catch{return '';}};
+  for(const url of shapes)assert.equal(host(origin(url)),host(url),`cutting ${url} to its origin changed its host`);
+  // own_hosts is part of the classification, so it must be part of what the cache is keyed on:
+  // the SAME combination classifies as an internal referral for a store that owns that host and
+  // as a referral for one that does not. Two orders, two host sets, one combination.
+  const sameVisit=i=>({id:'c'+i,occurredAt:'2026-09-11T10:00:00Z',source:'',sourceType:null,referrerUrl:'https://owned.test/x',utmParameters:{source:'',medium:''}});
+  const withHosts=(id,hosts,i)=>({...record,order_id:id,evidence:{order:{...record.evidence.order,id:'gid://shopify/Order/'+id,
+    customerJourneySummary:{ready:true,moments:{pageInfo:{hasNextPage:false},nodes:[sameVisit(i)]}}},own_hosts:hosts}});
+  const pair=[withHosts('11',['owned.test'],1),withHosts('12',[],1)];
+  const two=decodeJourneys(encode(pair),company,store);
+  assert.equal(new Set(encode(pair).combinations.map(c=>JSON.stringify(c))).size,1,'the two orders must share one combination for this to prove anything');
+  for(const r of two){
+    const v=r.evidence.order.customerJourneySummary.moments.nodes[0];
+    const direct=classify(v,{ownHosts:r.evidence.own_hosts});
+    assert.equal(v.__classified.channel,direct.channel,`cached channel for own_hosts ${JSON.stringify(r.evidence.own_hosts)}`);
+    assert.equal(v.__classified.reason,direct.reason,`cached reason for own_hosts ${JSON.stringify(r.evidence.own_hosts)}`);
+  }
+  assert.notEqual(two[0].evidence.order.customerJourneySummary.moments.nodes[0].__classified.channel,
+                  two[1].evidence.order.customerJourneySummary.moments.nodes[0].__classified.channel,
+                  'the two host sets must disagree, or the cache key is untested');
+  // Shopify's ids arrive with the shared prefix stripped and must come back whole: every id
+  // comparison against the allocation, and journeyVisits()'s localeCompare tie-break, use them.
+  const gid=n=>'gid://shopify/CustomerVisit/'+n;
+  const prefixed={...record,order_id:'13',evidence:{order:{...record.evidence.order,id:'gid://shopify/Order/13',
+    customerJourneySummary:{ready:true,moments:{pageInfo:{hasNextPage:false},nodes:[
+      {id:gid('900'),occurredAt:'2026-09-10T10:00:00Z',utmParameters:{source:'facebook',medium:'paid'}},
+      {id:gid('901'),occurredAt:'2026-09-11T10:00:00Z',utmParameters:{source:'redo',medium:'sms'}}]}}},own_hosts:[]}};
+  const encoded=encode([prefixed]);
+  assert.equal(encoded.visit_id_prefix,'gid://shopify/CustomerVisit/');
+  assert.deepEqual(encoded.orders[0][5][2].map(v=>v[0]),['900','901'],'the prefix must be sent once, not per visit');
+  assert.deepEqual(decodeJourneys(encoded,company,store)[0].evidence.order.customerJourneySummary.moments.nodes.map(v=>v.id),[gid('900'),gid('901')]);
+
+  for(const v of visits)for(const url of shapes){
+    const whole={...v,referrerUrl:url},cut={...v,referrerUrl:origin(url)};
+    assert.equal(classify(cut,{ownHosts:['store.test']}).channel,classify(whole,{ownHosts:['store.test']}).channel,`cutting ${url} changed the channel`);
+    assert.equal(classify(cut,{ownHosts:['host.test']}).reason,classify(whole,{ownHosts:['host.test']}).reason,`cutting ${url} changed the reason`);
+  }
+  assert.ok(row);
 });
 test('path spotlight labels first visit and last click',()=>{
   const {report,record}=fixture(),analysis=analyzeJourneys(report,[record]);
@@ -109,14 +246,14 @@ test('batches run several at a time and return every order exactly once',async()
   const {row,record}=fixture(),calls=[];
   // Eight batches, so the six-request ceiling is actually crossed: five would overlap fully
   // and prove nothing about the bound.
-  const orders=Array.from({length:4000},(_,i)=>({...row,order_id:String(100000+i)}));
+  const orders=Array.from({length:16000},(_,i)=>({...row,order_id:String(100000+i)}));
   const records=orders.map(o=>({...record,order_id:o.order_id}));
   const db=journeyDb(records,calls);
   const loaded=await loadJourneyRecords(db,company,store,orders);
-  assert.equal(loaded.length,4000);
-  assert.equal(new Set(loaded.map(r=>r.order_id)).size,4000);
-  assert.equal(calls.length,8,'4000 orders in batches of 500');
-  assert.ok(calls.every(c=>c.ids.length<=500));
+  assert.equal(loaded.length,16000);
+  assert.equal(new Set(loaded.map(r=>r.order_id)).size,16000);
+  assert.equal(calls.length,8,'16,000 orders in batches of 2,000');
+  assert.ok(calls.every(c=>c.ids.length<=2000));
   // Sequential batches were the whole cost for a 30-day store: ~95 round trips end to end.
   assert.ok(db.track.peak>1,'batches must overlap');
   assert.ok(db.track.peak<=6,'and must not all be fired at once');
