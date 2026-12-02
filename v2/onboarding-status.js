@@ -663,6 +663,13 @@
    *    already declares.
    */
   var MEASURE_RANK = { currency: 3, count: 2, number: 1 };
+  /* onboarding_first_dashboard refuses an array of more than six widgets
+     ("between one and six widgets are required", in
+     20261201233000_onboarding_sessions.sql). A richer report could otherwise
+     be PLANNED at seven or eight tiles, promised on screen, and then fail at
+     the create with no board -- so the cap belongs here, before the promise.
+     What is dropped is decided by rank, not by position. */
+  var MAX_WIDGETS = 6;
   function planFirstDashboard(report) {
     var meta = (report && report.columns_metadata) || {};
     var keys = Object.keys(meta);
@@ -679,11 +686,18 @@
     }
 
     var primary = measures[0];
-    var widgets = [];
+    /* `rank` is what survives the cap: the headline number, the trend, one
+       breakdown and the rows themselves come before a second headline, and a
+       second breakdown is the first thing to go. `order` is how the board
+       reads once the cap has been applied. */
+    var picks = [];
+    var add = function (rank, order, w) { picks.push({ rank: rank, order: order, w: w }); };
+    var KPI_RANK = [1, 5, 6, 8];
+
     // One KPI per measure, up to four: four fills the 12-column row exactly,
     // and a fifth headline number stops being a headline.
-    measures.slice(0, 4).forEach(function (m) {
-      widgets.push({
+    measures.slice(0, 4).forEach(function (m, i) {
+      add(KPI_RANK[i], 10 + i, {
         title: label(m), visual_type: 'kpi', query_index: 0,
         visual_config: { y_field: m, aggregate: 'sum' }, layout: { w: 3, h: 2 },
       });
@@ -691,37 +705,35 @@
     if (dateCol) {
       // Up to two measures on the trend: one line is a shape, two is a
       // comparison, and more is a tangle nobody reads.
-      var series = measures.slice(0, 2);
-      widgets.push({
+      add(2, 20, {
         title: label(primary) + ' by day', visual_type: 'line', query_index: 0,
         visual_config: {
-          x_field: dateCol, y_field: primary, measures: series,
+          x_field: dateCol, y_field: primary, measures: measures.slice(0, 2),
           sort: 'x_asc', limit: 0, aggregate: 'sum',
         },
         layout: { w: 12, h: 4 },
       });
     }
-    if (dims.length) {
-      widgets.push({
-        title: label(primary) + ' by ' + label(dims[0]), visual_type: 'bar', query_index: 0,
-        visual_config: { x_field: dims[0], y_field: primary, sort: 'desc', limit: 10, aggregate: 'sum' },
+    dims.slice(0, 2).forEach(function (d, i) {
+      add(i === 0 ? 3 : 7, 30 + i, {
+        title: label(primary) + ' by ' + label(d), visual_type: 'bar', query_index: 0,
+        visual_config: { x_field: d, y_field: primary, sort: 'desc', limit: 10, aggregate: 'sum' },
         layout: { w: dims.length > 1 ? 6 : 12, h: 4 },
       });
-    }
-    if (dims.length > 1) {
-      widgets.push({
-        title: label(primary) + ' by ' + label(dims[1]), visual_type: 'bar', query_index: 0,
-        visual_config: { x_field: dims[1], y_field: primary, sort: 'desc', limit: 10, aggregate: 'sum' },
-        layout: { w: 6, h: 4 },
-      });
-    }
-    // The rows themselves, last. Everything above is a reading of the report;
-    // this is the report.
-    widgets.push({
+    });
+    // The rows themselves. Everything above is a reading of the report; this
+    // is the report, which is why it outranks a second headline number.
+    add(4, 40, {
       title: str(report && report.title) || 'Detail', visual_type: 'table', query_index: 0,
       visual_config: {}, layout: { w: 12, h: 5 },
     });
-    return { ok: true, reason: null, widgets: widgets, primary: primary, dateCol: dateCol, dims: dims };
+
+    var kept = picks.slice()
+      .sort(function (a, b) { return a.rank - b.rank; })
+      .slice(0, MAX_WIDGETS)
+      .sort(function (a, b) { return a.order - b.order; })
+      .map(function (x) { return x.w; });
+    return { ok: true, reason: null, widgets: kept, primary: primary, dateCol: dateCol, dims: dims };
   }
 
   /** One plain sentence describing the board about to be built, counted from

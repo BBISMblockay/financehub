@@ -456,11 +456,31 @@ r.test('the plan grows with what the report actually declares', () => {
     channel: { label: 'Channel', semantic: 'category' },
     product: { label: 'Product', semantic: 'category' },
   }));
-  r.eq(rich.widgets.map((w) => w.visual_type).join(','), 'kpi,kpi,kpi,line,bar,bar,table');
+  r.eq(rich.widgets.map((w) => w.visual_type).join(','), 'kpi,kpi,kpi,line,bar,table');
   r.eq(rich.widgets[0].visual_config.y_field, 'net_sales', 'money is the headline when there is money');
   r.eq(rich.widgets[3].visual_config.measures.join(','), 'net_sales,orders');
-  r.eq(rich.widgets[4].visual_config.x_field, 'channel');
-  r.eq(rich.widgets[5].visual_config.x_field, 'product');
+  r.eq(rich.widgets[4].visual_config.x_field, 'channel', 'the first breakdown outranks the second');
+});
+
+/* onboarding_first_dashboard raises "between one and six widgets are
+   required". A plan of seven would be promised on screen and then fail at
+   the create, leaving the owner with no board. */
+r.test('the plan never exceeds the six tiles the create accepts', () => {
+  const everything = S.planFirstDashboard(RPT({
+    day_date: { label: 'Day', semantic: 'date' },
+    net_sales: { label: 'Net Sales', semantic: 'currency' },
+    cogs: { label: 'COGS', semantic: 'currency' },
+    orders: { label: 'Orders', semantic: 'count' },
+    units: { label: 'Units', semantic: 'number' },
+    channel: { label: 'Channel', semantic: 'category' },
+    product: { label: 'Product', semantic: 'category' },
+    region: { label: 'Region', semantic: 'category' },
+  }));
+  r.eq(everything.widgets.length, 6);
+  const types = everything.widgets.map((w) => w.visual_type);
+  r.truthy(types.includes('table'), 'the rows themselves outrank a fourth headline: ' + types.join(','));
+  r.truthy(types.includes('line'), types.join(','));
+  r.truthy(types.includes('bar'), types.join(','));
 });
 
 r.test('a rate is never summed: percent and fraction get no KPI and no axis', () => {
