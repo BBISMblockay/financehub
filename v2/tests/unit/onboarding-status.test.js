@@ -19,6 +19,8 @@ const { createReporter } = require('../lib/assert');
 const { loadV2 } = require('../lib/load');
 
 const S = loadV2(['onboarding-status.js']).SiloOnboardingStatus;
+// The connect walk names guides by key; this is the module that owns them.
+const GUIDES = loadV2(['integration-guides.js']).SiloIntegrationGuides;
 const r = createReporter('onboarding-status');
 
 const ok = (value) => ({ ok: true, value });
@@ -520,6 +522,76 @@ r.test('the sentence shown is counted from the plan', () => {
   }));
   r.eq(S.planSummary(plan), '5 tiles: 2 headline numbers, a daily trend, a breakdown, the rows themselves.');
   r.eq(S.planSummary({ ok: false, widgets: [] }), '');
+});
+
+/* ── PayPal, and the guides the walk hands people ───────────────────────── */
+
+r.test('PayPal is connected, waiting on PayPal, or not connected — never guessed', () => {
+  r.eq(S.judgePaypal(ok(null)).state, 'not_connected');
+  r.eq(S.judgePaypal(ok({ credentials_set: false, is_active: false })).state, 'not_connected');
+  r.eq(S.judgePaypal(failed('permission denied')).state, 'unknown');
+
+  const waiting = S.judgePaypal(ok({
+    credentials_set: true, is_active: true, environment: 'live',
+    account_email: 'pay@example.com', payouts_enabled: false,
+  }));
+  r.eq(waiting.state, 'connected');
+  r.truthy(/not approved Payouts/.test(waiting.detail), waiting.detail);
+  r.truthy(/per company/.test(waiting.detail), 'each company needs its own approval: ' + waiting.detail);
+
+  const live = S.judgePaypal(ok({
+    credentials_set: true, is_active: true, environment: 'live',
+    account_email: 'pay@example.com', payouts_enabled: true,
+  }));
+  r.truthy(/Payouts are approved/.test(live.detail), live.detail);
+});
+
+r.test('keys saved but the connection off is NOT connected — the sender refuses it', () => {
+  /* affiliate-payouts requires is_active AND a client id and secret. Either
+     half missing means nothing can be paid, so the walk has to ask about it
+     rather than step over PayPal as already done. */
+  const off = S.judgePaypal(ok({
+    credentials_set: true, is_active: false, environment: 'live',
+    account_email: 'pay@example.com', payouts_enabled: true,
+  }));
+  r.eq(off.state, 'not_connected');
+  r.truthy(/switched off/.test(off.detail), off.detail);
+
+  const noKeys = S.judgePaypal(ok({ credentials_set: false, is_active: true, environment: 'live' }));
+  r.eq(noKeys.state, 'not_connected');
+  r.truthy(/Client ID/.test(noKeys.detail), noKeys.detail);
+});
+
+r.test('sandbox keys are named as such, because they cannot pay anyone', () => {
+  const sandbox = S.judgePaypal(ok({
+    credentials_set: true, is_active: true, environment: 'sandbox', payouts_enabled: true,
+  }));
+  r.truthy(/sandbox/.test(sandbox.detail), sandbox.detail);
+});
+
+r.test('whether PayPal approved Payouts is unknown, not false, when unreadable', () => {
+  const quiet = S.judgePaypal(ok({ credentials_set: true, is_active: true, environment: 'live' }));
+  r.eq(quiet.state, 'connected');
+  r.truthy(/not readable/.test(quiet.detail), quiet.detail);
+  r.truthy(!/not approved/.test(quiet.detail), 'an unreadable flag must not be reported as a refusal');
+});
+
+r.test('PayPal comes last in the walk and every named guide really exists', () => {
+  const keys = S.APP_STEPS.map((x) => x.key);
+  r.eq(keys[keys.length - 1], 'paypal', 'paying affiliates comes after having something to pay them for');
+  const paypal = S.APP_STEPS[S.APP_STEPS.length - 1];
+  r.eq(paypal.url, '/v2/affiliates/index.html', 'PayPal is connected in Affiliate Studio, not Integrations');
+  r.truthy(/Live/.test(paypal.how), 'Live vs Sandbox is the mistake people make: ' + paypal.how);
+  r.truthy(/Payouts/.test(paypal.how), paypal.how);
+
+  // A guide key with a typo opens nothing and says nothing: the button would
+  // simply fail. Pinned against the module that owns the guides.
+  for (const step of S.APP_STEPS) {
+    if (!step.guide) continue;
+    r.truthy(!!GUIDES.GUIDES[step.guide], step.key + ' names a guide that does not exist: ' + step.guide);
+  }
+  r.eq(S.APP_STEPS[0].guide, 'shopify_dev_app', 'the own-app route, which is the live one');
+  r.truthy(/read_all_orders/.test(S.APP_STEPS[0].how), 'the 60-day trap has to be said: ' + S.APP_STEPS[0].how);
 });
 
 process.exit(r.summary().fail ? 1 : 0);
