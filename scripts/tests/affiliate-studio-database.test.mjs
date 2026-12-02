@@ -355,7 +355,10 @@ switch (MUT) {
   case 'scopewrite': mutate('scope', "  select public.can_manage_affiliate_programs()\n     and public.affiliate_visible_program(p_program);", "  select public.can_manage_affiliate_programs();"); break;
   case 'scopeexec': mutate('scope', "  select not public.is_exec_or_owner()\n     and exists (", "  select exists ("); break;
   case 'scopenull': mutate('scope', "     and not exists (\n       select 1 from public.affiliate_program_managers g\n       where g.user_id = auth.uid()\n         and g.company_entity_id = public.active_company_id()\n         and g.program_id is null);", "     ;"); break;
-  case 'scopeprogco': mutate('scope', 'select public.attach_affiliate_same_company_twins();', ''); break;
+  // Every later call of the function too, for the same reason as
+  // `samecompany` below: 20261201214000 ends by calling it again, so dropping
+  // only this migration's call leaves that one to attach the twins anyway.
+  case 'scopeprogco': mutateLive(['scope', 'returns'], 'select public.attach_affiliate_same_company_twins();', ''); break;
   case 'scopeonegrant': mutate('scope', 'drop index if exists public.affiliate_program_managers_identity;', ''); break;
   case 'audall': mutate('scope', "  select not exists (select 1 from public.affiliate_feed_audience x where x.feed_item_id = p_item)", "  select true"); break;
   case 'audfeed': mutate('scope', "       and public.affiliate_feed_item_for(f.id, v_tok.affiliate_id)", ''); break;
@@ -597,13 +600,17 @@ switch (MUT) {
   case 'periodreopen':
     mutate('ledger', "  if old.status in ('approved','paid')\n     and (", "  if false\n     and ("); break;
   case 'samecompany':
-    // BOTH attachment paths, or the mutation tests nothing: 20261111181000
+    // EVERY attachment path, or the mutation tests nothing: 20261111181000
     // moved the same loop into a function that runs after the portal
-    // migration, so neutering only the portal copy leaves the function to
-    // put every twin back. Its closing assertion goes too, so the suite
-    // fails on the cross-company rejection this mutation is about rather
-    // than on the migration refusing to apply.
-    for (const k of ['portal', 'twins']) {
+    // migration, and 20261201214000 redefines that function AND calls it
+    // again, so neutering only the earlier copies leaves the last one to put
+    // every twin back -- which is exactly what happened between those two
+    // dates, and the mutation went green while the guard was untested. A
+    // migration that redefines this loop has to be added here too. Its
+    // closing assertion goes too, so the suite fails on the cross-company
+    // rejection this mutation is about rather than on the migration refusing
+    // to apply.
+    for (const k of ['portal', 'twins', 'returns']) {
       mutate(k, "       and (cl.relname = 'affiliates' or cl.relname like 'affiliate\\_%')\n       and (pl.relname", "       and false\n       and (pl.relname");
     }
     mutate('twins', "  if to_regclass('public.affiliate_feed_items') is not null", '  if false'); break;
