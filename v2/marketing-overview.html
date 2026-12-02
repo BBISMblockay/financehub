@@ -6,6 +6,7 @@
   <title>SILO · Marketing Performance</title>
   <link rel="stylesheet" href="beacon.css" />
   <link rel="stylesheet" href="silo-brand.css" />
+  <link rel="stylesheet" href="marketing-explorer-panel.css" />
   <link rel="stylesheet" href="performance-suite.css" />
   <link rel="stylesheet" href="marketing-launch-links.css" />
   <link rel="stylesheet" href="silo-date-range.css" />
@@ -172,25 +173,14 @@
         </div>
       </div>
 
-      <!-- ── Campaigns ────────────────────────────────────────────── -->
+      <!-- ── Campaigns: the drill ─────────────────────────────────── -->
+      <!-- Platform → campaign → ad set → ad, with search, the column picker,
+           prior-period compare, day-by-day and CSV export. This was
+           /v2/marketing-explorer.html, its own tab, until 2026-12-01: it is
+           the same code (marketing-explorer-panel.js), mounted here so the
+           drill happens where the campaigns already are. -->
       <div data-panel="campaigns" hidden>
-        <div class="bcn-card">
-          <div class="bcn-card-header">
-            <h2><svg class="mo-brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0467DF" d="M6.915 4.03c-1.968 0-3.683 1.28-4.871 3.113C.704 9.208 0 11.883 0 14.449c0 .706.07 1.369.21 1.973a6.624 6.624 0 0 0 .265.86 5.297 5.297 0 0 0 .371.761c.696 1.159 1.818 1.927 3.593 1.927 1.497 0 2.633-.671 3.965-2.444.76-1.012 1.144-1.626 2.663-4.32l.756-1.339.186-.325c.061.1.121.196.183.3l2.152 3.595c.724 1.21 1.665 2.556 2.47 3.314 1.046.987 1.992 1.22 3.06 1.22 1.075 0 1.876-.355 2.455-.843a3.743 3.743 0 0 0 .81-.973c.542-.939.861-2.127.861-3.745 0-2.72-.681-5.357-2.084-7.45-1.282-1.912-2.957-2.93-4.716-2.93-1.047 0-2.088.467-3.053 1.308-.652.57-1.257 1.29-1.82 2.05-.69-.875-1.335-1.547-1.958-2.056-1.182-.966-2.315-1.303-3.454-1.303zm10.16 2.053c1.147 0 2.188.758 2.992 1.999 1.132 1.748 1.647 4.195 1.647 6.4 0 1.548-.368 2.9-1.839 2.9-.58 0-1.027-.23-1.664-1.004-.496-.601-1.343-1.878-2.832-4.358l-.617-1.028a44.908 44.908 0 0 0-1.255-1.98c.07-.109.141-.224.211-.327 1.12-1.667 2.118-2.602 3.358-2.602zm-10.201.553c1.265 0 2.058.791 2.675 1.446.307.327.737.871 1.234 1.579l-1.02 1.566c-.757 1.163-1.882 3.017-2.837 4.338-1.191 1.649-1.81 1.817-2.486 1.817-.524 0-1.038-.237-1.383-.794-.263-.426-.464-1.13-.464-2.046 0-2.221.63-4.535 1.66-6.088.454-.687.964-1.226 1.533-1.533a2.264 2.264 0 0 1 1.088-.285z"/></svg>Meta campaigns</h2>
-            <span id="campaignFocus" hidden>Showing linked campaign <button type="button" id="clearCampaignFocus" class="bcn-btn bcn-btn--ghost">Show all</button></span>
-            <span class="bcn-card-meta" style="margin-left:auto;font-family:var(--bcn-mono);font-size:10.5px;color:var(--bcn-ink-3)">Δ = second half of window vs first half</span>
-          </div>
-          <div class="bcn-card-body" style="padding:0;overflow:auto">
-            <table class="mo-tbl">
-              <thead><tr>
-                <th>Campaign</th><th>Spend</th><th>Spend share</th><th>Impressions</th><th>Reach</th><th>Freq.</th><th>CTR</th>
-                <th>Purchases</th><th>CPA</th><th>Attr. Value</th><th>ROAS</th><th>ROAS Δ</th><th>Launch</th>
-              </tr></thead>
-              <tbody id="campaignBody"><tr><td class="mo-empty" colspan="13"><span class="mo-spinner"></span>Loading…</td></tr></tbody>
-            </table>
-          </div>
-          <div class="mo-note">ROAS/CPA are Meta-attributed — consistent for comparing campaigns against each other, inflated vs. the Shopify ledger. Budget verdicts belong to MER; allocation between campaigns belongs here. <b>Reach</b> is the biggest single day in the window, not a sum — the same person reached on two days is one person, and only Meta can de-duplicate a period. <b>Freq.</b> is impressions ÷ that reach, recomputed here rather than averaged, so read it as "how hard the heaviest day hit", not a window-wide figure.</div>
-        </div>
+        <div id="drillRoot"></div>
       </div>
 
       <!-- ── Creatives ────────────────────────────────────────────── -->
@@ -363,6 +353,7 @@
 <script src="performance-suite.js"></script>
 <script src="silo-date-range.js"></script>
 <script src="marketing-launch-links.js"></script>
+<script src="marketing-explorer-panel.js"></script>
 <script src="silo-chrome.js"></script>
 <script>
   const cfg = window.__SILO_CONFIG__ || {};
@@ -406,10 +397,10 @@
   // ── Window state ───────────────────────────────────────────────
   // The window, the open tab and the focus live in the address bar, so a
   // refresh, the Back button and the Explorer tab keep them. `days` and the
-  // focus keys are shared with /v2/marketing-explorer.html
-  // (performance-suite.js carries them between the two); a key this page does
-  // not own -- Explorer's start/end, platform, adset -- is left untouched, so
-  // it is still there on the way back.
+  // focus keys (platform, campaign, adset, ad) are the Campaigns drill's, read
+  // and written by marketing-explorer-panel.js through this page. They are the
+  // same keys /v2/marketing-explorer.html used before it was folded in, so
+  // every old link still lands on the same selection.
   const TABS = ['overview','campaigns','creatives','redo','funnel','channels','organic'];
   const urlParam = k => new URLSearchParams(location.search).get(k);
   function setUrlParams(changes){
@@ -438,8 +429,16 @@
   // and the reload, so a rolling window behaves exactly as it did before.
   const dateRange = window.SiloDateRange.create({
     mount: '#rangeCtl',
-    presets: [{ days: 7 }, { days: 14 }, { days: 30 }, { days: 90 }, { days: 365 }, { preset: 'ytd' }],
+    presets: [{ days: 7 }, { days: 14 }, { days: 30 }, { days: 90 }, { days: 365 }, { preset: 'ytd' }, { preset: 'all', label: 'All' }],
     defaultDays: 30,
+    // "All" is this page's own question -- the first day it holds any
+    // marketing row -- so it is answered here, not inside the control. It came
+    // with the Explorer fold (2026-12-01): the drill had it, so the page has it.
+    earliest: async () => {
+      const { data } = await scopeQ(sb.from('marketing_kpis_daily').select('day_date'))
+        .order('day_date', { ascending: true }).limit(1);
+      return data?.[0]?.day_date || null;
+    },
     onChange: () => {
       syncRangeFromControl();
       // Writing both keys at once replaces whichever one was there, so a
@@ -466,12 +465,15 @@
   const fmtDay = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric', timeZone:'UTC' });
   // How the window reads in a label: "30d" rolling, or the dates themselves.
   const windowLabel = () => isFixedRange() ? `${fmtDay(RANGE.start)} – ${fmtDay(RANGE.end)}` : `${WINDOW_DAYS}d`;
-  // Into Explorer at this page's window, optionally already drilled in.
-  function explorerHref({ platform, campaign } = {}){
+  // Into the drill on this page's Campaigns tab, already drilled in. Before
+  // 2026-12-01 this was a link to /v2/marketing-explorer.html; the drill is a
+  // tab now, so the same selection is a link to this page.
+  function drillHref({ platform, campaign } = {}){
     const q = new URLSearchParams(isFixedRange() ? { start: RANGE.start, end: RANGE.end } : { days: String(WINDOW_DAYS) });
+    q.set('tab', 'campaigns');
     if (platform) q.set('platform', platform);
     if (campaign) q.set('campaign', String(campaign));
-    return `/v2/marketing-explorer.html?${q}`;
+    return `/v2/marketing-overview.html?${q}`;
   }
   const sinceIso = () => isFixedRange() ? RANGE.start : new Date(Date.now() - (WINDOW_DAYS-1)*86400000).toISOString().slice(0,10);
   // A fixed range needs a ceiling as well as a floor. A rolling window keeps
@@ -763,7 +765,7 @@
       const ctr = p.impr ? p.clicks/p.impr : null;
       const roas = p.spend ? p.value/p.spend : null;
       return `<tr>
-        <td><span class="bcn-pill bcn-pill--accent mo-platform-pill">${PLATFORM_ICON[p.platform]||''}${esc(PLATFORM_LABEL[p.platform]||p.platform)}</span>${p.platform==='ga4' ? '' : ` <a class="mo-next" href="${esc(explorerHref({ platform:p.platform }))}" title="Drill into this platform's campaigns in Explorer">Campaigns →</a>`}</td>
+        <td><span class="bcn-pill bcn-pill--accent mo-platform-pill">${PLATFORM_ICON[p.platform]||''}${esc(PLATFORM_LABEL[p.platform]||p.platform)}</span>${p.platform==='ga4' ? '' : ` <a class="mo-next" href="${esc(drillHref({ platform:p.platform }))}" title="Drill into this platform's campaigns">Campaigns →</a>`}</td>
         <td>${esc(p.account||'—')}</td><td>${money(p.spend)}</td><td>${numFmt(p.impr)}</td>
         <td>${numFmt(p.clicks)}</td><td>${pctFmt(ctr)}</td><td>${numFmt(p.conv)}</td>
         <td>${money(p.value)}</td><td>${p.platform==='ga4' ? '—' : ratioFmt(roas)}</td>
@@ -864,74 +866,13 @@
     </tr>`;
   }
 
-  // ── Campaigns tab ──────────────────────────────────────────────
-  function renderCampaigns(rows){
-    el('campaignFocus').hidden=!focusedCampaign;
-    const meta = rows.filter(r => r.platform === 'meta_ads');
-    if (!meta.length){
-      el('campaignBody').innerHTML = `<tr><td class="mo-empty" colspan="13">No Meta campaign data in this window.</td></tr>`;
-      return;
-    }
-    const daysSorted = [...new Set(meta.map(r => r.day_date))].sort();
-    const midDay = daysSorted[Math.floor(daysSorted.length/2)];
-
-    const byC = new Map();
-    for (const r of meta){
-      const key = r.campaign_id || r.campaign_name;
-      if (!byC.has(key)) byC.set(key, { id:r.campaign_id, name:r.campaign_name, spend:0, impr:0, clicks:0, conv:0, value:0, h1s:0, h1v:0, h2s:0, h2v:0, peakReach:null, peakReachImpr:0 });
-      const c = byC.get(key);
-      const s = Number(r.spend||0), v = Number(r.conversion_value||0);
-      c.spend += s; c.impr += Number(r.impressions||0); c.clicks += Number(r.clicks||0);
-      // Reach is UNIQUE PEOPLE: summing days counts the same person once per
-      // day they saw an ad. The biggest single day is the only honest number
-      // available from daily rows, and frequency is recomputed from that day's
-      // own impressions rather than averaged across days.
-      if (r.reach != null && (c.peakReach == null || Number(r.reach) > c.peakReach)){
-        c.peakReach = Number(r.reach);
-        c.peakReachImpr = Number(r.impressions||0);
-      }
-      c.conv += Number(r.conversions||0); c.value += v;
-      if (r.day_date < midDay){ c.h1s += s; c.h1v += v; } else { c.h2s += s; c.h2v += v; }
-    }
-    let list = [...byC.values()].sort((a,b)=>b.spend-a.spend);
-    const totalSpend = list.reduce((a,c)=>a+c.spend,0);
-    if (focusedCampaign) list = list.filter(c=>String(c.id)===focusedCampaign);
-    const maxSpend = Math.max(...list.map(c=>c.spend), 1);
-
-    el('campaignBody').innerHTML = list.length ? list.map(c => {
-      const roas = c.spend ? c.value/c.spend : null;
-      const r1 = c.h1s ? c.h1v/c.h1s : null, r2 = c.h2s ? c.h2v/c.h2s : null;
-      const delta = (r1 && r2) ? r2 - r1 : null;
-      const deltaHtml = delta == null ? '—'
-        : `<span class="bcn-pill ${delta >= 0 ? 'bcn-pill--pos' : 'bcn-pill--neg'} mo-platform-pill">${delta>=0?'+':''}${delta.toFixed(2)}x</span>`;
-      return `<tr>
-        <td>${esc(c.name||'—')}${c.id ? ` <a class="mo-next" href="${esc(explorerHref({ platform:'meta_ads', campaign:c.id }))}" title="Drill into this campaign's ad sets and ads in Explorer">Ads →</a>` : ''}</td>
-        <td>${money(c.spend)}</td>
-        <td><span class="mo-bar" style="width:${Math.round(c.spend/maxSpend*70)}px"></span>${totalSpend ? Math.round(c.spend/totalSpend*100) : 0}%</td>
-        <td>${numFmt(c.impr)}</td>
-        <td>${c.peakReach == null ? '—' : numFmt(c.peakReach)}</td>
-        <td>${c.peakReach ? (c.peakReachImpr/c.peakReach).toFixed(2) : '—'}</td>
-        <td>${pctFmt(c.impr ? c.clicks/c.impr : null)}</td>
-        <td>${numFmt(c.conv)}</td>
-        <td>${c.conv ? money(c.spend/c.conv) : '—'}</td>
-        <td>${money(c.value)}</td>
-        <td>${ratioFmt(roas)}</td>
-        <td>${deltaHtml}</td>
-        <td>${c.id ? launchCell(CAMPAIGN_REF,c.id,'campaign') : 'No campaign ID'}</td>
-      </tr>`;
-    }).join('') : `<tr><td class="mo-empty" colspan="13">This linked campaign has no data in this date window. Try 90d or show all.</td></tr>`;
-  }
-
   // ── Creatives tab ──────────────────────────────────────────────
   let _adPerf = [], _creatives = [], _redo = [], _klaviyo = [];
   let focusedAd = new URLSearchParams(location.search).get('ad');
-  // A campaign carried over from Explorer on another platform is not this
-  // tab's to filter by: Campaigns lists Meta only.
-  let focusedCampaign = (!urlParam('platform') || urlParam('platform') === 'meta_ads') ? urlParam('campaign') : null;
   let focusedRedo = new URLSearchParams(location.search).get('redo');
   let focusedKlaviyo = new URLSearchParams(location.search).get('klaviyo');
   // Linking to a launch lives in marketing-launch-links.js, shared with
-  // /v2/marketing-explorer.html so both pages show and edit the same links.
+  // the Campaigns drill so both surfaces show and edit the same links.
   const { CREATIVE: CREATIVE_REF, CAMPAIGN: CAMPAIGN_REF, REDO: REDO_REF, KLAVIYO: KLAVIYO_REF } = window.SiloLaunchLinks.REFS;
   // A Klaviyo message by identity, measured or not: an unmeasured one is
   // linkable to a launch too.
@@ -950,7 +891,9 @@
       if (source===KLAVIYO_REF) return findKlaviyo(id)?.channel;
       return 'meta';
     },
-    onChange(){ renderCampaigns(_campaignRows); renderCreatives(); renderRedo(); },
+    // The drill shares this module, so a link made on an ad row there shows
+    // on Creatives too, and the other way round.
+    onChange(){ renderCreatives(); renderRedo(); drill?.rerender?.(); },
     setStatus,
   });
   const launchCell = (source,id,type) => launchLinks.cell(source,id,type);
@@ -961,8 +904,17 @@
     history.replaceState(null,'',url);
     renderCreatives();
   };
-  el('clearCampaignFocus').onclick=()=>{focusedCampaign=null;const url=new URL(location.href);url.searchParams.delete('campaign');history.replaceState(null,'',url);renderCampaigns(_campaignRows);};
-  for(const body of ['creativeBody','campaignBody','redoBody']) el(body).addEventListener('click', launchLinks.onClick);
+  for(const body of ['creativeBody','redoBody']) el(body).addEventListener('click', launchLinks.onClick);
+  // Creatives is filtered to one ad by `?ad=`, and the Campaigns drill OWNS
+  // that key: climbing its breadcrumb out of an ad clears it. Without this,
+  // `focusedAd` kept the value the page loaded with and Creatives went on
+  // showing one ad -- reading as "this company has no other ads".
+  function syncFocusedAd(){
+    const next = urlParam('ad') || null;
+    if (next === focusedAd) return;
+    focusedAd = next;
+    renderCreatives();
+  }
   function renderCreatives(){
     el('creativeFocus').hidden = !focusedAd;
     const activeOnly = el('activeOnly').checked;
@@ -1411,6 +1363,37 @@
     el('fbNote').innerHTML = notes.join(' ');
   }
 
+  // ── Campaigns tab: the drill ───────────────────────────────────
+  // marketing-explorer-panel.js, which was /v2/marketing-explorer.html's own
+  // script until 2026-12-01. It owns its data (the same two tables this page
+  // reads, over its own prior-period window) and its drill; this page owns the
+  // date control and the address bar, and hands both to it.
+  const drill = window.SiloMarketingExplorer.create({
+    mount: '#drillRoot',
+    sb, scope: scopeQ, company: () => _co,
+    platformIcons: PLATFORM_ICON,
+    launchLinks,
+    // Real dates, never a rolling "last N days": the compare needs a span.
+    getRange: () => ({ start: sinceIso(), end: isFixedRange() ? RANGE.end : todayIso() }),
+    readDrill: () => ({
+      platform: urlParam('platform'), campaign: urlParam('campaign'),
+      adset: urlParam('adset'), ad: urlParam('ad'),
+    }),
+    writeDrill: (params, { push = false } = {}) => {
+      if (!push) { setUrlParams(params); syncFocusedAd(); return; }
+      // A drill step is a history entry, so Back walks back out of it the way
+      // it did when this was its own page.
+      const url = new URL(location.href);
+      for (const [k, v] of Object.entries(params)){
+        if (v == null || v === '') url.searchParams.delete(k); else url.searchParams.set(k, String(v));
+      }
+      if (url.href !== location.href) history.pushState(null, '', url);
+      syncFocusedAd();
+      window.SiloPerformanceSuite?.sync?.();
+    },
+  });
+  drill.applyUrl();
+
   // ── Load orchestration ─────────────────────────────────────────
   async function runLoad(){
     setStatus('Loading…');
@@ -1428,7 +1411,6 @@
       renderKpis(rows, merRows);
       renderPlatformTable(rows);
       renderDailyTable(rows, merRows);
-      renderCampaigns(rows);
       renderCreatives();
       renderRedo();
       renderFunnel(rows);
@@ -1438,6 +1420,7 @@
       renderIgAccount(igProfile, igAccountDays);
       renderPagePosts(pagePosts);
       renderPageInsights(pageDays);
+      await drill.reload();
       setStatus(`${rows.length + adPerf.length} rows loaded.`);
     } catch(e){
       console.error(e);
@@ -1446,6 +1429,19 @@
       el('btnRefresh').disabled = false;
     }
   }
+
+  // Back / Forward: the address bar is the selection. The drill keys only
+  // re-render what is already loaded; a date change reloads the whole page.
+  window.addEventListener('popstate', async () => {
+    const before = `${RANGE.start}|${RANGE.end}|${WINDOW_DAYS}`;
+    await dateRange.applyFromUrl(location.search, { fallbackDays: 30 });
+    syncRangeFromControl();
+    drill.applyUrl();
+    syncFocusedAd();
+    if (before !== `${RANGE.start}|${RANGE.end}|${WINDOW_DAYS}`) { runLoad(); return; }
+    drill.rerender();
+    window.SiloPerformanceSuite?.sync?.();
+  });
 
   el('btnRefresh').addEventListener('click', runLoad);
   el('activeOnly').addEventListener('change', renderCreatives);
@@ -1483,7 +1479,7 @@
     const wantTab = urlParam('tab');
     if (TABS.includes(wantTab)){ if (wantTab !== 'overview') document.querySelector(`.bcn-tab[data-tab="${wantTab}"]`).click(); }
     else if (focusedAd) document.querySelector('.bcn-tab[data-tab="creatives"]').click();
-    else if (focusedCampaign) document.querySelector('.bcn-tab[data-tab="campaigns"]').click();
+    else if (urlParam('campaign') || urlParam('platform') || urlParam('adset')) document.querySelector('.bcn-tab[data-tab="campaigns"]').click();
     else if (focusedRedo||focusedKlaviyo) document.querySelector('.bcn-tab[data-tab="redo"]').click();
     await runLoad();
   }

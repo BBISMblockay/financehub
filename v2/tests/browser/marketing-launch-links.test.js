@@ -66,6 +66,10 @@ const R = createReporter('marketing-launch-links');
     R.has(await page.locator('#creativeBody').innerText(), 'Sonic launch');
     R.ok('creative links to launch drawer', (await page.locator('#creativeBody a[href*="launch=launch-1"]').count()) === 1);
     await page.click('[data-tab="campaigns"]');
+    // The tab opens on the platform level since the Explorer fold: campaign
+    // rows, and so their launch chips, are one drill in.
+    await page.waitForFunction(() => document.querySelectorAll('#mxBody tr[data-idx]').length > 0);
+    await page.locator('#mxBody tr[data-idx]', { hasText: 'Meta Ads' }).click();
     await page.click('[data-link-source="marketing_kpis_daily"][data-link-id="campaign-1"]');
     await page.selectOption('#creativeInitiativeSelect','init-meta');
     await page.click('#creativeLaunchSave');
@@ -134,7 +138,12 @@ const R = createReporter('marketing-launch-links');
 
     const focusedCampaign=await suite.open('/v2/marketing-overview.html?campaign=campaign-1',tables,{ready});
     R.ok('campaign deep link opens Campaigns',await focusedCampaign.locator('[data-panel="campaigns"]').isVisible());
-    R.has(await focusedCampaign.locator('#campaignBody').innerText(),'Sonic campaign');
+    // A campaign in the address bar drills INTO that campaign (the Explorer
+    // behaviour, which is the tab's behaviour since 2026-12-01), so its own
+    // launch chip is one crumb up, on the campaign row itself.
+    await focusedCampaign.waitForFunction(() => !!document.querySelector('#mxTrail'));
+    R.has(await focusedCampaign.locator('#mxTrail').innerText(),'Sonic campaign');
+    await focusedCampaign.locator('#mxTrail button', { hasText: 'Meta Ads' }).click();
     await focusedCampaign.click('[data-link-source="marketing_kpis_daily"][data-link-id="campaign-1"]');
     R.ok('campaign duplicate excluded',await focusedCampaign.locator('#creativeLaunchSave').isDisabled());
     await focusedCampaign.close();

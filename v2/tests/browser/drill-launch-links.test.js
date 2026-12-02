@@ -1,9 +1,11 @@
-/* Launch links on the real /v2/marketing-explorer.html.
+/* Launch links on the real Campaigns drill (/v2/marketing-overview.html?tab=campaigns).
+ * This was /v2/marketing-explorer.html's suite until 2026-12-01, when that page
+ * became the tab; the code it drives is marketing-explorer-panel.js.
  *
  * Why this suite exists. Overview's Creatives and Campaigns tabs let you link
  * an ad or campaign to a launch and show which launch it already belongs to.
- * Explorer lists the same ads and campaigns and is where the Performance
- * workflow sends people to find an ad, but it showed neither. Both pages now
+ * The drill lists the same ads and campaigns and is where the Performance
+ * workflow sends people to find an ad, and it showed neither before #762. Both pages now
  * draw the same control from one shared module (v2/marketing-launch-links.js),
  * so they cannot disagree about what is linked.
  *
@@ -18,7 +20,7 @@
  *   - when links cannot be read the page still works and offers nothing.
  *
  * Mutations (each must fail at least one assertion):
- *   EXP_LINKS_MUTATION=no-cell        Explorer stops drawing the launch cell
+ *   EXP_LINKS_MUTATION=no-cell        the drill stops drawing the launch cell
  *   EXP_LINKS_MUTATION=bare-label     the control reads "+ Link" with nothing saying what it links to
  *   EXP_LINKS_MUTATION=drill-on-link  clicking "+ Link" on a campaign row drills into it
  *   EXP_LINKS_MUTATION=any-platform   non-Meta campaigns are offered a link
@@ -30,14 +32,14 @@
 const { startSuite } = require('../lib/harness');
 const { createReporter } = require('../lib/assert');
 const assert = require('node:assert/strict');
-const R = createReporter('explorer-launch-links');
+const R = createReporter('drill-launch-links');
 
 const MUTATIONS = {
-  'no-cell': ['/marketing-explorer.html', "    if (lv === 3 && r.adId) return launchLinks.cell(", "    if (false) return launchLinks.cell("],
-  'bare-label': ['/marketing-explorer.html', "linkLabel:'+ Link to launch'", "linkLabel:'+ Link'"],
-  'drill-on-link': ['/marketing-explorer.html', "        if (e.target.closest('.mx-launch')) return;", ''],
-  'any-platform': ['/marketing-explorer.html', "if (lv === 1 && state.drill.platform === 'meta_ads' && r.drillId != null)", "if (lv === 1 && r.drillId != null)"],
-  'no-redraw': ['/marketing-explorer.html', "    onChange(){ renderTable(); },", "    onChange(){},"],
+  'no-cell': ['/marketing-explorer-panel.js', "      if (lv === 3 && r.adId) return launchLinks.cell(", "      if (false) return launchLinks.cell("],
+  'bare-label': ['/marketing-explorer-panel.js', "linkLabel: '+ Link to launch'", "linkLabel: '+ Link'"],
+  'drill-on-link': ['/marketing-explorer-panel.js', "          if (e.target.closest('.mx-launch')) return;", ''],
+  'any-platform': ['/marketing-explorer-panel.js', "if (lv === 1 && state.drill.platform === 'meta_ads' && r.drillId != null)", "if (lv === 1 && r.drillId != null)"],
+  'no-redraw': ['/marketing-overview.html', "onChange(){ renderCreatives(); renderRedo(); drill?.rerender?.(); },", "onChange(){},"],
   'no-company': ['/marketing-launch-links.js', "        company_entity_id: companyId(), launch_id: launchId, link_type: 'campaign',", "        launch_id: launchId, link_type: 'campaign',"],
   'dash': ['/marketing-launch-links.js', "(bare ? '' : '—')", "'—'"],
 };
@@ -83,17 +85,17 @@ const TABLES = {
     { id: 'init-meta', launch_id: 'launch-1', company_entity_id: CO, channel: 'meta', item_title: 'Paid launch push', scheduled_date: today },
   ],
 };
-const explorerReady = () => !!document.querySelector('#mainBody tr.mx-total, #mainBody .mx-empty') && !document.querySelector('#mainBody .mx-spinner');
+const drillReady = () => !!document.querySelector('#mxBody tr.mx-total, #mxBody .mx-empty') && !document.querySelector('#mxBody .mx-spinner');
 const writes = (page, op) => page.evaluate((o) => window.__QUERIES__.filter((q) => q._op === o && q.table === 'launch_system_links')
   .map((q) => ({ rows: q.rows, filters: q.filters })), op);
-const row = (page, text) => page.locator('#mainBody tr[data-idx]', { hasText: text });
+const row = (page, text) => page.locator('#mxBody tr[data-idx]', { hasText: text });
 
 (async () => {
   const suite = await startSuite({ transform });
   try {
     // ── Ads level ────────────────────────────────────────────────────────
-    let page = await suite.open('/v2/marketing-explorer.html?days=7&platform=meta_ads&campaign=c1&adset=s1', TABLES, { ready: explorerReady });
-    R.eq(await page.locator('#tableTitle').innerText(), 'Ads');
+    let page = await suite.open('/v2/marketing-overview.html?tab=campaigns&days=7&platform=meta_ads&campaign=c1&adset=s1', TABLES, { ready: drillReady });
+    R.eq(await page.locator('#mxTableTitle').innerText(), 'Ads');
     R.has(await row(page, 'Sonic video').locator('.mo-link-chip').innerText(), 'Sonic launch', 'an ad already linked shows its launch');
     R.eq(await row(page, 'Sonic video').locator('.mo-link-chip a').getAttribute('href'), '/v2/launch-calendar.html?launch=launch-1', 'and the chip opens that launch');
     R.eq(await row(page, 'Sonic static').locator('.mo-link-chip').count(), 0, 'an unlinked ad shows none');
@@ -115,7 +117,7 @@ const row = (page, text) => page.locator('#mainBody tr[data-idx]', { hasText: te
     R.eq([ins[0].rows.company_entity_id, ins[0].rows.launch_id, ins[0].rows.link_type, ins[0].rows.ref_table, ins[0].rows.ref_id, ins[0].rows.ref_label],
       [CO, 'launch-1', 'campaign', 'meta_ad_creatives', 'ad-2', 'Sonic static'], 'for this company, this launch and this ad');
     R.has(await row(page, 'Sonic static').locator('.mo-link-chip').innerText(), 'Sonic launch', 'the new link shows without a reload');
-    R.eq(await page.locator('#tableTitle').innerText(), 'Ads', 'and the drill did not move');
+    R.eq(await page.locator('#mxTableTitle').innerText(), 'Ads', 'and the drill did not move');
 
     // The same launch cannot be linked twice.
     await row(page, 'Sonic video').locator('[data-link-source]').click();
@@ -135,12 +137,12 @@ const row = (page, text) => page.locator('#mainBody tr[data-idx]', { hasText: te
     await page.close();
 
     // ── Campaign level: the row drills, the control does not ─────────────
-    page = await suite.open('/v2/marketing-explorer.html?days=7&platform=meta_ads', TABLES, { ready: explorerReady });
-    R.eq(await page.locator('#tableTitle').innerText(), 'Campaigns');
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&days=7&platform=meta_ads', TABLES, { ready: drillReady });
+    R.eq(await page.locator('#mxTableTitle').innerText(), 'Campaigns');
     R.eq(await row(page, 'Evergreen').locator('[data-link-source="marketing_kpis_daily"][data-link-id="c2"]').count(), 1, 'a Meta campaign offers + Link');
     await row(page, 'Evergreen').locator('[data-link-source]').click();
     R.ok('the dialog opens', await page.locator('#creativeLaunchDialog').isVisible());
-    R.eq(await page.locator('#tableTitle').innerText(), 'Campaigns', 'and the row did not drill');
+    R.eq(await page.locator('#mxTableTitle').innerText(), 'Campaigns', 'and the row did not drill');
     R.ok('nor did the address bar gain a campaign', !(await page.evaluate(() => new URLSearchParams(location.search).get('campaign'))));
     R.has(await page.textContent('#creativeLaunchTitle'), 'Link campaign to launch');
     await page.click('#creativeLaunchSave');
@@ -150,17 +152,17 @@ const row = (page, text) => page.locator('#mainBody tr[data-idx]', { hasText: te
     R.has(await row(page, 'Evergreen').locator('.mo-link-chip').innerText(), 'Sonic launch');
     // The rest of the row still drills.
     await row(page, 'Evergreen').locator('.mx-c-rank').click();
-    await page.waitForFunction(() => document.getElementById('tableTitle').textContent === 'Ad sets');
+    await page.waitForFunction(() => document.getElementById('mxTableTitle').textContent === 'Ad sets');
     R.ok('clicking the row itself still drills', true);
     await page.close();
 
     // Only Meta: the links are read back for Meta campaigns and ads.
-    page = await suite.open('/v2/marketing-explorer.html?days=7&platform=google_ads', TABLES, { ready: explorerReady });
-    R.eq(await page.locator('#tableTitle').innerText(), 'Campaigns');
-    R.eq(await page.locator('#mainBody [data-link-source]').count(), 0, 'a Google campaign is not offered a launch link');
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&days=7&platform=google_ads', TABLES, { ready: drillReady });
+    R.eq(await page.locator('#mxTableTitle').innerText(), 'Campaigns');
+    R.eq(await page.locator('#mxBody [data-link-source]').count(), 0, 'a Google campaign is not offered a launch link');
     await page.close();
-    page = await suite.open('/v2/marketing-explorer.html?days=7', TABLES, { ready: explorerReady });
-    R.eq(await page.locator('#mainBody [data-link-source]').count(), 0, 'nor is a platform row');
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&days=7', TABLES, { ready: drillReady });
+    R.eq(await page.locator('#mxBody [data-link-source]').count(), 0, 'nor is a platform row');
     await page.close();
 
     // ── The link Explorer shows is the link Overview shows ───────────────
@@ -170,11 +172,11 @@ const row = (page, text) => page.locator('#mainBody tr[data-idx]', { hasText: te
     await page.close();
 
     // ── Links unreadable: the page works and offers nothing ──────────────
-    page = await suite.open('/v2/marketing-explorer.html?days=7&platform=meta_ads&campaign=c1&adset=s1', TABLES,
-      { ready: explorerReady, broken: ['launch_system_links'] });
-    R.eq(await page.$$eval('#mainBody tr[data-idx] .mx-name', (n) => n.map((x) => x.textContent.trim())), ['Sonic video', 'Sonic static'], 'the ads still list');
-    R.eq(await page.locator('#mainBody [data-link-source], #mainBody .mo-link-chip').count(), 0, 'with no link control');
-    R.eq(await page.locator('#mainBody .mx-launch').count(), 0, 'and nothing drawn in its place');
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&days=7&platform=meta_ads&campaign=c1&adset=s1', TABLES,
+      { ready: drillReady, broken: ['launch_system_links'] });
+    R.eq(await page.$$eval('#mxBody tr[data-idx] .mx-name', (n) => n.map((x) => x.textContent.trim())), ['Sonic video', 'Sonic static'], 'the ads still list');
+    R.eq(await page.locator('#mxBody [data-link-source], #mxBody .mo-link-chip').count(), 0, 'with no link control');
+    R.eq(await page.locator('#mxBody .mx-launch').count(), 0, 'and nothing drawn in its place');
     await page.close();
   } catch (err) {
     R.ok('suite ran to completion', false, err && err.stack ? err.stack : String(err));

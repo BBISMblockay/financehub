@@ -460,7 +460,7 @@ on:
       - 'v2/suite-nav.js'
       - 'v2/nav-config.js'
       - 'v2/marketing-overview.html'
-      - 'v2/marketing-explorer.html'
+      - 'v2/marketing-explorer-panel.js'
       - 'v2/wow-report.html'
       - 'v2/silo-attribution.html'
       - 'v2/ad-studio.html'

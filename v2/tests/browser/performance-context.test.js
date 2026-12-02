@@ -1,29 +1,31 @@
-/* Performance: one selection across Overview, Explorer and Ad Studio.
+/* Performance: one selection across Marketing Performance and Ad Studio.
  *
  * Why this suite exists. Overview and Explorer became two tabs of one
- * destination, and the point of that is how quickly someone gets from "what
- * changed?" to the ad and an action. That only holds if:
+ * destination, and on 2026-12-01 Explorer became a TAB of Overview itself (its
+ * drill is marketing-explorer-panel.js, mounted in Campaigns). The point of
+ * that is how quickly someone gets from "what changed?" to the ad and an
+ * action. That only holds if:
  *
  *   1. nothing either page could do was lost in the move (the seven Overview
- *      tabs; Explorer's presets, typed dates, drill, filter, columns, compare
- *      and export);
+ *      tabs; the drill's presets, typed dates, filter, columns, compare and
+ *      export -- the drill's own capabilities are covered end to end by
+ *      marketing-drill.test.js);
  *   2. the selection survives: the date window, the platform and the campaign
  *      are still there after a refresh, after Back, and after switching tab;
- *   3. there is a next step on the row: Overview -> Explorer's drill, an ad
+ *   3. there is a next step on the row: the platform table -> the drill, an ad
  *      -> Ad Studio on that ad, and Ad Studio -> back to that ad's result.
  *
  * Runs the REAL pages against a fake Supabase (v2/tests/lib/harness.js).
  *
  * Mutations (each must fail at least one assertion):
- *   PERF_CTX_MUTATION=no-carry        the strip stops carrying the selection between the two tabs
- *   PERF_CTX_MUTATION=no-url          Explorer stops writing its selection to the address bar
- *   PERF_CTX_MUTATION=no-back         Explorer ignores Back / Forward
+ *   PERF_CTX_MUTATION=no-url          the drill stops writing its selection to the address bar
+ *   PERF_CTX_MUTATION=no-back         the page ignores Back / Forward
  *   PERF_CTX_MUTATION=no-window       Overview ignores the window in the address bar
  *   PERF_CTX_MUTATION=no-tab          Overview forgets the open tab on refresh
  *   PERF_CTX_MUTATION=no-drill-link   Overview's rows lose their way into Explorer
  *   PERF_CTX_MUTATION=no-studio-link  an ad row loses its way into Ad Studio
  *   PERF_CTX_MUTATION=no-return       Ad Studio loses its way back to the result
- *   PERF_CTX_MUTATION=no-focus        Explorer no longer finds the ad a link points at
+ *   PERF_CTX_MUTATION=no-focus        the drill no longer finds the ad a link points at
  *   PERF_CTX_MUTATION=range-ignored   Overview swaps a typed range for 30d
  *   PERF_CTX_MUTATION=range-unbounded Overview reads past the end of a typed range
  *   PERF_CTX_MUTATION=range-unnamed   Overview shows a typed range's numbers under a 30d label
@@ -31,9 +33,6 @@
  *   PERF_CTX_MUTATION=range-untyped   typing a date in the control changes nothing
  *   PERF_CTX_MUTATION=summary-forgotten  choosing Summary with a focus present is not written down
  *   PERF_CTX_MUTATION=summary-overridden an explicit Summary loses to the focus default on refresh
- *   PERF_CTX_MUTATION=href-bare       the strip link is the bare page URL (new-tab loses the selection)
- *   PERF_CTX_MUTATION=href-stale      the strip link is never refreshed as the selection changes
- *   PERF_CTX_MUTATION=foreign-campaign Overview filters Campaigns by another platform's campaign
  */
 'use strict';
 const { startSuite } = require('../lib/harness');
@@ -42,15 +41,14 @@ const assert = require('node:assert/strict');
 const R = createReporter('performance-context');
 
 const MUTATIONS = {
-  'no-carry': ['/performance-suite.js', "if (!SHARES_CONTEXT.includes(active) || !SHARES_CONTEXT.includes(id)) return base;", 'return base;'],
-  'no-url': ['/marketing-explorer.html', "    history[push ? 'pushState' : 'replaceState'](null, '', url);", ''],
-  'no-back': ['/marketing-explorer.html', "      if (await readUrl()) runLoad(); else { settleDrill(); render(); }", ''],
+  'no-url': ['/marketing-overview.html', "      if (url.href !== location.href) history.pushState(null, '', url);", ''],
+  'no-back': ['/marketing-overview.html', "    drill.applyUrl();\n    if (before !== `${RANGE.start}|${RANGE.end}|${WINDOW_DAYS}`) { runLoad(); return; }\n    drill.rerender();", ''],
   'no-window': ['/marketing-overview.html', "    RANGE = r.end === todayIso() ? { days: r.days, start: null, end: null } : { days: r.days, start: r.start, end: r.end };", '    RANGE = { days: 30, start: null, end: null };'],
-  'no-tab': ['/marketing-overview.html', "      setUrlParams({ tab: tab.dataset.tab === 'overview' ? null : tab.dataset.tab });", ''],
-  'no-drill-link': ['/marketing-overview.html', '    return `/v2/marketing-explorer.html?${q}`;', "    return '/v2/marketing-explorer.html';"],
-  'no-studio-link': ['/marketing-explorer.html', '    const studioLink = (r) => r.adId', '    const studioLink = (r) => false'],
-  'no-return': ['/ad-studio.html', 'href="/v2/marketing-explorer.html?ad=${encodeURIComponent(a.ad_id)}"', 'href="/v2/marketing-explorer.html"'],
-  'no-focus': ['/marketing-explorer.html', '    if (state.focusAd && !d.adsetId){', '    if (false){'],
+  'no-tab': ['/marketing-overview.html', "      setUrlParams({ tab: tab.dataset.tab === 'overview' ? (hasFocus ? 'overview' : null) : tab.dataset.tab });", ''],
+  'no-drill-link': ['/marketing-overview.html', '    return `/v2/marketing-overview.html?${q}`;', "    return '/v2/marketing-overview.html';"],
+  'no-studio-link': ['/marketing-explorer-panel.js', '      const studioLink = (r) => r.adId', '      const studioLink = (r) => false'],
+  'no-return': ['/ad-studio.html', 'href="/v2/marketing-overview.html?tab=campaigns&ad=${encodeURIComponent(a.ad_id)}"', 'href="/v2/marketing-overview.html"'],
+  'no-focus': ['/marketing-explorer-panel.js', '      if (state.focusAd && !d.adsetId) {', '      if (false) {'],
   'range-ignored': ['/marketing-overview.html', "    RANGE = r.end === todayIso() ? { days: r.days, start: null, end: null } : { days: r.days, start: r.start, end: r.end };", '    RANGE = { days: 30, start: null, end: null };'],
   'range-unbounded': ['/marketing-overview.html', "  const upTo = (q, col = 'day_date') => isFixedRange() ? q.lte(col, RANGE.end) : q;", "  const upTo = (q) => q;"],
   'range-unnamed': ['/marketing-overview.html', "  const windowLabel = () => isFixedRange() ? `${fmtDay(RANGE.start)} \u2013 ${fmtDay(RANGE.end)}` : `${WINDOW_DAYS}d`;", '  const windowLabel = () => `${WINDOW_DAYS}d`;'],
@@ -58,9 +56,6 @@ const MUTATIONS = {
   'range-untyped': ['/silo-date-range.js', "      startEl.addEventListener('change', onTyped);\n      endEl.addEventListener('change', onTyped);", ''],
   'summary-forgotten': ['/marketing-overview.html', "(hasFocus ? 'overview' : null)", "null"],
   'summary-overridden': ['/marketing-overview.html', "    if (TABS.includes(wantTab)){ if (wantTab !== 'overview')", "    if (TABS.includes(wantTab) && wantTab !== 'overview'){ if (true)"],
-  'href-bare': ['/performance-suite.js', "      link.href = hrefWithContext(active, id, path, window.location?.search);", "      link.href = '/v2/' + path;"],
-  'href-stale': ['/performance-suite.js', "      if (link.getAttribute('href') !== href) link.setAttribute('href', href);", ""],
-  'foreign-campaign': ['/marketing-overview.html', "(!urlParam('platform') || urlParam('platform') === 'meta_ads') ? urlParam('campaign') : null", "urlParam('campaign')"],
 };
 const MUT = process.env.PERF_CTX_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
@@ -109,10 +104,12 @@ const STUDIO_AD = {
 };
 
 const overviewReady = () => /rows loaded|Load failed/.test(document.getElementById('statusText')?.textContent || '');
-const explorerReady = () => !!document.querySelector('#mainBody tr.mx-total, #mainBody .mx-empty') && !document.querySelector('#mainBody .mx-spinner');
+// The drill inside the Campaigns tab (marketing-explorer-panel.js).
+const drillReady = () => !!document.querySelector('#mxBody tr.mx-total, #mxBody .mx-empty') && !document.querySelector('#mxBody .mx-spinner');
+const drillLevel = (page) => page.$eval('#mxTableTitle', (n) => n.textContent.trim());
 const q = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)));
-const trail = (page) => page.locator('#trail').innerText();
-const rowNames = (page) => page.$$eval('#mainBody tr[data-idx] .mx-name', (n) => n.map((x) => x.textContent.trim()));
+const trail = (page) => page.locator('#mxTrail').innerText();
+const rowNames = (page) => page.$$eval('#mxBody tr[data-idx] .mx-name', (n) => n.map((x) => x.textContent.trim()));
 // The date control is shared (v2/silo-date-range.js): two fields, then the
 // rolling quick picks. A typed range lights no quick pick -- the fields are
 // where it is read -- so the tests below check the fields, not a button.
@@ -135,13 +132,17 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
       ['overview', 'campaigns', 'creatives', 'redo', 'funnel', 'channels', 'organic'], 'Overview tabs');
     R.eq(await page.$$eval('[data-panel]', (p) => [...new Set(p.map((x) => x.dataset.panel))].sort()),
       ['campaigns', 'channels', 'creatives', 'funnel', 'organic', 'overview', 'redo'], 'every tab still has its panel');
-    R.eq(await picks(page), ['7d', '14d', '30d', '90d', '1y', 'YTD'], 'Overview quick picks');
-    R.eq((await fields(page)).length, 2, 'and a start and end field, as Explorer has');
+    // Explorer's quick picks were 7d/30d/90d/1y/YTD/All; Overview's had no All
+    // until the fold, and keeping it is the point of folding rather than
+    // deleting (2026-12-01).
+    R.eq(await picks(page), ['7d', '14d', '30d', '90d', '1y', 'YTD', 'All'], 'every quick pick either page had');
+    R.eq((await fields(page)).length, 2, 'and a start and end field, as Explorer had');
     const stripTabs = await page.$$eval('.perf-suite-text', (n) => n.map((x) => x.textContent));
+    R.ok('Explorer is no longer a tab of the strip', !stripTabs.includes('Explorer'), stripTabs.join(','));
     const pageTabs = await page.$$eval('.bcn-tab[data-tab]', (n) => n.map((x) => x.textContent.trim()));
-    R.ok('no page tab repeats a strip tab’s name', !pageTabs.some((t) => stripTabs.includes(t)), `${stripTabs} / ${pageTabs}`);
+    R.ok('no page tab repeats a strip tab\u2019s name', !pageTabs.some((t) => stripTabs.includes(t)), `${stripTabs} / ${pageTabs}`);
 
-    // ── 2. Overview: window and tab survive a refresh ────────────────────
+    // ── 2. The window and the tab survive a refresh ──────────────────────
     R.eq(await lit(page), ['14d'], 'the window in the address bar is the window shown');
     R.eq(await fields(page), [day(13), day(0)], 'and the fields name its days');
     const sinceSeen = await page.evaluate(() => window.__QUERIES__.find((x) => x.table === 'marketing_kpis_daily').filters.find((f) => f.op === 'gte').val);
@@ -152,86 +153,50 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     R.eq(await page.locator('.bcn-tab--active').getAttribute('data-tab'), 'campaigns', 'refresh keeps the tab');
     R.eq(await lit(page), ['14d'], 'refresh keeps the window');
 
-    // ── 3. Overview -> Explorer, already drilled in ──────────────────────
-    const campLink = page.locator('#campaignBody tr', { hasText: 'Holiday Prospecting' }).locator('a.mo-next');
-    R.eq(await campLink.getAttribute('href'), '/v2/marketing-explorer.html?days=14&platform=meta_ads&campaign=c1', 'a campaign row links to its ads');
+    // ── 3. A row\u2019s next step is the drill, on the same page ───────────────
     await page.click('.bcn-tab[data-tab="overview"]');
     R.eq(await page.locator('#platformBody tr', { hasText: 'Google Ads' }).locator('a.mo-next').getAttribute('href'),
-      '/v2/marketing-explorer.html?days=14&platform=google_ads', 'a platform row links to its campaigns');
+      '/v2/marketing-overview.html?days=14&tab=campaigns&platform=google_ads', 'a platform row links into the drill, with the window');
+    await page.waitForFunction(drillReady);
+    R.eq(await drillLevel(page), 'By platform', 'the drill starts at the platforms');
     await page.click('.bcn-tab[data-tab="campaigns"]');
-    await Promise.all([page.waitForURL(/marketing-explorer/), campLink.click()]);
-    await page.waitForFunction(explorerReady);
-    R.has(await trail(page), 'Holiday Prospecting', 'Explorer opens on the campaign');
-    R.eq(await page.locator('#tableTitle').innerText(), 'Ad sets');
-    R.eq((await fields(page))[0], day(13), 'with Overview’s 14-day window, though Explorer has no 14d button');
+    await page.locator('#mxBody tr[data-idx]', { hasText: 'Meta Ads' }).click();
+    await page.locator('#mxBody tr[data-idx]', { hasText: 'Holiday Prospecting' }).click();
+    R.eq(await drillLevel(page), 'Ad sets', 'and drills to the campaign\u2019s ad sets without leaving the page');
+    R.eq((await q(page)).campaign, 'c1', 'the campaign is in the address bar');
     R.eq((await q(page)).days, '14', 'still a rolling window, not two frozen dates');
 
-    // ── 1b. Explorer kept its controls ───────────────────────────────────
-    R.eq(await picks(page), ['7d', '30d', '90d', '1y', 'YTD', 'All'], 'Explorer presets');
-    R.eq((await fields(page)).length, 2, 'Explorer keeps its typed start and end');
-    for (const id of ['rowSearch', 'btnCols', 'cmpToggle', 'btnExport', 'dayDetails'])
-      R.ok(`Explorer keeps #${id}`, await page.locator('#' + id).count() === 1);
+    // ── 1b. The drill kept every control Explorer had ────────────────────
+    for (const id of ['mxSearch', 'mxBtnCols', 'mxCmp', 'mxExport', 'mxDayDetails'])
+      R.ok(`the drill keeps #${id}`, await page.locator('#' + id).count() === 1);
 
-    // ── 4. Explorer: drill, Back, refresh ────────────────────────────────
-    await page.locator('#mainBody tr[data-idx]', { hasText: 'Broad 25-54' }).click();
-    R.eq(await page.locator('#tableTitle').innerText(), 'Ads');
+    // ── 4. Drill, Back, refresh ──────────────────────────────────────────
+    await page.locator('#mxBody tr[data-idx]', { hasText: 'Broad 25-54' }).click();
+    R.eq(await drillLevel(page), 'Ads');
     R.eq((await q(page)).adset, 's1', 'the ad set is in the address bar');
     R.eq(await rowNames(page), ['Dad Hat UGC', 'Bundle Carousel']);
-    await page.reload(); await page.waitForFunction(explorerReady);
-    R.eq(await page.locator('#tableTitle').innerText(), 'Ads', 'refresh keeps the drill');
+    await page.reload(); await page.waitForFunction(drillReady);
+    R.eq(await drillLevel(page), 'Ads', 'refresh keeps the drill');
     R.has(await trail(page), 'Broad 25-54', 'and names it, though the link carries only ids');
-    await page.goBack(); await page.waitForFunction(() => document.getElementById('tableTitle').textContent === 'Ad sets');
-    R.ok('Back steps out one drill level, on the same page', /marketing-explorer/.test(page.url()));
+    await page.goBack(); await page.waitForFunction(() => document.getElementById('mxTableTitle').textContent === 'Ad sets');
+    R.ok('Back steps out one drill level, on the same page', /marketing-overview/.test(page.url()));
     R.ok('and the ad set leaves the address bar', !(await q(page)).adset);
-    await page.goForward(); await page.waitForFunction(() => document.getElementById('tableTitle').textContent === 'Ads');
+    await page.goForward(); await page.waitForFunction(() => document.getElementById('mxTableTitle').textContent === 'Ads');
     R.eq((await q(page)).adset, 's1', 'Forward steps back in');
 
     // ── 5. The next action: an ad -> Ad Studio ───────────────────────────
-    const studio = page.locator('#mainBody tr[data-idx]', { hasText: 'Dad Hat UGC' }).locator('a.mx-act');
+    const studio = page.locator('#mxBody tr[data-idx]', { hasText: 'Dad Hat UGC' }).locator('a.mx-act');
     R.eq(await studio.getAttribute('href'), '/v2/ad-studio.html?ad=a1', 'an ad row opens that ad in Ad Studio');
-    R.eq(await page.locator('#mainBody a.mx-act').count(), 2, 'on every ad row');
-    await page.goBack(); await page.waitForFunction(() => document.getElementById('tableTitle').textContent === 'Ad sets');
-    R.eq(await page.locator('#mainBody a.mx-act').count(), 0, 'and only on ad rows');
+    R.eq(await page.locator('#mxBody a.mx-act').count(), 2, 'on every ad row');
+    await page.goBack(); await page.waitForFunction(() => document.getElementById('mxTableTitle').textContent === 'Ad sets');
+    R.eq(await page.locator('#mxBody a.mx-act').count(), 0, 'and only on ad rows');
 
-    // ── 6. Switching tab keeps the selection ─────────────────────────────
-    await Promise.all([page.waitForURL(/marketing-overview/), page.locator('.perf-suite-links a', { hasText: 'Overview' }).click()]);
-    await page.waitForFunction(overviewReady);
-    let params = await q(page);
-    R.eq([params.days, params.platform, params.campaign], ['14', 'meta_ads', 'c1'], 'Overview receives the window and the campaign');
-    R.eq(await page.locator('.bcn-tab--active').getAttribute('data-tab'), 'campaigns', 'and opens on that campaign');
-    R.eq(await page.$$eval('#campaignBody tr', (r) => r.length), 1, 'filtered to it');
-    R.has(await page.locator('#campaignBody').innerText(), 'Holiday Prospecting');
-    R.eq(await page.locator('#campaignFocus').isHidden(), false, 'with the existing way to show all');
-    await Promise.all([page.waitForURL(/marketing-explorer/), page.locator('.perf-suite-links a', { hasText: 'Explorer' }).click()]);
-    await page.waitForFunction(explorerReady);
-    R.has(await trail(page), 'Holiday Prospecting', 'and Explorer is still on the campaign on the way back');
-    R.eq(await page.locator('.perf-suite-links a', { hasText: 'Overview' }).getAttribute('href'),
-      '/v2/marketing-overview.html?days=14&platform=meta_ads&campaign=c1', 'the selection is in the real link, at rest');
-    await page.close();
-
-    // Opening the other view in a NEW TAB (middle-click, "Open link in new
-    // tab") runs no click handler, so the selection has to be in the href
-    // itself and stay current as the drill and the dates change.
-    page = await suite.open(`/v2/marketing-explorer.html?start=${day(12)}&end=${day(8)}`, TABLES, { ready: explorerReady });
-    const ovLink = page.locator('.perf-suite-links a', { hasText: 'Overview' });
-    R.eq(await ovLink.getAttribute('href'), `/v2/marketing-overview.html?start=${day(12)}&end=${day(8)}`, 'the fixed range is in the link on load');
-    await page.locator('#mainBody tr[data-idx]', { hasText: 'Meta Ads' }).click();
-    await page.locator('#mainBody tr[data-idx]', { hasText: 'Holiday Prospecting' }).click();
-    R.eq(await ovLink.getAttribute('href'), `/v2/marketing-overview.html?start=${day(12)}&end=${day(8)}&platform=meta_ads&campaign=c1`,
-      'and follows the drill without the link being touched');
-    await page.goBack(); await page.waitForFunction(() => document.getElementById('tableTitle').textContent === 'Campaigns');
-    R.eq(await ovLink.getAttribute('href'), `/v2/marketing-overview.html?start=${day(12)}&end=${day(8)}&platform=meta_ads`, 'and follows Back');
-    await page.goForward(); await page.waitForFunction(() => document.getElementById('tableTitle').textContent === 'Ad sets');
-    const [fresh] = await Promise.all([suite.context.waitForEvent('page'), ovLink.click({ button: 'middle' })]);
-    // The new tab is not opened through suite.open(), so it has no fixtures
-    // and may not even get the fake client. What this step proves is the
-    // address a native new-tab navigation lands on; what Overview does with
-    // that address (the fixed range, the campaign's tab) is asserted above on
-    // pages the harness opened.
-    await fresh.waitForURL(/marketing-overview\.html/, { waitUntil: 'commit', timeout: 15000 });
-    const np = Object.fromEntries(new URL(fresh.url()).searchParams);
-    R.eq([np.start, np.end, np.platform, np.campaign], [day(12), day(8), 'meta_ads', 'c1'], 'a new tab opens with the same range and campaign');
-    await fresh.close();
+    // ── 6. Switching tab keeps the drill ─────────────────────────────────
+    await page.click('.bcn-tab[data-tab="overview"]');
+    R.eq((await q(page)).campaign, 'c1', 'leaving the tab keeps the selection in the address bar');
+    await page.click('.bcn-tab[data-tab="campaigns"]');
+    R.has(await trail(page), 'Holiday Prospecting', 'and coming back is still on the campaign');
+    R.eq(await drillLevel(page), 'Ad sets', 'at the level it was left at');
     await page.close();
 
     // Choosing Summary while a campaign is focused is a choice a refresh keeps.
@@ -241,7 +206,7 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     R.eq((await q(page)).tab, 'overview', 'Summary is written down while a focus is present');
     await page.reload(); await page.waitForFunction(overviewReady);
     R.eq(await page.locator('.bcn-tab--active').getAttribute('data-tab'), 'overview', 'and a refresh stays on Summary');
-    R.eq((await q(page)).campaign, 'c1', 'with the campaign still selected for Explorer');
+    R.eq((await q(page)).campaign, 'c1', 'with the campaign still selected for the drill');
     await page.close();
     page = await suite.open('/v2/marketing-overview.html?days=30&ad=a1', TABLES, { ready: overviewReady });
     await page.click('.bcn-tab[data-tab="overview"]');
@@ -254,17 +219,24 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     R.ok('with no focus, Summary stays the absence of tab', !(await q(page)).tab);
     await page.close();
 
-    // A campaign on another platform is carried, not used as Overview's Meta filter.
+    // A campaign on another platform is a real selection now: the drill goes
+    // to it, where the old Campaigns table (Meta only) could only ignore it.
     page = await suite.open('/v2/marketing-overview.html?days=30&platform=google_ads&campaign=g1', TABLES, { ready: overviewReady });
-    R.eq(await page.locator('.bcn-tab--active').getAttribute('data-tab'), 'overview', 'a non-Meta campaign does not hijack the Campaigns tab');
-    await page.click('.bcn-tab[data-tab="campaigns"]');
-    R.eq(await page.$$eval('#campaignBody tr', (r) => r.length), 2, 'which still lists every Meta campaign');
-    R.eq((await q(page)).campaign, 'g1', 'while the selection stays in the address bar for Explorer');
+    R.eq(await page.locator('.bcn-tab--active').getAttribute('data-tab'), 'campaigns', 'a non-Meta campaign opens the drill');
+    await page.waitForFunction(drillReady);
+    R.has(await trail(page), 'Brand Search', 'on that campaign');
+    // Google has no ad-set feed, so the level below it is empty and says so
+    // rather than showing Meta's rows under a Google campaign.
+    R.has(await page.locator('#mxBody').innerText(), 'No Meta ad-level rows', 'with nothing borrowed from another platform below it');
+    await page.locator('#mxTrail button', { hasText: 'Google Ads' }).click();
+    R.has(await page.locator('#mxCaveat').innerText(), 'deepest level here', 'and campaign is named as deep as Google goes');
+    R.eq((await q(page)).platform, 'google_ads', 'stepping out of it keeps the platform in the address bar');
+    R.ok('and drops the campaign it stepped out of', !(await q(page)).campaign);
     await page.close();
 
     // A window Overview has no button for is shown and named, not swapped for 30d.
     page = await suite.open('/v2/marketing-overview.html?days=365', TABLES, { ready: overviewReady });
-    R.eq(await lit(page), ['1y'], 'Explorer’s 1y is honoured on Overview');
+    R.eq(await lit(page), ['1y'], 'a 1y window is honoured');
     await page.click('.sdr-presets .bcn-btn[data-days="7"]');
     await page.waitForFunction(() => new URLSearchParams(location.search).get('days') === '7');
     R.ok('choosing a window updates the address bar', true);
@@ -275,11 +247,20 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     page = await suite.open(`/v2/marketing-overview.html?start=${day(12)}&end=${day(8)}&platform=meta_ads`, TABLES, { ready: overviewReady });
     const kq = await page.evaluate(() => window.__QUERIES__.filter((x) => x.table === 'marketing_kpis_daily')
       .map((x) => x.filters.filter((f) => f.col === 'day_date').map((f) => `${f.op}:${f.val}`).sort().join(',')));
-    R.eq([...new Set(kq)], [`gte:${day(12)},lte:${day(8)}`], 'the KPI read is bounded on both sides');
+    // Every KPI read is bounded on both sides. The drill makes a second one
+    // for the prior period of the same length -- that is the compare, and it
+    // is bounded too.
+    R.ok('every KPI read is bounded on both sides', [...new Set(kq)].every((f) => /^gte:.*,lte:/.test(f)), kq.join(' | '));
+    R.ok('including the range that was asked for', kq.includes(`gte:${day(12)},lte:${day(8)}`), kq.join(' | '));
+    R.eq([...new Set(kq)].length, 2, 'and the only other one is the prior period');
+    // Every read of a date WINDOW is bounded at both ends. The drill's probe
+    // for the first day it holds any ad row is not a window -- it asks for one
+    // row, oldest first -- so it has no floor and needs no ceiling.
     const fixedBounds = await page.evaluate(() => window.__QUERIES__
       .filter((x) => ['v_marketing_mer_daily', 'meta_ad_performance_daily', 'redo_marketing_daily_v', 'meta_custom_conversion_daily_v'].includes(x.table))
+      .filter((x) => x.filters.some((f) => f.col === 'day_date' && f.op === 'gte'))
       .map((x) => [x.table, x.filters.some((f) => f.col === 'day_date' && f.op === 'lte')]));
-    R.ok('every day-keyed read has the ceiling', fixedBounds.length >= 4 && fixedBounds.every(([, ok]) => ok), JSON.stringify(fixedBounds));
+    R.ok('every day-keyed window read has the ceiling', fixedBounds.length >= 4 && fixedBounds.every(([, ok]) => ok), JSON.stringify(fixedBounds));
     // Only the day-10 rows fall in the range: 300 + 100 + 80.
     R.eq(await page.locator('#kpiSpend').innerText(), '$480', 'the numbers are the range’s, not 30 days’');
     R.eq(await fields(page), [day(12), day(8)], 'the fields show the range that was asked for');
@@ -288,23 +269,27 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     R.ok('the KPI caption names the dates, not a bucket', /\d{4}\s–\s.*\d{4}/.test(label), label);
     R.not(await page.locator('#dailyTitle').innerText(), 'last', 'the daily table title does not say "last N days"');
     R.eq(await page.locator('#platformBody tr', { hasText: 'Meta Ads' }).locator('a.mo-next').getAttribute('href'),
-      `/v2/marketing-explorer.html?start=${day(12)}&end=${day(8)}&platform=meta_ads`, 'links into Explorer keep the range');
+      `/v2/marketing-overview.html?start=${day(12)}&end=${day(8)}&tab=campaigns&platform=meta_ads`, 'links into the drill keep the range');
     await page.click('.sdr-presets .bcn-btn[data-days="30"]');
     await page.waitForFunction(() => document.getElementById('kpiSpend').textContent === '$1,920');
-    params = await q(page);
+    let params = await q(page);
     R.eq([params.days, params.start, params.end], ['30', undefined, undefined], 'choosing a window returns to rolling');
     R.eq(await lit(page), ['30d'], 'and the quick pick is what is marked');
-    const rolling = await page.evaluate(() => window.__QUERIES__.filter((x) => x.table === 'marketing_kpis_daily').pop()
-      .filters.filter((f) => f.col === 'day_date').map((f) => f.op));
-    R.eq(rolling, ['gte'], 'a rolling window keeps the query it always had');
+    // The page's own read of a rolling window keeps the query it always had:
+    // a floor and no ceiling. (The drill resolves "last N days" to real dates
+    // before reading, because its prior-period compare needs a span, so its
+    // reads carry both.)
+    const rolling = await page.evaluate(() => window.__QUERIES__.filter((x) => x.table === 'marketing_kpis_daily')
+      .map((x) => x.filters.filter((f) => f.col === 'day_date').map((f) => f.op).join(',')));
+    R.ok('a rolling window keeps the query it always had', rolling.includes('gte'), rolling.join(' | '));
     await page.close();
 
     // A range that is not real dates is not sent to the database: default window.
     page = await suite.open('/v2/marketing-overview.html?start=2026-02-31&end=2026-03-02', TABLES, { ready: overviewReady });
     R.eq(await lit(page), ['30d'], 'an impossible date falls back to the default, and says 30d');
     await page.close();
-    page = await suite.open('/v2/marketing-explorer.html?start=2026-02-31&end=2026-03-02&platform=<img src=x onerror=window.__PWNED__=1>', TABLES, { ready: explorerReady });
-    R.eq(await lit(page), ['30d'], 'Explorer likewise');
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&start=2026-02-31&end=2026-03-02&platform=<img src=x onerror=window.__PWNED__=1>', TABLES, { ready: overviewReady });
+    R.eq(await lit(page), ['30d'], 'with the drill open likewise');
     R.ok('a hostile platform value is text, not HTML', (await page.evaluate(() => window.__PWNED__)) === undefined);
     await page.close();
 
@@ -318,9 +303,11 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     params = await q(page);
     R.eq([params.start, params.end, params.days], [day(12), day(8), undefined], 'a typed range goes in the address bar as dates');
     R.eq(await lit(page), [], 'and no quick pick is marked');
-    const typedKq = await page.evaluate(() => window.__QUERIES__.filter((x) => x.table === 'marketing_kpis_daily').pop()
-      .filters.filter((f) => f.col === 'day_date').map((f) => `${f.op}:${f.val}`).sort().join(','));
-    R.eq(typedKq, `gte:${day(12)},lte:${day(8)}`, 'and it is what was read from the database');
+    // The last read may be the drill's prior-period compare, so look for the
+    // typed range among the reads rather than at whichever one came last.
+    const typedKq = await page.evaluate(() => window.__QUERIES__.filter((x) => x.table === 'marketing_kpis_daily')
+      .map((x) => x.filters.filter((f) => f.col === 'day_date').map((f) => `${f.op}:${f.val}`).sort().join(',')));
+    R.ok('and it is what was read from the database', typedKq.includes(`gte:${day(12)},lte:${day(8)}`), typedKq.join(' | '));
     // A backwards pair is not a range: nothing loads and the fields go back.
     await typeRange(page, day(2), day(20));
     await page.waitForTimeout(120);
@@ -328,37 +315,51 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     R.eq(await page.locator('#kpiSpend').innerText(), '$480', 'and the numbers do not move');
     await page.close();
 
-    // Explorer types the same way, and its own range reaches the address bar.
-    page = await suite.open('/v2/marketing-explorer.html?days=30', TABLES, { ready: explorerReady });
+    // A typed range reaches the drill too: one control, one window, both tabs.
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&days=30', TABLES, { ready: overviewReady });
+    await page.waitForFunction(drillReady);
     await typeRange(page, day(12), day(8));
     await page.waitForFunction((d) => new URLSearchParams(location.search).get('start') === d, day(12));
-    R.eq((await q(page)).end, day(8), 'Explorer writes the typed end too');
+    R.eq((await q(page)).end, day(8), 'the typed end is written down');
     R.eq(await lit(page), [], 'and clears the quick pick');
+    // Day by day is the drill's daily series (it has no chart since
+    // 2026-12-01), so the typed window shows up as the days it lists.
+    // The fixture has days 1, 3, 10 and 20, so a window of day 12 to day 8
+    // holds exactly one of them: anything else means the drill kept its own.
+    await page.click('#mxDayDetails summary');
+    await page.waitForFunction((d) => {
+      const t = document.getElementById('mxDayBody')?.textContent || '';
+      return t.includes(d);
+    }, day(10));
+    const drillDays = await page.$$eval('#mxDayBody tr .mx-c-name', (n) => n.map((x) => x.textContent.trim()));
+    R.eq(drillDays, [day(10)], 'and the drill reloaded on that range');
     await page.close();
 
     // ── 7. Ad Studio -> back to the result ───────────────────────────────
     page = await suite.open('/v2/ad-studio.html?ad=a1', { ad_ideas: [], ad_studio_ads: [STUDIO_AD] },
       { ready: () => !!document.querySelector('#detail .as-title') });
     R.has(await page.locator('#detail .as-title').innerText(), 'Dad Hat UGC', 'Ad Studio opens on the linked ad');
-    const back = page.locator('#detail a', { hasText: 'See results in Explorer' });
-    R.eq(await back.getAttribute('href'), '/v2/marketing-explorer.html?ad=a1', 'and links back to that ad’s result');
+    const back = page.locator('#detail a', { hasText: 'See results in Marketing' });
+    R.eq(await back.getAttribute('href'), '/v2/marketing-overview.html?tab=campaigns&ad=a1', 'and links back to that ad’s result');
     await page.close();
 
-    page = await suite.open('/v2/marketing-explorer.html?ad=a1', TABLES, { ready: explorerReady });
-    R.eq(await page.locator('#tableTitle').innerText(), 'Ads', 'Explorer finds the ad’s ad set from the ad alone');
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&ad=a1', TABLES, { ready: overviewReady });
+    await page.waitForFunction(drillReady);
+    R.eq(await drillLevel(page), 'Ads', 'the drill finds the ad’s ad set from the ad alone');
     R.has(await trail(page), 'Holiday Prospecting');
-    R.has(await page.locator('#mainBody tr[data-focus-ad]').innerText(), 'Dad Hat UGC', 'and marks the ad');
-    R.eq(await page.locator('#mainBody tr[data-focus-ad]').count(), 1);
-    const [focusBg, otherBg] = await page.evaluate(() => [...document.querySelectorAll('#mainBody tr[data-idx]')]
+    R.has(await page.locator('#mxBody tr[data-focus-ad]').innerText(), 'Dad Hat UGC', 'and marks the ad');
+    R.eq(await page.locator('#mxBody tr[data-focus-ad]').count(), 1);
+    const [focusBg, otherBg] = await page.evaluate(() => [...document.querySelectorAll('#mxBody tr[data-idx]')]
       .sort((x) => (x.hasAttribute('data-focus-ad') ? -1 : 1)).map((tr) => getComputedStyle(tr.querySelector('.mx-c-name')).backgroundColor));
     R.ok('visibly, not only in the markup', focusBg !== otherBg, `${focusBg} vs ${otherBg}`);
     params = await q(page);
     R.eq([params.platform, params.campaign, params.adset, params.ad], ['meta_ads', 'c1', 's1', 'a1'], 'the address bar is the full selection');
     await page.close();
 
-    page = await suite.open('/v2/marketing-explorer.html?ad=gone&days=7', TABLES, { ready: explorerReady });
-    R.has(await page.locator('#caveat').innerText(), 'linked ad has no rows', 'an ad outside the range is explained, not silently dropped');
-    R.eq(await page.locator('#tableTitle').innerText(), 'By platform');
+    page = await suite.open('/v2/marketing-overview.html?tab=campaigns&ad=gone&days=7', TABLES, { ready: overviewReady });
+    await page.waitForFunction(drillReady);
+    R.has(await page.locator('#mxCaveat').innerText(), 'linked ad has no rows', 'an ad outside the range is explained, not silently dropped');
+    R.eq(await drillLevel(page), 'By platform');
     await page.close();
   } catch (err) {
     R.ok('suite ran to completion', false, err && err.stack ? err.stack : String(err));

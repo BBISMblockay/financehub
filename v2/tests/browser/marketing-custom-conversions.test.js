@@ -82,7 +82,12 @@ const R = createReporter('marketing-custom-conversions');
     const pageRf = await suite.open('/v2/marketing-overview.html',
       Object.assign({}, base, { marketing_kpis_daily: twoDays }), { ready });
     await pageRf.click('[data-tab="campaigns"]');
-    const camp = await pageRf.locator('#campaignBody').innerText();
+    // Reach and frequency moved into the drill's measure registry with the
+    // Explorer fold (2026-12-01); they are behind "All metrics", as the other
+    // eight secondary measures are.
+    await pageRf.waitForFunction(() => document.querySelectorAll('#mxBody tr[data-idx]').length > 0);
+    await pageRf.click('#mxBtnCols');
+    const camp = await pageRf.locator('#mxBody').innerText();
     R.has(camp, '500', 'the biggest single day\'s reach is shown');
     R.not(camp, '700', 'reach is never summed across days');
     R.has(camp, '2.00', "frequency is that day's impressions / reach");
@@ -95,7 +100,9 @@ const R = createReporter('marketing-custom-conversions');
     });
     R.has(await old.textContent('#statusText'), 'rows loaded.', 'the page still loads without the new columns');
     await old.click('[data-tab="campaigns"]');
-    R.has(await old.locator('#campaignBody').innerText(), 'Early Bird 2026', 'campaign rows still render');
+    await old.waitForFunction(() => document.querySelectorAll('#mxBody tr[data-idx]').length > 0);
+    await old.locator('#mxBody tr[data-idx]', { hasText: 'Meta Ads' }).click();
+    R.has(await old.locator('#mxBody').innerText(), 'Early Bird 2026', 'campaign rows still render');
     await old.close();
 
     // ── 3. The view missing entirely ────────────────────────────────────────
