@@ -313,6 +313,50 @@ async function makeInShopify(ids) {
   const out = await invoke('affiliate-invite', { action: 'create_shopify_codes', code_ids: ids });
   return shopifyCodesMessage(out?.results || []);
 }
+// Pausing an affiliate switches their code off at checkout too, and resuming
+// puts it back with the window SILO holds (Blake 2026-12-02: "would need bulk
+// pausing for affiliate codes"). Reported, never hidden: a code the store
+// would not change says so, and the affiliate's own status is already saved,
+// so pressing Pause again only retries Shopify.
+async function setCodesActive(ids, on) {
+  ids = (ids || []).filter(Boolean);
+  if (!ids.length) return '';
+  const want = on ? 'resumed' : 'paused';
+  let results = [];
+  try {
+    for (const part of chunk(ids, 25)) results = results.concat((await invoke('affiliate-invite', { action: 'set_shopify_codes_active', code_ids: part, active: on }))?.results || []);
+  } catch (e) { return `Shopify was not told (${e.message}); the code is still ${on ? 'off' : 'on'} there. Press ${on ? 'Resume' : 'Pause'} again.`; }
+  // Every id gets an outcome: one missing is reported, never assumed done.
+  const answered = new Set(results.map((r) => r.code_id));
+  for (const id of ids) if (!answered.has(id)) results.push({ code_id: id, status: 'unanswered', reason: 'no answer from Shopify for one code' });
+  const n = (k) => results.filter((r) => r.status === k).length;
+  const parts = [];
+  if (n(want)) parts.push(`${num(n(want))} code(s) ${on ? 'back on' : 'off'} in Shopify.`);
+  if (n('manual')) parts.push(`${num(n('manual'))} made by hand: turn ${on ? 'it back on' : 'it off'} in Shopify yourself.`);
+  // 'ended' and 'not_live' are codes that are no longer live at all; the
+  // reload shows that, and nothing is owed on them.
+  const bad = results.find((r) => !['manual', 'ended', 'not_live', want].includes(r.status));
+  if (bad) parts.push(`${on ? 'Still off' : 'Still on'} in Shopify: ${bad.reason || bad.status}.`);
+  return parts.join(' ');
+}
+// What a pause or a resume owes Shopify, for one affiliate or for a bulk
+// selection. The affiliates' own rows are already saved when this runs, so a
+// store that cannot be reached leaves SILO right and Shopify owed, and the
+// same press puts it right. Paused: every live code off. Active: every paused
+// code back on, and any code still waiting made (turning an affiliate on
+// queues their first code with affiliate_queue_first_code -- made now, not
+// overnight).
+async function affiliateCodesFollow(ids, s) {
+  if (s === 'terminated') return '';
+  const who = ids.length === 1 ? 'Affiliate' : `${num(ids.length)} affiliates`;
+  if (s !== 'active' && s !== 'paused') return `${who} ${s}.`;
+  const codes = must(await db.from('affiliate_codes').select('id, status').eq('company_entity_id', CO).in('affiliate_id', ids).in('status', ['active', 'pending'])) || [];
+  const live = codes.filter((c) => c.status === 'active').map((c) => c.id);
+  if (s === 'paused') return `${who} paused. ${await setCodesActive(live, false)}`.trim();
+  const waiting = codes.filter((c) => c.status === 'pending').map((c) => c.id);
+  const back = await setCodesActive(live, true);
+  return `${who} active. ${back} ${waiting.length ? await makeInShopify(waiting) : ''}`.replace(/\s+/g, ' ').trim();
+}
 function shopifyCodesMessage(results) {
   const n = (k) => results.filter((r) => k.includes(r.status)).length;
   const made = n(['created', 'adopted']);
@@ -433,7 +477,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -650,7 +694,7 @@ async function loadAllData(gen = ++loadGen) {
   const keys = ['affiliates', 'codes', 'performance', 'balances'];
   const res = await Promise.all([
     by('affiliates').order('created_at'),
-    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent').order('starts_on', { ascending: false }),
+    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_paused_at, shopify_pause_error').order('starts_on', { ascending: false }),
     by('affiliate_performance_v'),
     by('affiliate_balances_v'),
   ]);
@@ -3569,6 +3613,16 @@ function affStuck(a) {
     const waiting = codesOf(a).filter((c) => c.status === 'pending');
     const code = liveCodeOf(a.id);
     if (a.status === 'terminated') return { sub: a.terms_accepted_at ? 'ended' : 'ended before signing up' };
+    // A pause or resume SILO made but Shopify would not take. SILO is already
+    // right; the store is owed, so the row says which code and offers the
+    // same press again (nothing else is changed by repeating it).
+    const owed = codesOf(a).find((c) => c.status === 'active' && c.shopify_pause_error);
+    if (owed && (a.status === 'paused' || a.status === 'active')) {
+      const off = a.status === 'paused';
+      return { sub: `${off ? 'paused' : 'active'} · ${owed.code} still ${off ? 'on' : 'off'} in Shopify: ${owed.shopify_pause_error}`, bad: true,
+        act: MANAGE ? btn(off ? 'Retry pause' : 'Retry resume', 'affiliate-status', { id: a.id, s: a.status }, 'primary') : '' };
+    }
+    if (a.status === 'paused' && codesOf(a).some((c) => c.shopify_paused_at)) return { sub: 'paused · code off in Shopify' };
     if (!a.terms_accepted_at) {
       if (invite && invite.status !== 'sent') return { sub: `invite not delivered · ${invite.reason || invite.to_email || ''}`, bad: true, from, act: canInvite ? btn('Resend', 'invite-send', { id: from.id }, 'primary') : '' };
       // The link went out: the next step is the rep's, not ours, so the row
@@ -3667,7 +3721,9 @@ function affSteps(a, inMenu = false) {
     const code = liveCodeOf(a.id);
     const all = codesOf(a);
     const waiting = all.filter((c) => c.status === 'pending');
+    const offNow = code ? all.find((c) => c.code === code && c.shopify_paused_at) : null;
     const step2 = a.status === 'terminated' ? ''
+      : offNow ? `${pill(`Code ${code} paused`, 'warn')} <span class="af-muted">off in Shopify while this affiliate is paused</span>`
       : code ? `${pill(`Code ${code} live`, 'pos')} <span class="af-muted">${all.find((c) => c.code === code)?.verified_at ? 'used on an order' : 'not used on an order yet'}</span>`
       : waiting.length ? `${pill(`Code ${waiting[0].code} not in Shopify yet`, 'neg')}${MANAGE ? btn('Retry code', 'code-make', { id: waiting[0].id }) : ''}`
       : a.terms_accepted_at ? `${pill('No code', 'accent')}${MANAGE ? btn('Add code', 'aff-tool', { id: a.id, k: 'code' }) : ''}` : '';
@@ -3692,15 +3748,16 @@ function renderAffiliates() {
     const linkRows = [store && code ? affiliateLink(store, code, '/') : null, ...linksOf(a).map((l) => (store && code ? storeLinkFor(store, code, l.destination_url) : null) || linkUrl(l) || l.destination_url)].filter(Boolean);
     return linkRows.length ? `<div class="af-row">${btn('Copy link', 'copy-text', { t: linkRows[0] }, 'surface')}${linkRows.length > 1 ? `<span class="af-muted">+${num(linkRows.length - 1)} more in their portal</span>` : ''}</div>` : '';
   };
-  const codesHtmlOf = (a) => codesOf(a).map((c) => `<span class="af-code-pill" title="${esc(fmtDate(c.starts_on))} → ${c.ends_on ? esc(fmtDate(c.ends_on)) : 'open'}">${esc(c.code)}${c.status === 'pending' ? ' · waiting' : c.verified_at ? '' : ' · new'}</span>`).join('') || '<span class="af-muted">No codes</span>';
+  const codesHtmlOf = (a) => codesOf(a).map((c) => `<span class="af-code-pill" title="${esc(fmtDate(c.starts_on))} → ${c.ends_on ? esc(fmtDate(c.ends_on)) : 'open'}">${esc(c.code)}${c.status === 'pending' ? ' · waiting' : c.shopify_paused_at ? ' · paused' : c.verified_at ? '' : ' · new'}</span>`).join('') || '<span class="af-muted">No codes</span>';
   const termsOf = (a) => (a.terms_version_accepted ? `Terms v${a.terms_version_accepted}${a.terms_version_accepted < (progOf(a)?.terms_version ?? 0) ? ' · update pending' : ''}` : 'Terms not accepted');
   const affiliateRow = (a) => {
     const terms = termsOf(a);
     const steps = stepsOf(a);
     const codesHtml = codesHtmlOf(a);
     const linksBlock = linksBlockOf(a);
-    return `<article class="af-item af-item--tile af-item--catalog" role="listitem">
+    return `<article class="af-item af-item--tile af-item--catalog${S.affSel.has(a.id) ? ' is-selected' : ''}" role="listitem">
       <header class="af-catalog-head">
+        ${affPick(a)}
         <div class="af-catalog-thumb">${photoAvatar({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}</div>
         <div class="af-catalog-title">
           <div class="af-catalog-name">${esc(a.display_name)}</div>
@@ -3728,7 +3785,7 @@ function renderAffiliates() {
   const shownP = (showEnded ? endedP : currentP).map((x) => ({ ...x, all: x.rows, rows: showEnded ? x.rows : x.rows.filter((a) => a.status !== 'terminated') }));
   const ended = d.affiliates.filter((a) => a.status === 'terminated');
   const affShown = shownP.flatMap((x) => x.rows);
-  const membership = (a, addProgram) => `<div class="af-allprog"><div class="af-allprog-row"><div class="af-allprog-name">${esc(progName(a.program_id))}<div class="af-muted">${esc(effRate(a))} · ${esc(termsOf(a))}</div></div>${affPill(a)}</div>
+  const membership = (a, addProgram) => `<div class="af-allprog${S.affSel.has(a.id) ? ' is-selected' : ''}"><div class="af-allprog-row">${affPick(a)}<div class="af-allprog-name">${esc(progName(a.program_id))}<div class="af-muted">${esc(effRate(a))} · ${esc(termsOf(a))}</div></div>${affPill(a)}</div>
       <div class="af-sub">${esc(affStuckLine(a))}</div><div class="af-codes">${codesHtmlOf(a)}</div>${linksBlockOf(a) ? `<div class="af-catalog-links">${linksBlockOf(a)}</div>` : ''}${affRowActions(a)}</div>`;
   const personCard = (x) => {
     const a = x.rows[0];
@@ -3748,15 +3805,38 @@ function renderAffiliates() {
       ${x.rows.map((r) => membership(r, r.id === addOn)).join('')}
     </article>`;
   };
+  // Ticking people to pause or resume several at once (Blake 2026-12-02:
+  // "would need bulk pausing"). One list, one bulk bar, the Studio's existing
+  // pattern. A tick is on a MEMBERSHIP row, because status is per program.
+  // Ticks on rows that left the view are dropped, so a filter or a search
+  // never acts on someone off screen.
+  // Only what the search left on screen can be ticked, and a tick on a row
+  // the search removed is dropped -- the bulk bar must never act on somebody
+  // nobody can see. These are the same words both views draw the row from, so
+  // a row counted here is a row drawn.
+  const affText = (a) => `${a.display_name || ''} ${a.contact_email || ''} ${codesOf(a).map((c) => c.code).join(' ')}`;
+  const affVisible = findWords().length ? affShown.filter((a) => textHits(plainText(affText(a)))) : affShown;
+  const shownIds = new Set(affVisible.map((a) => a.id));
+  S.affViewIds = affVisible.map((a) => a.id);
+  for (const id of [...S.affSel]) if (!shownIds.has(id)) S.affSel.delete(id);
+  const picked = affVisible.filter((a) => S.affSel.has(a.id));
+  const canPause = picked.filter((a) => a.status === 'active').length;
+  const canResume = picked.filter((a) => a.status === 'paused').length;
+  const affPick = (a) => (MANAGE ? `<input type="checkbox" class="af-pick" data-act="aff-pick" data-id="${esc(a.id)}" aria-label="Select ${esc(a.display_name || 'affiliate')}"${S.affSel.has(a.id) ? ' checked' : ''} />` : '');
+  const allPicked = !!affVisible.length && affVisible.every((a) => S.affSel.has(a.id));
+  const affBulk = MANAGE && S.affSel.size
+    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${btn('Clear', 'aff-select-none')}`
+    : '';
   const affChips = endedP.length ? [['current', 'Current', currentP.length], ['ended', 'Ended', endedP.length]].map(([f, label, n]) => `<button type="button" class="bcn-btn af-filter-chip${f === (S.affFilter === 'ended' ? 'ended' : 'current') ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="aff-filter" data-f="${f}">${label} <span class="af-mono">${num(n)}</span></button>`).join('') : '';
   const affEmpty = S.affFilter === 'ended' ? 'No ended affiliates.' : endedP.length ? 'No current affiliates. Ended ones are under Ended.' : 'No affiliates yet. They appear here when someone you invite opens their signup link.';
   $('affiliatesBody').innerHTML = [
-    surface('Affiliates', `${d.affiliates.length ? `<div class="af-ctl">${affChips}<span class="af-ctl-gap"></span>${viewToggle()}</div>` : ''}${S.view === 'list'
+    surface('Affiliates', `${d.affiliates.length ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${viewToggle()}</div>` : ''}${S.view === 'list'
       ? table([
+        ...(MANAGE ? [{ h: '', f: affPick }] : []),
         { left: true, h: 'Affiliate', f: (a) => `<div class="af-list-who">${listThumb({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}<div>${esc(a.display_name)}<div class="af-muted">${esc(a.contact_email)}</div></div></div>` },
         ...(multiProg ? [{ left: true, h: 'Program', f: (a) => esc(progName(a.program_id)) }] : []),
         { left: true, h: 'Status', f: (a) => affSignal(a) },
-        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}</span>`).join('') || '<span class="af-muted">None</span>' },
+        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}</span>`).join('') || '<span class="af-muted">None</span>' },
         { h: 'Links', num: true, f: (a) => num(linksOf(a).length) },
         { h: '', f: (a) => affRowActions(a) },
       ], affShown, affEmpty)
@@ -3774,7 +3854,7 @@ function renderAffiliates() {
         { left: true, h: 'Made by', f: (c) => (c.status === 'pending' ? `${pill('waiting for Shopify', 'warn')} <span class="af-sub">${esc(Number(c.discount_percent))}% off</span>` : c.shopify_created_via_app ? `Shopify via ${esc(c.shopify_created_via_app)}` : 'You made it') },
         { left: true, h: 'Window', f: (c) => `<span class="af-sub">${fmtDate(c.starts_on)} → ${c.ends_on ? fmtDate(c.ends_on) : 'open'}</span>` },
         { left: true, h: 'Seen', f: (c) => (c.verified_at ? `<span class="af-sub">${fmtDate(c.verified_at)}</span>` : '<span class="af-muted">never</span>') },
-        { h: '', f: (c) => `<div class="af-rowacts">${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
+        { h: '', f: (c) => `<div class="af-rowacts">${c.status === 'active' && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
           : c.status === 'pending' ? `${btn('Make in Shopify', 'code-make', { id: c.id }, 'primary')}${btn('Cancel', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.shopify_ended_at ? pill('off in Shopify')
           : c.shopify_discount_id && MANAGE ? `${pill('retired')}${btn('Turn off in Shopify', 'code-end', { id: c.id }, 'surface')}${c.shopify_end_error ? `<span class="af-muted">${esc(c.shopify_end_error)}</span>` : ''}`
@@ -5665,6 +5745,27 @@ const A = {
       : `<p>Not emailed (${esc(out.reason || out.email)}). Send this to them yourself; it opens ${esc(co?.title || 'this brand')} only. Valid until ${fmtTime(out.expires_at)}.</p><div class="bcn-field af-mono af-copy">${esc(out.portal_url || '')}</div>`) };
     return out.email === 'sent' ? 'Portal link emailed.' : 'Portal link created.';
   },
+  'aff-pick': ({ id }) => { if (S.affSel.has(id)) S.affSel.delete(id); else S.affSel.add(id); render(); return null; },
+  'aff-select-none': () => { S.affSel.clear(); render(); return null; },
+  'aff-select-all': () => {
+    const ids = S.affViewIds || [];
+    if (ids.every((x) => S.affSel.has(x))) S.affSel.clear(); else for (const x of ids) S.affSel.add(x);
+    render(); return null;
+  },
+  // Pause or resume everyone ticked, in one press (Blake 2026-12-02). The
+  // affiliates MOVE FIRST, in one statement, and only then is Shopify told --
+  // the same order as ending one, and for the same reason: a store that
+  // cannot be reached leaves SILO right and the codes owed, and the button is
+  // still there to press again. Someone already in the state asked for is
+  // left out rather than written over, so the count says what really moved.
+  'aff-bulk-status': async ({ s }) => {
+    const from = s === 'paused' ? 'active' : 'paused';
+    const ids = (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && a.status === from).map((a) => a.id);
+    if (!ids.length) return `Nobody ticked is ${from}.`;
+    await updateRows('affiliates', { status: s, changed_by: me.id }, { id: ids });
+    S.affSel.clear();
+    return affiliateCodesFollow(ids, s);
+  },
   'affiliate-status': async ({ id, s }) => {
     if (s === 'terminated') {
       // Ending someone ends their codes, here and at checkout. Pausing does
@@ -5697,11 +5798,7 @@ const A = {
       return `Affiliate ended${live.length ? ` and ${num(live.length)} code(s) retired` : ''}. ${ended}`.trim();
     }
     await updateRows('affiliates', { status: s, changed_by: me.id }, { id });
-    if (s !== 'active') return `Affiliate ${s}.`;
-    // Turning an affiliate on queues their first code in the database
-    // (affiliate_queue_first_code); make it in Shopify now, not overnight.
-    const { data: waiting } = await db.from('affiliate_codes').select('id').eq('company_entity_id', CO).eq('affiliate_id', id).eq('status', 'pending');
-    return waiting?.length ? `Affiliate active. ${await makeInShopify(waiting.map((r) => r.id))}` : 'Affiliate active.';
+    return `${await affiliateCodesFollow([id], s)}`.trim() || `Affiliate ${s}.`;
   },
   'code-add': async () => {
     if (!val('cAff') || !val('cCode')) throw new Error('Pick an affiliate and type the code.');

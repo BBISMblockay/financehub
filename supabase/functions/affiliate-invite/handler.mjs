@@ -31,11 +31,14 @@
 //                                                   "your code is live". A staff session: its own company.
 //                                                   No session: one code_id only (the portal, right after
 //                                                   signup). Service key, no id: every company (nightly).
+//   set_shopify_codes_active { code_ids, active } -> pauses (false) or resumes (true) LIVE codes in the
+//                                                   brand's Shopify, for a paused or resumed affiliate.
+//                                                   The code stays 'active' in SILO either way.
 //   deliver_code_notices { code_id? }           -> mails "your code is live" for each notice the database
 //                                                   owes; no session needed with a code_id, service key without
 import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor } from './affiliate-mail.mjs';
 import { ensureShopifyAccessToken } from './shopify-auth-lib.mjs';
-import { pickConnection, canMakeCodes, makeCode, endCode, storeMatches, productIdForPath } from './shopify-codes.mjs';
+import { pickConnection, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, storeMatches, productIdForPath } from './shopify-codes.mjs';
 
 // Mail that was not sent ON PURPOSE (see affiliate-mail.mjs): never retried.
 const DELIBERATE_SKIPS = new Set(['no address on file', 'address is on the suppression list']);
@@ -401,7 +404,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (st.status) { results.push({ ...out, status: st.status, reason: st.reason }); continue; }
         const { conn } = st;
         const tzs = caches.tzs;
-        const { data: a } = await service.from('affiliates').select('display_name').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
+        const { data: a } = await service.from('affiliates').select('display_name, status').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
         let made;
         try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzs.get(co), fetchImpl); }
         catch (e) {
@@ -431,6 +434,22 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (uErr) { results.push({ ...out, status: 'failed', reason: uErr.message.replace(/^[a-z_]+:\s*/, '') }); continue; }
         if (!upd?.length) { results.push({ ...out, status: 'skipped', reason: 'No longer waiting.' }); continue; }
         results.push({ ...out, status: made.adopted ? 'adopted' : 'created', shopify_discount_id: made.id, shop: conn.shop_domain });
+        // A code that was still waiting when its affiliate was paused is
+        // made and then turned straight off, so pausing someone means their
+        // code is off at checkout whenever it reaches Shopify. The code row
+        // is right either way; a store that refuses leaves the reason on it,
+        // which the row shows with the press that retries.
+        if (a?.status === 'paused') {
+          try {
+            await pauseCode(conn, made.id, fetchImpl);
+            await service.from('affiliate_codes').update({ shopify_paused_at: now().toISOString(), shopify_pause_error: null })
+              .eq('id', c.id).eq('company_entity_id', co).eq('status', 'active');
+          } catch (e) {
+            console.error('[affiliate-invite] pause new code', c.id, e?.message);
+            await service.from('affiliate_codes').update({ shopify_pause_error: String(e?.message || 'failed').slice(0, 240) })
+              .eq('id', c.id).eq('company_entity_id', co).eq('status', 'active');
+          }
+        }
         try { await deliverCodeNotices({ code_id: c.id }); } catch (e) { console.error('[affiliate-invite] live notice', c.id, e?.message); }
       } catch (e) {
         console.error('[affiliate-invite] shopify code', c.id, e?.message);
@@ -620,6 +639,76 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         }
         const seen = new Set((codes || []).map((c) => c.id));
         for (const id of ids) if (!seen.has(id)) results.push({ code_id: id, status: 'not_retired', reason: 'not a retired code of this company, so it was left as it is' });
+        return reply({ results });
+      }
+
+      // Pause and resume a LIVE code in Shopify (Blake 2026-12-02: pausing an
+      // affiliate has to switch their code off too). Unlike ending, the code
+      // stays 'active' in SILO -- it is the affiliate who is paused, and the
+      // same code comes back -- so the Shopify side is recorded on its own
+      // two columns (20261202230000). Only codes of this company, only the
+      // ones SILO made, and each id gets an outcome.
+      if (action === 'set_shopify_codes_active') {
+        if (typeof body.active !== 'boolean') return reply({ error: 'active must be true or false' }, 400);
+        const on = body.active;
+        const ids = Array.isArray(body.code_ids) ? [...new Set(body.code_ids.filter((x) => UUID_RE.test(String(x))))] : [];
+        if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
+        if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
+        const { data: codes, error: cErr } = await service.from('affiliate_codes')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
+        if (cErr) throw new Error(cErr.message);
+        const caches = newStoreCaches();
+        const results = [];
+        // What the row is left saying afterwards. A success clears the last
+        // error; a failure keeps whichever side Shopify is really on, so a
+        // pause that did not land is not recorded as paused.
+        const store = async (id, patch) => {
+          await service.from('affiliate_codes').update(patch)
+            .eq('id', id).eq('company_entity_id', company).eq('status', 'active');
+        };
+        for (const c of codes || []) {
+          const out = { code_id: c.id, code: c.code };
+          if (!await allowProgram(c.program_id)) {
+            results.push({ ...out, status: 'not_yours', reason: 'a program you were not given access to, so it was left as it is' });
+            continue;
+          }
+          if (!c.shopify_discount_id) {
+            results.push({ ...out, status: 'manual', reason: `SILO did not make this code. Turn it ${on ? 'back on' : 'off'} in Shopify yourself.` });
+            continue;
+          }
+          if (c.shopify_ended_at) {
+            results.push({ ...out, status: 'ended', reason: 'already turned off in Shopify when it was retired' });
+            continue;
+          }
+          // Already where it was asked to be: nothing is sent to Shopify. A
+          // row carrying an error is NOT that -- the last try did not finish,
+          // so the store is asked again rather than trusted.
+          const pausedNow = Boolean(c.shopify_paused_at);
+          if (on !== pausedNow && !c.shopify_pause_error) {
+            results.push({ ...out, status: on ? 'resumed' : 'paused' });
+            continue;
+          }
+          let status; let reason = null; let leftOn = false;
+          try {
+            const st = await storeFor(company, c.program_id, caches);
+            if (st.status) { status = st.status; reason = st.reason; }
+            else if (on) status = await resumeCode(st.conn, c.shopify_discount_id, c, caches.tzs.get(company), fetchImpl);
+            else status = await pauseCode(st.conn, c.shopify_discount_id, fetchImpl);
+          } catch (e) { status = 'failed'; reason = String(e?.message || 'failed').slice(0, 240); leftOn = e?.kind === 'left_on'; }
+          // 'gone' is a discount the store no longer has: off either way, and
+          // nothing SILO can turn back on, so it is said rather than hidden.
+          const done = status === (on ? 'resumed' : 'paused');
+          // A half-done resume that left the discount ON is recorded as not
+          // paused, whatever it was before: the row has to agree with the
+          // store, or the next Pause would see a paused row and tell Shopify
+          // nothing, leaving the code live for good.
+          if (done) await store(c.id, { shopify_paused_at: on ? null : now().toISOString(), shopify_pause_error: null });
+          else await store(c.id, { ...(leftOn ? { shopify_paused_at: null } : {}), shopify_pause_error: reason || status });
+          results.push({ ...out, status, reason });
+        }
+        const seenActive = new Set((codes || []).map((c) => c.id));
+        for (const id of ids) if (!seenActive.has(id)) results.push({ code_id: id, status: 'not_live', reason: 'not a live code of this company, so it was left as it is' });
         return reply({ results });
       }
 
