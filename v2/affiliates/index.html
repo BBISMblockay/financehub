@@ -781,6 +781,13 @@
     .af-hunt-tiles .bcn-kpi { padding: 8px 10px; }
     @media (max-width: 620px) { .af-hunt-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .af-hunt-recent { margin-top: 8px; font-size: 12px; }
+    /* Discovery's search: the work is background work with no count until it
+       ends, so the bar says "working", never a made-up percentage. */
+    .af-wait-meter i { width: 36%; animation: af-wait-slide 1.5s ease-in-out infinite; background: linear-gradient(90deg, var(--bcn-accent), var(--bcn-pos)); }
+    @keyframes af-wait-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+    .af-find-last { margin: 8px 0 2px; }
+    .af-find-bad { color: var(--bcn-neg); }
+    @media (prefers-reduced-motion: reduce) { .af-wait-meter i { animation: none; width: 100%; } }
 
     /* Adding or editing in the middle of the screen. */
     dialog.af-dialog {

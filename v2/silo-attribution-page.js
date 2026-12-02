@@ -1,11 +1,20 @@
 import {loadJourneyRecords} from './silo-attribution-overview.js';
 import {loadSpend} from './silo-attribution-spend.js';
 import {mountReport,loadRows} from './silo-attribution-report.js';
-import {periodRange,matchPeriod} from './silo-attribution-period.js';
+import {periodRange,QUICK_PICKS,MAX_PERIOD_DAYS,coverageNote} from './silo-attribution-period.js';
 import {mountAISummary,askSiloSummary,aiCreditNote} from './silo-attribution-ai-summary.js';
 const cfg=window.__SILO_CONFIG__||{},root=document.querySelector('#attribution'),status=root.querySelector('#status');
-function fail(message){status.textContent=message;status.className='bcn-status bcn-status--neg';status.hidden=false;}
+function fail(message){
+  // A failure ends the loading signal: a spinner left spinning under an error message is the one
+  // thing worse than no spinner at all.
+  const box=root.querySelector('#loading');if(box)box.hidden=true;
+  status.textContent=message;status.className='bcn-status bcn-status--neg';status.hidden=false;
+}
 async function boot(){
+  // Boot reads auth, the workspace, its stores and their coverage before the report can even be
+  // asked for, so the page says so from the first frame rather than sitting blank.
+  const booting=root.querySelector('#loading');
+  if(booting){booting.hidden=false;const what=root.querySelector('#loadingwhat');if(what)what.textContent='Opening your report…';root.querySelector('#loadingbar')?.parentElement?.classList.add('is-indeterminate');}
   if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY)throw Error('Missing Supabase configuration');
   const db=window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY);
   const {data,error}=await db.auth.getSession();if(error)throw error;
@@ -23,7 +32,8 @@ async function boot(){
   // instead of relabelling one company's journeys with another's name.
   function assertCompany(profileData){
    if(profileData?.active_company_id!==company.id || company._staleReconcile){
-     root.querySelector('#load').disabled=true;root.querySelector('#results').hidden=true;root.querySelector('#journey').close();
+     root.querySelectorAll('.attr-controls select,.attr-controls input,.attr-controls button,#window').forEach(el=>{el.disabled=true;});
+     root.querySelector('#results').hidden=true;root.querySelector('#journey').close();
      root.querySelectorAll?.('#overview dialog[open]').forEach(d=>d.close());
      throw Error('This workspace changed, or could not be confirmed. Reload the page to continue.');
    }
@@ -35,13 +45,14 @@ async function boot(){
  }
   const {data:connected,error:storeError}=await db.from('shopify_connections').select('id,shop_domain,shop_name').eq('company_entity_id',company.id).eq('is_active',true).order('shop_domain');if(storeError)throw storeError;
   if(!connected.length)throw Error('No active Shopify stores');
-  // One row per store the attribution sync has collected: its newest collected day, and how many
+  // One row per store the attribution sync has collected: its oldest and newest collected day,
+  // how many days it holds, and how many
   // of those days carry money. The funded count is now only a FALLBACK for a workspace that has
   // not chosen its stores yet (below); `last_day` is still what dates the period. Aggregated in the database
   // because the day table grows without bound and the 1000-row page cap would otherwise start
   // dropping stores from this list silently.
   if(!/^[0-9a-f-]{36}$/i.test(company.id))throw Error('Invalid active company');
-  const {data:collected,error:collectedError}=await db.rpc('chat_run_readonly_query',{query:`select connection_id, max(day) as last_day, count(*) filter (where total_cents <> 0 or net_cents <> 0) as funded_days from public.shopify_attribution_days where company_entity_id='${company.id}'::uuid group by connection_id`});
+  const {data:collected,error:collectedError}=await db.rpc('chat_run_readonly_query',{query:`select connection_id, min(day) as first_day, max(day) as last_day, count(*) as days_collected, count(*) filter (where total_cents <> 0 or net_cents <> 0) as funded_days from public.shopify_attribution_days where company_entity_id='${company.id}'::uuid group by connection_id`});
   if(collectedError)throw collectedError;
   if(!Array.isArray(collected))throw Error('Unexpected reporting result');
   const coverage=new Map(collected.map(row=>[row.connection_id,row]));
@@ -66,11 +77,15 @@ async function boot(){
     : store.shop_domain;
   for(const store of stores){const option=document.createElement('option');option.value=store.id;option.textContent=label(store);root.querySelector('#store').append(option);}
   // One store to report on is not a choice: show what it is and stop asking.
-  const picker=root.querySelector('#store').closest('label');
-  if(stores.length===1&&picker){picker.hidden=true;
-    const only=document.createElement('p');only.className='attr-context';only.id='onlystore';
-    only.textContent='Reporting on '+label(stores[0])+'.';
-    root.querySelector('.attr-controls').after(only);}
+  // One store to report on is not a choice: the select is replaced by the store's name, in the
+  // same slot, so the bar does not ask a question with one answer and does not grow a line either.
+  const picker=root.querySelector('#storectl');
+  if(stores.length===1&&picker){
+    picker.hidden=true;
+    const only=document.createElement('div');only.className='attr-ctl';only.id='onlystore';
+    only.innerHTML='<span class="attr-ctl-label">Store</span><strong class="attr-ctl-value"></strong>';
+    only.querySelector('strong').textContent=label(stores[0]);
+    picker.after(only);}
   // "Generate AI summary": the same edge function Ask SILO uses, asked about the
   // figures this page just rendered. Built here because this is where the
   // client, the session and the active company live. Any failure to construct
@@ -83,68 +98,77 @@ async function boot(){
       credit:aiCreditNote(db,window.SiloAICredit),
     });
   }catch(e){console.warn('[attribution] AI summary unavailable',e);}
-  const app=mountReport(root,{ai,journeys:(orders,args)=>withCompany(()=>loadJourneyRecords(db,company.id,args.connectionId,orders)),spend:args=>withCompany(()=>loadSpend(db,company.id,args.start,args.end)),load:args=>withCompany(()=>loadRows(db,company.id,args.connectionId,args.start,args.end,args.windowDays)),evidence:row=>withCompany(async()=>{
+  const app=mountReport(root,{ai,journeys:(orders,args)=>withCompany(()=>loadJourneyRecords(db,company.id,args.connectionId,orders)),spend:args=>withCompany(()=>loadSpend(db,company.id,args.start,args.end)),load:args=>withCompany(()=>loadRows(db,company.id,args.connectionId,args.start,args.end,args.windowDays,args.onProgress)),evidence:row=>withCompany(async()=>{
     const {data,error}=await db.from('shopify_attribution_orders').select('evidence,fetched_at').eq('company_entity_id',company.id).eq('connection_id',row.connection_id).eq('order_id',row.order_id).single();if(error)throw error;return data;
   })});
   const params=new URLSearchParams(location.search);
   const requested=params.get('store'),selected=stores.some(s=>s.id===requested)?requested:stores[0].id;
   root.querySelector('#store').value=selected;
-  // Dates follow the store that is actually selected; reading the first store's newest day dated
-  // the period from a store the report was not about.
-  const latest=coverage.get(selected)?.last_day;
-  const yesterday=latest||new Date(Date.now()-86400000).toISOString().slice(0,10);root.querySelector('#end').value=yesterday;root.querySelector('#start').value=new Date(Date.parse(yesterday)-29*86400000).toISOString().slice(0,10);
-  for(const id of ['start','end'])if(/^\d{4}-\d{2}-\d{2}$/.test(params.get(id)||''))root.querySelector('#'+id).value=params.get(id);
   if(['7','14','30','60'].includes(params.get('window')))root.querySelector('#window').value=params.get('window');
-  // Date presets. Anchored on the selected store's newest COLLECTED day, not today, so a preset
-  // never opens on days the sync has not reached. The control shows what the dates actually are,
-  // including when they came from the URL, rather than asserting the default.
-  const period=root.querySelector('#period'),startField=root.querySelector('#start'),endField=root.querySelector('#end');
-  const anchor=()=>coverage.get(root.querySelector('#store').value)?.last_day||yesterday;
-  period.value=matchPeriod(startField.value,endField.value,anchor());
-  period.addEventListener('change',()=>{
-    const range=periodRange(period.value,anchor());
-    // 'Custom' changes no DATES -- it is what the other fields set themselves to -- but it does
-    // change which controls are shown, so the fields come back before this returns.
-    if(!range){showDates();return;}
-    startField.value=range.start;endField.value=range.end;
-    showDates();
-    app.refresh();
-  });
-  // Typing a date is choosing a custom range, unless it happens to land on a preset.
-  for(const field of [startField,endField])field.addEventListener('change',()=>{
-    period.value=matchPeriod(startField.value,endField.value,anchor());
-    showDates();
-  });
-  // The anchor is per store, so switching store has to re-anchor the dates. Leaving them alone
-  // kept the previous store's period against a store collected through a different day, which
-  // loadRows() REFUSES outright ('Some days have not been backfilled') rather than showing less,
-  // while the control still claimed the old preset. An active preset follows the new store; a
-  // custom range is kept as typed and only its label is recomputed, since the same dates can be a
-  // preset for one store and custom for another.
-  root.querySelector('#store').addEventListener('change',()=>{
-    const range=periodRange(period.value,anchor());
-    if(range){startField.value=range.start;endField.value=range.end;}
-    else period.value=matchPeriod(startField.value,endField.value,anchor());
-    showDates();
-  });
-  // From and To repeat what the preset just computed, so the bar stated the same range twice and
-  // read as two competing controls. The fields belong to Custom; for a preset the dates are a
-  // RESULT, shown as a line of text. Nothing is removed: choosing Custom brings the fields back
-  // with the dates the preset left behind, so narrowing a preset is still two clicks.
-  const fromLabel=startField.closest('label'),toLabel=endField.closest('label');
-  const dateLine=document.createElement('p');dateLine.className='attr-context';dateLine.id='daterange';
-  (root.querySelector('#onlystore')||root.querySelector('.attr-controls')).after(dateLine);
+
+  // Dates. The shared control (v2/silo-date-range.js) that Marketing Overview, Explorer and
+  // Search performance already mount: the calendar start and end are ALWAYS on screen, with the
+  // presets beside them as quick picks. The old bar asked the same question twice -- a Period
+  // select, then From and To that were hidden unless Period said 'Custom' -- so narrowing a
+  // preset meant finding Custom first. Typing a date IS the custom case now; nothing was removed.
+  //
+  // Two things this page needs that a Marketing page does not, both hooks on the shared control:
+  //  - ANCHOR. Every rolling pick ends on the store's newest COLLECTED day, not today. The sync
+  //    runs a day or two behind, and a window ending today opens on days with no data, which
+  //    reads as a crash in sales.
+  //  - BOUNDS. The loader refuses an inclusive period outside 1-31 days and any day it has not
+  //    collected, so the calendar is given min/max from the store's real coverage. The error was
+  //    the only way to find that out before.
+  const startField=root.querySelector('#start'),endField=root.querySelector('#end');
+  const coverageLine=root.querySelector('#coverage');
+  const anchor=()=>coverage.get(root.querySelector('#store').value)?.last_day||new Date(Date.now()-86400000).toISOString().slice(0,10);
   const pretty=day=>/^\d{4}-\d{2}-\d{2}$/.test(day||'')
     ? new Date(Date.parse(day)).toLocaleDateString('en-US',{timeZone:'UTC',month:'short',day:'numeric',year:'numeric'})
     : day;
-  function showDates(){
-    const custom=period.value==='custom';
-    if(fromLabel)fromLabel.hidden=!custom;
-    if(toLabel)toLabel.hidden=!custom;
-    dateLine.hidden=custom;
-    dateLine.textContent=custom?'':pretty(startField.value)+' through '+pretty(endField.value);
+  let ready=false;
+  const dates=window.SiloDateRange.create({
+    mount:'#rangeCtl',
+    presets:QUICK_PICKS,
+    defaultDays:30,
+    anchor,
+    // 'MTD' and 'Last mo' are this page's own presets; the control asks for their dates.
+    resolvePreset:key=>periodRange(key,anchor()),
+    onChange:()=>{apply();if(ready)app.refresh();},
+  });
+  // The control owns the visible fields; #start and #end stay the page's canonical dates, which
+  // is what filters(), the address bar and the report itself already read.
+  function apply(){
+    const r=dates.get();
+    if(!r.start||!r.end)return;
+    startField.value=r.start;endField.value=r.end;
+    const url=new URL(location.href);
+    url.searchParams.set('store',root.querySelector('#store').value);
+    for(const [k,v] of Object.entries(dates.urlParams())){if(v)url.searchParams.set(k,v);else url.searchParams.delete(k);}
+    history.replaceState(null,'',url);
   }
-  showDates();
+  // How much history this store actually has, from the same aggregate that dates the presets, plus
+  // the ceiling on one report. Nothing here is estimated or hardcoded.
+  function showCoverage(){
+    const c=coverage.get(root.querySelector('#store').value);
+    if(coverageLine)coverageLine.textContent=coverageNote(c,{maxDays:MAX_PERIOD_DAYS,format:pretty});
+    dates.limit(c?.first_day||null,c?.last_day||null);
+  }
+  showCoverage();
+  await dates.applyFromUrl(location.search,{fallbackDays:30});
+  apply();
+  // Switching store re-anchors: a store collected through a different day makes the other store's
+  // period one loadRows() REFUSES outright ('Some days have not been backfilled'). A lit quick
+  // pick follows the new store; a typed range is re-applied against the new bounds and, if it
+  // falls outside them, replaced by the default 30 days rather than loading an error.
+  root.querySelector('#store').addEventListener('change',async()=>{
+    showCoverage();
+    const r=dates.get(),c=coverage.get(root.querySelector('#store').value);
+    if(r.preset)await dates.apply(window.SiloDateRange.isDays(r.preset)?{days:r.preset}:{preset:r.preset});
+    else if(c&&r.start&&r.end&&(r.start<c.first_day||r.end>c.last_day))await dates.apply({days:'30'});
+    apply();
+    if(ready)app.refresh();
+  });
+  ready=true;
   await app.refresh();
 }
 boot().catch(e=>fail(e.message||String(e)));

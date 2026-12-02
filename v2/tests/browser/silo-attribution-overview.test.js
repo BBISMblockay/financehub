@@ -14,6 +14,15 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   rows.push(row);records.push({...row,fetched_at:stamp,evidence:{order,own_hosts:[]}});
  }
  const controls=[{day:'2026-09-30',currency:'USD',shop_timezone:'UTC',net_cents:rows.reduce((s,r)=>s+r.net_cents,0),total_cents:rows.reduce((s,r)=>s+r.total_cents,0),extracted_at:stamp}];
+ // Typing a range. Each field's own change fires as it is edited, so setting the two one at a
+ // time can pass through a backwards pair, which the shared control refuses and repaints. A
+ // person using the native picker hits the same rule; a test should state the range it means.
+ const setRange=async(page,start,end)=>{
+  await page.evaluate(([s,e])=>{
+   const [a,b]=[...document.querySelectorAll('#rangeCtl .sdr-range input[type=date]')];
+   a.value=s;b.value=e;b.dispatchEvent(new Event('change',{bubbles:true}));
+  },[start,end]);
+ };
  const server=http.createServer((req,res)=>{const file=path.resolve(root,'.'+decodeURIComponent(req.url.split('?')[0]));if(!file.startsWith(root+path.sep)){res.writeHead(403).end();return;}try{res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html');res.end(fs.readFileSync(file));}catch{res.writeHead(404).end();}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const browser=await chromium.launch({headless:true,...(process.env.SILO_CHROMIUM?{executablePath:process.env.SILO_CHROMIUM}:{})});
@@ -24,9 +33,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.route('**/pages/config.js',r=>r.fulfill({contentType:'text/javascript',body:`window.__SILO_CONFIG__={SUPABASE_URL:'synthetic',SUPABASE_ANON_KEY:'synthetic',ensureActiveCompany:async()=>({id:'${company}',entity_key:'baseballism'})};`}));
   await page.route('**/lib/supabase-js.min.js',r=>r.fulfill({contentType:'text/javascript',body:`
    window.fixture=${JSON.stringify({rows,records,controls,company,store})};
-   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>({data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
+   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>(window.slowRpc?await new Promise(r=>setTimeout(r,window.slowRpc)):0,{data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
     // Both report reads go through the reporting engine: the ledger rows, and the journeys
     // projected to the fields the rollup classifies.
+    :/as days_collected/.test(args&&args.query||'')?[{connection_id:fixture.store,first_day:'2026-08-01',last_day:'2026-09-30',days_collected:61,funded_days:61}]
     :/shopify_attribution_orders/.test(args&&args.query||'')?fixture.records.map(r=>({company_entity_id:r.company_entity_id,connection_id:r.connection_id,order_id:r.order_id,order_evidence:r.evidence.order,own_hosts:r.evidence.own_hosts,fetched_at:window.staleFixture?'changed':r.fetched_at}))
     :window.emptyFixture?[]:fixture.rows}),from(table){const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(resolve){
@@ -85,8 +95,59 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
    const output=process.env.SILO_SCREENSHOT_DIR;if(output){fs.mkdirSync(output,{recursive:true});await page.screenshot({path:path.join(output,`attribution-desktop-${theme}.png`),fullPage:true});}
   }
   await page.setViewportSize({width:390,height:844});await page.waitForTimeout(250);await page.evaluate(()=>{document.querySelector('.silo-main').scrollTop=0;window.scrollTo(0,0);});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-mobile.png'),fullPage:true});
-  await page.locator('#start').fill('2026-09-29');await page.locator('#start').dispatchEvent('change');assert.equal(await page.locator('#results').isVisible(),false);
-  await page.locator('#start').fill('2026-09-30');await page.evaluate(()=>window.staleFixture=true);await page.locator('#load').click();await page.waitForFunction(()=>document.querySelector('#overview').textContent.includes('refreshed since'));assert.ok(await page.locator('.attr-scorecard').isVisible(),'stale journeys keep the scorecard');assert.equal(await page.locator('#spend').innerText(),'$362.50');assert.equal(await page.locator('#results').isVisible(),true);
+  // Dates, filters and coverage (2026-12-01 audit). The Period select and the hidden From/To are
+  // gone: the shared calendar control carries both fields on screen all the time with the presets
+  // as quick picks, and a change LOADS rather than putting up "Press Load report".
+  await page.setViewportSize({width:1440,height:1050});await page.waitForTimeout(150);
+  assert.equal(await page.locator('#period').count(),0,'no Period select left');
+  assert.equal(await page.locator('#rangeCtl .sdr-range input[type=date]').count(),2,'both calendar fields are always on screen');
+  assert.match(await page.locator('#coverage').innerText(),/^61 days available: Aug 1, 2026 – Sep 30, 2026\. Up to 31 days per report\.$/);
+  // The calendar cannot offer a day the store has no data for.
+  assert.deepEqual(await page.locator('#rangeCtl .sdr-range input[type=date]').first().evaluate(i=>[i.min,i.max]),['2026-08-01','2026-09-30']);
+  // The credit window left the filter bar: 30 days is decided for you, stated beside the figures,
+  // and still changeable inside "How this works".
+  assert.equal(await page.locator('.attr-controls #window').count(),0);
+  assert.equal(await page.locator('#trust #window').count(),1);
+  assert.match(await page.locator('#proof').innerText(),/credit goes to the last channel within 30 days of the order/);
+  // A quick pick computes its dates and reloads on its own. This fixture holds ONE collected day,
+  // so a 7-day period is one the loader refuses -- which is the point of the bounds and the
+  // coverage line: the refusal now says which days exist instead of being the only way to find out.
+  await page.locator('#rangeCtl .sdr-presets .bcn-btn',{hasText:'7d'}).click();
+  await page.waitForFunction(()=>document.querySelector('#start').value==='2026-09-24');
+  assert.equal(await page.locator('#rangeCtl .sdr-range input[type=date]').first().inputValue(),'2026-09-24');
+  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('backfilled'));
+  // Back to the one day this fixture holds, slowly, so the loading state is observable: what it is
+  // doing, how far it has got, and a skeleton where the tables will be. Before, a slow load left
+  // the whole page below the filter bar blank behind one static "Loading…" line.
+  await page.evaluate(()=>{window.slowRpc=500;});
+  await setRange(page,'2026-09-30','2026-09-30');
+  await page.waitForSelector('#loading:not([hidden])',{timeout:10000});
+  assert.match(await page.locator('#loadingwhat').innerText(),/Reading your orders day by day/);
+  assert.ok(await page.locator('#loading .attr-spinner').isVisible());
+  assert.ok(await page.locator('#loading .attr-skeleton span').count()>0);
+  assert.equal(await page.locator('#load').isDisabled(),true,'the bar says it is working');
+  assert.match(await page.locator('#loadingcount').innerText(),/^0 of 1 day$/);
+  if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-loading.png')});
+  await page.evaluate(()=>{window.slowRpc=0;});
+  await page.waitForSelector('.attr-scorecard',{timeout:20000});
+  await page.waitForFunction(()=>document.querySelector('#loading').hidden,null,{timeout:20000});
+  assert.equal(await page.locator('#load').isDisabled(),false);
+  // Orders are rows now, not three big cards, and the row itself opens the journey.
+  await page.locator('#journeys-tab').click();
+  // The channel filter set above is still on, and still filters -- rows did not lose that.
+  assert.equal(await page.locator('.attr-order-table tbody tr').count(),7);
+  await page.locator('#channel').selectOption('');await page.locator('#role').selectOption('any');
+  // All 8 synthetic orders on ONE page: three big cards across fitted nine per screen and said
+  // "Introduced / Credited / Purchased" on every one of them.
+  assert.equal(await page.locator('.attr-order-table tbody tr').count(),8);
+  assert.equal(await page.locator('.attr-order-card').count(),0,'the order cards are gone');
+  assert.ok(await page.locator('.attr-order-table tbody tr .attr-logo').count()>0,'rows keep the platform logos');
+  if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-journeys.png'),fullPage:true});
+  await page.locator('.attr-order-table tbody tr').first().click();await page.waitForSelector('#journey[open]');
+  assert.match(await page.locator('#flow').innerText(),/Google Ads|Meta Ads/);
+  await page.locator('#close').click();await page.keyboard.press('Escape');
+  await page.locator('#overview-tab').click();
+  await page.evaluate(()=>window.staleFixture=true);await page.locator('#load').click();await page.waitForFunction(()=>document.querySelector('#overview').textContent.includes('refreshed since'));assert.ok(await page.locator('.attr-scorecard').isVisible(),'stale journeys keep the scorecard');assert.equal(await page.locator('#spend').innerText(),'$362.50');assert.equal(await page.locator('#results').isVisible(),true);
   // Spend that does not cover the period is labelled known, and no return is computed from it.
   await page.evaluate(()=>{window.staleFixture=false;window.partialSpend=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
   assert.equal(await page.locator('#spend').innerText(),'$362.50 so far');assert.equal(await page.locator('#roas').innerText(),'—');assert.match(await page.locator('#spendnote').innerText(),/Still missing: Meta Ads, Google Ads[^.]*\. Return hidden until complete/);

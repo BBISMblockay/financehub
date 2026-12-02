@@ -61,7 +61,11 @@ export function journeyFlow(evidence,allocation,timezone,currency,netCents,windo
 // object rather than becoming null, so a row still reads as backfilled.
 const ALLOCATION_KEYS=['assignment','assisting_channels','campaign','campaign_name','channel','introduced_channel','introduced_visit_id','medium','reason','source','visit_id','window_days'];
 export const LEDGER_SELECT=`select l.company_entity_id, l.connection_id, l.day, l.order_id, l.order_name, l.channel, l.net_cents, l.total_cents, l.window_days, l.extracted_at, l.evidence_fetched_at, case when l.allocation is null then null else coalesce((select jsonb_object_agg(k,v) from jsonb_each(l.allocation) a(k,v) where k in (${ALLOCATION_KEYS.map(k=>`'${k}'`).join(',')})),'{}'::jsonb) end as allocation from public.silo_attribution_ledger_v l`;
-export async function loadRows(db,companyId,connectionId,start,end,windowDays) {
+// `onProgress(daysDone, daysTotal)` is optional and purely for the page's loading signal: the
+// loader already walks a day at a time, four in flight, so how far it has got is a real number
+// rather than an animation. A day's report can take a few seconds per batch, and the page used to
+// show one static "Loading…" for the whole of it.
+export async function loadRows(db,companyId,connectionId,start,end,windowDays,onProgress) {
   if(![companyId,connectionId].every(v=>/^[0-9a-f-]{36}$/i.test(v))||![start,end].every(v=>/^\d{4}-\d{2}-\d{2}$/.test(v))||![7,14,30,60].includes(windowDays))throw Error('Invalid report filters');
   const {data:controls,error}=await db.from('shopify_attribution_days').select('day,currency,shop_timezone,net_cents,total_cents,extracted_at').eq('company_entity_id',companyId).eq('connection_id',connectionId).gte('day',start).lte('day',end).order('day');
   if(error)throw error;
@@ -91,9 +95,11 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays) {
     throw Error('Report row limit reached; choose a smaller period');
   };
   const rows=[];
+  try{onProgress?.(0,controls.length);}catch{/* a broken signal never fails a report */}
   for(let i=0;i<controls.length;i+=4){
     const batch=await Promise.all(controls.slice(i,i+4).map(c=>loadDay(c.day)));
     for(const part of batch)rows.push(...part);
+    try{onProgress?.(Math.min(i+4,controls.length),controls.length);}catch{}
   }
   return summarize(rows,controls,windowDays);
 }
@@ -105,20 +111,28 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
   let report=null,page=0,sequence=0;
   const $=id=>root.querySelector('#'+id),money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency}).format(n/100);
   function status(message,type='info'){$('status').textContent=message;$('status').className='bcn-status bcn-status--'+type;$('status').hidden=!message;}
+  // One order per ROW, not per card. Three big cards across used a screen for nine orders and
+  // repeated "Introduced / Credited / Purchased" nine times; the same information is four columns
+  // read once at the top, and a page now holds 25 orders. Every order still opens its journey --
+  // the row is the button -- and nothing that was on a card is missing from a row.
+  const PAGE_SIZE=25;
   function drawOrders(){
     if(!report)return;
     const query=$('search').value.toLowerCase(),channel=$('channel').value,role=$('role').value;
     const plays=a=>role==='credited'?a.channel===channel:role==='started'?a.allocation?.introduced_channel===channel:[a.channel,a.allocation?.introduced_channel,...(a.allocation?.assisting_channels||[])].includes(channel);
     const rows=report.orders.filter(a=>(!channel||plays(a))&&[a.order_name,a.order_id,a.channel,a.allocation?.campaign_name,a.allocation?.campaign,a.allocation?.reason].join(' ').toLowerCase().includes(query));
-    page=Math.min(page,Math.max(0,Math.ceil(rows.length/12)-1));
-    $('orders').innerHTML=rows.slice(page*12,page*12+12).map(a=>`<button class="attr-order-card" data-order="${escapeHtml(a.order_id)}"><span class="attr-order-top"><strong>Order ${escapeHtml(a.order_name||a.order_id)}</strong><strong>${money(a.net_cents)}</strong></span><span class="attr-order-path"><span>${platformMark(a.allocation?.introduced_channel||'Unknown')}<small>Introduced</small><strong>${escapeHtml(a.allocation?.introduced_channel||'Not identified')}</strong></span><b>→</b><span>${platformMark(a.channel)}<small>Credited</small><strong>${escapeHtml(a.channel)}</strong></span><b>→</b><span>${platformMark('Shopify')}<small>Purchased</small><strong>Shopify</strong></span></span><span class="attr-order-bottom">${escapeHtml((a.allocation?.assisting_channels||[]).join(', ')||'No other assists observed')}<span>Explore journey ↗</span></span></button>`).join('');
-    $('count').textContent=`${rows.length.toLocaleString()} orders${channel?` where ${channel} ${role==='credited'?'was the last click':role==='started'?'started the journey':'appears'}`:''} · Page ${page+1} of ${Math.max(1,Math.ceil(rows.length/12))}`;
-    $('previous').disabled=page===0;$('next').disabled=(page+1)*12>=rows.length;
+    page=Math.min(page,Math.max(0,Math.ceil(rows.length/PAGE_SIZE)-1));
+    const cell=name=>`${platformMark(name)}<span>${escapeHtml(name)}</span>`;
+    $('orders').innerHTML=rows.length
+      ? `<div class="attr-table-wrap"><table class="bcn-table attr-order-table"><thead><tr><th>Order</th><th>Net sales</th><th>Introduced</th><th>Credited</th><th>Other assists</th><th></th></tr></thead><tbody>${rows.slice(page*PAGE_SIZE,page*PAGE_SIZE+PAGE_SIZE).map(a=>`<tr tabindex="0" role="button" data-order="${escapeHtml(a.order_id)}" title="Open this customer's journey"><td><strong>${escapeHtml(a.order_name||a.order_id)}</strong></td><td class="bcn-mono">${money(a.net_cents)}</td><td><span class="attr-chan">${cell(a.allocation?.introduced_channel||'Not identified')}</span></td><td><span class="attr-chan">${cell(a.channel)}</span></td><td class="attr-assists">${escapeHtml((a.allocation?.assisting_channels||[]).join(', ')||'None observed')}</td><td class="attr-open">Journey ↗</td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="attr-context">No orders match these filters.</p>';
+    $('count').textContent=`${rows.length.toLocaleString()} orders${channel?` where ${channel} ${role==='credited'?'was the last click':role==='started'?'started the journey':'appears'}`:''} · Page ${page+1} of ${Math.max(1,Math.ceil(rows.length/PAGE_SIZE))}`;
+    $('previous').disabled=page===0;$('next').disabled=(page+1)*PAGE_SIZE>=rows.length;
   }
   function draw(){
     $('trend').innerHTML=trendChart(report);
     $('net').textContent=money(report.net);$('total').textContent=money(report.total);$('ordercount').textContent=report.orders.length.toLocaleString();$('reconciled').textContent=`${report.days} of ${report.days} day${report.days===1?'':'s'} matched`;
-    $('proof').textContent=`✓ Matches Shopify for ${report.days===1?'the 1 day':`all ${report.days} days`}.`;
+    $('proof').textContent=`✓ Matches Shopify for ${report.days===1?'the 1 day':`all ${report.days} days`} · credit goes to the last channel within ${$('window').value} days of the order.`;
     $('spend').textContent='Loading…';$('spendnote').textContent='';$('roas').textContent='—';
     const selected=$('channel').value,names=new Set(report.channels.map(c=>c.channel));
     for(const o of report.orders)for(const c of [o.allocation?.introduced_channel,...(o.allocation?.assisting_channels||[])])if(c)names.add(c);
@@ -158,12 +172,39 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
       findings:(overview?.findings||[]).map(f=>({title:f.title,text:f.text})),
     };
   }
+  // What the page shows while it works. Everything below the bar is empty during a load, so a
+  // single "Loading…" in the status strip read as a page that had done nothing -- the report walks
+  // the period a day at a time and can take a while. This says what it is doing, how far it has
+  // got, and leaves a skeleton where the tables will be, so a slow load never reads as broken.
+  function loading(what,done,total){
+    const box=$('loading');if(!box)return;
+    box.hidden=false;
+    $('loadingwhat').textContent=what;
+    const known=Number.isFinite(done)&&Number.isFinite(total)&&total>0&&done>0;
+    $('loadingcount').textContent=Number.isFinite(total)&&total>0?`${Math.min(done||0,total)} of ${total} day${total===1?'':'s'}`:'';
+    const bar=$('loadingbar');
+    if(!bar)return;
+    bar.parentElement?.classList.toggle('is-indeterminate',!known);
+    bar.style.width=known?`${Math.round(Math.min(done,total)/total*100)}%`:'100%';
+  }
+  function loaded(){const box=$('loading');if(box)box.hidden=true;}
+  // The bar itself says it is working: the control that was just used cannot be pressed again
+  // into a second overlapping load, and the Reload button names its own state.
+  function busy(on){
+    const reload=$('load');
+    if(reload){reload.disabled=on;reload.textContent=on?'Loading…':'Reload';reload.setAttribute('aria-busy',String(on));}
+    root.querySelector('.attr-controls')?.classList.toggle('is-busy',on);
+  }
   async function refresh(){
     const current=++sequence,args=filters();report=null;ai?.setData(null);$('results').hidden=true;$('journey').close();
-    root.querySelectorAll('#overview dialog[open]').forEach(d=>d.close());status('Loading…');
+    root.querySelectorAll('#overview dialog[open]').forEach(d=>d.close());
+    status('');busy(true);loading('Reading your orders day by day…');
     try{
-      const result=await load(args);if(current!==sequence)return;report=result;page=0;draw();
-      $('overview').textContent='Loading journeys and spend…';$('trust-analysis').textContent='';
+      const result=await load({...args,onProgress:(done,total)=>{if(current===sequence)loading('Reading your orders day by day…',done,total);}});
+      if(current!==sequence)return;report=result;page=0;
+      loading('Matching journeys and ad spend…');
+      draw();
+      $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('trust-analysis').textContent='';
       const [j,s]=await Promise.allSettled([journeys(result.orders,args),spend(args).then(raw=>summarizeSpend(raw,{start:args.start,end:args.end,currency:result.currency}))]);
       if(current!==sequence)return;
       const why=r=>r.status==='rejected'?(r.reason?.message||String(r.reason)):null;
@@ -177,14 +218,24 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
       ai?.setData(summaryData(result,overview,s.value,args));
       status('');
     }catch(e){if(current===sequence)status(e.message||String(e),'neg');}
+    finally{if(current===sequence){loaded();busy(false);}}
   }
-  for(const id of ['start','end','store'])$(id).onchange=()=>{++sequence;report=null;ai?.setData(null);$('results').hidden=true;$('journey').close();root.querySelectorAll('#overview dialog[open]').forEach(d=>d.close());status('Filters changed. Press Load report.');};
-  $('load').onclick=refresh;$('window').onchange=refresh;$('search').oninput=()=>{page=0;drawOrders();};$('channel').onchange=$('role').onchange=()=>{page=0;drawOrders();};$('previous').onclick=()=>{page--;drawOrders();};$('next').onclick=()=>{page++;drawOrders();};$('close').onclick=()=>$('journey').close();
+  // Changing a filter LOADS. The bar used to split them: the credit window reloaded itself while
+  // a new store or a new date only put up "Filters changed. Press Load report." and waited, so the
+  // same bar behaved two ways and the figures on screen were briefly for a period nobody had
+  // selected. Dates and store are re-anchored by the page before it calls refresh(), which is why
+  // they are not wired here. refresh() already discards a load whose filters have moved on.
+  if($('load'))$('load').onclick=refresh;
+  $('window').onchange=refresh;$('search').oninput=()=>{page=0;drawOrders();};$('channel').onchange=$('role').onchange=()=>{page=0;drawOrders();};$('previous').onclick=()=>{page--;drawOrders();};$('next').onclick=()=>{page++;drawOrders();};$('close').onclick=()=>$('journey').close();
   root.addEventListener('click',async event=>{
     const channel=event.target.closest('[data-channel]');if(channel){showJourneys(true);if(![...$('channel').options].some(o=>o.value===channel.dataset.channel))$('channel').append(new Option(channel.dataset.channel));$('channel').value=channel.dataset.channel;$('role').value=channel.dataset.role||'any';page=0;drawOrders();$('ordersection').scrollIntoView({behavior:'smooth'});}
     const button=event.target.closest('[data-order]');if(!button||!report)return;
     const a=report.orders.find(r=>r.order_id===button.dataset.order),stamp=sequence;if(!a)return;
-    button.disabled=true;
+    // The row is the button now, and a <tr> has no `disabled`: mark it instead, and refuse a
+    // second click while its evidence is in flight exactly as the card's disabled state did.
+    if(button.dataset.busy)return;button.dataset.busy='1';
+    const open=button.querySelector?.('.attr-open'),openWas=open?.textContent;
+    if(open)open.textContent='Loading…';
     try{
       const e=await evidence(a);
       if(stamp!==sequence)return;
@@ -194,7 +245,13 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
       $('journeyreason').textContent=a.allocation?.reason||'Model not yet backfilled';
       $('flow').innerHTML=journeyFlow(payload,a.allocation,report.timezone,report.currency,a.net_cents,a.window_days);
       $('journey').showModal();
-    }catch(e){status(e.message,'neg');}finally{button.disabled=false;}
+    }catch(e){status(e.message,'neg');}finally{delete button.dataset.busy;if(open)open.textContent=openWas;}
+  });
+  // Keyboard: a row carries role="button", so Enter and Space open it like one.
+  root.addEventListener('keydown',event=>{
+    const row=event.target.closest?.('tr[data-order]');
+    if(!row||(event.key!=='Enter'&&event.key!==' '))return;
+    event.preventDefault();row.click();
   });
   return {refresh};
 }

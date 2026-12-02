@@ -1,7 +1,9 @@
 // scripts/tests/notification-bell-database.test.mjs
 //
-// 20261201230000_notification_bell.sql on real PostgreSQL (PGlite), applied
-// TWICE the way apply_all_post_merge.sql re-runs a migration.
+// 20261201230000_notification_bell.sql, then
+// 20261202003000_notification_bell_trigger_grants.sql, on real PostgreSQL
+// (PGlite), each applied TWICE the way apply_all_post_merge.sql re-runs a
+// migration.
 //
 // What this proves:
 //   A  routing is data: a finance-routed event reaches finance and nobody
@@ -13,7 +15,9 @@
 //   E  fail-soft: a broken notification path still lets the business write
 //      commit
 //   F  mark-read is additive and the counts go to zero
-//   G  the writer and the router are not executable by anon or authenticated
+//   G  the writer, the router and all four trigger functions are not
+//      executable by anon or authenticated -- the default Supabase grant
+//      that 20261202003000 revokes
 //   H  an imported/legacy payment request posts nothing
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -24,6 +28,8 @@
 //   BELL_DB_MUTATION=lifetimeuq the idempotency key drops the revision, so a
 //                               draft that becomes ready again stays silent
 //   BELL_DB_MUTATION=noassignee an assignee given at INSERT is ignored
+//   BELL_DB_MUTATION=grantexec  a trigger function keeps the default grant to
+//                               anon, as 20261201230000 shipped it
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -107,8 +113,11 @@ create table public.on_deck_proposals (
 `);
 
 const sql = await readFile(new URL('../../supabase/migrations/20261201230000_notification_bell.sql', import.meta.url), 'utf8');
+const sqlGrants = await readFile(new URL('../../supabase/migrations/20261202003000_notification_bell_trigger_grants.sql', import.meta.url), 'utf8');
 await db.exec(sql);
 await db.exec(sql);   // apply_all_post_merge re-runs it
+await db.exec(sqlGrants);
+await db.exec(sqlGrants);
 
 // --- mutations ------------------------------------------------------------
 if (MUT === 'noidem') await db.exec('drop index public.silo_notifications_event_uq;');
@@ -160,6 +169,9 @@ if (MUT === 'noassignee') {
       exception when others then null; end;
       return null;
     end; $$;`);
+}
+if (MUT === 'grantexec') {
+  await db.exec('grant execute on function public.tg_notify_on_deck() to anon, authenticated;');
 }
 if (MUT === 'hardfail') {
   await db.exec(`create or replace function public.tg_notify_launch_task() returns trigger
@@ -343,6 +355,19 @@ for (const [fn, who] of [
   ['public.silo_notify(uuid, text, text, text, text, uuid, uuid, text, uuid, text)', 'anon'],
   ['public.silo_notification_department(uuid, text)', 'authenticated'],
   ['public.silo_notifications_purge()', 'authenticated'],
+  // The trigger functions are SECURITY DEFINER too, and `create function`
+  // under Supabase's default privileges hands EXECUTE to both browser roles.
+  // Calling one outside a trigger raises before its body runs, so nothing was
+  // reachable through them -- but the grant is the only boundary a definer
+  // function has, so it is asserted here per function and per role.
+  ['public.tg_notify_payment_request()', 'anon'],
+  ['public.tg_notify_payment_request()', 'authenticated'],
+  ['public.tg_notify_launch_task()', 'anon'],
+  ['public.tg_notify_launch_task()', 'authenticated'],
+  ['public.tg_notify_comp_request()', 'anon'],
+  ['public.tg_notify_comp_request()', 'authenticated'],
+  ['public.tg_notify_on_deck()', 'anon'],
+  ['public.tg_notify_on_deck()', 'authenticated'],
 ]) {
   const r = (await rows(`select has_function_privilege($1, $2, 'execute') as ok`, [who, fn]))[0];
   assert.equal(r.ok, false, `${who} must not execute ${fn}`);

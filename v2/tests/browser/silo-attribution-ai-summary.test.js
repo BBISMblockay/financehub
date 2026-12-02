@@ -17,6 +17,15 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   rows.push(row);records.push({...row,fetched_at:stamp,evidence:{order,own_hosts:[]}});
  }
  const controls=[{day:'2026-09-30',currency:'USD',shop_timezone:'UTC',net_cents:rows.reduce((s,r)=>s+r.net_cents,0),total_cents:rows.reduce((s,r)=>s+r.total_cents,0),extracted_at:stamp}];
+ // Typing a range. Each field's own change fires as it is edited, so setting the two one at a
+ // time can pass through a backwards pair, which the shared control refuses and repaints. A
+ // person using the native picker hits the same rule; a test should state the range it means.
+ const setRange=async(page,start,end)=>{
+  await page.evaluate(([s,e])=>{
+   const [a,b]=[...document.querySelectorAll('#rangeCtl .sdr-range input[type=date]')];
+   a.value=s;b.value=e;b.dispatchEvent(new Event('change',{bubbles:true}));
+  },[start,end]);
+ };
  const server=http.createServer((req,res)=>{const file=path.resolve(root,'.'+decodeURIComponent(req.url.split('?')[0]));if(!file.startsWith(root+path.sep)){res.writeHead(403).end();return;}try{res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html');res.end(fs.readFileSync(file));}catch{res.writeHead(404).end();}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const browser=await chromium.launch({headless:true,...(process.env.SILO_CHROMIUM?{executablePath:process.env.SILO_CHROMIUM}:{})});
@@ -30,6 +39,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
    window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{access_token:window.noToken?null:'synthetic-token',user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>({data:name==='nav_badge_counts'?{}:name==='ai_credit_summary'?window.creditSummary||null:name==='is_admin_user'?!window.nonAdmin
     // Both report reads go through the reporting engine: the ledger rows, and the journeys
     // projected to the fields the rollup classifies.
+    :/as days_collected/.test(args&&args.query||'')?[{connection_id:fixture.store,first_day:'2026-08-01',last_day:'2026-09-30',days_collected:61,funded_days:61}]
     :/shopify_attribution_orders/.test(args&&args.query||'')?fixture.records.map(r=>({company_entity_id:r.company_entity_id,connection_id:r.connection_id,order_id:r.order_id,order_evidence:r.evidence.order,own_hosts:r.evidence.own_hosts,fetched_at:window.staleFixture?'changed':r.fetched_at}))
     :window.emptyFixture?[]:fixture.rows}),from(table){const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(resolve){
@@ -136,10 +146,11 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
 
   // Changing a filter drops the answer rather than leaving it under numbers it
   // was not written about.
-  await page.locator('#start').fill('2026-09-29');await page.locator('#start').dispatchEvent('change');
+  await setRange(page,'2026-09-29','2026-09-29');
   assert.equal(await page.locator('.attr-ai-answer').count(),0);
   assert.equal(await page.locator('#aisummary .attr-ai').count(),1,'the card stays, empty');
-  await page.locator('#start').fill('2026-09-30');await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
+  await setRange(page,'2026-09-30','2026-09-30');
+  await page.waitForSelector('.attr-scorecard');
 
   // A period with no orders is not summarized at all.
   await page.evaluate(()=>{window.emptyFixture=true;});
