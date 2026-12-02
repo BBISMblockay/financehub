@@ -21,6 +21,17 @@
 -- application's word for who it mailed.
 --
 -- Idempotent, and no transaction control of its own (auto-apply wraps it).
+--
+-- NOT APPLIED BY ITS OWN MERGE. GitHub created no workflow runs for the merge
+-- that added this file (6d2e5a2, 2026-12-02 19:04 UTC): only the Pages job
+-- ran, and `auto-apply-migrations.yml` -- which that push's paths match -- was
+-- never started. Nothing to re-run, and that workflow has no manual trigger.
+-- It is designed for exactly this: its base is the head of the last
+-- SUCCESSFUL run of itself, not the push's own base, so the next push to
+-- `main` touching `supabase/migrations/**` or `supabase/functions/**` diffs
+-- from there and catches this file up as added, with `mcp` as changed. This
+-- comment is that push. Nothing else here is touched; the file's content is
+-- what was reviewed on #1476.
 
 -- -- 1. A cc list, cleaned the same way everywhere ---------------------------
 -- One helper, so the factory, the email, the draft and the send record all
@@ -48,7 +59,12 @@ comment on function public.po_email_clean_cc(text[]) is
   'Normalises a purchase-order email cc list: trimmed, lower-cased, de-duplicated, sorted, addresses only, at most ten. Used by the factory default, the drafted email, the claim handed to an AI connection and the send record, so all four agree. 20261203010000.';
 
 revoke all on function public.po_email_clean_cc(text[]) from public, anon, silo_revoked;
-grant execute on function public.po_email_clean_cc(text[]) to authenticated, silo_integration;
+-- The BROWSER only. A connection never needs it: the two silo_api_* functions
+-- that use it are SECURITY DEFINER, so their bodies run with the owner's
+-- privileges -- and the integration role's EXECUTE list is the developer
+-- API's surface, which the drift check holds to the silo_api_* functions
+-- alone (20261203020000 revoked the grant this line used to make).
+grant execute on function public.po_email_clean_cc(text[]) to authenticated;
 
 -- A trigger does the cleaning, so a person can type "Bob@X.com, bob@x.com "
 -- in the browser and the row is still one clean address: the CHECK below is
