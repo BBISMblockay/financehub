@@ -681,26 +681,30 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
             results.push({ ...out, status: 'ended', reason: 'already turned off in Shopify when it was retired' });
             continue;
           }
-          // Already where it was asked to be: nothing is sent to Shopify, and
-          // a stale error from an earlier try is cleared.
+          // Already where it was asked to be: nothing is sent to Shopify. A
+          // row carrying an error is NOT that -- the last try did not finish,
+          // so the store is asked again rather than trusted.
           const pausedNow = Boolean(c.shopify_paused_at);
-          if (on !== pausedNow) {
-            if (c.shopify_pause_error) await store(c.id, { shopify_pause_error: null });
+          if (on !== pausedNow && !c.shopify_pause_error) {
             results.push({ ...out, status: on ? 'resumed' : 'paused' });
             continue;
           }
-          let status; let reason = null;
+          let status; let reason = null; let leftOn = false;
           try {
             const st = await storeFor(company, c.program_id, caches);
             if (st.status) { status = st.status; reason = st.reason; }
             else if (on) status = await resumeCode(st.conn, c.shopify_discount_id, c, caches.tzs.get(company), fetchImpl);
             else status = await pauseCode(st.conn, c.shopify_discount_id, fetchImpl);
-          } catch (e) { status = 'failed'; reason = String(e?.message || 'failed').slice(0, 240); }
+          } catch (e) { status = 'failed'; reason = String(e?.message || 'failed').slice(0, 240); leftOn = e?.kind === 'left_on'; }
           // 'gone' is a discount the store no longer has: off either way, and
           // nothing SILO can turn back on, so it is said rather than hidden.
           const done = status === (on ? 'resumed' : 'paused');
+          // A half-done resume that left the discount ON is recorded as not
+          // paused, whatever it was before: the row has to agree with the
+          // store, or the next Pause would see a paused row and tell Shopify
+          // nothing, leaving the code live for good.
           if (done) await store(c.id, { shopify_paused_at: on ? null : now().toISOString(), shopify_pause_error: null });
-          else await store(c.id, { shopify_pause_error: reason || status });
+          else await store(c.id, { ...(leftOn ? { shopify_paused_at: null } : {}), shopify_pause_error: reason || status });
           results.push({ ...out, status, reason });
         }
         const seenActive = new Set((codes || []).map((c) => c.id));

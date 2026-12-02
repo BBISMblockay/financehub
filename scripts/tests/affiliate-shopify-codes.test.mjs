@@ -55,6 +55,11 @@ const muts = {
   scpausefailok: ['handler.mjs', "const done = status === (on ? 'resumed' : 'paused');", 'const done = true;'],
   scnowindow: ['shopify-codes.mjs', '  const upd = (await call(WINDOW_M, { id: gid, basicCodeDiscount: window }))?.discountCodeBasicUpdate;', "  const upd = { codeDiscountNode: { id: gid }, userErrors: [] };"],
   scpausednewcode: ['handler.mjs', "        if (a?.status === 'paused') {", '        if (false) {'],
+  // A resume that activated but could not restore the window leaves the code
+  // on; and a row carrying an error is trusted as if the last try had landed.
+  scnocompensate: ['shopify-codes.mjs', '  try { await deactivate(conn, gid, fetchImpl); }\n', '  try { if (false) await deactivate(conn, gid, fetchImpl); }\n'],
+  scstaleok: ['handler.mjs', 'if (on !== pausedNow && !c.shopify_pause_error) {', 'if (on !== pausedNow) {'],
+  scleftonpaused: ['handler.mjs', '...(leftOn ? { shopify_paused_at: null } : {}), ', ''],
   // A code SILO picked itself is left waiting instead of taking the next free text.
   scnorename: ['handler.mjs', "if (e?.kind !== 'taken' || c.created_by) throw e;", 'throw e;'],
 };
@@ -640,6 +645,35 @@ await test('a code still waiting when its affiliate was paused is made and turne
   assert.deepEqual(shop.calls.find((c) => c.op === 'end')?.vars, { id: 'gid://shopify/DiscountCodeNode/55' }, 'made, then off');
   const paused = svc.log.filter((x) => x.table === 'affiliate_codes' && x.op === 'update').find((x) => x.payload.shopify_paused_at);
   assert.ok(paused, 'and the row says it is paused');
+});
+
+await test('resuming: a code turned back on whose dates Shopify will not restore goes off again, and never reads as paused when it stays on', async () => {
+  const paused = (over = {}) => ({ ...pending(), status: 'active', ends_on: '2026-12-31', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55', shopify_paused_at: '2026-12-01T00:00:00Z', ...over });
+  // Activating cleared endsAt and the restore was refused: half a resume is
+  // worse than none, so the code goes back off and SILO still says paused.
+  let svc = fakeService({ codes: [paused()] }); let shop = fakeShopify({ winErr: { code: 'INVALID', message: 'Dates are invalid' } });
+  let out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }))).json();
+  assert.equal(out.results[0].status, 'failed');
+  assert.match(out.results[0].reason, /turned off again/);
+  assert.ok(shop.calls.some((c) => c.op === 'end'), 'the code is turned off again, not left on with no end date');
+  let upd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
+  assert.ok(!('shopify_paused_at' in upd.payload), 'still paused, which is what the store now shows');
+  assert.match(upd.payload.shopify_pause_error, /Dates are invalid/);
+  // And when even that is refused, the discount really is on: the row must
+  // NOT read as paused, or the next Pause would tell Shopify nothing.
+  svc = fakeService({ codes: [paused()] });
+  shop = fakeShopify({ winErr: { code: 'INVALID', message: 'Dates are invalid' }, endErr: { code: 'INVALID', message: 'Nope' } });
+  out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }))).json();
+  assert.equal(out.results[0].status, 'failed');
+  assert.match(out.results[0].reason, /ON in Shopify with no end date/);
+  upd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
+  assert.equal(upd.payload.shopify_paused_at, null, 'so a Pause press reaches Shopify');
+  // A row carrying an error is never short-circuited: the last try did not
+  // finish, so Retry pause really asks the store again.
+  svc = fakeService({ codes: [paused({ shopify_pause_error: 'Shopify did not answer' })] }); shop = fakeShopify();
+  out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'paused');
+  assert.ok(shop.calls.some((c) => c.op === 'end'), 'asked again rather than trusted');
 });
 
 console.log(`\naffiliate-shopify-codes: ${passed} passed`);

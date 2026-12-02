@@ -302,9 +302,20 @@ export async function resumeCode(conn, id, code, tz, fetchImpl = fetch) {
     startsAt: dayStartIso(code.starts_on, tz),
     endsAt: code.ends_on ? new Date(Date.parse(dayStartIso(nextDay(code.ends_on), tz)) - 1000).toISOString() : null,
   };
-  const upd = (await call(WINDOW_M, { id: gid, basicCodeDiscount: window }))?.discountCodeBasicUpdate;
-  const updErrs = upd?.userErrors || [];
-  if (upd?.codeDiscountNode?.id && !updErrs.length) return 'resumed';
-  if (GONE_ERROR.test(errText(updErrs))) return 'gone';
-  throw new ShopifyCodeError(`The code is back on but Shopify would not restore its dates: ${updErrs.map((e) => e?.message).filter(Boolean).join('; ').slice(0, 200) || 'no reason given'}`);
+  let updErrs;
+  try {
+    const upd = (await call(WINDOW_M, { id: gid, basicCodeDiscount: window }))?.discountCodeBasicUpdate;
+    updErrs = upd?.userErrors || [];
+    if (upd?.codeDiscountNode?.id && !updErrs.length) return 'resumed';
+    if (GONE_ERROR.test(errText(updErrs))) return 'gone';
+  } catch (e) { updErrs = [{ message: e?.message }]; }
+  // The code is ON and its dates are whatever activating left -- which, on a
+  // discount Shopify had deactivated, is NO END DATE AT ALL. Half a resume is
+  // worse than none, so it goes back off: SILO says paused, and the store
+  // agrees. If even that is refused the discount really is on with no end, and
+  // the error says so, because the row must not be left reading as paused.
+  const why = updErrs.map((e) => e?.message).filter(Boolean).join('; ').slice(0, 200) || 'no reason given';
+  try { await deactivate(conn, gid, fetchImpl); }
+  catch { throw new ShopifyCodeError(`Shopify would not restore the code's dates (${why}) and would not turn it off again: it is ON in Shopify with no end date. Press Resume again.`, 'left_on'); }
+  throw new ShopifyCodeError(`Shopify would not restore the code's dates (${why}), so it was turned off again. Press Resume again.`);
 }
