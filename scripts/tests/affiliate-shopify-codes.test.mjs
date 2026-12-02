@@ -60,6 +60,8 @@ const muts = {
   scnocompensate: ['shopify-codes.mjs', '  try { await deactivate(conn, gid, fetchImpl); }\n', '  try { if (false) await deactivate(conn, gid, fetchImpl); }\n'],
   scstaleok: ['handler.mjs', 'if (on !== pausedNow && !c.shopify_pause_error) {', 'if (on !== pausedNow) {'],
   scleftonpaused: ['handler.mjs', '...(leftOn ? { shopify_paused_at: null } : {}), ', ''],
+  // The retry guard reads a column the SELECT forgot, so it never bites.
+  scnoerrcol: ['handler.mjs', 'shopify_paused_at, shopify_pause_error, shopify_ended_at', 'shopify_paused_at, shopify_ended_at'],
   // A code SILO picked itself is left waiting instead of taking the next free text.
   scnorename: ['handler.mjs', "if (e?.kind !== 'taken' || c.created_by) throw e;", 'throw e;'],
 };
@@ -201,7 +203,11 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
     from: (table) => {
       const f = {}; let op = 'select'; let payload = null;
       const b = {
-        select() { return b; }, order(k) { (f.__order ||= []).push(k); return b; }, limit(n) { f.__limit = n; return b; }, maybeSingle() { b.one = true; return b; },
+        // PostgREST returns the COLUMNS ASKED FOR, nothing else. The fake does
+        // too, so a guard reading a column its SELECT forgot sees undefined
+        // here exactly as it would in production (review cycle 2 of #1480).
+        select(cols) { f.__cols = typeof cols === 'string' && cols !== '*' ? cols.split(',').map((x) => x.trim()) : null; return b; },
+        order(k) { (f.__order ||= []).push(k); return b; }, limit(n) { f.__limit = n; return b; }, maybeSingle() { b.one = true; return b; },
         or(x) { f.__or = x; return b; },
         eq(k, v) { f[k] = v; return b; }, in(k, v) { f[k] = { in: v }; return b; },
         is(k, v) { f[`${k}__is`] = v; return b; }, gt(k, v) { f[`${k}__gt`] = v; return b; }, not(k, o, v) { f[`${k}__not`] = [o, v]; return b; },
@@ -217,6 +223,7 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
               && (!m || c.created_at > m[1] || (c.created_at === m[2] && c.id > m[3])))
               .sort((x, y) => (x.created_at < y.created_at ? -1 : x.created_at > y.created_at ? 1 : x.id < y.id ? -1 : 1))
               .slice(0, f.__limit ?? Infinity);
+            if (f.__cols) data = data.map((r) => Object.fromEntries(f.__cols.map((k) => [k, r[k]])));
           }
           if (table === 'affiliate_codes' && op === 'update') data = stillPending && f.status === 'pending' ? [{ id: f.id }] : [];
           if (table === 'shopify_connections') data = op === 'update' ? null : conns;

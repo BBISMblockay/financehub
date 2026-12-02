@@ -655,7 +655,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
         if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
         const { data: codes, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_ended_at')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
           .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
         if (cErr) throw new Error(cErr.message);
         const caches = newStoreCaches();

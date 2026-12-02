@@ -1213,7 +1213,12 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     }
     // The bulk bar: tick people, press Pause once.
     {
-      const bs = await suite.open('/v2/affiliates/index.html', loopTables,
+      // Two people: one active, one already paused. Pressing Pause on both
+      // ticked must move only the active one -- somebody already there is
+      // left as they are, never written over.
+      const bulkTables = { ...loopTables,
+        affiliates: [...loopTables.affiliates, { ...loopTables.affiliates[0], id: 'aff-2', display_name: 'Sam Pine', contact_email: 'sam@creator.invalid', status: 'paused', photo_url: null }] };
+      const bs = await suite.open('/v2/affiliates/index.html', bulkTables,
         { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [{ code_id: 'c1', code: 'PAT10', status: 'paused' }] } } } });
       bs.on('pageerror', (e) => errors.push(e.message));
       await closeDialog(bs);
@@ -1225,7 +1230,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const bulk = await bs.evaluate(() => window.__EDGE_CALLS__.find((c) => c.body?.action === 'set_shopify_codes_active').body);
       R.eq([bulk.active, bulk.code_ids], [false, ['c1']], 'the bulk bar pauses the ticked people in one press');
       const moved = await bs.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').pop());
-      R.eq([moved?.patch?.status, (moved?.filters || []).some((f) => f.op === 'in' && f.col === 'id')], ['paused', true], 'and the affiliates move first, in one statement');
+      R.eq(moved?.patch?.status, 'paused', 'and the affiliates move first, in one statement');
+      R.eq((moved?.filters || []).find((f) => f.op === 'in' && f.col === 'id')?.vals, [AFF], 'only the one who was active: nobody already paused is written over');
       await bs.close();
     }
     // Ending an affiliate retires their codes and turns the live one off in Shopify (audit 2026-11-18).
