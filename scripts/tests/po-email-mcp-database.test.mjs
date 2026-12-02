@@ -27,6 +27,11 @@
 //   V  which step that is, is COMPANY DATA: the flagged one, else the first
 //      open ai_settable step, and no status name anywhere in the code
 //   R  another company's queue does not exist to this connection
+//   CC the copy list (20261203010000): the factory's standing list is drafted
+//      onto the email, a person's list is stored clean whatever they type, the
+//      claim hands it over as the whole allowed recipient list, and the send
+//      record keeps every address SILO handed over -- written by the database,
+//      never by the application or by a browser
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   PO_EMAIL_MUTATION=not-offered    consent does not offer po_email:send
@@ -44,6 +49,12 @@
 //   PO_EMAIL_MUTATION=browser-locked  a browser session cannot reach the authority check
 //   PO_EMAIL_MUTATION=keep-claim-token taking an email back leaves its document link alive
 //   PO_EMAIL_MUTATION=take-back-any   anyone may take another person's claimed email back
+//   PO_EMAIL_MUTATION=no-cc-claim     the claim does not hand the cc list over
+//   PO_EMAIL_MUTATION=no-recipients   the send record does not keep who it went to
+//   PO_EMAIL_MUTATION=app-says-who    the record trusts the application's recipient list
+//   PO_EMAIL_MUTATION=cap-recipients  the record caps to + cc at ten, losing one
+//   PO_EMAIL_MUTATION=cc-unclean      a cc list is stored however it was typed
+//   PO_EMAIL_MUTATION=browser-recipients  a browser may rewrite who an email went to
 //
 // Run:  npm ci --prefix scripts/tests/finance-db --ignore-scripts
 //       node scripts/tests/po-email-mcp-database.test.mjs
@@ -336,6 +347,39 @@ if (MUT === 'take-back-any') {
 }
 await db.exec(back);
 await db.exec(back);
+
+// 20261203010000: the copy list. A PO email goes to the factory AND to the
+// people in the company who are always copied on one, and the send record
+// keeps every address it went to.
+let cc = await readFile(new URL('../../supabase/migrations/20261203010000_po_email_cc_and_recipients.sql', import.meta.url), 'utf8');
+if (MUT === 'no-cc-claim') cc = cc.replace("        'cc', to_jsonb(v_e.cc_emails),\n", '');
+if (MUT === 'no-recipients') cc = cc.replace('         sent_recipients = v_recipients,\n', '');
+if (MUT === 'app-says-who') {
+  // The record takes the "to" address alone and calls it the recipient list,
+  // which is what a connection that quietly dropped the CCs would leave behind.
+  cc = cc.replace(`  select array[v_to] || coalesce(array_agg(a order by a), '{}'::text[])
+    into v_recipients
+    from unnest(public.po_email_clean_cc(coalesce(v_e.cc_emails, '{}'::text[]))) a
+   where a <> v_to;`, '  v_recipients := array[v_to];');
+}
+if (MUT === 'cap-recipients') {
+  cc = cc.replace(`  select array[v_to] || coalesce(array_agg(a order by a), '{}'::text[])
+    into v_recipients
+    from unnest(public.po_email_clean_cc(coalesce(v_e.cc_emails, '{}'::text[]))) a
+   where a <> v_to;`,
+    "  v_recipients := public.po_email_clean_cc(array[v_to] || coalesce(v_e.cc_emails, '{}'::text[]));");
+}
+if (MUT === 'cc-unclean') {
+  cc = cc.replace(`create trigger po_vendor_emails_normalize_cc
+  before insert or update of cc_emails on public.po_vendor_emails
+  for each row execute function public.po_email_normalize_cc();`, '');
+}
+if (MUT === 'browser-recipients') {
+  cc = cc.replace('grant select (cc_emails, sent_recipients), insert (cc_emails), update (cc_emails)',
+                  'grant select (cc_emails, sent_recipients), insert (cc_emails), update (cc_emails, sent_recipients)');
+}
+await db.exec(cc);
+await db.exec(cc);   // apply_all_post_merge.sql re-runs it
 
 // `set local test.grant = ...` will not parse (grant is a reserved word).
 const asGrant = async (g) => db.exec(`select set_config('test.grant', '${g}', true)`);
@@ -692,6 +736,147 @@ await check('T4 a sent email cannot be taken back, and nor can another company\'
   await refused(`select public.po_vendor_email_take_back('${id}')`, [], 'unknown_email');
   await db.exec('rollback');
   await db.exec(`delete from po_vendor_emails where id = '${id}'`);
+});
+
+
+// ── CC · the copy list (20261203010000) ───────────────────────────────────
+await check('CC1 a cc list means one thing everywhere', async () => {
+  const r = await one(`select public.po_email_clean_cc(array[
+      '  Chris@Example.test ', 'chris@example.test', 'JAY@example.test', '', 'not-an-address',
+      'a1@x.test','a2@x.test','a3@x.test','a4@x.test','a5@x.test','a6@x.test','a7@x.test','a8@x.test',
+      'a9@x.test','b1@x.test','b2@x.test']) l`);
+  assert.deepEqual(r.l.slice(0, 2), ['a1@x.test', 'a2@x.test'], 'sorted');
+  assert.equal(r.l.length, 10, 'at most ten');
+  assert.ok(!r.l.includes('not-an-address'), 'an address needs an @');
+  const dupes = await one(`select public.po_email_clean_cc(array['Chris@Example.test', 'chris@example.test ']) l`);
+  assert.deepEqual(dupes.l, ['chris@example.test'], 'lower-cased and de-duplicated');
+  const none = await one(`select public.po_email_clean_cc(null) l`);
+  assert.deepEqual(none.l, [], 'nothing is an empty list, never null');
+});
+
+await check('CC2 the factory\'s standing list is drafted onto the email', async () => {
+  await db.exec(`delete from po_vendor_emails where company_entity_id = '${A}'`);
+  await db.exec(`update factories set cc_emails = array['Jay@Example.test', 'chris@example.test']
+                  where id = '${FAC.a}'`);
+  const stored = await one(`select cc_emails from factories where id = '${FAC.a}'`);
+  assert.deepEqual(stored.cc_emails, ['chris@example.test', 'jay@example.test'],
+    'the factory\'s own list is stored clean');
+
+  await asPerson(U.adminA);
+  const d = await one(`select public.po_vendor_email_draft('${PO.ready}') j`);
+  assert.deepEqual(d.j.cc, ['chris@example.test', 'jay@example.test'],
+    'the draft a person reads already has the people who are always copied');
+});
+
+let ccDraft = null;
+await check('CC3 what a person types is stored as a clean list', async () => {
+  await asBrowser(U.adminA);
+  const r = await db.query(
+    `insert into po_vendor_emails (company_entity_id, po_header_id, factory_id, to_email, cc_emails, subject, body, status)
+     values ($1, $2, $3, 'ana@incotexco.test',
+             array[' Chris@Example.test', 'chris@example.test', 'JAY@example.test', 'not-an-address'],
+             'A-1150', 'body text', 'queued') returning id, cc_emails`,
+    [A, PO.ready, FAC.a]);
+  ccDraft = r.rows[0].id;
+  assert.deepEqual(r.rows[0].cc_emails, ['chris@example.test', 'jay@example.test'],
+    'typed any which way, stored once each and lower-cased');
+  await db.exec('commit');
+});
+
+let ccClaim = null;
+await check('CC4 the claim hands the list over as the whole allowed set of recipients', async () => {
+  await db.exec('begin');
+  await asGrant(G.mail);
+  const r = await one(`select public.silo_api_po_emails_to_send(10, 'cc-claim-1') j`);
+  ccClaim = r.j.claimed.find((c) => c.draft_id === ccDraft);
+  assert.ok(ccClaim, 'the queued email came back');
+  assert.deepEqual(ccClaim.cc, ['chris@example.test', 'jay@example.test'], 'with its cc list');
+  assert.equal(ccClaim.to, 'ana@incotexco.test');
+  assert.ok(r.j.next_step.includes('copying every address in "cc"'),
+    'it says to copy them, and nobody else');
+  assert.ok(r.j.next_step.includes('content_base64'),
+    'it says the PDF comes with the email, not only as a link');
+  assert.ok(ccClaim.attachment.note.includes('content_base64'),
+    'the attachment says where its bytes are');
+  await db.exec('commit');
+});
+
+await check('CC5 the send record keeps every address SILO handed over', async () => {
+  await db.exec('begin');
+  await asGrant(G.mail);
+  const r = await one(`select public.silo_api_mark_po_email_sent('${ccDraft}', 'gmail-cc-1') j`);
+  assert.deepEqual(r.j.recipients, ['ana@incotexco.test', 'chris@example.test', 'jay@example.test'],
+    'the factory and everyone copied');
+  const row = await one(`select sent_recipients from po_vendor_emails where id = '${ccDraft}'`);
+  assert.deepEqual(row.sent_recipients, ['ana@incotexco.test', 'chris@example.test', 'jay@example.test'],
+    'and the row says so afterwards');
+  const again = await one(`select public.silo_api_mark_po_email_sent('${ccDraft}', 'gmail-cc-2') j`);
+  assert.equal(again.j.replayed, true);
+  assert.deepEqual(again.j.recipients, ['ana@incotexco.test', 'chris@example.test', 'jay@example.test'],
+    'a replay reports the same recipients');
+  await db.exec('commit');
+});
+
+await check('CC5b ten copied and a factory makes eleven recipients, not ten', async () => {
+  // The cap is on the CC list. Eleven addresses through a ten-address cleaner
+  // would drop whichever sorted last -- here the factory itself.
+  await db.exec(`delete from po_vendor_emails where po_header_id = '${PO.other}'`);
+  await asBrowser(U.adminA);
+  const q = await db.query(
+    `insert into po_vendor_emails (company_entity_id, po_header_id, factory_id, to_email, cc_emails, subject, body, status)
+     values ($1, $2, $3, 'zz@incotexco.test',
+             array['a1@x.test','a2@x.test','a3@x.test','a4@x.test','a5@x.test',
+                   'a6@x.test','a7@x.test','a8@x.test','a9@x.test','b1@x.test'],
+             'A-1098', 'body', 'queued') returning id, cc_emails`,
+    [A, PO.other, FAC.a]);
+  const id = q.rows[0].id;
+  assert.equal(q.rows[0].cc_emails.length, 10, 'ten copied, which is the cap');
+  await db.exec('commit');
+
+  await db.exec('begin');
+  await asGrant(G.second);
+  const claimed = await one(`select public.silo_api_po_emails_to_send(10, 'cc-claim-2') j`);
+  const c = claimed.j.claimed.find((x) => x.draft_id === id);
+  assert.ok(c, 'the connection took it');
+  assert.equal(c.cc.length, 10, 'and was told to copy all ten');
+  const r = await one(`select public.silo_api_mark_po_email_sent('${id}', 'gmail-cc-11') j`);
+  assert.equal(r.j.recipients.length, 11, 'eleven recipients were recorded');
+  assert.equal(r.j.recipients[0], 'zz@incotexco.test', 'the factory leads the list and survives the cap');
+  await db.exec('commit');
+  const row = await one(`select sent_recipients from po_vendor_emails where id = '${id}'`);
+  assert.equal(row.sent_recipients.length, 11);
+  assert.ok(row.sent_recipients.includes('zz@incotexco.test'), 'the factory is in the record');
+  await db.exec(`delete from po_vendor_emails where id = '${id}'`);
+});
+
+await check('CC6 a browser edits the list and never the record of who got it', async () => {
+  const g = await one(`select
+      has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'update') as may_edit,
+      has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'insert') as may_queue,
+      has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'select') as may_read,
+      has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'update') as may_rewrite,
+      has_column_privilege('authenticated', 'public.factories', 'cc_emails', 'update') as may_set_factory,
+      has_table_privilege('anon', 'public.po_vendor_emails', 'select') as anon_reads`);
+  assert.equal(g.may_edit, true, 'a person can change who is copied');
+  assert.equal(g.may_queue, true, 'and set it when queueing');
+  assert.equal(g.may_read, true, 'and read who it went to');
+  assert.equal(g.may_rewrite, false, 'a browser could rewrite what a connection recorded');
+  assert.equal(g.may_set_factory, true, 'and keep the factory\'s standing list');
+  assert.equal(g.anon_reads, false, 'the queue is not readable signed out');
+});
+
+await check('CC7 a list beyond ten, or an address that is not one, cannot be stored', async () => {
+  await asBrowser(U.adminA);
+  const r = await db.query(
+    `insert into po_vendor_emails (company_entity_id, po_header_id, factory_id, to_email, cc_emails, subject, body, status)
+     values ($1, $2, $3, 'ana@incotexco.test',
+             array['c1@x.test','c2@x.test','c3@x.test','c4@x.test','c5@x.test','c6@x.test',
+                   'c7@x.test','c8@x.test','c9@x.test','d1@x.test','d2@x.test','nope'],
+             'A-1098', 'body', 'queued') returning cc_emails`,
+    [A, PO.other, FAC.a]);
+  assert.equal(r.rows[0].cc_emails.length, 10, 'ten at most');
+  assert.ok(!r.rows[0].cc_emails.includes('nope'), 'and addresses only');
+  await db.exec('rollback');
 });
 
 await check('verify_v2_schema.sql\'s own check passes against this schema', async () => {

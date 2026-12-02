@@ -40,7 +40,8 @@ const po = (o) => Object.assign({
 const FACTORIES = [
   factory({ id: 'fac-1', factory_name: 'Incotexco', short_code: 'IN', country: 'Colombia',
             contact_name: 'Ana', contact_email: 'ana@incotexco.test', phone: '+57 555 0101',
-            payment_terms: '30/70', shipping_terms: 'FOB Cartagena', address: 'Calle 1' }),
+            payment_terms: '30/70', shipping_terms: 'FOB Cartagena', address: 'Calle 1',
+            cc_emails: ['chris@example.test'] }),
   factory({ id: 'fac-2', factory_name: 'Shaoxing Tianyun', country: 'China' }),
   factory({ id: 'fac-3', factory_name: 'Never Used Co', country: 'Vietnam' }),
   factory({ id: 'fac-4', factory_name: 'Retired Vendor', is_active: false }),
@@ -78,12 +79,15 @@ const EMAILS = [
     claimed_by_app: 'Claude', company_entity_id: CO },
   { id: 'em-2', po_header_id: 'po-4', factory_id: 'fac-2', to_email: 'sx@tianyun.test',
     subject: 'SX-700', body: 'body', status: 'sent', queued_at: '2026-11-20T10:00:00Z',
-    sent_at: '2026-11-21T09:00:00Z', sent_via: 'Claude', company_entity_id: CO },
+    sent_at: '2026-11-21T09:00:00Z', sent_via: 'Claude', company_entity_id: CO,
+    cc_emails: ['chris@example.test'],
+    sent_recipients: ['chris@example.test', 'sx@tianyun.test'] },
 ];
 
 const DRAFT = {
   po_header_id: 'po-2', po_name: 'IN-901', factory_id: 'fac-1', factory_name: 'Incotexco',
   to_email: 'ana@incotexco.test',
+  cc: ['chris@example.test', 'jay@example.test'],
   subject: 'Demo Apparel Inc. IN-901 · 500 units · ship by 05 Jan 2027',
   body: 'Hi Ana,\n\nPlease find attached purchase order IN-901.',
   styles: 2, units: 500, attachment_filename: 'IN-901.pdf', missing: [],
@@ -202,6 +206,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       R.truthy(detail.includes('30/70'), 'payment terms');
       R.truthy(detail.includes('FOB Cartagena'), 'shipping terms');
       R.truthy(detail.includes('Calle 1'), 'address');
+      R.truthy(detail.includes('chris@example.test'), 'and who its POs are always copied to');
     });
     const acts = await page.$$eval('#dFoot [data-act]', (ns) => ns.map((n) => n.getAttribute('data-act')));
     R.test('a factory with PO history is not offered Delete', () => {
@@ -227,6 +232,23 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       R.eq(writes.length, 1);
       R.eq(Object.keys(writes[0]), ['contact_email']);
       R.eq(writes[0].contact_email, 'new@incotexco.test');
+    });
+
+    // The standing copy list is an array column, edited as text: it goes only
+    // when it changed, and it goes clean.
+    await page.click('#dFoot [data-act="edit"]');
+    await page.waitForFunction(() => !document.getElementById('dForm').hidden);
+    const ccShown = await page.$eval('#eCcEmails', (n) => n.value);
+    await page.fill('#eCcEmails', ' Chris@Example.test, JAY@example.test , nope');
+    await page.click('#dFoot [data-act="save"]');
+    await page.waitForFunction(() => document.getElementById('dForm').hidden);
+    const ccWrite = await page.evaluate(() => window.__QUERIES__
+      .filter((q) => q._op === 'update' && q.table === 'factories' && 'cc_emails' in (q.patch || {}))
+      .map((q) => q.patch));
+    R.test('the factory\'s standing copy list is edited as one list', () => {
+      R.eq(ccShown, 'chris@example.test', 'it opens with what is on file');
+      R.eq(ccWrite, [{ cc_emails: ['chris@example.test', 'jay@example.test'] }],
+        'stored lower-cased, addresses only, and nothing else was touched');
     });
 
     // ── 5. archive is a write of is_active, not a delete ───────────────────
@@ -302,6 +324,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       && document.getElementById('emSubject').value.length > 0);
     const composed = await page.evaluate(() => ({
       to: document.getElementById('emTo').value,
+      cc: document.getElementById('emCc').value,
       subject: document.getElementById('emSubject').value,
       body: document.getElementById('emBody').value,
       note: document.getElementById('emNote').textContent,
@@ -310,11 +333,17 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
     R.test('the drafted copy comes from the database, not from the page', () => {
       R.truthy(composed.rpcs.includes('rpc:po_vendor_email_draft'), 'it asked the draft function');
       R.eq(composed.to, 'ana@incotexco.test');
+      R.eq(composed.cc, 'chris@example.test, jay@example.test', 'the factory\'s standing copy list is already on it');
       R.truthy(composed.subject.includes('IN-901'), 'subject carries the PO');
       R.truthy(composed.body.includes('IN-901'), 'body carries the PO');
       R.truthy(composed.note.includes('IN-901.pdf'), 'and it says what gets attached');
     });
 
+    // A person types the copy list however they type it; what is stored is a
+    // clean list, and the same list the AI is told it may copy.
+    await page.evaluate(() => {
+      document.getElementById('emCc').value = ' Chris@Example.test, chris@example.test; jay@example.test, nope ';
+    });
     await page.click('#btnEmailQueue');
     await page.waitForFunction(() => window.__QUERIES__
       .some((q) => q._op === 'insert' && q.table === 'po_vendor_emails'));
@@ -326,6 +355,8 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       R.eq(queuedWrite.to_email, 'ana@incotexco.test');
       R.truthy(String(queuedWrite.body).includes('IN-901'), 'the body is the drafted one');
       R.eq(queuedWrite.factory_id, 'fac-1');
+      R.eq(queuedWrite.cc_emails, ['chris@example.test', 'jay@example.test'],
+        'the copy list is stored once each, lower-cased, addresses only');
     });
     await page.close();
 

@@ -11556,6 +11556,36 @@ select 'PO emailed to factory by AI' as check_name,
     -- browser cannot move a claimed row and one-live-per-PO blocks queueing
     -- another, so there has to be a way back, and it has to kill the document
     -- link that claim was given.
+    -- 20261203010000. A PO email is copied to the people in the company who
+    -- are always on one, the list is DATA (the factory's standing list, the
+    -- list on the email), and who it went to is written by the database from
+    -- that list -- never by the application, and never by a browser.
+    when to_regprocedure('public.po_email_clean_cc(text[])') is null
+      or not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'po_vendor_emails'
+                        and column_name = 'cc_emails')
+      or not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'factories'
+                        and column_name = 'cc_emails')
+      then 'MISSING — run 20261203010000_po_email_cc_and_recipients.sql'
+    when has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'update')
+      then 'CRITICAL: a browser could rewrite who a purchase-order email was sent to'
+    when not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'insert')
+      or not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'update')
+      or not has_column_privilege('authenticated', 'public.factories', 'cc_emails', 'update')
+      then 'BROKEN — nobody can say who a purchase-order email is copied to'
+    when position('cc_emails' in pg_get_functiondef(to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'))) = 0
+      then 'BROKEN — the cc list a person set is not handed to the AI that sends the email'
+    when position('sent_recipients = v_recipients' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'))) = 0
+      or position('v_e.cc_emails' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'))) = 0
+      then 'BROKEN — the send record does not keep every recipient SILO handed over'
+    when not exists (select 1 from pg_trigger t
+                      where t.tgrelid = 'public.po_vendor_emails'::regclass
+                        and t.tgname = 'po_vendor_emails_normalize_cc' and not t.tgisinternal)
+      or not exists (select 1 from pg_trigger t
+                      where t.tgrelid = 'public.factories'::regclass
+                        and t.tgname = 'factories_normalize_cc' and not t.tgisinternal)
+      then 'BROKEN — a cc list is stored however it was typed'
     when to_regprocedure('public.po_vendor_email_take_back(uuid)') is null
       or not has_function_privilege('authenticated', to_regprocedure('public.po_vendor_email_take_back(uuid)'), 'execute')
       then 'BROKEN — a claimed PO email that is never sent cannot be put back, and its PO cannot be emailed again'
