@@ -336,6 +336,85 @@
 
   /** The compact progress summary. Only a verified step counts as done, and
    *  'unknown' never does. A deferral is its own state, not a tick. */
+  /* ── The marketing side of "connected" ──────────────────────────────────
+   *
+   * Shopify answers "what did we sell". These answer "what did we spend, and
+   * what did people do before they bought" -- and a new workspace that never
+   * connects one gets marketing reports that are empty rather than wrong.
+   * Asking is the whole point: SILO cannot know which of these a company
+   * runs, and a list of names is the cheapest way to find out.
+   *
+   * The platform keys come from ad_platform_connections.platform, which is
+   * SILO's own vocabulary, not any one company's. A platform SILO has no
+   * label for still shows, under its own key, rather than being hidden.
+   */
+  var MARKETING = [
+    { key: 'meta_ads', label: 'Meta Ads', why: 'Facebook and Instagram spend, beside the sales it produced.' },
+    { key: 'google_ads', label: 'Google Ads', why: 'Search and Shopping spend, beside the sales it produced.' },
+    { key: 'tiktok_ads', label: 'TikTok Ads', why: 'TikTok spend, beside the sales it produced.' },
+    { key: 'klaviyo', label: 'Klaviyo', why: 'Email and SMS performance, and the audiences behind it.' },
+    { key: 'ga4', label: 'Google Analytics', why: 'Sessions and behaviour before the order.' },
+    { key: 'search_console', label: 'Search Console', why: 'What people searched to reach the site.' },
+  ];
+
+  /* The connect step, one app at a time. Shopify first because every sales
+   * number depends on it; the rest in the order a store usually adds them.
+   * `how` is the one sentence of what the person will actually do -- the real
+   * instructions live on Integrations, and are not copied here where they
+   * would quietly go stale. */
+  var APP_STEPS = [{
+    key: 'shopify', label: 'Shopify',
+    why: 'Your orders, products and customers. Every sales number in SILO is built on this one.',
+    how: 'You create a small read-only app in Shopify\u2019s Dev Dashboard and paste its Client ID and secret into SILO. Integrations has the step-by-step guide, and SILO checks the keys with Shopify before saving anything.',
+  }].concat(MARKETING.map(function (m) {
+    return { key: m.key, label: m.label, why: m.why, how: 'Integrations takes you through the sign-in for ' + m.label + '.' };
+  }));
+
+  function marketingLabel(key) {
+    for (var i = 0; i < MARKETING.length; i++) if (MARKETING[i].key === key) return MARKETING[i].label;
+    return key;
+  }
+
+  function judgeMarketing(input) {
+    var i = input || {};
+    var adFailed = probeFailed(i.adConnections);
+    var klFailed = probeFailed(i.klaviyo);
+    var ads = adFailed ? [] : liveConnections(i.adConnections && i.adConnections.value);
+    var kl = klFailed ? [] : liveConnections(i.klaviyo && i.klaviyo.value);
+
+    var byKey = {};
+    ads.forEach(function (c) {
+      var k = str(c.platform);
+      if (!k) return;
+      (byKey[k] = byKey[k] || []).push(str(c.display_name) || k);
+    });
+    if (kl.length) byKey.klaviyo = kl.map(function (c) { return str(c.display_name) || 'Klaviyo'; });
+
+    var rows = MARKETING.map(function (m) {
+      var failed = m.key === 'klaviyo' ? klFailed : adFailed;
+      var names = byKey[m.key] || [];
+      return {
+        key: m.key, label: m.label, why: m.why,
+        state: failed ? 'unknown' : (names.length ? 'connected' : 'not_connected'),
+        detail: failed ? 'SILO could not check this one.'
+          : names.length ? names.join(', ') : '',
+      };
+    });
+    // A platform SILO carries no label for is still somebody's connection.
+    Object.keys(byKey).forEach(function (k) {
+      if (rows.some(function (r) { return r.key === k; })) return;
+      rows.push({ key: k, label: marketingLabel(k), why: '', state: 'connected', detail: byKey[k].join(', ') });
+    });
+
+    var connected = rows.filter(function (r) { return r.state === 'connected'; });
+    return {
+      rows: rows,
+      connected: connected.map(function (r) { return r.label; }),
+      // Never a count built on a read that failed.
+      unknown: (adFailed ? 1 : 0) + (klFailed ? 1 : 0) > 0,
+    };
+  }
+
   /* ── The small settings that decide whether SILO is CORRECT ─────────────
    *
    * Connecting a store is the visible half of setup. The other half is the
@@ -564,6 +643,115 @@
     return { kind: 'unknown', text: text || 'SILO could not check your data, so it is not claiming anything about it.', retry: true };
   }
 
+  /* ── The first dashboard's tiles ────────────────────────────────────────
+   *
+   * Planned from the chosen report's OWN column semantics, not from a fixed
+   * pair of tiles: a new workspace's first board should be worth opening
+   * twice (Blake: "their first dashboard should be more powerful").
+   *
+   * Rules that are not negotiable here:
+   *  - A RATE is never summed or averaged across rows. `percent` and
+   *    `fraction` columns are therefore never made into a KPI or an axis;
+   *    v3/js/metrics.js pools a ratio from its parts or refuses, and this
+   *    planner must not hand it something to get wrong.
+   *  - A date axis is a time series, so it is drawn in date order, never
+   *    sorted by value.
+   *  - `table` is the last tile whenever the report has more columns than the
+   *    charts used, because a table is never WRONG -- it is the fallback that
+   *    makes a board honest when the shape was ambiguous.
+   *  - Nothing is invented: every field named here is a column the report
+   *    already declares.
+   */
+  var MEASURE_RANK = { currency: 3, count: 2, number: 1 };
+  /* onboarding_first_dashboard refuses an array of more than six widgets
+     ("between one and six widgets are required", in
+     20261201233000_onboarding_sessions.sql). A richer report could otherwise
+     be PLANNED at seven or eight tiles, promised on screen, and then fail at
+     the create with no board -- so the cap belongs here, before the promise.
+     What is dropped is decided by rank, not by position. */
+  var MAX_WIDGETS = 6;
+  function planFirstDashboard(report) {
+    var meta = (report && report.columns_metadata) || {};
+    var keys = Object.keys(meta);
+    var semantic = function (k) { return str(meta[k] && meta[k].semantic); };
+    var label = function (k) { return str(meta[k] && meta[k].label) || k; };
+
+    var measures = keys.filter(function (k) { return MEASURE_RANK[semantic(k)]; })
+      .sort(function (a, b) { return MEASURE_RANK[semantic(b)] - MEASURE_RANK[semantic(a)]; });
+    var dateCol = keys.filter(function (k) { return semantic(k) === 'date'; })[0] || null;
+    var dims = keys.filter(function (k) { return semantic(k) === 'category'; });
+
+    if (!measures.length) {
+      return { ok: false, reason: 'That report has no quantity to chart, so I am not inventing one.', widgets: [] };
+    }
+
+    var primary = measures[0];
+    /* `rank` is what survives the cap: the headline number, the trend, one
+       breakdown and the rows themselves come before a second headline, and a
+       second breakdown is the first thing to go. `order` is how the board
+       reads once the cap has been applied. */
+    var picks = [];
+    var add = function (rank, order, w) { picks.push({ rank: rank, order: order, w: w }); };
+    var KPI_RANK = [1, 5, 6, 8];
+
+    // One KPI per measure, up to four: four fills the 12-column row exactly,
+    // and a fifth headline number stops being a headline.
+    measures.slice(0, 4).forEach(function (m, i) {
+      add(KPI_RANK[i], 10 + i, {
+        title: label(m), visual_type: 'kpi', query_index: 0,
+        visual_config: { y_field: m, aggregate: 'sum' }, layout: { w: 3, h: 2 },
+      });
+    });
+    if (dateCol) {
+      // Up to two measures on the trend: one line is a shape, two is a
+      // comparison, and more is a tangle nobody reads.
+      add(2, 20, {
+        title: label(primary) + ' by day', visual_type: 'line', query_index: 0,
+        visual_config: {
+          x_field: dateCol, y_field: primary, measures: measures.slice(0, 2),
+          sort: 'x_asc', limit: 0, aggregate: 'sum',
+        },
+        layout: { w: 12, h: 4 },
+      });
+    }
+    dims.slice(0, 2).forEach(function (d, i) {
+      add(i === 0 ? 3 : 7, 30 + i, {
+        title: label(primary) + ' by ' + label(d), visual_type: 'bar', query_index: 0,
+        visual_config: { x_field: d, y_field: primary, sort: 'desc', limit: 10, aggregate: 'sum' },
+        layout: { w: dims.length > 1 ? 6 : 12, h: 4 },
+      });
+    });
+    // The rows themselves. Everything above is a reading of the report; this
+    // is the report, which is why it outranks a second headline number.
+    add(4, 40, {
+      title: str(report && report.title) || 'Detail', visual_type: 'table', query_index: 0,
+      visual_config: {}, layout: { w: 12, h: 5 },
+    });
+
+    var kept = picks.slice()
+      .sort(function (a, b) { return a.rank - b.rank; })
+      .slice(0, MAX_WIDGETS)
+      .sort(function (a, b) { return a.order - b.order; })
+      .map(function (x) { return x.w; });
+    return { ok: true, reason: null, widgets: kept, primary: primary, dateCol: dateCol, dims: dims };
+  }
+
+  /** One plain sentence describing the board about to be built, counted from
+   *  the plan rather than written by hand -- so the promise cannot drift from
+   *  what is actually created. */
+  function planSummary(plan) {
+    if (!plan || !plan.ok) return '';
+    var byType = {};
+    plan.widgets.forEach(function (w) { byType[w.visual_type] = (byType[w.visual_type] || 0) + 1; });
+    var parts = [];
+    if (byType.kpi) parts.push(byType.kpi + (byType.kpi === 1 ? ' headline number' : ' headline numbers'));
+    if (byType.line) parts.push('a daily trend');
+    if (byType.bar) parts.push(byType.bar === 1 ? 'a breakdown' : byType.bar + ' breakdowns');
+    if (byType.table) parts.push('the rows themselves');
+    var n = plan.widgets.length;
+    return n + (n === 1 ? ' tile: ' : ' tiles: ') + parts.join(', ') + '.';
+  }
+
   window.SiloOnboardingStatus = {
     SALES_JOB_TYPES: SALES_JOB_TYPES,
     SALES_STAGE: SALES_STAGE,
@@ -573,10 +761,14 @@
     judgeTeam: judgeTeam,
     judgeSettings: judgeSettings,
     judgeBilling: judgeBilling,
+    APP_STEPS: APP_STEPS,
+    judgeMarketing: judgeMarketing,
     judgeTasks: judgeTasks,
     tasksSummary: tasksSummary,
     isEligible: isEligible,
     progress: progress,
+    planFirstDashboard: planFirstDashboard,
+    planSummary: planSummary,
     canBuildDashboard: canBuildDashboard,
     dashboardBlocker: dashboardBlocker,
   };

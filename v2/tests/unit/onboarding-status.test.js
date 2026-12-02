@@ -393,4 +393,133 @@ r.test('the progress row counts needed settings only, and never ticks on an unkn
   r.eq(settled.tasks.done, true);
 });
 
+/* ── The marketing apps, read as records ──────────────────────────────── */
+
+r.test('a marketing app is connected only when an ACTIVE row says so', () => {
+  const m = S.judgeMarketing({
+    adConnections: ok([
+      { id: 'a1', platform: 'meta_ads', display_name: 'Baseballism Meta', is_active: true },
+      { id: 'a2', platform: 'google_ads', display_name: 'Ads', is_active: false },
+    ]),
+    klaviyo: ok([]),
+  });
+  const by = Object.fromEntries(m.rows.map((x) => [x.key, x]));
+  r.eq(by.meta_ads.state, 'connected');
+  r.eq(by.google_ads.state, 'not_connected', 'a switched-off connection is not a connected app');
+  r.eq(by.klaviyo.state, 'not_connected');
+  r.truthy(m.connected.includes('Meta Ads'), m.connected.join(','));
+});
+
+r.test('an unreadable connection table makes the app unknown, never not connected', () => {
+  const m = S.judgeMarketing({ adConnections: failed('permission denied for table'), klaviyo: ok([]) });
+  const by = Object.fromEntries(m.rows.map((x) => [x.key, x]));
+  r.eq(by.meta_ads.state, 'unknown');
+  r.eq(by.klaviyo.state, 'not_connected', 'one failed read does not spoil a probe that succeeded');
+  r.eq(m.unknown, true);
+});
+
+r.test('a platform SILO has no label for is still reported under its own key', () => {
+  const m = S.judgeMarketing({
+    adConnections: ok([{ id: 'z', platform: 'pinterest_ads', display_name: 'Pin', is_active: true }]),
+    klaviyo: ok([]),
+  });
+  const row = m.rows.find((x) => x.key === 'pinterest_ads');
+  r.truthy(row, 'an unknown platform must not vanish from the walk');
+  r.eq(row.state, 'connected');
+});
+
+r.test('the walk asks about Shopify first and covers every app exactly once', () => {
+  r.eq(S.APP_STEPS[0].key, 'shopify');
+  const keys = S.APP_STEPS.map((x) => x.key);
+  r.eq(keys.length, new Set(keys).size, 'an app asked twice is a loop: ' + keys.join(','));
+  for (const step of S.APP_STEPS) {
+    r.truthy(step.label && step.why && step.how, 'every app needs a label, a reason and a how: ' + step.key);
+  }
+});
+
+/* ── The first dashboard's tiles ─────────────────────────────────────────── */
+
+const RPT = (meta, title) => ({ id: 'r1', title: title || 'Sales', columns_metadata: meta });
+
+r.test('the plan grows with what the report actually declares', () => {
+  const thin = S.planFirstDashboard(RPT({
+    day_date: { label: 'Day', semantic: 'date' },
+    net_sales: { label: 'Net Sales', semantic: 'currency' },
+  }));
+  r.eq(thin.widgets.map((w) => w.visual_type).join(','), 'kpi,line,table');
+
+  const rich = S.planFirstDashboard(RPT({
+    day_date: { label: 'Day', semantic: 'date' },
+    net_sales: { label: 'Net Sales', semantic: 'currency' },
+    orders: { label: 'Orders', semantic: 'count' },
+    units: { label: 'Units', semantic: 'number' },
+    channel: { label: 'Channel', semantic: 'category' },
+    product: { label: 'Product', semantic: 'category' },
+  }));
+  r.eq(rich.widgets.map((w) => w.visual_type).join(','), 'kpi,kpi,kpi,line,bar,table');
+  r.eq(rich.widgets[0].visual_config.y_field, 'net_sales', 'money is the headline when there is money');
+  r.eq(rich.widgets[3].visual_config.measures.join(','), 'net_sales,orders');
+  r.eq(rich.widgets[4].visual_config.x_field, 'channel', 'the first breakdown outranks the second');
+});
+
+/* onboarding_first_dashboard raises "between one and six widgets are
+   required". A plan of seven would be promised on screen and then fail at
+   the create, leaving the owner with no board. */
+r.test('the plan never exceeds the six tiles the create accepts', () => {
+  const everything = S.planFirstDashboard(RPT({
+    day_date: { label: 'Day', semantic: 'date' },
+    net_sales: { label: 'Net Sales', semantic: 'currency' },
+    cogs: { label: 'COGS', semantic: 'currency' },
+    orders: { label: 'Orders', semantic: 'count' },
+    units: { label: 'Units', semantic: 'number' },
+    channel: { label: 'Channel', semantic: 'category' },
+    product: { label: 'Product', semantic: 'category' },
+    region: { label: 'Region', semantic: 'category' },
+  }));
+  r.eq(everything.widgets.length, 6);
+  const types = everything.widgets.map((w) => w.visual_type);
+  r.truthy(types.includes('table'), 'the rows themselves outrank a fourth headline: ' + types.join(','));
+  r.truthy(types.includes('line'), types.join(','));
+  r.truthy(types.includes('bar'), types.join(','));
+});
+
+r.test('a rate is never summed: percent and fraction get no KPI and no axis', () => {
+  const plan = S.planFirstDashboard(RPT({
+    day_date: { label: 'Day', semantic: 'date' },
+    conv_rate: { label: 'Conversion', semantic: 'percent' },
+    margin: { label: 'Margin', semantic: 'fraction' },
+    net_sales: { label: 'Net Sales', semantic: 'currency' },
+  }));
+  const named = JSON.stringify(plan.widgets.map((w) => w.visual_config));
+  r.truthy(!/conv_rate|margin/.test(named), 'a ratio must not be pooled by this planner: ' + named);
+});
+
+r.test('a report with no quantity is refused rather than charted', () => {
+  const plan = S.planFirstDashboard(RPT({
+    day_date: { label: 'Day', semantic: 'date' },
+    channel: { label: 'Channel', semantic: 'category' },
+  }));
+  r.eq(plan.ok, false);
+  r.eq(plan.widgets.length, 0);
+});
+
+r.test('a report with no date still gets a board, just not a trend', () => {
+  const plan = S.planFirstDashboard(RPT({
+    channel: { label: 'Channel', semantic: 'category' },
+    net_sales: { label: 'Net Sales', semantic: 'currency' },
+  }));
+  r.eq(plan.widgets.map((w) => w.visual_type).join(','), 'kpi,bar,table');
+});
+
+r.test('the sentence shown is counted from the plan', () => {
+  const plan = S.planFirstDashboard(RPT({
+    day_date: { label: 'Day', semantic: 'date' },
+    net_sales: { label: 'Net Sales', semantic: 'currency' },
+    orders: { label: 'Orders', semantic: 'count' },
+    channel: { label: 'Channel', semantic: 'category' },
+  }));
+  r.eq(S.planSummary(plan), '5 tiles: 2 headline numbers, a daily trend, a breakdown, the rows themselves.');
+  r.eq(S.planSummary({ ok: false, widgets: [] }), '');
+});
+
 process.exit(r.summary().fail ? 1 : 0);

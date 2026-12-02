@@ -361,6 +361,21 @@
         .select('accounting_start_date').eq('company_entity_id', _co.id).maybeSingle())),
     ]);
 
+    /* The marketing apps, read as records rather than asked about. Only the
+       four long-granted columns: ad_platform_connections grants SELECT column
+       by column, and naming an ungranted one fails the whole SELECT with
+       "permission denied for table" (see loadAdConnections in
+       v2/integrations.html). A failed read makes an app say "I could not
+       check", never "not connected". */
+    const [adConnections, klaviyo] = await Promise.all([
+      probe(async () => must(await db.from('ad_platform_connections')
+        .select('id, platform, display_name, is_active')
+        .eq('company_entity_id', _co.id)) || []),
+      probe(async () => must(await db.from('klaviyo_connections')
+        .select('id, display_name, is_active')
+        .eq('company_entity_id', _co.id)) || []),
+    ]);
+
     _settings = settings.ok ? settings.value : null;
     _tz = tz.ok ? (tz.value || []).map((r) => r.tz_name) : [];
 
@@ -386,6 +401,7 @@
         locationMappings, channel, settings, notifyContacts, accounting,
         hasLedger: ledgers.ok && S.liveConnections(ledgers.value).length > 0,
       }),
+      marketing: S.judgeMarketing({ adConnections, klaviyo }),
       deferred: deferred(),
       firstDashboardId: _session?.first_dashboard_id || null,
       usage: usage.ok ? usage.value : null,
@@ -427,11 +443,28 @@
 
   /** Run the chosen report over the stated window, as the signed-in user,
    *  through the one shared report engine. */
+  /* A statement the server cancelled -- a timeout under load, or a request
+     the browser dropped -- says nothing about the workspace's data, and it is
+     the one failure here that is likely to clear by itself. Measured on
+     Baseballism 2026-12-02, this report answers in ~170ms, so a cancellation
+     is contention rather than a query that cannot finish: try once more
+     before reporting it. Anything else (a permission refusal, a broken
+     report) is reported immediately -- retrying it would only be slower. */
+  const CANCELLED = (e) => e?.code === '57014' || e?.code === '57P01'
+    || /cancel+ing statement|statement timeout|query timeout/i.test(e?.message || '');
+
   async function runReportProbe() {
     try {
       const sub = P.substitute(_report.queries_run[0], _report.parameters, WINDOW);
       if (sub.error) return { ok: false, error: sub.error };
-      const { data, error } = await db.rpc('chat_run_readonly_query', { query: sub.sql, p_offset: 0 });
+      let { data, error } = await db.rpc('chat_run_readonly_query', { query: sub.sql, p_offset: 0 });
+      if (error && CANCELLED(error)) {
+        await new Promise((r) => setTimeout(r, 1500));
+        ({ data, error } = await db.rpc('chat_run_readonly_query', { query: sub.sql, p_offset: 0 }));
+        if (error && CANCELLED(error)) {
+          return { ok: false, error: error.message + ' (tried twice — the database was busy, not your data)' };
+        }
+      }
       if (error) return { ok: false, error: error.message };
       const rows = Array.isArray(data) ? data : [];
       const meta = _report.columns_metadata || {};
@@ -444,6 +477,72 @@
     } catch (e) {
       return { ok: false, error: e?.message || String(e) };
     }
+  }
+
+  /* ── The connect step, app by app ────────────────────────────────────────
+   *
+   * Blake: "more like, lets connect shopify, lets connect meta, google, etc."
+   * One app at a time, each with its own ask, its own Connect button and its
+   * own answer, rather than a list to work through alone.
+   *
+   * The CURSOR is the only thing stored: how far the conversation has walked.
+   * Whether an app is connected is never stored -- it is read from that app's
+   * own connection rows every pass, so a store connected in another tab is
+   * connected here too, and a row cannot be ticked by having pressed a button.
+   */
+  const APPS = S.APP_STEPS;
+  function appCursor() {
+    const n = Number(answers().apps_cursor || 0);
+    return Math.max(0, Math.min(APPS.length, Number.isFinite(n) ? n : 0));
+  }
+  function appStateOf(key) {
+    if (key === 'shopify') {
+      const c = _state.shopify?.connected;
+      return c === 'connected' ? 'connected' : c === 'unknown' ? 'unknown' : 'not_connected';
+    }
+    const row = (_state.marketing?.rows || []).find((r) => r.key === key);
+    return row ? row.state : 'unknown';
+  }
+  function appDetailOf(key) {
+    if (key === 'shopify') {
+      const stores = _state.shopify?.stores || [];
+      return stores.length ? stores.map((x) => x.label).join(', ') : (_state.shopify?.detail || '');
+    }
+    const row = (_state.marketing?.rows || []).find((r) => r.key === key);
+    return row ? row.detail : '';
+  }
+  /** What the person said about an app they have already walked past. Their
+   *  own words are stored; the connection itself is not. */
+  function appSaid(key) {
+    const said = answers().apps_answers || {};
+    return said[key] || null;
+  }
+  /* Where the walk actually stands.
+   *
+   * The cursor is a FLOOR, not the answer. Somebody who opens Integrations
+   * once and connects Meta, Google and Klaviyo in one sitting should not come
+   * back to three questions about apps that are already connected, so the walk
+   * steps over every connected app from the cursor forward and says so.
+   * Nothing is written to do it: this is read from the connection rows on
+   * every pass, so it is also right when a teammate connected one.
+   */
+  function appsWalk() {
+    const from = appCursor();
+    let i = from;
+    while (i < APPS.length && appStateOf(APPS[i].key) === 'connected') i++;
+    return { from, passed: APPS.slice(from, i), current: i < APPS.length ? APPS[i] : null, index: i };
+  }
+
+  /** Answer the app the walk is ON, and move past it.
+   *
+   * The new cursor comes from the WALK's position, not from the stored cursor
+   * plus one: when the walk has stepped over apps that were already
+   * connected, cursor+1 would land back on one of them and ask about it. */
+  async function advanceApp(key, word) {
+    const said = Object.assign({}, answers().apps_answers || {});
+    said[key] = word;
+    const next = Math.min(APPS.length, appsWalk().index + 1);
+    if (await saveSession({ answers: { apps_cursor: next, apps_answers: said } })) await refresh();
   }
 
   // ── The conversation (deterministic; no model involved) ───────────────────
@@ -475,11 +574,43 @@
     if (at > stepIndex('billing')) you(a.billing_said || 'Understood.');
 
     if (at >= stepIndex('apps')) {
-      say('Now your apps. Connecting one and having its data ready are two different things, so I report them separately. '
-        + (_state.shopify?.detail || ''));
+      say('Now let’s connect your apps — one at a time, and only the ones you actually use.');
+      const done = at > stepIndex('apps');
+      const walk = appsWalk();
+      /* Shopify is the only app whose DATA is judged, and connected is never
+         the same answer as data ready. It is said where Shopify is spoken
+         about, not at the end of the step, so the sentence is attached to the
+         app it is about. */
+      const shopifyData = () => {
+        if (appStateOf('shopify') === 'connected' && _state.shopify?.detail) say(_state.shopify.detail);
+      };
+      // Everything already answered, in the order it was answered.
+      for (let i = 0; i < walk.from; i++) {
+        const app = APPS[i];
+        say('Let’s connect ' + app.label + '. ' + app.why);
+        const said = appSaid(app.key);
+        if (said) you(said);
+        if (app.key === 'shopify') shopifyData();
+      }
+      // Apps that were connected while the person was away, or in one visit to
+      // Integrations. Said, not asked.
+      for (const app of walk.passed) {
+        say(app.label + ' is already connected' + (appDetailOf(app.key) ? ': ' + appDetailOf(app.key) : '') + '. Nothing to do there.');
+        if (app.key === 'shopify') shopifyData();
+      }
+      if (!done && walk.current) {
+        const app = walk.current;
+        const st = appStateOf(app.key);
+        say('Let’s connect ' + app.label + '. ' + app.why
+          + (st === 'unknown' ? ' I could not check whether this one is connected.' : ' ' + app.how));
+        if (app.key === 'shopify') shopifyData();
+      } else if (!done) {
+        say('That is every app I know how to connect.');
+      }
+      if (done) shopifyData();
     }
     if (a.apps_deferred) you('Not now — I will connect apps later.');
-    else if (at > stepIndex('apps')) you(a.apps_said || 'Store connected.');
+    else if (at > stepIndex('apps')) you(a.apps_said || 'That is all of them.');
 
     /* The small settings. Said as one sentence each, because the point is
        that the owner does not have to know these exist -- SILO names them,
@@ -515,9 +646,12 @@
         say('Your first dashboard is saved, privately, and I opened it under your own access to check it loads. '
           + 'It reports on ' + WINDOW_TEXT + '. Ready to finish?');
       } else if (S.canBuildDashboard(_state)) {
+        const plan = _report ? S.planFirstDashboard(_report) : null;
         say('I can build your first dashboard now. It uses SILO’s existing '
           + (_report ? '“' + _report.title + '”' : 'sales') + ' report over ' + WINDOW_TEXT
-          + ', which I have just verified has usable rows. It will be saved privately to you.');
+          + ', which I have just verified has usable rows. '
+          + (plan && plan.ok ? S.planSummary(plan) + ' ' : '')
+          + 'It will be saved privately to you.');
       } else {
         const b = S.dashboardBlocker(_state) || {};
         say('I cannot build a first dashboard from verified data yet. ' + (b.text || '')
@@ -527,6 +661,18 @@
     if (_session?.status === 'finished') {
       you('Ready to finish.');
       say('Set up. Your Setup page stays as the status view, and nothing here is marked complete that I have not verified.');
+      // Setup ends on an open door, not a full stop (Blake: "it should end
+      // with, any questions?"). The handover is to Ask SILO, which answers
+      // against the same records this conversation just read -- so a question
+      // this script cannot answer still has somewhere to go.
+      say('Any questions? Ask SILO can answer them against your own data, and it reads the same records I just '
+        + 'checked. Otherwise you are done here.');
+      const asked = answers().finish_said;
+      if (asked) {
+        you(asked);
+        say('Any time. This page stays where it is, and Ask SILO is in the sidebar whenever something does not '
+          + 'look right.');
+      }
     }
     return t;
   }
@@ -546,6 +692,15 @@
     const chip = (label, kind, fn) => out.push({ label, kind, fn });
 
     if (_session?.status === 'finished') {
+      chip('Ask SILO a question', 'primary', async () => {
+        openModule('/v2/silo-chat.html', 'Ask SILO');
+        // Recorded as their own line in the conversation, not as a claim that
+        // anything was answered.
+        if (await saveSession({ answers: { finish_said: 'I have a question — taking it to Ask SILO.' } })) await refresh();
+      });
+      chip('No questions', 'ghost', async () => {
+        if (await saveSession({ answers: { finish_said: 'No questions for now.' } })) await refresh();
+      });
       chip('Reopen setup', 'ghost', async () => {
         if (await saveSession({ status: 'active', step: 'dashboard' })) await refresh();
       });
@@ -563,14 +718,29 @@
       });
       chip('Back', 'ghost', async () => { if (await saveSession({ step: 'settings' })) await refresh(); });
     } else if (step === 'apps') {
-      const connected = _state.shopify?.connected === 'connected';
-      chip(connected ? 'Continue' : 'I have connected what I need', connected ? 'primary' : 'ghost', async () => {
-        if (await saveSession({ step: 'tasks', answers: { apps_deferred: false, apps_said: connected ? 'Store connected.' : 'Moving on.' } })) await refresh();
-      });
+      const walk = appsWalk();
+      if (walk.current) {
+        const app = walk.current;
+        const on = appStateOf(app.key) === 'connected';
+        chip(on ? 'Connected — next' : 'I have connected it', on ? 'primary' : 'ghost',
+          () => advanceApp(app.key, on ? app.label + ' is connected.' : 'I have connected ' + app.label + '.'));
+        // Saying no is an answer, not a failure: most companies do not use all
+        // of these, and the walk must not feel like a list of chores.
+        chip('We don’t use ' + app.label, 'ghost', () => advanceApp(app.key, 'We don’t use ' + app.label + '.'));
+        chip('Skip for now', 'ghost', () => advanceApp(app.key, 'I will come back to ' + app.label + '.'));
+      } else {
+        chip('Continue', 'primary', async () => {
+          if (await saveSession({ step: 'tasks', answers: { apps_deferred: false, apps_said: 'That is all of them.' } })) await refresh();
+        });
+      }
       chip('Not now', 'ghost', async () => {
         if (await saveSession({ step: 'tasks', answers: { apps_deferred: true } })) await refresh();
       });
-      chip('Back', 'ghost', async () => { if (await saveSession({ step: 'billing' })) await refresh(); });
+      chip('Back', 'ghost', async () => {
+        const back = appCursor() - 1;
+        if (back >= 0) { if (await saveSession({ answers: { apps_cursor: back } })) await refresh(); return; }
+        if (await saveSession({ step: 'billing' })) await refresh();
+      });
     } else if (step === 'tasks') {
       // The settled/not-settled wording is the SUMMARY's, so the button cannot
       // say "all set" over a list that still has an open or unreadable row.
@@ -751,41 +921,77 @@
     host.append(row);
   }
 
+  /* One app's panel: what the records say about THIS app, and the one button
+     that opens the place it is connected. Shopify keeps the existing
+     navigate-and-return path (its connect leaves the browser for Shopify and
+     comes back through Integrations); every other app is a sign-in inside
+     Integrations, so it opens in its own tab and the conversation stays put. */
   function panelApps(host) {
+    /* The stores stay on screen for the whole step, whichever app the walk is
+       on. Shopify is the one app whose DATA the first dashboard stands on, so
+       "Connected", "Importing" and "Data ready" are three different answers
+       and all three have to stay visible while the person works through Meta,
+       Google and the rest. */
     const sh = _state.shopify || {};
-    if (sh.connected === 'unknown') {
-      host.append(hint(sh.detail || 'Could not check your stores.'));
-    } else if (!sh.stores.length) {
-      host.append(hint('No store is connected yet. The Connect button lives on Integrations — this page sends you '
-        + 'to the one that is live for your workspace and brings you back here afterwards.'));
-    } else {
-      for (const st of sh.stores) {
-        const box = node('div', 'onb-store');
-        box.append(node('div', 'onb-store-name', st.label));
-        const pills = node('div', 'onb-store-pills');
-        pills.append(pill('Connected', 'pos'));
-        const d = sh.data;
-        if (st.importOutcome === 'succeeded' && d === 'ready') pills.append(pill('Data ready', 'pos'));
-        else if (st.importOutcome === 'succeeded' && d === 'empty') pills.append(pill('No orders in window'));
-        else if (st.importOutcome === 'running') pills.append(pill('Importing'));
-        else if (st.importOutcome === 'failed') pills.append(pill('Import failed', 'neg'));
-        else if (st.importOutcome === 'unknown') pills.append(pill('Import state unknown'));
-        else pills.append(pill('Import not started'));
-        box.append(pills);
-        if (st.importDetail) box.append(hint(st.importDetail));
-        host.append(box);
-      }
-      host.append(hint(sh.detail || ''));
+    for (const st of (sh.stores || [])) {
+      const box = node('div', 'onb-store');
+      box.append(node('div', 'onb-store-name', st.label));
+      const p2 = node('div', 'onb-store-pills');
+      p2.append(pill('Connected', 'pos'));
+      const d = sh.data;
+      if (st.importOutcome === 'succeeded' && d === 'ready') p2.append(pill('Data ready', 'pos'));
+      else if (st.importOutcome === 'succeeded' && d === 'empty') p2.append(pill('No orders in window'));
+      else if (st.importOutcome === 'running') p2.append(pill('Importing'));
+      else if (st.importOutcome === 'failed') p2.append(pill('Import failed', 'neg'));
+      else if (st.importOutcome === 'unknown') p2.append(pill('Import state unknown'));
+      else p2.append(pill('Import not started'));
+      box.append(p2);
+      if (st.importDetail) box.append(hint(st.importDetail));
+      host.append(box);
     }
 
+    const walk = appsWalk();
+    if (!walk.current) {
+      host.append(hint('Every app I know how to connect has been through. Integrations is always there if you '
+        + 'add another one later.'));
+      const done = node('div', 'onb-actions');
+      done.append(moduleLink('Open Integrations', '/v2/integrations.html', 'Integrations'));
+      host.append(done);
+      return;
+    }
+
+    /* The app the conversation is ON: what its own records say, and the one
+       button that opens where it is connected. */
+    const app = walk.current;
+    const state = appStateOf(app.key);
+    if (app.key !== 'shopify' || !(sh.stores || []).length) {
+      const pills = node('div', 'onb-store-pills');
+      pills.append(state === 'connected' ? pill(app.label + ' connected', 'pos')
+        : state === 'unknown' ? pill(app.label + ' — could not check') : pill(app.label + ' — not connected yet'));
+      host.append(pills);
+    }
+    if (app.key !== 'shopify' && appDetailOf(app.key)) host.append(hint(appDetailOf(app.key)));
+
     const row = node('div', 'onb-actions');
-    const go = node('button', 'bcn-btn bcn-btn--primary', sh.stores?.length ? 'Open Integrations' : 'Connect a store');
-    go.type = 'button';
-    go.addEventListener('click', () => toIntegrations());
+    if (app.key === 'shopify') {
+      /* Shopify keeps the EXISTING navigate-and-return path: its connect
+         leaves the browser for Shopify and comes back through Integrations,
+         so a new tab would strand the person in the wrong one. */
+      const go = node('button', 'bcn-btn bcn-btn--primary',
+        state === 'connected' ? 'Open Integrations' : 'Connect ' + app.label);
+      go.type = 'button';
+      go.addEventListener('click', () => toIntegrations());
+      row.append(go);
+    } else {
+      // Every other app signs in inside Integrations, so its own tab keeps
+      // the conversation where it is.
+      row.append(moduleLink(state === 'connected' ? 'Open Integrations' : 'Connect ' + app.label,
+        '/v2/integrations.html', 'Integrations', state === 'connected' ? 'ghost' : 'primary'));
+    }
     const again = node('button', 'bcn-btn bcn-btn--ghost', 'Check again');
     again.type = 'button';
     again.addEventListener('click', () => refresh());
-    row.append(go, again);
+    row.append(again);
     host.append(row);
   }
 
@@ -1026,8 +1232,10 @@
       if (b.kind === 'syncing') host.append(hint('I am re-checking on my own while you wait.'));
       return;
     }
+    const plan = _report ? S.planFirstDashboard(_report) : null;
     host.append(hint('Built from SILO’s existing ' + (_report ? '“' + _report.title + '”' : 'sales')
-      + ' report — no generated SQL, no new dashboard system. Two tiles: the headline and the daily trend.'));
+      + ' report — no generated SQL, no new dashboard system. '
+      + (plan && plan.ok ? S.planSummary(plan) : '')));
     const row = node('div', 'onb-actions');
     const make = node('button', 'bcn-btn bcn-btn--primary', 'Build my first dashboard');
     make.type = 'button';
@@ -1055,18 +1263,12 @@
       if (!S.canBuildDashboard(_state)) { setStatus('Not yet — the data for that window is not verified.', 'neg', 8000); return; }
       if (!await companyStillOurs()) return;
       setStatus('Building your first dashboard…', 'info');
-      const meta = _report.columns_metadata || {};
-      const dateCol = Object.keys(meta).find((k) => meta[k]?.semantic === 'date');
-      const measure = Object.keys(meta).find((k) => meta[k]?.semantic === 'currency')
-        || Object.keys(meta).find((k) => ['count', 'number'].includes(meta[k]?.semantic));
-      if (!dateCol || !measure) throw new Error('That report does not have a date and a measure to chart.');
-      const widgets = [
-        { title: meta[measure]?.label || measure, visual_type: 'kpi', query_index: 0,
-          visual_config: { y_field: measure, aggregate: 'sum' }, layout: { w: 3, h: 2 } },
-        { title: (meta[measure]?.label || measure) + ' by day', visual_type: 'line', query_index: 0,
-          visual_config: { x_field: dateCol, y_field: measure, sort: 'x_asc', limit: 0, aggregate: 'sum' },
-          layout: { w: 9, h: 4 } },
-      ];
+      // The tiles are PLANNED from the report's own column semantics, so a
+      // report with more to say produces a fuller board and one with less does
+      // not get tiles over columns it does not have. See planFirstDashboard.
+      const plan = S.planFirstDashboard(_report);
+      if (!plan.ok) throw new Error(plan.reason);
+      const widgets = plan.widgets;
       const { data, error } = await db.rpc('onboarding_first_dashboard', {
         p_name: (_co.title ? _co.title + ' — first dashboard' : 'First dashboard'),
         p_description: 'Created during setup from SILO’s "' + _report.title + '" report, over ' + WINDOW_TEXT + '.',
@@ -1114,7 +1316,6 @@
   let _stickToBottom = true;
   function renderThread() {
     const host = el('thread');
-    const wasAtBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 40;
     host.textContent = '';
     for (const t of turns()) {
       const row = node('div', 'ac-msg ac-msg--' + (t.who === 'you' ? 'user' : 'assistant'));
@@ -1145,10 +1346,37 @@
       row.append(bubble);
       host.append(row);
     }
-    // Follow the conversation, unless the person has scrolled up to re-read it.
-    // Deferred, because the controls for this step are filled into the thread
-    // AFTER it renders -- scrolling now would stop short of them.
-    _stickToBottom = wasAtBottom;
+    /* Whatever reflows the conversation AFTER this scroll undoes it. The
+       measured case: the reply rail wrapped to a second row once the web font
+       arrived, the log lost 49px of height, and the step's own Connect button
+       ended just below the fold at scrollTop 66 of 115. So BOTH boxes are
+       watched -- the panel, which grows the content, and the log itself,
+       which shrinks when the rail below it grows. */
+    if (window.ResizeObserver) {
+      if (!_ro) _ro = new ResizeObserver(() => stickToBottom());
+      _ro.disconnect();
+      _ro.observe(inline);
+      _ro.observe(host);
+    }
+  }
+  let _ro = null;
+
+  /* Scrolling once is not enough: the panel is filled into the thread after
+     it renders, and a web font arriving afterwards re-flows every bubble. A
+     single scroll therefore landed PART WAY down and left the step's own
+     Connect button just under the fold -- measured at scrollTop 66 of 115.
+     So: now, on the next frame, and once the fonts have settled. */
+  /* Following the conversation is a decision the PERSON makes by scrolling,
+     not something inferred from a position that a re-render has already
+     moved. Inferring it read a scroll the page itself had just performed as
+     "they scrolled up", and froze the view part way down. */
+  function watchScroll() {
+    const host = el('thread');
+    if (!host || host.dataset.scrollWatched) return;
+    host.dataset.scrollWatched = '1';
+    host.addEventListener('scroll', () => {
+      _stickToBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 40;
+    }, { passive: true });
   }
 
   function stickToBottom() {
@@ -1216,6 +1444,7 @@
       if (!_installed) { showNotInstalled(); return; }
       await readAll();
       renderThread();
+      watchScroll();
       renderChips();
       renderPanel();
       renderSummary();
