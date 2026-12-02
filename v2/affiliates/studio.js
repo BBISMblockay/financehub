@@ -1216,7 +1216,17 @@ function renderFindHits() {
 
 function renderProgramPick(company) {
   const el = $('progPick'); if (!el) return;
-  const list = S.programs;
+  // A closed program is not a place to work, so it is not offered here. The
+  // <select> on the header has always put closed ones under their own
+  // optgroup; this picker showed every program flat, so a workspace whose
+  // first program by created_at was closed saw it sitting at the front of
+  // the row -- and a workspace with one live program and one retired one got
+  // a chooser it had no use for. The one exception is a closed program
+  // somebody opened ON PURPOSE (the header, or ?program=): it stays listed
+  // while it is the current one, or the row would not say where they are.
+  const open = openPrograms();
+  const current = S.programs.find((y) => y.id === S.programId) || null;
+  const list = current && current.status === 'closed' ? open.concat([current]) : open;
   el.hidden = company || list.length < 2 || S.creating;
   if (el.hidden) { el.innerHTML = ''; return; }
   const opts = list;
