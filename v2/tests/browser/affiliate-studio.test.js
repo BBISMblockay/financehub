@@ -314,7 +314,11 @@ const MUTATIONS = {
   sillodraft: ['/affiliates/studio.js', '    : { tpl: outreachTemplate(p), vars: outreachVars(x, p) };', '    : { tpl: outreachTemplate({}), vars: outreachVars(x, p) };'],
   todomoney: ['/affiliates/studio.js', '  add(MONEY && toApprove,', '  add(toApprove,'],
   codestate: ['/affiliates/portal.html', '${codeState(c, t.today)}', '${codeState(c, new Date().toISOString().slice(0, 10))}'],
-  resumenomake: ['/affiliates/studio.js', "    return waiting?.length ? `Affiliate active. ${await makeInShopify(waiting.map((r) => r.id))}` : 'Affiliate active.';", "    return 'Affiliate active.';"],
+  resumenomake: ['/affiliates/studio.js', "${waiting.length ? await makeInShopify(waiting) : ''}", "${''}"],
+  // Pausing an affiliate leaves their code live at checkout; and the bulk bar
+  // writes over someone who is already in the state asked for.
+  pausenocode: ['/affiliates/studio.js', "  if (s === 'paused') return `${who} paused. ${await setCodesActive(live, false)}`.trim();", "  if (s === 'paused') return `${who} paused.`;"],
+  bulkanystatus: ['/affiliates/studio.js', "S.affSel.has(a.id) && a.status === from", 'S.affSel.has(a.id)'],
   makeall: ['/affiliates/studio.js', "makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id))", 'makeInShopify(id ? [id] : S.d.codes.map((c) => c.id))'],
   pendingactive: ['/affiliates/studio.js', "...(ai ? { status: 'pending', discount_percent: pct } : {})", '...{}'],
   silentswitch: ['/affiliates/portal.html', '  if (!brands.length) {', '  if (false) {'],
@@ -1180,12 +1184,49 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await closeDialog(rs);
       await toAffiliates(rs);
       await affClick(rs, '[data-act="affiliate-status"][data-s="active"]');
-      await rs.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'affiliate-invite'), null, { timeout: 5000 });
-      const call = await rs.evaluate(() => window.__EDGE_CALLS__.find((c) => c.name === 'affiliate-invite').body);
-      R.eq(call.code_ids, ['c2'], 'resuming an affiliate makes their waiting code');
+      // Two things, in order: the code that was paused goes back ON, then the
+      // one still waiting is made (2026-12-02).
+      await rs.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'create_shopify_codes'), null, { timeout: 5000 });
+      const calls = await rs.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'affiliate-invite').map((c) => c.body));
+      const back = calls.find((b) => b.action === 'set_shopify_codes_active');
+      R.eq([back?.active, back?.code_ids], [true, ['c1']], 'resuming turns their live code back on in Shopify');
+      R.eq(calls.find((b) => b.action === 'create_shopify_codes')?.code_ids, ['c2'], 'resuming an affiliate makes their waiting code');
       await rs.waitForFunction(() => /live in Shopify/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
       R.ok('and says it is live', true);
       await rs.close();
+    }
+    // Pausing an affiliate turns their code off at checkout too, and the same
+    // goes for a ticked selection (Blake 2026-12-02).
+    {
+      const ps = await suite.open('/v2/affiliates/index.html', loopTables,
+        { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [{ code_id: 'c1', code: 'PAT10', status: 'paused' }] } } } });
+      ps.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(ps);
+      await toAffiliates(ps);
+      await affClick(ps, '[data-act="affiliate-status"][data-s="paused"]');
+      await ps.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'set_shopify_codes_active'), null, { timeout: 5000 });
+      const off = await ps.evaluate(() => window.__EDGE_CALLS__.find((c) => c.body?.action === 'set_shopify_codes_active').body);
+      R.eq([off.active, off.code_ids], [false, ['c1']], 'pausing turns their live code off in Shopify');
+      await ps.waitForFunction(() => /off in Shopify/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('and says so', true);
+      await ps.close();
+    }
+    // The bulk bar: tick people, press Pause once.
+    {
+      const bs = await suite.open('/v2/affiliates/index.html', loopTables,
+        { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [{ code_id: 'c1', code: 'PAT10', status: 'paused' }] } } } });
+      bs.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(bs);
+      await toAffiliates(bs);
+      await bs.click('#affiliatesBody [data-act="aff-select-all"], .af-ctl [data-act="aff-select-all"]');
+      await bs.waitForSelector('[data-act="aff-bulk-status"][data-s="paused"]', { timeout: 5000 });
+      await bs.click('[data-act="aff-bulk-status"][data-s="paused"]');
+      await bs.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'set_shopify_codes_active'), null, { timeout: 5000 });
+      const bulk = await bs.evaluate(() => window.__EDGE_CALLS__.find((c) => c.body?.action === 'set_shopify_codes_active').body);
+      R.eq([bulk.active, bulk.code_ids], [false, ['c1']], 'the bulk bar pauses the ticked people in one press');
+      const moved = await bs.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').pop());
+      R.eq([moved?.patch?.status, (moved?.filters || []).some((f) => f.op === 'in' && f.col === 'id')], ['paused', true], 'and the affiliates move first, in one statement');
+      await bs.close();
     }
     // Ending an affiliate retires their codes and turns the live one off in Shopify (audit 2026-11-18).
     {
