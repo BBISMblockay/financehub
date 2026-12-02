@@ -66,8 +66,9 @@ const INSTRUCTIONS = [
   'set_po_status moves one STRAIGHT AWAY -- there is no confirmation in SILO, so only call it for a step the person has',
   'just asked for, and never a step that means units arrived (record that with record_shipment_receipt). Where they',
   'granted po_email:send, po_emails_to_send hands over the purchase-order emails a person queued in SILO, each with the',
-  'PO as a PDF to attach, for YOU to send from the person\'s own mailbox, and mark_po_email_sent records each one you',
-  'sent and moves that PO on. Nothing',
+  'PO as a PDF -- the bytes themselves, base64, so you can attach it without reaching SILO over the network -- and with',
+  'the cc list a person put on it, for YOU to send from the person\'s own mailbox to the "to" address copying every "cc"',
+  'address and nobody else, and mark_po_email_sent records each one you sent and moves that PO on. Nothing',
   'else it can do changes anything: no edits, no completing or reassigning work, no money, no approvals,',
   'and SILO itself sends nothing. Asked for one of those, say what you would do and give the person the SILO link.',
   'Reading, in order of use:',
@@ -483,20 +484,28 @@ export const TOOLS = [
     name: 'po_emails_to_send',
     title: 'Take the purchase-order emails waiting to go to a factory',
     description: 'Hands you up to 10 purchase-order emails a person ALREADY QUEUED in SILO, each with the factory '
-      + 'address, the subject and body they approved, and a link to that purchase order as a PDF. SILO does not send '
-      + 'them: download each attachment, then send that email from the person\'s own mailbox (for example with a Gmail '
-      + 'tool), exactly as written, to the "to" address only -- no extra recipients, no BCC, no rewording, no '
-      + 'follow-ups -- and then call mark_po_email_sent for each one you actually sent. You cannot queue, write or '
-      + 'change an email here; when nothing is waiting, say so and point the person to the Factories page in SILO. '
-      + 'Each email handed over is one of the connection\'s writes for the day (50). The attachment link is good for '
-      + '24 hours, is that purchase order only, and stops working once the email is marked sent. Needs the '
-      + 'po_email:send permission, which the person grants separately. Pass idempotency_key and REUSE IT if you '
-      + 'retry: the same key returns the same emails with fresh links instead of taking more.',
+      + 'address, the cc list that person put on it, the subject and body they approved, and that purchase order as a '
+      + 'PDF -- the bytes themselves, base64 in attachment.content_base64 (write them to a file and attach that), with '
+      + 'attachment.url as a fallback if you would rather download it. SILO does not send them: send each email from '
+      + 'the person\'s own mailbox (for example with a Gmail tool), exactly as written, to the "to" address, copying '
+      + 'every address in "cc" and nobody else -- no other recipients, no BCC, no rewording, no follow-ups -- and then '
+      + 'call mark_po_email_sent for each one you actually sent. You cannot queue, write or change an email here, and '
+      + 'you cannot add a recipient: "to" plus "cc" is the whole list a person approved. When nothing is waiting, say '
+      + 'so and point the person to the Factories page in SILO. Each email handed over is one of the connection\'s '
+      + 'writes for the day (50). The PDFs come back inline while this call\'s inline budget lasts -- usually the '
+      + 'first one -- so ask for limit 1 when you are sending them one at a time, and attachment.inline_skipped says '
+      + 'when to come back for one. The attachment link is good for 24 hours, is that purchase order only, and stops '
+      + 'working once the email is marked sent. Needs the po_email:send permission, which the person grants '
+      + 'separately. Pass idempotency_key and REUSE IT if you retry: the same key returns the same emails with fresh '
+      + 'links instead of taking more.',
     inputSchema: {
       type: 'object',
       properties: {
         limit: { type: 'integer', minimum: 1, maximum: 10, default: 10, description: 'How many emails to take, 1 to 10.' },
         idempotency_key: { type: 'string', description: 'Your own id for this claim, up to 100 characters.' },
+        inline_pdf: { type: 'boolean', default: true, description: 'Whether to hand the PDF back inline as base64. '
+          + 'Leave it true unless you only want the links -- inline is what lets you attach the PO when your sandbox '
+          + 'cannot reach SILO over the network.' },
       },
       additionalProperties: false,
     },
@@ -506,11 +515,12 @@ export const TOOLS = [
     name: 'mark_po_email_sent',
     title: 'Record a purchase-order email as sent',
     description: 'After you sent an email from po_emails_to_send, records it in SILO as sent by the person who '
-      + 'connected you, marked as this application, and moves that purchase order to the step this company uses for '
-      + '"the factory has it" when that step allows it -- the answer says which, or why it did not move. evidence is '
-      + 'the sent message\'s id from the mail tool (or another reference a person can look up in their Sent folder). '
-      + 'Only for a message you actually sent, and only for an email this connection took. Calling it again for the '
-      + 'same email returns the first record.',
+      + 'connected you, marked as this application, with every recipient SILO handed you ("to" plus "cc") recorded as '
+      + 'who got it, and moves that purchase order to the step this company uses for "the factory has it" when that '
+      + 'step allows it -- the answer says which, or why it did not move. evidence is the sent message\'s id from the '
+      + 'mail tool (or another reference a person can look up in their Sent folder). Only for a message you actually '
+      + 'sent, to exactly those recipients: if you could not copy them all, tell the person and leave it unrecorded. '
+      + 'Only for an email this connection took. Calling it again for the same email returns the first record.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1134,19 +1144,50 @@ export function createMcpHandler({ env, fetchImpl }) {
         }
         body.p_idempotency_key = key;
       }
+      let inline = true;
+      if (args.inline_pdf != null) {
+        if (typeof args.inline_pdf !== 'boolean') return rpcResult(id, toolErr('inline_pdf must be true or false.'));
+        inline = args.inline_pdf;
+      }
       const r = await callRpc(authorization, 'silo_api_po_emails_to_send', body);
       if (!r.ok) return refusalResponse(id, r, true);
       // The database hands back a PATH for the attachment, never a host: the
       // project's address belongs to whatever is serving this call, and a
       // literal in a migration would be wrong the day SILO moves. Making it
       // absolute is this handler's job, once, where `base` already is.
+      //
+      // And the BYTES, not only the link. A link is no use to an application
+      // whose sandbox cannot reach SILO's host -- which is how a real send
+      // failed on 2026-12-02 -- so the PDF comes back with the email, base64,
+      // fetched here where the network is ours. The link stays as a fallback.
       const data = r.data;
       if (data && Array.isArray(data.claimed)) {
+        let spent = 0;
+        let full = false;   // one attachment did not fit: stop asking for the rest
+        let inlined = 0;
         for (const row of data.claimed) {
           const att = row && row.attachment;
-          if (att && typeof att.url_path === 'string') {
-            att.url = base + att.url_path;
-            delete att.url_path;
+          if (!att || typeof att.url_path !== 'string') continue;
+          att.url = base + att.url_path;
+          delete att.url_path;
+          if (!inline) continue;
+          const got = (full || inlined >= INLINE_PDF_COUNT || spent >= INLINE_PDF_BUDGET)
+            ? { bytes: 0, budget: true }
+            : await inlinePdf(att.url, INLINE_PDF_BUDGET - spent, fetchImpl);
+          if (got.bytes) {
+            att.content_base64 = got.base64;
+            att.byte_length = got.bytes;
+            spent += got.bytes;
+            inlined += 1;
+          } else if (got.budget) {
+            full = true;
+            // Not a failure: there are more bytes here than one answer should
+            // carry, and taking them one at a time is the way through.
+            att.inline_skipped = 'This call\'s inline budget went on the earlier attachments. Take this one on its own '
+              + '(limit 1) to get its bytes, or download it from the link.';
+          } else {
+            // Never fatal either: the email, the copy and the link are all here.
+            att.inline_error = got.error + ' Download it from the link instead.';
           }
         }
       }
@@ -1366,6 +1407,54 @@ export function fitRows(data, budget = ROW_BUDGET_CHARS) {
       + ' rows to fit the AI app\'s size limit. Call again with offset ' + (offset + keep)
       + ' for the rest, or select fewer columns or aggregate in SQL.',
   };
+}
+
+/* The attachment, inline. Bounded twice -- per PDF and per call -- because
+   these bytes travel through a model's context: a purchase order is tens of
+   kilobytes, and anything that is not is a bug to report, not to hand over.
+   It fetches the same single-claim link the client was given (po-document
+   needs no credentials for it), so nothing here widens what can be read. */
+const INLINE_PDF_MAX = 400_000;      // one attachment, raw bytes
+const INLINE_PDF_BUDGET = 500_000;   // all of them, one call
+/* And a count, because each one is a document SILO renders on demand: ten
+   renders in one answer is a request that times out rather than a handoff. */
+const INLINE_PDF_COUNT = 3;
+
+function base64FromBytes(bytes) {
+  let out = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(out);
+}
+
+export async function inlinePdf(url, remaining, fetchImpl = fetch) {
+  const room = Math.max(0, Math.min(remaining, INLINE_PDF_MAX));
+  const tooBig = (n) => (n > INLINE_PDF_MAX
+    ? { bytes: 0, error: 'That PDF is larger than one call can carry (' + n + ' bytes).' }
+    : { bytes: 0, budget: true });
+  if (!room) return { bytes: 0, budget: true };
+  let res;
+  try {
+    res = await fetchImpl(url, { headers: { accept: 'application/pdf' } });
+  } catch {
+    return { bytes: 0, error: 'SILO could not build that PDF just now.' };
+  }
+  if (!res.ok) return { bytes: 0, error: 'SILO answered ' + res.status + ' for that PDF.' };
+  const type = String((res.headers && res.headers.get && res.headers.get('content-type')) || '').toLowerCase();
+  if (type && !type.includes('pdf')) return { bytes: 0, error: 'That link did not return a PDF.' };
+  const declared = Number((res.headers && res.headers.get && res.headers.get('content-length')) || 0);
+  if (declared > room) return tooBig(declared);
+  let bytes;
+  try {
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return { bytes: 0, error: 'That PDF did not arrive in one piece.' };
+  }
+  if (!bytes.length) return { bytes: 0, error: 'That PDF came back empty.' };
+  if (bytes.length > room) return tooBig(bytes.length);
+  return { bytes: bytes.length, base64: base64FromBytes(bytes) };
 }
 
 function toolOk(data) {
