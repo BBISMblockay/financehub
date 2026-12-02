@@ -142,6 +142,25 @@ const END_M = `mutation SiloEndCode($id: ID!) {
   }
 }`;
 
+const ACTIVATE_M = `mutation SiloActivateCode($id: ID!) {
+  discountCodeActivate(id: $id) {
+    codeDiscountNode { id }
+    userErrors { field code message }
+  }
+}`;
+
+// Restoring the window after a resume. Shopify's activate/deactivate pair is
+// DATE manipulation, not a flag: deactivating moves endsAt to now, and
+// activating an expired discount clears endsAt altogether. Left there, a
+// paused code would come back with no end date at all -- so the window SILO
+// holds is written back in the same breath (see resumeCode).
+const WINDOW_M = `mutation SiloCodeWindow($id: ID!, $basicCodeDiscount: DiscountCodeBasicInput!) {
+  discountCodeBasicUpdate(id: $id, basicCodeDiscount: $basicCodeDiscount) {
+    codeDiscountNode { id }
+    userErrors { field code message }
+  }
+}`;
+
 export class ShopifyCodeError extends Error {
   constructor(message, kind = 'failed') { super(message); this.kind = kind; }
 }
@@ -209,6 +228,21 @@ export async function makeCode(conn, code, tz, fetchImpl = fetch) {
   throw new ShopifyCodeError(`Shopify refused the code: ${errs.map((e) => e?.message).filter(Boolean).join('; ').slice(0, 200) || 'no reason given'}`);
 }
 
+/** The discount id SILO stored, or a refusal. Nothing else is ever touched. */
+function discountId(id) {
+  if (!/^gid:\/\/shopify\/DiscountCodeNode\/[0-9]{1,20}$/.test(String(id || ''))) {
+    throw new ShopifyCodeError('SILO does not know this discount in Shopify', 'unknown');
+  }
+  return String(id);
+}
+// Shopify's own words for "there was nothing to do here". Deactivating a
+// discount that is already off, or activating one that is already on, is the
+// outcome asked for, not a failure -- a code paused and then ended, or two
+// presses of Resume, must not report a problem that is not one.
+const NO_OP_ERROR = /already|not active|is inactive|currently active/i;
+const GONE_ERROR = /not.?found|does not exist/i;
+const errText = (errs) => (errs || []).map((e) => `${e?.code || ''} ${e?.message || ''}`).join('; ');
+
 /**
  * Turn a code off in Shopify when SILO ends it (audit 2026-11-18: ending an
  * affiliate in SILO left their discount working at checkout). Only a discount
@@ -216,14 +250,61 @@ export async function makeCode(conn, code, tz, fetchImpl = fetch) {
  * merchant keeps its history. A discount Shopify no longer has counts as off.
  * Returns 'ended' or 'gone'; throws ShopifyCodeError otherwise.
  */
-export async function endCode(conn, discountId, fetchImpl = fetch) {
-  if (!/^gid:\/\/shopify\/DiscountCodeNode\/[0-9]{1,20}$/.test(String(discountId || ''))) {
-    throw new ShopifyCodeError('SILO does not know this discount in Shopify', 'unknown');
-  }
-  const data = await adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query: END_M, variables: { id: discountId }, fetchImpl });
+export async function endCode(conn, id, fetchImpl = fetch) {
+  return (await deactivate(conn, id, fetchImpl)) === 'gone' ? 'gone' : 'ended';
+}
+
+/**
+ * Pausing an affiliate turns their codes off at checkout too (Blake
+ * 2026-12-02). Exactly the same deactivation as ending one -- the difference
+ * is only that SILO keeps the code 'active' and can put it back.
+ * Returns 'paused' or 'gone'.
+ */
+export async function pauseCode(conn, id, fetchImpl = fetch) {
+  return (await deactivate(conn, id, fetchImpl)) === 'gone' ? 'gone' : 'paused';
+}
+
+async function deactivate(conn, id, fetchImpl) {
+  const data = await adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query: END_M, variables: { id: discountId(id) }, fetchImpl });
   const out = data?.discountCodeDeactivate;
   const errs = out?.userErrors || [];
-  if (out?.codeDiscountNode?.id && !errs.length) return 'ended';
-  if (errs.some((e) => /not.?found|does not exist/i.test(`${e?.code} ${e?.message}`))) return 'gone';
+  if (out?.codeDiscountNode?.id && !errs.length) return 'off';
+  const text = errText(errs);
+  if (GONE_ERROR.test(text)) return 'gone';
+  if (NO_OP_ERROR.test(text)) return 'off';
   throw new ShopifyCodeError(`Shopify did not turn the code off: ${errs.map((e) => e?.message).filter(Boolean).join('; ').slice(0, 200) || 'no reason given'}`);
+}
+
+/**
+ * Put a paused code back on in Shopify. TWO calls on purpose: activating is
+ * all Shopify offers, and on a discount it deactivated it clears endsAt --
+ * so the window SILO holds is written straight back, and the code resumes
+ * with the same start and end day it was given. SILO is the record of that
+ * window, so this restores it rather than trusting whatever the pause left.
+ * `code` is the affiliate_codes row (code, starts_on, ends_on, ...).
+ * Returns 'resumed' or 'gone'.
+ */
+export async function resumeCode(conn, id, code, tz, fetchImpl = fetch) {
+  const gid = discountId(id);
+  const call = (query, variables) => adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query, variables, fetchImpl });
+  const act = (await call(ACTIVATE_M, { id: gid }))?.discountCodeActivate;
+  const actErrs = act?.userErrors || [];
+  if (!act?.codeDiscountNode?.id && actErrs.length) {
+    const text = errText(actErrs);
+    if (GONE_ERROR.test(text)) return 'gone';
+    if (!NO_OP_ERROR.test(text)) throw new ShopifyCodeError(`Shopify did not turn the code back on: ${actErrs.map((e) => e?.message).filter(Boolean).join('; ').slice(0, 200) || 'no reason given'}`);
+  }
+  // The window, from SILO, the same instants discountInput gives a new code:
+  // the start of starts_on and the last second of ends_on, in the company's
+  // timezone. Shopify then decides from the dates whether the code is live,
+  // scheduled or over -- a code resumed after its end day stays over.
+  const window = {
+    startsAt: dayStartIso(code.starts_on, tz),
+    endsAt: code.ends_on ? new Date(Date.parse(dayStartIso(nextDay(code.ends_on), tz)) - 1000).toISOString() : null,
+  };
+  const upd = (await call(WINDOW_M, { id: gid, basicCodeDiscount: window }))?.discountCodeBasicUpdate;
+  const updErrs = upd?.userErrors || [];
+  if (upd?.codeDiscountNode?.id && !updErrs.length) return 'resumed';
+  if (GONE_ERROR.test(errText(updErrs))) return 'gone';
+  throw new ShopifyCodeError(`The code is back on but Shopify would not restore its dates: ${updErrs.map((e) => e?.message).filter(Boolean).join('; ').slice(0, 200) || 'no reason given'}`);
 }

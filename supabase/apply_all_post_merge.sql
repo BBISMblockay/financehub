@@ -20103,4 +20103,8 @@ $c$select (select count(*) from v_po_header_summary
 -- which is the developer API's surface (the definer functions that use it do
 -- not need the caller to hold it).
 \i migrations/20261203020000_po_email_clean_cc_not_integration_surface.sql
+-- 20261202230000: pausing an affiliate turns their Shopify code off too, and
+-- resuming puts it back with the window SILO holds; these two columns are how
+-- "off because paused" is told apart from "off because ended".
+\i migrations/20261202230000_affiliate_codes_shopify_pause.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

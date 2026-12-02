@@ -11097,6 +11097,15 @@ select 'Affiliate codes end in Shopify' as check_name,
     else 'ok'
   end as status;
 
+-- Pausing an affiliate turns their code off in Shopify (20261202230000).
+select 'Affiliate codes pause in Shopify' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_codes' and column_name = 'shopify_paused_at')
+      or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_codes' and column_name = 'shopify_pause_error')
+      then 'MISSING — run 20261202230000_affiliate_codes_shopify_pause.sql'
+    else 'ok'
+  end as status;
+
 -- Why an affiliate's order earnings are pending, approved or paid
 -- (20261119060000): the portal's order list carries the refund-hold end day
 -- and the amount in an approved payout, and stays service role only.

@@ -106,11 +106,15 @@ for (const [label, path, name] of [
 }
 
 console.log('\n-- the one write: affiliate discount codes --');
-test('shopify-codes.mjs issues only discountCodeBasicCreate and discountCodeDeactivate', () => {
+// Four, all on discounts and all inside write_discounts: create, turn off
+// (ending or pausing), turn back on, and restore the window a resume cleared
+// (20261202230000). A fifth name appearing here would be a new kind of write.
+const CODE_MUTATIONS = ['discountCodeActivate', 'discountCodeBasicCreate', 'discountCodeBasicUpdate', 'discountCodeDeactivate'];
+test(`shopify-codes.mjs issues only ${CODE_MUTATIONS.join(', ')}`, () => {
   const src = read('supabase/functions/affiliate-invite/shopify-codes.mjs');
   const found = [...src.matchAll(/\bmutation\s+\w+[^{]*\{\s*(\w+)/g)].map((m) => m[1]).sort();
-  if (JSON.stringify(found) !== JSON.stringify(['discountCodeBasicCreate', 'discountCodeDeactivate'])) {
-    throw new Error(`expected exactly discountCodeBasicCreate and discountCodeDeactivate; found ${JSON.stringify(found)}`);
+  if (JSON.stringify(found) !== JSON.stringify(CODE_MUTATIONS)) {
+    throw new Error(`expected exactly ${CODE_MUTATIONS.join(', ')}; found ${JSON.stringify(found)}`);
   }
 });
 

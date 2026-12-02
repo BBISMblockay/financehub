@@ -49,6 +49,12 @@ const muts = {
   scendcut: ['handler.mjs', "        if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);", ''],
   scendmissing: ['handler.mjs', "        for (const id of ids) if (!seen.has(id)) results.push(", "        for (const id of []) if (!seen.has(id)) results.push("],
   scendfailok: ['handler.mjs', "const done = status === 'ended' || status === 'gone';", "const done = true;"],
+  // Pausing: any company's code; a refusal recorded as paused; the window a
+  // resume cleared never restored; a code made for a paused affiliate left on.
+  scpauseanyco: ['handler.mjs', ".eq('company_entity_id', company).eq('status', 'active').in('id', ids);", ".eq('status', 'active').in('id', ids);"],
+  scpausefailok: ['handler.mjs', "const done = status === (on ? 'resumed' : 'paused');", 'const done = true;'],
+  scnowindow: ['shopify-codes.mjs', '  const upd = (await call(WINDOW_M, { id: gid, basicCodeDiscount: window }))?.discountCodeBasicUpdate;', "  const upd = { codeDiscountNode: { id: gid }, userErrors: [] };"],
+  scpausednewcode: ['handler.mjs', "        if (a?.status === 'paused') {", '        if (false) {'],
   // A code SILO picked itself is left waiting instead of taking the next free text.
   scnorename: ['handler.mjs', "if (e?.kind !== 'taken' || c.created_by) throw e;", 'throw e;'],
 };
@@ -75,12 +81,12 @@ const test = async (name, fn) => {
 };
 
 // ── Shopify fake ───────────────────────────────────────────────────────────
-function fakeShopify({ primary = 'www.brand.com', scopes = ['read_orders', 'write_discounts'], existing = {}, refuse = null, status = 200, taken = false, products = { 'blue-hat': 'gid://shopify/Product/5' }, endErr = null } = {}) {
+function fakeShopify({ primary = 'www.brand.com', scopes = ['read_orders', 'write_discounts'], existing = {}, refuse = null, status = 200, taken = false, products = { 'blue-hat': 'gid://shopify/Product/5' }, endErr = null, actErr = null, winErr = null } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
     const q = body.query;
-    calls.push({ url, op: /SiloScopes/.test(q) ? 'scopes' : /SiloFindCode/.test(q) ? 'find' : /SiloCreateCode/.test(q) ? 'create' : /SiloProduct/.test(q) ? 'product' : /SiloEndCode/.test(q) ? 'end' : 'other', vars: body.variables, token: init.headers['X-Shopify-Access-Token'] });
+    calls.push({ url, op: /SiloScopes/.test(q) ? 'scopes' : /SiloFindCode/.test(q) ? 'find' : /SiloCreateCode/.test(q) ? 'create' : /SiloProduct/.test(q) ? 'product' : /SiloEndCode/.test(q) ? 'end' : /SiloActivateCode/.test(q) ? 'activate' : /SiloCodeWindow/.test(q) ? 'window' : 'other', vars: body.variables, token: init.headers['X-Shopify-Access-Token'] });
     if (status !== 200) return new Response('{"errors":"nope"}', { status });
     const last = calls[calls.length - 1];
     if (last.op === 'scopes') return Response.json({ data: { currentAppInstallation: { accessScopes: scopes.map((h) => ({ handle: h })) }, shop: { myshopifyDomain: 'brand.myshopify.com', primaryDomain: { host: primary } } } });
@@ -97,6 +103,14 @@ function fakeShopify({ primary = 'www.brand.com', scopes = ['read_orders', 'writ
       const h = /^handle:'(.*)'$/.exec(body.variables.q)?.[1];
       const nodes = Object.entries(products).filter(([k]) => k.startsWith(h || '\u0000')).map(([handle, id]) => ({ id, handle }));
       return Response.json({ data: { products: { nodes } } });
+    }
+    if (last.op === 'activate') {
+      if (actErr) return Response.json({ data: { discountCodeActivate: { codeDiscountNode: null, userErrors: [{ field: ['id'], code: actErr.code, message: actErr.message }] } } });
+      return Response.json({ data: { discountCodeActivate: { codeDiscountNode: { id: body.variables.id }, userErrors: [] } } });
+    }
+    if (last.op === 'window') {
+      if (winErr) return Response.json({ data: { discountCodeBasicUpdate: { codeDiscountNode: null, userErrors: [{ field: ['id'], code: winErr.code, message: winErr.message }] } } });
+      return Response.json({ data: { discountCodeBasicUpdate: { codeDiscountNode: { id: body.variables.id }, userErrors: [] } } });
     }
     if (last.op === 'end') {
       if (endErr) return Response.json({ data: { discountCodeDeactivate: { codeDiscountNode: null, userErrors: [{ field: ['id'], code: endErr.code, message: endErr.message }] } } });
@@ -174,7 +188,7 @@ const CO = '3f000000-0000-4000-8000-000000000001';
 const OTHER = '3f000000-0000-4000-8000-0000000000ff';
 const PROG = '3f000000-0000-4000-8000-000000000002';
 const CODE = '3f000000-0000-4000-8000-000000000009';
-function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true } = {}) {
+function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active' } = {}) {
   const log = [];
   return {
     log,
@@ -203,7 +217,7 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
           if (table === 'shopify_connections') data = op === 'update' ? null : conns;
           if (table === 'shopify_client_credentials') data = { client_id: 'id', client_secret: 'sec' };
           if (table === 'affiliate_programs') data = program;
-          if (table === 'affiliates') data = { id: 'aff', program_id: PROG, display_name: 'Pat', contact_email: 'pat@example.test', status: 'active' };
+          if (table === 'affiliates') data = { id: 'aff', program_id: PROG, display_name: 'Pat', contact_email: 'pat@example.test', status: affiliateStatus };
           if (table === 'entities') data = { title: 'Brandco' };
           if (table === 'affiliate_commission_ledger') data = ledger.filter((r) => r.kind === f.kind && r.created_at > f.created_at__gt);
           if (table === 'affiliate_notifications' && op === 'select') data = sentEarnings.filter((n) => n.affiliate_id === f.affiliate_id);
@@ -554,6 +568,78 @@ await test('reconnecting a store keeps its nightly sync on', async () => {
   assert.ok(!/^\s*sync_enabled: false,\s*$/m.test(src), 'no unconditional sync_enabled: false');
   const start = await readFile(new URL('supabase/functions/shopify-oauth-start/index.ts', ROOT), 'utf8');
   assert.match(start, /'write_discounts',\n\]\.join/, 'the legacy app asks for write_discounts');
+});
+
+await test('pausing an affiliate turns their live code off in Shopify; resuming puts it back with the window SILO holds', async () => {
+  const live = (over = {}) => ({ ...pending(), status: 'active', ends_on: '2026-12-31', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55', shopify_paused_at: null, ...over });
+  // Pause: deactivated by its own id, and the row says it is paused.
+  let svc = fakeService({ codes: [live()] }); let shop = fakeShopify();
+  let out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['paused']);
+  assert.deepEqual(shop.calls.find((c) => c.op === 'end')?.vars, { id: 'gid://shopify/DiscountCodeNode/55' });
+  let sel = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'select');
+  assert.equal(sel.f.company_entity_id, CO, 'only the caller\'s company');
+  assert.equal(sel.f.status, 'active', 'only a code still live in SILO');
+  let upd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
+  assert.ok(upd.payload.shopify_paused_at && upd.payload.shopify_pause_error === null);
+  // Resume: turned back on AND given its own start and end again, because
+  // Shopify's deactivate moved endsAt to now and activate clears it.
+  svc = fakeService({ codes: [live({ shopify_paused_at: '2026-12-01T00:00:00Z' })] }); shop = fakeShopify();
+  out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['resumed']);
+  assert.deepEqual(shop.calls.find((c) => c.op === 'activate')?.vars, { id: 'gid://shopify/DiscountCodeNode/55' });
+  const win = shop.calls.find((c) => c.op === 'window');
+  assert.ok(win, 'the window is restored, never left as Shopify made it');
+  // The company is America/Los_Angeles: the start of the start day, and the
+  // last second of the end day, there.
+  assert.equal(win.vars.basicCodeDiscount.startsAt, '2026-11-17T08:00:00.000Z');
+  assert.equal(win.vars.basicCodeDiscount.endsAt, '2027-01-01T07:59:59.000Z');
+  upd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
+  assert.equal(upd.payload.shopify_paused_at, null);
+});
+
+await test('pausing: a refusal is recorded, never reported as off; a hand-made code is left to the person; a no-op costs no call', async () => {
+  const live = (over = {}) => ({ ...pending(), status: 'active', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55', shopify_paused_at: null, ...over });
+  // Shopify says no: the error is stored and the code is NOT recorded paused.
+  let svc = fakeService({ codes: [live()] }); let shop = fakeShopify({ endErr: { code: 'INVALID', message: 'Something went wrong' } });
+  let out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'failed');
+  let upd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
+  assert.ok(!('shopify_paused_at' in upd.payload) && /Something went wrong/.test(upd.payload.shopify_pause_error));
+  // A discount already off (a code paused and then ended, or two presses) is
+  // the outcome asked for, not a failure.
+  svc = fakeService({ codes: [live()] }); shop = fakeShopify({ endErr: { code: 'INVALID', message: 'Discount is already deactivated' } });
+  out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'paused');
+  // A code SILO did not make: nothing is touched and the person is told.
+  svc = fakeService({ codes: [live({ shopify_discount_id: null })] }); shop = fakeShopify();
+  out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'manual');
+  assert.ok(!shop.calls.some((c) => c.op === 'end'));
+  // Already where it was asked to be: Shopify is not called at all.
+  svc = fakeService({ codes: [live({ shopify_paused_at: '2026-12-01T00:00:00Z' })] }); shop = fakeShopify();
+  out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'paused');
+  assert.ok(!shop.calls.some((c) => ['end', 'activate', 'window'].includes(c.op)));
+  // No write scope, and more than 25 at a time, behave as ending does.
+  svc = fakeService({ codes: [live()] }); shop = fakeShopify({ scopes: ['read_orders'] });
+  out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'needs_scope');
+  const many = Array.from({ length: 26 }, (_, i) => `3f000000-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`);
+  const res = await mk(fakeService({ codes: [] }), fakeShopify())(post({ action: 'set_shopify_codes_active', code_ids: many, active: false }));
+  assert.equal(res.status, 400);
+  // Every id asked for comes back with an outcome.
+  out = await (await mk(fakeService({ codes: [] }), fakeShopify())(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['not_live']);
+});
+
+await test('a code still waiting when its affiliate was paused is made and turned straight off', async () => {
+  const svc = fakeService({ codes: [pending()], affiliateStatus: 'paused' }); const shop = fakeShopify();
+  const out = await (await mk(svc, shop)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['created']);
+  assert.deepEqual(shop.calls.find((c) => c.op === 'end')?.vars, { id: 'gid://shopify/DiscountCodeNode/55' }, 'made, then off');
+  const paused = svc.log.filter((x) => x.table === 'affiliate_codes' && x.op === 'update').find((x) => x.payload.shopify_paused_at);
+  assert.ok(paused, 'and the row says it is paused');
 });
 
 console.log(`\naffiliate-shopify-codes: ${passed} passed`);
