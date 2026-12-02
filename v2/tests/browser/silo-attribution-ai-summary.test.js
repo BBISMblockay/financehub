@@ -40,8 +40,12 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     // Both report reads go through the reporting engine: the ledger rows, and the journeys
     // projected to the fields the rollup classifies.
     :/as days_collected/.test(args&&args.query||'')?[{connection_id:fixture.store,first_day:'2026-08-01',last_day:'2026-09-30',days_collected:61,funded_days:61}]
+    // The ledger read names the day's ledger array; it also mentions shopify_attribution_orders
+    // (it looks the day's order ids up there by id, which is what makes it fast), so it has to be
+    // recognised BEFORE the journey read. It answers in chunks of up to 2000 entries, not rows.
+    :String(args&&args.query||'').includes('jsonb_array_elements(d.ledger)')?(window.emptyFixture?[]:[{chunk:0,rows:fixture.rows}])
     :/shopify_attribution_orders/.test(args&&args.query||'')?fixture.records.map(r=>({company_entity_id:r.company_entity_id,connection_id:r.connection_id,order_id:r.order_id,order_evidence:r.evidence.order,own_hosts:r.evidence.own_hosts,fetched_at:window.staleFixture?'changed':r.fetched_at}))
-    :window.emptyFixture?[]:fixture.rows}),from(table){const filters={};let mode='select',payload;
+    :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()}),from(table){const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(resolve){
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});
      let data=[];if(table==='profiles')data=typeof filters.id==='string'?{role:'admin',active_company_id:fixture.company}:[{id:'synthetic-user',name:'Synthetic reviewer'}];
