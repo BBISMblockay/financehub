@@ -207,6 +207,30 @@
   }
 
   /**
+   * The last delivery, as a confirmation: a word, when it happened, and the
+   * reason when it failed. The library row is where someone asks "is this
+   * report actually arriving", and a cadence alone answers "it is meant to":
+   * the Daniel Gottsch schedule read "First of the month · 7:00 AM" for a
+   * whole month in which nothing was sent, because the failure lived in a
+   * `last_error` column no surface read.
+   *
+   * Returns null when there is nothing to confirm yet, which the cell shows
+   * as "not sent yet" rather than as a success.
+   */
+  function lastSendConfirmation(row) {
+    if (!row || !row.last_run_at) return null;
+    const failed = row.last_run_status === 'failed';
+    return {
+      status: failed ? 'Failed' : row.last_run_status === 'running' ? 'Sending' : 'Sent',
+      tone: failed ? 'neg' : row.last_run_status === 'running' ? '' : 'pos',
+      at: row.last_run_at,
+      // last_error is kept on a transient failure and cleared on a success, so
+      // it is only ever the reason for the state shown beside it.
+      detail: failed ? (row.last_error || 'The send did not complete.') : '',
+    };
+  }
+
+  /**
    * The views this viewer is offered.
    *
    * Pure, because the rules are the kind that quietly rot: before this, a
@@ -257,6 +281,7 @@
     builderHref,
     scheduleIndex,
     scheduledLabel,
+    lastSendConfirmation,
     allowedTabsFor,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
