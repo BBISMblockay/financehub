@@ -11958,7 +11958,10 @@ select 'Onboarding pilot storage' as check_name,
  when not exists (
    select 1 from pg_index i
    where i.indrelid = to_regclass('public.onboarding_sessions') and i.indisunique
-     and (select array_agg(a.attname order by a.attname) from pg_attribute a
+     -- attname is `name`, and there is no name[] = text[] operator: without
+     -- the cast the whole statement fails with 42883 and this check NEVER
+     -- runs, which is how it shipped on 2026-12-01.
+     and (select array_agg(a.attname::text order by a.attname) from pg_attribute a
            where a.attrelid = i.indrelid and a.attnum = any(i.indkey))
          = array['company_entity_id', 'user_id'])
   then 'BROKEN: onboarding_sessions has no unique (company_entity_id, user_id) -- a refresh can start a second conversation'
