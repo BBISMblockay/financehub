@@ -8183,6 +8183,38 @@ select 'Scheduled report CSV email' as check_name,
           where conname = 'report_email_schedules_cadence_preset_check'
           limit 1) not like '%weekdays_0600%'
       then 'MISSING — the cadence CHECK still allows only the original four presets; run 20261120040000_report_email_cadence_matrix.sql, or half the delivery times the schedule panel offers are refused on save'
+    -- 20261202190000. The runner claims a due row by advancing next_run_at
+    -- BEFORE it delivers, so without the failure counter a failed send
+    -- forfeits its slot outright -- a whole month, on a monthly schedule, with
+    -- nothing sent and nothing said. The retry is what turns that claim back
+    -- into a lease, and the column is where its bound is kept.
+    when not exists (select 1 from information_schema.columns
+                     where table_schema = 'public' and table_name = 'report_email_schedules'
+                       and column_name = 'consecutive_failures')
+      then 'MISSING — report_email_schedules.consecutive_failures is gone; run 20261202190000_report_email_retry_and_tag_index.sql, or a failed send is skipped to the next slot instead of retried'
+    when not exists (select 1 from information_schema.columns
+                     where table_schema = 'public' and table_name = 'report_email_schedules_v'
+                       and column_name = 'consecutive_failures')
+      then 'MISSING — report_email_schedules_v predates the retry column; it selects s.*, which a view stores expanded, so it must be rebuilt (20261202190000) rather than replaced'
+    else 'ok'
+  end as status;
+
+-- ---------------------------------------------------------------------------
+-- Order tag index (migration 20261202190000)
+--
+-- `where tags = '<tag>'` over shopify_orders is an ordinary reporting shape
+-- (one customer's wholesale orders, one campaign's orders). Without this index
+-- it is a sequential scan of the whole orders table, which is past the 8s the
+-- `authenticated` role allows once the table is large and the cache is cold --
+-- and a scheduled 7am send competes with the nightly sync for exactly that
+-- cache. That is what failed December's delivery on 2026-12-02.
+-- ---------------------------------------------------------------------------
+select 'Order tag index' as check_name,
+  case
+    when not exists (select 1 from pg_indexes
+                     where schemaname = 'public' and tablename = 'shopify_orders'
+                       and indexname = 'shopify_orders_co_tags_idx')
+      then 'MISSING — run 20261202190000_report_email_retry_and_tag_index.sql; a tag-filtered order report falls back to a full table scan and times out'
     else 'ok'
   end as status;
 

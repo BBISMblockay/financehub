@@ -84,6 +84,21 @@
       background: var(--bcn-pos-soft); color: var(--bcn-pos); white-space: nowrap;
     }
     .lib-sched--off { background: var(--bcn-band); color: var(--bcn-ink-2); }
+    /* The confirmation under it: the last send, and the reason when it failed.
+       Mono because it is a timestamp, and a failure is spelled out in the row
+       rather than hidden behind a tooltip -- a failure nobody can see is a
+       feature that has silently stopped. */
+    .lib-confirm {
+      margin-top: 3px; font-family: var(--bcn-mono); font-size: 10.5px;
+      color: var(--bcn-ink-2); white-space: nowrap;
+    }
+    .lib-confirm--pos { color: var(--bcn-pos); }
+    .lib-confirm--neg { color: var(--bcn-neg); font-weight: 600; }
+    .lib-confirm--none { color: var(--bcn-ink-3); }
+    .lib-confirm-why {
+      margin-top: 2px; font-size: 10.5px; color: var(--bcn-neg);
+      white-space: normal; max-width: 220px; line-height: 1.3;
+    }
     .lib-dash { color: var(--bcn-ink-3); }
     .lib-sr {
       position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -336,7 +351,26 @@
     const off = row.is_paused || !row.is_active;
     return `<td><span class="lib-sched${off ? ' lib-sched--off' : ''}" title="${
       esc(off ? 'This report has a schedule that is not sending.' : 'This report arrives by email.')
-    }">${esc(label)}</span></td>`;
+    }">${esc(label)}</span>${confirmationLine(row)}</td>`;
+  }
+
+  /** The confirmation under the cadence: when it last went out and whether it
+   *  arrived. A cadence on its own says only what is MEANT to happen, which
+   *  is exactly how a monthly report read as scheduled through a month in
+   *  which every send failed. A failure is stated here, never folded away --
+   *  the full per-send history stays one click further on, in Schedules. */
+  function confirmationLine(row) {
+    const c = L.lastSendConfirmation(row);
+    if (!c) {
+      return '<div class="lib-confirm lib-confirm--none">Not sent yet</div>';
+    }
+    const when = new Date(c.at);
+    const stamp = Number.isNaN(when.getTime()) ? '' : when.toLocaleString(undefined, {
+      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    });
+    return `<div class="lib-confirm${c.tone ? ' lib-confirm--' + c.tone : ''}"${
+      c.detail ? ` title="${esc(c.detail)}"` : ''}>${esc(c.status)} ${esc(stamp)}</div>${
+      c.detail ? `<div class="lib-confirm-why">${esc(c.detail)}</div>` : ''}`;
   }
 
   const titleCell = (title, href, answers) =>

@@ -18,6 +18,8 @@ import {
   cadenceLabel,
   claimSchedule,
   computeNextRunAt,
+  planRetry,
+  MAX_DELIVERY_RETRIES,
   defaultQueryIndex,
   fetchAllRows,
   isTransientDeliveryError,
@@ -182,7 +184,9 @@ await test('claiming swaps on the CURRENT next_run_at and advances it', async ()
     cadence_preset: 'weekdays_0700', timezone: 'America/Los_Angeles',
   };
   const now = new Date('2026-10-14T14:06:00Z');
-  assert.equal(await claimSchedule(db, row, now), true);
+  const claimed = await claimSchedule(db, row, now);
+  assert.equal(claimed, '2026-10-15T14:00:00.000Z',
+    'the claim returns the slot it wrote, which is what bounds a retry');
   const call = db.calls[0];
   assert.equal(call.table, 'report_email_schedules');
   assert.equal(call.filters.id, 's1');
@@ -199,7 +203,7 @@ await test('a lost race is zero rows, not an error, and the row is skipped', asy
     const db = fakeDb({ data, error: null });
     assert.equal(
       await claimSchedule(db, { id: 's1', next_run_at: 'x', cadence_preset: 'daily_0600' }, new Date()),
-      false,
+      null,
       'zero rows means another run owns this slot',
     );
   }
@@ -208,6 +212,44 @@ await test('a lost race is zero rows, not an error, and the row is skipped', asy
     () => claimSchedule(errDb, { id: 's1', next_run_at: 'x', cadence_preset: 'daily_0600' }, new Date()),
     /boom/,
   );
+});
+
+// ── Retrying a failed send ───────────────────────────────────────────────
+
+await test('a failed send is retried rather than losing its claimed slot', () => {
+  const now = new Date('2026-12-02T12:00:00Z');
+  // The real incident: a monthly schedule claimed 2027-01-01 and then failed.
+  // Without a retry, December was never sent and nothing said so.
+  const first = planRetry(0, '2027-01-01T15:00:00.000Z', now);
+  assert.equal(first.consecutive_failures, 1);
+  assert.equal(first.next_run_at, '2026-12-02T12:30:00.000Z');
+
+  const second = planRetry(1, '2027-01-01T15:00:00.000Z', now);
+  assert.equal(second.next_run_at, '2026-12-02T14:00:00.000Z', 'the backoff widens');
+  const third = planRetry(2, '2027-01-01T15:00:00.000Z', now);
+  assert.equal(third.next_run_at, '2026-12-02T18:00:00.000Z');
+});
+
+await test('retries are bounded, so a broken schedule stops re-sending itself', () => {
+  const now = new Date('2026-12-02T12:00:00Z');
+  const spent = planRetry(MAX_DELIVERY_RETRIES, '2027-01-01T15:00:00.000Z', now);
+  assert.equal(spent.next_run_at, undefined,
+    'with the retries spent the claimed slot stands and the schedule waits for it');
+  assert.equal(spent.consecutive_failures, MAX_DELIVERY_RETRIES + 1);
+});
+
+await test('a retry never moves a send LATER than the slot the cadence produced', () => {
+  const now = new Date('2026-12-02T12:00:00Z');
+  // A daily schedule due again in ten minutes: a 30-minute retry would push
+  // the next delivery out and SKIP one to make room for the retry.
+  const plan = planRetry(0, '2026-12-02T12:10:00.000Z', now);
+  assert.equal(plan.next_run_at, undefined);
+  assert.equal(plan.consecutive_failures, 1, 'the failure is still counted');
+});
+
+await test('a missing claimed slot still yields a retry', () => {
+  const plan = planRetry(0, null, new Date('2026-12-02T12:00:00Z'));
+  assert.equal(plan.next_run_at, '2026-12-02T12:30:00.000Z');
 });
 
 // ── Export paging ────────────────────────────────────────────────────────
@@ -378,7 +420,10 @@ await test('the cron workflow installs its dependency before running the script'
   const runs = wf.split('\n').filter((l) => /^\s*(- )?run:/.test(l));
   assert.ok(runs.some((l) => /npm install/.test(l)), 'the workflow must install dependencies');
   assert.ok(!runs.some((l) => /npm ci/.test(l)), 'there is no root package-lock.json');
-  assert.match(read('scripts/report-email-sync.mjs'), /from '@supabase\/supabase-js'/);
+  // The import is dynamic (the runner suite loads this module without the
+  // package installed), so the dependency is real either way: match both
+  // forms rather than pinning the one that happens to be in use.
+  assert.match(read('scripts/report-email-sync.mjs'), /['(]@supabase\/supabase-js'/);
   // Slots cover 6:00 and 7:00 company-time under both PDT and PST.
   assert.match(wf, /cron: '5 13,14,15,18,23 \* \* \*'/);
   // A concurrency group with cancel-in-progress:false silently drops a QUEUED
