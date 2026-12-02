@@ -407,6 +407,27 @@ const READY = () => {
     }
 
     {
+      /* Keys saved, connection switched OFF. The payout sender refuses this,
+         so the walk must stop on PayPal and say what is wrong, not step over
+         it as connected. */
+      const page = await open('/v2/onboarding.html', tables({
+        affiliate_payout_connection_status_v: [{
+          company_entity_id: CO, provider: 'paypal', environment: 'live', is_active: false,
+          account_email: 'pay@example.com', payouts_enabled: true, credentials_set: true,
+        }],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: 7, apps_answers: {} }, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('saved keys with the connection off are asked about, not called connected', async () => {
+        const body = await text(page, '#thread');
+        has(body, 'Let\u2019s connect PayPal.');
+        truthy(!/PayPal is already connected/.test(body), 'an inactive connection cannot pay anyone');
+        has(await text(page, '#panel'), 'switched off');
+      });
+      await page.close();
+    }
+
+    {
       // Not connected: PayPal is set up in Affiliate Studio, so that is where
       // its button goes -- Integrations has no PayPal card to find.
       const page = await open('/v2/onboarding.html', tables({

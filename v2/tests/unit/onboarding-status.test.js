@@ -546,6 +546,22 @@ r.test('PayPal is connected, waiting on PayPal, or not connected — never guess
   r.truthy(/Payouts are approved/.test(live.detail), live.detail);
 });
 
+r.test('keys saved but the connection off is NOT connected — the sender refuses it', () => {
+  /* affiliate-payouts requires is_active AND a client id and secret. Either
+     half missing means nothing can be paid, so the walk has to ask about it
+     rather than step over PayPal as already done. */
+  const off = S.judgePaypal(ok({
+    credentials_set: true, is_active: false, environment: 'live',
+    account_email: 'pay@example.com', payouts_enabled: true,
+  }));
+  r.eq(off.state, 'not_connected');
+  r.truthy(/switched off/.test(off.detail), off.detail);
+
+  const noKeys = S.judgePaypal(ok({ credentials_set: false, is_active: true, environment: 'live' }));
+  r.eq(noKeys.state, 'not_connected');
+  r.truthy(/Client ID/.test(noKeys.detail), noKeys.detail);
+});
+
 r.test('sandbox keys are named as such, because they cannot pay anyone', () => {
   const sandbox = S.judgePaypal(ok({
     credentials_set: true, is_active: true, environment: 'sandbox', payouts_enabled: true,

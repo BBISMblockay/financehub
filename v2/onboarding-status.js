@@ -398,8 +398,24 @@
       return { state: 'unknown', detail: 'I could not check your PayPal connection.' };
     }
     var row = probe && probe.value;
-    if (!row || !(row.credentials_set || row.is_active)) {
-      return { state: 'not_connected', detail: '' };
+    var creds = !!(row && row.credentials_set);
+    var on = !!(row && row.is_active);
+    /* The sender needs BOTH: affiliate-payouts refuses a connection that is
+       not is_active, and refuses one with no client id or secret. So either
+       half missing is still "cannot pay anyone", and the walk must ASK about
+       it rather than step over it as done. */
+    if (!creds && !on) return { state: 'not_connected', detail: '' };
+    if (!on) {
+      return {
+        state: 'not_connected',
+        detail: 'Your PayPal keys are saved, but the connection is switched off, so SILO cannot send payouts. Turn it back on in Affiliate Studio \u2192 Money.',
+      };
+    }
+    if (!creds) {
+      return {
+        state: 'not_connected',
+        detail: 'The PayPal connection is on, but no Client ID and Secret are saved, so SILO cannot send payouts. Paste them in Affiliate Studio \u2192 Money.',
+      };
     }
     var who = str(row.account_email);
     var where = str(row.environment);
