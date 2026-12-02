@@ -164,7 +164,7 @@ than this section.
   this strip until 2026-12-01**, when it was folded into Overview's own Campaigns tab (Blake: "is overview and
   explorer same data different views? can probaly rid explorer?"): `v2/marketing-explorer-panel.{js,css}` is the
   whole drill — platform → campaign → ad set → ad, breadcrumb, search, column picker (12 measures incl. peak-day
-  reach and frequency), vs-prior compare, day by day, sparkline and Export CSV — mounted into that tab, and
+  reach and frequency), vs-prior compare, day by day and Export CSV — mounted into that tab; its own spend-vs-revenue chart went the way of the Summary tab's on the same day (Blake: "we nolonger need the spend attributed revenue graph"), so no Marketing page loads `marketing-charts.*` any more, and
   `/v2/marketing-explorer.html` is a stub redirect carrying its query onto `?tab=campaigns`, so old bookmarks keep
   working. Overview keeps the selection in its own address bar (`days` | `start`+`end`, `platform`, `campaign`,
   `adset`, `ad`), which the Back button walks back out of; ad rows link to `/v2/ad-studio.html?ad=<id>` and Ad

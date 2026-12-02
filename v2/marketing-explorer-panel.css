@@ -32,13 +32,6 @@
 .mx-delta--neg { color:var(--bcn-neg); }
 .mx-delta--flat { color:var(--bcn-ink-4); }
 
-/* ── Sparkline strip, not a hero chart ─────────────────────────── */
-.mx-spark { display:flex; align-items:center; gap:14px; padding:2px 0; }
-.mx-spark svg { display:block; width:100%; overflow:visible; }
-.mx-spark-wrap { flex:1; min-width:0; }
-.mx-spark-key { display:flex; gap:12px; font-size:10.5px; color:var(--bcn-ink-3); font-family:var(--bcn-mono); }
-.mx-spark-key i { width:9px; height:9px; border-radius:2px; display:inline-block; margin-right:5px; vertical-align:-1px; }
-
 /* ── The table is the page ─────────────────────────────────────── */
 .mx-tbl { width:100%; border-collapse:collapse; }
 .mx-tbl thead th {

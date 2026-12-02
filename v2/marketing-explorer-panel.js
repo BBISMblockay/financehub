@@ -42,13 +42,6 @@
     const intFmt = (v) => (v == null || !isFinite(v)) ? '—' : Math.round(Number(v)).toLocaleString();
     const pctFmt = (v) => (v == null || !isFinite(v)) ? '—' : `${(v * 100).toFixed(2)}%`;
     const xFmt = (v) => (v == null || !isFinite(v)) ? '—' : `${Number(v).toFixed(2)}x`;
-    // Compact money for axis ticks -- "$750k" reads, "$760,081" does not.
-    const moneyShort = (v) => {
-      const n = Number(v || 0);
-      if (n >= 1e6) return `$${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
-      if (n >= 1e3) return `$${Math.round(n / 1e3)}k`;
-      return `$${Math.round(n)}`;
-    };
 
     const PLATFORM_LABEL = { google_ads: 'Google Ads', meta_ads: 'Meta Ads', tiktok_ads: 'TikTok Ads', amazon_ads: 'Amazon Ads', ga4: 'GA4' };
     // The host already has the brand marks (simple-icons) for its own tables;
@@ -69,16 +62,6 @@
         </div>
       </div>
       <div class="mx-sel" id="mxSel"></div>
-      <div class="bcn-card" style="margin-top:10px">
-        <div class="bcn-card-body" style="padding:10px 14px">
-          <div class="mx-spark-key">
-            <span><i style="background:var(--bcn-accent)"></i>Spend</span>
-            <span><i style="background:oklch(0.60 0.18 145)"></i>Attributed revenue</span>
-            <span id="mxSparkRange" style="margin-left:auto;color:var(--bcn-ink-4)"></span>
-          </div>
-          <div class="mx-spark"><div class="mx-spark-wrap" id="mxSpark"></div></div>
-        </div>
-      </div>
       <div class="bcn-card" style="margin-top:10px">
         <div class="bcn-card-header">
           <h2 id="mxTableTitle">By platform</h2>
@@ -377,7 +360,10 @@
     const activeMeasures = () => showAllCols ? MEASURES : MEASURES.filter((m) => CORE.includes(m.key));
 
     // ── Render ──────────────────────────────────────────────────────────
-    function render() { renderSelection(); renderTrail(); renderTable(); renderDays(); renderChart(); }
+    // No chart: this page is tables (Blake, 2026-12-01, of the Summary tab's
+    // line chart and then of this one: "we nolonger need the spend attributed
+    // revenue graph"). Day by day below the table is the daily series.
+    function render() { renderSelection(); renderTrail(); renderTable(); renderDays(); }
 
     // The host's KPI band is the whole window; this line is the SELECTION,
     // against the prior period of the same length.
@@ -610,49 +596,6 @@
         ? rows.map((r) => `<tr><td class="mx-c-name"><span class="bcn-mono" style="font-size:12px">${esc(r.name)}</span></td>${
           measures.map((m) => `<td${CORE.includes(m.key) ? '' : ' class="mx-c-dim"'}>${m.fmt(r[m.key])}</td>`).join('')}</tr>`).join('')
         : `<tr><td class="mx-empty" colspan="${measures.length + 1}">No rows for this selection.</td></tr>`;
-    }
-
-    function renderChart() {
-      const rows = dayRows().slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
-      const wrap = el('mxSpark');
-      el('mxSparkRange').textContent = `${state.start} → ${state.end}`;
-      if (rows.length < 2) { wrap.innerHTML = `<div class="mx-empty" style="padding:20px">Not enough days in range to chart.</div>`; return; }
-
-      const W = 1000, H = 140, PADL = 46, PADR = 8, PADT = 10, PADB = 22;
-      const rawMax = Math.max(1, ...rows.map((r) => Math.max(Number(r.spend || 0), Number(r.conversion_value || 0))));
-      // Round the ceiling to a readable step so ticks land on $250k, not $253,360.
-      const mag = Math.pow(10, Math.floor(Math.log10(rawMax)));
-      const maxV = Math.ceil(rawMax / (mag / 2)) * (mag / 2);
-      const x = (i) => PADL + (i / (rows.length - 1)) * (W - PADL - PADR);
-      const y = (v) => PADT + (1 - (Number(v || 0) / maxV)) * (H - PADT - PADB);
-      const path = (key) => rows.map((r, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(r[key]).toFixed(1)}`).join('');
-      const area = `${path('spend')}L${x(rows.length - 1).toFixed(1)},${(H - PADB).toFixed(1)}L${x(0).toFixed(1)},${(H - PADB).toFixed(1)}Z`;
-
-      const ticks = [0, .5, 1].map((f) => {
-        const yy = y(maxV * f);
-        return `<line class="mx-grid" x1="${PADL}" y1="${yy.toFixed(1)}" x2="${W - PADR}" y2="${yy.toFixed(1)}" />
-                <text class="mx-axis" x="${PADL - 7}" y="${(yy + 3).toFixed(1)}" text-anchor="end">${moneyShort(maxV * f)}</text>`;
-      }).join('');
-
-      const step = Math.max(1, Math.ceil(rows.length / 7));
-      const xlab = rows.map((r, i) => (i % step === 0 || i === rows.length - 1)
-        ? `<text class="mx-axis" x="${x(i).toFixed(1)}" y="${H - 5}" text-anchor="middle">${esc(String(r.name).slice(5))}</text>` : '').join('');
-
-      const MC = global.SiloMarketingCharts || {};
-      const gradId = MC.nextId ? MC.nextId('mxSpend') : 'mxSpend';
-      const defs = MC.gradientDefs ? `<defs>${MC.gradientDefs(gradId, 'var(--bcn-accent)')}</defs>` : '';
-      const innerW = W - PADL - PADR;
-      const innerH = H - PADT - PADB;
-      const plot = `<rect class="mkt-plot-bg" x="${PADL - 6}" y="${PADT - 2}" width="${innerW + 12}" height="${innerH + 4}" rx="8"/>`;
-      const open = MC.svgOpen
-        ? MC.svgOpen({ w: W, h: H, aria: 'Daily spend and attributed revenue across the selected range' })
-        : `<svg class="mkt-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img"
-        aria-label="Daily spend and attributed revenue across the selected range">`;
-      wrap.innerHTML = `${open}${defs}${plot}${ticks}${xlab}`
-        + `<path class="mx-a-spend" d="${area}" fill="url(#${gradId})" />`
-        + `<path class="mx-l-spend" d="${path('spend')}" />`
-        + `<path class="mx-l-rev" d="${path('conversion_value')}" />`
-        + `</svg>`;
     }
 
     // ── CSV export ──────────────────────────────────────────────────────

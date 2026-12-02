@@ -322,8 +322,17 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     await page.waitForFunction((d) => new URLSearchParams(location.search).get('start') === d, day(12));
     R.eq((await q(page)).end, day(8), 'the typed end is written down');
     R.eq(await lit(page), [], 'and clears the quick pick');
-    await page.waitForFunction(() => document.getElementById('mxSparkRange').textContent.includes('\u2192'));
-    R.has(await page.$eval('#mxSparkRange', (n) => n.textContent), day(12), 'and the drill reloaded on that range');
+    // Day by day is the drill's daily series (it has no chart since
+    // 2026-12-01), so the typed window shows up as the days it lists.
+    // The fixture has days 1, 3, 10 and 20, so a window of day 12 to day 8
+    // holds exactly one of them: anything else means the drill kept its own.
+    await page.click('#mxDayDetails summary');
+    await page.waitForFunction((d) => {
+      const t = document.getElementById('mxDayBody')?.textContent || '';
+      return t.includes(d);
+    }, day(10));
+    const drillDays = await page.$$eval('#mxDayBody tr .mx-c-name', (n) => n.map((x) => x.textContent.trim()));
+    R.eq(drillDays, [day(10)], 'and the drill reloaded on that range');
     await page.close();
 
     // ── 7. Ad Studio -> back to the result ───────────────────────────────
