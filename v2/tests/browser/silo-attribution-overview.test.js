@@ -53,10 +53,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
        const hosts=index(hostsets,r.evidence.own_hosts||[]);
        const seen=new Map();
        [j&&j.firstVisit,...((j&&j.moments&&j.moments.nodes)||[]),j&&j.lastVisit].forEach((v,i)=>{if(v&&v.id)seen.set(v.id,{v,i});});
-       const visits=[...seen.values()].sort((a,b)=>a.i-b.i).map(({v})=>[String(v.id).indexOf(PREFIX)===0?String(v.id).slice(PREFIX.length):v.id,Date.parse(v.occurredAt),
+       const visits=[...seen.values()].sort((a,b)=>a.i-b.i).map(({v})=>[String(v.id).indexOf(PREFIX)===0?String(v.id).slice(PREFIX.length):v.id,v.occurredAt===undefined?null:v.occurredAt,
          index(combinations,[v.source==null?null:v.source,v.sourceType==null?null:v.sourceType,(v.utmParameters||{}).source==null?null:v.utmParameters.source,(v.utmParameters||{}).medium==null?null:v.utmParameters.medium,origin(v.referrerUrl)])]);
        const summary=j&&typeof j==='object'?[j.ready,(j.moments&&j.moments.pageInfo)||null,visits]:(j==null?null:j);
-       return [r.order_id,window.staleFixture?'changed':r.fetched_at,order.id,Date.parse(order.createdAt),hosts,summary];
+       return [r.order_id,window.staleFixture?'changed':r.fetched_at,order.id,order.createdAt===undefined?null:order.createdAt,hosts,summary];
       });
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
       return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};

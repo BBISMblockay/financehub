@@ -77,9 +77,9 @@ function encode(records){
       if(v?.id&&(!v.__typename||v.__typename==='CustomerVisit'))seen.set(v.id,{v,i});
     });
     const visits=[...seen.values()].sort((a,b)=>a.i-b.i)
-      .map(({v})=>[v.id.startsWith(PREFIX)?v.id.slice(PREFIX.length):v.id,Date.parse(v.occurredAt),index(combinations,combinationOf(v))]);
+      .map(({v})=>[v.id.startsWith(PREFIX)?v.id.slice(PREFIX.length):v.id,v.occurredAt===undefined?null:v.occurredAt,index(combinations,combinationOf(v))]);
     const summary=j&&typeof j==='object'?[j.ready,j.moments?.pageInfo??null,visits]:(j??null);
-    return [r.order_id,r.fetched_at,order.id,Date.parse(order.createdAt),hosts,summary];
+    return [r.order_id,r.fetched_at,order.id,order.createdAt===undefined?null:order.createdAt,hosts,summary];
   });
   // The shared visit-id prefix is sent once, and only when every id carries it.
   const prefixed=records.every(r=>(r.evidence.order.customerJourneySummary?.moments?.nodes||[]).every(v=>String(v.id).startsWith(PREFIX)));
@@ -109,8 +109,11 @@ test('loader enforces tenant/store scope and asks only for the fields the rollup
   // channel, which is what the Proxy test below exists to catch.
   for(const field of ["n->'source'","n->'sourceType'","n->'utmParameters'->'source'","n->'utmParameters'->'medium'","n->>'referrerUrl'"])
     assert.ok(query.includes(field),`visit field ${field} is read by classify() and must be sent`);
-  for(const field of ["n->>'id'","n->>'occurredAt'"])assert.ok(query.includes(field),`${field} is read by observedJourney() and must be sent`);
-  for(const field of ['ready','pageInfo','createdAt'])assert.ok(query.includes(field),`${field} is read by observedJourney() and must be sent`);
+  for(const field of ["n->>'id'","n->'occurredAt'"])assert.ok(query.includes(field),`${field} is read by observedJourney() and must be sent`);
+  for(const field of ['ready','pageInfo',"ev.o->'createdAt'"])assert.ok(query.includes(field),`${field} is read by observedJourney() and must be sent`);
+  // Times go VERBATIM: casting them in SQL let one unparseable stored date reject the whole
+  // 2,000-order request, and a missing one decode to 1970 and pass the chronology check.
+  assert.ok(!/extract\(epoch from \(n->>'occurredAt'\)/.test(query)&&!/extract\(epoch from \(ev\.o->>'createdAt'\)/.test(query),'a date must not be cast in SQL');
   // And NOT the fields only the drilldown reads, which were four fifths of the old payload.
   for(const unread of ["'landingPage'","'campaign'","'content'","'term'"])assert.ok(!query.includes(unread),`${unread} is read only by the drilldown and must not be sent`);
   assert.ok(!/e\.evidence(?!\s*->)/.test(query),'the whole evidence blob must not be requested, only keys of it');
@@ -233,6 +236,34 @@ test('classify() reads only the visit fields the journey request sends',()=>{
     assert.equal(classify(cut,{ownHosts:['host.test']}).reason,classify(whole,{ownHosts:['host.test']}).reason,`cutting ${url} changed the reason`);
   }
   assert.ok(row);
+});
+test('one unparseable stored date excludes its own order, not the whole batch',async()=>{
+  // The review that caught this (PR #1475, cycle 1) is the reason it is a test: casting the date
+  // in SQL made ONE bad visit in years of stored evidence reject the entire 2,000-order request,
+  // so the page could not finish loading at all. The page's own rule is per order: observedJourney()
+  // marks that order 'Invalid chronology' and every other order still reports.
+  const {row,record}=fixture();
+  const good=n=>({...record,order_id:String(n),evidence:{...record.evidence,order:{...record.evidence.order,id:'gid://shopify/Order/'+n}}});
+  const broken=(n,visitAt,createdAt)=>({...record,order_id:String(n),evidence:{...record.evidence,order:{
+    ...record.evidence.order,id:'gid://shopify/Order/'+n,...(createdAt===undefined?{}:{createdAt}),
+    customerJourneySummary:{ready:true,moments:{pageInfo:{hasNextPage:false},nodes:[
+      {id:'b'+n,occurredAt:visitAt,utmParameters:{source:'facebook',medium:'paid'}},
+      {id:'c'+n,occurredAt:'2026-09-11T10:00:00Z',utmParameters:{source:'redo',medium:'sms'}}]}}}}});
+  const records=[good(1),broken(2,'not a date'),broken(3,undefined),broken(4,'2026-09-10T10:00:00Z',null),good(5)];
+  const rows=records.map(r=>({...row,order_id:r.order_id}));
+  const loaded=await loadJourneyRecords(journeyDb(records,[]),company,store,rows);
+  assert.equal(loaded.length,5,'every order still comes back');
+  const report={orders:rows,net:row.net_cents*5,total:row.total_cents*5,currency:'USD'};
+  const decoded=analyzeJourneys(report,loaded),whole=analyzeJourneys(report,records);
+  // Two good orders are eligible; the three with a broken date are excluded by name, and the
+  // decoded answer matches what the whole stored evidence gives, order for order.
+  assert.equal(decoded.eligible,2);
+  assert.equal(whole.eligible,2);
+  assert.deepEqual(decoded.exclusions,whole.exclusions);
+  for(const id of ['2','3','4'])assert.equal(decoded.journeys.get(id).reason,'Invalid chronology',`order ${id}`);
+  for(const id of ['1','5'])assert.equal(decoded.journeys.get(id).eligible,true,`order ${id}`);
+  assert.deepEqual([...decoded.journeys.values()],[...whole.journeys.values()]);
+  assert.deepEqual(decoded.paths,whole.paths);
 });
 test('path spotlight labels first visit and last click',()=>{
   const {report,record}=fixture(),analysis=analyzeJourneys(report,[record]);

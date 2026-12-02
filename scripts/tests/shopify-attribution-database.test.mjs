@@ -171,6 +171,28 @@ if(report){
  const text=JSON.stringify(answer[0]);
  for(const dropped of ['sourceName','__typename','firstVisit','lastVisit','landingPage','products/cap','fall','ad-1'])
   assert.ok(!text.includes(dropped),`${dropped} is not read by the rollup and must not be sent`);
+ // A stored date PostgreSQL cannot parse must not reject the request. Casting these in SQL did,
+ // and one such visit in years of evidence would have stopped the page loading entirely -- which
+ // is only provable against a real server, so it is proved here: the request still answers, the
+ // value comes back exactly as stored, and the page's own per-order chronology check excludes
+ // that order alone.
+ await db.exec('reset role; set role service_role');
+ await db.query(`update shopify_attribution_orders set evidence=jsonb_set(evidence,'{order,customerJourneySummary,moments,nodes,0,occurredAt}','"not a date"'::jsonb) where order_id=$1`,[orderId]);
+ await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
+ const withBadDate=(await db.query(journeyQuery(co,conn,[orderId]))).rows;
+ assert.equal(withBadDate.length,1,'an unparseable stored date must not reject the request');
+ const badDecoded=decodeJourneys(withBadDate[0],co,conn);
+ assert.ok(badDecoded[0].evidence.order.customerJourneySummary.moments.nodes.some(v=>v.occurredAt==='not a date'),'the stored value must arrive exactly as stored');
+ // Date.parse() of that value is what decides, exactly as it did when the whole blob was sent;
+ // the per-order 'Invalid chronology' exclusion it produces is proved in the unit suite.
+ assert.ok(Number.isNaN(Date.parse(badDecoded[0].evidence.order.customerJourneySummary.moments.nodes.find(v=>v.occurredAt==='not a date').occurredAt)));
+ // And a date that is simply absent must stay absent rather than becoming an epoch.
+ await db.exec('reset role; set role service_role');
+ await db.query(`update shopify_attribution_orders set evidence=jsonb_set(evidence#-'{order,customerJourneySummary,moments,nodes,0,occurredAt}','{order,createdAt}','null'::jsonb) where order_id=$1`,[orderId]);
+ await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
+ const missing=decodeJourneys((await db.query(journeyQuery(co,conn,[orderId]))).rows[0],co,conn);
+ assert.equal(missing[0].evidence.order.createdAt,null,'a null createdAt must stay null, not 1970');
+ assert.equal(missing[0].evidence.order.customerJourneySummary.moments.nodes[0].occurredAt,null,'a missing occurredAt must stay null, not 1970');
  // The referrer is cut to its origin, which is all domain() keeps.
  assert.ok(text.includes('https://l.facebook.com')&&!text.includes('https://l.facebook.com/'),'the referrer must arrive cut to its origin');
 }

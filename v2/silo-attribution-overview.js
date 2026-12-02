@@ -145,6 +145,14 @@ export function analyzeJourneys(report,records,settings={}) {
 // `decodeJourneys()` caches one classification per (combination, own_hosts) pair, which the same
 // test checks against `classify()` run per visit. Add a field to `classify()` and the test names
 // it.
+// TIMES ARE SENT VERBATIM, on purpose. An earlier version of this sent them as epoch
+// milliseconds -- `(n->>'occurredAt')::timestamptz` -- which is smaller and was wrong twice over:
+// a single stored visit whose `occurredAt` is not a date makes PostgreSQL reject the WHOLE
+// 2,000-order request, so one bad row in years of evidence would stop the page loading, where
+// `observedJourney()` marks that one order 'Invalid chronology' and reports the rest; and a
+// MISSING date came back as null and decoded to 1970-01-01, which passes the chronology check
+// instead of failing it. The stored value is passed through untouched, so `Date.parse()` in the
+// page decides exactly what it decided when the whole blob was sent.
 const CLASSIFY_FIELDS=['source','sourceType','utmParameters'];
 // Shopify's visit ids are `gid://shopify/CustomerVisit/<digits>`: 41 bytes to say 13, repeated
 // 231,579 times. The shared prefix is sent ONCE as `visit_id_prefix` and each id as the rest,
@@ -171,7 +179,7 @@ touched as (
 -- is not a CustomerVisit is dropped here rather than there.
 visit as (
  select distinct on (touched.order_id, n->>'id') touched.order_id, seen, n->>'id' as vid,
-  (extract(epoch from (n->>'occurredAt')::timestamptz)*1000)::bigint as at, ${COMBINATION} as combination
+  n->'occurredAt' as at, ${COMBINATION} as combination
  from touched cross join lateral jsonb_array_elements(touched.arr) with ordinality t(n,seen)
  where n->>'id' is not null and (n->>'__typename' is null or n->>'__typename'='CustomerVisit')
  order by touched.order_id, n->>'id', seen desc),
@@ -187,7 +195,7 @@ select
  (select coalesce(jsonb_agg(combination order by idx),'[]'::jsonb) from combinations) as combinations,
  (select coalesce(jsonb_agg(hosts order by idx),'[]'::jsonb) from hostsets) as hostsets,
  (select coalesce(jsonb_agg(jsonb_build_array(
-   ev.order_id, to_jsonb(ev.fetched_at), ev.o->'id', to_jsonb((extract(epoch from (ev.o->>'createdAt')::timestamptz)*1000)::bigint), to_jsonb(h.idx),
+   ev.order_id, to_jsonb(ev.fetched_at), ev.o->'id', ev.o->'createdAt', to_jsonb(h.idx),
    case when jsonb_typeof(ev.cjs)<>'object' then ev.cjs
         else jsonb_build_array(ev.cjs->'ready', ev.cjs->'moments'->'pageInfo', coalesce(packed.visits,'[]'::jsonb)) end
   ) order by ev.order_id),'[]'::jsonb) from ev left join packed on packed.order_id=ev.order_id join hostsets h on h.hosts::text=ev.hosts::text) as orders`;
@@ -211,16 +219,16 @@ export function decodeJourneys(payload,companyId,connectionId,classifier=classif
     return cache.get(key);
   };
   const prefix=typeof payload.visit_id_prefix==='string'?payload.visit_id_prefix:'';
-  const iso=ms=>{if(!Number.isFinite(Number(ms)))return null;const d=new Date(Number(ms));return Number.isNaN(d.getTime())?null:d.toISOString();};
+
   return orders.map(entry=>{
     if(!Array.isArray(entry)||entry.length!==6)throw Error('Unexpected journey response');
-    const [orderId,fetchedAt,orderGid,createdMs,hosts,summary]=entry;
+    const [orderId,fetchedAt,orderGid,createdAt,hosts,summary]=entry;
     const ownHosts=hostsets[hosts];
     if(!ownHosts)throw Error('Unexpected journey response');
     const journey=Array.isArray(summary)?{
       ready:summary[0],
       moments:{pageInfo:summary[1],nodes:(summary[2]||[]).map(([id,at,combination])=>{
-        const v={id:prefix+id,occurredAt:iso(at),...visitOf[combination]};
+        const v={id:prefix+id,occurredAt:at,...visitOf[combination]};
         // The classification travels with the visit, computed once per combination instead of
         // once per visit: 352 calls where there were 230,328, which is ~1s of the main thread
         // back on a seven-day report.
@@ -229,7 +237,7 @@ export function decodeJourneys(payload,companyId,connectionId,classifier=classif
       })},
     }:summary??null;
     return {company_entity_id:companyId,connection_id:connectionId,order_id:orderId,fetched_at:fetchedAt,
-      evidence:{order:{id:orderGid,createdAt:iso(createdMs),customerJourneySummary:journey},own_hosts:ownHosts}};
+      evidence:{order:{id:orderGid,createdAt:createdAt,customerJourneySummary:journey},own_hosts:ownHosts}};
   });
 }
 const classifyVisit=(visit,ownHosts)=>classify(visit,{ownHosts});
