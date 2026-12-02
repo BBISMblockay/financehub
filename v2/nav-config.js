@@ -130,7 +130,6 @@
   const PERFORMANCE_ROW = 'reports/marketing-overview';
   const PERFORMANCE_SUITE_PAGES = [
     ['reports/marketing-overview','Overview','marketing-overview.html','Shopify net sales'],
-    ['reports/marketing-explorer','Explorer','marketing-explorer.html','Platform-claimed'],
     ['reports/wow-report','Report','wow-report.html','Shopify sales + notes'],
     ['reports/silo-attribution','Attribution','silo-attribution.html','Last click'],
     // One Marketing destination (2026-11-13, Blake: "marketing sub
@@ -561,7 +560,6 @@
     { id: 'reports/wow-report', section: 'Marketing', label: 'Marketing Report', href: '/v2/wow-report.html', profiles: ['grandfathered'], tabOf: PERFORMANCE_ROW },
     { id: 'reports/silo-attribution', section: 'Marketing', label: 'Silo Attribution', href: '/v2/silo-attribution.html', profiles: ['grandfathered', 'standard'], tabOf: PERFORMANCE_ROW },
     { id: 'reports/marketing-overview', section: 'Marketing', label: 'Marketing', href: '/v2/marketing-overview.html', profiles: ['grandfathered', 'standard'] },
-    { id: 'reports/marketing-explorer', section: 'Marketing', label: 'Explorer', href: '/v2/marketing-explorer.html', profiles: ['grandfathered', 'standard'], tabOf: PERFORMANCE_ROW },
     // Past Meta ads as baselines and an idea bank measured against them
     // (2026-09-27). It launched behind the same exec gate the SEO row started
     // with -- who sees it first, not who may read it; RLS is the boundary.

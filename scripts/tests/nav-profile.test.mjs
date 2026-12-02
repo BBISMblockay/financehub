@@ -97,7 +97,6 @@ test('standard workspaces surface Insights and the proven Marketing pages only',
   assert.deepEqual(marketing.items.map((item) => item.id), [
     'reports/silo-attribution',
     'reports/marketing-overview',
-    'reports/marketing-explorer',
     // Ad Studio's exec soft-launch gate came off 2026-10-13 (Blake:
     // marketing is its audience), so it now shows on any role.
     'reports/ad-studio',

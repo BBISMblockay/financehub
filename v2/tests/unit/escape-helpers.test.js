@@ -39,7 +39,7 @@ function load(code, name) {
 const BREAKOUT = `1" autofocus onfocus="alert(1)`;
 const SINGLE = `x' onmouseover='alert(1)`;
 
-for (const file of ['v2/wow-report.html', 'v2/po-costing.html', 'v2/profile.html', 'v2/help.html', 'v2/marketing-explorer.html']) {
+for (const file of ['v2/wow-report.html', 'v2/po-costing.html', 'v2/profile.html', 'v2/help.html', 'v2/marketing-explorer-panel.js']) {
   r.test(`${file}: esc() is safe inside a quoted attribute`, () => {
     const src = extractEsc(read(file));
     if (!src) throw new Error('esc() not found');
