@@ -65,6 +65,7 @@ function tables(over = {}) {
     shopify_location_mappings: [],
     ad_platform_connections: [],
     klaviyo_connections: [],
+    affiliate_payout_connection_status_v: [],
     company_notification_contacts: [],
     quickbooks_connections: [],
     accounting_settings: [],
@@ -381,6 +382,74 @@ const READY = () => {
           .filter((x) => (x._op === 'update' || x._op === 'insert')
             && ['ad_platform_connections', 'klaviyo_connections', 'shopify_connections'].includes(x.table)));
         eq(writes.length, 0);
+      });
+      await page.close();
+    }
+
+    {
+      /* The end of the walk: PayPal, which is connected somewhere else and
+         whose real blocker is PayPal's own approval, not SILO. */
+      const page = await open('/v2/onboarding.html', tables({
+        affiliate_payout_connection_status_v: [{
+          company_entity_id: CO, provider: 'paypal', environment: 'live', is_active: true,
+          account_email: 'pay@example.com', payouts_enabled: false, credentials_set: true,
+        }],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: 7, apps_answers: {} }, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('a PayPal connection PayPal has not approved is not reported as ready to pay', async () => {
+        const body = await text(page, '#thread');
+        has(body, 'PayPal is already connected');
+        has(body, 'has not approved Payouts');
+        has(body, 'per company');
+      });
+      await page.close();
+    }
+
+    {
+      // Not connected: PayPal is set up in Affiliate Studio, so that is where
+      // its button goes -- Integrations has no PayPal card to find.
+      const page = await open('/v2/onboarding.html', tables({
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: 7, apps_answers: {} }, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('an unconnected PayPal points at Affiliate Studio, not Integrations', async () => {
+        has(await text(page, '#thread'), 'Let’s connect PayPal.');
+        const hrefs = await page.$$eval('#panel a', (ns) => ns.map((n) => n.getAttribute('href')));
+        truthy(hrefs.some((h) => h && h.includes('/v2/affiliates/index.html')), hrefs.join(','));
+      });
+      await test('and its guide is PayPal’s own, Live keys and the Payouts request in it', async () => {
+        await page.$$eval('#panel .bcn-btn', (ns) => {
+          const b = ns.find((x) => x.textContent === 'Show me the steps');
+          if (b) b.click();
+        });
+        await page.waitForFunction(() => !!document.querySelector('dialog.ig-drawer[open]'), null, { timeout: 8000 });
+        const guide = await page.$eval('dialog.ig-drawer', (n) => n.textContent);
+        has(guide, 'Pay affiliates with PayPal');
+        has(guide, 'Request Payouts');
+        has(guide, 'Create a Live app');
+      });
+      await page.close();
+    }
+
+    {
+      // The steps for an app you have to create on the other side are the
+      // SAME drawer Integrations opens, not a second copy written here.
+      const page = await open('/v2/onboarding.html', tables({
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: {}, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('Shopify offers the real step-by-step guide, with the traps in it', async () => {
+        const btns = await page.$$eval('#panel .bcn-btn', (ns) => ns.map((n) => n.textContent));
+        truthy(btns.includes('Show me the steps'), btns.join(','));
+        await page.$$eval('#panel .bcn-btn', (ns) => {
+          const b = ns.find((x) => x.textContent === 'Show me the steps');
+          if (b) b.click();
+        });
+        await page.waitForFunction(() => !!document.querySelector('dialog.ig-drawer[open]'), null, { timeout: 8000 });
+        const guide = await page.$eval('dialog.ig-drawer', (n) => n.textContent);
+        has(guide, 'Connect a Shopify store with its own app');
+        has(guide, 'read_all_orders');
       });
       await page.close();
     }

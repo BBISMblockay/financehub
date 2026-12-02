@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="beacon.css" />
   <link rel="stylesheet" href="silo-brand.css" />
   <link rel="stylesheet" href="silo-conversation.css" />
+  <link rel="stylesheet" href="integration-guides.css" />
   <style>
     /* The conversation on the left, the real control for the step it is on
        on the right. The chat itself is silo-conversation.css (Ask SILO's
@@ -75,6 +76,9 @@
        part of a query). -->
   <script src="integration-bootstrap.js"></script>
   <script src="/v3/js/report-params.js"></script>
+  <!-- The step-by-step drawers Integrations uses. Loaded here so the connect
+       walk can open the SAME guide rather than paraphrasing it. -->
+  <script src="integration-guides.js"></script>
   <script src="onboarding-status.js"></script>
 </head>
 <body>
@@ -367,13 +371,19 @@
        "permission denied for table" (see loadAdConnections in
        v2/integrations.html). A failed read makes an app say "I could not
        check", never "not connected". */
-    const [adConnections, klaviyo] = await Promise.all([
+    const [adConnections, klaviyo, payout] = await Promise.all([
       probe(async () => must(await db.from('ad_platform_connections')
         .select('id, platform, display_name, is_active')
         .eq('company_entity_id', _co.id)) || []),
       probe(async () => must(await db.from('klaviyo_connections')
         .select('id, display_name, is_active')
         .eq('company_entity_id', _co.id)) || []),
+      // The view already scopes to the company and hides the credentials
+      // themselves; `payouts_enabled` is PayPal's own answer about the
+      // account, which SILO neither sets nor can hurry.
+      probe(async () => must(await db.from('affiliate_payout_connection_status_v')
+        .select('provider, environment, is_active, account_email, payouts_enabled, credentials_set')
+        .eq('provider', 'paypal').maybeSingle())),
     ]);
 
     _settings = settings.ok ? settings.value : null;
@@ -402,6 +412,7 @@
         hasLedger: ledgers.ok && S.liveConnections(ledgers.value).length > 0,
       }),
       marketing: S.judgeMarketing({ adConnections, klaviyo }),
+      paypal: S.judgePaypal(payout),
       deferred: deferred(),
       firstDashboardId: _session?.first_dashboard_id || null,
       usage: usage.ok ? usage.value : null,
@@ -500,6 +511,7 @@
       const c = _state.shopify?.connected;
       return c === 'connected' ? 'connected' : c === 'unknown' ? 'unknown' : 'not_connected';
     }
+    if (key === 'paypal') return _state.paypal?.state || 'unknown';
     const row = (_state.marketing?.rows || []).find((r) => r.key === key);
     return row ? row.state : 'unknown';
   }
@@ -508,6 +520,7 @@
       const stores = _state.shopify?.stores || [];
       return stores.length ? stores.map((x) => x.label).join(', ') : (_state.shopify?.detail || '');
     }
+    if (key === 'paypal') return _state.paypal?.detail || '';
     const row = (_state.marketing?.rows || []).find((r) => r.key === key);
     return row ? row.detail : '';
   }
@@ -973,6 +986,7 @@
     if (app.key !== 'shopify' && appDetailOf(app.key)) host.append(hint(appDetailOf(app.key)));
 
     const row = node('div', 'onb-actions');
+    const where = app.key === 'paypal' ? 'Affiliate Studio' : 'Integrations';
     if (app.key === 'shopify') {
       /* Shopify keeps the EXISTING navigate-and-return path: its connect
          leaves the browser for Shopify and comes back through Integrations,
@@ -983,10 +997,25 @@
       go.addEventListener('click', () => toIntegrations());
       row.append(go);
     } else {
-      // Every other app signs in inside Integrations, so its own tab keeps
+      // Every other app is set up inside its own module, so its own tab keeps
       // the conversation where it is.
-      row.append(moduleLink(state === 'connected' ? 'Open Integrations' : 'Connect ' + app.label,
-        '/v2/integrations.html', 'Integrations', state === 'connected' ? 'ghost' : 'primary'));
+      row.append(moduleLink(state === 'connected' ? 'Open ' + where : 'Connect ' + app.label,
+        app.url || '/v2/integrations.html', where, state === 'connected' ? 'ghost' : 'primary'));
+    }
+    /* The same step-by-step drawer Integrations opens, not a second copy of
+       the instructions: an app that has to be CREATED on the other side
+       (Shopify's Dev Dashboard app, a PayPal Live app) is where setup
+       actually goes wrong, and a paraphrase here would drift from the one
+       people are given everywhere else. */
+    if (app.guide && window.SiloIntegrationGuides) {
+      const steps = node('button', 'bcn-btn bcn-btn--ghost', 'Show me the steps');
+      steps.type = 'button';
+      steps.addEventListener('click', () => {
+        if (!window.SiloIntegrationGuides.open(app.guide)) {
+          setStatus('That guide could not be opened. ' + where + ' has it too.', 'warn', 8000);
+        }
+      });
+      row.append(steps);
     }
     const again = node('button', 'bcn-btn bcn-btn--ghost', 'Check again');
     again.type = 'button';
