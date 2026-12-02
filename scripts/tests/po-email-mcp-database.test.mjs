@@ -52,6 +52,7 @@
 //   PO_EMAIL_MUTATION=no-cc-claim     the claim does not hand the cc list over
 //   PO_EMAIL_MUTATION=no-recipients   the send record does not keep who it went to
 //   PO_EMAIL_MUTATION=app-says-who    the record trusts the application's recipient list
+//   PO_EMAIL_MUTATION=cap-recipients  the record caps to + cc at ten, losing one
 //   PO_EMAIL_MUTATION=cc-unclean      a cc list is stored however it was typed
 //   PO_EMAIL_MUTATION=browser-recipients  a browser may rewrite who an email went to
 //
@@ -356,7 +357,17 @@ if (MUT === 'no-recipients') cc = cc.replace('         sent_recipients = v_recip
 if (MUT === 'app-says-who') {
   // The record takes the "to" address alone and calls it the recipient list,
   // which is what a connection that quietly dropped the CCs would leave behind.
-  cc = cc.replace("array[v_e.to_email] || coalesce(v_e.cc_emails, '{}'::text[])", 'array[v_e.to_email]');
+  cc = cc.replace(`  select array[v_to] || coalesce(array_agg(a order by a), '{}'::text[])
+    into v_recipients
+    from unnest(public.po_email_clean_cc(coalesce(v_e.cc_emails, '{}'::text[]))) a
+   where a <> v_to;`, '  v_recipients := array[v_to];');
+}
+if (MUT === 'cap-recipients') {
+  cc = cc.replace(`  select array[v_to] || coalesce(array_agg(a order by a), '{}'::text[])
+    into v_recipients
+    from unnest(public.po_email_clean_cc(coalesce(v_e.cc_emails, '{}'::text[]))) a
+   where a <> v_to;`,
+    "  v_recipients := public.po_email_clean_cc(array[v_to] || coalesce(v_e.cc_emails, '{}'::text[]));");
 }
 if (MUT === 'cc-unclean') {
   cc = cc.replace(`create trigger po_vendor_emails_normalize_cc
@@ -804,6 +815,38 @@ await check('CC5 the send record keeps every address SILO handed over', async ()
   assert.deepEqual(again.j.recipients, ['ana@incotexco.test', 'chris@example.test', 'jay@example.test'],
     'a replay reports the same recipients');
   await db.exec('commit');
+});
+
+await check('CC5b ten copied and a factory makes eleven recipients, not ten', async () => {
+  // The cap is on the CC list. Eleven addresses through a ten-address cleaner
+  // would drop whichever sorted last -- here the factory itself.
+  await db.exec(`delete from po_vendor_emails where po_header_id = '${PO.other}'`);
+  await asBrowser(U.adminA);
+  const q = await db.query(
+    `insert into po_vendor_emails (company_entity_id, po_header_id, factory_id, to_email, cc_emails, subject, body, status)
+     values ($1, $2, $3, 'zz@incotexco.test',
+             array['a1@x.test','a2@x.test','a3@x.test','a4@x.test','a5@x.test',
+                   'a6@x.test','a7@x.test','a8@x.test','a9@x.test','b1@x.test'],
+             'A-1098', 'body', 'queued') returning id, cc_emails`,
+    [A, PO.other, FAC.a]);
+  const id = q.rows[0].id;
+  assert.equal(q.rows[0].cc_emails.length, 10, 'ten copied, which is the cap');
+  await db.exec('commit');
+
+  await db.exec('begin');
+  await asGrant(G.second);
+  const claimed = await one(`select public.silo_api_po_emails_to_send(10, 'cc-claim-2') j`);
+  const c = claimed.j.claimed.find((x) => x.draft_id === id);
+  assert.ok(c, 'the connection took it');
+  assert.equal(c.cc.length, 10, 'and was told to copy all ten');
+  const r = await one(`select public.silo_api_mark_po_email_sent('${id}', 'gmail-cc-11') j`);
+  assert.equal(r.j.recipients.length, 11, 'eleven recipients were recorded');
+  assert.equal(r.j.recipients[0], 'zz@incotexco.test', 'the factory leads the list and survives the cap');
+  await db.exec('commit');
+  const row = await one(`select sent_recipients from po_vendor_emails where id = '${id}'`);
+  assert.equal(row.sent_recipients.length, 11);
+  assert.ok(row.sent_recipients.includes('zz@incotexco.test'), 'the factory is in the record');
+  await db.exec(`delete from po_vendor_emails where id = '${id}'`);
 });
 
 await check('CC6 a browser edits the list and never the record of who got it', async () => {

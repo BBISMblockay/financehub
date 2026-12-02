@@ -467,6 +467,7 @@ declare
   v_why      text;
   v_rows     integer;
   v_recipients text[];
+  v_to       text;
 begin
   v_grant   := public.silo_api_po_email_grant();
   v_company := v_grant.company_entity_id;
@@ -508,7 +509,17 @@ begin
   -- WHO it went to is SILO's own list, never the application's word for it:
   -- the "to" address plus every cc a person put on the email. That is the
   -- list handed over, and the only list an application was allowed to use.
-  v_recipients := public.po_email_clean_cc(array[v_e.to_email] || coalesce(v_e.cc_emails, '{}'::text[]));
+  --
+  -- The factory's address leads it and is NOT passed back through the cleaner
+  -- with the rest: po_email_clean_cc caps a list at ten, which is the cap on
+  -- the CC list alone -- ten CCs plus a factory are eleven recipients, and
+  -- running the eleven through it would drop whichever sorted last, silently,
+  -- from the record of a send that really did go to all of them.
+  v_to := btrim(lower(coalesce(v_e.to_email, '')));
+  select array[v_to] || coalesce(array_agg(a order by a), '{}'::text[])
+    into v_recipients
+    from unnest(public.po_email_clean_cc(coalesce(v_e.cc_emails, '{}'::text[]))) a
+   where a <> v_to;
 
   update public.po_vendor_emails
      set status = 'sent',
