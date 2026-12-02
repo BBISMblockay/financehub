@@ -59,7 +59,12 @@ comment on function public.po_email_clean_cc(text[]) is
   'Normalises a purchase-order email cc list: trimmed, lower-cased, de-duplicated, sorted, addresses only, at most ten. Used by the factory default, the drafted email, the claim handed to an AI connection and the send record, so all four agree. 20261203010000.';
 
 revoke all on function public.po_email_clean_cc(text[]) from public, anon, silo_revoked;
-grant execute on function public.po_email_clean_cc(text[]) to authenticated, silo_integration;
+-- The BROWSER only. A connection never needs it: the two silo_api_* functions
+-- that use it are SECURITY DEFINER, so their bodies run with the owner's
+-- privileges -- and the integration role's EXECUTE list is the developer
+-- API's surface, which the drift check holds to the silo_api_* functions
+-- alone (20261203020000 revoked the grant this line used to make).
+grant execute on function public.po_email_clean_cc(text[]) to authenticated;
 
 -- A trigger does the cleaning, so a person can type "Bob@X.com, bob@x.com "
 -- in the browser and the row is still one clean address: the CHECK below is
