@@ -31,6 +31,7 @@
   <script src="avatar.js"></script>
   <script src="suite-nav.js"></script>
   <script src="silo-chrome.js"></script>
+  <script src="onboarding-status.js"></script>
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
 </head>
@@ -48,6 +49,16 @@
       </header>
 
       <div class="bcn-status" id="status" hidden></div>
+
+      <section class="bcn-card" id="guidedCard" hidden>
+        <div class="bcn-card-header"><span>Guided setup</span></div>
+        <div class="bcn-card-body">
+          <div class="sc-why" id="guidedBody"></div>
+          <div style="margin-top:12px">
+            <a class="bcn-btn bcn-btn--primary" id="guidedLink" href="/v2/onboarding.html">Walk me through it</a>
+          </div>
+        </div>
+      </section>
 
       <section class="bcn-card">
         <div class="bcn-card-header"><span>Getting started</span></div>
@@ -146,7 +157,7 @@
     catch (e) { return { ok: false, error: e?.message || String(e) }; }
   }
 
-  const [members, invites, shopify, qbo, syncs, settings, feedHealth] = await Promise.all([
+  const [members, invites, shopify, qbo, syncs, settings, entityMeta, myMembership, feedHealth] = await Promise.all([
     probe(async () => must(await db.from('entity_memberships').select('user_id').eq('entity_id', co.id)) || []),
     probe(async () => must(await db.rpc('list_org_invites')) || []),
     probe(async () => must(await q('shopify_connections', 'id, shop_domain, is_active')) || []),
@@ -156,6 +167,14 @@
                               .limit(50)) || []),
     probe(async () => must(await db.from('company_settings').select('business_timezone, default_currency')
                               .eq('company_entity_id', co.id).maybeSingle()) || null),
+    // The rollout flag for the guided setup pilot. The workspace's OWN DATA
+    // (entities.meta.onboarding_chat), read live rather than from the cached
+    // company object, so opting a workspace in needs no cache bump and no
+    // deploy. Absent, false, or a FAILED read all mean off: an entry point
+    // that fails open is an entry point nobody chose.
+    probe(async () => must(await db.from('entities').select('meta').eq('id', co.id).single())),
+    probe(async () => must(await db.from('entity_memberships').select('role')
+                              .eq('entity_id', co.id).eq('user_id', session.user.id).maybeSingle())),
     // The daily reconciler's own verdicts (20261103200000). Until this card
     // existed they lived in a GitHub Actions log, which is why a stalled Plaid
     // feed went eight days unnoticed with every sync reading green.
@@ -292,6 +311,26 @@
     document.getElementById('emptyBody').innerHTML = parts.join('</p><p style="margin:10px 0 0">');
     document.getElementById('emptyCard').hidden = false;
   }
+
+  // ── Guided setup, when this workspace is in the pilot ────────────────────
+  // Setup stays the ADMIN STATUS VIEW -- this adds a door, it does not replace
+  // the page or hide anything on it. Eligibility is judged by the same shared
+  // module the onboarding page uses, so the two can never disagree about who
+  // is offered it.
+  (function renderGuided() {
+    const S = window.SiloOnboardingStatus;
+    if (!S) return;
+    const gate = S.isEligible({
+      entity: entityMeta,
+      membershipRole: myMembership.ok ? (myMembership.value?.role || '') : '',
+    });
+    if (!gate.eligible) return;
+    document.getElementById('guidedBody').textContent =
+      'SILO can walk you through the rest in one conversation, with the real settings, '
+      + 'connection and invite controls beside it. This page stays here as the status view, '
+      + 'and nothing is ticked off that has not been verified.';
+    document.getElementById('guidedCard').hidden = false;
+  })();
 
   // ── Is your data arriving? ───────────────────────────────────────────────
   // Three states, and the difference between them is the whole point of the

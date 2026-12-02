@@ -1,0 +1,58 @@
+/* silo-conversation.css — SILO's chat look, as one stylesheet.
+ *
+ * The bubble layer is Ask SILO's (v2/silo-chat.html), lifted here under the
+ * SAME `ac-*` names and the same tokens so a conversation in SILO reads the
+ * same wherever it appears: a 26px round avatar, accent for SILO and the band
+ * colour for the person, a 12px bubble squared off at the speaker's corner,
+ * 13.5px/1.55 text, and the three bouncing dots while SILO is working.
+ *
+ * silo-chat.html still carries its own copy inline. It is a live, heavily
+ * used page and a draft pilot is no reason to restyle it, so this file is
+ * deliberately additive: whoever next works on Ask SILO can delete that block
+ * and link this instead, and the two pages stay identical either way.
+ *
+ * Tokens only — no new CSS variables. Anything page-specific (an action panel,
+ * a progress list) belongs in the page, not here.
+ */
+
+/* The chat fills the column and scrolls inside itself, so the composer stays
+   put instead of sliding off the bottom of a long conversation. .silo-main is
+   already a flex column, which is what makes `flex:1` here mean "the rest". */
+.ac-content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 18px 18px; }
+.ac-card { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ac-log { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+
+.ac-msg { display: flex; gap: 10px; max-width: 760px; }
+.ac-msg--user { align-self: flex-end; flex-direction: row-reverse; }
+.ac-msg--assistant { align-self: flex-start; max-width: min(1100px, 100%); }
+.ac-avatar {
+  width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--bcn-mono); font-size: 10px; font-weight: 700;
+}
+.ac-msg--user .ac-avatar { background: var(--bcn-band); color: var(--bcn-band-ink); }
+.ac-msg--assistant .ac-avatar { background: var(--bcn-accent); color: #fff; }
+.ac-bubble {
+  padding: 10px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.55;
+  white-space: pre-wrap; word-break: break-word;
+}
+.ac-msg--user .ac-bubble { background: var(--bcn-band); color: var(--bcn-band-ink); border-top-right-radius: 3px; }
+.ac-msg--assistant .ac-bubble { background: var(--bcn-sunken); color: var(--bcn-ink); border-top-left-radius: 3px; }
+.ac-msg--error .ac-bubble { background: color-mix(in oklab, var(--bcn-neg) 12%, var(--bcn-surface)); color: var(--bcn-neg); }
+
+/* SILO is working. Three dots say "wait" without a number that would have to
+   be invented; a real wait (a sync running) also gets its own sentence. */
+.ac-typing { display: flex; gap: 4px; padding: 4px 0; }
+.ac-typing span {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--bcn-ink-3);
+  animation: ac-bounce 1.1s infinite ease-in-out;
+}
+.ac-typing span:nth-child(2) { animation-delay: .15s; }
+.ac-typing span:nth-child(3) { animation-delay: .3s; }
+@keyframes ac-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .5 } 30% { transform: translateY(-4px); opacity: 1 } }
+
+/* The composer rail. Ask SILO puts a textarea and Send here; a deterministic
+   conversation puts the answers themselves here, which is the same place the
+   person is already looking for the thing they do next. */
+.ac-inputbar { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--bcn-border); flex-shrink: 0; flex-wrap: wrap; }
+.ac-inputbar:empty { display: none; }
