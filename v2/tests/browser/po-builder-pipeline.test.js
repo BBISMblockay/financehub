@@ -173,64 +173,36 @@ const status = (page) => page.$eval('#poStatus', (el) => el.textContent);
       R.has(trkSaid, `"${RESTOCK}" added to the Pipeline — 56 expected units across 3 size lines`);
     });
     await page.close();
-    // ── 5. the PDF button downloads THE document, from po-document ─────────
-    // There is one renderer: the file the factory is emailed and the file this
-    // button saves are the same bytes, built by supabase/functions/po-document.
-    // The page must therefore ASK that function, with the person's own token,
-    // and must not rebuild a template of its own (Blake, 2026-12-01: "why not
-    // like other pdfs in po builder").
+    // ── 5. the PDF button prints THIS page's own sheet ─────────────────────
+    // The purchase order people print is built here, by buildVendorPdfHtml,
+    // and opened in a print window. That document is the REFERENCE: the PDF
+    // the factory email attaches is rendered to match it (Blake, 2026-12-02:
+    // "never asked you to change po builder pdf only match mcp to the po
+    // builder pdf"). So this page must keep building it itself, and must not
+    // go and ask a service for one.
     page = await suite.open('/v2/po-builder.html?po_id=po-496', tables(), {
       ready: READY,
       dialogAction: 'accept',
-      edge: { 'po-document': { status: 200, blob: '%PDF-1.7 fake', contentType: 'application/pdf' } },
+      edge: { 'po-document': { status: 200, body: {} } },
     });
-    const popped = page.waitForEvent('popup', { timeout: 8000 });
+    const printed = page.waitForEvent('popup', { timeout: 8000 });
     await page.click('#btnGeneratePdf');
-    await page.waitForFunction(() => (window.__EDGE_CALLS__ || []).length > 0, null, { timeout: 8000 });
-    const pdfCall = (await page.evaluate(() => window.__EDGE_CALLS__))[0];
-    const opened = await popped.catch(() => null);
-    // The tab is opened blank on the click (a tab opened after the awaits is
-    // what a pop-up blocker refuses) and pointed at the file once it is
-    // built, so its URL becomes a blob: one a moment later.
-    let openedUrl = (opened && opened.url()) || '';
-    for (let i = 0; i < 40 && !/^blob:/.test(openedUrl); i += 1) {
-      await page.waitForTimeout(100);
-      openedUrl = (opened && opened.url()) || '';
-    }
-    R.test('the PDF OPENS, so the print dialog is still there to switch orientation', () => {
-      R.ok('a tab was opened with the document', !!opened, 'nothing opened');
-      R.ok('and it is the file just built', /^blob:/.test(openedUrl), openedUrl);
-    });
-    if (opened) await opened.close();
-    R.test('the PDF button asks po-document for THIS PO, with the caller\'s own session', () => {
-      R.eq(pdfCall.name, 'po-document');
-      R.has(pdfCall.url, 'po=po-496');
-      R.eq(pdfCall.headers.authorization, 'Bearer fake-access-token',
-        'RLS decides what the PDF may contain, so it must carry the person\'s token');
-      R.eq(pdfCall.headers.apikey, 'fake-anon-key', 'the Data API refuses a mismatched key pair');
-    });
-    const noTemplate = await page.evaluate(() => typeof window.buildVendorPdfHtml);
-    R.test('and the page carries no PDF template of its own', () => {
-      R.eq(noTemplate, 'undefined');
-    });
-    await page.close();
+    const win = await printed.catch(() => null);
+    const body = win ? await win.evaluate(() => document.body.innerText).catch(() => '') : '';
+    const asked = await page.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.name));
 
-    // A failure must say so, not save an empty file.
-    page = await suite.open('/v2/po-builder.html?po_id=po-496', tables(), {
-      ready: READY,
-      dialogAction: 'accept',
-      edge: { 'po-document': { status: 500, body: { message: 'This function cannot reach the database.' } } },
+    R.test('the button opens a print window holding the sheet this page built', () => {
+      R.ok('a window was opened', !!win, 'nothing opened');
+      R.has(body, 'Purchase Order');
+      R.has(body, 'Incotexco-496');
+      R.has(body, MEN);
+      R.has(body, YOUTH);
+      R.has(body, '875');            // 325 + 550, the PO's own total units
     });
-    await page.click('#btnGeneratePdf');
-    await page.waitForFunction(() => (window.__EDGE_CALLS__ || []).length > 0, null, { timeout: 8000 });
-    await page.waitForTimeout(400);
-    const saidSo = page.__dialogs.join(' | ');
-    const btnBack = await page.$eval('#btnGeneratePdf', (el) => ({ text: el.textContent, off: el.disabled }));
-    R.test('a refused build is reported, and the button comes back', () => {
-      R.has(saidSo, 'This function cannot reach the database.');
-      R.eq(btnBack.off, false);
-      R.ok('the button is not stuck on "Building…"', !/Building/.test(btnBack.text), btnBack.text);
+    R.test('and asks no service for a document', () => {
+      R.eq(asked, [], 'edge functions called by the PDF button');
     });
+    if (win) await win.close();
     await page.close();
 
   } catch (e) {
