@@ -21,7 +21,10 @@ export function observedJourney(row,record) {
   if(!Number.isFinite(created)||visits.some(v=>!Number.isFinite(Date.parse(v.occurredAt))||Date.parse(v.occurredAt)>created))return unavailable('Invalid chronology');
   let unknown=0,direct=0,internal=0;
   const touches=visits.filter(v=>Date.parse(v.occurredAt)>=created-row.window_days*DAY).flatMap(v=>{
-    const c=classify(v,{ownHosts:record.evidence.own_hosts||[]});
+    // `__classified` is the decoded journey's own cached classification -- `classify()` run once
+    // per distinct visit combination rather than once per visit. It is the SAME call: the payload
+    // test runs classify() per visit and asserts every channel and reason matches.
+    const c=v.__classified||classify(v,{ownHosts:record.evidence.own_hosts||[]});
     // Use only classifications recorded by the published allocation. Do not join
     // a current campaign catalog to historical evidence or guess missing labels.
     const channel=v.id===a.visit_id?a.channel:v.id===a.introduced_visit_id?a.introduced_channel:c.channel;
@@ -114,48 +117,147 @@ export function analyzeJourneys(report,records,settings={}) {
   return {paths,roles:[...roles.values()],eligible,total:seen.size,exclusions:[...exclusions].map(([reason,count])=>({reason,count})),journeys,models};
 }
 
-// The rollup reads one field of the order, three of the journey and seven of each visit. The
-// stored evidence carries Shopify's whole order object, and `firstVisit` and `lastVisit` repeat
-// two visits that `moments.nodes` already holds. PostgREST projects top-level keys only, so the
-// shape is built in SQL through the reporting engine instead: the visits are the
-// first/nodes/last union deduped by id, keeping the LAST copy of a repeated id, which is what
-// journeyVisits()'s Map.set() keeps when two copies of a visit disagree -- and a moment that is not a CustomerVisit is dropped here rather than there. A
-// 30-day store's journeys go from 35MB to 24MB with no visit and no field the model reads left
-// behind, and 500 orders a request instead of 200 turns ~104 round trips into ~42.
-const VISIT_FIELDS=['id','occurredAt','source','sourceType','referrerUrl','landingPage','utmParameters'];
-const visitObject=alias=>`jsonb_build_object(${VISIT_FIELDS.map(f=>`'${f}',${alias}->'${f}'`).join(',')})`;
-export const journeyQuery=(companyId,connectionId,ids)=>`select e.company_entity_id, e.connection_id, e.order_id, e.fetched_at,
- jsonb_build_object('id',o->'id','name',o->'name','createdAt',o->'createdAt','customerJourneySummary',
-  case when jsonb_typeof(cjs)<>'object' then cjs else jsonb_build_object('ready',cjs->'ready',
-   'moments',jsonb_build_object('pageInfo',cjs->'moments'->'pageInfo','nodes',
-    (select jsonb_agg(visit order by seen) from (
-      select distinct on (n->>'id') ${visitObject('n')} as visit, seen
-      from jsonb_array_elements(visits) with ordinality t(n,seen)
-      where n->>'id' is not null and (n->>'__typename' is null or n->>'__typename'='CustomerVisit')
-      order by n->>'id', seen desc) deduped))) end) as order_evidence,
- case when jsonb_typeof(e.evidence->'own_hosts')='array' then e.evidence->'own_hosts' else '[]'::jsonb end as own_hosts
- from public.shopify_attribution_orders e
- cross join lateral (select e.evidence->'order' as o) ord
- cross join lateral (select o->'customerJourneySummary' as cjs) journey
- cross join lateral (select (case when jsonb_typeof(cjs->'firstVisit')='object' then jsonb_build_array(cjs->'firstVisit') else '[]'::jsonb end)
+// What the rollup actually reads, and why the journey read is encoded rather than projected.
+//
+// `observedJourney()` below reads, per VISIT, only what `classify()` reads -- `source`,
+// `sourceType`, `utmParameters.source`, `utmParameters.medium` and the HOST of `referrerUrl` --
+// plus the visit's `id` and `occurredAt` for identity and chronology. It never reads
+// `landingPage`, a campaign, a term or anything else; those belong to the drilldown, which reads
+// one order's whole evidence on demand. Shipping Shopify's visit objects therefore sent about
+// four times more bytes than the page can use: measured on production 2026-12-02, seven days of
+// Baseballism Online came to 35,861 orders and 230,328 visits at 1,910 bytes an order --
+// **65.3 MB in 72 requests**, which is the "Matching journeys and ad spend…" wait.
+//
+// Two things make that small. First, only the fields above are sent, with `referrerUrl` cut to
+// its scheme and authority (`new URL(...).hostname`, which is all `domain()` keeps, is unchanged
+// by that cut) and the times sent as epoch milliseconds. Second, those five fields repeat
+// enormously: the same 230,328 visits hold **352 distinct combinations**, so the request sends
+// each combination ONCE in a dictionary and each visit refers to it by index. `own_hosts` is
+// dictionary-encoded the same way. 81 KB of dictionaries replaced 11.4 MB of repeated strings.
+//
+// The payload is one row, not one row per order, so a request carries thousands of orders
+// instead of the reporting engine's 1000-row page: seven days is ~18 requests of ~400 KB.
+//
+// THE RISK THIS CARRIES, and the guard. If `classify()` ever starts reading a sixth field, this
+// request would stop sending it and every channel it decides would quietly change. So
+// `scripts/tests/silo-attribution-journey-payload.test.mjs` calls `classify()` through a Proxy
+// that records every property read and fails if it reads anything outside CLASSIFY_FIELDS, and
+// `decodeJourneys()` caches one classification per (combination, own_hosts) pair, which the same
+// test checks against `classify()` run per visit. Add a field to `classify()` and the test names
+// it.
+// TIMES ARE SENT VERBATIM, on purpose. An earlier version of this sent them as epoch
+// milliseconds -- `(n->>'occurredAt')::timestamptz` -- which is smaller and was wrong twice over:
+// a single stored visit whose `occurredAt` is not a date makes PostgreSQL reject the WHOLE
+// 2,000-order request, so one bad row in years of evidence would stop the page loading, where
+// `observedJourney()` marks that one order 'Invalid chronology' and reports the rest; and a
+// MISSING date came back as null and decoded to 1970-01-01, which passes the chronology check
+// instead of failing it. The stored value is passed through untouched, so `Date.parse()` in the
+// page decides exactly what it decided when the whole blob was sent.
+const CLASSIFY_FIELDS=['source','sourceType','utmParameters'];
+// Shopify's visit ids are `gid://shopify/CustomerVisit/<digits>`: 41 bytes to say 13, repeated
+// 231,579 times. The shared prefix is sent ONCE as `visit_id_prefix` and each id as the rest,
+// and only when EVERY id in the answer starts with it -- otherwise the prefix is empty and the
+// ids go whole. So the decode is `prefix + rest` with nothing to guess, and every id comparison
+// and the localeCompare tie-break in journeyVisits() still see the string Shopify sent.
+const VISIT_ID_PREFIX='gid://shopify/CustomerVisit/';
+const COMBINATION=`jsonb_build_array(n->'source', n->'sourceType', n->'utmParameters'->'source', n->'utmParameters'->'medium',
+   to_jsonb(substring(n->>'referrerUrl' from '^[a-zA-Z]+://[^/?#]+')))`;
+
+export const journeyQuery=(companyId,connectionId,ids)=>`with wanted as materialized (select x as order_id from unnest(array[${ids.map(id=>`'${id}'`).join(',')}]::text[]) x),
+ev as materialized (
+ select e.order_id, e.fetched_at, e.evidence->'order' as o, e.evidence->'order'->'customerJourneySummary' as cjs,
+  case when jsonb_typeof(e.evidence->'own_hosts')='array' then e.evidence->'own_hosts' else '[]'::jsonb end as hosts
+ from public.shopify_attribution_orders e join wanted w on w.order_id=e.order_id
+ where e.company_entity_id='${companyId}'::uuid and e.connection_id='${connectionId}'::uuid),
+touched as (
+ select ev.*, (case when jsonb_typeof(cjs->'firstVisit')='object' then jsonb_build_array(cjs->'firstVisit') else '[]'::jsonb end)
   || (case when jsonb_typeof(cjs->'moments'->'nodes')='array' then cjs->'moments'->'nodes' else '[]'::jsonb end)
-  || (case when jsonb_typeof(cjs->'lastVisit')='object' then jsonb_build_array(cjs->'lastVisit') else '[]'::jsonb end) as visits) touched
- where e.company_entity_id='${companyId}'::uuid and e.connection_id='${connectionId}'::uuid and e.order_id in (${ids.map(id=>`'${id}'`).join(',')})`;
+  || (case when jsonb_typeof(cjs->'lastVisit')='object' then jsonb_build_array(cjs->'lastVisit') else '[]'::jsonb end) as arr
+ from ev),
+-- The first/nodes/last union deduped by visit id, keeping the LAST copy of a repeated id, which
+-- is what journeyVisits()'s Map.set() keeps when two copies of one visit disagree. A moment that
+-- is not a CustomerVisit is dropped here rather than there.
+visit as (
+ select distinct on (touched.order_id, n->>'id') touched.order_id, seen, n->>'id' as vid,
+  n->'occurredAt' as at, ${COMBINATION} as combination
+ from touched cross join lateral jsonb_array_elements(touched.arr) with ordinality t(n,seen)
+ where n->>'id' is not null and (n->>'__typename' is null or n->>'__typename'='CustomerVisit')
+ order by touched.order_id, n->>'id', seen desc),
+prefix as (select case when count(*)>0 and count(*)=count(*) filter (where vid like '${VISIT_ID_PREFIX}%')
+ then '${VISIT_ID_PREFIX}' else '' end as p from visit),
+combinations as (select combination, (row_number() over (order by combination::text))-1 as idx from (select distinct combination from visit) d),
+hostsets as (select hosts, (row_number() over (order by hosts::text))-1 as idx from (select distinct hosts from ev) d),
+packed as (
+ select visit.order_id, jsonb_agg(jsonb_build_array(substring(visit.vid from length(prefix.p)+1),visit.at,c.idx) order by visit.seen) as visits
+ from visit cross join prefix join combinations c on c.combination::text=visit.combination::text group by visit.order_id)
+select
+ (select p from prefix) as visit_id_prefix,
+ (select coalesce(jsonb_agg(combination order by idx),'[]'::jsonb) from combinations) as combinations,
+ (select coalesce(jsonb_agg(hosts order by idx),'[]'::jsonb) from hostsets) as hostsets,
+ (select coalesce(jsonb_agg(jsonb_build_array(
+   ev.order_id, to_jsonb(ev.fetched_at), ev.o->'id', ev.o->'createdAt', to_jsonb(h.idx),
+   case when jsonb_typeof(ev.cjs)<>'object' then ev.cjs
+        else jsonb_build_array(ev.cjs->'ready', ev.cjs->'moments'->'pageInfo', coalesce(packed.visits,'[]'::jsonb)) end
+  ) order by ev.order_id),'[]'::jsonb) from ev left join packed on packed.order_id=ev.order_id join hostsets h on h.hosts::text=ev.hosts::text) as orders`;
+
+// The decode, and the one classification cache. Every field the rollup reads is rebuilt here;
+// nothing is inferred and no id is reconstructed from the order's own key, so the identity
+// checks in observedJourney() still have something to check.
+export function decodeJourneys(payload,companyId,connectionId,classifier=classifyVisit) {
+  const combinations=payload?.combinations,hostsets=payload?.hostsets,orders=payload?.orders;
+  if(!Array.isArray(combinations)||!Array.isArray(hostsets)||!Array.isArray(orders))throw Error('Unexpected journey response');
+  if(combinations.some(c=>!Array.isArray(c)||c.length!==5)||hostsets.some(h=>!Array.isArray(h)))throw Error('Unexpected journey response');
+  const visitOf=combinations.map(([source,sourceType,utmSource,utmMedium,referrerUrl])=>({source,sourceType,utmParameters:{source:utmSource,medium:utmMedium},referrerUrl}));
+  const cache=new Map();
+  const classified=(combination,hosts)=>{
+    const key=combination+'|'+hosts;
+    if(!cache.has(key)){
+      const visit=visitOf[combination],hostList=hostsets[hosts];
+      if(!visit||!hostList)throw Error('Unexpected journey response');
+      cache.set(key,classifier(visit,hostList));
+    }
+    return cache.get(key);
+  };
+  const prefix=typeof payload.visit_id_prefix==='string'?payload.visit_id_prefix:'';
+
+  return orders.map(entry=>{
+    if(!Array.isArray(entry)||entry.length!==6)throw Error('Unexpected journey response');
+    const [orderId,fetchedAt,orderGid,createdAt,hosts,summary]=entry;
+    const ownHosts=hostsets[hosts];
+    if(!ownHosts)throw Error('Unexpected journey response');
+    const journey=Array.isArray(summary)?{
+      ready:summary[0],
+      moments:{pageInfo:summary[1],nodes:(summary[2]||[]).map(([id,at,combination])=>{
+        const v={id:prefix+id,occurredAt:at,...visitOf[combination]};
+        // The classification travels with the visit, computed once per combination instead of
+        // once per visit: 352 calls where there were 230,328, which is ~1s of the main thread
+        // back on a seven-day report.
+        Object.defineProperty(v,'__classified',{value:classified(combination,hosts),enumerable:false});
+        return v;
+      })},
+    }:summary??null;
+    return {company_entity_id:companyId,connection_id:connectionId,order_id:orderId,fetched_at:fetchedAt,
+      evidence:{order:{id:orderGid,createdAt:createdAt,customerJourneySummary:journey},own_hosts:ownHosts}};
+  });
+}
+const classifyVisit=(visit,ownHosts)=>classify(visit,{ownHosts});
 
 export async function loadJourneyRecords(db,companyId,connectionId,orders) {
   if(![companyId,connectionId].every(v=>/^[0-9a-f-]{36}$/i.test(v)))throw Error('Invalid journey scope');
   const batches=[];
-  for(let i=0;i<orders.length;i+=500)batches.push(orders.slice(i,i+500).map(o=>String(o.order_id)));
+  // One row of output, so the engine's 1000-row page is no longer the batch size. The id list is
+  // what bounds a request now: 2,000 ids is a ~26 KB statement and a ~400 KB answer.
+  for(let i=0;i<orders.length;i+=2000)batches.push(orders.slice(i,i+2000).map(o=>String(o.order_id)));
   const fetchBatch=async ids=>{
     if(!ids.every(id=>/^[0-9]+$/.test(id)))throw Error('Unexpected order identifier');
     const wanted=new Set(ids);
     const {data,error}=await db.rpc('chat_run_readonly_query',{query:journeyQuery(companyId,connectionId,ids),p_offset:0});
-    if(error)throw error;if(!Array.isArray(data))throw Error('Unexpected journey response');
-    // The reporting engine pages at 1000 rows; a batch asks for fewer orders than that, so a
-    // response at the cap would be a silently truncated page rather than an answer.
-    if(data.length>ids.length)throw Error('Unexpected journey response');
-    if(data.some(r=>!wanted.has(r.order_id)||r.company_entity_id!==companyId||r.connection_id!==connectionId))throw Error('Journey scope mismatch');
-    return data.map(({order_evidence,own_hosts,...rest})=>({...rest,evidence:{order:order_evidence,own_hosts:own_hosts||[]}}));
+    if(error)throw error;
+    if(!Array.isArray(data)||data.length!==1)throw Error('Unexpected journey response');
+    const records=decodeJourneys(data[0],companyId,connectionId);
+    if(records.length>ids.length)throw Error('Unexpected journey response');
+    if(records.some(r=>!wanted.has(r.order_id)))throw Error('Journey scope mismatch');
+    return records;
   };
   const records=[];
   for(let i=0;i<batches.length;i+=6){

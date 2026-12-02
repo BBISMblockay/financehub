@@ -118,11 +118,11 @@ if(report){
  // with the same classification, as the whole stored blob. Visits repeated as firstVisit and
  // lastVisit collapse, a moment that is not a CustomerVisit is dropped in SQL instead of in the
  // page, and no field classify() reads is left behind.
- const {journeyQuery}=await import('../../v2/silo-attribution-overview.js');
+ const {journeyQuery,decodeJourneys}=await import('../../v2/silo-attribution-overview.js');
  const {journeyVisits,classify}=await import('../../v2/silo-attribution-model.js');
  const visit=(n,extra={})=>({id:'gid://shopify/CustomerVisit/'+n,occurredAt:`2026-09-0${n}T10:00:00Z`,source:'https://facebook.com/',sourceType:null,referrerUrl:'https://facebook.com/',landingPage:'https://shop.test/products/cap',utmParameters:{source:'facebook',medium:'paid',campaign:'fall',content:'ad-1',term:''},__typename:'CustomerVisit',...extra});
  // Visit 5 classifies from its referrer alone and visit 6 from its sourceType, so a field
- // dropped from the projection changes a channel rather than nothing.
+ // dropped from the request changes a channel rather than nothing.
  const nodes=[visit(1),visit(2),visit(3,{__typename:'CustomerPageView'}),{occurredAt:'2026-09-04T10:00:00Z'},
   visit(5,{source:'',referrerUrl:'https://l.facebook.com/',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}}),
   visit(6,{source:'',referrerUrl:'',sourceType:'SEO',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}})];
@@ -135,21 +135,66 @@ if(report){
  const orderId=(await db.query('select order_id from shopify_attribution_orders limit 1')).rows[0].order_id;
  await db.query('update shopify_attribution_orders set evidence=$1::jsonb where order_id=$2',[JSON.stringify({order,own_hosts:['shop.test']}),orderId]);
  await db.exec('reset role; set role authenticated');await db.query("select set_config('test.company',$1,false)",[co]);
- const projected=(await db.query(journeyQuery(co,conn,[orderId]))).rows;
- assert.equal(projected.length,1,'the projection must return the order');
- const shape=o=>journeyVisits(o).map(v=>({id:v.id,at:v.occurredAt,landing:v.landingPage,...classify(v,{ownHosts:['shop.test']})}));
- assert.deepEqual(shape(projected[0].order_evidence),shape(order),'the projected journey must classify identically to the whole blob');
- assert.equal(shape(projected[0].order_evidence).length,4,'four visits survive: a repeat, a non-visit moment and a moment without an id are dropped');
+ // The request now sends dictionaries plus one compact entry per order, in ONE row, so the SQL
+ // and the page's decoder are two halves of one thing and are tested as one: the decoded journey
+ // must classify identically to the whole stored blob, visit for visit.
+ const answer=(await db.query(journeyQuery(co,conn,[orderId]))).rows;
+ assert.equal(answer.length,1,'dictionaries and orders arrive as one row');
+ const decoded=decodeJourneys(answer[0],co,conn);
+ assert.equal(decoded.length,1,'the request must return the order');
+ // channel and reason are what the rollup reads from classify(); its campaign/content/term
+ // outputs come from UTM fields this request deliberately does not send and nothing here uses.
+ const shape=o=>journeyVisits(o).map(v=>{const c=classify(v,{ownHosts:['shop.test']});return {id:v.id,at:Date.parse(v.occurredAt),channel:c.channel,reason:c.reason};});
+ assert.deepEqual(shape(decoded[0].evidence.order),shape(order),'the decoded journey must classify identically to the whole blob');
+ assert.equal(shape(decoded[0].evidence.order).length,4,'four visits survive: a repeat, a non-visit moment and a moment without an id are dropped');
  // Visit 1 keeps the nodes copy (Meta Ads, not the stale google firstVisit) and visit 2 keeps the
- // lastVisit copy (Redo SMS, not the nodes copy), in both the projection and the whole blob.
- assert.deepEqual(shape(projected[0].order_evidence).map(v=>v.channel),['Meta Ads','Redo SMS','Meta Social — Unspecified','Organic Search']);
+ // lastVisit copy (Redo SMS, not the nodes copy), in both the decoded journey and the whole blob.
+ assert.deepEqual(shape(decoded[0].evidence.order).map(v=>v.channel),['Meta Ads','Redo SMS','Meta Social — Unspecified','Organic Search']);
+ // And the cached classification the decoder attaches is that same call.
+ for(const v of decoded[0].evidence.order.customerJourneySummary.moments.nodes){
+  const direct=classify(v,{ownHosts:['shop.test']});
+  assert.equal(v.__classified.channel,direct.channel,`cached channel for ${v.id}`);
+  assert.equal(v.__classified.reason,direct.reason,`cached reason for ${v.id}`);
+ }
+ assert.equal(answer[0].visit_id_prefix,'gid://shopify/CustomerVisit/','the shared id prefix is sent once, not 231,579 times');
  // Deduped in SQL, not left to the page: the repeats are what made this payload worth trimming.
- assert.equal(projected[0].order_evidence.customerJourneySummary.moments.nodes.length,4,'the visits must already be deduped in SQL');
- assert.equal(projected[0].order_evidence.customerJourneySummary.ready,true);
- assert.equal(projected[0].order_evidence.customerJourneySummary.moments.pageInfo.hasNextPage,false);
- assert.deepEqual(projected[0].own_hosts,['shop.test']);
- const text=JSON.stringify(projected[0].order_evidence);
- for(const dropped of ['sourceName','__typename','firstVisit','lastVisit'])assert.ok(!text.includes(dropped),`${dropped} is not read by the rollup and must not be sent`);
+ assert.equal(decoded[0].evidence.order.customerJourneySummary.moments.nodes.length,4,'the visits must already be deduped in SQL');
+ assert.equal(decoded[0].evidence.order.customerJourneySummary.ready,true);
+ assert.equal(decoded[0].evidence.order.customerJourneySummary.moments.pageInfo.hasNextPage,false);
+ assert.deepEqual(decoded[0].evidence.own_hosts,['shop.test']);
+ assert.equal(decoded[0].evidence.order.id,'gid://shopify/Order/1','the order gid is sent, not rebuilt from its key, so the identity check still checks something');
+ // The five fields classify() reads, sent ONCE per distinct combination. Six visits of this one
+ // order hold four surviving visits, which happen to differ from each other in every field.
+ assert.ok(Array.isArray(answer[0].combinations)&&answer[0].combinations.length===4,'one dictionary entry per distinct combination, and these four visits differ in all four');
+ assert.ok(answer[0].combinations.every(c=>c.length===5));
+ assert.deepEqual(answer[0].hostsets,[['shop.test']]);
+ const text=JSON.stringify(answer[0]);
+ for(const dropped of ['sourceName','__typename','firstVisit','lastVisit','landingPage','products/cap','fall','ad-1'])
+  assert.ok(!text.includes(dropped),`${dropped} is not read by the rollup and must not be sent`);
+ // A stored date PostgreSQL cannot parse must not reject the request. Casting these in SQL did,
+ // and one such visit in years of evidence would have stopped the page loading entirely -- which
+ // is only provable against a real server, so it is proved here: the request still answers, the
+ // value comes back exactly as stored, and the page's own per-order chronology check excludes
+ // that order alone.
+ await db.exec('reset role; set role service_role');
+ await db.query(`update shopify_attribution_orders set evidence=jsonb_set(evidence,'{order,customerJourneySummary,moments,nodes,0,occurredAt}','"not a date"'::jsonb) where order_id=$1`,[orderId]);
+ await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
+ const withBadDate=(await db.query(journeyQuery(co,conn,[orderId]))).rows;
+ assert.equal(withBadDate.length,1,'an unparseable stored date must not reject the request');
+ const badDecoded=decodeJourneys(withBadDate[0],co,conn);
+ assert.ok(badDecoded[0].evidence.order.customerJourneySummary.moments.nodes.some(v=>v.occurredAt==='not a date'),'the stored value must arrive exactly as stored');
+ // Date.parse() of that value is what decides, exactly as it did when the whole blob was sent;
+ // the per-order 'Invalid chronology' exclusion it produces is proved in the unit suite.
+ assert.ok(Number.isNaN(Date.parse(badDecoded[0].evidence.order.customerJourneySummary.moments.nodes.find(v=>v.occurredAt==='not a date').occurredAt)));
+ // And a date that is simply absent must stay absent rather than becoming an epoch.
+ await db.exec('reset role; set role service_role');
+ await db.query(`update shopify_attribution_orders set evidence=jsonb_set(evidence#-'{order,customerJourneySummary,moments,nodes,0,occurredAt}','{order,createdAt}','null'::jsonb) where order_id=$1`,[orderId]);
+ await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
+ const missing=decodeJourneys((await db.query(journeyQuery(co,conn,[orderId]))).rows[0],co,conn);
+ assert.equal(missing[0].evidence.order.createdAt,null,'a null createdAt must stay null, not 1970');
+ assert.equal(missing[0].evidence.order.customerJourneySummary.moments.nodes[0].occurredAt,null,'a missing occurredAt must stay null, not 1970');
+ // The referrer is cut to its origin, which is all domain() keeps.
+ assert.ok(text.includes('https://l.facebook.com')&&!text.includes('https://l.facebook.com/'),'the referrer must arrive cut to its origin');
 }
 if(report&&discounts){
  // Codes ride along on the evidence the journey fetch already stores, so the view must report
@@ -315,7 +360,16 @@ await db.query("select set_config('test.company',$1,false)",[other]);
 assert.equal((await db.query('select * from shopify_attribution_days')).rows.length,0);
 assert.equal((await db.query('select * from shopify_attribution_orders')).rows.length,0);
 // The journey read goes through the reporting engine now, so prove that path is RLS-bounded too.
-if(report){const {journeyQuery}=await import('../../v2/silo-attribution-overview.js');assert.equal((await db.query(journeyQuery(co,conn,['1','2']))).rows.length,0,'another company must read no journeys');}
+if(report){
+ const {journeyQuery,decodeJourneys}=await import('../../v2/silo-attribution-overview.js');
+ // The answer is always ONE row of dictionaries and orders, so "read nothing" is an empty
+ // `orders` array rather than no row -- and the decoder must turn that into no records, not an
+ // error, because a period whose orders another tenant cannot see must read as absent evidence.
+ const blocked=(await db.query(journeyQuery(co,conn,['1','2']))).rows;
+ assert.equal(blocked.length,1);
+ assert.deepEqual(blocked[0].orders,[],'another company must read no journeys');
+ assert.deepEqual(decodeJourneys(blocked[0],co,conn),[]);
+}
 if(report)assert.equal((await db.query('select * from silo_attribution_ledger_v')).rows.length,0);
 await db.exec('reset role; set role anon');await assert.rejects(db.query('select * from shopify_attribution_days'),/permission denied/);
 await db.close();console.log('Attribution DB: atomic replacement, stale writes, RLS and grants passed');
