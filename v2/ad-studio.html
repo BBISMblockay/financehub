@@ -506,7 +506,7 @@
           <button type="button" class="as-btn-dark" id="btnIdeaFromAd">Add to idea bank</button>
           ${ask ? `<a class="bcn-btn" href="${esc('/v2/silo-chat.html?q=' + encodeURIComponent(ask))}">Draft variations with Ask SILO</a>` : ''}
           ${preview ? `<a class="bcn-btn bcn-btn--ghost" href="${esc(preview)}" target="_blank" rel="noopener">Preview on Meta</a>` : ''}
-          <a class="bcn-btn bcn-btn--ghost" href="/v2/marketing-explorer.html?ad=${encodeURIComponent(a.ad_id)}" title="This ad's spend, revenue and ROAS by day, beside the other ads in its ad set">See results in Explorer</a>
+          <a class="bcn-btn bcn-btn--ghost" href="/v2/marketing-overview.html?tab=campaigns&ad=${encodeURIComponent(a.ad_id)}" title="This ad's spend, revenue and ROAS by day, beside the other ads in its ad set">See results in Marketing</a>
         </div>
       </div>`;
   }

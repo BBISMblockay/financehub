@@ -2,7 +2,7 @@
    message -- to a launch, and showing which launches it is already linked to.
 
    This lived inside /v2/marketing-overview.html. It moved here unchanged in
-   behaviour so /v2/marketing-explorer.html can offer the same thing on the
+   behaviour so the Campaigns drill can offer the same thing on the
    same rows: two pages that list the same ads must not disagree about whether
    an ad belongs to a launch, or about where you go to say so.
 

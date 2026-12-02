@@ -1,5 +1,6 @@
-/* Marketing Explorer: an ad's name links to Meta's preview whether or not the
- * creative has a thumbnail.
+/* The Campaigns drill: an ad's name links to Meta's preview whether or not the
+ * creative has a thumbnail. (This was /v2/marketing-explorer.html's own test
+ * until 2026-12-01; the code it reads is now marketing-explorer-panel.js.)
  *
  * Review cycle 1 of #762 found the anchor only inside the thumbnail branch, so
  * an ad with a preview and no thumbnail (older and deleted formats often have
@@ -14,11 +15,11 @@ const { createReporter } = require('../lib/assert');
 const { REPO_ROOT } = require('../lib/load');
 
 const r = createReporter('marketing-explorer-preview');
-const html = fs.readFileSync(path.join(REPO_ROOT, 'v2', 'marketing-explorer.html'), 'utf8');
+const html = fs.readFileSync(path.join(REPO_ROOT, 'v2', 'marketing-explorer-panel.js'), 'utf8');
 
 const grab = (name) => {
-  const m = new RegExp(`^  const ${name} = [\\s\\S]*?;\\n(?=\\s*(?://|const |function |let |$))`, 'm').exec(html);
-  if (!m) throw new Error(`${name} not found in marketing-explorer.html`);
+  const m = new RegExp(`^    const ${name} = [\\s\\S]*?;\\n(?=\\s*(?://|const |function |let |$))`, 'm').exec(html);
+  if (!m) throw new Error(`${name} not found in marketing-explorer-panel.js`);
   return m[0];
 };
 const ctx = {};
@@ -38,7 +39,8 @@ r.test('no preview renders plain, escaped text', () => {
 r.test('both layouts render the name through rowNameHtml', () => {
   const block = /const nameInner = r\.thumb([\s\S]*?);\n/.exec(html);
   if (!block) throw new Error('nameInner not found');
-  const [withThumb, withoutThumb] = block[1].split('\n        : ');
+  // The ternary's two branches, whatever the file's indentation is.
+  const [withThumb, withoutThumb] = block[1].split(/\n\s*: /);
   if (!withThumb.includes('${nameHtml}')) throw new Error('thumbnail branch bypasses the helper');
   if (!withoutThumb || !withoutThumb.includes('${nameHtml}')) throw new Error('no-thumbnail branch bypasses the helper');
 });

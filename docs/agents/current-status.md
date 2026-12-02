@@ -158,17 +158,22 @@ than this section.
 - **Ask SILO** (`/v2/silo-chat.html`) — agentic chat with taught notes (`silo_chat_notes`) and a
   dedicated access grant (`silo_chat_managers`); exec-only in the sidebar during soft launch
 - **Performance suite** (2026-11-11) — one Marketing sidebar row with a tab strip (`v2/performance-suite.js`) over
-  `/v2/marketing-overview.html` (Overview), `/v2/marketing-explorer.html` (Explorer), `/v2/wow-report.html` (Report)
-  and `/v2/silo-attribution.html` (Attribution). The three tab pages remain `NAV_ITEMS` rows marked `tabOf`, so their
-  gates and "Jump to" entries are unchanged; only the sidebar skips them. Overview and Explorer keep their selection
-  in the address bar (`days` | `start`+`end`, `platform`, `campaign`, `adset`, `ad`) and the strip carries it between
-  those two tabs; ad rows link to `/v2/ad-studio.html?ad=<id>` and Ad Studio links back to
-  `/v2/marketing-explorer.html?ad=<id>`. Launch links (ad / campaign → launch) are drawn by
-  `v2/marketing-launch-links.js` on both Overview and Explorer. **Since 2026-11-20 one shared date control
-  (`v2/silo-date-range.{js,css}`) draws the period on Overview, Explorer and SEO -> Search performance**: typed
+  `/v2/marketing-overview.html` (Overview), `/v2/wow-report.html` (Report), `/v2/silo-attribution.html`
+  (Attribution), `/v2/ad-studio.html` and `/v2/seo-studio.html`. The tab pages remain `NAV_ITEMS` rows marked
+  `tabOf`, so their gates and "Jump to" entries are unchanged; only the sidebar skips them. **Explorer was a tab of
+  this strip until 2026-12-01**, when it was folded into Overview's own Campaigns tab (Blake: "is overview and
+  explorer same data different views? can probaly rid explorer?"): `v2/marketing-explorer-panel.{js,css}` is the
+  whole drill — platform → campaign → ad set → ad, breadcrumb, search, column picker (12 measures incl. peak-day
+  reach and frequency), vs-prior compare, day by day, sparkline and Export CSV — mounted into that tab, and
+  `/v2/marketing-explorer.html` is a stub redirect carrying its query onto `?tab=campaigns`, so old bookmarks keep
+  working. Overview keeps the selection in its own address bar (`days` | `start`+`end`, `platform`, `campaign`,
+  `adset`, `ad`), which the Back button walks back out of; ad rows link to `/v2/ad-studio.html?ad=<id>` and Ad
+  Studio links back to `/v2/marketing-overview.html?tab=campaigns&ad=<id>`. Launch links (ad / campaign → launch)
+  are drawn by `v2/marketing-launch-links.js` across the page, drill included. **Since 2026-11-20 one shared date control
+  (`v2/silo-date-range.{js,css}`) draws the period on Overview, the Campaigns drill and SEO -> Search performance**: typed
   calendar start/end down to the day, with the rolling quick picks beside them (Blake: "we need to ensure that we
   can slice and dice by day like on explorer"). It owns only the fields and the quick picks -- each page keeps its
-  own address bar, queries and reload, because the pages anchor differently: Overview and Explorer roll back from
+  own address bar, queries and reload, because the pages anchor differently: Overview rolls back from
   today, while Search performance rolls back from the newest day Google has FINALISED (`p_end` left null), and
   repaints the fields with the window its RPC actually read while the quick pick stays lit. A quick pick is carried
   as `days=N` so a shared link keeps rolling; typed dates, YTD and All are carried as `start`+`end`. Not built: sort,

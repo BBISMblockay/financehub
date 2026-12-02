@@ -1,12 +1,14 @@
-// The Performance suite: the four places marketing results are read -- Overview,
-// Explorer, Report, Attribution -- as ONE sidebar row with a tab strip.
+// The Performance suite: the places marketing results are read -- Overview,
+// Report, Attribution, Ad Studio, SEO -- as ONE sidebar row with a tab strip.
+// Explorer was a tab of it until 2026-12-01, when it became Overview's own
+// Campaigns tab (marketing-explorer-panel.js) and its page became a stub.
 //
 // What is worth asserting here, and why:
 //
 //  1. The tabs are the EXISTING pages at their existing URLs, in order. A tab
 //     pointed at a new route would break every bookmark and saved link.
-//  2. The sidebar draws ONE row for the four pages, on both nav profiles, and
-//     every one of the four pages highlights that row.
+//  2. The sidebar draws ONE row for those pages, on both nav profiles, and
+//     every one of them highlights that row.
 //  3. Each tab's visibility is still its nav ROW's own. Report stays
 //     grandfathered-only; Attribution is open to every workspace since
 //     2026-11-13 (it was a pilot gated on one company's entity id -- see
@@ -14,8 +16,8 @@
 //     module switch still hides everything. The strip has no gate of its own:
 //     it shows the tabs whose nav ROW is visible, so this is tested against
 //     the rows, in both directions.
-//  4. "Jump to" (the palette) still finds every page by name: the three tab
-//     rows are hidden from the sidebar only, not from the nav.
+//  4. "Jump to" (the palette) still finds every page by name: the tab rows
+//     are hidden from the sidebar only, not from the nav.
 //  5. The tab you are LOOKING AT is always in its own strip, and refresh()
 //     redraws once the real company is known (a deep link has none cached).
 //
@@ -40,7 +42,6 @@ const OTHER = { id: '11111111-1111-4111-8111-111111111111', entity_key: 'acme' }
 const OTHER_GF = { id: '22222222-2222-4222-8222-222222222222', meta: { nav_profile: 'grandfathered' } };
 
 const OVERVIEW = 'reports/marketing-overview';
-const EXPLORER = 'reports/marketing-explorer';
 const REPORT = 'reports/wow-report';
 const ATTRIBUTION = 'reports/silo-attribution';
 // Ad Studio and SEO joined the strip 2026-11-13 (Blake: "marketing sub
@@ -54,7 +55,6 @@ const SEO = 'reports/seo';
 const AFFILIATES = 'marketing/affiliates';
 const PAGES = {
   [OVERVIEW]: 'marketing-overview.html',
-  [EXPLORER]: 'marketing-explorer.html',
   [REPORT]: 'wow-report.html',
   [ATTRIBUTION]: 'silo-attribution.html',
   [AD_STUDIO]: 'ad-studio.html',
@@ -101,7 +101,7 @@ const sidebarIds = (company) => idsOf(nav.sidebarSections(nav.navSectionsForComp
 const marketingSidebar = (company) => nav.sidebarSections(nav.navSectionsForCompany(company))
   .find((s) => s.section === 'Marketing')?.items.map((i) => i.id) || [];
 
-test('six tabs in order, each on its existing page at its existing URL', () => {
+test('five tabs in order, each on its existing page at its existing URL', () => {
   assert.deepEqual(nav.PERFORMANCE_SUITE_PAGES.map(([id, , path]) => [id, path]), Object.entries(PAGES));
   const h = harness(BASEBALLISM);
   h.mount(OVERVIEW);
@@ -123,33 +123,36 @@ test('six tabs in order, each on its existing page at its existing URL', () => {
 // accident and neither can losing the basis itself.
 test('every tab names the revenue figure its page is built on', () => {
   const h = harness(BASEBALLISM);
-  h.mount(EXPLORER);
+  h.mount(REPORT);
   for (const [i, a] of h.links().entries()) {
     const [, label, , basis] = nav.PERFORMANCE_SUITE_PAGES[i];
     assert.ok(basis, 'a tab without a basis');
     assert.equal(a.title, `${label}: ${basis}`, 'a tab whose tooltip does not name its basis');
     assert.ok(!a.children.some((c) => c.className === 'perf-suite-basis'), 'the basis is printed again as a caption');
   }
-  assert.match(h.links()[1].title, /claimed/i);
+  assert.match(h.links()[2].title, /last click/i);
 });
 
-test('the sidebar draws ONE Marketing row for all six pages, on both profiles', () => {
+test('the sidebar draws ONE Marketing row for all five pages, on both profiles', () => {
   // No role passed, so the exec-gated SEO and Affiliate Studio rows are not
   // filtered out here. Affiliate Studio is a row of its own, which is why the
-  // sidebar carries two Marketing rows: the point of this test is that the six
+  // sidebar carries two Marketing rows: the point of this test is that the five
   // PERFORMANCE_SUITE_PAGES collapse into ONE of them.
   assert.deepEqual(marketingSidebar(BASEBALLISM), [OVERVIEW, AFFILIATES]);
   assert.deepEqual(marketingSidebar(OTHER), [OVERVIEW, AFFILIATES]);
   for (const co of [BASEBALLISM, OTHER, OTHER_GF, null]) {
     const ids = sidebarIds(co);
-    for (const tab of [EXPLORER, REPORT, ATTRIBUTION, AD_STUDIO, SEO]) assert.ok(!ids.includes(tab), `${tab} drawn as a sidebar row`);
+    for (const tab of [REPORT, ATTRIBUTION, AD_STUDIO, SEO]) assert.ok(!ids.includes(tab), `${tab} drawn as a sidebar row`);
+    // The retired Explorer page is not a row, a tab or a palette entry any
+    // more: its drill is Overview's Campaigns tab (2026-12-01).
+    assert.ok(!ids.includes('reports/marketing-explorer'), 'the retired Explorer row came back');
   }
-  // Exactly these five rows are tabs OF PERFORMANCE_ROW; nothing else is.
+  // Exactly these four rows are tabs OF PERFORMANCE_ROW; nothing else is.
   // (Other suites use the same `tabOf` mechanism -- the Calendar row's Org
   // calendar tab, 2026-11-11 -- so this is scoped to this row's tabs rather
   // than to every hidden row in the nav.)
   const tabsOfPerformance = nav.NAV_ITEMS.filter((i) => i.tabOf === nav.PERFORMANCE_ROW).map((i) => i.id);
-  assert.deepEqual(tabsOfPerformance.sort(), [EXPLORER, REPORT, ATTRIBUTION, AD_STUDIO, SEO].sort());
+  assert.deepEqual(tabsOfPerformance.sort(), [REPORT, ATTRIBUTION, AD_STUDIO, SEO].sort());
   // Whoever the parent is, it has to be a real row: a typo'd `tabOf` would
   // hide a page from the sidebar with no strip anywhere that draws it back.
   for (const tab of nav.NAV_ITEMS.filter((i) => i.tabOf)) {
@@ -166,7 +169,6 @@ test('each tab row carries its own profiles, and Attribution carries no company 
   // company is the shape this PR removed, so assert there is none at all.
   assert.equal(row(ATTRIBUTION).companyGate, undefined);
   assert.equal(nav.isSiloAttributionEnabled, undefined);
-  assert.deepEqual([...row(EXPLORER).profiles], ['grandfathered', 'standard']);
   assert.deepEqual([...row(OVERVIEW).profiles], ['grandfathered', 'standard']);
   // No row anywhere in the nav may gate on a company identity again.
   for (const item of nav.NAV_ITEMS) {
@@ -194,7 +196,7 @@ test('"Jump to" still finds every page: the tab rows remain in the nav', () => {
   const bb = idsOf(nav.navSectionsForCompany(BASEBALLISM));
   for (const id of Object.keys(PAGES)) assert.ok(bb.includes(id), `${id} gone from Baseballism's nav`);
   const std = idsOf(nav.navSectionsForCompany(OTHER));
-  assert.ok(std.includes(EXPLORER));
+  assert.ok(std.includes(OVERVIEW));
   assert.ok(std.includes(ATTRIBUTION), 'Attribution is open to every workspace');
   assert.ok(!std.includes(REPORT));
 });
@@ -202,11 +204,11 @@ test('"Jump to" still finds every page: the tab rows remain in the nav', () => {
 test('a standard company gets every tab but Report', () => {
   const h = harness(OTHER);
   h.mount(OVERVIEW);
-  assert.deepEqual(h.tabs(), [OVERVIEW, EXPLORER, ATTRIBUTION, AD_STUDIO, SEO]);
+  assert.deepEqual(h.tabs(), [OVERVIEW, ATTRIBUTION, AD_STUDIO, SEO]);
 });
 
 test('Attribution is offered on both profiles, and Report on neither standard one', () => {
-  // A second grandfathered workspace gets all four; the entity-id pilot gate
+  // A second grandfathered workspace gets all five; the entity-id pilot gate
   // used to withhold Attribution from it no matter what its profile said.
   const gf = harness(OTHER_GF);
   gf.mount(OVERVIEW);
@@ -215,9 +217,9 @@ test('Attribution is offered on both profiles, and Report on neither standard on
   // Attribution -- the one asymmetry this change introduces.
   const asStandard = harness({ ...BASEBALLISM, meta: { nav_profile: 'standard' } });
   asStandard.mount(OVERVIEW);
-  assert.deepEqual(asStandard.tabs(), [OVERVIEW, EXPLORER, ATTRIBUTION, AD_STUDIO, SEO]);
+  assert.deepEqual(asStandard.tabs(), [OVERVIEW, ATTRIBUTION, AD_STUDIO, SEO]);
   // An unresolved company is NOT handled here, and deliberately so: the nav is
-  // discovery, and Attribution is now the same kind of row as the other three,
+  // discovery, and Attribution is now the same kind of row as the others,
   // none of which inspect _staleReconcile. The refusal lives on the page --
   // silo-attribution-page.js assertCompany, covered by
   // scripts/tests/silo-attribution-access.test.mjs -- which is where a read
@@ -235,15 +237,15 @@ test('the Marketing module switch still hides the suite tabs', async () => {
   const off = idsOf(h.window.SiloNav.navSectionsForCompany(OTHER));
   // Only meaningful if the stub really switched the module off.
   assert.ok(!off.includes(OVERVIEW), 'module stub did not switch Marketing off');
-  h.mount(EXPLORER);
-  assert.deepEqual(h.tabs(), [EXPLORER], 'only the open page stays, as its own way back');
+  h.mount(REPORT);
+  assert.deepEqual(h.tabs(), [REPORT], 'only the open page stays, as its own way back');
 });
 
 test('the open page is always in its own strip, and refresh() restores narrowed tabs', () => {
   // A deep link: nothing cached, so the profile reads as standard for one paint.
   const h = harness(null);
   h.mount(ATTRIBUTION);
-  assert.deepEqual(h.tabs(), [OVERVIEW, EXPLORER, ATTRIBUTION, AD_STUDIO, SEO]);
+  assert.deepEqual(h.tabs(), [OVERVIEW, ATTRIBUTION, AD_STUDIO, SEO]);
   const first = h.nav;
   h.refresh(ATTRIBUTION);
   assert.equal(first.replacedWith, null, 'unchanged tab set must not redraw');
@@ -253,21 +255,21 @@ test('the open page is always in its own strip, and refresh() restores narrowed 
   assert.deepEqual(String(first.replacedWith.dataset.perfSuiteTabs).split(','), Object.keys(PAGES));
 });
 
-test('the selection is carried between Overview and Explorer only', () => {
+test('no tab is handed another tab\u2019s selection', () => {
   const h = harness(BASEBALLISM);
   const carry = h.window.SiloPerformanceSuite.hrefWithContext;
   const search = '?days=14&platform=meta_ads&campaign=c1&adset=s1&ad=a1&tab=campaigns&utm=x';
-  // Shared keys go across; a page's own keys (Overview's tab) and anything unknown do not.
-  assert.equal(carry(EXPLORER, OVERVIEW, 'marketing-overview.html', search),
-    '/v2/marketing-overview.html?days=14&platform=meta_ads&campaign=c1&adset=s1&ad=a1');
-  assert.equal(carry(OVERVIEW, EXPLORER, 'marketing-explorer.html', '?start=2026-10-01&end=2026-10-09&tab=funnel'),
-    '/v2/marketing-explorer.html?start=2026-10-01&end=2026-10-09');
-  assert.equal(carry(OVERVIEW, EXPLORER, 'marketing-explorer.html', ''), '/v2/marketing-explorer.html');
-  // Report and Attribution have their own period models: nothing is handed to or taken from them.
-  assert.equal(carry(EXPLORER, REPORT, 'wow-report.html', search), '/v2/wow-report.html');
-  assert.equal(carry(EXPLORER, ATTRIBUTION, 'silo-attribution.html', search), '/v2/silo-attribution.html');
-  assert.equal(carry(ATTRIBUTION, EXPLORER, 'marketing-explorer.html', '?store=fod&start=2026-09-01&end=2026-09-30'), '/v2/marketing-explorer.html');
-  assert.equal(carry(REPORT, OVERVIEW, 'marketing-overview.html', '?days=7'), '/v2/marketing-overview.html');
+  // The drill's selection is Overview's own and stays on Overview's URL:
+  // Report, Attribution, Ad Studio and SEO have their own period models and
+  // are never handed these keys, in either direction.
+  for (const [id, path] of [[REPORT, 'wow-report.html'], [ATTRIBUTION, 'silo-attribution.html'],
+    [AD_STUDIO, 'ad-studio.html'], [SEO, 'seo-studio.html']]) {
+    assert.equal(carry(OVERVIEW, id, path, search), `/v2/${path}`);
+    assert.equal(carry(id, OVERVIEW, 'marketing-overview.html', search), '/v2/marketing-overview.html');
+  }
+  assert.equal(carry(OVERVIEW, OVERVIEW, 'marketing-overview.html', search),
+    '/v2/marketing-overview.html?days=14&platform=meta_ads&campaign=c1&adset=s1&ad=a1',
+    'Overview\u2019s own link keeps the window and the drill, not the open tab');
 });
 
 test('pages outside the suite get no strip', () => {
@@ -313,8 +315,7 @@ test('the chrome maps every suite page onto the one row, mounts and refreshes th
 test('every marketing page loads the strip before the chrome and keeps its nav id', async () => {
   const sources = {
     [OVERVIEW]: await read('v2/marketing-overview.html'),
-    [EXPLORER]: await read('v2/marketing-explorer.html'),
-    [REPORT]: await read('v2/wow-report.html'),
+      [REPORT]: await read('v2/wow-report.html'),
     [ATTRIBUTION]: (await read('v2/silo-attribution.html')) + (await read('v2/silo-attribution-page.js')),
   };
   // The inner pages of Ad Studio and SEO carry the strip too, each under its

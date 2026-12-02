@@ -22,9 +22,10 @@ test('SiloMarketingCharts emits modern SVG framing', () => {
 });
 
 test('chart pages load shared marketing-charts assets', () => {
-  // marketing-overview.html dropped its chart on 2026-12-01 (table only), so it
-  // no longer loads these assets.
-  for (const file of ['v2/marketing-explorer.html', 'v2/seo-overview.html']) {
+  // The Marketing drill draws the only chart left on marketing-overview.html
+  // (its Summary tab became a table on 2026-12-01), and marketing-explorer.html
+  // is a stub since the drill was folded into that page's Campaigns tab.
+  for (const file of ['v2/marketing-overview.html', 'v2/seo-overview.html']) {
     const html = read(file);
     assert.match(html, /href="marketing-charts\.css"/, `${file} loads chart styles`);
     assert.match(html, /src="marketing-charts\.js"/, `${file} loads chart helpers`);

@@ -1,4 +1,4 @@
-/* Performance suite navigation only: Overview, Explorer, Report and Attribution
+/* Performance suite navigation only: Overview, Report and Attribution
    as one tab strip across their own pages. Same shape as marketing-suite.js and
    seo-suite.js -- a strip of REAL links across REAL pages, so every existing
    URL, bookmark and saved link keeps working and no page is implemented twice.
@@ -15,11 +15,10 @@
    2. Each tab names the revenue figure its page is built on. The four pages
       measure different things and their numbers must not be added together;
       the strip is where someone moving between them is told so.
-   3. Overview and Explorer share one selection -- the date window, platform,
-      campaign, ad set and ad -- kept in the address bar by each page. Moving
-      between those two tabs carries it, so the campaign you drilled to is
-      still the campaign after switching view. Report and Attribution have
-      their own period models and are never handed these keys. */
+   3. Overview holds one selection -- the date window, platform, campaign, ad
+      set and ad -- in its address bar, read by its own Campaigns drill (which
+      was the Explorer tab until 2026-12-01). Report and Attribution have their
+      own period models and are never handed these keys. */
 (function () {
   'use strict';
   // Tolerate a cached nav-config from before PERFORMANCE_SUITE_PAGES existed.
@@ -65,9 +64,12 @@
     return pages().filter(([id]) => id === a || ok.has(id));
   }
 
-  // The keys Overview and Explorer both understand (or keep for each other).
+  // The selection keys Overview owns: the window, and the drill its Campaigns
+  // tab reads (platform, campaign, ad set, ad). Explorer was the other end of
+  // this until 2026-12-01, when it became that tab; the list stays because
+  // Ad Studio and SEO must still never be handed these keys.
   const CONTEXT_KEYS = ['days', 'start', 'end', 'platform', 'campaign', 'adset', 'ad'];
-  const SHARES_CONTEXT = ['reports/marketing-overview', 'reports/marketing-explorer'];
+  const SHARES_CONTEXT = ['reports/marketing-overview'];
   // A tab's href, with the current selection when BOTH ends share it. The
   // selection is in the REAL href, not added by a click handler, so a
   // middle-click, "Open link in new tab" and a copied link all carry it the
@@ -87,8 +89,6 @@
   const ICONS = {
     // A gauge: how the whole thing is doing.
     'reports/marketing-overview': '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/>',
-    // A magnifier: the drill-down.
-    'reports/marketing-explorer': '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
     // A page with lines: the written report.
     'reports/wow-report': '<path d="M14 3H6v18h12V7z"/><polyline points="14 3 14 7 18 7"/><path d="M9 12h6"/><path d="M9 16h6"/>',
     // Joined points: the path to a purchase.

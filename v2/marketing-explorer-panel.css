@@ -1,0 +1,149 @@
+/* The Marketing drill panel (platform -> campaign -> ad set -> ad), mounted
+   into Marketing Performance's Campaigns tab by marketing-explorer-panel.js.
+   These rules were /v2/marketing-explorer.html's own until 2026-12-01, when
+   that page was folded into the tab; they are unchanged apart from the page
+   layout and KPI-band sizing, which belong to the host page.
+   Inline SVG only -- no chart library. */
+
+/* ── Compact control strip: not a card, just a rule ────────────── */
+.mx-bar {
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  padding:8px 2px; border-bottom:1px solid var(--bcn-border);
+}
+.mx-trail { display:flex; align-items:center; gap:5px; flex-wrap:wrap; font-size:12.5px; min-width:0; }
+.mx-trail button {
+  background:none; border:none; padding:2px 5px; border-radius:4px; cursor:pointer;
+  font:inherit; color:var(--bcn-ink-3);
+}
+.mx-trail button:hover { background:var(--bcn-sunken); color:var(--bcn-accent); }
+.mx-trail .mx-now { color:var(--bcn-ink); font-weight:700; padding:2px 5px; }
+.mx-trail .mx-sep { color:var(--bcn-ink-4); font-size:11px; }
+.mx-bar-right { display:flex; align-items:center; gap:7px; margin-left:auto; }
+.mx-search {
+  font-size:12px; padding:5px 10px; border:1px solid var(--bcn-border-strong);
+  border-radius:6px; background:var(--bcn-surface); color:var(--bcn-ink); width:180px;
+}
+.mx-bar .bcn-btn { padding:5px 11px; font-size:11.5px; }
+.mx-bar .bcn-btn.is-active { background:var(--bcn-band); color:var(--bcn-band-ink); border-color:var(--bcn-band); }
+
+/* ── KPI band: four, and they carry weight ─────────────────────── */
+.mx-delta { font-family:var(--bcn-mono); font-size:10.5px; }
+.mx-delta--pos { color:var(--bcn-pos); }
+.mx-delta--neg { color:var(--bcn-neg); }
+.mx-delta--flat { color:var(--bcn-ink-4); }
+
+/* ── Sparkline strip, not a hero chart ─────────────────────────── */
+.mx-spark { display:flex; align-items:center; gap:14px; padding:2px 0; }
+.mx-spark svg { display:block; width:100%; overflow:visible; }
+.mx-spark-wrap { flex:1; min-width:0; }
+.mx-spark-key { display:flex; gap:12px; font-size:10.5px; color:var(--bcn-ink-3); font-family:var(--bcn-mono); }
+.mx-spark-key i { width:9px; height:9px; border-radius:2px; display:inline-block; margin-right:5px; vertical-align:-1px; }
+
+/* ── The table is the page ─────────────────────────────────────── */
+.mx-tbl { width:100%; border-collapse:collapse; }
+.mx-tbl thead th {
+  font-family:var(--bcn-mono); font-size:9.5px; text-transform:uppercase; letter-spacing:.09em;
+  color:var(--bcn-ink-4); padding:8px 12px; border-bottom:1px solid var(--bcn-border);
+  text-align:right; white-space:nowrap; cursor:pointer; user-select:none; font-weight:600;
+}
+.mx-tbl thead th.mx-c-rank { width:34px; text-align:right; padding-right:2px; cursor:default; }
+.mx-tbl thead th.mx-c-name { text-align:left; }
+.mx-tbl thead th:hover { color:var(--bcn-ink-2); }
+.mx-tbl thead th.is-sorted { color:var(--bcn-accent); }
+
+.mx-tbl tbody td {
+  padding:9px 12px; border-bottom:1px solid var(--bcn-border);
+  text-align:right; white-space:nowrap;
+  font-family:var(--bcn-mono); font-size:12px; font-variant-numeric:tabular-nums;
+  color:var(--bcn-ink-2);
+}
+.mx-tbl tbody tr:hover td { background:var(--bcn-sunken); }
+.mx-drillable { cursor:pointer; }
+
+.mx-c-rank { width:34px; padding-right:2px !important; color:var(--bcn-ink-4) !important; font-size:10.5px !important; }
+.mx-c-name { text-align:left !important; white-space:normal !important; font-family:var(--bcn-font) !important; }
+.mx-name { font-size:13px; font-weight:650; color:var(--bcn-ink); line-height:1.3; }
+a.mx-name { color:inherit; text-decoration:none; }
+a.mx-name:hover, a.mx-name:focus-visible { color:var(--bcn-accent); text-decoration:underline; }
+/* Real brand mark (simple-icons) on platform-level rows/crumbs only —
+   both mainBody and the breadcrumb trail are fully rebuilt via innerHTML
+   every render, never patched in place, so an inline <svg> is safe. */
+.mx-brand-icon { width:12px; height:12px; vertical-align:-2px; margin-right:5px; flex-shrink:0; }
+/* The next step on an ad row, and the ad a link pointed at. */
+.mx-launch { margin-top:3px; }
+.mx-act { display:inline-block; margin-top:3px; font-size:11.5px; font-weight:600; color:var(--bcn-accent); text-decoration:none; }
+.mx-act:hover { text-decoration:underline; }
+.mx-tbl tbody tr.mx-row-focus td, .mx-tbl tbody tr.mx-row-focus:hover td { background:var(--bcn-accent-soft); }
+.mx-sub { font-size:10.5px; color:var(--bcn-ink-4); font-family:var(--bcn-mono); margin-top:1px; }
+
+/* Primary measure reads first; secondaries recede. */
+.mx-c-primary { font-size:13.5px !important; color:var(--bcn-ink) !important; font-weight:600; }
+.mx-c-dim { color:var(--bcn-ink-3) !important; font-size:11.5px !important; }
+
+/* Share-of-spend bar sits behind the number instead of adding a column. */
+.mx-barcell { position:relative; }
+.mx-barcell::before {
+  content:''; position:absolute; right:8px; top:50%; transform:translateY(-50%);
+  height:22px; width:var(--w,0%); max-width:calc(100% - 16px);
+  background:var(--bcn-accent); opacity:.12; border-radius:3px; pointer-events:none;
+}
+.mx-barcell > span { position:relative; }
+
+.mx-roas { font-family:var(--bcn-mono); font-size:12px; padding:2px 8px; border-radius:20px; font-weight:600; }
+.mx-roas--good { background:color-mix(in oklch, var(--bcn-pos) 15%, transparent); color:var(--bcn-pos); }
+.mx-roas--bad  { background:color-mix(in oklch, var(--bcn-neg) 14%, transparent); color:var(--bcn-neg); }
+.mx-roas--mid  { color:var(--bcn-ink-2); }
+.mx-roas--na   { color:var(--bcn-ink-4); }
+
+.mx-flag {
+  font-family:var(--bcn-mono); font-size:9px; text-transform:uppercase; letter-spacing:.06em;
+  padding:1px 6px; border-radius:3px; background:var(--bcn-sunken); color:var(--bcn-ink-3);
+  border:1px solid var(--bcn-border); margin-left:7px; vertical-align:1px;
+}
+
+.mx-tbl tbody tr.mx-total td {
+  background:var(--bcn-band); color:var(--bcn-band-ink); font-weight:700;
+  border-bottom:none; font-size:12px;
+}
+.mx-tbl tbody tr.mx-total .mx-c-name { color:var(--bcn-band-ink) !important; font-weight:700; }
+.mx-tbl tbody tr.mx-total .mx-roas { background:none; color:var(--bcn-band-ink); }
+
+.mx-thumb { width:38px; height:38px; object-fit:cover; border-radius:5px; border:1px solid var(--bcn-border); background:var(--bcn-sunken); display:block; flex:none; }
+.mx-ad-cell { display:flex; align-items:center; gap:9px; min-width:200px; }
+
+.mx-empty { padding:36px; text-align:center; color:var(--bcn-ink-4); font-size:12.5px; }
+.mx-spinner {
+  display:inline-block; width:12px; height:12px; margin-right:7px; vertical-align:-2px;
+  border:2px solid var(--bcn-border-strong); border-top-color:var(--bcn-accent);
+  border-radius:50%; animation:mx-spin .7s linear infinite;
+}
+@keyframes mx-spin { to { transform:rotate(360deg); } }
+
+/* Caveats belong above the numbers they qualify, and short. */
+.mx-caveat {
+  display:flex; align-items:flex-start; gap:7px; padding:7px 12px;
+  font-size:11px; color:var(--bcn-ink-3); line-height:1.45;
+  border-bottom:1px solid var(--bcn-border); background:var(--bcn-sunken);
+}
+.mx-caveat b { color:var(--bcn-ink-2); font-weight:650; }
+
+/* Day detail is opt-in, not a second wall. */
+.mx-days summary {
+  cursor:pointer; padding:10px 14px; font-size:12.5px; font-weight:650; color:var(--bcn-ink-2);
+  list-style:none; display:flex; align-items:center; gap:8px;
+}
+.mx-days summary::-webkit-details-marker { display:none; }
+.mx-days summary::before { content:'▸'; color:var(--bcn-ink-4); font-size:10px; }
+.mx-days[open] summary::before { content:'▾'; }
+.mx-days summary:hover { background:var(--bcn-sunken); }
+
+/* The selection strip. The host page's KPI band describes the whole window;
+   this line describes what is DRILLED TO, against the prior period, which is
+   the number the drill is being read for. One line, not a second band. */
+.mx-sel {
+  display:flex; align-items:center; gap:18px; flex-wrap:wrap;
+  padding:7px 2px 0; font-family:var(--bcn-mono); font-size:11.5px; color:var(--bcn-ink-3);
+}
+.mx-sel b { color:var(--bcn-ink-4); font-weight:600; font-size:9.5px; text-transform:uppercase; letter-spacing:.09em; margin-right:6px; }
+.mx-sel span > em { font-style:normal; color:var(--bcn-ink); font-size:13px; font-weight:700; font-variant-numeric:tabular-nums; }
+.mx-sel .mx-delta { margin-left:6px; }
