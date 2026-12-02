@@ -55,6 +55,7 @@
 //   PO_EMAIL_MUTATION=cap-recipients  the record caps to + cc at ten, losing one
 //   PO_EMAIL_MUTATION=cc-unclean      a cc list is stored however it was typed
 //   PO_EMAIL_MUTATION=browser-recipients  a browser may rewrite who an email went to
+//   PO_EMAIL_MUTATION=integration-cleaner the cc cleaner stays on the integration surface
 //
 // Run:  npm ci --prefix scripts/tests/finance-db --ignore-scripts
 //       node scripts/tests/po-email-mcp-database.test.mjs
@@ -362,6 +363,12 @@ if (MUT === 'app-says-who') {
     from unnest(public.po_email_clean_cc(coalesce(v_e.cc_emails, '{}'::text[]))) a
    where a <> v_to;`, '  v_recipients := array[v_to];');
 }
+if (MUT === 'integration-cleaner') {
+  // The grant 20261203010000 originally made, put back: without the revoke
+  // that follows it, the cleaner sits on the developer API's surface.
+  cc = cc.replace('grant execute on function public.po_email_clean_cc(text[]) to authenticated;',
+                  'grant execute on function public.po_email_clean_cc(text[]) to authenticated, silo_integration;');
+}
 if (MUT === 'cap-recipients') {
   cc = cc.replace(`  select array[v_to] || coalesce(array_agg(a order by a), '{}'::text[])
     into v_recipients
@@ -380,6 +387,18 @@ if (MUT === 'browser-recipients') {
 }
 await db.exec(cc);
 await db.exec(cc);   // apply_all_post_merge.sql re-runs it
+
+// 20261203020000: the cc cleaner off the integration role's EXECUTE list. The
+// list IS the developer API's surface, and the definer functions that call
+// the helper do not need the caller to hold it. The drift check caught the
+// grant 20261203010000 made, on the merge that applied it.
+let ccGrant = await readFile(new URL('../../supabase/migrations/20261203020000_po_email_clean_cc_not_integration_surface.sql', import.meta.url), 'utf8');
+if (MUT === 'integration-cleaner') {
+  ccGrant = ccGrant.replace('revoke execute on function public.po_email_clean_cc(text[]) from silo_integration;', '');
+  ccGrant = ccGrant.slice(0, ccGrant.indexOf('-- Confirm it,'));   // its own guard would catch the line above
+}
+await db.exec(ccGrant);
+await db.exec(ccGrant);   // apply_all_post_merge.sql re-runs it
 
 // `set local test.grant = ...` will not parse (grant is a reserved word).
 const asGrant = async (g) => db.exec(`select set_config('test.grant', '${g}', true)`);
@@ -863,6 +882,20 @@ await check('CC6 a browser edits the list and never the record of who got it', a
   assert.equal(g.may_rewrite, false, 'a browser could rewrite what a connection recorded');
   assert.equal(g.may_set_factory, true, 'and keep the factory\'s standing list');
   assert.equal(g.anon_reads, false, 'the queue is not readable signed out');
+});
+
+await check('CC8 the cc cleaner is the browser\'s, not the connection\'s', async () => {
+  // The integration role's EXECUTE list is the developer API's surface: only
+  // silo_api_* belongs on it. The two definer functions that normalise a list
+  // run as the owner, so a connection never needs the helper -- proved by
+  // CC4 and CC5 above, which claimed and recorded without it.
+  const g = await one(`select
+      has_function_privilege('silo_integration', 'public.po_email_clean_cc(text[])', 'execute') as integration,
+      has_function_privilege('authenticated', 'public.po_email_clean_cc(text[])', 'execute') as browser,
+      has_function_privilege('anon', 'public.po_email_clean_cc(text[])', 'execute') as signed_out`);
+  assert.equal(g.integration, false, 'the cleaner is on the developer API surface');
+  assert.equal(g.browser, true, 'the Factories page cannot normalise a cc list');
+  assert.equal(g.signed_out, false, 'a signed-out caller can run it');
 });
 
 await check('CC7 a list beyond ten, or an address that is not one, cannot be stored', async () => {
