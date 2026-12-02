@@ -8,10 +8,16 @@
  * meant the factory got a DIFFERENT document depending on who sent it. Blake,
  * 2026-12-01, seeing the emailed one: "why not like other pdfs in po builder".
  *
- * So this now renders the builder's own document -- the cover sheet, then one
- * detail page per product with UPC, product title, SKU, variant and quantity --
- * and the PDF button in po-builder.html downloads it from here. There is one
- * renderer and both routes return the same bytes. The HTML template is gone.
+ * So this renders the builder's own document -- the cover sheet, then one
+ * detail page per product with UPC, product title, SKU, variant and quantity.
+ *
+ * WHICH ONE IS THE REFERENCE. v2/po-builder.html's own print sheet is, and it
+ * is unchanged: people have printed it for months, and Blake, 2026-12-02:
+ * "never asked you to change po builder pdf only match mcp to the po builder
+ * pdf". This file MIRRORS that sheet. When the sheet changes, change this to
+ * match -- never the other way round, and never "improve" on it here: a
+ * prettier date or a tidier row is a document that no longer matches
+ * (po-document.test.mjs pins the parts that were drifting).
  *
  * PURE. It takes the rows and returns bytes; it reads no database, no
  * environment and no clock it was not given. That is what makes it testable
