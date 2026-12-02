@@ -907,6 +907,16 @@
     renderCreatives();
   };
   for(const body of ['creativeBody','redoBody']) el(body).addEventListener('click', launchLinks.onClick);
+  // Creatives is filtered to one ad by `?ad=`, and the Campaigns drill OWNS
+  // that key: climbing its breadcrumb out of an ad clears it. Without this,
+  // `focusedAd` kept the value the page loaded with and Creatives went on
+  // showing one ad -- reading as "this company has no other ads".
+  function syncFocusedAd(){
+    const next = urlParam('ad') || null;
+    if (next === focusedAd) return;
+    focusedAd = next;
+    renderCreatives();
+  }
   function renderCreatives(){
     el('creativeFocus').hidden = !focusedAd;
     const activeOnly = el('activeOnly').checked;
@@ -1372,7 +1382,7 @@
       adset: urlParam('adset'), ad: urlParam('ad'),
     }),
     writeDrill: (params, { push = false } = {}) => {
-      if (!push) { setUrlParams(params); return; }
+      if (!push) { setUrlParams(params); syncFocusedAd(); return; }
       // A drill step is a history entry, so Back walks back out of it the way
       // it did when this was its own page.
       const url = new URL(location.href);
@@ -1380,6 +1390,7 @@
         if (v == null || v === '') url.searchParams.delete(k); else url.searchParams.set(k, String(v));
       }
       if (url.href !== location.href) history.pushState(null, '', url);
+      syncFocusedAd();
       window.SiloPerformanceSuite?.sync?.();
     },
   });
@@ -1428,6 +1439,7 @@
     await dateRange.applyFromUrl(location.search, { fallbackDays: 30 });
     syncRangeFromControl();
     drill.applyUrl();
+    syncFocusedAd();
     if (before !== `${RANGE.start}|${RANGE.end}|${WINDOW_DAYS}`) { runLoad(); return; }
     drill.rerender();
     window.SiloPerformanceSuite?.sync?.();

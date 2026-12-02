@@ -160,7 +160,25 @@ const clickRow = async (page, name) => {
     if (dl) R.has(dl.suggestedFilename(), 'silo-marketing-campaigns', 'named for the level it exported');
     await page.close();
 
-    // ── 4. The old page's URL still lands on the drill ───────────────────
+    // ── 4. The drill owns ?ad=, so Creatives follows it ──────────────────
+    // Creatives filters to one ad from the same key the drill writes. Climbing
+    // out of an ad has to release that filter, or Creatives goes on showing one
+    // ad and reads as "this company has no others".
+    page = await suite.open('/v2/marketing-overview.html?days=7&tab=campaigns&ad=a3', TABLES, { ready });
+    await page.waitForFunction(() => document.querySelectorAll('#mxBody tr[data-idx]').length > 0);
+    await page.click('.bcn-tab[data-tab="creatives"]');
+    R.eq(await page.$$eval('#creativeBody tr', (n) => n.length), 1, 'Creatives opens filtered to the linked ad');
+    R.ok('and says so', !(await page.$eval('#creativeFocus', (n) => n.hidden)), '');
+    await page.click('.bcn-tab[data-tab="campaigns"]');
+    await page.locator('#mxTrail button', { hasText: 'All platforms' }).click();
+    await page.waitForTimeout(80);
+    R.eq((await q(page)).ad, undefined, 'climbing out of the ad clears ?ad=');
+    await page.click('.bcn-tab[data-tab="creatives"]');
+    R.eq(await page.$$eval('#creativeBody tr', (n) => n.length), 3, 'and Creatives shows every ad again');
+    R.ok('with the linked-creative notice gone', await page.$eval('#creativeFocus', (n) => n.hidden), '');
+    await page.close();
+
+    // ── 5. The old page's URL still lands on the drill ───────────────────
     page = await suite.open('/v2/marketing-explorer.html?days=7&platform=meta_ads&campaign=c1', TABLES, {
       ready: () => /rows loaded|Load failed/.test(document.getElementById('statusText')?.textContent || ''),
     });
