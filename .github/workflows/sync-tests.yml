@@ -305,6 +305,7 @@ on:
       - 'supabase/migrations/*po_email_send_scope.sql'
       - 'supabase/migrations/*po_vendor_email_queue_authority.sql'
       - 'supabase/migrations/*po_vendor_email_take_back.sql'
+      - 'supabase/migrations/*po_email_cc_and_recipients.sql'
       - 'scripts/tests/po-email-mcp-database.test.mjs'
       - 'scripts/tests/po-document.test.mjs'
       - 'supabase/functions/po-document/**'
@@ -3307,7 +3308,7 @@ jobs:
       - name: The po_email:send guards, removed, must break it
         run: |
           set -u
-          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any; do
+          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any no-cc-claim no-recipients app-says-who cap-recipients cc-unclean browser-recipients; do
             if PO_EMAIL_MUTATION="$m" node scripts/tests/po-email-mcp-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -3344,6 +3345,29 @@ jobs:
           mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"
           mutate "p.drawImage(logo.img, { x: M, y: M - 30, width: logo.w, height: logo.h });" "" "the company logo stops printing in the footer"
           cp /tmp/render.bak "$R"
+      # The handoff itself: the PDF travels WITH the email, because a link is
+      # no use to an application whose sandbox cannot reach SILO's host (a real
+      # send failed that way on 2026-12-02). Bounded, and never fatal -- the
+      # email and its link survive an attachment that cannot be carried.
+      - name: The MCP PO-email handoff, blunted, must break it
+        run: |
+          set -eu
+          H=supabase/functions/mcp/handler.mjs
+          cp "$H" /tmp/handler.bak
+          mutate() {
+            cp /tmp/handler.bak "$H"
+            python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s, sys.argv[2]; open(p,"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' "$H" "$1" "$2"
+            if node --test scripts/tests/mcp-server.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation '$3' did not fail the suite -- that guard is untested"
+              cp /tmp/handler.bak "$H"; exit 1
+            fi
+            echo "$3 failed the suite, as it must"
+          }
+          mutate "att.content_base64 = got.base64;" "" "the PDF goes back to being a link only"
+          mutate "const INLINE_PDF_BUDGET = 500_000;" "const INLINE_PDF_BUDGET = 50_000_000;" "one answer may carry unbounded bytes"
+          mutate "if (bytes.length > room) return tooBig(bytes.length);" "" "a PDF larger than the cap is carried anyway"
+          mutate "att.inline_error = got.error + ' Download it from the link instead.';" "return rpcResult(id, toolErr(got.error));" "a PDF that cannot be carried loses the email too"
+          cp /tmp/handler.bak "$H"
       # TWO CLASS-LEVEL GUARDS, both written after 2026-12-01, when four of
       # the day's five faults were of a kind no existing test could see.
       #

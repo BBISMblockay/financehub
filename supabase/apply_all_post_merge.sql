@@ -20094,4 +20094,9 @@ $c$select (select count(*) from v_po_header_summary
 -- slot its claim advanced, and shopify_orders gains the tag index a
 -- tag-filtered report needs to stay inside the 8s `authenticated` allows.
 \i migrations/20261202190000_report_email_retry_and_tag_index.sql
+-- 20261203010000: a PO email carries the people who are always copied on one
+-- (the factory's standing list, the list on the email), and the send record
+-- keeps every address it went to. Column additions plus a replace of the
+-- draft, claim and record functions; nothing is turned on by applying it.
+\i migrations/20261203010000_po_email_cc_and_recipients.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
