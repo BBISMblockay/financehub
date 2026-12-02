@@ -63,6 +63,8 @@ function tables(over = {}) {
     supported_business_timezones: [{ tz_name: 'America/Phoenix', is_supported: true }, { tz_name: 'America/New_York', is_supported: true }],
     shopify_connections: [],
     shopify_location_mappings: [],
+    ad_platform_connections: [],
+    klaviyo_connections: [],
     company_notification_contacts: [],
     quickbooks_connections: [],
     accounting_settings: [],
@@ -295,6 +297,94 @@ const READY = () => {
        location mapping ends up with one. SILO names each setting, says what it
        decides, opens the module that owns it in its own tab, and then reads
        the answer back out of that module's records. */
+    // ── one app at a time, and never twice ─────────────────────────────────
+    console.log('\n── the connect step walks app by app ──');
+    {
+      const page = await open('/v2/onboarding.html', tables({
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: {}, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('it starts on Shopify alone, with Shopify’s own Connect button', async () => {
+        const body = await text(page, '#thread');
+        has(body, 'Let’s connect Shopify.');
+        truthy(!/Let’s connect Meta Ads\./.test(body), 'the whole list must not be dumped at once');
+        const btns = await page.$$eval('#panel .bcn-btn', (ns) => ns.map((n) => n.textContent));
+        truthy(btns.includes('Connect Shopify'), btns.join(','));
+      });
+      /* The step's own control has to be ON SCREEN. It ended below the fold
+         once, when the reply rail wrapped to a second row after the web font
+         loaded and the log lost 49px under a scroll that had already
+         happened. */
+      await test('the conversation is scrolled to the control, not to where it used to be', async () => {
+        // Settled, not polled: reading scrollHeight in a polling loop forces
+        // the very layout whose absence caused the bug, so a poll here would
+        // hide it. Wait for the fonts and a frame, then look once.
+        await page.evaluate(() => document.fonts && document.fonts.ready).catch(() => {});
+        await page.waitForTimeout(800);
+        const seen = await page.evaluate(() => {
+          const t = document.getElementById('thread').getBoundingClientRect();
+          const b = [...document.querySelectorAll('#panel .bcn-btn')].find((x) => /^Connect /.test(x.textContent));
+          const r = b && b.getBoundingClientRect();
+          return r ? (r.bottom <= t.bottom + 1 && r.top >= t.top - 1) : null;
+        });
+        truthy(seen === true, 'the Connect button was not inside the visible conversation');
+      });
+      await test('the replies are the person’s real answers, including "we don’t use it"', async () => {
+        const labels = await chips(page);
+        truthy(labels.some((x) => /^We don’t use Shopify$/.test(x)), labels.join(','));
+        truthy(labels.includes('Skip for now'), labels.join(','));
+      });
+      await test('answering moves to the next app and keeps the answer in the conversation', async () => {
+        await clickChip(page, 'We don’t use Shopify');
+        await page.waitForFunction(() => /Let’s connect Meta Ads\./.test(document.getElementById('thread').textContent), null, { timeout: 10000 });
+        const body = await text(page, '#thread');
+        has(body, 'We don’t use Shopify.');
+        has(body, 'Let’s connect Meta Ads.');
+      });
+      await test('Back steps to the previous app, not out of the step', async () => {
+        await clickChip(page, 'Back');
+        await page.waitForFunction(() => {
+          const t = document.getElementById('thread').textContent;
+          return /Let’s connect Shopify\./.test(t) && !/Let’s connect Meta Ads\./.test(t);
+        }, null, { timeout: 10000 });
+        eq(await text(page, '#stepPill'), 'apps');
+      });
+      await page.close();
+    }
+
+    {
+      // Somebody who opens Integrations once and connects three things should
+      // not come back to three questions about them.
+      const page = await open('/v2/onboarding.html', tables({
+        ad_platform_connections: [
+          { id: 'ad-1', company_entity_id: CO, platform: 'meta_ads', display_name: 'Pilot Meta', is_active: true },
+          { id: 'ad-2', company_entity_id: CO, platform: 'google_ads', display_name: 'Pilot Google', is_active: true },
+        ],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: 1, apps_answers: { shopify: 'We don’t use Shopify.' } }, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('apps already connected are said, not asked about again', async () => {
+        const body = await text(page, '#thread');
+        has(body, 'Meta Ads is already connected');
+        has(body, 'Google Ads is already connected');
+        truthy(!/Let’s connect Meta Ads\./.test(body), 'an already connected app must not be asked about');
+        has(body, 'Let’s connect TikTok Ads.');
+      });
+      await test('answering the app it landed on does not walk back over the skipped ones', async () => {
+        await clickChip(page, 'We don’t use TikTok Ads');
+        await page.waitForFunction(() => /Let’s connect Klaviyo\./.test(document.getElementById('thread').textContent), null, { timeout: 10000 });
+        const cursor = await page.evaluate(() => ((window.__FIXTURE_TABLES__ || {}).onboarding_sessions || [])[0].answers.apps_cursor);
+        eq(cursor, 4, 'the cursor follows the walk, not cursor+1');
+      });
+      await test('nothing about a connection is written by walking', async () => {
+        const writes = await page.evaluate(() => window.__QUERIES__
+          .filter((x) => (x._op === 'update' || x._op === 'insert')
+            && ['ad_platform_connections', 'klaviyo_connections', 'shopify_connections'].includes(x.table)));
+        eq(writes.length, 0);
+      });
+      await page.close();
+    }
+
     console.log('\n── the small settings are named, opened and read back ──');
     {
       const page = await open('/v2/onboarding.html', tables({
@@ -492,6 +582,11 @@ const READY = () => {
         const buttons = await page.$$eval('#panel button', (ns) => ns.map((n) => n.textContent));
         truthy(buttons.includes('Build my first dashboard'), buttons.join(','));
       });
+      await test('the promise on screen is counted from the plan, not written by hand', async () => {
+        const said = '3 tiles: 1 headline number, a daily trend, the rows themselves.';
+        has(await text(page, '#thread'), said);
+        has(await text(page, '#panel'), said);
+      });
       await test('a double click fires ONE creation, not two', async () => {
         await page.$$eval('#panel button', (ns) => {
           const b = ns.find((x) => /Build my first dashboard/.test(x.textContent));
@@ -507,11 +602,12 @@ const READY = () => {
         eq(args.p_report_id, REPORT.id);
         eq(args.p_filter_state.date_from, 'today-27d');
         eq(args.p_filter_state.date_to, 'today-1d');
-        eq(args.p_widgets.length, 2);
-        eq(args.p_widgets[0].visual_type, 'kpi');
-        eq(args.p_widgets[1].visual_type, 'line');
+        const types = args.p_widgets.map((w) => w.visual_type);
+        eq(types.join(','), 'kpi,line,table', 'the tiles the report can actually support');
+        eq(args.p_widgets[0].visual_config.y_field, 'net_sales');
         eq(args.p_widgets[1].visual_config.x_field, 'day_date');
         eq(args.p_widgets[1].visual_config.y_field, 'net_sales');
+        eq(args.p_widgets[1].visual_config.sort, 'x_asc', 'a date axis is never sorted by value');
       });
       await test('it verifies the board loads under the owner’s own access before offering the link', async () => {
         const reads = await page.evaluate(() => window.__QUERIES__
@@ -532,6 +628,19 @@ const READY = () => {
         const writes = await page.evaluate(() => window.__QUERIES__
           .filter((x) => x.table === 'onboarding_sessions' && x._op === 'update'));
         truthy(writes.some((x) => x.patch && x.patch.status === 'finished'), JSON.stringify(writes.map((x) => x.patch)));
+      });
+      // Setup ends on an open door: a question has somewhere to go, and the
+      // somewhere is Ask SILO, over the same records.
+      await test('it ends by asking whether anything is unclear, with a way to ask', async () => {
+        await page.waitForFunction(() => /Any questions\?/.test(document.getElementById('thread').textContent), null, { timeout: 10000 });
+        const labels = await chips(page);
+        truthy(labels.includes('Ask SILO a question'), labels.join(','));
+        truthy(labels.includes('No questions'), labels.join(','));
+      });
+      await test('and saying no questions is recorded as their line, not as an answer', async () => {
+        await clickChip(page, 'No questions');
+        await page.waitForFunction(() => /No questions for now\./.test(document.getElementById('thread').textContent), null, { timeout: 10000 });
+        has(await text(page, '#thread'), 'Ask SILO is in the sidebar');
       });
       await page.close();
     }
