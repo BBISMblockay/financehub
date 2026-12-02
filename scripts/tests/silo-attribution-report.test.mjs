@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {summarize,journeyFlow,escapeHtml,platformMark,loadRows} from '../../v2/silo-attribution-report.js';
+import {summarize,journeyFlow,escapeHtml,platformMark,loadRows,dayLedgerQuery} from '../../v2/silo-attribution-report.js';
 import {trendChart} from '../../v2/silo-attribution-visuals.js';
 import {channelTeamwork,findings} from '../../v2/silo-attribution-together.js';
 import {multiChannelShare} from '../../v2/silo-attribution-overview-ui.js';
@@ -24,7 +24,7 @@ const flow=journeyFlow(e,allocation,'America/Los_Angeles','USD',100);
 assert.ok(flow.includes('<ol'));assert.ok(!flow.includes('<table'));assert.ok(flow.indexOf('Meta Ads')<flow.indexOf('Redo Email'));assert.ok(flow.includes('Credited touch'));assert.ok(flow.includes('Introducing touch'));assert.ok(!flow.includes('<script>bad'));
 const calls=[];
 const tenant='00000000-0000-0000-0000-000000000001',store='00000000-0000-0000-0000-000000000002';
-const db={rpc(name,args){assert.equal(name,'chat_run_readonly_query');assert.ok(args.query.includes(tenant)&&args.query.includes(store));return Promise.resolve({data:rows,error:null});},from(table){const q={table,filters:[]};const chain={select(){return chain;},eq(k,v){q.filters.push([k,v]);return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},range(){return chain;},then(resolve){calls.push(q);resolve({data:table==='shopify_attribution_days'?controls:rows,error:null});}};return chain;}};
+const db={rpc(name,args){assert.equal(name,'chat_run_readonly_query');assert.ok(args.query.includes(tenant)&&args.query.includes(store));return Promise.resolve({data:[{chunk:0,rows}],error:null});},from(table){const q={table,filters:[]};const chain={select(){return chain;},eq(k,v){q.filters.push([k,v]);return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},range(){return chain;},then(resolve){calls.push(q);resolve({data:table==='shopify_attribution_days'?controls:rows,error:null});}};return chain;}};
 assert.equal((await loadRows(db,tenant,store,'2026-09-01','2026-09-01',30)).net,100);
 assert.ok(calls.every(q=>q.filters.some(([k,v])=>k==='company_entity_id'&&v===tenant)&&q.filters.some(([k,v])=>k==='connection_id'&&v===store)));
 await assert.rejects(loadRows(db,tenant,store,'2026-09-01','2026-09-02',30),/not been backfilled/);
@@ -75,52 +75,74 @@ const mixed={orders:[...Array.from({length:90},(_,i)=>({order_id:'u'+i,channel:'
 assert.deepEqual(multiChannelShare(mixed),{any:10,multi:10,total:100});
 console.log('Attribution report: trend, teamwork rows and findings exclude evidence gaps');
 
-// Paging: one request per snapshot day, never a period-wide offset walk, and a day with more
-// than 1000 ledger rows continues by order_id inside that day.
+// One request per snapshot day, never a period-wide offset walk and never a keyset walk inside the
+// day. Each request answers with CHUNK rows, each holding up to 2000 ledger entries as a JSON
+// array, so the reporting engine's 1000-row page cap bounds a day at two million entries instead
+// of 1000. Before 2026-12-02 a 8,577-order Black Friday took nine requests of a 461k-row scan
+// each and the engine cancelled them at its 30s statement timeout.
 const threeDays=['2026-09-01','2026-09-02','2026-09-03'].map(day=>({...controls[0],day,net_cents:1000,total_cents:1000}));
-const bigDay=day=>Array.from({length:1000},(_,i)=>({...rows[0],day,order_id:String(1000000000000+i),net_cents:1,total_cents:1}));
+const entry=(day,i,cents)=>({order_id:String(1000000000000+i),order_name:'#'+i,channel:'Redo Email',allocation,net_cents:cents,total_cents:cents,extracted_at:'snapshot',evidence_fetched_at:'e'});
 const paged=[];
 const pagedDb={
   rpc(name,args){
     paged.push(args);
     assert.equal(args.p_offset,0,'a page must never be fetched by offset');
     const day=args.query.match(/day='(\d{4}-\d{2}-\d{2})'/)[1];
-    if(day!=='2026-09-02')return Promise.resolve({data:[{...rows[0],day,net_cents:1000,total_cents:1000}],error:null});
-    // 2026-09-02 holds 1500 rows: 1000, then 500 after the keyset.
-    const after=args.query.match(/order_id > '(\d+)'/)?.[1];
-    // 1000 rows of one cent, then 500 zero-cent rows, so the day still totals its control.
-    const all=[...bigDay(day),...Array.from({length:500},(_,i)=>({...rows[0],day,order_id:String(1000000001000+i),net_cents:0,total_cents:0}))];
-    const rest=after?all.filter(r=>r.order_id>after):all;
-    return Promise.resolve({data:rest.slice(0,1000),error:null});
+    if(day!=='2026-09-02')return Promise.resolve({data:[{chunk:0,rows:[{...entry(day,0,1000)}]}],error:null});
+    // 2026-09-02 holds 1500 entries in two chunks, and must still arrive in ONE request.
+    const all=[...Array.from({length:1000},(_,i)=>entry(day,i,1)),...Array.from({length:500},(_,i)=>entry(day,1000+i,0))];
+    return Promise.resolve({data:[{chunk:0,rows:all.slice(0,1000)},{chunk:1,rows:all.slice(1000)}],error:null});
   },
   from(){const chain={select(){return chain;},eq(){return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},then(resolve){resolve({data:threeDays,error:null});}};return chain;}
 };
 const pagedResult=await loadRows(pagedDb,tenant,store,'2026-09-01','2026-09-03',30);
 assert.equal(pagedResult.days,3);
 assert.equal(pagedResult.net,3000);
-assert.equal(paged.length,4,'three days plus one keyset continuation');
-assert.deepEqual(paged.filter(a=>a.query.includes("day='2026-09-02'")).length,2);
+assert.equal(pagedResult.orders.length,1500,'every entry of every chunk is read (the other two days reuse ids)');
+assert.equal(paged.length,3,'one request per day, including the 1500-entry day');
 assert.ok(paged.every(a=>!/between/.test(a.query)),'a request must ask for one day, not the period');
-assert.ok(paged.every(a=>/order by order_id/.test(a.query)));
-// A non-numeric order id is never interpolated back into SQL.
-const oneDay={
-  rpc:(n,a)=>Promise.resolve({data:bigDay('2026-09-01').map(r=>({...r,order_id:"1' or '1"})),error:null}),
+assert.ok(paged.every(a=>!/order_id > /.test(a.query)),'the keyset walk is gone');
+// A full page of CHUNKS is the engine's cap, so the day would be silently truncated: refuse it.
+const capped={
+  rpc:()=>Promise.resolve({data:Array.from({length:1000},(_,c)=>({chunk:c,rows:[entry('2026-09-01',c,1)]})),error:null}),
   from(){const chain={select(){return chain;},eq(){return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},then(resolve){resolve({data:[{...controls[0],net_cents:1000,total_cents:1000}],error:null});}};return chain;}
 };
-await assert.rejects(loadRows(oneDay,tenant,store,'2026-09-01','2026-09-01',30),/Unexpected order identifier/);
-console.log('Attribution report: day-at-a-time paging, keyset continuation and identifier guard passed');
-// The request names its columns. `select *` shipped the whole allocation object -- 15MB of a
-// 30-day store's 25MB -- so every column and allocation key the page reads is asserted here: drop
-// one from the loader's projection and this fails rather than the page silently losing a field.
+await assert.rejects(loadRows(capped,tenant,store,'2026-09-01','2026-09-01',30),/row limit reached/);
+// A chunk that is not an array of entries is a shape change, not something to summarise.
+const malformed={
+  rpc:()=>Promise.resolve({data:[{chunk:0,rows:null}],error:null}),
+  from(){const chain={select(){return chain;},eq(){return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},then(resolve){resolve({data:[controls[0]],error:null});}};return chain;}
+};
+await assert.rejects(loadRows(malformed,tenant,store,'2026-09-01','2026-09-01',30),/Unexpected reporting result/);
+console.log('Attribution report: one chunked request per day, the engine cap and the shape guard passed');
+// THE PLAN IS THE POINT. Under RLS the policy's `(select active_company_id())` becomes a One-Time
+// Filter, and a node beneath one cannot be parameterised -- so joining shopify_attribution_orders
+// to the day's lateral hash-joins EVERY order row the store has (461,190 rows, 4.7s, measured on
+// production 2026-12-02 as the signed-in user). Collecting the ids into a MATERIALIZED cte first
+// and joining the orders BY ID is what restores the primary-key nested loop: 0.67s. Drop the
+// `materialized` and Postgres inlines the cte and the hash join comes straight back, so these
+// assertions are what stop the slow shape returning.
 const projected=paged[0].query;
 assert.ok(!/select \*/.test(projected),'the loader must name its columns');
-assert.ok(projected.includes('public.silo_attribution_ledger_v'));
-for(const column of ['company_entity_id','connection_id','day','order_id','order_name','channel','net_cents','total_cents','window_days','extracted_at','evidence_fetched_at','allocation'])
-  assert.ok(new RegExp('\\b'+column+'\\b').test(projected.slice(0,projected.indexOf(' from '))),`column ${column} is read by the page and must be requested`);
+assert.ok(!/silo_attribution_ledger_v/.test(projected),'the view join is the slow plan; read the day and the orders separately');
+assert.ok(/with entries as materialized \(/.test(projected),"the day's entries must be materialised, not inlined into the orders scan");
+assert.ok(/ids as materialized \(select distinct order_id from entries\)/.test(projected),'the order ids must be a materialised set so the orders side is a pkey lookup');
+assert.ok(/join ids on ids\.order_id=o\.order_id/.test(projected),'the orders must be looked up BY ID');
+assert.ok(/left join meta/.test(projected),"a ledger entry with no order row must survive as 'Unattributed', as the view's LEFT JOIN did");
+assert.ok(/with ordinality/.test(projected)&&/\(e\.seen-1\)\/2000 as chunk/.test(projected),"chunking on the ledger array's own ordinality needs no sort");
+assert.ok(!/row_number\(\)|over \(/.test(projected),'a window function here sorts the whole day');
+// Every column and allocation key the page reads is asserted: drop one and this fails rather than
+// the page silently losing a field.
+for(const column of ['order_id','order_name','channel','net_cents','total_cents','extracted_at','evidence_fetched_at','allocation'])
+  assert.ok(projected.includes(`'${column}',`),`column ${column} is read by the page and must be requested`);
 for(const key of ['assignment','assisting_channels','campaign','campaign_name','channel','introduced_channel','introduced_visit_id','medium','reason','source','visit_id','window_days'])
   assert.ok(projected.includes(`'${key}'`),`allocation key ${key} is read by the page and must be requested`);
 // An allocation that exists but carries none of those keys stays an empty object, so the page
 // still reads the order as backfilled instead of 'Model not backfilled'.
 assert.ok(/coalesce\(\(select jsonb_object_agg/.test(projected)&&projected.includes("'{}'::jsonb"),'an empty allocation must not become null');
-console.log('Attribution report: the loader requests only the columns and allocation keys the page reads');
+// The day, the window and both tenant keys are this request's own arguments, and the window picks
+// the allocation out of the evidence -- a report for 7 days must not read the 30-day allocation.
+assert.ok(dayLedgerQuery(tenant,store,'2026-09-01',7).includes("'allocations')->'7'"));
+assert.ok(dayLedgerQuery(tenant,store,'2026-09-01',7).includes(tenant)&&dayLedgerQuery(tenant,store,'2026-09-01',7).includes(store));
+console.log('Attribution report: the fast plan shape, the columns and the window are locked in');
 

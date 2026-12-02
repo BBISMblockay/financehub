@@ -53,18 +53,54 @@ export function journeyFlow(evidence,allocation,timezone,currency,netCents,windo
   const summary=`<div class="attr-journey-summary"><div class="attr-path-stage">${platformMark(allocation?.introduced_channel||'Unknown')}<small>Observed introduction</small><strong>${escapeHtml(allocation?.introduced_channel||'Not identified')}</strong></div><span class="attr-path-arrow">→</span><div class="attr-path-stage">${platformMark(allocation?.channel||'Unattributed')}<small>Revenue credit</small><strong>${escapeHtml(allocation?.channel||'Unattributed')}</strong></div><span class="attr-path-arrow">→</span><div class="attr-path-stage">${platformMark('Shopify')}<small>Purchase</small><strong>${escapeHtml(order.name)}</strong></div></div><p class="attr-context">Role summary for the ${windowDays}-day window. Other observed assists: ${escapeHtml((allocation?.assisting_channels||[]).join(', ')||'None identified')}.</p>`;
   return summary+`<details class="attr-all-visits"><summary>Explore ${visits.length} observed visits and supporting evidence</summary><ol class="attr-flow" aria-label="Customer journey in chronological order">${steps.join('')}</ol></details>`;
 }
-// `select *` shipped the whole allocation object: 15MB of a 30-day store's 25MB, most of it keys
-// the page never reads plus the key names themselves repeated once per row. These are the columns
-// and allocation keys the page actually reads -- summarize(), the order list's search, journeyFlow()
-// and observedJourney(). Projecting them here is page-only: the view, its grants and the reporting
-// engine are untouched, and an allocation that exists but holds none of these keys stays an empty
-// object rather than becoming null, so a row still reads as backfilled.
+// What one day of the ledger costs, and why it is not `select ... from silo_attribution_ledger_v`.
+//
+// The view LEFT JOINs each day's ledger entries to shopify_attribution_orders for the order name,
+// the channel, the allocation and the evidence stamp. Under RLS that join cannot be a per-order
+// primary-key lookup: the policy's `(select active_company_id())` becomes an InitPlan, which
+// Postgres renders as a One-Time Filter above the scan, and a node under a One-Time Filter cannot
+// be parameterised by the row being joined. So the planner hash-joins instead and reads EVERY
+// order row the store has. Measured on production 2026-12-02 as the signed-in user: 461,190 rows
+// scanned, 4.7s per request, warm -- and the reporting engine pages at 1000 rows, so Baseballism
+// Online's 8,577-row Black Friday needed NINE of those scans. Four days run at once, they
+// contend, and `chat_run_readonly_query`'s 30s statement_timeout fires: "canceling statement due
+// to statement timeout" on a seven-day report (Blake, 2026-12-02).
+//
+// This does the same join the other way round, which is the way RLS can serve: read the day's
+// ledger entries, collect their order ids into a MATERIALIZED cte, then look the orders up BY ID.
+// An id list is a materialised set rather than a lateral, so the orders side becomes a nested
+// loop on shopify_attribution_orders_pkey -- the same plan journeyQuery() already gets from its
+// explicit id list. The same worst day: 0.67s, one request.
+//
+// One request per day, not nine: the day comes back as a handful of rows, each holding up to
+// CHUNK_ROWS entries as a JSON array, grouped on the ledger array's own ordinality so the
+// grouping needs no sort. The engine's 1000-row cap then bounds a day at 1000 * CHUNK_ROWS
+// entries rather than 1000, which is two million, so the keyset walk this replaces is gone.
 const ALLOCATION_KEYS=['assignment','assisting_channels','campaign','campaign_name','channel','introduced_channel','introduced_visit_id','medium','reason','source','visit_id','window_days'];
-export const LEDGER_SELECT=`select l.company_entity_id, l.connection_id, l.day, l.order_id, l.order_name, l.channel, l.net_cents, l.total_cents, l.window_days, l.extracted_at, l.evidence_fetched_at, case when l.allocation is null then null else coalesce((select jsonb_object_agg(k,v) from jsonb_each(l.allocation) a(k,v) where k in (${ALLOCATION_KEYS.map(k=>`'${k}'`).join(',')})),'{}'::jsonb) end as allocation from public.silo_attribution_ledger_v l`;
-// `onProgress(daysDone, daysTotal)` is optional and purely for the page's loading signal: the
-// loader already walks a day at a time, four in flight, so how far it has got is a real number
-// rather than an animation. A day's report can take a few seconds per batch, and the page used to
-// show one static "Loading…" for the whole of it.
+const CHUNK_ROWS=2000;
+// Exported so a test can assert the shape that keeps the fast plan: the ids cte must be
+// MATERIALIZED (without it Postgres inlines the subquery and the hash join comes back), and the
+// orders side must be joined on that cte rather than on the day's lateral.
+export const dayLedgerQuery=(companyId,connectionId,day,windowDays)=>`with entries as materialized (
+ select d.extracted_at, (e.seen-1)/${CHUNK_ROWS} as chunk, e.value->>'order_id' as order_id,
+  (e.value->>'net_cents')::bigint as net_cents, (e.value->>'total_cents')::bigint as total_cents
+ from public.shopify_attribution_days d
+ cross join lateral jsonb_array_elements(d.ledger) with ordinality e(value,seen)
+ where d.company_entity_id='${companyId}'::uuid and d.connection_id='${connectionId}'::uuid and d.day='${day}'::date),
+ids as materialized (select distinct order_id from entries),
+meta as materialized (
+ select o.order_id, (o.evidence->'order')->>'name' as order_name,
+  coalesce(((o.evidence->'allocations')->'${windowDays}')->>'channel','Unattributed') as channel,
+  case when (o.evidence->'allocations')->'${windowDays}' is null then null else coalesce((select jsonb_object_agg(k,v) from jsonb_each((o.evidence->'allocations')->'${windowDays}') a(k,v) where k in (${ALLOCATION_KEYS.map(k=>`'${k}'`).join(',')})),'{}'::jsonb) end as allocation,
+  o.fetched_at
+ from public.shopify_attribution_orders o join ids on ids.order_id=o.order_id
+ where o.company_entity_id='${companyId}'::uuid and o.connection_id='${connectionId}'::uuid)
+select en.chunk, json_agg(json_build_object(
+  'order_id',en.order_id,'net_cents',en.net_cents,'total_cents',en.total_cents,'extracted_at',en.extracted_at,
+  'order_name',m.order_name,'channel',coalesce(m.channel,'Unattributed'),
+  'allocation',m.allocation,'evidence_fetched_at',m.fetched_at) order by en.order_id) as rows
+from entries en left join meta m on m.order_id=en.order_id group by en.chunk order by en.chunk`;
+
 export async function loadRows(db,companyId,connectionId,start,end,windowDays,onProgress) {
   if(![companyId,connectionId].every(v=>/^[0-9a-f-]{36}$/i.test(v))||![start,end].every(v=>/^\d{4}-\d{2}-\d{2}$/.test(v))||![7,14,30,60].includes(windowDays))throw Error('Invalid report filters');
   const {data:controls,error}=await db.from('shopify_attribution_days').select('day,currency,shop_timezone,net_cents,total_cents,extracted_at').eq('company_entity_id',companyId).eq('connection_id',connectionId).gte('day',start).lte('day',end).order('day');
@@ -72,27 +108,23 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
   const expected=Math.round((Date.parse(end)-Date.parse(start))/86400000)+1;
   if(expected<1||expected>31)throw Error('Choose an inclusive period of 1–31 days');
   if(controls.length!==expected)throw Error('Some days have not been backfilled. No full-period report is available yet.');
-  // One request per day, four in flight. The reporting engine caps a page at 1000 rows and
-  // honours an offset only after building the whole result, so walking a period-wide offset
-  // re-expanded and re-sorted every day of the period on every page -- about 400ms each for a
-  // 30-day store, spilling 19MB to disk on the later pages. A day is the natural page: it is one
-  // index row in shopify_attribution_days, and a day with more than 1000 ledger rows continues
-  // by order_id within that day. Four at a time, not all of them: a wide burst of concurrent
-  // report RPCs is what made the WoW report cancel its own queries.
+  // One request per day, four in flight. Not a wide burst: a wide burst of concurrent report RPCs
+  // is what made the WoW report cancel its own queries.
   const loadDay=async day=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(day))throw Error('Unexpected snapshot day');
-    const out=[];let after=null;
-    for(let request=0;request<60;request++){
-      const keyset=after?` and order_id > '${after}'`:'';
-      const {data,error}=await db.rpc('chat_run_readonly_query',{query:`${LEDGER_SELECT} where company_entity_id='${companyId}'::uuid and connection_id='${connectionId}'::uuid and window_days=${windowDays} and day='${day}'::date${keyset} order by order_id`,p_offset:0});
-      if(error)throw error;if(!Array.isArray(data))throw Error('Unexpected reporting result');
-      out.push(...data);
-      if(data.length<1000)return out;
-      const last=String(data[data.length-1].order_id);
-      if(!/^[0-9]+$/.test(last))throw Error('Unexpected order identifier');
-      after=last;
+    const {data,error}=await db.rpc('chat_run_readonly_query',{query:dayLedgerQuery(companyId,connectionId,day,windowDays),p_offset:0});
+    if(error)throw error;
+    if(!Array.isArray(data))throw Error('Unexpected reporting result');
+    // A full page of CHUNKS is the engine's cap, which would be a silently truncated day.
+    if(data.length>=1000)throw Error('Report row limit reached; choose a smaller period');
+    const out=[];
+    for(const chunk of data){
+      if(!Array.isArray(chunk?.rows))throw Error('Unexpected reporting result');
+      // The day and the window are this request's own arguments, not something the row carries,
+      // so summarize() keeps checking exactly what it checked before.
+      for(const row of chunk.rows)out.push({company_entity_id:companyId,connection_id:connectionId,day,window_days:windowDays,...row});
     }
-    throw Error('Report row limit reached; choose a smaller period');
+    return out;
   };
   const rows=[];
   try{onProgress?.(0,controls.length);}catch{/* a broken signal never fails a report */}

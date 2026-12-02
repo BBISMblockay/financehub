@@ -53,19 +53,63 @@ if(report){
  // loader mock rows, so this is the only place that SQL executes: every column it keeps must
  // match `select *`, and an allocation holding none of the kept keys must stay an empty object,
  // which is what keeps such an order reading as backfilled rather than "Model not backfilled".
- const {LEDGER_SELECT}=await import('../../v2/silo-attribution-report.js');
+ // The Attribution page no longer reads silo_attribution_ledger_v: under RLS that view's join to
+ // shopify_attribution_orders hash-joins every order row the store has (461,190 rows, 4.7s per
+ // request on production 2026-12-02), so the page collects the day's order ids into a MATERIALIZED
+ // cte and looks the orders up BY ID instead. The view stays the public/report-engine surface, so
+ // what must hold is that the two agree ROW FOR ROW. Both run here against the real tables.
+ const {dayLedgerQuery}=await import('../../v2/silo-attribution-report.js');
+ const KEPT=['assignment','assisting_channels','campaign','campaign_name','channel','introduced_channel','introduced_visit_id','medium','reason','source','visit_id','window_days'];
  const scope=` where company_entity_id='${co}'::uuid and connection_id='${conn}'::uuid and window_days=30 and day='2026-09-01'::date order by order_id`;
- const projected=(await db.query(LEDGER_SELECT+scope)).rows,full=(await db.query('select * from silo_attribution_ledger_v'+scope)).rows;
- assert.ok(projected.length&&projected.length===full.length,'the projection must return the same rows as select *');
- for(const [i,row] of projected.entries())for(const key of Object.keys(row))assert.deepEqual(row[key],full[i][key],`projected ${key} differs from select *`);
- for(const dropped of ['currency','shop_timezone'])assert.ok(!(dropped in projected[0]),`${dropped} is read from the daily controls, not from every ledger row`);
+ const fast=async()=>{
+  const chunks=(await db.query(dayLedgerQuery(co,conn,'2026-09-01',30))).rows;
+  const out=[];
+  for(const c of chunks.sort((a,b)=>Number(a.chunk)-Number(b.chunk)))out.push(...c.rows);
+  return out;
+ };
+ const same=(a,b,why)=>{
+  assert.ok(a.length&&a.length===b.length,`${why}: the fast read must return the same rows as the view`);
+  for(const [i,row] of a.entries()){
+   assert.equal(row.order_id,b[i].order_id,`${why}: order_id`);
+   assert.equal(row.order_name,b[i].order_name,`${why}: order_name`);
+   assert.equal(row.channel,b[i].channel,`${why}: channel`);
+   // The view ships the WHOLE allocation; the page keeps only the keys it reads (15MB of a 30-day
+   // store's 25MB was unread model internals), so the view's side is narrowed the same way here.
+   assert.deepEqual(row.allocation,b[i].allocation==null?null:Object.fromEntries(Object.entries(b[i].allocation).filter(([k])=>KEPT.includes(k))),`${why}: allocation`);
+   for(const cents of ['net_cents','total_cents'])assert.equal(Number(row[cents]),Number(b[i][cents]),`${why}: ${cents}`);
+   for(const at of ['extracted_at','evidence_fetched_at'])
+    assert.equal(row[at]==null?null:Date.parse(row[at]),b[i][at]==null?null:Date.parse(b[i][at]),`${why}: ${at}`);
+  }
+ };
+ let projected=await fast(),full=(await db.query('select * from silo_attribution_ledger_v'+scope)).rows;
+ same(projected,full,'baseline');
+ for(const dropped of ['currency','shop_timezone','day','window_days'])assert.ok(!(dropped in projected[0]),`${dropped} is this request's own argument or comes from the daily controls, not from every ledger row`);
  await db.exec('reset role; set role service_role');
  await db.query(`update shopify_attribution_orders set evidence=evidence||'{"allocations":{"30":{"model_version":"1"}}}'::jsonb`);
  await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
- assert.deepEqual((await db.query(LEDGER_SELECT+scope)).rows[0].allocation,{},'an allocation with no kept keys must stay an empty object');
+ projected=await fast();
+ assert.deepEqual(projected[0].allocation,{},'an allocation with no kept keys must stay an empty object');
+ same(projected,(await db.query('select * from silo_attribution_ledger_v'+scope)).rows,'allocation with no kept keys');
  await db.exec('reset role; set role service_role');
  await db.query(`update shopify_attribution_orders set evidence=evidence-'allocations'`);
- assert.equal((await db.query(LEDGER_SELECT+scope)).rows[0].allocation,null,'a missing allocation must stay null');
+ await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
+ projected=await fast();
+ assert.equal(projected[0].allocation,null,'a missing allocation must stay null');
+ same(projected,(await db.query('select * from silo_attribution_ledger_v'+scope)).rows,'missing allocation');
+ // A ledger entry whose order row is gone kept its figures and read as Unattributed through the
+ // view's LEFT JOIN. The id-join must keep doing that, or a deleted order would vanish from the
+ // day and the reconciliation against the control row would fail instead.
+ await db.exec('reset role; set role service_role');
+ await db.exec('create temp table _kept_orders as select * from shopify_attribution_orders');
+ await db.query('delete from shopify_attribution_orders');
+ await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
+ projected=await fast();
+ assert.ok(projected.length,'a ledger entry with no order row must survive');
+ assert.equal(projected[0].channel,'Unattributed');assert.equal(projected[0].order_name,null);assert.equal(projected[0].allocation,null);
+ same(projected,(await db.query('select * from silo_attribution_ledger_v'+scope)).rows,'order row deleted');
+ await db.exec('reset role; set role service_role');
+ await db.exec('insert into shopify_attribution_orders select * from _kept_orders; drop table _kept_orders');
+ await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
  await db.exec("reset role; set role authenticated");await db.query("select set_config('test.company',$1,false)",[co]);
 }
 if(report){
@@ -137,8 +181,9 @@ if(report&&discounts){
  await setEvidence({name:'#1',discountCodes:['TEAM50']});
  await db.exec('reset role; set role authenticated');await db.query("select set_config('test.company',$1,false)",[co]);
  // The page's own projection must be unaffected by the new columns.
- const {LEDGER_SELECT}=await import('../../v2/silo-attribution-report.js');
- const projected=(await db.query(LEDGER_SELECT+" where day='2026-09-01'::date and window_days=30")).rows[0];
+ const {dayLedgerQuery}=await import('../../v2/silo-attribution-report.js');
+ const chunk=(await db.query(dayLedgerQuery(co,conn,'2026-09-01',30))).rows[0];
+ const projected=chunk.rows[0];
  for(const added of ['discount_codes','discount_code'])assert.ok(!(added in projected),`${added} must not be added to the Attribution page's payload`);
 }
 // ---- Chunked publish (20261105060000): a day too large to send in one request ----
