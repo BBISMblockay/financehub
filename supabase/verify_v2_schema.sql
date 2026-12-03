@@ -12132,3 +12132,97 @@ select 'Affiliate rep import' as check_name,
       then 'BROKEN — the code history no longer repeats the partial index predicate, so it cannot use shopify_orders_discount_codes_idx'
     else 'ok'
   end as status;
+
+-- Friday auto-pay (20261203080000). Everything here is a way for an
+-- automation that MOVES MONEY to go wrong quietly.
+select 'affiliate auto-pay' as check_name,
+  case
+    when to_regclass('public.affiliate_autopay_runs') is null
+      then 'BROKEN — affiliate_autopay_runs is missing, so a Friday run cannot be claimed and a retried workflow would build a second set of payouts'
+    -- The two columns v2/affiliates/studio.js reads and writes. Before this
+    -- migration neither existed and the Home switch's write would have failed.
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_programs'
+                        and column_name in ('payout_mode', 'auto_pay_ceiling_cents')
+                      having count(*) = 2)
+      then 'BROKEN — affiliate_programs is missing payout_mode or auto_pay_ceiling_cents, so the Friday switch cannot be saved'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_payouts'
+                        and column_name = 'approved_automatically')
+      then 'BROKEN — affiliate_payouts.approved_automatically is missing, so an unattended approval cannot be told from a person''s'
+    -- The claim. Without it a retried or overlapping workflow pays the week
+    -- twice, which is the single worst outcome available here.
+    when not exists (select 1 from pg_index i
+                      where i.indrelid = to_regclass('public.affiliate_autopay_runs')
+                        and i.indisunique
+                        and i.indexrelid = to_regclass('public.affiliate_autopay_runs_once'))
+      then 'CRITICAL: affiliate_autopay_runs_once is missing or not unique — a retried Friday run would build a second set of payouts'
+    -- An unattended approval has no approver, so the old
+    -- `(approved_at is null) = (approved_by is null)` would refuse every one.
+    when position('approved_by IS NULL) OR (approved_at IS NOT NULL' in
+           coalesce(pg_get_constraintdef((select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_payouts')
+               and conname = 'affiliate_payouts_approval')), '')) = 0
+      then 'BROKEN — affiliate_payouts_approval still demands an approver for every approval, so every Friday auto-pay run fails'
+    -- ...and the other half of that trade: approved still implies a time.
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_payouts')
+                        and conname = 'affiliate_payouts_states_in_order')
+      then 'BROKEN — affiliate_payouts_states_in_order is gone, so a payout can be approved with no approval time at all'
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_payouts')
+                        and conname = 'affiliate_payouts_auto_has_no_approver')
+      then 'BROKEN — nothing stops a row claiming both that a person approved it and that the automation did'
+    -- The money gates. These three functions run as the service role and
+    -- bypass RLS; a client that can execute one can build and approve a
+    -- payout for any affiliate in any company.
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_build_payout_for() — it takes the company as an argument and has no gate of its own'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_approve_payout_for(uuid, uuid, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_approve_payout_for(uuid, uuid, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_approve_payout_for() — approving a payout without the money gate'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_autopay_run(date, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_autopay_run(date, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_autopay_run() — releasing every workspace''s Friday money on demand'
+    -- The browser's own entry points must keep their gates and their names.
+    when position('can_approve_affiliate_commissions' in pg_get_functiondef(to_regprocedure('public.affiliate_approve_payout(uuid)'))) = 0
+      then 'CRITICAL: affiliate_approve_payout() no longer asks can_approve_affiliate_commissions()'
+    when position('can_manage_affiliate_programs' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout(uuid, date)'))) = 0
+      then 'BROKEN — affiliate_build_payout() no longer asks can_manage_affiliate_programs()'
+    -- A SQLSTATE ending 000 is the whole CLASS in PostgreSQL: 55000 as the
+    -- "nothing payable" code would be caught by nothing else, but the run's
+    -- handler for it would then also swallow 55001 (below the minimum) and
+    -- 55P03 (lock not available) and report both as a quiet week.
+    when position('errcode = ''55000''' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'))) > 0
+      then 'BROKEN — affiliate_build_payout_for() raises the 55000 class code, so the Friday run cannot tell "nobody was owed anything" from "below the minimum" or a lock failure'
+    when position('errcode = ''55002''' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'))) = 0
+      then 'BROKEN — affiliate_build_payout_for() no longer raises a specific code for "nothing payable", so the run cannot count that outcome'
+    when position('sqlstate ''55000''' in pg_get_functiondef(to_regprocedure('public.affiliate_autopay_run(date, uuid)'))) > 0
+      then 'BROKEN — affiliate_autopay_run() handles the 55000 CLASS, so a lock failure would be recorded as a Friday where nobody was owed anything'
+    -- The run log names amounts released without a person. It is for whoever
+    -- is answerable for that money, not for every member of the workspace.
+    when has_table_privilege('anon', 'public.affiliate_autopay_runs', 'select')
+      then 'CRITICAL: anon can read affiliate_autopay_runs'
+    when has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'insert')
+         or has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'update')
+         or has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'delete')
+      then 'BROKEN — a browser session can write affiliate_autopay_runs, so a Friday claim can be faked or deleted'
+    when not (select relrowsecurity from pg_class where oid = to_regclass('public.affiliate_autopay_runs'))
+      then 'CRITICAL: affiliate_autopay_runs has RLS disabled — one workspace would read another''s payout runs'
+    when not exists (select 1 from pg_policy
+                      where polrelid = to_regclass('public.affiliate_autopay_runs')
+                        and position('can_approve_affiliate_commissions' in pg_get_expr(polqual, polrelid)) > 0)
+      then 'BROKEN — the affiliate_autopay_runs policy no longer narrows to the people who may read a payout attempt'
+    -- The duplicate guard. The 2026-11-30 audit found this the one remaining
+    -- way to pay somebody twice, and 29 of the 31 live ledger rows are manual.
+    when not exists (select 1 from pg_trigger
+                      where tgrelid = to_regclass('public.affiliate_commission_ledger')
+                        and tgname = 'affiliate_ledger_refuse_duplicate_adjustment_trg'
+                        and tgenabled <> 'D')
+      then 'BROKEN — nothing refuses a manual adjustment typed twice, which is the one way left to pay an affiliate twice'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
+      then 'BROKEN — a browser session can execute the duplicate-adjustment trigger function directly'
+    else 'ok'
+  end as status;

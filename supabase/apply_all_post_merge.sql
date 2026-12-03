@@ -20116,4 +20116,12 @@ $c$select (select count(*) from v_po_header_summary
 -- with its one-per-email index, and affiliate_code_order_history() -- what a
 -- code already took, shown and never paid.
 \i migrations/20261203030000_affiliate_rep_import.sql
+-- 20261203080000: Friday auto-pay. affiliate_programs.payout_mode and
+-- auto_pay_ceiling_cents (the two columns the Home switch has always written
+-- to and that never existed), the affiliate_autopay_runs log, the _for work
+-- functions the scheduled run executes, affiliate_autopay_run() itself,
+-- affiliate_payouts.approved_automatically with a relaxed approval check (an
+-- unattended approval has no approver), and a trigger refusing a manual
+-- adjustment identical to one from the last 7 days.
+\i migrations/20261203080000_affiliate_autopay_and_adjustment_guard.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

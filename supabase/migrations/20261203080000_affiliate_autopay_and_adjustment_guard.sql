@@ -154,7 +154,7 @@ create table if not exists public.affiliate_autopay_runs (
 create index if not exists affiliate_autopay_runs_company_idx
   on public.affiliate_autopay_runs (company_entity_id, ran_for_date desc);
 
--- One run per program per day. The scheduled function is at-least-once (a
+-- One run per program per Friday. The scheduled function is at-least-once (a
 -- retried workflow re-invokes it), so the second call must not build a second
 -- set of payouts; it collides here and stops.
 create unique index if not exists affiliate_autopay_runs_once
@@ -162,19 +162,74 @@ create unique index if not exists affiliate_autopay_runs_once
 
 alter table public.affiliate_autopay_runs enable row level security;
 
+-- Readable by exactly the people who can already read a payout attempt
+-- (affiliate_payout_sends_select, read live 2026-12-03). A run row names
+-- amounts and counts money released without a person, so it is not for every
+-- member of the workspace; it is for whoever is answerable for that money.
 drop policy if exists affiliate_autopay_runs_select on public.affiliate_autopay_runs;
 create policy affiliate_autopay_runs_select on public.affiliate_autopay_runs
   for select to authenticated
-  using (company_entity_id = public.active_company_id());
+  using (
+    company_entity_id = public.active_company_id()
+    and (public.can_manage_affiliate_programs() or public.can_approve_affiliate_commissions())
+  );
 
-revoke insert, update, delete on public.affiliate_autopay_runs from authenticated, anon;
+-- Supabase's default privileges grant every new public table to anon and
+-- authenticated, so the write privileges have to be taken back by name, and
+-- anon has no business reading this at all.
+revoke all on public.affiliate_autopay_runs from anon;
+revoke insert, update, delete on public.affiliate_autopay_runs from authenticated;
+grant select on public.affiliate_autopay_runs to authenticated;
 grant all on public.affiliate_autopay_runs to service_role;
 
 comment on table public.affiliate_autopay_runs is
-  'One row per program per day the Friday auto-pay run executed, written whether or not anything was paid. UNIQUE on (program_id, ran_for_date) makes a retried workflow a no-op rather than a second set of payouts. Readable by the workspace, written only by affiliate_autopay_run().';
+  'One row per program per Friday the auto-pay run executed, written whether or not anything was paid. UNIQUE on (program_id, ran_for_date) makes a retried workflow a no-op rather than a second set of payouts. Read by whoever may already read a payout attempt; written only by affiliate_autopay_run().';
 
 -- ---------------------------------------------------------------------------
--- 4. Build and approve, split into work and gate
+-- 4. An approval with no human approver has to be expressible
+-- ---------------------------------------------------------------------------
+-- affiliate_payouts_approval has always read
+--   check ((approved_at is null) = (approved_by is null))
+-- (confirmed live 2026-12-03), which says: a payout is approved by somebody,
+-- at a time. That is correct for every approval that existed until now, and
+-- it makes an UNATTENDED approval impossible -- the Friday run has no
+-- auth.uid() to put in approved_by, so the insert would have been refused on
+-- the first run, for every affiliate, with a constraint error.
+--
+-- Two changes, and no third:
+--
+--   * approved_automatically says WHO approved it in the only way that is
+--     true: nobody did, the rule did. It is not inferred from a null
+--     approved_by, because the scheduled sender filters on it and a marker
+--     that means "approved by automation" only as long as nothing else ever
+--     leaves approved_by null is a trap for whoever touches this next.
+--
+--   * the approval check keeps its real invariant -- an approver implies a
+--     time -- and drops the half that forbids a time without an approver.
+--     affiliate_payouts_states_in_order still requires approved_at for any
+--     approved payout, so "approved with no timestamp" stays impossible.
+
+alter table public.affiliate_payouts
+  add column if not exists approved_automatically boolean not null default false;
+
+alter table public.affiliate_payouts drop constraint if exists affiliate_payouts_approval;
+alter table public.affiliate_payouts
+  add constraint affiliate_payouts_approval
+  check (approved_by is null or approved_at is not null);
+
+-- An automatic approval is one with no approver. Belt and braces with the
+-- function below, so a hand-written UPDATE cannot claim a person approved
+-- something the Friday run did.
+alter table public.affiliate_payouts drop constraint if exists affiliate_payouts_auto_has_no_approver;
+alter table public.affiliate_payouts
+  add constraint affiliate_payouts_auto_has_no_approver
+  check (not approved_automatically or approved_by is null);
+
+comment on column public.affiliate_payouts.approved_automatically is
+  'True when the Friday auto-pay run approved this payout under the program rule, with no person pressing anything -- approved_by is then null because nobody approved it. The scheduled sender will send ONLY these: a payout a person approved is theirs to send (20261203080000).';
+
+-- ---------------------------------------------------------------------------
+-- 5. Build and approve, split into work and gate
 -- ---------------------------------------------------------------------------
 -- The bodies below are the live production definitions (read 2026-12-02) with
 -- the permission check lifted out and the company and actor passed in. The
@@ -258,9 +313,15 @@ begin
 
   select coalesce(sum(amount_cents), 0) into v_sum from affiliate_payout_candidates;
 
+  -- NOT 55000. PostgreSQL treats a SQLSTATE ending 000 as the whole CLASS:
+  -- an exception handler written `when sqlstate '55000'` catches 55001 and
+  -- 55P03 as well. The Friday run counts these two outcomes separately and
+  -- must let a lock failure through as an error, so both get a specific code
+  -- and the class code is used for neither. The database test proves the
+  -- distinction; it is invisible in the code.
   if v_sum <= 0 then
     raise exception 'affiliate_build_payout: nothing payable (balance would be % minor units)', v_sum
-      using errcode = '55000';
+      using errcode = '55002';
   end if;
   if v_sum < v_prog.payout_minimum_cents then
     raise exception 'affiliate_build_payout: % is below the program minimum of %',
@@ -289,7 +350,7 @@ revoke all on function public.affiliate_build_payout_for(uuid, uuid, date, uuid)
 grant execute on function public.affiliate_build_payout_for(uuid, uuid, date, uuid) to service_role;
 
 comment on function public.affiliate_build_payout_for(uuid, uuid, date, uuid) is
-  'The payout-building arithmetic, with the company passed in instead of read from the session. Service role only. affiliate_build_payout() is the browser''s gated entry to it, and the Friday run is the other. Distinguishable failures: 55000 nothing payable, 55001 below the program minimum.';
+  'The payout-building arithmetic, with the company passed in instead of read from the session. Service role only. affiliate_build_payout() is the browser''s gated entry to it, and the Friday run is the other. Distinguishable failures: 55002 nothing payable, 55001 below the program minimum. Neither is 55000, which PostgreSQL reads as the whole of class 55.';
 
 create or replace function public.affiliate_build_payout(
   p_affiliate uuid,
@@ -370,7 +431,10 @@ begin
   end if;
 
   update public.affiliate_payouts
-     set status = 'approved', approved_by = p_actor, approved_at = now()
+     set status = 'approved', approved_by = p_actor, approved_at = now(),
+         -- No actor means no person: this is the rule approving, and that is
+         -- what the record says.
+         approved_automatically = (p_actor is null)
    where id = p_payout and status = 'draft';
   if not found then raise exception 'affiliate_approve_payout: payout is not a draft'; end if;
 end;
@@ -381,7 +445,7 @@ revoke all on function public.affiliate_approve_payout_for(uuid, uuid, uuid)
 grant execute on function public.affiliate_approve_payout_for(uuid, uuid, uuid) to service_role;
 
 comment on function public.affiliate_approve_payout_for(uuid, uuid, uuid) is
-  'The approval checks, with the company and approver passed in instead of read from the session. Service role only. approved_by is nullable precisely so an unattended Friday run is recorded as having no human approver, rather than borrowing one.';
+  'The approval checks, with the company and approver passed in instead of read from the session. Service role only. A null p_actor is an unattended approval: approved_by stays null and approved_automatically is set, rather than borrowing a person''s name for a payment they did not make.';
 
 create or replace function public.affiliate_approve_payout(p_payout uuid)
 returns void
@@ -408,10 +472,20 @@ revoke execute on function public.affiliate_approve_payout(uuid) from public, an
 grant execute on function public.affiliate_approve_payout(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
--- 5. The Friday run
+-- 6. The Friday run
 -- ---------------------------------------------------------------------------
 
-create or replace function public.affiliate_autopay_run(p_today date default null)
+-- p_program is not a convenience. affiliate_lock_program_money() is a
+-- pg_advisory_XACT_lock, so every lock this function takes is held until the
+-- call commits: run across all tenants in one call and every auto_friday
+-- program's money is locked for the duration, blocking the nightly commission
+-- accrual and any person pressing Approve in any of those workspaces. One
+-- program per call is one program's lock at a time, and it also bounds the
+-- edge function's wall clock. The scheduled function pages by program id.
+create or replace function public.affiliate_autopay_run(
+  p_today date default null,
+  p_program uuid default null
+)
 returns jsonb
 language plpgsql
 security definer
@@ -424,6 +498,7 @@ declare
   v_today    date;
   v_payout   uuid;
   v_amount   bigint;
+  v_friday   date;
   v_detail   jsonb;
   v_considered integer; v_built integer; v_approved integer;
   v_over integer; v_nothing integer; v_belowmin integer; v_errored integer;
@@ -435,6 +510,7 @@ begin
     select p.id, p.company_entity_id, p.currency, p.auto_pay_ceiling_cents
       from public.affiliate_programs p
      where p.payout_mode = 'auto_friday'
+       and (p_program is null or p.id = p_program)
      order by p.company_entity_id, p.id
   loop
     -- Each program's date is its OWN company's business day. A single UTC
@@ -442,6 +518,32 @@ begin
     -- on Saturday, and the switch says Friday.
     v_today := coalesce(p_today,
       (now() at time zone public.silo_company_timezone(r_prog.company_entity_id))::date);
+
+    -- WHICH Friday this call is for: the most recent one on or before the
+    -- company's own today. Called ON a Friday that is today; called on any
+    -- other day it is the Friday just gone, which is what makes a missed
+    -- Friday catch itself up -- a workflow outage on Friday is settled by
+    -- Saturday's call rather than skipping a week. A Friday already run is
+    -- refused by the unique claim below, so a run every few hours costs
+    -- nothing and the week is paid exactly once.
+    --
+    -- The entries it pays are the ones that Friday would have paid, not the
+    -- ones standing today: a catch-up on Monday is the Friday payout, late.
+    v_friday := v_today - ((extract(isodow from v_today)::int + 2) % 7);
+
+    -- The catch-up reaches back three days and no further: Friday itself,
+    -- then Saturday, Sunday and Monday. From Tuesday on, last Friday is
+    -- water under the bridge and this week's is still coming.
+    --
+    -- That bound is what makes turning the switch ON safe. Without it, a
+    -- workspace that enabled auto_friday on a Wednesday would have last
+    -- Friday claimed and paid within hours of saving the setting, which is
+    -- not what anybody choosing "pay on Fridays" is agreeing to.
+    if v_today - v_friday > 3 then
+      v_runs := v_runs || jsonb_build_object(
+        'program_id', r_prog.id, 'ran_for_date', v_friday, 'skipped', 'not_due');
+      continue;
+    end if;
 
     v_considered := 0; v_built := 0; v_approved := 0;
     v_over := 0; v_nothing := 0; v_belowmin := 0; v_errored := 0;
@@ -452,11 +554,11 @@ begin
     begin
       insert into public.affiliate_autopay_runs
         (company_entity_id, program_id, ran_for_date, currency)
-      values (r_prog.company_entity_id, r_prog.id, v_today, r_prog.currency)
+      values (r_prog.company_entity_id, r_prog.id, v_friday, r_prog.currency)
       returning id into v_run;
     exception when unique_violation then
       v_runs := v_runs || jsonb_build_object(
-        'program_id', r_prog.id, 'ran_for_date', v_today, 'skipped', 'already_ran');
+        'program_id', r_prog.id, 'ran_for_date', v_friday, 'skipped', 'already_ran');
       continue;
     end;
 
@@ -465,13 +567,18 @@ begin
         from public.affiliates a
        where a.company_entity_id = r_prog.company_entity_id
          and a.program_id = r_prog.id
-         and a.status = 'active'
+         -- Paused is included on purpose. Pausing an affiliate switches
+         -- their discount codes off; it does not cancel what they already
+         -- earned, and leaving those balances out means a paused rep's money
+         -- waits for somebody to notice. Terminated is NOT included: a final
+         -- payment to someone who has been let go is a person's decision.
+         and a.status in ('active', 'paused')
        order by a.id
     loop
       v_considered := v_considered + 1;
       begin
         v_payout := public.affiliate_build_payout_for(
-          r_aff.id, r_prog.company_entity_id, v_today, null);
+          r_aff.id, r_prog.company_entity_id, v_friday, null);
         v_built := v_built + 1;
 
         select amount_cents into v_amount
@@ -494,7 +601,12 @@ begin
             'amount_cents', v_amount, 'outcome', 'over_ceiling');
         end if;
       exception
-        when sqlstate '55000' then
+        -- Two outcomes that are not failures: nobody was owed anything past
+        -- the refund hold, and somebody was owed less than the program's
+        -- minimum. Both specific codes (see affiliate_build_payout_for):
+        -- 55000 would also swallow a lock failure and report it as a quiet
+        -- week.
+        when sqlstate '55002' then
           v_nothing := v_nothing + 1;
         when sqlstate '55001' then
           v_belowmin := v_belowmin + 1;
@@ -519,7 +631,7 @@ begin
     v_runs := v_runs || jsonb_build_object(
       'run_id', v_run, 'program_id', r_prog.id,
       'company_entity_id', r_prog.company_entity_id,
-      'ran_for_date', v_today, 'considered', v_considered,
+      'ran_for_date', v_friday, 'considered', v_considered,
       'built', v_built, 'approved', v_approved, 'over_ceiling', v_over,
       'nothing_payable', v_nothing, 'below_minimum', v_belowmin,
       'errored', v_errored, 'approved_cents', v_cents,
@@ -530,65 +642,11 @@ begin
 end;
 $$;
 
-revoke all on function public.affiliate_autopay_run(date) from public, anon, authenticated;
-grant execute on function public.affiliate_autopay_run(date) to service_role;
+revoke all on function public.affiliate_autopay_run(date, uuid) from public, anon, authenticated;
+grant execute on function public.affiliate_autopay_run(date, uuid) to service_role;
 
-comment on function public.affiliate_autopay_run(date) is
-  'Builds and approves payouts for every program whose payout_mode is auto_friday, using each company''s own business date. At or under the program ceiling it approves; above it the draft is left for a person. Writes one affiliate_autopay_runs row per program whether or not anything was paid, and a retried call collides on (program_id, ran_for_date) and skips. Moves no money: the scheduled function sends approved payouts through the existing claim path. Service role only.';
-
--- ---------------------------------------------------------------------------
--- 6. Reporting: what the Money tab needs to show about sends
--- ---------------------------------------------------------------------------
--- affiliate_payout_sends is service-role only, deliberately: it holds the
--- provider ids an attempt was made with. The page still has to show what
--- happened, so this view exposes the OUTCOME columns and no identifiers that
--- could be replayed, under the caller's own RLS.
-
-create or replace view public.affiliate_payout_send_status_v
-with (security_invoker = true) as
-select
-  s.id,
-  s.company_entity_id,
-  s.payout_id,
-  p.affiliate_id,
-  p.program_id,
-  a.display_name as affiliate_name,
-  s.attempt,
-  s.environment,
-  s.state,
-  s.provider_status,
-  s.amount_cents,
-  s.currency,
-  s.fee_cents,
-  s.error_code,
-  s.error_message,
-  s.sent_at,
-  s.settled_at,
-  s.checked_at,
-  s.created_at,
-  p.status as payout_status,
-  -- The one summary the page actually renders, so every surface says the
-  -- same word for the same state.
-  case s.state
-    when 'paid'      then 'Paid'
-    when 'returned'  then 'Came back'
-    when 'refused'   then 'Refused'
-    when 'unclaimed' then 'Waiting to be claimed'
-    when 'sent'      then 'With PayPal'
-    else 'Never answered'
-  end as state_label,
-  -- Needs a person: an attempt that never answered, or money that came back.
-  (s.state in ('unknown', 'returned')
-   or (s.state = 'unclaimed' and s.sent_at < now() - interval '25 days')) as needs_attention
-from public.affiliate_payout_sends s
-join public.affiliate_payouts p on p.id = s.payout_id
-left join public.affiliates a on a.id = p.affiliate_id;
-
-revoke all on public.affiliate_payout_send_status_v from public, anon;
-grant select on public.affiliate_payout_send_status_v to authenticated;
-
-comment on view public.affiliate_payout_send_status_v is
-  'Every PayPal send attempt as the Money tab shows it: state, provider status, fee, error and whether it needs a person. security_invoker, so the workspace''s own RLS on affiliate_payout_sends and affiliate_payouts is the boundary. Deliberately omits request_id, sender_batch_id and the provider batch and item ids -- those are the idempotency keys, and nothing in a browser needs them. needs_attention flags an attempt that never answered, money that came back, and an unclaimed payment approaching PayPal''s 30-day return.';
+comment on function public.affiliate_autopay_run(date, uuid) is
+  'Builds and approves payouts for every program whose payout_mode is auto_friday, for the most recent Friday on or before that company''s own business date, and only while that Friday is at most three days old -- so a Friday the workflow missed is settled over the weekend rather than skipped for a week, while switching the mode on mid-week does not immediately pay last Friday, and a Friday already paid is refused by the unique claim on (program_id, ran_for_date). Includes active and paused affiliates (pausing stops earning, it does not cancel what was earned); terminated stays manual. At or under the program ceiling it approves; above it the draft is left for a person. Writes one affiliate_autopay_runs row per program per Friday whether or not anything was paid. Moves no money: the scheduled function sends approved payouts through the existing claim path. p_program runs ONE program, which is how the scheduled run keeps the program money lock -- an advisory XACT lock -- down to one workspace at a time instead of every tenant at once. Service role only.';
 
 select public.attach_stamp_company_entity_id_triggers();
 select public.refresh_chat_schema_catalog();
