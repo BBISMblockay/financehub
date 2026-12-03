@@ -20126,4 +20126,12 @@ $c$select (select count(*) from v_po_header_summary
 -- 20261129213000 (the gate), 20261130043000 (usage billing) and 20261130220000
 -- (the admin list).
 \i migrations/20261203050000_shopify_app_pricing_rail.sql
+-- 20261203080000: Friday auto-pay. affiliate_programs.payout_mode and
+-- auto_pay_ceiling_cents (the two columns the Home switch has always written
+-- to and that never existed), the affiliate_autopay_runs log, the _for work
+-- functions the scheduled run executes, affiliate_autopay_run() itself,
+-- affiliate_payouts.approved_automatically with a relaxed approval check (an
+-- unattended approval has no approver), and a trigger refusing a manual
+-- adjustment identical to one from the last 7 days.
+\i migrations/20261203080000_affiliate_autopay_and_adjustment_guard.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -989,6 +989,12 @@ jobs:
           npm ci --prefix scripts/tests/plaid-oidc
           node --import ./scripts/tests/plaid-oidc/register.mjs scripts/tests/plaid-scheduled-sync.test.mjs
 
+      # The Friday auto-pay run: only its own workflow on main may spend a
+      # company's PayPal balance, the caller may name no company or payout,
+      # and it sends ONLY what the automation itself approved.
+      - name: Scheduled affiliate auto-pay identity, admission and sending
+        run: node --import ./scripts/tests/plaid-oidc/register.mjs --test scripts/tests/affiliate-autopay-edge.test.mjs
+
       # Background coding preparation: only the two preparation workflows on
       # main may call it, the caller cannot name a company or rows, and the
       # runner walks imports without spinning on work it cannot do now.
@@ -3240,6 +3246,24 @@ jobs:
           set -u
           for m in anongrant nomoney overtaken paytwice preview stalecents anyhost; do
             if CONTENT_OFFER_DB_MUTATION="$m" node scripts/tests/affiliate-content-offers-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Friday auto-pay. The real migration on real PostgreSQL, because the
+      # first version of it approved payouts with approved_by null and
+      # approved_at set, which affiliate_payouts_approval refuses outright --
+      # every Friday run would have thrown, for every affiliate. Mocks cannot
+      # see a CHECK constraint.
+      - name: Affiliate auto-pay database (real PostgreSQL)
+        run: node scripts/tests/affiliate-autopay-database.test.mjs
+      - name: The auto-pay guards, removed, must break it
+        run: |
+          set -u
+          for m in nocheck noclaim nobound activeonly noceiling classcode nolock nodup opengate; do
+            if AUTOPAY_DB_MUTATION="$m" node scripts/tests/affiliate-autopay-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

@@ -8,7 +8,7 @@ import {
   toCsv, IMPORT_TEMPLATE, fillTemplate, outreachTemplate, templateRow, prospectEditRow, asWebUrl, liveCodeCount, affiliatePhotoUrl, OUTREACH_HEADER, outreachRows, sha256Hex, PAYOUT_HEADER, payoutRows,
   linkUrl, affiliateLink, storeLinkFor, applyUrl, stageLabels, safeHref, SEARCH_COUNTRIES, SEARCH_LANGUAGES, countryName, languageName, friendlySearchError,
   parseCsv, parseRepImport, REP_IMPORT_TEMPLATE, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
-  dayShift, dayDiff, ovWindow, ovOtherCurrencyOrders, ovLedgerTotal, ovWeekly, ovUnpaid,
+  dayShift, dayDiff, lastFriday, nextFriday, ovWindow, ovOtherCurrencyOrders, ovLedgerTotal, ovWeekly, ovUnpaid,
   pagedCollect, OV_PAGE_SIZE,
   ovWeeklySellers, ovPerAffiliate, ovReachOut, ovMessage, OV_REASONS, OV_EARNING_BASES, displayImage, suggestCode, seedView,
   customerQuerySpec, customerConsentView, CUSTOMER_CONSENTS, CUSTOMER_PAGE_SIZE, CUSTOMER_SORTS,
@@ -722,8 +722,15 @@ async function loadProgramData() {
     payConn: db.from('affiliate_payout_connection_status_v').select('*').eq('provider', 'paypal').maybeSingle(),
     payAccounts: db.from('affiliate_payout_accounts').select('affiliate_id, payout_email, provider')
       .eq('company_entity_id', CO).eq('provider', 'paypal'),
+    // The Friday auto-pay log (20261203080000). Fail-soft: before the
+    // migration there is no table, and Money simply has no auto-pay card.
+    autopayRuns: by('affiliate_autopay_runs').order('ran_for_date', { ascending: false }).limit(60),
     sends: db.from('affiliate_payout_sends')
-      .select('id, payout_id, attempt, state, provider_status, provider_batch_id, provider_item_id, error_code, error_message, environment, created_at')
+      // fee_cents, sent_at and settled_at are what let Money say a payment
+      // LANDED and what it cost, rather than only that it was sent, and
+      // sent_at is how an unclaimed payment approaching PayPal's 30-day
+      // return is spotted before it comes back.
+      .select('id, payout_id, attempt, state, provider_status, provider_batch_id, provider_item_id, error_code, error_message, environment, fee_cents, sent_at, settled_at, created_at')
       .eq('company_entity_id', CO)
       // Newest first, and `attempt` breaks a tie: two attempts stamped in the
       // same instant must not leave the row describing the older one.
@@ -744,6 +751,9 @@ async function loadProgramData() {
     d[keys[i]] = r.data ?? (keys[i] === 'health' ? null : []);
     if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }
     if (r.error && keys[i] === 'content') { d.content = null; return; }
+    // Before 20261203080000 there is no auto-pay log. An empty list is the
+    // right answer then, and Money leaves the card out.
+    if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
     if (r.error) failed.push(`${keys[i]}: ${r.error.message}`);
   });
   // Could not read the whole list: nobody is offered to another program
@@ -1411,7 +1421,17 @@ function renderFindHits() {
 
 function renderProgramPick(company) {
   const el = $('progPick'); if (!el) return;
-  const list = S.programs;
+  // A closed program is not a place to work, so it is not offered here. The
+  // <select> on the header has always put closed ones under their own
+  // optgroup; this picker showed every program flat, so a workspace whose
+  // first program by created_at was closed saw it sitting at the front of
+  // the row -- and a workspace with one live program and one retired one got
+  // a chooser it had no use for. The one exception is a closed program
+  // somebody opened ON PURPOSE (the header, or ?program=): it stays listed
+  // while it is the current one, or the row would not say where they are.
+  const open = openPrograms();
+  const current = S.programs.find((y) => y.id === S.programId) || null;
+  const list = current && current.status === 'closed' ? open.concat([current]) : open;
   el.hidden = company || list.length < 2 || S.creating;
   if (el.hidden) { el.innerHTML = ''; return; }
   const opts = list;
@@ -4683,6 +4703,111 @@ function sendablePayouts() {
     .filter((x) => sendState(x).sendable);
 }
 
+// An attempt's state as a PILL -- two or three words. The sentence version
+// (SEND_WORDS, inside payoutPayHtml) is for a payout's own line, where there
+// is room to say what to do about it.
+const SEND_STATE_WORDS = {
+  unknown: 'No answer', sent: 'With PayPal', unclaimed: 'Unclaimed',
+  paid: 'Paid', returned: 'Came back', refused: 'Refused',
+};
+
+// ── Auto-pay, as Money reports it ────────────────────────────────────────
+// Two cards, and they exist for the same reason: an automation that moves
+// money is only trustworthy if a person can see what it did, INCLUDING the
+// weeks it decided to do nothing. A silent Friday and a broken schedule look
+// identical otherwise.
+
+// What the Friday run did, per program. Shown whenever a program is set to
+// auto_friday OR has ever run, so turning the switch off does not erase the
+// record of what was paid while it was on.
+function moneyAutopayCard() {
+  const d = S.d; if (!d) return '';
+  const runs = Array.isArray(d.autopayRuns) ? d.autopayRuns : [];
+  const progs = payProgs().filter((x) => x.payout_mode === 'auto_friday' || runs.some((r) => r.program_id === x.id));
+  if (!progs.length) return '';
+  const multi = companyMulti();
+  const friday = lastFriday(today());
+  const row = (x) => {
+    const mine = runs.filter((r) => r.program_id === x.id);
+    const last = mine[0] || null;
+    const on = x.payout_mode === 'auto_friday';
+    // Did THIS program's most recent Friday run at all? A program switched on
+    // mid-week has no run yet and is waiting, which is not the same as a run
+    // that was due and did not happen.
+    const ranLast = mine.some((r) => r.ran_for_date === friday);
+    const state = !on ? pill('Off', '')
+      : ranLast ? pill('Ran', 'pos')
+        : last ? pill('Not run yet this week', 'warn')
+          : pill('Waiting for Friday', 'accent');
+    const what = last
+      ? [
+        last.approved > 0
+          ? `${esc(formatMoney(last.approved_cents, last.currency || x.currency))} to ${esc(plural(last.approved, 'affiliate'))}`
+          : 'nobody was owed anything past the refund hold',
+        last.over_ceiling > 0 ? `${num(last.over_ceiling)} over the limit, waiting for you` : '',
+        last.errored > 0 ? `${num(last.errored)} could not be built` : '',
+      ].filter(Boolean).join(' · ')
+      : 'No Friday has run yet.';
+    const ceiling = Number(x.auto_pay_ceiling_cents);
+    return `<div class="af-auto-row"><span>${multi ? `${esc(x.name)} · ` : ''}`
+      + `${last ? `Friday ${esc(fmtDate(last.ran_for_date))}` : `Next Friday ${esc(fmtDate(nextFriday(today())))}`}`
+      + `<div class="af-muted">${esc(what)}</div></span>${state}</div>`
+      + (on && Number.isFinite(ceiling) && ceiling > 0
+        ? `<div class="af-muted af-pay-meter-cap">Up to ${esc(formatMoney(ceiling, x.currency))} goes out without you; anything more is built as a draft for you to approve.</div>`
+        : '');
+  };
+  return surface('Paying on its own', `<div class="af-auto">${progs.map(row).join('')}</div>`
+    + '<p class="af-muted">Every Friday, in your own timezone: what each affiliate is owed, reconciled and past your refund hold, sent from your PayPal. A Friday the run misses is caught up over the weekend.</p>',
+  `${num(progs.filter((x) => x.payout_mode === 'auto_friday').length)} on`);
+}
+
+// Attempts that will not sort themselves out. Everything here is a payment
+// whose money is somewhere a person has to look: never answered, came back,
+// or sitting unclaimed long enough that PayPal is about to return it.
+const UNCLAIMED_WARN_DAYS = 25;
+function sendsNeedingAttention() {
+  const d = S.d; if (!d || !Array.isArray(d.sends)) return [];
+  const byPayout = Object.fromEntries((d.payouts || []).map((x) => [x.id, x]));
+  const days = (iso) => (iso ? dayDiff(today(), String(iso).slice(0, 10)) : 0);
+  return (d.sends || []).filter((sn) => {
+    // Only the newest attempt per payout speaks for it: an earlier `unknown`
+    // that was later reconciled into a `paid` attempt is history, not a
+    // problem, and listing it would send somebody hunting a payment that
+    // already landed.
+    if (d.sendByPayout[sn.payout_id]?.id !== sn.id) return false;
+    if (sn.state === 'unknown' || sn.state === 'returned') return true;
+    return sn.state === 'unclaimed' && days(sn.sent_at || sn.created_at) >= UNCLAIMED_WARN_DAYS;
+  }).map((sn) => ({ sn, x: byPayout[sn.payout_id] || null }))
+    .sort((a, b) => (a.sn.state === 'unknown' ? -1 : 0) - (b.sn.state === 'unknown' ? -1 : 0));
+}
+function moneyAttentionCard() {
+  const d = S.d; const rows = sendsNeedingAttention();
+  if (!rows.length) return '';
+  const multi = companyMulti();
+  const WHY = {
+    unknown: 'PayPal never answered. The money may have gone — check it before sending again.',
+    returned: 'The money came back. Nothing is paid, and the balance is owed again.',
+    unclaimed: 'Sent, but never claimed. PayPal returns an unclaimed payment after 30 days.',
+  };
+  const line = ({ sn, x }) => {
+    const a = x ? d.affById[x.affiliate_id] : null;
+    const retry = MONEY && sn.state === 'unknown' && !sn.provider_batch_id && x
+      ? btn('Retry send', 'pp-retry', { id: x.id }, 'surface', { confirm: true }) : '';
+    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body">`
+      + `<div class="af-item-head af-list-who"><span>${esc(a?.display_name || '—')}</span>`
+      + `${pill(SEND_STATE_WORDS[sn.state] || sn.state, sn.state === 'unknown' ? 'warn' : 'neg')}</div>`
+      + `<div class="af-item-stats">${x ? formatMoney(x.amount_cents, x.currency) : ''}</div>`
+      + `<div class="af-muted">${esc(WHY[sn.state] || '')}${sn.sent_at ? ` Sent ${esc(fmtDate(sn.sent_at))}.` : ''}`
+      + `${multi && x ? ` ${esc(progName(x.program_id))}.` : ''}</div>`
+      // The provider's own words, when it gave any. Not paraphrased: the one
+      // thing a person chasing a payment needs is what PayPal actually said.
+      + (sn.error_message || sn.error_code ? `<div class="af-muted">${esc(sn.error_message || sn.error_code)}</div>` : '')
+      + `</div><div class="af-item-foot"><div class="af-actions">${retry}</div></div></article>`;
+  };
+  return surface('Payments to look at', `<div role="list">${rows.map(line).join('')}</div>`
+    + `<div class="af-row" style="margin-top:8px;">${btn('Check payment status', 'pp-refresh')}</div>`,
+  num(rows.length));
+}
 function payoutPayHtml() {
   const d = S.d; const multi = companyMulti(); const p = multi ? null : prog();
   // Each row's own program decides its currency and how it is paid.
@@ -4824,6 +4949,11 @@ function payoutPayHtml() {
   return [
   moneyTop(),
   connChip,
+  // Before the queues: a payment that needs chasing outranks the next one to
+  // build, and what the automation did last Friday is the first thing anyone
+  // who turned it on wants to see.
+  moneyAttentionCard(),
+  moneyAutopayCard(),
   surface('Ready to pay', table([
     { left: true, h: 'Affiliate', f: (r) => `<div class="af-list-who">${face(r.a)}<div>${esc(r.a?.display_name || '—')}${multi ? `<div class="af-muted">${esc(progName(r.program_id))}</div>` : ''}${ppChip(r.affiliate_id)}</div></div>` },
     { num: true, h: 'Owed', f: (r) => `<span class="af-pay-owed-num">${formatMoney(r.unclaimed_cents, r.currency)}</span>` },

@@ -627,6 +627,22 @@ export function dayShift(isoDay, back) {
 }
 export const dayDiff = (a, b) => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86400000);
 
+// The Friday auto-pay run's own two dates, as plain UTC day maths so a local
+// clock cannot move them. Both mirror affiliate_autopay_run(), which claims
+// the MOST RECENT Friday on or before the company's business date -- so
+// Monday to Thursday that Friday is the week just gone, and on a Friday it is
+// today. Money shows the same day the run used, or nobody can check it.
+export function lastFriday(isoDay) {
+  // getUTCDay(): Sunday 0 .. Saturday 6, so Friday is 5 and (day + 2) % 7 is
+  // how many days back the last Friday is.
+  return dayShift(isoDay, (new Date(`${isoDay}T00:00:00Z`).getUTCDay() + 2) % 7);
+}
+export function nextFriday(isoDay) {
+  // On a Friday the NEXT one is a week away, never today: || 7 is that case.
+  const forward = (12 - new Date(`${isoDay}T00:00:00Z`).getUTCDay()) % 7 || 7;
+  return dayShift(isoDay, -forward);
+}
+
 // The rows of one window, in the program's own currency.
 export function ovWindowRows(rows, { from, to, currency }) {
   const cur = CUR(currency);

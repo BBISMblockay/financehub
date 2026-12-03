@@ -2642,6 +2642,50 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('Retry names that one payout', retry.length === 1 && retry[0].action === 'refresh' && retry[0].payout_id === '' + PP + '');
     await ppFlight.close();
 
+    // Friday auto-pay, as Money REPORTS it. The automation is only
+    // trustworthy if a person can see what it did, including the weeks it
+    // decided to do nothing -- and the payments that need chasing come above
+    // the next payout to build, because money nobody is watching outranks
+    // work waiting to be done.
+    const autoProg = [{ ...ppProgram[0], payout_mode: 'auto_friday', auto_pay_ceiling_cents: 100000 }];
+    const ppAuto = await suite.open('/v2/affiliates/index.html',
+      { ...tables, affiliate_programs: autoProg, affiliate_payouts: ppPayout, affiliate_payout_connection_status_v: connected,
+        affiliate_payout_accounts: [{ company_entity_id: CO, affiliate_id: AFF, provider: 'paypal', payout_email: 'pat@pay.invalid' }],
+        affiliate_payout_sends: [{ id: 'send-ret', payout_id: PP, attempt: 1, state: 'returned', provider_status: 'RETURNED', provider_item_id: 'i9', error_code: null, error_message: 'Receiver cannot receive funds', environment: 'live', created_at: now, sent_at: now, settled_at: now, fee_cents: 25 }],
+        affiliate_autopay_runs: [{ id: 'run-1', company_entity_id: CO, program_id: ppProgram[0].id, ran_for_date: '2026-11-27', considered: 4, built: 2, approved: 1, over_ceiling: 1, nothing_payable: 2, below_minimum: 0, errored: 0, approved_cents: 4411, currency: 'USD', finished_at: now }] },
+      { ready, rpc: ppRpc, edge: { 'affiliate-payouts': { status: 200, body: { checked: 0, results: [] } } } });
+    ppAuto.on('pageerror', (e) => errors.push(e.message));
+    await closeDialog(ppAuto);
+    await ppAuto.click('#tabs [data-tab="payouts"]');
+    const autoBody = await text(ppAuto, '#payoutsBody');
+    R.has(autoBody, 'Paying on its own', 'Money shows what the Friday run is doing');
+    R.has(autoBody, 'Friday 2026-11-27', 'named by the Friday it ran for, not the day it happened to run');
+    R.has(autoBody, '$44.11 to 1 affiliate', 'what it released');
+    R.has(autoBody, '1 over the limit, waiting for you', 'and what it left for a person');
+    R.has(autoBody, 'Up to $1,000.00 goes out without you', 'with the ceiling said plainly');
+    R.has(autoBody, 'Payments to look at', 'money that came back is surfaced, not buried in a row');
+    R.has(autoBody, 'Came back', 'in the words a person needs');
+    R.has(autoBody, 'Receiver cannot receive funds', "and PayPal's own reason, unparaphrased");
+    // Order matters: a payment nobody is chasing comes before the queue.
+    R.ok('payments to look at come above what is ready to pay',
+      autoBody.indexOf('Payments to look at') < autoBody.indexOf('Ready to pay'));
+    await ppAuto.close();
+
+    // A quiet Friday is a RECORDED outcome, never a silence: "nobody was owed
+    // anything" and "the schedule is broken" must not look the same.
+    const ppQuiet = await suite.open('/v2/affiliates/index.html',
+      { ...tables, affiliate_programs: autoProg, affiliate_payouts: [], affiliate_payout_connection_status_v: connected,
+        affiliate_payout_sends: [],
+        affiliate_autopay_runs: [{ id: 'run-2', company_entity_id: CO, program_id: ppProgram[0].id, ran_for_date: '2026-11-27', considered: 3, built: 0, approved: 0, over_ceiling: 0, nothing_payable: 3, below_minimum: 0, errored: 0, approved_cents: 0, currency: 'USD', finished_at: now }] },
+      { ready, rpc: ppRpc });
+    ppQuiet.on('pageerror', (e) => errors.push(e.message));
+    await closeDialog(ppQuiet);
+    await ppQuiet.click('#tabs [data-tab="payouts"]');
+    const quiet = await text(ppQuiet, '#payoutsBody');
+    R.has(quiet, 'nobody was owed anything past the refund hold', 'a Friday that paid nobody still says what it decided');
+    R.not(quiet, 'Payments to look at', 'and nothing is flagged when nothing needs chasing');
+    await ppQuiet.close();
+
     // ...once, however many times the tab re-renders: each check is a call to
     // PayPal, and a render loop would be a call loop.
     const ppTwice = await suite.open('/v2/affiliates/index.html',
