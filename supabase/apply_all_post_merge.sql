@@ -20153,4 +20153,8 @@ $c$select (select count(*) from v_po_header_summary
 -- unattended approval has no approver), and a trigger refusing a manual
 -- adjustment identical to one from the last 7 days.
 \i migrations/20261203080000_affiliate_autopay_and_adjustment_guard.sql
+-- 20261203200000: the three program-scope triggers 20261203080000 left off
+-- affiliate_autopay_runs, so a manager scoped to one program cannot write a
+-- Friday run against another.
+\i migrations/20261203200000_autopay_runs_program_scope_guard.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
