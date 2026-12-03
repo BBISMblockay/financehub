@@ -39,11 +39,19 @@ const MUTATIONS = {
     'try { ent = await read(db); } catch (_) { clear(appEl); return; }',
     'try { ent = await read(db); } catch (_) { return; }',
   ],
+  // The rail that could not be read used to fall back to Stripe, which drew
+  // Stripe Checkout at a Shopify merchant (review finding on #1482).
+  'rail-unknown-is-stripe': [
+    '    const rail = await readRail();\n    if (rail === null) {\n      renderRailUnknown();\n      return;\n    }\n    _rail = rail;',
+    "    _rail = (await readRail()) || 'stripe';",
+    'v2/billing.html',
+  ],
 };
 const MUT = process.env.PAY_GATE_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 const transform = (rel, source) => {
-  if (!MUT || !rel.endsWith('/billing-gate.js')) return source;
+  const target = (MUTATIONS[MUT] || [])[2] || 'v2/billing-gate.js';
+  if (!MUT || !rel.endsWith(target.replace(/^v2/, ''))) return source;
   const [from, to] = MUTATIONS[MUT];
   assert.ok(source.includes(from), `mutation ${MUT}: pattern missing`);
   return source.split(from).join(to);
@@ -113,6 +121,39 @@ const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stri
         'the page behind the wall is still reachable by keyboard');
     });
 
+    // ── The second rail (20261203050000) ────────────────────────────────────
+    // A workspace billed through Shopify App Pricing has no trial of SILO's to
+    // end and no Stripe to subscribe in, so the same state has to read
+    // differently: Shopify runs the charge, and asking that merchant for a card
+    // would be asking for something that does not exist.
+    const shopifyLocked = await suite.open('/v2/tasks.html', tables(), {
+      rpc: rpcFor(ent({ state: 'locked', locked: true, required: true, source: 'shopify',
+        subscription_status: 'none' })),
+      ready: () => !!document.querySelector('[data-silo-billing-lock]'),
+    });
+    await check('a Shopify-billed workspace is walled in Shopify\'s terms, not Stripe\'s', async () => {
+      const wall = shopifyLocked.locator('[data-silo-billing-lock]');
+      assert.match(await wall.textContent(), /Choose a plan to open this workspace/);
+      assert.match(await wall.textContent(), /billed through Shopify/);
+      assert.doesNotMatch(await wall.textContent(), /trial has ended/);
+      assert.equal(await shopifyLocked.locator('#silo-app[inert]').count(), 1);
+    });
+
+    const shopifyTrial = await suite.open('/v2/tasks.html', tables(), {
+      rpc: rpcFor(ent({ state: 'trialing', required: true, source: 'shopify', days_left: 1,
+        subscription_status: 'ACTIVE' })),
+      ready: () => !!document.querySelector('[data-silo-trial-banner]'),
+    });
+    await check('a Shopify trial says what happens next and never asks for a card', async () => {
+      const banner = shopifyTrial.locator('[data-silo-trial-banner]');
+      assert.match(await banner.textContent(), /Shopify starts billing your plan when it ends/);
+      assert.equal(await shopifyTrial.getByRole('link', { name: 'View plan' }).isVisible(), true);
+      // One day left would open the modal on the Stripe rail. Here Shopify is
+      // already holding an approved charge, so there is nothing to interrupt
+      // anyone for.
+      assert.equal(await shopifyTrial.locator('[data-silo-trial-modal]').count(), 0);
+    });
+
     // ── The way to pay is never walled ──────────────────────────────────────
     const lockedBilling = await suite.open('/v2/billing.html', tables('empty'), {
       rpc: rpcFor(ent({ state: 'locked', locked: true, required: true, days_left: 0 })),
@@ -123,6 +164,29 @@ const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stri
       assert.equal(await lockedBilling.locator('#silo-app[inert]').count(), 0);
       assert.equal(
         await lockedBilling.getByRole('button', { name: 'Subscribe', exact: true }).isVisible(), true);
+    });
+
+    // A rail nobody could read is not a Stripe workspace. Showing the plans
+    // grid and the top-up buttons on a guess is the off-platform offer Shopify
+    // paused the app for (requirement 1.2.1), and the two reads fail together
+    // whenever the database is briefly unreachable.
+    const railDown = await suite.open('/v2/billing.html', tables(), {
+      rpc: {
+        billing_source_for_company: () => ({ __error: { message: 'boom', code: '42883' } }),
+        billing_entitlement: () => ({ __error: { message: 'boom', code: '42883' } }),
+      },
+      ready: () => !!document.getElementById('btnRailRetry'),
+    });
+    await check('an unreadable rail offers no way to pay at all, on either rail', async () => {
+      assert.equal(await railDown.locator('#planCard').isVisible(), false);
+      assert.equal(await railDown.locator('#invoiceCard').isVisible(), false);
+      assert.equal(await railDown.locator('#btnPortal').isVisible(), false);
+      assert.equal(await railDown.locator('[data-pack]').count(), 0);
+      // innerText, not textContent: the plans card is hidden rather than removed,
+      // and what matters is what a reviewer can SEE and click.
+      assert.doesNotMatch(await railDown.locator('.silo-main').innerText(), /Secure checkout with Stripe/);
+      assert.doesNotMatch(await railDown.locator('.silo-main').innerText(), /Card details stay with Stripe/);
+      assert.match(await railDown.locator('#current').textContent(), /could not be read/);
     });
 
     // ── Paying, and failing to pay ──────────────────────────────────────────
