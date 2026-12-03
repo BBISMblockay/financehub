@@ -6,8 +6,13 @@ name: Affiliate code schedules
 #
 # Every two hours, at :25 to stay off the top of the hour where the syncs run.
 # A date is applied only once the company's OWN calendar day has reached it,
-# so a pause never lands early wherever the brand is, and at worst two hours
-# after midnight there.
+# so a pause never lands early wherever the brand is.
+#
+# It does NOT have to be punctual, and that is the point (2026-12-03). The
+# days are written into the Shopify discount's own window as the brand saves
+# them, so the store turns the code off, and back on, at midnight itself. All
+# this run does is catch the SILO rows up and move a code from its armed pause
+# to its armed resume -- and it has the whole blackout to do that in.
 #
 # No concurrency group (scripts/CLAUDE.md): each date is cleared as it is
 # applied and every step is conditional on the status it read, so two

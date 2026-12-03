@@ -7,8 +7,11 @@
 // (apply_code_schedules), which knows each company's timezone and holds the
 // one Shopify write path. This walks its pages and reports what moved.
 //
-// Every two hours, so a date lands within two hours of midnight in the
-// company's own timezone, and never before it. Nothing here is per-company
+// Every two hours, and it does not need to be punctual: the days are written
+// into each Shopify discount's own window as the brand saves them, so the
+// store switches the code at midnight itself (codeWindow). This catches the
+// SILO rows up and moves a code from its armed pause to its armed resume,
+// with the whole blackout to do it in. Nothing here is per-company
 // configurable and nothing is charged: it is bookkeeping a brand asked for.
 
 const SUPABASE_URL = process.env.SUPABASE_URL;

@@ -85,12 +85,59 @@ export function nextDay(day) {
 }
 
 /**
+ * The window a code should carry in Shopify right now: its own days, narrowed
+ * or shifted by a blackout the brand scheduled.
+ *
+ * This is what makes a scheduled pause EXACT (Blake 2026-12-03: "what if the
+ * code wasn't working when scheduled for that day"). A discount is live or not
+ * BY ITS DATES -- Shopify has no separate switch -- so a pause day still to
+ * come is written into the store as an end date the second before it, and
+ * Shopify stops the code at midnight itself, with no run involved and nothing
+ * able to be late. Once the blackout has begun the same trick brings it back:
+ * the start moves to the resume day, so the code sits SCHEDULED in the store
+ * and returns by itself.
+ *
+ * A discount has ONE window, so those two forms cannot both be written at
+ * once -- which is why the two-hourly run still exists. All it does is move a
+ * code from the first form to the second, and it has the whole blackout to do
+ * it in rather than a midnight to hit.
+ *
+ * `sched` is the affiliate's own pause_on / resume_on plus `today` in the
+ * company's zone. WITHOUT `today` nothing is shifted: the days as stored are
+ * the window, which is what a brand-new code gets.
+ */
+export function codeWindow(code, tz, sched = {}) {
+  const today = sched.today ? String(sched.today) : null;
+  const secondBefore = (day) => new Date(Date.parse(dayStartIso(day, tz)) - 1000).toISOString();
+  const startsAt = dayStartIso(code.starts_on, tz);
+  // The last second of ends_on, so Shopify shows that day as the last one.
+  const endsAt = code.ends_on ? secondBefore(nextDay(code.ends_on)) : null;
+  const pauseOn = sched.pause_on ? String(sched.pause_on) : null;
+  const resumeOn = sched.resume_on ? String(sched.resume_on) : null;
+  if (!today) return { startsAt, endsAt };
+  // Live now, with a pause day to come: it ends the second before that day.
+  // Its own end day stands if it comes first -- a blackout cannot extend a
+  // code past the day the brand gave it.
+  if (pauseOn && pauseOn > today) {
+    const stop = secondBefore(pauseOn);
+    return { startsAt, endsAt: endsAt && endsAt < stop ? endsAt : stop };
+  }
+  // In the blackout already, with a resume day to come: it starts that day.
+  // Its own start stands if it is later -- a code that has not begun yet.
+  if (resumeOn && resumeOn > today) {
+    const back = dayStartIso(resumeOn, tz);
+    return { startsAt: startsAt > back ? startsAt : back, endsAt };
+  }
+  return { startsAt, endsAt };
+}
+
+/**
  * The Shopify input for one code (DiscountCodeBasicInput). A seed code
  * (code.product_id set) is that product only, used once, by one customer:
  * Blake 2026-11-17, a one-use code emailed only to the affiliate stands in
  * for a customer lock.
  */
-export function discountInput(code, tz) {
+export function discountInput(code, tz, sched = {}) {
   const pct = Number(code.discount_percent);
   if (!(pct > 0 && pct <= 100)) throw new Error('This code has no percent off to give.');
   const text = String(code.code || '').trim();
@@ -98,9 +145,7 @@ export function discountInput(code, tz) {
   return {
     title: `${SILO_TITLE}${String(code.affiliate || text).slice(0, 200)}`,
     code: text,
-    startsAt: dayStartIso(code.starts_on, tz),
-    // The last second of ends_on, so Shopify shows that day as the last one.
-    endsAt: code.ends_on ? new Date(Date.parse(dayStartIso(nextDay(code.ends_on), tz)) - 1000).toISOString() : null,
+    ...codeWindow(code, tz, sched),
     customerSelection: { all: true },
     customerGets: {
       value: { percentage: Math.round(pct * 100) / 10000 },
@@ -205,7 +250,7 @@ export async function canMakeCodes(conn, fetchImpl = fetch) {
  * again after a TAKEN refusal, for the race where it appeared in between.
  * Any other discount with the same text throws 'taken'.
  */
-export async function makeCode(conn, code, tz, fetchImpl = fetch) {
+export async function makeCode(conn, code, tz, fetchImpl = fetch, sched = {}) {
   const call = (query, variables) => adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query, variables, fetchImpl });
   const text = String(code.code).trim();
   const find = async () => {
@@ -217,7 +262,7 @@ export async function makeCode(conn, code, tz, fetchImpl = fetch) {
   };
   const existing = await find();
   if (existing) return { id: existing, adopted: true };
-  const data = await call(CREATE_M, { basicCodeDiscount: discountInput(code, tz) });
+  const data = await call(CREATE_M, { basicCodeDiscount: discountInput(code, tz, sched) });
   const out = data?.discountCodeBasicCreate;
   const errs = out?.userErrors || [];
   if (out?.codeDiscountNode?.id && !errs.length) return { id: out.codeDiscountNode.id, adopted: false };
@@ -281,10 +326,12 @@ async function deactivate(conn, id, fetchImpl) {
  * so the window SILO holds is written straight back, and the code resumes
  * with the same start and end day it was given. SILO is the record of that
  * window, so this restores it rather than trusting whatever the pause left.
- * `code` is the affiliate_codes row (code, starts_on, ends_on, ...).
+ * `code` is the affiliate_codes row (code, starts_on, ends_on, ...), and
+ * `sched` the affiliate's pause_on / resume_on with today's date: a resume
+ * RESPECTS a blackout still to come, rather than writing over it (codeWindow).
  * Returns 'resumed' or 'gone'.
  */
-export async function resumeCode(conn, id, code, tz, fetchImpl = fetch) {
+export async function resumeCode(conn, id, code, tz, fetchImpl = fetch, sched = {}) {
   const gid = discountId(id);
   const call = (query, variables) => adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query, variables, fetchImpl });
   const act = (await call(ACTIVATE_M, { id: gid }))?.discountCodeActivate;
@@ -296,12 +343,10 @@ export async function resumeCode(conn, id, code, tz, fetchImpl = fetch) {
   }
   // The window, from SILO, the same instants discountInput gives a new code:
   // the start of starts_on and the last second of ends_on, in the company's
-  // timezone. Shopify then decides from the dates whether the code is live,
-  // scheduled or over -- a code resumed after its end day stays over.
-  const window = {
-    startsAt: dayStartIso(code.starts_on, tz),
-    endsAt: code.ends_on ? new Date(Date.parse(dayStartIso(nextDay(code.ends_on), tz)) - 1000).toISOString() : null,
-  };
+  // timezone, less any blackout the brand has scheduled. Shopify then decides
+  // from the dates whether the code is live, scheduled or over -- a code
+  // resumed after its end day stays over.
+  const window = codeWindow(code, tz, sched);
   let updErrs;
   try {
     const upd = (await call(WINDOW_M, { id: gid, basicCodeDiscount: window }))?.discountCodeBasicUpdate;
@@ -318,4 +363,24 @@ export async function resumeCode(conn, id, code, tz, fetchImpl = fetch) {
   try { await deactivate(conn, gid, fetchImpl); }
   catch { throw new ShopifyCodeError(`Shopify would not restore the code's dates (${why}) and would not turn it off again: it is ON in Shopify with no end date. Press Resume again.`, 'left_on'); }
   throw new ShopifyCodeError(`Shopify would not restore the code's dates (${why}), so it was turned off again. Press Resume again.`);
+}
+
+/**
+ * Write a code's window in Shopify and nothing else -- how a scheduled pause
+ * or resume is ARMED, days ahead of the day it falls on. The dates are the
+ * switch (codeWindow), so after this Shopify turns the code off, or back on,
+ * at midnight by itself.
+ *
+ * Deliberately only one call: it never activates or deactivates, so a refusal
+ * leaves the code exactly where it was and the two-hourly run still catches
+ * the day the old way. Arming can only be better than not arming.
+ * Returns 'armed' or 'gone'.
+ */
+export async function setCodeWindow(conn, id, window, fetchImpl = fetch) {
+  const data = await adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query: WINDOW_M, variables: { id: discountId(id), basicCodeDiscount: window }, fetchImpl });
+  const out = data?.discountCodeBasicUpdate;
+  const errs = out?.userErrors || [];
+  if (out?.codeDiscountNode?.id && !errs.length) return 'armed';
+  if (GONE_ERROR.test(errText(errs))) return 'gone';
+  throw new ShopifyCodeError(`Shopify would not set the code's dates: ${errs.map((e) => e?.message).filter(Boolean).join('; ').slice(0, 200) || 'no reason given'}`);
 }

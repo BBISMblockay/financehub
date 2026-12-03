@@ -42,7 +42,7 @@
 //                                                   owes; no session needed with a code_id, service key without
 import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor } from './affiliate-mail.mjs';
 import { ensureShopifyAccessToken } from './shopify-auth-lib.mjs';
-import { pickConnection, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, storeMatches, productIdForPath } from './shopify-codes.mjs';
+import { pickConnection, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath } from './shopify-codes.mjs';
 
 // Mail that was not sent ON PURPOSE (see affiliate-mail.mjs): never retried.
 const DELIBERATE_SKIPS = new Set(['no address on file', 'address is on the suppression list']);
@@ -209,8 +209,12 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         .select('id, company_entity_id, shop_domain, is_active, access_token, api_version, auth_method, token_expires_at')
         .eq('company_entity_id', co);
       conns.set(co, data || []);
+      // Only a zone that was actually read is cached. A failure must NOT be
+      // remembered as UTC: the guards that refuse to act on a guessed zone
+      // (companyTz) all run after this, and a cached 'UTC' defeated them --
+      // a Pacific company's resumed code would get dates eight hours out.
       const { data: tz } = await service.rpc('silo_company_timezone', { p_company_entity_id: co });
-      tzs.set(co, tz || 'UTC');
+      if (tz) tzs.set(co, tz);
     }
     if (!progs.has(programId)) {
       const { data } = await service.from('affiliate_programs').select('id, store_url, shop_domains')
@@ -270,17 +274,46 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
    * pressing Pause (set_shopify_codes_active) and a date coming due
    * (applyCodeSchedules). Never throws: the reason comes back to be stored.
    */
-  async function setCodeActive(co, c, on, caches) {
+  async function setCodeActive(co, c, on, caches, sched = {}) {
     try {
       const st = await storeFor(co, c.program_id, caches);
       if (st.status) return { status: st.status, reason: st.reason, leftOn: false };
-      if (!on) return { status: await pauseCode(st.conn, c.shopify_discount_id, fetchImpl), reason: null, leftOn: false };
-      // Resuming writes the code's window back, which is calendar days in the
-      // company's zone: without that zone the dates would be wrong by hours,
-      // so it says so and keeps the retry rather than writing a guess.
+      // Both ways round the code's window is calendar days in the company's
+      // zone: without that zone the dates would be wrong by hours, so it says
+      // so and keeps the retry rather than writing a guess. A pause can still
+      // fall back to the plain deactivate, which needs no dates at all.
       const tz = await companyTz(co, caches);
+      if (!on) {
+        // DEACTIVATE FIRST, always. Turning a code off is the one thing here
+        // that must not depend on a belief about Shopify: deactivate is the
+        // call #1480 proved switches a code off at checkout, so the pause is
+        // never riding on a window write behaving the way this reads.
+        const off = await pauseCode(st.conn, c.shopify_discount_id, fetchImpl);
+        // THEN arm the resume day, if one is still ahead: the window gives the
+        // code a future START, so Shopify brings it back at midnight on that
+        // day by itself and the day cannot be late either (codeWindow). This
+        // half is allowed to fail -- the code is already off, and the run on
+        // the resume day puts it back the old way, which is where this
+        // started. So it is never reported as anything but the pause.
+        //
+        // Only the RESUME day goes in: the pause is happening right now, so a
+        // pause day still to come is moot -- passed through, codeWindow would
+        // put the code's end date in the FUTURE, which on an already
+        // deactivated discount would turn it back on.
+        const ahead = off === 'paused' && tz && sched.resume_on && String(sched.resume_on) > localDay(now(), tz);
+        if (ahead) {
+          try { await setCodeWindow(st.conn, c.shopify_discount_id, codeWindow(c, tz, { resume_on: sched.resume_on, today: localDay(now(), tz) }), fetchImpl); }
+          catch (e) { console.error('[affiliate-invite] arming the resume day', c.id, e?.message); }
+        }
+        return { status: off, reason: null, leftOn: false };
+      }
       if (!tz) return { status: 'failed', reason: 'This company\'s timezone could not be read, so the code\'s dates were not restored. Press Resume again.', leftOn: false };
-      return { status: await resumeCode(st.conn, c.shopify_discount_id, c, tz, fetchImpl), reason: null, leftOn: false };
+      // Resuming RESPECTS a blackout still to come: the window it writes back
+      // ends at that pause day, so a resume never wipes out a later schedule.
+      // Only the PAUSE day goes in, for the mirror of the reason above: the
+      // resume is happening now, and a resume day still on the row would have
+      // become the code's start, leaving it off after an explicit Resume.
+      return { status: await resumeCode(st.conn, c.shopify_discount_id, c, tz, fetchImpl, { pause_on: sched.pause_on, today: localDay(now(), tz) }), reason: null, leftOn: false };
     } catch (e) {
       // 'left_on' is the half-done resume: the discount is ON in Shopify with
       // no end date, so the row must NOT be left reading as paused.
@@ -303,6 +336,55 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     const done = r.status === (on ? 'resumed' : 'paused');
     if (done) return { shopify_paused_at: on ? null : now().toISOString(), shopify_pause_error: null };
     return { ...(r.leftOn ? { shopify_paused_at: null } : {}), shopify_pause_error: r.reason || r.status };
+  }
+
+  /**
+   * The pause_on / resume_on of each of these affiliates, by id.
+   *
+   * THROWS if the read fails, rather than answering "nobody has a schedule"
+   * (review cycle 1 of #1483). An empty answer is indistinguishable from a
+   * real one, and the caller acts on it: a transient failure here would have
+   * let a Resume write the code's own end date back and erase a pause day
+   * already armed in the store, while reporting 'resumed'. Nothing reaches
+   * Shopify unless the schedule behind the decision was actually read.
+   */
+  async function schedFor(co, ids) {
+    const by = new Map();
+    if (!ids.length) return by;
+    const { data, error } = await service.from('affiliates')
+      .select('id, pause_on, resume_on').eq('company_entity_id', co).in('id', ids);
+    if (error) throw new Error(error.message);
+    for (const a of data || []) by.set(a.id, { pause_on: a.pause_on, resume_on: a.resume_on });
+    return by;
+  }
+
+  /**
+   * Put ONE code's dates in the store where its schedule says they belong,
+   * switching nothing by hand (Blake 2026-12-03: "what if the code wasn't
+   * working when scheduled for that day"). Called the moment a schedule is
+   * saved, moved or cancelled, so a pause day falls at midnight exactly
+   * instead of waiting for a run -- see codeWindow for why dates can do that.
+   *
+   * It is the SHOPIFY STATE that decides which of the two to write, never the
+   * affiliate's status, because the store is what checkout reads:
+   *   off with a resume still ahead  -> the window, so it returns by itself
+   *   off with nothing ahead         -> off it stays (a cancelled return)
+   *   on                             -> the window, ending at any pause day
+   * Never throws: the reason comes back to be stored.
+   */
+  async function alignCode(co, c, sched, caches) {
+    try {
+      const st = await storeFor(co, c.program_id, caches);
+      if (st.status) return { status: st.status, reason: st.reason };
+      const tz = await companyTz(co, caches);
+      if (!tz) return { status: 'failed', reason: 'This company\'s timezone could not be read, so the dates were not set in Shopify. Save the schedule again.' };
+      const today = localDay(now(), tz);
+      const ahead = Boolean(sched.resume_on) && String(sched.resume_on) > today;
+      if (c.shopify_paused_at && !ahead) return { status: await pauseCode(st.conn, c.shopify_discount_id, fetchImpl), reason: null };
+      return { status: await setCodeWindow(st.conn, c.shopify_discount_id, codeWindow(c, tz, { ...sched, today }), fetchImpl), reason: null };
+    } catch (e) {
+      return { status: 'failed', reason: String(e?.message || 'failed').slice(0, 240) };
+    }
   }
 
   /**
@@ -386,7 +468,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         // error outstanding, is left alone rather than sent to Shopify again.
         if (!c.shopify_discount_id || c.shopify_ended_at) { out.codes.push({ code: c.code, status: 'manual' }); continue; }
         if (on !== Boolean(c.shopify_paused_at) && !c.shopify_pause_error) { out.codes.push({ code: c.code, status: on ? 'resumed' : 'paused' }); continue; }
-        const r = await setCodeActive(a.company_entity_id, c, on, caches);
+        // The date NOT consumed by this move goes with it: pausing arms the
+        // resume day in the same write, so the day it comes back is exact too.
+        const r = await setCodeActive(a.company_entity_id, c, on, caches, { pause_on: pauseDue ? null : a.pause_on, resume_on: resumeDue ? null : a.resume_on });
         await storeCodeActive(a.company_entity_id, c.id, codeActivePatch(on, r));
         out.codes.push({ code: c.code, status: r.status, reason: r.reason });
       }
@@ -476,7 +560,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const { conn } = st;
         const productId = await productIdForPath(conn, c.product_path, fetchImpl);
         if (!productId) { results.push({ ...out, status: 'no_product', reason: `${c.product_title} is not a product in ${conn.shop_domain}` }); continue; }
-        const tz = caches.tzs.get(co);
+        const tz = caches.tzs.get(co) || 'UTC';
         const { data: a } = await service.from('affiliates').select('id, program_id, display_name, contact_email, status')
           .eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
         const made = await makeCode(conn, { code: c.code, starts_on: localDay(now(), tz), ends_on: null,
@@ -559,9 +643,15 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (st.status) { results.push({ ...out, status: st.status, reason: st.reason }); continue; }
         const { conn } = st;
         const tzs = caches.tzs;
-        const { data: a } = await service.from('affiliates').select('display_name, status').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
+        const tzOf = (c2) => tzs.get(c2) || 'UTC';
+        // The affiliate's SCHEDULE comes with their name: a code minted after
+        // a blackout was already saved is made with that blackout in its
+        // window, instead of being born live and waiting for the run to
+        // notice (review cycle 1 of #1483).
+        const { data: a } = await service.from('affiliates').select('display_name, status, pause_on, resume_on').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
+        const schedOf = (c2) => ({ pause_on: a?.pause_on, resume_on: a?.resume_on, today: localDay(now(), tzOf(c2)) });
         let made;
-        try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzs.get(co), fetchImpl); }
+        try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzOf(co), fetchImpl, schedOf(co)); }
         catch (e) {
           // A code SILO picked by itself on joining (created_by null) has not
           // been shown to anyone yet: take the next free text and try again.
@@ -576,7 +666,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
               .eq('id', c.id).eq('company_entity_id', co).eq('status', 'pending').select('id');
             if (rErr || !re?.length) continue;
             c.code = text; out.code = text;
-            try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzs.get(co), fetchImpl); }
+            try { made = await makeCode(conn, { ...c, affiliate: a?.display_name, code: text }, tzOf(co), fetchImpl, schedOf(co)); }
             catch (e2) { if (e2?.kind !== 'taken') throw e2; }
           }
           if (!made) throw e;
@@ -604,6 +694,20 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
             await service.from('affiliate_codes').update({ shopify_pause_error: String(e?.message || 'failed').slice(0, 240) })
               .eq('id', c.id).eq('company_entity_id', co).eq('status', 'active');
           }
+        }
+        // The store's window is then made to AGREE with the schedule this
+        // affiliate already has (review cycle 2 of #1483). Two paths need it
+        // and neither is covered by making the code: a discount ADOPTED from
+        // an earlier attempt keeps whatever window it was first made with,
+        // and a code just deactivated for a paused affiliate has had its
+        // future start replaced by an immediate expiry -- so a blackout saved
+        // before the code existed would have been missing from both, and the
+        // code usable through it until the run noticed. Best effort, like all
+        // the arming: the run on the day is still behind it.
+        if (a?.pause_on || a?.resume_on) {
+          const r = await alignCode(co, { ...c, status: 'active', shopify_discount_id: made.id, shopify_ended_at: null,
+            shopify_paused_at: a.status === 'paused' ? now().toISOString() : null }, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+          if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a new code', c.id, r.reason || r.status);
         }
         try { await deliverCodeNotices({ code_id: c.id }); } catch (e) { console.error('[affiliate-invite] live notice', c.id, e?.message); }
       } catch (e) {
@@ -822,9 +926,13 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
         if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
         const { data: codes, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
           .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
         if (cErr) throw new Error(cErr.message);
+        // Their affiliates' scheduled days, so a press by hand works WITH the
+        // schedule: a pause arms the resume day, and a resume keeps the window
+        // ending at a pause day still to come instead of wiping it out.
+        const scheds = await schedFor(company, [...new Set((codes || []).map((c) => c.affiliate_id).filter(Boolean))]);
         const caches = newStoreCaches();
         const results = [];
         for (const c of codes || []) {
@@ -855,12 +963,58 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           // paused, whatever it was before: the row has to agree with the
           // store, or the next Pause would see a paused row and tell Shopify
           // nothing, leaving the code live for good (codeActivePatch).
-          const r = await setCodeActive(company, c, on, caches);
+          const r = await setCodeActive(company, c, on, caches, scheds.get(c.affiliate_id) || {});
           await storeCodeActive(company, c.id, codeActivePatch(on, r));
           results.push({ ...out, status: r.status, reason: r.reason });
         }
         const seenActive = new Set((codes || []).map((c) => c.id));
         for (const id of ids) if (!seenActive.has(id)) results.push({ code_id: id, status: 'not_live', reason: 'not a live code of this company, so it was left as it is' });
+        return reply({ results });
+      }
+
+      // Write a scheduled pause or resume into the store NOW, the moment the
+      // brand saves, moves or cancels it (Blake 2026-12-03: "what if the code
+      // wasn't working when scheduled for that day"). Nothing is switched by
+      // hand: only the code's dates are set, and Shopify does the rest at
+      // midnight on the day, exactly (alignCode, codeWindow).
+      //
+      // Best-effort by design. A store that will not answer leaves the dates
+      // SILO holds untouched and the two-hourly run applying them the old way,
+      // so this can only make the day sharper, never break it.
+      if (action === 'arm_shopify_code_schedules') {
+        const ids = Array.isArray(body.affiliate_ids) ? [...new Set(body.affiliate_ids.filter((x) => UUID_RE.test(String(x))))] : [];
+        if (!ids.length) return reply({ error: 'affiliate_ids are required' }, 400);
+        if (ids.length > 25) return reply({ error: 'At most 25 affiliates at a time.' }, 400);
+        const { data: affs, error: aErr } = await service.from('affiliates')
+          .select('id, program_id, display_name, status, pause_on, resume_on')
+          .eq('company_entity_id', company).in('id', ids);
+        if (aErr) throw new Error(aErr.message);
+        const caches = newStoreCaches();
+        const results = [];
+        for (const a of affs || []) {
+          const out = { affiliate_id: a.id, affiliate: a.display_name, codes: [] };
+          if (!await allowProgram(a.program_id)) {
+            results.push({ ...out, status: 'not_yours', reason: 'a program you were not given access to, so it was left as it is' });
+            continue;
+          }
+          // An ended affiliate's codes are already off for good: a date left
+          // on that row is inert, and nothing should put dates back in a store.
+          if (a.status === 'terminated') { results.push({ ...out, status: 'ended' }); continue; }
+          const { data: codes, error: cErr } = await service.from('affiliate_codes')
+            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+            .eq('company_entity_id', company).eq('affiliate_id', a.id).eq('status', 'active');
+          if (cErr) { results.push({ ...out, status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
+          for (const c of codes || []) {
+            if (!c.shopify_discount_id || c.shopify_ended_at) { out.codes.push({ code: c.code, status: 'manual' }); continue; }
+            const r = await alignCode(company, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+            const ok = r.status === 'armed' || r.status === 'paused';
+            await storeCodeActive(company, c.id, ok ? { shopify_pause_error: null } : { shopify_pause_error: r.reason || r.status });
+            out.codes.push({ code: c.code, status: r.status, reason: r.reason });
+          }
+          results.push({ ...out, status: 'armed' });
+        }
+        const seenAff = new Set((affs || []).map((a) => a.id));
+        for (const id of ids) if (!seenAff.has(id)) results.push({ affiliate_id: id, status: 'not_found', reason: 'not an affiliate of this company' });
         return reply({ results });
       }
 
