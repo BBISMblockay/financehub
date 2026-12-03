@@ -435,7 +435,7 @@ async function bulkProspects(ids, s) {
   S.sel.clear();
   if (unsent.length) S.flash = { el: 'signupOut', html: notEmailedCard(unsent) };
   const word = { approved: 'Approved', rejected: 'Rejected', suppressed: 'Added to do-not-contact:' }[s];
-  return `${word} ${num(done)}.${invited ? ` ${num(invited)} invite(s) emailed.` : ''}${unsent.length ? ` ${num(unsent.length)} invite(s) not emailed: links below.` : ''}${drafted ? ` ${num(drafted)} message(s) drafted.` : ''}${skipped ? ` ${num(skipped)} skipped (already ${s === 'approved' ? 'approved or further' : 'past that step'}).` : ''}${failed ? ` ${num(failed)} could not be finished.` : ''}`;
+  return `${word} ${num(done)}.${invited ? ` ${num(invited)} invite(s) emailed.` : ''}${unsent.length ? ` ${num(unsent.length)} invite(s) not emailed: links below.` : ''}${drafted ? ` ${num(drafted)} message(s) queued to send.` : ''}${skipped ? ` ${num(skipped)} skipped (already ${s === 'approved' ? 'approved or further' : 'past that step'}).` : ''}${failed ? ` ${num(failed)} could not be finished.` : ''}`;
 }
 // Adds a person to another program: their own row there, with who they are
 // and the evidence but none of the first program's decisions. Returns that
@@ -477,7 +477,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'send', sendFilter: 'all', justSent: {}, commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -1069,10 +1069,10 @@ const pill = (t, kind = '') => `<span class="bcn-pill${kind ? ` bcn-pill--${kind
 const info = (text) => `<span class="af-info" tabindex="0" role="note" title="${esc(text)}" aria-label="${esc(text)}">i</span>`;
 const STATUS_TONE = { applied: 'accent', active: 'pos', approved: 'pos', signed_up: 'pos', marked_paid: 'pos', sent: 'accent', exported: 'accent', invited: 'accent', qualified: 'accent', under_review: 'accent', rejected: 'neg', suppressed: 'neg', terminated: 'neg', void: 'neg', bounced: 'neg', declined: 'neg' };
 const statusPill = (s) => pill(s, STATUS_TONE[s] || '');
-// A creator SILO found is not an approved anything yet: shortlisting them
-// only lines them up for a message (Blake 2026-11-20). The stored status is
-// unchanged; this is what it is called on screen.
-const PROSPECT_LABEL = { new: 'to review', qualified: 'to review', approved: 'shortlisted', rejected: 'not a fit', invited: 'invited', signed_up: 'signed up', suppressed: 'do not contact' };
+// Three words a person has to hold: found, reaching out, joined (Blake
+// 2026-12-02). The stored status is unchanged and the full ladder is still on
+// Records; this is only what each one is called on screen.
+const PROSPECT_LABEL = { new: 'found', qualified: 'found', approved: 'reaching out', rejected: 'not a fit', invited: 'reaching out', signed_up: 'joined', suppressed: 'do not contact' };
 const prospectPill = (s) => pill(PROSPECT_LABEL[s] || s, STATUS_TONE[s] || '');
 // Already bought from this company. The badge is the whole feature: no queue,
 // no hold on an outreach draft (Blake 2026-11-23).
@@ -1177,6 +1177,9 @@ function renderWorkflowTabCounts() {
   // Company scope (People) has no one program; its counts are every program's.
   const p = d?.company ? null : prog();
   if ((!p && !d?.company) || !h) return;
+  // One list now, so one badge: everything still waiting on a send. A batch
+  // an AI claimed is not waiting on anybody, but health counts it as exported
+  // either way -- it is the same number the list shows.
   const msgN = Number(h.outreach_approved || 0) + Number(h.outreach_exported || 0) + d.drafts.filter((x) => x.state === 'draft').length;
   const payN = (d.balances || []).filter((b) => (!p || b.currency === p.currency) && Number(b.unclaimed_cents) > 0).length;
   const onboardN = Number(h.codes_never_seen || 0) + d.codes.filter((c) => c.status === 'pending').length;
@@ -1689,14 +1692,14 @@ function custBulkBar(c, tier) {
     : `${tier === 'shortlisted' ? custAddButtons('add') : custAddButtons()}${custReview ? btn('Not a fit', 'cust-review', { s: 'not_fit' }) : ''}${btn('Not them', 'cust-bulk-notthem', {}, 'surface', { title: 'The account found is somebody else. They are not searched again.' })}${btn('Do not contact', 'cust-dnc', {}, 'surface', { confirm: true })}`;
   return `<div class="af-row af-bulk"><span class="af-mono">${num(n)} selected</span>${acts}${btn('Clear', 'cust-select-none')}</div>`;
 }
-// Shortlist puts the ticked finds into a program's outreach (a prospect row
-// and a drafted message), as Shortlist does on Discovery. With several open
-// programs it is Shortlist into the first and Add to each of the others.
-// `mode` 'add' (on Shortlisted) offers only the Add to buttons.
+// Reach out puts the ticked finds into a program's outreach (a prospect row
+// and a message, written and queued to send), the same as Reach out does on
+// Discovery. With several open programs it is Reach out into the first and
+// Add to each of the others. `mode` 'add' offers only the Add to buttons.
 function custAddButtons(mode = '') {
   const list = openPrograms();
   if (!list.length) return '';
-  const first = mode === 'add' ? [] : [btn('Shortlist', 'cust-add', { pg: list[0].id }, 'primary', { title: `Adds them to ${list[0].name} and drafts their message` })];
+  const first = mode === 'add' ? [] : [btn('Reach out', 'cust-add', { pg: list[0].id }, 'primary', { title: `Adds them to ${list[0].name}, writes their message and queues it to send` })];
   const rest = (mode === 'add' ? list : list.slice(1)).map((y) => btn(`Add to ${y.name}`, 'cust-add', { pg: y.id }));
   return [...first, ...(list.length > 1 || mode === 'add' ? rest : [])].join('');
 }
@@ -1730,7 +1733,7 @@ function huntBody({ c, spec, filters, running, socialCell, consentCell, pickable
     : '';
   const counts = c.hunt?.counts || {};
   const tierList = [['top', `Likely · ${bar}+`, counts.top], ['check', `Check · ${bar}+`, counts.check], ['more', 'Under the bar', counts.more]];
-  if (custReview) tierList.push(['shortlisted', 'Shortlisted', counts.shortlisted], ['archive', 'Archive', counts.archive]);
+  if (custReview) tierList.push(['shortlisted', 'Reaching out', counts.shortlisted], ['archive', 'Archive', counts.archive]);
   const tiers = subtabs('Finds', tierList, 'cust-hunt-tier', c.huntTier);
   // Sort by a column header, as on Discovery: numbers biggest first, words A to Z.
   const SORT = {
@@ -1764,7 +1767,7 @@ function huntBody({ c, spec, filters, running, socialCell, consentCell, pickable
   ], shown, c.loading ? 'Loading…' : (c.huntTier === 'top'
     ? (running ? 'Nobody over the bar yet. Finds appear here as they come back.' : 'Nobody over the bar yet. Press Find to check more customers.')
     : c.huntTier === 'archive' ? 'Nothing archived. Not a fit, Not them and Do not contact land here.'
-      : c.huntTier === 'shortlisted' ? 'Nobody shortlisted yet. Tick finds and press Shortlist.' : 'Nobody here yet.'), { act: 'cust-hsort', k: hs?.k || '', dir: hs?.dir || -1 });
+      : c.huntTier === 'shortlisted' ? 'Nobody yet. Tick finds and press Reach out.' : 'Nobody here yet.'), { act: 'cust-hsort', k: hs?.k || '', dir: hs?.dir || -1 });
   const bulk = custBulkBar(c, c.huntTier);
   const more = c.total != null && (counts[c.huntTier] ?? counts.top) > c.total
     ? `<p class="af-muted">Showing the top ${num(c.total)}.</p>` : '';
@@ -2074,6 +2077,13 @@ function dialogSpec() {
     const title = rows.length === 1 ? `Schedule for ${rows[0].display_name}` : `Schedule for ${num(rows.length)} affiliates`;
     return { key: `sched:${S.affSched.ids.join(',')}`, title, body: affSchedBody(S.affSched.ids) };
   }
+  // Outreach's ··· : the two views nobody opens weekly, and the CSV.
+  if (S.commsMore) {
+    const items = (S.commsSecondary || []).map(([k, label]) => btn(label, 'comms-tab', { k })).join('');
+    return { key: `commsmore:${(S.commsSecondary || []).map(([k]) => k).join(',')}`, title: 'Outreach',
+      body: `<div class="af-actions" style="flex-direction:column;align-items:stretch;">${items}${
+        btn('Export everything waiting as CSV', 'outreach-export', {}, 'surface', { confirm: true })}</div>${dlgFoot(btn('Close', 'dialog-close'))}` };
+  }
   const a = S.affTool ? d.affById[S.affTool.id] : null;
   if (a) {
     const k = S.affTool.k;
@@ -2086,7 +2096,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.commsMore = false; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -2249,13 +2259,18 @@ function todoItems() {
   const toReview = Math.max(0, Number(h.prospects_new || 0) - appliedWaiting);
   add(appliedWaiting, `${esc(plural(appliedWaiting, 'application'))} waiting.`, 'outreach');
   add(toReview, `${esc(plural(toReview, 'creator'))} to look at.`, 'prospects');
-  const drafts = d.drafts.filter((x) => x.state === 'draft').length;
-  add(drafts, `${esc(plural(drafts, 'message'))} to approve.`, 'outreach', MANAGE ? btn(`Approve all ${num(drafts)}`, 'q-msgs', {}, 'primary') : '');
+  // Messages waiting on a send, in one row rather than four. Approving is no
+  // longer a step of its own, so a draft that is still a draft is one the
+  // database refused to queue -- it is named separately, because that one
+  // does need a person.
+  const stuck = d.drafts.filter((x) => x.state === 'draft').length;
   const dmReady = d.drafts.filter((x) => x.state === 'approved' && isDm(x)).length;
   const emailReady = Math.max(0, Number(h.outreach_approved || 0) - dmReady);
-  add(emailReady, `${esc(plural(emailReady, 'message'))} ready to send from your own email.`, 'outreach', MANAGE ? btn('Copy prompt', 'copy-send-prompt', {}, 'surface') : '');
+  const exported = Number(h.outreach_exported || 0);
+  add(emailReady, `${esc(plural(emailReady, 'message'))} to send by email.`, 'outreach', MANAGE ? btn('Copy prompt', 'copy-send-prompt', {}, 'surface') : '');
   add(dmReady, `${esc(plural(dmReady, 'creator'))} with no email, to message on social.`, 'outreach');
-  add(Number(h.outreach_exported || 0), `${esc(plural(Number(h.outreach_exported || 0), 'sent message'))} to mark as sent.`, 'outreach');
+  add(exported, `${esc(plural(exported, 'exported message'))} not marked sent.`, 'outreach');
+  add(stuck, `${esc(plural(stuck, 'message'))} written but not queued to send.`, 'outreach');
   const pending = d.codes.filter((c) => c.status === 'pending').length;
   add(pending, `${esc(plural(pending, 'code'))} waiting to be made in Shopify.`, 'affiliates', MANAGE ? btn('Make in Shopify', 'code-make', {}, 'primary') : '');
   const coded = new Set(d.codes.filter((c) => c.status !== 'retired').map((c) => c.affiliate_id));
@@ -2641,8 +2656,8 @@ function prospectActions(x) {
   // The step that moves this person along comes first, because the row shows
   // the first button and More holds the rest: for somebody already
   // shortlisted that is the message or the invite, never "Not a fit".
-  if (['new', 'qualified', 'rejected'].includes(x.status)) b.push(btn('Shortlist', 'prospect-status', { id: x.id, s: 'approved' }, 'primary'));
-  if (x.status === 'approved' && !live.has(x.id)) b.push(btn('Draft message', 'draft-create', { id: x.id }));
+  if (['new', 'qualified', 'rejected'].includes(x.status)) b.push(btn('Reach out', 'prospect-status', { id: x.id, s: 'approved' }, 'primary'));
+  if (x.status === 'approved' && !live.has(x.id)) b.push(btn('Write their message', 'draft-create', { id: x.id }));
   if (['approved', 'invited'].includes(x.status) && x.contact_email) b.push(INVITE_SOURCES.has(x.source) ? btn(x.status === 'invited' ? 'Resend invite' : 'Send invite', 'invite-send', { id: x.id }) : btn('Signup link', 'signup-link', { id: x.id }));
   if (['new', 'qualified', 'approved'].includes(x.status) && !live.has(x.id) && !contacted.has(x.id)) b.push(btn('Mark contacted', 'prospect-contacted', { id: x.id }));
   if (['new', 'qualified', 'approved'].includes(x.status)) b.push(btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' }));
@@ -2782,7 +2797,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
   const researching = phase?.state === 'running' || (!!S.watching && !d.runs.some((r) => r.id === S.watching));
   // "Approved" read as a decision about the person; at this point it only
   // means they are lined up for outreach (Blake 2026-11-20).
-  const filters = [...(newCount ? [[PROSPECT_RECENT, 'Recently found']] : []), ['new', 'To review'], ['approved', 'Shortlisted'], ['archive', 'Archive'], ['all', 'All']];
+  const filters = [...(newCount ? [[PROSPECT_RECENT, 'Recently found']] : []), ['new', 'Found'], ['approved', 'Reaching out'], ['archive', 'Archive'], ['all', 'All']];
   const runs = d.runs.slice(0, 10);
   const prospectCard = (g) => {
     const x = g.x;
@@ -2905,7 +2920,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
     surface('Creators', `${ctlRow}
       ${findLive}${findDone}
       ${MANAGE && S.sel.size ? `<div class="af-row af-bulk">
-        <span class="af-mono">${num(S.sel.size)} selected</span>${btn('Shortlist', 'prospect-bulk', { s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-bulk', { s: 'rejected' })}${openPrograms().length > 1 && !d.supUnknown ? openPrograms().map((y) => btn(`Add to ${y.name}`, 'prospect-bulk-assign', { to: y.id })).join('') : ''}${btn('Do not contact', 'prospect-bulk', { s: 'suppressed' }, 'surface', { confirm: true })}${btn('Clear', 'prospect-select-none')}
+        <span class="af-mono">${num(S.sel.size)} selected</span>${btn('Reach out', 'prospect-bulk', { s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-bulk', { s: 'rejected' })}${openPrograms().length > 1 && !d.supUnknown ? openPrograms().map((y) => btn(`Add to ${y.name}`, 'prospect-bulk-assign', { to: y.id })).join('') : ''}${btn('Do not contact', 'prospect-bulk', { s: 'suppressed' }, 'surface', { confirm: true })}${btn('Clear', 'prospect-select-none')}
       </div>` : ''}
       ${S.view === 'list'
         ? table([
@@ -2938,8 +2953,12 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
 }
 
 // ── Outreach ─────────────────────────────────────────────────────────────
+const JUST_SENT_MS = 60000;
 function renderOutreach() {
   const d = S.d; const p = prog();
+  // Undo is offered for a minute. After that the row belongs to Records, like
+  // every other sent message.
+  for (const [id, v] of Object.entries(S.justSent || {})) if (Date.now() - v.at > JUST_SENT_MS) delete S.justSent[id];
   const byState = (st) => d.drafts.filter((x) => (Array.isArray(st) ? st.includes(x.state) : x.state === st));
   // The person first, their address under it: a raw channel id as the headline
   // reads as noise, and every draft starts from one template, so the whole
@@ -2948,27 +2967,12 @@ function renderOutreach() {
   const who = (x) => `${esc(named(x))}<div class="af-sub">${esc([x.recipient_email || x.recipient_handle, x.channel].filter(Boolean).join(' · ') || '—')}</div>`;
   const editing = S.editDraft ? d.drafts.find((x) => x.id === S.editDraft) : null;
   // "Via <app>": a batch an AI connection claimed (outreach:send) to send from
-  // the approver's own mailbox, and a send it recorded. Null for a person.
+  // the approver's own mailbox. Null for a person's own CSV export, and that
+  // difference is the whole reason 'exported' used to read as a chore -- an
+  // agent's batch owes nobody anything, a downloaded file owes a mark.
   const batchById = Object.fromEntries((d.batches || []).map((b) => [b.id, b]));
-  const viaBatch = (x) => { const b = batchById[x.batch_id]; return b?.created_by_app ? `<div class="af-muted">Via ${esc(b.created_by_app)}</div>` : ''; };
-  // "I already sent this one myself" has to be here, on the draft, not three
-  // states away: a message sent by hand outside SILO is the ordinary case,
-  // and a draft nobody marks sits in this queue for weeks (Blake 2026-11-24).
-  // One line per message, the way Discovery reads (audit finding 7).
-  const whoCol = { left: true, h: 'Person', f: who };
-  const subjCol = { left: true, h: 'Message', f: (x) => `<div class="af-sub">${esc(x.subject || '—')}</div>` };
-  const draftCols = [whoCol, subjCol,
-    { left: true, h: 'Drafted', f: (x) => `<span class="af-sub">${fmtDate(x.created_at)}</span>` },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Mark as sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>` : '') }];
-  const approvedCols = [whoCol, subjCol,
-    { left: true, h: 'Approved', f: (x) => `<span class="af-sub">${fmtTime(x.approved_at)}</span>` },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Mark as sent', 'dm-sent', { id: x.id }, 'primary')}</div>` : '') }];
-  const exportedCols = [whoCol,
-    { left: true, h: 'Exported', f: (x) => `<div class="af-sub">${fmtTime(x.exported_at)}</div>${viaBatch(x)}` },
-    { left: true, h: 'Where you sent it', f: (x) => (MANAGE ? `<input class="bcn-field" id="ev-${x.id}" placeholder="Sent-folder link, DM screenshot ref" />` : '') },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Mark as sent', 'draft-sent', { id: x.id }, 'primary')}</div>` : '') }];
-  const drafts = byState('draft'); const readyAll = byState('approved'); const out = byState('exported');
-  const ready = readyAll.filter((x) => !isDm(x)); const readyDm = readyAll.filter(isDm);
+  const viaApp = (x) => batchById[x.batch_id]?.created_by_app || '';
+  const canSend = (d.aiApps || []).some((a) => a.canSend);
   const dmInfo = (x) => {
     const pr = d.prospectById[x.prospect_id] || {};
     // A customer's account lives in their evidence (never the prospect's own
@@ -2976,17 +2980,56 @@ function renderOutreach() {
     const soc = pr.evidence?.social || null;
     const url = pr.profile_url || soc?.profile_url || '';
     const plat = pr.profile_url ? pr.platform : (soc?.platform || pr.platform);
-    const where = url ? ext(url, `Open ${PLATFORM_NAMES[plat] || plat || 'profile'}`) : '';
-    return { pr, plat, where };
+    return { pr, plat, url, name: PLATFORM_NAMES[plat] || plat || 'social' };
   };
-  const dmCols = [
-    { left: true, h: 'Person', f: (x) => { const { pr, plat } = dmInfo(x); return `${esc(pr.display_name || x.recipient_handle || '—')}<div class="af-sub">${esc(PLATFORM_NAMES[plat] || plat || 'social')}${x.recipient_handle ? ` · ${esc(x.recipient_handle)}` : ''}</div>`; } },
-    { left: true, h: 'Message', f: (x) => `<div class="af-evidence">${esc(dmText(x).slice(0, 160))}${dmText(x).length > 160 ? '…' : ''}</div>` },
-    { h: '', f: (x) => `<div class="af-rowacts">${dmInfo(x).where}${MANAGE ? btn('Copy message', 'dm-copy', { id: x.id }, 'primary') + btn('Mark as sent', 'dm-sent', { id: x.id }) : ''}</div>` },
+  // ONE list, whatever state a message is in (Blake 2026-12-02: shortlist vs
+  // approval queue vs outreach vs approved were four touchpoints for two
+  // decisions). Reaching out approves as it drafts, so a row here is waiting
+  // on a send, not on a second yes. A row still in 'draft' is one whose
+  // approval the database refused -- it stays visible here rather than
+  // vanishing with the tab that used to hold it.
+  const waiting = byState(['draft', 'approved', 'exported']);
+  // A row marked sent in the last minute stays on screen with its Undo, so a
+  // one-tap DM is recoverable from the list it was sent from.
+  const justSent = byState('sent').filter((x) => S.justSent?.[x.id]);
+  const all = [...waiting, ...justSent];
+  const chan = (x) => (isDm(x) ? 'dm' : 'email');
+  const toSend = S.sendFilter && S.sendFilter !== 'all' ? all.filter((x) => chan(x) === S.sendFilter) : all;
+  // What each row is waiting on, said in the person's terms rather than as a
+  // state name. `k` decides the one button the row carries.
+  const stage = (x) => {
+    if (S.justSent?.[x.id]) return { k: 'done', line: 'Sent just now' };
+    if (x.state === 'draft') return { k: 'hand', line: 'Not queued to send yet' };
+    const app = viaApp(x);
+    if (x.state === 'exported' && app) return { k: 'ai', line: `${app} is sending this` };
+    if (x.state === 'exported') return { k: 'hand', line: `Exported ${fmtDate(x.exported_at)}, not marked sent` };
+    if (isDm(x)) return { k: 'dm', line: `Message them on ${dmInfo(x).name}` };
+    if (canSend) return { k: 'ai', line: 'Your AI will send this' };
+    return { k: 'hand', line: 'Ready to send from your own email' };
+  };
+  // One primary button per row (Blake's Studio rule), and none at all on a
+  // row an agent is already handling -- nothing is owed there.
+  const rowActs = (x) => {
+    if (!MANAGE) return '';
+    const st = stage(x);
+    if (st.k === 'ai') return '';
+    if (st.k === 'done') return `<div class="af-rowacts">${btn('Undo', 'draft-sent-undo', { id: x.id }, 'ghost')}</div>`;
+    if (st.k === 'dm') {
+      const { url, name } = dmInfo(x);
+      return `<div class="af-rowacts">${btn('Copy & open', 'dm-send-open', { id: x.id }, 'primary', { title: `Copies the message, opens ${name}, and marks it sent` })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+    }
+    return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+  };
+  const sendCols = [
+    { left: true, h: 'Person', f: who },
+    // A DM has no subject worth showing, and its text is the thing being
+    // sent, so the row shows the message itself with the link already in it.
+    { left: true, h: 'Message', f: (x) => `<div class="af-sub">${esc((isDm(x) ? dmText(x).slice(0, 120) : x.subject) || '—')}</div>` },
+    { left: true, h: 'Waiting on', f: (x) => `<span class="af-sub">${esc(stage(x).line)}</span>` },
+    { h: '', f: rowActs },
   ];
-  const canSend = (d.aiApps || []).some((a) => a.canSend);
   // What the program has saved, unless something is typed and unsaved: the
-  // template form only exists on its own chip, so switching away would
+  // template form only exists on its own view, so switching away would
   // otherwise rebuild it from the saved row and lose the edit.
   const tpl = { ...outreachTemplate(p), ...(S.tplDraft || {}) };
   // The customer template, same buffer stance. Two templates rather than one
@@ -3003,47 +3046,61 @@ function renderOutreach() {
     { left: true, h: 'Status', f: (n) => `${statusPill(n.status)}${n.status !== 'sent' && n.reason ? `<div class="af-sub af-sub--bad">${esc(n.reason)}</div>` : ''}` },
     { left: true, h: 'Sent', f: (n) => `<span class="af-sub">${fmtTime(n.created_at)}</span>` },
   ];
-  // Inbound: people who found the brand and applied (Blake, 2026-11-17).
+  // Applied: people who found the brand and applied (Blake, 2026-11-17). The
+  // button says what it does -- it emails their invite -- rather than
+  // "Approve", which is the word the send queue used to use for something
+  // else entirely.
   const applied = d.prospects.filter((x) => x.source === 'applied' && ['new', 'qualified'].includes(x.status));
   const appCols = [
     { left: true, h: 'Applicant', f: (x) => `${x.profile_url ? ext(x.profile_url, x.display_name || x.handle || 'Applicant') : esc(x.display_name || x.handle || 'Applicant')}<div class="af-sub">${esc([PLATFORM_NAMES[x.platform] || x.platform || '', x.handle, x.contact_email].filter(Boolean).join(' · ') || '—')}</div>` },
     { left: true, h: 'What they said', f: (x) => (x.evidence?.note || x.evidence?.pitch ? `<div class="af-evidence">${esc(String(x.evidence.note || x.evidence.pitch).slice(0, 220))}</div>` : '<span class="af-sub">—</span>') },
     { left: true, h: 'Applied', f: (x) => `<span class="af-sub">${fmtTime(x.collected_at || x.created_at)}</span>` },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Approve', 'prospect-status', { id: x.id, s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' })}</div>` : '') },
+    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn(x.contact_email ? 'Send invite' : 'Reach out', 'prospect-status', { id: x.id, s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' })}</div>` : '') },
   ];
-  // One list at a time, picked from chips, as Records and Share already are
-  // (Blake 2026-11-20: the tab scrolled for pages; 2026-11-25: "let's keep em
-  // separate for now tab wise"). Nothing folds: a chip is a tab, and the list
-  // under it is open.
+  // One control row: the filter chips, how these get sent, and the ways out.
+  const chip = (k, label, n) => `<button type="button" class="bcn-btn af-filter-chip${(S.sendFilter || 'all') === k ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="send-filter" data-k="${k}">${esc(label)} <span class="af-mono">${num(n)}</span></button>`;
+  const emailN = all.filter((x) => chan(x) === 'email').length;
+  const dmN = all.filter((x) => chan(x) === 'dm').length;
+  const filters = emailN && dmN ? `<div class="af-row af-filter-chips">${chip('all', 'All', all.length)}${chip('email', 'Email', emailN)}${chip('dm', 'DM', dmN)}</div>` : '';
+  const sendHead = `<div class="af-queue-head">${aiSendBlock(d.aiApps)}${
+    canSend ? '<a class="bcn-btn" href="../settings-connect-ai.html">Manage AI connections</a>' : '<a class="bcn-btn bcn-btn--primary" href="../settings-connect-ai.html">Connect your AI</a>'}</div>${filters}`;
+  // Queue to send is offered only when something on the list is still a
+  // draft, which now only happens when the database refused to queue it as
+  // part of Reach out. Nobody should see an approval button otherwise.
+  const bulk = MANAGE ? [
+    ...(waiting.some((x) => x.state === 'draft') ? [['Queue to send', 'q-msg-ok', 'surface']] : []),
+    ['Mark as sent', 'q-msg-sent', 'primary', { confirm: true }],
+    ['Export as CSV', 'q-msg-export', 'surface', { confirm: true }],
+    ['Delete selected', 'q-msg-del', 'ghost', { confirm: true }]] : [];
+  // One list at a time, picked from chips. Secondary views (the templates and
+  // SILO's own emails) have no chip of their own: they open from the ··· menu
+  // and show a chip only while they are the one on screen.
   const views = [
-    ['approve', 'To approve', drafts.length, () => surface('To approve', queueTable('msgs', drafts, draftCols, MANAGE ? [['Approve selected', 'q-msg-ok', 'primary'], ['Approve and export CSV', 'q-msg-export', 'surface', { confirm: true }], ['Mark as sent', 'q-msg-sent', 'surface', { confirm: true }], ['Delete selected', 'q-msg-del', 'ghost', { confirm: true }]] : [],
-      { text: 'No drafts. Approving a creator drafts their message here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') }), `${num(drafts.length)} draft(s)`)],
-    // How these get sent stays at the top, as one small line with the Copy
-    // agent prompt beside it -- not a block that pushes the queue down and
-    // not buried under it (Blake 2026-11-25: "keep small instruction and copy
-    // prompt up top").
-    ['email', 'Send by email', ready.length, () => surface('Send by email', `<div class="af-queue-head">${aiSendBlock(d.aiApps)}${
-      canSend ? '<a class="bcn-btn" href="../settings-connect-ai.html">Manage AI connections</a>' : '<a class="bcn-btn bcn-btn--primary" href="../settings-connect-ai.html">Connect your AI</a>'}${
-      MANAGE && ready.length ? btn(`Export ${ready.length} as CSV`, 'outreach-export', {}, 'surface', { confirm: true }) : ''}</div>
-      ${table(approvedCols, ready, { text: 'Nothing approved yet.', go: drafts.length ? btn(`Approve ${num(drafts.length)} waiting`, 'comms-tab', { k: 'approve' }, 'primary') : '' })}`, `${num(ready.length)} approved`)],
-    ['dm', 'Send by DM', readyDm.length, () => surface('Send by DM', table(dmCols, readyDm, 'Nobody is waiting on a DM.'), `${num(readyDm.length)} with no email`), !readyDm.length],
-    ['sent', 'Mark sent', out.length, () => surface('Mark sent', table(exportedCols, out, 'Nothing exported.'), `${num(out.length)} exported`), !out.length],
-    ['inbound', 'Inbound', applied.length, () => surface('Inbound', table(appCols, applied, 'No applications waiting.'), `${num(applied.length)} applied`)],
-    ['template', 'Template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
+    ['send', 'To send', toSend.length, () => surface('To send', `${sendHead}${queueTable('msgs', toSend, sendCols, bulk,
+      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') })}`,
+    `${num(toSend.length)} waiting`)],
+    ['inbound', 'Applied', applied.length, () => surface('Applied', table(appCols, applied, 'No applications waiting.'), `${num(applied.length)} applied`), !applied.length],
+    ['template', 'Message template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
       ${field('Message', `<textarea class="bcn-field" id="tplBody" rows="8" ${MANAGE ? '' : 'disabled'}>${esc(tpl.body)}</textarea>`)}
       <div class="af-set-tags">${TAGS.map((t) => `<span class="af-mono">${t}</span>`).join('')}</div>
-      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save template', 'tpl-save', {}, 'primary')}${drafts.length ? btn(`Redraft ${num(drafts.length)} waiting`, 'tpl-redraft', {}, 'surface', { confirm: true }) : ''}</div>` : ''}`, 'New drafts start from this')
+      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save template', 'tpl-save', {}, 'primary')}${waiting.length ? btn(`Redraft ${num(waiting.filter((x) => x.state === 'draft').length)} waiting`, 'tpl-redraft', {}, 'surface', { confirm: true }) : ''}</div>` : ''}`, 'New drafts start from this')
       + card('Message to your own customers', `<p class="af-muted">Used when you add somebody from People &gt; Your Customers. They already buy from you, so this one does not pitch them like a stranger.</p>
       ${field('Subject', input('custTplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(custTpl.subject)}"`))}
       ${field('Message', `<textarea class="bcn-field" id="custTplBody" rows="8" ${MANAGE ? '' : 'disabled'}>${esc(custTpl.body)}</textarea>`)}
       <div class="af-set-tags">${CUST_TAGS.map((t) => `<span class="af-mono">${t}</span>`).join('')}</div>
-      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save customer template', 'cust-tpl-save', {}, 'primary')}</div>` : ''}`, 'Your Customers drafts start from this'), !hasOutreachMessage()],
-    ['notices', 'Emails SILO sent', (d.notifications || []).length, () => card('Emails to affiliates', table(noteCols, (d.notifications || []).slice(0, 15), 'Nothing sent yet.'), 'Sent by SILO'), !(d.notifications || []).length],
+      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save customer template', 'cust-tpl-save', {}, 'primary')}</div>` : ''}`, 'Your Customers drafts start from this'), !hasOutreachMessage(), true],
+    ['notices', 'Emails SILO sent', (d.notifications || []).length, () => card('Emails to affiliates', table(noteCols, (d.notifications || []).slice(0, 15), 'Nothing sent yet.'), 'Sent by SILO'), !(d.notifications || []).length, true],
   ].filter(([, , , , hide]) => !hide);
   // Open on what is waiting, so the first thing seen is the first thing to do.
-  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n]) => n) || views[0] || [])[0] || 'approve';
+  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n, , , second]) => n && !second) || views[0] || [])[0] || 'send';
   const chosenComms = views.find(([k]) => k === S.commsTab);
-  const commsChips = subtabs('Outreach', views.map(([k, label, n]) => [k, label, n]), 'comms-tab', S.commsTab);
+  const chipViews = views.filter(([k, , , , , second]) => !second || k === S.commsTab);
+  // What the ··· menu offers: the views with no chip of their own. A program
+  // with no message of its own has no template view, and the menu must not
+  // offer a button that leads nowhere.
+  S.commsSecondary = views.filter(([k, , , , , second]) => second && k !== S.commsTab).map(([k, label]) => [k, label]);
+  const commsChips = `<div class="af-row af-subtab-row">${subtabs('Outreach', chipViews.map(([k, label, n]) => [k, label, n]), 'comms-tab', S.commsTab)}${
+    MANAGE ? btn('···', 'comms-more', {}, 'ghost', { title: 'Template, SILO’s own emails and the CSV export', cls: 'af-more-btn' }) : ''}</div>`;
   // Sent, outcomes and export batches live on Records, not here: this
   // registers that Records group and renders nothing on Outreach.
   more('Message history', [
@@ -3051,8 +3108,8 @@ function renderOutreach() {
     card('Export batches', itemList(d.batches, (b) => {
       // No fingerprint means the file was never built: the messages are
       // claimed and nobody has them. Say so, and offer the download.
-      const waiting = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');
-      return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${fmtTime(b.exported_at)} · ${num(b.row_count)} row(s)</div>${b.created_by_app ? `<div class="af-muted">Via ${esc(b.created_by_app)}</div>` : ''}${waiting ? '<div class="af-muted">Not downloaded. The messages are waiting in this batch.</div>' : ''}<div class="af-mono af-copy" style="font-size:11px;margin-top:4px;">${esc(b.fingerprint || '—')}</div></div>${waiting && MANAGE ? `<div class="af-item-foot"><div class="af-actions">${btn('Download it', 'batch-finish', { id: b.id }, 'primary')}</div></div>` : ''}</article>`;
+      const stuck = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');
+      return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${fmtTime(b.exported_at)} · ${num(b.row_count)} row(s)</div>${b.created_by_app ? `<div class="af-muted">Via ${esc(b.created_by_app)}</div>` : ''}${stuck ? '<div class="af-muted">Not downloaded. The messages are waiting in this batch.</div>' : ''}<div class="af-mono af-copy" style="font-size:11px;margin-top:4px;">${esc(b.fingerprint || '—')}</div></div>${stuck && MANAGE ? `<div class="af-item-foot"><div class="af-actions">${btn('Download it', 'batch-finish', { id: b.id }, 'primary')}</div></div>` : ''}</article>`;
     }, 'No exports yet.')),
   ]);
   $('outreachBody').innerHTML = [
@@ -3103,7 +3160,21 @@ function dmText(x) {
   const join = p?.intake_mode === 'open' && p.slug ? applyUrl(location.origin, CO, p.slug) : "reply with your email and I'll send your invite link";
   return String(x.body || '').split('{signup_link}').join(join);
 }
-// Mark messages as sent by hand, from 'draft' or 'approved'. A draft that was
+// Move freshly written drafts to 'approved' with the same stamp the Approve
+// button used to make. Returns how many moved; a refusal is not an error,
+// because the message exists either way and the list shows what happened.
+// Matched on the prospect rather than on the id the insert handed back:
+// draft-create only writes when that person has no live draft, so their one
+// draft is this one, and nothing depends on what the insert returned.
+async function approveDrafts(prospectId) {
+  try {
+    const rows = await updateRows('affiliate_outreach_drafts',
+      { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() },
+      { prospect_id: prospectId, state: 'draft' });
+    return rows.length;
+  } catch { return 0; }
+}
+// Mark messages as sent by hand, from 'draft', 'approved' or 'exported'. A draft that was
 // never approved is approved by the same press: somebody sending a message
 // themselves has made that decision, and the two facts are stamped with the
 // same person and time rather than left half-recorded (Blake 2026-11-24).
@@ -3113,9 +3184,14 @@ async function markSentByHand(ids) {
   const failed = [];
   for (const id of ids) {
     const x = S.d.drafts.find((r) => r.id === id);
-    if (!x || !['draft', 'approved'].includes(x.state)) continue;
+    if (!x || !['draft', 'approved', 'exported'].includes(x.state)) continue;
     const plat = PLATFORM_NAMES[S.d.prospectById[x.prospect_id]?.platform] || 'social';
-    const how = isDm(x) ? `Sent by DM on ${plat}` : 'Sent by email by hand';
+    // The evidence line is written for them. Typing where you sent it was the
+    // chore that kept exported rows open for weeks; a note is still possible
+    // from the row's Edit, it is just no longer the price of marking it sent.
+    const how = isDm(x) ? `Sent by DM on ${plat}`
+      : x.state === 'exported' ? `Sent by email after the CSV export of ${fmtDate(x.exported_at)}`
+        : 'Sent by email by hand';
     try {
       const rows = await updateRows('affiliate_outreach_drafts', {
         state: 'sent',
@@ -3125,6 +3201,9 @@ async function markSentByHand(ids) {
         sent_marked_at: stamp,
         sent_evidence: how,
       }, { id, state: x.state });
+      // Remembered so the row stays on To send with an Undo for a minute.
+      // Keyed by the id this pass asked for, not by what the update returned.
+      if (rows.length) S.justSent[id] = { at: Date.now(), was: x.state };
       n += rows.length;
     } catch (e) {
       failed.push(friendly(e));
@@ -3142,8 +3221,10 @@ function aiCodesBlock(apps) {
 
 function aiSendBlock(apps) {
   const send = (apps || []).filter((a) => a.canSend);
-  if (send.length) return `<div class="af-ai-tab-hint" id="aiSendHow"><span class="af-muted">A connected MCP client with send allowed may send approved messages when it has mail access—SILO only sees what you allowed on the connection.</span>${btn('Copy agent prompt', 'copy-send-prompt', {}, 'surface')}</div>`;
-  return '<p class="af-muted" id="aiSendHow">Your own MCP client sends approved messages from your email. Connect SILO MCP while this company is selected and enable send outreach.</p>';
+  // Plain words (Blake 2026-12-02: the handoff is powerful for email but was
+  // not landing). What it does, from the person's side, in one line.
+  if (send.length) return `<div class="af-ai-tab-hint" id="aiSendHow"><span class="af-muted">Your AI sends these from your own mailbox and ticks them off here.</span>${btn('Copy prompt', 'copy-send-prompt', {}, 'surface')}</div>`;
+  return '<p class="af-muted" id="aiSendHow">Let your AI send these from your email. It sends from your own mailbox and ticks them off here.</p>';
 }
 
 // ── Product seeding ──────────────────────────────────────────────────────
@@ -3489,13 +3570,13 @@ function askPerson(x) {
     const off = p.status === 'suppressed';
     return { name: p.display_name || p.handle || p.contact_email || 'Creator', sub: [p.handle, p.platform, p.followers ? `${compactCount(p.followers)} followers` : ''].filter(Boolean).join(' · '),
       photo: prospectPhotoUrl(p.evidence), email: p.contact_email,
-      tag: pill(off ? 'Do not contact' : p.status === 'approved' || p.status === 'invited' ? 'Shortlisted' : open ? 'To review' : p.status, off ? 'neg' : open ? 'accent' : ''),
-      acts: !MANAGE || off ? '' : `${open ? `${btn('Shortlist', 'prospect-status', { id: p.id, s: 'approved', pg: p.program_id }, 'primary')}${btn('Not a fit', 'prospect-status', { id: p.id, s: 'rejected', pg: p.program_id }, 'ghost')}` : ''}${btn('···', 'prospect-more', { id: p.id }, 'ghost', { title: 'More' })}` };
+      tag: pill(off ? 'Do not contact' : p.status === 'approved' || p.status === 'invited' ? 'Reaching out' : open ? 'Found' : p.status, off ? 'neg' : open ? 'accent' : ''),
+      acts: !MANAGE || off ? '' : `${open ? `${btn('Reach out', 'prospect-status', { id: p.id, s: 'approved', pg: p.program_id }, 'primary')}${btn('Not a fit', 'prospect-status', { id: p.id, s: 'rejected', pg: p.program_id }, 'ghost')}` : ''}${btn('···', 'prospect-more', { id: p.id }, 'ghost', { title: 'More' })}` };
   }
   const c = ASK.customers[x.id]; if (!c || c.status === 'rejected') return null;
   const off = c.review === 'suppressed';
   return { name: c.display_name || c.handle || 'Customer', sub: [c.handle, c.platform, c.followers ? `${compactCount(c.followers)} followers` : '', c.city].filter(Boolean).join(' · '), photo: null, email: null,
-    tag: pill(off ? 'Do not contact' : c.review === 'shortlisted' ? 'Shortlisted' : c.review === 'not_fit' ? 'Not a fit' : 'Customer', off ? 'neg' : 'accent'),
+    tag: pill(off ? 'Do not contact' : c.review === 'shortlisted' ? 'Reaching out' : c.review === 'not_fit' ? 'Not a fit' : 'Customer', off ? 'neg' : 'accent'),
     acts: !MANAGE || off ? '' : `${!c.review ? btn('Not a fit', 'ask-cust-notfit', { k: c.customer_key }, 'ghost') : ''}${btn('Open', 'ask-cust-open', { q: c.display_name || c.handle || '' }, 'ghost')}` };
 }
 // Light formatting for the answer: paragraphs, bullets and **bold**, all
@@ -4947,11 +5028,14 @@ const A = {
   // A chip swap must not throw away what someone has typed: the editor and
   // the template live in this body and are rebuilt from the saved row.
   'comms-tab': ({ k }) => {
-    if (k === S.commsTab) return null;
+    // Reached from the ··· menu as well as from a chip, so the menu closes
+    // whichever view was picked -- including the one already on screen.
+    const fromMenu = S.commsMore; S.commsMore = false;
+    if (k === S.commsTab) { if (fromMenu) render(); return null; }
     if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };
     if ($('custTplBody')) S.custTplDraft = { subject: val('custTplSubject'), body: $('custTplBody').value };
     S.commsTab = k;
-    keepFields('outreachBody', renderOutreach);
+    if (fromMenu) render(); else keepFields('outreachBody', renderOutreach);
     return null;
   },
   'rec-tab': ({ k }) => { S.recTab = k; S.recAll = false; renderRecords(); return null; },
@@ -5021,15 +5105,17 @@ const A = {
   // Queues: tick one, tick all, then act on the ticked rows.
   'q-pick': ({ q, id }) => { const sel = qsel(q); if (sel.has(id)) sel.delete(id); else sel.add(id); render(); return null; },
   'q-all': ({ q }) => { const sel = qsel(q); const ids = QROWS[q] || []; if (ids.length && ids.every((id) => sel.has(id))) sel.clear(); else ids.forEach((id) => sel.add(id)); render(); return null; },
+  // Still reachable from a message the database refused to queue: those rows
+  // sit on To send as drafts, and this puts the ticked ones through again.
   'q-msg-ok': async () => {
     const ids = picked('msgs'); if (!ids.length) return 'Tick at least one.';
     const rows = ids.map((id) => S.d.drafts.find((r) => r.id === id)).filter(Boolean);
     // One recipient the database will not let you contact must not fail the
-    // whole press: the rest are approved and that one is named.
+    // whole press: the rest are queued and that one is named.
     const { moved, refused } = await moveDrafts(rows, { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, 'draft');
     qsel('msgs').clear();
     const stale = ids.length - moved.length - refused.length;
-    return `${num(moved.length)} message(s) approved.${stale > 0 ? ` ${num(stale)} were no longer drafts.` : ''}${refused.length ? ` ${num(refused.length)} could not be approved: ${refused[0].why}` : ''}`;
+    return `${num(moved.length)} message(s) queued to send.${stale > 0 ? ` ${num(stale)} were no longer drafts.` : ''}${refused.length ? ` ${num(refused.length)} could not be queued: ${refused[0].why}` : ''}`;
   },
   'q-msg-del': async () => {
     const ids = picked('msgs'); if (!ids.length) return 'Tick at least one.';
@@ -5141,12 +5227,6 @@ const A = {
   'ov-reload': async () => { await reload(); return null; },
   // One press for the whole queue row. Each works over the rows on screen
   // and reports what it did; a partial failure says how many did not go.
-  'q-msgs': async () => {
-    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);
-    if (!ids.length) return 'Nothing to approve.';
-    const rows = await updateRows('affiliate_outreach_drafts', { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, { id: ids, state: 'draft' });
-    return `${num(rows.length)} message(s) approved.`;
-  },
   'q-codes': async () => {
     const p = prog();
     const pct = Number(p.default_discount_percent) > 0 ? Number(p.default_discount_percent) : 10;
@@ -5424,7 +5504,7 @@ const A = {
     if (skippedSup) bits.push(`${num(skippedSup)} on your do-not-contact list`);
     if (noWay) bits.push(`${num(noWay)} with no way to reach them`);
     if (failed) bits.push(`${num(failed)} could not be added`);
-    return `${bits.join(' · ')}. Approve them on Outreach.`;
+    return `${bits.join(' · ')}. They are queued to send on Outreach.`;
   },
   // "Not them": a find that is somebody else. The database keeps the row, so
   // that customer is never searched again for this company.
@@ -5478,7 +5558,7 @@ const A = {
     // Approving drafts the message, unless one is already in progress.
     const live = S.d.drafts.some((x) => x.prospect_id === id && ['draft', 'approved', 'exported'].includes(x.state));
     if (!live) { await A['draft-create']({ id }); S.tab = 'people'; }
-    return live ? 'Creator approved.' : 'Creator approved. Their message is drafted below.';
+    return live ? 'Already reaching out to them.' : 'Their message is written and queued to send on Outreach.';
   },
   'prospect-suppress': async ({ id }) => {
     const x = S.d.prospectById[id];
@@ -5535,7 +5615,7 @@ const A = {
     if (S.d?.supUnknown) throw new Error('The do-not-contact list could not be read, so nobody was added. Reload and try again.');
     const p = S.programs.find((x) => x.id === to);
     await assignToProgram(id, to, 'approved');
-    return `Added to ${p?.name || 'the program'} and shortlisted. Draft their message from Shortlisted.`;
+    return `Added to ${p?.name || 'the program'}. Their message is written and queued to send on Outreach.`;
   },
   'prospect-edit': ({ id }) => { S.editProspect = id; render(); scrollWorkflowTo('prospectsBody'); return null; },
   'prospect-edit-close': () => { S.editProspect = null; render(); return null; },
@@ -5652,13 +5732,49 @@ const A = {
       recipient_email: path.email, recipient_handle: path.handle,
       subject: fillTemplate(tpl.subject, vars), body: fillTemplate(tpl.body, vars), created_by: me.id,
     }));
-    return 'Draft created. Approve it on Outreach.';
+    // Reaching out IS the approval (Blake 2026-12-02): the old "To approve"
+    // queue asked for the same yes a second time, on another tab. The row is
+    // still written as a draft and then moved, so every database guard and
+    // trigger runs exactly as it did when a person pressed Approve -- and a
+    // row the database refuses to approve stays a draft, visible on To send
+    // with its own line, rather than disappearing with the queue that held it.
+    const approved = await approveDrafts(id);
+    return approved ? 'Message written and queued to send.' : 'Message written. It could not be queued to send yet; it is on Outreach.';
   },
   'draft-edit': ({ id }) => { S.editDraft = id; render(); },
   'draft-edit-close': () => { S.editDraft = null; render(); },
   'draft-save': async ({ id }) => { await updateRows('affiliate_outreach_drafts', { subject: val('edSubject'), body: $('edBody').value, changed_by: me.id, updated_at: new Date().toISOString() }, { id, state: 'draft' }); S.editDraft = null; return 'Saved.'; },
   'draft-delete': async ({ id }) => { const r = must(await db.from('affiliate_outreach_drafts').delete().eq('id', id).eq('state', 'draft').eq('company_entity_id', CO).select('id')); if (!r.length) throw new Error('Not deleted: only a draft can be deleted, by a manager.'); return 'Deleted.'; },
-  'draft-approve': async ({ id }) => { await updateRows('affiliate_outreach_drafts', { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, { id, state: 'draft' }); return 'Approved.'; },
+  'draft-approve': async ({ id }) => { await updateRows('affiliate_outreach_drafts', { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, { id, state: 'draft' }); return 'Queued to send.'; },
+  // One tap for a DM (Blake 2026-12-02: the DM path is manual and marking it
+  // sent is a chore). It copies the message, opens their account, and records
+  // the send -- the three presses that used to be Copy, Open and Mark as
+  // sent. It only claims what it did: if the clipboard refuses, the text is
+  // shown instead and nothing is marked, and a tap that was a mistake is
+  // undone from the row for a minute afterwards.
+  'dm-send-open': async ({ id }) => {
+    const x = S.d.drafts.find((r) => r.id === id);
+    if (!x) throw new Error('That message is no longer waiting.');
+    const t = dmText(x);
+    try { await navigator.clipboard.writeText(t); } catch { setStatus(t, 'info'); return null; }
+    const pr = S.d.prospectById[x.prospect_id] || {};
+    const url = pr.profile_url || pr.evidence?.social?.profile_url || '';
+    if (url) window.open(url, '_blank', 'noopener');
+    const n = await markSentByHand([id]);
+    if (!n) return 'Copied, but it could not be marked sent. Mark it from the row.';
+    return url ? 'Copied, their account is open, and marked sent. Undo is on the row.' : 'Copied and marked sent. They have no account link on file. Undo is on the row.';
+  },
+  // Puts a row back where it was. The send stamps are cleared, so the record
+  // does not keep a send that did not happen.
+  'draft-sent-undo': async ({ id }) => {
+    const was = S.justSent?.[id]?.was;
+    if (!was) throw new Error('That one can no longer be undone here.');
+    await updateRows('affiliate_outreach_drafts', { state: was, sent_marked_by: null, sent_marked_at: null, sent_evidence: null }, { id, state: 'sent' });
+    delete S.justSent[id];
+    return 'Put back.';
+  },
+  'send-filter': ({ k }) => { S.sendFilter = ['email', 'dm'].includes(k) ? k : 'all'; keepFields('outreachBody', renderOutreach); return null; },
+  'comms-more': () => { S.commsMore = true; render(); return null; },
   // "I already sent this one myself." A message sent by hand outside SILO is
   // the ordinary case, so it is marked in one press from wherever the draft
   // sits -- approval and the send recorded together, because they happened
@@ -5671,26 +5787,6 @@ const A = {
     const n = await markSentByHand(ids);
     qsel('msgs').clear();
     return `${num(n)} marked as sent.`;
-  },
-  'draft-sent': async ({ id }) => {
-    const ev = val(`ev-${id}`);
-    if (!ev) throw new Error('Say where it was sent from, such as a sent-folder link.');
-    await updateRows('affiliate_outreach_drafts', { state: 'sent', sent_marked_by: me.id, sent_marked_at: new Date().toISOString(), sent_evidence: ev }, { id, state: 'exported' });
-    return 'Marked sent.';
-  },
-  'dm-copy': async ({ id }) => {
-    const x = S.d.drafts.find((r) => r.id === id); if (!x) return null;
-    const t = dmText(x);
-    try { await navigator.clipboard.writeText(t); } catch { setStatus(t, 'info'); return null; }
-    setStatus('Message copied. Send it from your own account, then press Mark as sent.', 'pos', 5000);
-    return null;
-  },
-  'dm-sent': async ({ id }) => {
-    const x = S.d.drafts.find((r) => r.id === id);
-    const plat = PLATFORM_NAMES[S.d.prospectById[x?.prospect_id]?.platform] || 'social';
-    const how = x && !isDm(x) ? 'Sent by email by hand' : `Sent by DM on ${plat}`;
-    await updateRows('affiliate_outreach_drafts', { state: 'sent', sent_marked_by: me.id, sent_marked_at: new Date().toISOString(), sent_evidence: how }, { id, state: 'approved' });
-    return 'Marked sent.';
   },
   'draft-optout': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);

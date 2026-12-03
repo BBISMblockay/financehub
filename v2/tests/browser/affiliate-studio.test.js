@@ -61,7 +61,6 @@
  *   AFFILIATE_UI_MUTATION=ordersrestart Show more asks for the first page again
  *   AFFILIATE_UI_MUTATION=ordersshut   Show more closes an order the rep had opened
  *   AFFILIATE_UI_MUTATION=ordersgid    an order with no shop number shows its raw store id
- *   AFFILIATE_UI_MUTATION=qmsgsent    Approve all also approves messages already sent
  *   AFFILIATE_UI_MUTATION=qcodesall   Make codes gives a second code to an affiliate who has one
  *   AFFILIATE_UI_MUTATION=qpayanycur  Build payouts includes balances in another currency
  *   AFFILIATE_UI_MUTATION=adjdupe     a hand-typed adjustment identical to a recent one is written without a word
@@ -161,8 +160,29 @@ const MUTATIONS = {
     .af-studio .af-ctile img:not(.af-avatar-photo), .af-studio .af-ctile video {
       max-width: 72px; max-height: 54px;
     }`, ''],
-  // A message sent by hand must be markable where the draft is.
-  draftsent: ['/affiliates/studio.js', "${btn('Mark as sent', 'draft-sent-now', { id: x.id }, 'primary')}", ''],
+  // A message sent by hand must be markable from the row it is on.
+  draftsent: ['/affiliates/studio.js',
+    "    return `<div class=\"af-rowacts\">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;",
+    "    return '';"],
+  // Reaching out IS the approval. Without this step the message is written
+  // and then sits in a state nothing sends, which is the queue we removed.
+  reachapproves: ['/affiliates/studio.js',
+    "    const approved = await approveDrafts(id);",
+    '    const approved = 0;'],
+  // One tap on a DM has to actually record the send, or the chore is back.
+  dmtapsent: ['/affiliates/studio.js',
+    "    const n = await markSentByHand([id]);\n    if (!n) return 'Copied, but it could not be marked sent. Mark it from the row.';",
+    '    const n = 1;'],
+  // A tap that was a mistake must be recoverable, and must clear the stamps
+  // rather than leave a send on the record that did not happen.
+  undostamps: ['/affiliates/studio.js',
+    "    await updateRows('affiliate_outreach_drafts', { state: was, sent_marked_by: null, sent_marked_at: null, sent_evidence: null }, { id, state: 'sent' });",
+    "    await updateRows('affiliate_outreach_drafts', { state: was }, { id, state: 'sent' });"],
+  // A row the database refused to queue must stay on the list, or it is
+  // invisible now that the drafts tab is gone.
+  stuckhidden: ['/affiliates/studio.js',
+    "  const waiting = byState(['draft', 'approved', 'exported']);",
+    "  const waiting = byState(['approved', 'exported']);"],
   // Marking it sent without recording the approval leaves the row half-told.
   draftsentappr: ['/affiliates/studio.js', "        approved_by: x.approved_by || me.id,\n        approved_at: x.approved_at || stamp,", ''],
   // A hundred posts to review means a wall of tiles, not a column of rows.
@@ -277,10 +297,9 @@ const MUTATIONS = {
   custnoresume: ['/affiliates/studio.js',
     "          const has = drafted.has(id) || (must(await db.from('affiliate_outreach_drafts').select('id')",
     "          const has = true || (must(await db.from('affiliate_outreach_drafts').select('id')"],
-  chipwipe: ['/affiliates/studio.js', "    if (k === S.commsTab) return null;\n"
-    + "    if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };\n"
+  chipwipe: ['/affiliates/studio.js', "    if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };\n"
     + "    if ($('custTplBody')) S.custTplDraft = { subject: val('custTplSubject'), body: $('custTplBody').value };\n"
-    + "    S.commsTab = k;\n    keepFields('outreachBody', renderOutreach);",
+    + "    S.commsTab = k;\n    if (fromMenu) render(); else keepFields('outreachBody', renderOutreach);",
     '    S.commsTab = k;\n    renderOutreach();'],
   // Drafts and archived products have no public page, so a share of one is a
   // dead link.
@@ -366,7 +385,7 @@ const MUTATIONS = {
   endmissingok: ['/affiliates/studio.js', "  for (const id of ids) if (!answered.has(id)) results.push(", "  for (const id of []) if (!answered.has(id)) results.push("],
   exportall: ['/affiliates/studio.js', "!isDm(x) && (!only || only.includes(x.id))).slice(0, 200);", "!isDm(x)).slice(0, 200);"],
   // The only way back to a file for messages already marked exported.
-  batchstuck: ['/affiliates/studio.js', "      const waiting = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');", '      const waiting = false;'],
+  batchstuck: ['/affiliates/studio.js', "      const stuck = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');", '      const stuck = false;'],
   exportstale: ['/affiliates/studio.js', "    const m = done.length ? await A['outreach-export']({ only: done }) : 'Nothing was exported.';", "    for (const x of S.d.drafts) if (email.includes(x.id)) x.state = 'approved';\n    const m = await A['outreach-export']({ only: email });"],
   applystale: ['/affiliates/studio.js', "    if (ctl) ctl.innerHTML = applyLinkCtl({ ...fresh, ...row });", ''],
   setupnext: ['/affiliates/studio.js', "${!x.done && i === next ? x.go : ''}", "${!x.done ? x.go : ''}"],
@@ -389,7 +408,6 @@ const MUTATIONS = {
   offsetpage: ['/affiliates/studio.js', "    if (after) q = q.lt('id', after);", '    if (after) q = q.range(rows.length, rows.length + OPEN_PAGE - 1);'],
   sendnoaddress: ['/affiliates/studio.js', "      else if (!st.email) b.push('<span class=\"af-muted\">No PayPal address from them yet</span>');", '      else if (false) b.push(\'\');'],
   // The pinched Home (Blake, 2026-11-13).
-  qmsgsent: ['/affiliates/studio.js', "    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);", '    const ids = S.d.drafts.map((x) => x.id);'],
   qcodesall: ['/affiliates/studio.js', "    const todo = S.d.affiliates.filter((a) => a.status === 'active' && !coded.has(a.id));", "    const todo = S.d.affiliates.filter((a) => a.status === 'active');"],
   // The duplicate warning on a hand-typed adjustment (20261201).
   adjdupe: ['/affiliates/studio.js', '    if (dupe && S.adjDupeOk !== sig) {', '    if (false) {'],
@@ -398,7 +416,7 @@ const MUTATIONS = {
   // Queues and content (20261117050000).
   qpickall: ['/affiliates/studio.js', "    const ids = picked('msgs'); if (!ids.length) return 'Tick at least one.';\n    const rows", "    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);\n    const rows"],
   contentmoney: ['/affiliates/studio.js', '  const canUse = MANAGE && (!bonus || MONEY);', '  const canUse = MANAGE;'],
-  dmexport: ['/affiliates/studio.js', "const ready = readyAll.filter((x) => !isDm(x)); const readyDm = readyAll.filter(isDm);", 'const ready = readyAll; const readyDm = [];'],
+  dmexport: ['/affiliates/studio.js', "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && !isDm(x) && (!only || only.includes(x.id))).slice(0, 200);", "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && (!only || only.includes(x.id))).slice(0, 200);"],
   nocontacted: ['/affiliates/studio.js', "  if (['new', 'qualified', 'approved'].includes(x.status) && !live.has(x.id) && !contacted.has(x.id)) b.push(btn('Mark contacted'", "  if (false) b.push(btn('Mark contacted'"],
   noinbound: ['/affiliates/studio.js', "  const applied = d.prospects.filter((x) => x.source === 'applied' && ['new', 'qualified'].includes(x.status));", '  const applied = [];'],
   showempty: ['/affiliates/studio.js', "const card = (title, body, meta = '', extraClass = '', icon = '') => (EMPTY_ONLY.test(body) ? ''", "const card = (title, body, meta = '', extraClass = '', icon = '') => (false ? ''"],
@@ -509,6 +527,14 @@ const commsChip = async (p, k) => {
   await p.click(`#outreachBody [data-act="comms-tab"][data-k="${k}"]`);
   await p.waitForFunction((x) => [...document.querySelectorAll(`#outreachBody [data-act="comms-tab"][data-k="${x}"]`)]
     .some((el) => el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-checked') === 'true'), k, { timeout: 5000 });
+};
+// The template and SILO's own emails have no chip of their own: they open
+// from the overflow menu (Blake 2026-12-02, fewer touchpoints).
+const commsMenu = async (p, k) => {
+  await p.click('#outreachBody [data-act="comms-more"]');
+  await p.waitForFunction((x) => !!document.querySelector(`#afDialogBody [data-act="comms-tab"][data-k="${x}"]`), k, { timeout: 5000 });
+  await p.click(`#afDialogBody [data-act="comms-tab"][data-k="${k}"]`);
+  await p.waitForFunction(() => !document.getElementById('afDialog')?.open, null, { timeout: 5000 });
 };
 const toProgram = async (p) => { await p.click('#tabs [data-tab="overview"]'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
 // People is two sub-tabs now (Blake 2026-11-20): Affiliates and Discovery.
@@ -716,16 +742,32 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.eq(codeRow?.discount_percent, 15);
     await closeDialog(page);
     await page.click('#tabs [data-tab="comms"]');
-    // Outreach is chips, one list at a time, as Records and Share are
-    // (Blake 2026-11-20: the tab scrolled for pages).
-    R.ok('Outreach is one list at a time, picked from chips', (await page.$$('#outreachBody [data-act="comms-tab"]')).length >= 3);
+    // Outreach is ONE list now (Blake 2026-12-02: shortlist vs approval
+    // queue vs outreach vs approved were four touchpoints for two decisions).
+    // Everything still waiting on a send is on To send, whatever state the
+    // row is in; the template and SILO's own emails moved to the menu.
     R.ok('exactly one list is shown', (await page.$$('#outreachBody .af-surface, #outreachBody .bcn-card')).length === 1);
-    await commsChip(page, 'email');
+    R.ok('there is no approval queue to pass through', !(await page.$('#outreachBody [data-act="comms-tab"][data-k="approve"]')));
+    R.ok('and no separate email and DM queues', !(await page.$('#outreachBody [data-act="comms-tab"][data-k="email"], #outreachBody [data-act="comms-tab"][data-k="dm"], #outreachBody [data-act="comms-tab"][data-k="sent"]')));
+    R.ok('the template is one press away, in the overflow menu', !!(await page.$('#outreachBody [data-act="comms-more"]')));
     if (process.env.OUTREACH_SHOT) { await page.setViewportSize({ width: 1280, height: 900 }); await (await page.$('#outreachBody')).screenshot({ path: process.env.OUTREACH_SHOT }); }
     const ob = await text(page, '#outreachBody');
-    R.has(ob, 'Your own MCP client sends approved messages', 'Messages leads with sending through a connected MCP client');
-    R.ok('Connect your AI is the primary action on Messages', !!(await page.$('#outreachBody a.bcn-btn--primary[href="../settings-connect-ai.html"]')));
-    R.has(ob, 'while this company is selected', 'with no connection, Messages says to connect for this company');
+    R.has(ob, 'Let your AI send these from your email', 'the handoff says what it does, in plain words');
+    R.not(ob, 'MCP client', 'and not in the words of the protocol behind it');
+    R.ok('Connect your AI is the primary action', !!(await page.$('#outreachBody a.bcn-btn--primary[href="../settings-connect-ai.html"]')));
+    // The overflow menu holds the CSV and whichever secondary views this
+    // program has; it never offers one that is not there.
+    await page.click('#outreachBody [data-act="comms-more"]');
+    await page.waitForFunction(() => /Export everything waiting as CSV/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
+    const menuKeys = await page.$$eval('#afDialogBody [data-act="comms-tab"]', (n) => n.map((e) => e.dataset.k));
+    R.ok('the menu offers only views this program has', menuKeys.every((k) => ['template', 'notices'].includes(k)));
+    if (menuKeys.includes('notices')) {
+      await page.click('#afDialogBody [data-act="comms-tab"][data-k="notices"]');
+      await page.waitForFunction(() => !document.getElementById('afDialog')?.open, null, { timeout: 5000 });
+      R.ok('a view opened from the menu closes it behind itself', true);
+    }
+    await closeDialog(page);
+    await commsChip(page, 'send');
     await closeDialog(page);
     await toDiscovery(page);
     await toTiles(page);
@@ -1095,9 +1137,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return { id, pills: [...(el?.querySelectorAll('.bcn-pill') || [])].map((b) => b.textContent.trim()), btns: [...(el?.querySelectorAll('button') || [])].map((b) => b.textContent.trim()) };
       }));
       const [apprRow, invRow] = shortRows;
-      R.ok('Shortlisted still says who has already been invited', invRow.pills.includes('invited'));
+      R.ok('an invited person reads as reaching out, like everybody mid-flow', invRow.pills.includes('reaching out'));
       R.ok('and does not repeat the state everybody in the group shares', !apprRow.pills.includes('approved'));
-      R.ok('a shortlisted row offers the next step, not the rejection', !apprRow.btns.includes('Not a fit') && apprRow.btns.some((t) => /invite|Draft message|Signup link/i.test(t)));
+      R.ok('a row mid-flow offers the next step, not the rejection', !apprRow.btns.includes('Not a fit') && apprRow.btns.some((t) => /invite|message|Signup link/i.test(t)));
       await inv.click('#prospectsBody [data-act="prospect-filter"][data-f="new"]');
       await openProspectMore(inv, 'p1');
       R.ok('a creator a search found keeps the link to send yourself', !(await inv.$('[data-act="invite-send"][data-id="p1"]')));
@@ -1839,11 +1881,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     } });
     await closeDialog(ai);
     await ai.click('#tabs [data-tab="comms"]');
-    await commsChip(ai, 'email');
     await ai.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
     const how = await text(ai, '#aiSendHow');
-    R.has(how, 'send approved messages', 'Messages explains send via a connected MCP client');
-    R.has(how, 'send allowed', 'Messages ties copy to SILO connection permission');
+    R.has(how, 'sends these from your own mailbox', 'the handoff says what happens, from the person\u2019s side');
+    R.has(how, 'ticks them off here', 'and that nothing is left for them to mark');
+    R.not(how, 'MCP', 'the copy does not name the protocol');
     R.not(how, 'Claude', 'tab copy does not hardcode an app vendor name');
     R.not(how, 'ChatGPT', 'tab copy does not name other connections');
     R.ok('with an app that can send, the button manages connections instead', !!(await ai.$('#outreachBody a.bcn-btn[href="../settings-connect-ai.html"]:not(.bcn-btn--primary)')) && !(await ai.$('#outreachBody a.bcn-btn--primary[href="../settings-connect-ai.html"]')));
@@ -2758,19 +2800,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await toProgram(home);
     if (process.env.PROGRAM_SHOT) { await home.setViewportSize({ width: 1280, height: 1200 }); await (await home.$('#overviewBody')).screenshot({ path: process.env.PROGRAM_SHOT }); }
     const hv = await text(home, '#overviewBody');
-    R.has(hv, 'Approve all 2', 'two drafts are approved with one press');
+    R.not(hv, 'Approve all', 'nothing asks for a second approval: reaching out already gave it');
+    R.has(hv, '2 messages written but not queued to send', 'a draft the database refused to queue is named, because that one does need a person');
     R.has(hv, 'Make 1 code', 'the codeless affiliate gets a code with one press');
     R.has(hv, 'Build 2 payouts', 'every affiliate owed in the program currency gets a payout with one press');
     R.has(hv, 'Share every launch', 'launch sharing is shown as running');
     R.has(hv, 'Code for each new affiliate · 15% off', 'automatic codes are shown with what they give');
     R.not(hv, 'Pay every Friday', 'no auto-pay switch before its columns exist');
     const lastWrite = (table, op) => home.evaluate(([t, o]) => window.__QUERIES__.filter((q) => q.table === t && q._op === o).pop() || null, [table, op]);
-    await home.click('#overviewBody [data-act="q-msgs"]');
-    await home.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'), null, { timeout: 5000 });
-    const mq = await lastWrite('affiliate_outreach_drafts', 'update');
-    R.eq(mq.patch.state, 'approved', 'the drafts are approved');
-    R.eq((mq.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals, ['d1', 'd2'], 'only the drafts are approved, never a message already sent');
-    R.ok('and only while each is still a draft', mq.filters.some((f) => f.op === 'eq' && f.col === 'state' && f.val === 'draft'));
     await home.click('#overviewBody [data-act="q-codes"]');
     await home.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_codes' && q._op === 'insert'), null, { timeout: 5000 });
     const cq = await lastWrite('affiliate_codes', 'insert');
@@ -3119,10 +3156,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await ct.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="q-pick"][data-q="msgs"]'), null, { timeout: 5000 });
     await ct.click('#outreachBody [data-act="q-pick"][data-q="msgs"][data-id="d1"]');
     if (process.env.OUTREACH_ROWS_SHOT) { await ct.setViewportSize({ width: 1280, height: 700 }); await (await ct.$('#outreachBody')).screenshot({ path: process.env.OUTREACH_ROWS_SHOT }); }
+    // Queue to send is the way back for a draft the database refused to
+    // queue when the person reached out. It is offered only because one is
+    // on this list; there is no approval step to walk through otherwise.
     await ct.click('#outreachBody [data-act="q-msg-ok"]');
     await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'), null, { timeout: 5000 });
     const mu = await ct.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update').pop());
-    R.eq((mu.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals, ['d1'], 'Approve selected approves only the ticked message');
+    R.eq((mu.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals, ['d1'], 'it queues only the ticked message');
     R.ok('and only while it is still a draft', mu.filters.some((f) => f.op === 'eq' && f.col === 'state' && f.val === 'draft'));
     // A message somebody sent by hand is marked from the draft itself, in one
     // press: the ordinary case used to need an approval first, and a draft
@@ -3134,10 +3174,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('marking a draft sent records the approval and the send together, with evidence',
       !!hand.patch.approved_by && !!hand.patch.approved_at && !!hand.patch.sent_marked_by && !!String(hand.patch.sent_evidence || '').trim());
     R.ok('and only moves a row still in the state it was read in',
-      hand.filters.some((f) => f.op === 'eq' && f.col === 'state' && ['draft', 'approved'].includes(f.val)));
-    R.not(await text(ct, '#outreachBody'), 'Emails to affiliates', 'with no affiliate emails yet, that chip is not offered');
+      hand.filters.some((f) => f.op === 'eq' && f.col === 'state' && ['draft', 'approved', 'exported'].includes(f.val)));
+    R.not(await text(ct, '#outreachBody'), 'Emails to affiliates', 'with no affiliate emails yet, that view is not offered');
     R.not(await text(ct, '#outreachBody'), 'Nothing sent yet', 'and no empty box says so');
-    await commsChip(ct, 'template');
+    await commsMenu(ct, 'template');
     await ct.fill('#tplBody', 'Hey {name}: {signup_link}');
     await ct.click('#outreachBody [data-act="tpl-save"]');
     await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update'), null, { timeout: 5000 });
@@ -3146,29 +3186,45 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // editor and the template are rebuilt from the saved row (review 2026-11-20).
     await ct.fill('#tplBody', 'Typed, not saved: {signup_link}');
     await ct.fill('#tplSubject', 'Typed subject');
-    await commsChip(ct, 'approve');
-    await commsChip(ct, 'template');
-    R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'an unsaved template survives leaving its chip and coming back');
+    await commsChip(ct, 'send');
+    await commsMenu(ct, 'template');
+    R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'an unsaved template survives leaving its view and coming back');
     R.eq(await ct.inputValue('#tplSubject'), 'Typed subject', 'and so does its subject');
     await ct.click('#outreachBody [data-act="comms-tab"][data-k="template"]');
     R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'and clicking the chip it is already on changes nothing');
     await ct.click('#outreachBody [data-act="tpl-save"]');
     await ct.waitForFunction(() => /Template saved/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
-    // A creator with no email: the person sends a DM by hand, SILO sends nothing.
-    await commsChip(ct, 'dm');
+    // A creator with no email: the person sends a DM by hand, SILO sends
+    // nothing. One tap copies it, opens their account and records the send
+    // (Blake 2026-12-02: the DM path is manual and marking it sent is a chore).
+    await commsChip(ct, 'send');
     const dmBody = await text(ct, '#outreachBody');
-    R.has(dmBody, 'Send by DM', 'a creator with no email is listed to message on social');
+    R.has(dmBody, 'Message them on', 'a creator with no email says where to message them, on the one list');
     R.has(dmBody, 'Join: http', 'with open applications the DM carries the application link');
-    // The DM queue is a table now (2026-11-25), so the row is the <tr>.
     R.ok('never a placeholder', !(await ct.evaluate(() => {
-      const b = document.querySelector('#outreachBody [data-act="dm-copy"]');
+      const b = document.querySelector('#outreachBody [data-act="dm-send-open"]');
       return (b.closest('tr') || b.closest('article')).textContent;
     })).includes('{signup_link}'));
-    await ct.click('#outreachBody [data-act="dm-sent"][data-id="d4"]');
+    await ct.evaluate(() => {
+      window.__COPIED__ = null; window.__OPENED__ = null;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+      window.open = (u) => { window.__OPENED__ = u; return null; };
+    });
+    await ct.click('#outreachBody [data-act="dm-send-open"][data-id="d4"]');
     await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'), null, { timeout: 5000 });
     const dmu = await ct.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent').pop());
-    R.ok('Mark sent records the DM as where it was sent', /^Sent by DM on /.test(dmu.patch.sent_evidence) && dmu.filters.some((f) => f.col === 'id' && f.val === 'd4'));
+    R.ok('one tap copies the message', /Join: http/.test(await ct.evaluate(() => window.__COPIED__ || '')));
+    R.ok('and records the DM as where it was sent', /^Sent by DM on /.test(dmu.patch.sent_evidence) && dmu.filters.some((f) => f.col === 'id' && f.val === 'd4'));
     R.ok('and only while it was still approved', dmu.filters.some((f) => f.col === 'state' && f.val === 'approved'));
+    // Undo is on the row it was sent from, and clears the stamps rather than
+    // leaving a send on the record that did not happen.
+    await ct.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="draft-sent-undo"][data-id="d4"]'), null, { timeout: 5000 });
+    await ct.click('#outreachBody [data-act="draft-sent-undo"][data-id="d4"]');
+    await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'approved' && q.patch?.sent_marked_at === null), null, { timeout: 5000 });
+    const undone = await ct.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.sent_marked_at === null).pop());
+    R.ok('Undo puts it back and clears who marked it, when, and the evidence',
+      undone.patch.state === 'approved' && undone.patch.sent_marked_by === null && undone.patch.sent_evidence === null
+      && undone.filters.some((f) => f.col === 'state' && f.val === 'sent'));
     // Money: drafts wait in a queue; Approve selected approves the ticked ones.
     await closeDialog(ct);
     await ct.click('#tabs [data-tab="payouts"]');
@@ -3391,7 +3447,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.eq((await names()).sort(), ['Bo Big', 'Cy Mid'], 'Has email keeps only creators with an email');
       await st.click('#prospectsBody [data-act="d-filter"][data-key="plat"][data-v="tiktok"]');
       R.eq(await names(), ['Cy Mid'], 'and a platform narrows it further');
-      R.has(await text(st, '#prospectsBody .af-ctl'), 'To review 1', 'the status chips count what the filters leave');
+      R.has(await text(st, '#prospectsBody .af-ctl'), 'Found 1', 'the status chips count what the filters leave');
       await st.click('#prospectsBody [data-act="d-filter-clear"]');
       await st.click('#prospectsBody [data-act="d-filter"][data-key="minF"][data-v="10000"]');
       R.eq((await names()).sort(), ['Bo Big', 'Cy Mid'], 'a follower floor drops smaller creators');
@@ -3477,8 +3533,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(await text(ex, '#status'), 'no longer drafts', 'and it says one was left out');
       const ups = await ex.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update').map((q) => [q.patch.state, (q.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals]));
       R.eq(ups, [['approved', ['d1', 'd2']], ['exported', ['d1']]], 'the ticked messages are approved, and only the one really approved is exported');
-      await commsChip(ex, 'email');
-      R.ok('the Send by email list offers the CSV by name', /Export \d+ as CSV|Nothing approved/.test(await text(ex, '#outreachBody')));
+      // The CSV is in the overflow menu now, not a button on a channel tab.
+      await ex.click('#outreachBody [data-act="comms-more"]');
+      await ex.waitForFunction(() => !!document.querySelector('#afDialogBody [data-act="outreach-export"]'), null, { timeout: 5000 });
+      R.has(await text(ex, '#afDialogBody'), 'Export everything waiting as CSV', 'the CSV is one press away, named for what it does');
       await ex.close();
     }
     // ── Access: a grant may name one program, a share may name creators ──
@@ -3694,6 +3752,29 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     const mrow = await mcp.evaluate(() => { const r = window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').pop().rows; return Array.isArray(r) ? r[0] : r; });
     R.ok('Mark contacted records a sent message with who marked it', mrow?.state === 'sent' && !!mrow.sent_marked_by && mrow.sent_evidence === 'Contacted by hand' && mrow.prospect_id === 'p1');
     await mcp.close();
+    // Reaching out IS the approval (Blake 2026-12-02). One press writes the
+    // message AND queues it to send: the old "To approve" queue asked for the
+    // same yes a second time, on another tab. The row is still written as a
+    // draft and then moved, so every database guard runs exactly as it did
+    // when a person pressed Approve.
+    {
+      const ro = await suite.open('/v2/affiliates/index.html', { ...ctTables, affiliate_outreach_drafts: [] }, { ready, rpc: ctRpc });
+      ro.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(ro);
+      await ro.click('#tabs [data-tab="people"]');
+      await ro.waitForFunction(() => !!document.querySelector('#prospectsBody [data-act="prospect-status"][data-id="p1"][data-s="approved"]'), null, { timeout: 5000 });
+      R.has(await text(ro, '#prospectsBody'), 'Reach out', 'the press says what it is for, not that it makes a shortlist');
+      await ro.click('#prospectsBody [data-act="prospect-status"][data-id="p1"][data-s="approved"]');
+      await ro.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert'), null, { timeout: 5000 });
+      const queued = await ro.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'
+        && q.patch?.state === 'approved' && q.filters.some((f) => f.op === 'eq' && f.col === 'state' && f.val === 'draft')
+        && q.filters.some((f) => f.op === 'eq' && f.col === 'prospect_id' && f.val === 'p1')), null, { timeout: 5000 }).then(() => true, () => false);
+      R.ok('one press writes the message and queues it to send, with no second approval', queued);
+      const stamp = await ro.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'approved').pop());
+      R.ok('and the approval is stamped with who pressed it and when', !!stamp.patch.approved_by && !!stamp.patch.approved_at);
+      R.has(await text(ro, '#status'), 'queued to send', 'and it says so, in the words the list uses');
+      await ro.close();
+    }
     // Inbound: someone who found the brand and applied waits on Outreach, not in People.
     const inb = await suite.open('/v2/affiliates/index.html', { ...ctTables, affiliate_prospects: [...ctTables.affiliate_prospects,
       { id: 'pa1', company_entity_id: CO, program_id: PROG, display_name: 'Ava Applies', platform: 'instagram', handle: '@avaapplies', profile_url: 'https://www.instagram.com/avaapplies', contact_email: 'ava@creator.invalid', source: 'applied', status: 'new', collected_at: now, evidence: { note: 'Love the hats' } }] }, { ready, rpc: ctRpc });
@@ -3703,8 +3784,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await inb.click('#tabs [data-tab="comms"]');
     await commsChip(inb, 'inbound');
     await inb.waitForFunction(() => /Ava Applies/.test(document.getElementById('outreachBody').textContent), null, { timeout: 5000 });
-    R.has(await text(inb, '#outreachBody'), 'Inbound', 'applications have their own Inbound list');
-    R.ok('an application can be approved from Inbound', !!(await inb.$('#outreachBody [data-act="prospect-status"][data-id="pa1"][data-s="approved"]')));
+    R.has(await text(inb, '#outreachBody'), 'Applied', 'applications have their own list');
+    R.has(await text(inb, '#outreachBody'), 'Send invite', 'and the button says what it does, which is email them their invite');
+    R.ok('an application can be accepted from that list', !!(await inb.$('#outreachBody [data-act="prospect-status"][data-id="pa1"][data-s="approved"]')));
     await closeDialog(inb);
     await inb.click('#tabs [data-tab="people"]');
     R.not(await text(inb, '#prospectsBody'), 'Ava Applies', 'and is not mixed into People to review');
@@ -3984,7 +4066,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const pg = await openCust(mixed);
         await tab(pg, 'comms');
         await pg.waitForFunction(() => !!document.getElementById('outreachBody')?.innerHTML.trim(), null, { timeout: 5000 });
-        await commsChip(pg, 'template');
+        await commsMenu(pg, 'template');
         await pg.click('[data-act="tpl-redraft"]');
         await pg.click('[data-act="tpl-redraft"]');   // the confirm
         await pg.waitForFunction(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update').length >= 2, null, { timeout: 5000 });
