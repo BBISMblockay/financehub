@@ -423,7 +423,10 @@ switch (MUT) {
   // Replacing an audience is one transaction, gated, and validated.
   case 'audrpcgate': mutate('scope', "  if not public.can_manage_affiliate_program(v_item.program_id) then\n    raise exception 'affiliate_feed_set_audience: not allowed' using errcode = '42501';\n  end if;", ''); break;
   case 'audrpcprog': mutate('scope', "          and a.program_id = v_item.program_id\n", ''); break;
-  case 'audrpcnodelete': mutate('scope', "  delete from public.affiliate_feed_audience\n   where feed_item_id = p_item and company_entity_id = v_company;", ''); break;
+  // Setting an audience never removes anybody, so a creator taken off the
+  // list stays on it. The statement gained its scope line, so the old text
+  // matched nothing and this tested NOTHING until 2026-12-03.
+  case 'audrpcnodelete': mutate('scope', "  delete from public.affiliate_feed_audience\n   where feed_item_id = p_item and company_entity_id = v_company\n     and (v_scope is null or affiliate_id = any (v_scope));", ''); break;
   case 'addprogsrc': mutate('scope', "  if not public.can_manage_affiliate_program(v_src.program_id) then\n    raise exception 'affiliate_add_to_program: not allowed' using errcode = '42501';\n  end if;", ''); break;
   case 'audrpcscopedel': mutate('scope', "     and (v_scope is null or affiliate_id = any (v_scope));", ";"); break;
   case 'ppmirror': mutate('oneperson', "create trigger affiliate_payout_accounts_mirror\n  after insert or update of payout_email on public.affiliate_payout_accounts\n  for each row execute function public.affiliate_payout_account_mirror();", "select 1;"); break;
@@ -443,7 +446,12 @@ switch (MUT) {
   case 'orderapproved': mutate('orderstate', "po.status in ('approved', 'exported')", "po.status in ('exported')"); break;
   case 'anyagerate': mutate('anyage', "      when 'percent_of_net' then round(r.commissionable_cents * coalesce(v_rate.rate_value, 0) / 100.0)::bigint", "      when 'percent_of_net' then round(r.commissionable_cents * coalesce(v_prog.commission_percent, 0) / 100.0)::bigint"); break;
   case 'anyageup': mutate('anyage', '    if v_delta >= 0 then continue; end if;', '    if v_delta = 0 then continue; end if;'); break;
-  case 'anyageactive': mutate('anyage', "       and a.basis in ('single_affiliate_code', 'first_affiliate_code')\n", "       and a.basis in ('single_affiliate_code', 'first_affiliate_code')\n         and exists (select 1 from public.affiliate_codes c where c.id = a.affiliate_code_id and c.status = 'active')\n"); break;
+  // Only an ACTIVE code is swept, which is the behaviour 20261119040000
+  // exists to end: a refund on a retired code must still come back. The
+  // predicate gained a leading paren and an or-branch, so the old text
+  // matched nothing and this tested NOTHING until 2026-12-03; the condition
+  // now goes after the whole group, where the parens stay balanced.
+  case 'anyageactive': mutate('anyage', "                                 and l0.kind = 'accrual')))\n", "                                 and l0.kind = 'accrual')))\n         and exists (select 1 from public.affiliate_codes c where c.id = a.affiliate_code_id and c.status = 'active')\n"); break;
   case 'sendrecheck': mutate('recheck', '  if v_newer < 0 then\n    raise exception \'affiliate_payout_send_claim:', '  if false then\n    raise exception \'affiliate_payout_send_claim:'); break;
   case 'retryrecheck': mutate('recheck', "  v_newer := public.affiliate_payout_has_new_reductions(v_payout.id);\n  if v_newer < 0 then", "  v_newer := 0;\n  if v_newer < 0 then"); break;
   case 'exportrecheck': mutate('recheck', '\n       and public.affiliate_payout_has_new_reductions(id) = 0;', ';'); break;
@@ -629,7 +637,10 @@ switch (MUT) {
       'select a.id as affiliate_id, public.affiliate_contact_key(a.contact_email) as key');
     mutate('brands', '       and public.affiliate_contact_key(a.contact_email) = t.mailed_to_hash\n  )', '  )'); break;
   case 'anyemail':
-    mutate('brands', 'on lower(btrim(a.contact_email)) = me.email', 'on true'); break;
+    // The join the guard is about moved to affiliate_contact_key()
+    // (20261121230000 normalized addresses), so the old text matched nothing
+    // and this mutation tested NOTHING until 2026-12-03.
+    mutate('brands', 'on public.affiliate_contact_key(a.contact_email) = me.key', 'on true'); break;
   case 'portalgrant':
     mutate('portal', 'revoke all on function public.affiliate_portal_resolve(text) from public, anon, authenticated;',
       'revoke all on function public.affiliate_portal_resolve(text) from anon;'); break;
@@ -770,16 +781,18 @@ switch (MUT) {
   case 'returnedunpaysany':
     mutate('returns', `       and position(v_send.sender_batch_id in coalesce(v_payout.paid_evidence, '')) > 0`, ''); break;
   case 'voidinflight':
-    mutate('paypal', `  select state into v_open
-    from public.affiliate_payout_sends
-   where payout_id = p_payout
-     and state in ('unknown','sent','unclaimed')
-   order by attempt desc
-   limit 1;
-  if v_open is not null then`, "  select null into v_open;\n  if false then"); break;
+    // The in-flight check gained the 'paid' state and the environment
+    // condition (sandbox rehearsals), so the old block matched nothing and
+    // this tested NOTHING until 2026-12-03. Breaking the state list alone is
+    // enough and survives a further edit of the surrounding lines: the
+    // select then finds no attempt and a second send goes out over one
+    // already in flight.
+    mutate('paypal', "     and state in ('unknown','sent','unclaimed','paid')\n", '     and false\n'); break;
   case 'sendgrant':
-    mutate('paypal', 'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid) to service_role;',
-      'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid) to service_role, authenticated;'); break;
+    // The signature gained an environment parameter, so the old 4-argument
+    // text matched nothing and this tested NOTHING until 2026-12-03.
+    mutate('paypal', 'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid, text) to service_role;',
+      'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid, text) to service_role, authenticated;'); break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
 
