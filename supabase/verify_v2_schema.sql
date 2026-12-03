@@ -11578,7 +11578,7 @@ select 'PO emailed to factory by AI' as check_name,
     -- browser cannot move a claimed row and one-live-per-PO blocks queueing
     -- another, so there has to be a way back, and it has to kill the document
     -- link that claim was given.
-    -- 20261203010000. A PO email is copied to the people in the company who
+    -- 20261203050000. A PO email is copied to the people in the company who
     -- are always on one, the list is DATA (the factory's standing list, the
     -- list on the email), and who it went to is written by the database from
     -- that list -- never by the application, and never by a browser.
@@ -11589,7 +11589,7 @@ select 'PO emailed to factory by AI' as check_name,
       or not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'factories'
                         and column_name = 'cc_emails')
-      then 'MISSING — run 20261203010000_po_email_cc_and_recipients.sql'
+      then 'MISSING — run 20261203050000_po_email_cc_and_recipients.sql'
     when has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'update')
       then 'CRITICAL: a browser could rewrite who a purchase-order email was sent to'
     when not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'insert')
@@ -11756,7 +11756,7 @@ select 'Pay gate and trial' as check_name,
       then 'BROKEN — the chrome cannot ask whether this workspace is paid up'
     when has_function_privilege('anon', 'public.billing_entitlement()'::regprocedure, 'execute')
       then 'BROKEN — a signed-out role can ask about a company''s trial'
-    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text)'::regprocedure)
+    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text,text)'::regprocedure)
            not like '%is_platform_admin%'
       then 'CRITICAL: the pay gate setter no longer requires a platform admin -- a tenant admin could lift its own wall'
     when exists (select 1 from unnest(array['anon','authenticated']) r(role)
@@ -11784,6 +11784,79 @@ select 'Pay gate and trial' as check_name,
       then 'CRITICAL: a signed-out role can list every tenant and its pay gate'
     when not has_function_privilege('authenticated', 'public.platform_list_companies()'::regprocedure, 'execute')
       then 'BROKEN — the platform admin page cannot list companies; a drop/create lost the grant'
+    else 'ok'
+  end as status;
+
+-- ── The second billing rail: Shopify App Pricing (20261203050000) ───────────
+-- A workspace that installed SILO from the Shopify App Store is billed by
+-- Shopify, not by Stripe, because an App Store app may not charge for itself
+-- off platform. Three things have to hold: every OTHER workspace still reads as
+-- Stripe (or the eighteen that predate the pay gate would lose Stripe
+-- billing), only ACTIVE entitles, and a tenant cannot move its own rail.
+select 'Shopify App Pricing rail' as check_name,
+  case
+    when to_regclass('public.shopify_app_subscriptions') is null
+      then 'BROKEN — 20261203050000 has not been applied; a Shopify App Store workspace cannot be billed'
+    when not exists (
+      select 1 from information_schema.columns
+       where table_schema = 'public' and table_name = 'billing_company_gate'
+         and column_name = 'billing_source')
+      then 'BROKEN — billing_company_gate has no billing_source; every workspace would be billed by Stripe'
+    when exists (select 1 from public.billing_company_gate
+                  where billing_source not in ('stripe', 'shopify'))
+      then 'CRITICAL: a workspace is on a billing rail that does not exist'
+    when coalesce(public.billing_source_for_company('00000000-0000-0000-0000-000000000000'::uuid), '')
+         <> 'stripe'
+      then 'CRITICAL: an unknown workspace does not default to Stripe -- every pre-existing tenant would stop being billed'
+    when exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public' and c.relname = 'shopify_app_subscriptions'
+                    and not c.relrowsecurity)
+      then 'CRITICAL: row level security is off on the Shopify subscription mirror'
+    when exists (select 1 from pg_policy p join pg_class c on c.oid = p.polrelid
+                  where c.relname = 'shopify_app_subscriptions' and p.polcmd <> 'r')
+      then 'CRITICAL: a client can write the Shopify subscription mirror -- a tenant could grant itself a plan'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'insert')
+                     or has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'update')
+                     or has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'delete'))
+      then 'CRITICAL: a browser role holds a write grant on the Shopify subscription mirror'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_function_privilege(r.role,
+                    'public.shopify_app_subscription_upsert(text,text,text,text,text,timestamptz,timestamptz,timestamptz,numeric,text,boolean,text,jsonb)'::regprocedure,
+                    'execute'))
+      then 'CRITICAL: a browser role can write the Shopify subscription mirror'
+    -- Only ACTIVE entitles. If any other Shopify status reached 'subscribed',
+    -- a declined or frozen charge would leave the workspace open.
+    when pg_get_functiondef('public.billing_entitlement()'::regprocedure) not like '%ACTIVE%'
+      then 'BROKEN — billing_entitlement() does not read the Shopify subscription; a Shopify workspace would never be gated'
+    when pg_get_functiondef('public.billing_usage_companies()'::regprocedure) not like '%shopify%'
+      then 'BROKEN — the nightly usage run does not visit Shopify-billed workspaces, so their usage is never billed'
+    -- A posted day needs the id of whichever rail it went to; the original
+    -- check demanded a Stripe invoice item, which a Shopify day cannot have.
+    when (select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = 'public.billing_usage_postings'::regclass
+             and conname = 'billing_usage_posted_has_item') not like '%external_item_id%'
+      then 'BROKEN — a Shopify-billed day cannot be written down; apply 20261203050000'
+    -- A subscription nobody could confirm must not be acted on in EITHER
+    -- direction: it never locks a merchant out, and it never bills one. Both
+    -- rules read the one staleness definition, so losing it is losing both.
+    when to_regprocedure('public.shopify_billing_staleness()') is null
+      then 'BROKEN — the staleness rule is gone; a stale subscription would be trusted'
+    when pg_get_functiondef('public.billing_entitlement()'::regprocedure)
+         not like '%shopify_billing_staleness%'
+      then 'CRITICAL: the pay gate trusts a Shopify subscription of any age -- a cancelled plan whose webhook was missed stays open for ever'
+    when pg_get_functiondef('public.billing_usage_next_due(uuid,timestamptz)'::regprocedure)
+         not like '%subscription_stale%'
+      then 'CRITICAL: the nightly run bills against a Shopify subscription nobody confirmed'
+    when pg_get_functiondef('public.billing_usage_companies()'::regprocedure)
+         not like '%shopify_billing_staleness%'
+      then 'CRITICAL: the nightly list includes a Shopify workspace whose subscription is stale'
+    -- Postgres has no min(uuid): this resolved the workspace that owns a shop,
+    -- and the whole mirror write path failed at runtime until it was replaced.
+    when pg_get_functiondef(
+           'public.shopify_app_subscription_upsert(text,text,text,text,text,timestamptz,timestamptz,timestamptz,numeric,text,boolean,text,jsonb)'::regprocedure)
+         like '%min(c.company_entity_id)%'
+      then 'BROKEN — the mirror writer calls min(uuid), which does not exist; every Shopify billing write fails'
     else 'ok'
   end as status;
 
@@ -12130,5 +12203,102 @@ select 'Affiliate rep import' as check_name,
       then 'BROKEN — the code history counts cancelled orders'
     when position('discount_codes is not null' in pg_get_functiondef(to_regprocedure('public.affiliate_code_order_history(text[])'))) = 0
       then 'BROKEN — the code history no longer repeats the partial index predicate, so it cannot use shopify_orders_discount_codes_idx'
+    else 'ok'
+  end as status;
+
+-- Friday auto-pay (20261203080000). Everything here is a way for an
+-- automation that MOVES MONEY to go wrong quietly.
+select 'affiliate auto-pay' as check_name,
+  case
+    when to_regclass('public.affiliate_autopay_runs') is null
+      then 'BROKEN — affiliate_autopay_runs is missing, so a Friday run cannot be claimed and a retried workflow would build a second set of payouts'
+    -- The two columns v2/affiliates/studio.js reads and writes. Before this
+    -- migration neither existed and the Home switch's write would have failed.
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_programs'
+                        and column_name in ('payout_mode', 'auto_pay_ceiling_cents')
+                      having count(*) = 2)
+      then 'BROKEN — affiliate_programs is missing payout_mode or auto_pay_ceiling_cents, so the Friday switch cannot be saved'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_payouts'
+                        and column_name = 'approved_automatically')
+      then 'BROKEN — affiliate_payouts.approved_automatically is missing, so an unattended approval cannot be told from a person''s'
+    -- The claim. Without it a retried or overlapping workflow pays the week
+    -- twice, which is the single worst outcome available here.
+    when not exists (select 1 from pg_index i
+                      where i.indrelid = to_regclass('public.affiliate_autopay_runs')
+                        and i.indisunique
+                        and i.indexrelid = to_regclass('public.affiliate_autopay_runs_once'))
+      then 'CRITICAL: affiliate_autopay_runs_once is missing or not unique — a retried Friday run would build a second set of payouts'
+    -- An unattended approval has no approver, so the old
+    -- `(approved_at is null) = (approved_by is null)` would refuse every one.
+    when position('approved_by IS NULL) OR (approved_at IS NOT NULL' in
+           coalesce(pg_get_constraintdef((select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_payouts')
+               and conname = 'affiliate_payouts_approval')), '')) = 0
+      then 'BROKEN — affiliate_payouts_approval still demands an approver for every approval, so every Friday auto-pay run fails'
+    -- ...and the other half of that trade: approved still implies a time.
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_payouts')
+                        and conname = 'affiliate_payouts_states_in_order')
+      then 'BROKEN — affiliate_payouts_states_in_order is gone, so a payout can be approved with no approval time at all'
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_payouts')
+                        and conname = 'affiliate_payouts_auto_has_no_approver')
+      then 'BROKEN — nothing stops a row claiming both that a person approved it and that the automation did'
+    -- The money gates. These three functions run as the service role and
+    -- bypass RLS; a client that can execute one can build and approve a
+    -- payout for any affiliate in any company.
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_build_payout_for() — it takes the company as an argument and has no gate of its own'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_approve_payout_for(uuid, uuid, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_approve_payout_for(uuid, uuid, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_approve_payout_for() — approving a payout without the money gate'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_autopay_run(date, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_autopay_run(date, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_autopay_run() — releasing every workspace''s Friday money on demand'
+    -- The browser's own entry points must keep their gates and their names.
+    when position('can_approve_affiliate_commissions' in pg_get_functiondef(to_regprocedure('public.affiliate_approve_payout(uuid)'))) = 0
+      then 'CRITICAL: affiliate_approve_payout() no longer asks can_approve_affiliate_commissions()'
+    when position('can_manage_affiliate_programs' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout(uuid, date)'))) = 0
+      then 'BROKEN — affiliate_build_payout() no longer asks can_manage_affiliate_programs()'
+    -- A SQLSTATE ending 000 is the whole CLASS in PostgreSQL: 55000 as the
+    -- "nothing payable" code would be caught by nothing else, but the run's
+    -- handler for it would then also swallow 55001 (below the minimum) and
+    -- 55P03 (lock not available) and report both as a quiet week.
+    when position('errcode = ''55000''' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'))) > 0
+      then 'BROKEN — affiliate_build_payout_for() raises the 55000 class code, so the Friday run cannot tell "nobody was owed anything" from "below the minimum" or a lock failure'
+    when position('errcode = ''55002''' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'))) = 0
+      then 'BROKEN — affiliate_build_payout_for() no longer raises a specific code for "nothing payable", so the run cannot count that outcome'
+    when position('sqlstate ''55000''' in pg_get_functiondef(to_regprocedure('public.affiliate_autopay_run(date, uuid)'))) > 0
+      then 'BROKEN — affiliate_autopay_run() handles the 55000 CLASS, so a lock failure would be recorded as a Friday where nobody was owed anything'
+    -- The run log names amounts released without a person. It is for whoever
+    -- is answerable for that money, not for every member of the workspace.
+    when has_table_privilege('anon', 'public.affiliate_autopay_runs', 'select')
+      then 'CRITICAL: anon can read affiliate_autopay_runs'
+    when has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'insert')
+         or has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'update')
+         or has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'delete')
+      then 'BROKEN — a browser session can write affiliate_autopay_runs, so a Friday claim can be faked or deleted'
+    when not (select relrowsecurity from pg_class where oid = to_regclass('public.affiliate_autopay_runs'))
+      then 'CRITICAL: affiliate_autopay_runs has RLS disabled — one workspace would read another''s payout runs'
+    when not exists (select 1 from pg_policy
+                      where polrelid = to_regclass('public.affiliate_autopay_runs')
+                        and position('can_approve_affiliate_commissions' in pg_get_expr(polqual, polrelid)) > 0)
+      then 'BROKEN — the affiliate_autopay_runs policy no longer narrows to the people who may read a payout attempt'
+    -- The duplicate guard. The 2026-11-30 audit found this the one remaining
+    -- way to pay somebody twice, and 29 of the 31 live ledger rows are manual.
+    when not exists (select 1 from pg_trigger
+                      where tgrelid = to_regclass('public.affiliate_commission_ledger')
+                        and tgname = 'affiliate_ledger_refuse_duplicate_adjustment_trg'
+                        and tgenabled <> 'D')
+      then 'BROKEN — nothing refuses a manual adjustment typed twice, which is the one way left to pay an affiliate twice'
+    when position('pg_advisory_xact_lock' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()')), '')) = 0
+      then 'BROKEN — the duplicate-adjustment check is not serialized, so two concurrent inserts can both pass it'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
+      then 'BROKEN — a browser session can execute the duplicate-adjustment trigger function directly'
     else 'ok'
   end as status;

@@ -122,7 +122,22 @@ export async function fingerprint(environment, clientId) {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function createPayoutsHandler({ service, userClientFor, fetchImpl = fetch, now = () => new Date() }) {
+// Everything that talks to PayPal, reads the connection row and records what
+// came back -- with no caller, no JWT and no opinion about who asked.
+//
+// It is split out so the SCHEDULED Friday run (affiliate-payouts-scheduled)
+// sends through this exact code rather than growing a second way to reach
+// PayPal. A second implementation of an idempotent payment call is two sets
+// of assumptions about what a timeout means, and the whole safety of this
+// module lives in those assumptions: the deterministic PayPal-Request-Id, the
+// duplicate-error replay, the environment and app-fingerprint guards, and the
+// rule that an unanswered call is `unknown` and not `failed`. One copy, two
+// callers.
+//
+// Authorization is deliberately NOT in here. The browser's authority check is
+// the handler's first act, and the scheduled caller's is a verified GitHub
+// OIDC token; neither belongs in the plumbing.
+export function createPayoutsCore({ service, fetchImpl = fetch, now = () => new Date() }) {
   // ── PayPal plumbing ──────────────────────────────────────────────────────
   async function token({ environment, client_id, client_secret }) {
     const host = PAYPAL_HOSTS[environment];
@@ -420,6 +435,14 @@ export function createPayoutsHandler({ service, userClientFor, fetchImpl = fetch
       }],
     };
   }
+
+
+  return { token, paypal, probePayouts, connectionFor, publicStatus, saveTest, record, reconcile, batchBody };
+}
+
+export function createPayoutsHandler({ service, userClientFor, fetchImpl = fetch, now = () => new Date() }) {
+  const { token, probePayouts, connectionFor, publicStatus, saveTest, reconcile } =
+    createPayoutsCore({ service, fetchImpl, now });
 
   // ── The handler ──────────────────────────────────────────────────────────
   return async function handle(req) {

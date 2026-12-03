@@ -146,9 +146,9 @@ jobs:
 
   # Affiliate Studio's mutation sweep runs the whole affiliate suite once per
   # guard (~40s each), which outgrew the Browser job's 15 minutes. It runs
-  # beside it here, split into six shards that each take every 6th guard.
+  # beside it here, split into twenty shards that each take every 20th guard.
   affiliate-guards:
-    name: Affiliate Studio guards (${{ matrix.shard }}/12)
+    name: Affiliate Studio guards (${{ matrix.shard }}/20)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -162,7 +162,10 @@ jobs:
         # going in, so the count goes up again rather than creep back.
         # Twelve from 2026-11-24: two of eight shards hit the 30-minute cap
         # after the People-above-programs guards went in (#1382).
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        # Twenty from 2026-12-03: at 194 guards, three of twelve shards hit the
+        # cap (~1.8 min per guard in CI, 16 guards a shard). Twenty keeps a
+        # shard near 18 minutes, which leaves room for the next few guards.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -186,8 +189,8 @@ jobs:
         run: |
           set -u
           i=0
-          for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany pushalways ordersrestart ordersshut ordersgid checkfromcache qmsgsent qcodesall qpayanycur autopaymoney autopayearly offsetpage seedpush seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain makeall resumenomake pausenocode bulkanystatus schednodates schedpastday schedbackwards schedhidden schednoarm schednorollback schednorearm endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice loadgen prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid; do
-            i=$((i + 1)); [ $(( (i - 1) % 12 )) = "${{ matrix.shard }}" ] || continue
+          for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany pushalways ordersrestart ordersshut ordersgid checkfromcache qcodesall qpayanycur autopaymoney autopayearly offsetpage seedpush seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain makeall resumenomake pausenocode bulkanystatus schednodates schedpastday schedbackwards schedhidden schednoarm schednorollback schednorearm endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr reachapproves dmtapsent undostamps stuckhidden custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice loadgen prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid; do
+            i=$((i + 1)); [ $(( (i - 1) % 20 )) = "${{ matrix.shard }}" ] || continue
             AFFILIATE_UI_MUTATION="$m" node v2/tests/browser/affiliate-studio.test.js >/dev/null 2>&1 && code=0 || code=$?
             if [ "$code" = "0" ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
@@ -251,7 +254,7 @@ jobs:
       - name: Pay gate guards (mutations)
         run: |
           set -u
-          for m in shared-inert own-inert-anyway stale-wall; do
+          for m in shared-inert own-inert-anyway stale-wall rail-unknown-is-stripe; do
             out="$(PAY_GATE_MUTATION="$m" node v2/tests/browser/pay-gate-ui.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

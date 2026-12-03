@@ -90,8 +90,53 @@ const LINE_TITLES = {
 // night: what is left is picked up tomorrow, in the same order.
 const MAX_DAYS_PER_CALL = 60;
 
+// ── The Shopify rail ────────────────────────────────────────────────────────
+//
+// A shopify-rail workspace's usage goes to Shopify App Pricing as a billing
+// event, not to Stripe. The amounts are identical, because they come from the
+// same billing_usage_day_plan(): the only difference is the call at the end.
+//
+// THREE THINGS SHOPIFY'S RAIL DOES DIFFERENTLY, and each is forced:
+//
+//   * THE TIMESTAMP IS NOW, not the usage day. A billing event outside the
+//     merchant's current billing cycle is rejected PERIOD_CLOSED, and there is
+//     no synchronous billing error to notice it by -- so a catch-up day sent
+//     with its own date would vanish. The day it is FOR stays in our record and
+//     in the event's attributes.
+//   * NO LOOKUP, EVER. Shopify enforces billing-event idempotency PERMANENTLY
+//     on the key we choose, and the key is derived from (company, line, day).
+//     So the orphan case the Stripe rail has to hunt for -- an event created and
+//     never written down -- is recovered by simply sending the same event again:
+//     Shopify returns the original. The attempt row is still written first,
+//     because it is what tells a person a run reached Shopify at all.
+//   * THE VALUE IS CENTS. The meter is configured at $0.01 per unit, so one
+//     unit is one cent and the figure on the wire is the integer the database
+//     already settled. No money is converted here, which is exactly why the
+//     two rails cannot drift.
+const APP_EVENTS_VERSION = '2026-10';
+const APP_EVENTS_URL = `https://api.shopify.com/app/${APP_EVENTS_VERSION}/events`;
+const APP_EVENTS_TOKEN_URL = 'https://api.shopify.com/auth/access_token';
+
+// The meter handle must match the one configured in the Dev Dashboard exactly,
+// case included, or the event is received and never billed.
+const METER_HANDLES = {
+  ai: 'silo_ai_usage',
+  affiliate_studio: 'silo_affiliate_studio',
+};
+
+/** The permanent idempotency key for one workspace-line-day. Shopify allows 64
+ *  characters, and a uuid plus a line name plus a date does not fit, so the
+ *  three are hashed -- deterministically, because the key IS the recovery. */
+export async function eventKey(company, line, day) {
+  const bytes = new TextEncoder().encode(`${company}|${line}|${day}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `silo-usage-${hex.slice(0, 40)}`;
+}
+
 export function createHandler({
   createDb, serviceKey, stripeKey, fetcher = fetch, verifyServiceToken = async () => false,
+  shopifyAppEvents = null,
 }) {
   return async (request) => {
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
@@ -112,7 +157,9 @@ export function createHandler({
         && await verifyServiceToken(token).catch(() => false)))) {
       return json({ error: 'unauthorized' }, 401);
     }
-    if (!stripeKey) return json({ error: 'stripe_secret_not_configured_in_supabase' }, 503);
+    // The rail this workspace is on decides which credential is needed, and
+    // that is not known until the database says so -- so the check moved down
+    // to the dispatch rather than gating a Shopify-only run on a Stripe key.
 
     let input;
     try { input = await request.json(); } catch { return json({ error: 'invalid_request' }, 400); }
@@ -129,10 +176,66 @@ export function createHandler({
     const posted = [];
     let attempts = 0;
 
+    // One App Events token per call, minted on first use. It lasts an hour and
+    // a call is seconds, so there is nothing to refresh; a Stripe-rail run
+    // never asks for one.
+    let appEventsToken = null;
+    const sendEvent = async (event) => {
+      if (!shopifyAppEvents?.clientId || !shopifyAppEvents?.clientSecret) {
+        return { error: 'shopify_app_events_not_configured' };
+      }
+      if (!appEventsToken) {
+        const res = await fetcher(APP_EVENTS_TOKEN_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'user-agent': 'SILO' },
+          body: JSON.stringify({
+            client_id: shopifyAppEvents.clientId,
+            client_secret: shopifyAppEvents.clientSecret,
+            grant_type: 'client_credentials',
+          }),
+        }).catch((e) => ({ ok: false, status: 0, _thrown: e?.message || String(e) }));
+        if (!res.ok) return { error: `shopify_app_events_token_failed_${res.status || 0}` };
+        const tok = await res.json().catch(() => null);
+        appEventsToken = tok?.access_token ?? null;
+        if (!appEventsToken) return { error: 'shopify_app_events_token_missing' };
+      }
+      const res = await fetcher(APP_EVENTS_URL, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${appEventsToken}`,
+          // Without a User-Agent this endpoint answers 403 with a message
+          // about not having permission to access the website.
+          'user-agent': 'SILO',
+        },
+        body: JSON.stringify(event),
+      }).catch((e) => ({ ok: false, status: 0, _thrown: e?.message || String(e) }));
+      if (!res.ok) {
+        let detail = res._thrown ?? '';
+        if (!detail && typeof res.text === 'function') detail = (await res.text().catch(() => '')).slice(0, 300);
+        // 409 means the same key is still being processed: the event is landing
+        // and this run must not write it down yet. Both come back as errors, so
+        // the day stays unwritten and tomorrow sends the same key again.
+        return { error: `shopify_app_event_failed_${res.status || 0}`, detail };
+      }
+      // 202 means Shopify received it. Billing validation happens afterwards
+      // and is not in this response -- it is in the Dev Dashboard logs, which
+      // is why the nightly reconcile compares totals rather than trusting this.
+      return { ok: true, replay: String(res.headers?.get?.('idempotent-replay') ?? '') === 'true' };
+    };
+
     while (attempts < MAX_DAYS_PER_CALL) {
       const { data: due, error: dueErr } = await db.rpc('billing_usage_next_due',
         asOf ? { p_company: input.company, p_as_of: asOf } : { p_company: input.company });
       if (dueErr) return json({ error: 'due_read_failed', detail: dueErr.message }, 503);
+      // The credential this workspace's rail needs. This check used to sit at
+      // the top of the function, before the rail was known; it is the same
+      // check with the same answer, moved to the first moment the database has
+      // said which rail this is -- so a Shopify-rail night no longer needs a
+      // Stripe key, and a Stripe-rail one answers exactly as it always did.
+      if (due?.rail !== 'shopify' && !stripeKey) {
+        return json({ error: 'stripe_secret_not_configured_in_supabase' }, 503);
+      }
       if (!due?.eligible) {
         return json({ ok: true, company: input.company, skipped: due?.reason ?? 'unknown', posted });
       }
@@ -141,7 +244,9 @@ export function createHandler({
 
       for (const line of lines) {
         attempts += 1;
-        const result = await postOneDay(db, fetcher, stripeKey, due, line, asOf);
+        const result = due.rail === 'shopify'
+          ? await postShopifyDay(db, sendEvent, due, line, asOf)
+          : await postOneDay(db, fetcher, stripeKey, due, line, asOf);
         posted.push(result);
         // A day that could not be written down is left unwritten on purpose:
         // stopping here keeps the order, and tomorrow starts where this did.
@@ -317,6 +422,58 @@ async function postOneDay(db, fetcher, stripeKey, due, line, asOf) {
   }
 
   return record(db, due, line, day, out, invoiceItem, asOf);
+}
+
+// One closed day, on the Shopify rail. The shape mirrors postOneDay -- attempt
+// row first, then the call, then the record -- but there is no lookup: the
+// permanent idempotency key means re-sending IS the recovery.
+async function postShopifyDay(db, sendEvent, due, line, asOf) {
+  const day = String(line.usage_date);
+  const cents = Number(line.cents || 0);
+  const out = { line: line.line, usage_date: day, cents, status: line.status, rail: 'shopify' };
+
+  if (line.status === 'posted' && !(cents > 0)) {
+    return { ...out, error: 'nothing_to_charge_on_a_posted_day' };
+  }
+
+  const handle = METER_HANDLES[line.line];
+  if (line.status === 'posted' && !handle) {
+    return { ...out, error: `no_shopify_meter_for_line_${line.line}` };
+  }
+
+  let key = null;
+  if (line.status === 'posted') {
+    key = await eventKey(due.company, line.line, day);
+
+    // Written down before the call, as on the Stripe rail. Here it is not
+    // needed to FIND anything -- the key does that -- but it is still the only
+    // durable evidence that a run reached Shopify, and the reconcile reads it.
+    const { error: noteErr } = await db.rpc('billing_usage_attempt_note',
+      { p_company: due.company, p_day: day, p_line: line.line, p_cents: cents });
+    if (noteErr) {
+      return { ...out, error: 'attempt_note_failed_nothing_charged', detail: noteErr.message };
+    }
+
+    const sent = await sendEvent({
+      shop_id: String(due.shop_gid),
+      event_handle: handle,
+      // NOW, not the usage day: an event outside the current billing cycle is
+      // rejected PERIOD_CLOSED and there is no error in the response to see it
+      // by. The day it is for travels in the attributes instead.
+      timestamp: new Date(Date.now()).toISOString(),
+      idempotency_key: key,
+      attributes: {
+        // One unit is one cent, because the meter is priced at $0.01.
+        value: cents,
+        usage_date: day,
+        line: line.line,
+      },
+    });
+    if (sent.error) return { ...out, error: sent.error, detail: sent.detail ?? undefined };
+    out.replayed = sent.replay === true;
+  }
+
+  return record(db, due, line, day, out, key, asOf);
 }
 
 async function record(db, due, line, day, out, invoiceItem, asOf, note = null) {
