@@ -3580,9 +3580,20 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const ups = await ex.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update').map((q) => [q.patch.state, (q.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals]));
       R.eq(ups, [['approved', ['d1', 'd2']], ['exported', ['d1']]], 'the ticked messages are approved, and only the one really approved is exported');
       // The CSV is in the overflow menu now, not a button on a channel tab.
+      // It exports everything waiting, which is exactly why it has to leave
+      // the DMs out: there is no address to mail, and the queue's own export
+      // no longer stands between this press and the rows.
       await ex.click('#outreachBody [data-act="comms-more"]');
       await ex.waitForFunction(() => !!document.querySelector('#afDialogBody [data-act="outreach-export"]'), null, { timeout: 5000 });
       R.has(await text(ex, '#afDialogBody'), 'Export everything waiting as CSV', 'the CSV is one press away, named for what it does');
+      await ex.evaluate(() => { window.__files = []; window.__names = []; });
+      await ex.click('#afDialogBody [data-act="outreach-export"]');
+      await ex.click('#afDialogBody [data-act="outreach-export"]');
+      await ex.waitForFunction(() => (window.__files || []).length > 0, null, { timeout: 5000 })
+        .catch(async () => { throw new Error('no CSV from the menu: ' + (await ex.evaluate(() => document.getElementById('status')?.textContent))); });
+      const all = await ex.evaluate(() => window.__files.join('\n'));
+      R.has(all, 'other@creator.invalid', 'exporting everything takes the approved email message');
+      R.not(all, 'samruns', 'and never a creator with no email, who is reached by DM');
       await ex.close();
     }
     // ── Access: a grant may name one program, a share may name creators ──
