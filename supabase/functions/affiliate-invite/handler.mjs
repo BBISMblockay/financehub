@@ -248,11 +248,18 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     return { conn };
   }
 
-  /** The company's own timezone, cached with the stores. */
+  /**
+   * The company's own timezone, cached with the stores -- or null when it
+   * could not be read. NEVER a guess: UTC stood in for an America/Los_Angeles
+   * company would make a Dec 20 pause fire at 16:00 on Dec 19 there, and the
+   * date is cleared as it fires, so nothing would put it back (review cycle 1
+   * of #1481). A failure is not cached either, so the next run asks again.
+   */
   async function companyTz(co, caches) {
     if (!caches.tzs.has(co)) {
-      const { data } = await service.rpc('silo_company_timezone', { p_company_entity_id: co });
-      caches.tzs.set(co, data || 'UTC');
+      const { data, error } = await service.rpc('silo_company_timezone', { p_company_entity_id: co });
+      if (error || !data) return null;
+      caches.tzs.set(co, data);
     }
     return caches.tzs.get(co);
   }
@@ -267,10 +274,13 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     try {
       const st = await storeFor(co, c.program_id, caches);
       if (st.status) return { status: st.status, reason: st.reason, leftOn: false };
-      const status = on
-        ? await resumeCode(st.conn, c.shopify_discount_id, c, await companyTz(co, caches), fetchImpl)
-        : await pauseCode(st.conn, c.shopify_discount_id, fetchImpl);
-      return { status, reason: null, leftOn: false };
+      if (!on) return { status: await pauseCode(st.conn, c.shopify_discount_id, fetchImpl), reason: null, leftOn: false };
+      // Resuming writes the code's window back, which is calendar days in the
+      // company's zone: without that zone the dates would be wrong by hours,
+      // so it says so and keeps the retry rather than writing a guess.
+      const tz = await companyTz(co, caches);
+      if (!tz) return { status: 'failed', reason: 'This company\'s timezone could not be read, so the code\'s dates were not restored. Press Resume again.', leftOn: false };
+      return { status: await resumeCode(st.conn, c.shopify_discount_id, c, tz, fetchImpl), reason: null, leftOn: false };
     } catch (e) {
       // 'left_on' is the half-done resume: the discount is ON in Shopify with
       // no end date, so the row must NOT be left reading as paused.
@@ -324,7 +334,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     const caches = newStoreCaches();
     const results = [];
     for (const a of rows || []) {
-      const today = localDay(now(), await companyTz(a.company_entity_id, caches));
+      const tz = await companyTz(a.company_entity_id, caches);
+      // No timezone, no decision: left exactly as it is for the next run.
+      if (!tz) { results.push({ affiliate_id: a.id, affiliate: a.display_name, moved: 'nothing', codes: [], status: 'no_timezone', reason: 'this company\'s timezone could not be read, so its day is unknown' }); continue; }
+      const today = localDay(now(), tz);
       const pauseDue = Boolean(a.pause_on) && String(a.pause_on) <= today;
       const resumeDue = Boolean(a.resume_on) && String(a.resume_on) <= today;
       const clear = {};
@@ -337,21 +350,37 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const to = a.status === 'active' && pauseDue && !resumeDue ? 'paused'
         : a.status === 'paused' && resumeDue ? 'active' : null;
       const out = { affiliate_id: a.id, affiliate: a.display_name, moved: to || 'nothing', codes: [] };
-      const { data: moved, error: uErr } = await service.from('affiliates')
+      const on = to === 'active';
+      // The CODES ARE READ FIRST, before the date is consumed. Clearing the
+      // date and then failing to read them would leave the affiliate paused in
+      // SILO with the discount live in Shopify, and no run would ever come
+      // back to it -- the date it would have come back for is gone (review
+      // cycle 1 of #1481). A read that fails changes nothing at all.
+      let codes = [];
+      if (to) {
+        const { data, error: cErr } = await service.from('affiliate_codes')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');
+        if (cErr) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
+        codes = data || [];
+      }
+      // Conditional on everything this decision was made from: the status AND
+      // both dates as they were read. A manager who moves or cancels a date in
+      // between leaves the status alone, so guarding on status only would have
+      // fired the old date and overwritten their new one (review cycle 1).
+      let upd = service.from('affiliates')
         .update({ ...clear, ...(to ? { status: to } : {}) })
-        .eq('id', a.id).eq('company_entity_id', a.company_entity_id).eq('status', a.status)
-        .select('id');
+        .eq('id', a.id).eq('company_entity_id', a.company_entity_id).eq('status', a.status);
+      upd = a.pause_on ? upd.eq('pause_on', a.pause_on) : upd.is('pause_on', null);
+      upd = a.resume_on ? upd.eq('resume_on', a.resume_on) : upd.is('resume_on', null);
+      const { data: moved, error: uErr } = await upd.select('id');
       if (uErr) { results.push({ ...out, status: 'failed', reason: String(uErr.message || '').slice(0, 240) }); continue; }
-      // Zero rows is a status someone changed between the read and the write
-      // (an UPDATE that matches nothing does not error). Left alone, read again.
+      // Zero rows is a status or a date someone changed between the read and
+      // the write (an UPDATE that matches nothing does not error). Left alone,
+      // read again on the next run.
       if (!moved?.length) { results.push({ ...out, status: 'changed_meanwhile' }); continue; }
       if (!to) { results.push({ ...out, status: 'cleared' }); continue; }
-      const on = to === 'active';
-      const { data: codes, error: cErr } = await service.from('affiliate_codes')
-        .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
-        .eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');
-      if (cErr) { results.push({ ...out, status: 'moved', reason: String(cErr.message || '').slice(0, 240) }); continue; }
-      for (const c of codes || []) {
+      for (const c of codes) {
         // A code SILO did not make, or already turned off for good, is the
         // brand's own to switch; a code already where it is wanted, with no
         // error outstanding, is left alone rather than sent to Shopify again.

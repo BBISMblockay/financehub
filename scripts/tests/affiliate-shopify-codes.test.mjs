@@ -69,11 +69,17 @@ const muts = {
   // the two-hourly run opened to anyone; and one affiliate's pause switching
   // every affiliate's codes.
   scschedearly: ['handler.mjs', 'const pauseDue = Boolean(a.pause_on) && String(a.pause_on) <= today;', 'const pauseDue = Boolean(a.pause_on);'],
-  scschedutc: ['handler.mjs', 'const today = localDay(now(), await companyTz(a.company_entity_id, caches));', "const today = localDay(now(), 'UTC');"],
+  scschedutc: ['handler.mjs', 'const today = localDay(now(), tz);', "const today = localDay(now(), 'UTC');"],
   scschednoclear: ['handler.mjs', 'if (pauseDue) clear.pause_on = null;', 'if (false) clear.pause_on = null;'],
   scschedpastwindow: ['handler.mjs', "const to = a.status === 'active' && pauseDue && !resumeDue ? 'paused'", "const to = a.status === 'active' && pauseDue ? 'paused'"],
   scschedrace: ['handler.mjs', ".eq('id', a.id).eq('company_entity_id', a.company_entity_id).eq('status', a.status)", ".eq('id', a.id).eq('company_entity_id', a.company_entity_id)"],
   scschedopen: ['handler.mjs', "      if (!isService) return reply({ error: 'Unauthorized' }, 401);\n      try { return reply(await applyCodeSchedules", "      if (false) return reply({ error: 'Unauthorized' }, 401);\n      try { return reply(await applyCodeSchedules"],
+  // Review cycle 1 of #1481: a timezone that could not be read standing in as
+  // UTC; the date consumed before the codes are known to be readable; and the
+  // write guarded on the status alone, so a date edited in between is lost.
+  scschedtzguess: ['handler.mjs', '      if (error || !data) return null;', "      if (error || !data) return 'UTC';"],
+  scschedcodeslate: ['handler.mjs', "        if (cErr) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason:", "        if (false) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason:"],
+  scscheddateguard: ['handler.mjs', "      upd = a.pause_on ? upd.eq('pause_on', a.pause_on) : upd.is('pause_on', null);\n", ''],
   scschedanyaff: ['handler.mjs', ".eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');", ".eq('company_entity_id', a.company_entity_id).eq('status', 'active');"],
   // A code SILO picked itself is left waiting instead of taking the next free text.
   scnorename: ['handler.mjs', "if (e?.kind !== 'taken' || c.created_by) throw e;", 'throw e;'],
@@ -209,11 +215,11 @@ const CO = '3f000000-0000-4000-8000-000000000001';
 const OTHER = '3f000000-0000-4000-8000-0000000000ff';
 const PROG = '3f000000-0000-4000-8000-000000000002';
 const CODE = '3f000000-0000-4000-8000-000000000009';
-function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null } = {}) {
+function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false } = {}) {
   const log = [];
   return {
     log,
-    rpc: async (name, args) => { log.push({ kind: 'rpc', name, args }); return { data: name === 'affiliate_issue_access_token' ? 'tok-id' : name === 'silo_company_timezone' ? 'America/Los_Angeles' : name === 'affiliate_claim_code_notices' ? [] : name === 'affiliate_program_store_url' ? 'https://brand.com' : name === 'affiliate_outreach_can_contact' ? true : null, error: null }; },
+    rpc: async (name, args) => { log.push({ kind: 'rpc', name, args }); if (tzError && name === 'silo_company_timezone') return { data: null, error: { message: 'timezone unavailable' } }; return { data: name === 'affiliate_issue_access_token' ? 'tok-id' : name === 'silo_company_timezone' ? 'America/Los_Angeles' : name === 'affiliate_claim_code_notices' ? [] : name === 'affiliate_program_store_url' ? 'https://brand.com' : name === 'affiliate_outreach_can_contact' ? true : null, error: null }; },
     from: (table) => {
       const f = {}; let op = 'select'; let payload = null;
       const b = {
@@ -230,6 +236,7 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
         then(res) {
           log.push({ table, op, f: { ...f }, payload });
           let data = null;
+          if (table === 'affiliate_codes' && op === 'select' && codesError && f.affiliate_id) { res({ data: null, error: { message: 'codes unavailable' } }); return; }
           if (table === 'affiliate_codes' && op === 'select') {
             // Like PostgREST: ordered, keyset filter, limited.
             const m = /created_at\.gt\."([^"]+)",and\(created_at\.eq\."([^"]+)",id\.gt\.([^)]+)\)/.exec(f.__or || '');
@@ -256,9 +263,15 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
             // moves under the run, which must then leave it alone.
             const r = raceOn ? schedule.find((a) => a.id === raceOn) : null;
             if (r) r.status = r.status === 'active' ? 'paused' : 'active';
+            // ...or moving the date itself, which leaves the status alone.
+            const e = editOn ? schedule.find((a) => a.id === editOn) : null;
+            if (e) e.pause_on = '2027-03-01';
           } else if (table === 'affiliates' && schedule && op === 'update') {
             const row = schedule.find((a) => a.id === f.id);
-            data = row && (!f.status || row.status === f.status) ? [{ id: row.id }] : [];
+            // Every filter the write carries, honoured: the status AND both
+            // dates, so a guard that forgets one shows up as a test failure.
+            const dateOk = (col) => (`${col}__is` in f ? row[col] == null : !(col in f) || row[col] === f[col]);
+            data = row && (!f.status || row.status === f.status) && dateOk('pause_on') && dateOk('resume_on') ? [{ id: row.id }] : [];
             if (data.length) Object.assign(row, payload);
           } else if (table === 'affiliates') data = { id: 'aff', program_id: PROG, display_name: 'Pat', contact_email: 'pat@example.test', status: affiliateStatus };
           if (table === 'entities') data = { title: 'Brandco' };
@@ -819,6 +832,41 @@ await test('scheduled: service key only, and it walks pages', async () => {
   assert.deepEqual(out.results, [], 'none of them is due');
   const out2 = await (await mk(fakeService({ codes: [], schedule: many }), fakeShopify(), { now: DUE })(sched({ action: 'apply_code_schedules', after: out.next }))).json();
   assert.equal(out2.next, null, 'and the page after the last one is empty');
+});
+
+await test('scheduled: a company whose timezone cannot be read is left for the next run, never acted on as UTC', async () => {
+  // UTC standing in for America/Los_Angeles would make this Dec 5 pause fire
+  // at 16:00 on Dec 4 there -- and the date is cleared as it fires, so no run
+  // would come back to put it right.
+  const schedule = [aff(A1, { pause_on: '2026-12-05' })];
+  const svc = fakeService({ codes: [codeOf(A1)], schedule, tzError: true });
+  const shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: () => new Date('2026-12-05T05:00:00Z') })(sched({ action: 'apply_code_schedules' }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['no_timezone']);
+  assert.equal(shop.calls.length, 0);
+  assert.ok(!svc.log.some((x) => x.table === 'affiliates' && x.op === 'update'), 'and the date is still there for the next run');
+});
+
+await test('scheduled: the codes are read BEFORE the date is spent, so a read that fails changes nothing', async () => {
+  const schedule = [aff(A1, { pause_on: '2026-12-05' })];
+  const svc = fakeService({ codes: [codeOf(A1)], schedule, codesError: true });
+  const shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: DUE })(sched({ action: 'apply_code_schedules' }))).json();
+  assert.deepEqual(out.results.map((r) => [r.status, r.moved]), [['codes_unread', 'nothing']]);
+  assert.ok(!svc.log.some((x) => x.table === 'affiliates' && x.op === 'update'),
+    'the affiliate is NOT paused with its date spent and its discount left live');
+  assert.equal(shop.calls.length, 0);
+});
+
+await test('scheduled: a date moved between the read and the write wins, and the old one does not fire', async () => {
+  const schedule = [aff(A1, { pause_on: '2026-12-05' })];
+  const svc = fakeService({ codes: [codeOf(A1)], schedule, editOn: A1 });
+  const shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: DUE })(sched({ action: 'apply_code_schedules' }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['changed_meanwhile']);
+  assert.equal(schedule[0].pause_on, '2027-03-01', 'the day the manager just picked is still there');
+  assert.equal(schedule[0].status, 'active', 'and they were not paused on the old one');
+  assert.equal(shop.calls.length, 0);
 });
 
 console.log(`\naffiliate-shopify-codes: ${passed} passed`);
