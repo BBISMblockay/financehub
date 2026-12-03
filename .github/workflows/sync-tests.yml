@@ -3004,6 +3004,25 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
+      # The credit gate and the usage ceiling follow the billing rail: a
+      # shopify-rail workspace is priced but never gated on a credit balance it
+      # cannot have, and its monthly ceiling is measured against the Shopify
+      # cycle rather than every posting ever made.
+      - name: Execute AI credit billing-rail regressions
+        run: node scripts/tests/ai-credit-rail.test.mjs
+
+      - name: Each billing-rail guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in rail-blind shopify-unpriced lifetime-ceiling; do
+            echo "--- $m ---"
+            if AI_CREDIT_RAIL_MUTATION="$m" node scripts/tests/ai-credit-rail.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
       # The onboarding schema as real roles: the tax profile must be NARROWER
       # than the customer directory (an EIN is not a ship-to address), the token
       # table must stay RPC-only, and a submission must not be able to grant

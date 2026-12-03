@@ -12347,3 +12347,19 @@ select 'Shopify App Store install founding' as check_name,
       then 'BROKEN — a workspace founded from an App Store install has no owner'
     else 'ok'
   end as status;
+
+-- The AI credit gate and the usage ceiling follow the billing rail. Both only
+-- bite once ai_billing_settings.mode is 'enforce', which is exactly why they
+-- are checked here rather than noticed by a merchant.
+select 'AI credit and ceiling follow the billing rail' as check_name,
+  case
+    when to_regprocedure('public.ai_credit_open(uuid,uuid,uuid,text,text,bigint,bigint,integer,integer,text)') is null
+      then 'MISSING — ai_credit_open is absent'
+    when position('billing_source_for_company' in pg_get_functiondef(
+            'public.ai_credit_open(uuid,uuid,uuid,text,text,bigint,bigint,integer,integer,text)'::regprocedure)) = 0
+      then 'CRITICAL: the credit gate ignores the billing rail — in enforce mode a paying Shopify merchant is refused AI over a balance their rail cannot have'
+    when position('shopify_app_subscriptions' in pg_get_functiondef(
+            'public.billing_usage_day_plan(uuid,text,timestamptz)'::regprocedure)) = 0
+      then 'BROKEN — the usage ceiling has no Shopify cycle to measure against, so a monthly ceiling acts as a lifetime one'
+    else 'ok'
+  end as status;
