@@ -26,6 +26,12 @@ const ROOT = new URL('../../../', import.meta.url);
 export function fakeSupabase({
   tables = {}, rpcs = {}, user = null, authError = false, gates = {}, storage = {},
 } = {}) {
+  // Every Stripe handler asks which rail bills the workspace before it does
+  // anything (20261203030000), and the answer for all but a Shopify App Store
+  // workspace is 'stripe'. Defaulted here rather than restated in forty tests,
+  // and overridable -- stripe-handlers.test.mjs sets 'shopify' to prove each
+  // handler refuses.
+  rpcs = { billing_source_for_company: 'stripe', ...rpcs };
   const calls = [];
   const store = new Map(Object.entries(tables).map(([t, rows]) => [t, rows.map((r) => ({ ...r }))]));
   const rowsOf = (t) => { if (!store.has(t)) store.set(t, []); return store.get(t); };

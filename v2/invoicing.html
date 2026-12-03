@@ -772,6 +772,36 @@
       });
     }
 
+    // A workspace billed through Shopify App Pricing gets no invoicing surface
+    // at all. This page takes payment to the merchant's own Stripe account, and
+    // an App Store app may not offer a payment path outside Shopify checkout or
+    // act as an unauthorized gateway (requirements 1.1.2 and 1.1.7) -- which is
+    // one of the four findings that paused the app on 2026-12-02. The edge
+    // functions refuse the same workspace, so this is a courtesy panel rather
+    // than the boundary; it is here because a reviewer types URLs.
+    //
+    // A failed read is treated as Stripe, like everywhere else: every workspace
+    // that existed before the second rail is a Stripe one, and an unreadable
+    // rail must never take a working page away from them.
+    let rail = 'stripe';
+    try {
+      const { data } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
+      rail = data === 'shopify' ? 'shopify' : 'stripe';
+    } catch (_) { rail = 'stripe'; }
+    if (rail === 'shopify') {
+      const main = document.querySelector('.silo-main');
+      if (main) {
+        main.innerHTML = '<div class="bcn-card" style="margin:24px;max-width:560px">'
+          + '<div class="bcn-card-body">'
+          + '<div style="font-weight:650;margin-bottom:8px">Invoicing is not available in this workspace</div>'
+          + '<p style="margin:0;font-size:13px;line-height:1.5;color:var(--bcn-ink-2)">'
+          + 'This workspace installed SILO from the Shopify App Store, so payments run through Shopify. '
+          + 'Invoice your customers from your Shopify admin instead.</p>'
+          + '</div></div>';
+      }
+      return;
+    }
+
     await loadConnection();
 
     // Coming back from Stripe's hosted onboarding. The return_url is reached

@@ -11565,7 +11565,7 @@ select 'PO emailed to factory by AI' as check_name,
     -- browser cannot move a claimed row and one-live-per-PO blocks queueing
     -- another, so there has to be a way back, and it has to kill the document
     -- link that claim was given.
-    -- 20261203010000. A PO email is copied to the people in the company who
+    -- 20261203030000. A PO email is copied to the people in the company who
     -- are always on one, the list is DATA (the factory's standing list, the
     -- list on the email), and who it went to is written by the database from
     -- that list -- never by the application, and never by a browser.
@@ -11576,7 +11576,7 @@ select 'PO emailed to factory by AI' as check_name,
       or not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'factories'
                         and column_name = 'cc_emails')
-      then 'MISSING — run 20261203010000_po_email_cc_and_recipients.sql'
+      then 'MISSING — run 20261203030000_po_email_cc_and_recipients.sql'
     when has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'update')
       then 'CRITICAL: a browser could rewrite who a purchase-order email was sent to'
     when not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'insert')
@@ -11743,7 +11743,7 @@ select 'Pay gate and trial' as check_name,
       then 'BROKEN — the chrome cannot ask whether this workspace is paid up'
     when has_function_privilege('anon', 'public.billing_entitlement()'::regprocedure, 'execute')
       then 'BROKEN — a signed-out role can ask about a company''s trial'
-    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text)'::regprocedure)
+    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text,text)'::regprocedure)
            not like '%is_platform_admin%'
       then 'CRITICAL: the pay gate setter no longer requires a platform admin -- a tenant admin could lift its own wall'
     when exists (select 1 from unnest(array['anon','authenticated']) r(role)
@@ -11771,6 +11771,59 @@ select 'Pay gate and trial' as check_name,
       then 'CRITICAL: a signed-out role can list every tenant and its pay gate'
     when not has_function_privilege('authenticated', 'public.platform_list_companies()'::regprocedure, 'execute')
       then 'BROKEN — the platform admin page cannot list companies; a drop/create lost the grant'
+    else 'ok'
+  end as status;
+
+-- ── The second billing rail: Shopify App Pricing (20261203030000) ───────────
+-- A workspace that installed SILO from the Shopify App Store is billed by
+-- Shopify, not by Stripe, because an App Store app may not charge for itself
+-- off platform. Three things have to hold: every OTHER workspace still reads as
+-- Stripe (or the eighteen that predate the pay gate would lose Stripe
+-- billing), only ACTIVE entitles, and a tenant cannot move its own rail.
+select 'Shopify App Pricing rail' as check_name,
+  case
+    when to_regclass('public.shopify_app_subscriptions') is null
+      then 'BROKEN — 20261203030000 has not been applied; a Shopify App Store workspace cannot be billed'
+    when not exists (
+      select 1 from information_schema.columns
+       where table_schema = 'public' and table_name = 'billing_company_gate'
+         and column_name = 'billing_source')
+      then 'BROKEN — billing_company_gate has no billing_source; every workspace would be billed by Stripe'
+    when exists (select 1 from public.billing_company_gate
+                  where billing_source not in ('stripe', 'shopify'))
+      then 'CRITICAL: a workspace is on a billing rail that does not exist'
+    when coalesce(public.billing_source_for_company('00000000-0000-0000-0000-000000000000'::uuid), '')
+         <> 'stripe'
+      then 'CRITICAL: an unknown workspace does not default to Stripe -- every pre-existing tenant would stop being billed'
+    when exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public' and c.relname = 'shopify_app_subscriptions'
+                    and not c.relrowsecurity)
+      then 'CRITICAL: row level security is off on the Shopify subscription mirror'
+    when exists (select 1 from pg_policy p join pg_class c on c.oid = p.polrelid
+                  where c.relname = 'shopify_app_subscriptions' and p.polcmd <> 'r')
+      then 'CRITICAL: a client can write the Shopify subscription mirror -- a tenant could grant itself a plan'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'insert')
+                     or has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'update')
+                     or has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'delete'))
+      then 'CRITICAL: a browser role holds a write grant on the Shopify subscription mirror'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_function_privilege(r.role,
+                    'public.shopify_app_subscription_upsert(text,text,text,text,text,timestamptz,timestamptz,timestamptz,numeric,text,boolean,text,jsonb)'::regprocedure,
+                    'execute'))
+      then 'CRITICAL: a browser role can write the Shopify subscription mirror'
+    -- Only ACTIVE entitles. If any other Shopify status reached 'subscribed',
+    -- a declined or frozen charge would leave the workspace open.
+    when pg_get_functiondef('public.billing_entitlement()'::regprocedure) not like '%ACTIVE%'
+      then 'BROKEN — billing_entitlement() does not read the Shopify subscription; a Shopify workspace would never be gated'
+    when pg_get_functiondef('public.billing_usage_companies()'::regprocedure) not like '%shopify%'
+      then 'BROKEN — the nightly usage run does not visit Shopify-billed workspaces, so their usage is never billed'
+    -- A posted day needs the id of whichever rail it went to; the original
+    -- check demanded a Stripe invoice item, which a Shopify day cannot have.
+    when (select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = 'public.billing_usage_postings'::regclass
+             and conname = 'billing_usage_posted_has_item') not like '%external_item_id%'
+      then 'BROKEN — a Shopify-billed day cannot be written down; apply 20261203030000'
     else 'ok'
   end as status;
 

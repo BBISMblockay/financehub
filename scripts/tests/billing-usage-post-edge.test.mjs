@@ -34,7 +34,9 @@ import { readFile } from 'node:fs/promises';
 
 const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held',
   'carry-on-error', 'no-lookup', 'pick-one-of-many', 'trust-the-item', 'window-guessed',
-  'note-after-stripe'];
+  'note-after-stripe',
+  // The second rail (20261203030000).
+  'shopify-day-timestamp', 'shopify-random-key', 'shopify-record-on-failure'];
 const mutation = process.env.USAGE_POST_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown usage post mutation: ${mutation}`);
 
@@ -91,6 +93,21 @@ if (mutation === 'trust-the-item') {
   bend(`    const differs = reconcile(found.item, due, line, cents);`,
        '    const differs = null;');
 }
+if (mutation === 'shopify-day-timestamp') {
+  // The usage day as the event's timestamp -- which Shopify rejects
+  // PERIOD_CLOSED for any day outside the current cycle, silently.
+  bend('      timestamp: new Date(Date.now()).toISOString(),',
+       '      timestamp: new Date(`${day}T12:00:00Z`).toISOString(),');
+}
+if (mutation === 'shopify-random-key') {
+  // A key that is not derived from (company, line, day), which throws away the
+  // permanent idempotency that makes a retry safe.
+  bend('    key = await eventKey(due.company, line.line, day);',
+       '    key = `silo-usage-${Math.random()}`;');
+}
+if (mutation === 'shopify-record-on-failure') {
+  bend("    if (sent.error) return { ...out, error: sent.error, detail: sent.detail ?? undefined };", '');
+}
 if (mutation === 'carry-on-error') {
   bend(`        if (result.error) {
           return json({ ok: false, company: input.company, posted }, 502);
@@ -114,7 +131,7 @@ const test = async (name, fn) => { await fn(); passed += 1; console.log(`PASS ${
 // means a previous run already reached Stripe for the day being visited, which
 // is the only thing that makes this function ask Stripe anything.
 function makeDb({ due = [], recordFails = false, attemptedAt = null,
-                  noteFails = false } = {}) {
+                  noteFails = false, rail = 'stripe' } = {}) {
   const calls = { due: 0, record: [], seen: [], notes: [] };
   const queue = [...due];
   return {
@@ -123,7 +140,10 @@ function makeDb({ due = [], recordFails = false, attemptedAt = null,
       if (name === 'billing_usage_next_due') {
         calls.due += 1;
         const next = queue.shift();
-        return { data: next ?? { company: CO, eligible: true, stripe_customer_id: 'cus_x', due: [] },
+        // `rail` is on the catch-up answer too: the handler asks again after each
+        // day it writes down, and the rail does not change between the asks.
+        return { data: next ?? { company: CO, eligible: true, rail,
+                                 stripe_customer_id: 'cus_x', due: [] },
                  error: null };
       }
       if (name === 'billing_usage_attempt_seen') {
@@ -622,6 +642,138 @@ await test('no Stripe secret is a 503, not a silent night', async () => {
   const res = await call(handler, { company: CO });
   assert.equal(res.status, 503);
   assert.match((await res.json()).error, /stripe_secret_not_configured/);
+});
+
+// ── The Shopify rail ────────────────────────────────────────────────────────
+//
+// A workspace that installed SILO from the Shopify App Store is billed by
+// Shopify App Pricing, so its usage goes to the App Events API instead of to a
+// Stripe invoice. What these checks are about is that the two rails cannot
+// differ in MONEY -- the figure on the wire is the cents the database already
+// settled, and what is written down is identical -- and that the three things
+// Shopify forces are actually done: the event is timestamped now (an older one
+// is rejected PERIOD_CLOSED with no error in the response), the key is derived
+// from the day so a retry is free, and a failed send leaves the day unwritten.
+const APP_EVENTS = 'https://api.shopify.com/app/2026-10/events';
+const TOKEN_URL = 'https://api.shopify.com/auth/access_token';
+
+const shopifyDue = (lines) => ({
+  company: CO, eligible: true, rail: 'shopify', shop_gid: 'gid://shopify/Shop/99',
+  shop_domain: 'cool-shop.myshopify.com', timezone: 'UTC', due: lines,
+});
+
+function makeShopify({ fail = false, status = 429 } = {}) {
+  const events = [];
+  const fetcher = async (url, init) => {
+    if (String(url) === TOKEN_URL) {
+      return { ok: true, status: 200, json: async () => ({ access_token: 'tok', token_type: 'Bearer' }) };
+    }
+    if (String(url) === APP_EVENTS) {
+      events.push({ headers: init.headers, body: JSON.parse(init.body) });
+      if (fail) return { ok: false, status, text: async () => '{"success":false}' };
+      return { ok: true, status: 202, headers: { get: () => null }, json: async () => ({ success: true }) };
+    }
+    throw new Error(`unexpected url ${url}`);
+  };
+  return { events, fetcher };
+}
+
+const buildShopify = (opts = {}) => {
+  const db = makeDb({ rail: 'shopify', ...opts.db });
+  const sh = makeShopify(opts.shopify);
+  const handler = createHandler({
+    createDb: () => db, serviceKey: SERVICE_KEY,
+    // No Stripe key at all: a Shopify-rail night must not need one.
+    stripeKey: '', fetcher: sh.fetcher,
+    shopifyAppEvents: { clientId: 'cid', clientSecret: 'secret' },
+  });
+  return { db, sh, handler };
+};
+
+await test('shopify rail: the event carries the cents the database settled, timestamped now', async () => {
+  const { db, sh, handler } = buildShopify({ db: { due: [shopifyDue([aDay({ cents: 7 })])] } });
+  const res = await call(handler, { company: CO });
+  assert.equal(res.status, 200);
+  assert.equal(sh.events.length, 1, 'one day, one event');
+  const body = sh.events[0].body;
+  assert.equal(body.shop_id, 'gid://shopify/Shop/99');
+  assert.equal(body.event_handle, 'silo_ai_usage');
+  assert.equal(body.attributes.value, 7, 'the figure is the cents, not a price of its own');
+  assert.equal(body.attributes.usage_date, '2026-11-18', 'the day it is FOR travels in the attributes');
+  // Not the usage day: an event outside the current cycle is rejected
+  // PERIOD_CLOSED, and nothing in the response would say so.
+  assert.ok(Date.parse(body.timestamp) > Date.parse('2026-11-18T23:59:59Z'));
+  assert.ok(Math.abs(Date.parse(body.timestamp) - Date.now()) < 60_000);
+  const rec = db.calls.record.at(-1);
+  assert.equal(rec.p_status, 'posted');
+  assert.equal(rec.p_invoice_item, body.idempotency_key,
+    'what is written down is the key, which is the durable handle on this rail');
+});
+
+await test('shopify rail: the key is the same every time for the same day', async () => {
+  const first = buildShopify({ db: { due: [shopifyDue([aDay({ cents: 7 })])] } });
+  await call(first.handler, { company: CO });
+  const second = buildShopify({ db: { due: [shopifyDue([aDay({ cents: 7 })])] } });
+  await call(second.handler, { company: CO });
+  assert.equal(first.sh.events[0].body.idempotency_key, second.sh.events[0].body.idempotency_key,
+    'a retry must land on the event Shopify already has -- its idempotency is permanent');
+  assert.ok(first.sh.events[0].body.idempotency_key.length <= 64, "Shopify's limit is 64 characters");
+});
+
+await test('shopify rail: a refused event is NOT written down', async () => {
+  const { db, handler } = buildShopify({
+    db: { due: [shopifyDue([aDay({ cents: 7 })])] },
+    shopify: { fail: true, status: 429 },
+  });
+  const res = await call(handler, { company: CO });
+  assert.equal(res.status, 502);
+  assert.equal(db.calls.record.length, 0, 'the next night has to pick this day up again');
+  assert.equal(db.calls.notes.length, 1, 'but the attempt is on record, as on the other rail');
+});
+
+await test('shopify rail: a held or empty day reaches Shopify not at all', async () => {
+  const { db, sh, handler } = buildShopify({
+    db: { due: [shopifyDue([aDay({ status: 'held', cents: 0, remainder_micros: 15000 })])] },
+  });
+  await call(handler, { company: CO });
+  assert.equal(sh.events.length, 0);
+  assert.equal(db.calls.record.at(-1).p_status, 'held');
+  assert.equal(db.calls.record.at(-1).p_invoice_item, null, 'nothing was sent, so there is no id');
+});
+
+await test('both rails write down the same money for the same day', async () => {
+  // The parity check Blake asked for: one day, one figure, two rails, and the
+  // only difference allowed is which id column it lands in.
+  const day = aDay({ cents: 7, micros: 75000, remainder_micros: 5000 });
+  const stripeRun = build({ db: { due: [eligible([day])] } });
+  await call(stripeRun.handler, { company: CO });
+  const shopifyRun = buildShopify({ db: { due: [shopifyDue([day])] } });
+  await call(shopifyRun.handler, { company: CO });
+
+  const a = stripeRun.db.calls.record.at(-1);
+  const b = shopifyRun.db.calls.record.at(-1);
+  for (const k of ['p_company', 'p_day', 'p_line', 'p_status']) {
+    assert.equal(a[k], b[k], `${k} differs between the rails`);
+  }
+  // The amounts are not even passed by the caller -- billing_usage_record
+  // recomputes them from billing_usage_day_plan() -- which is exactly why the
+  // rails cannot drift. What the caller CAN get wrong is the status and the
+  // day, and those are identical above.
+  assert.equal(Number(stripeRun.stripe.calls[0].body.get('amount')), 7);
+  assert.equal(shopifyRun.sh.events[0].body.attributes.value, 7);
+});
+
+await test('shopify rail: no App Events credential is an error, never a silent night', async () => {
+  const db = makeDb({ rail: 'shopify', due: [shopifyDue([aDay({ cents: 7 })])] });
+  const handler = createHandler({
+    createDb: () => db, serviceKey: SERVICE_KEY, stripeKey: '',
+    fetcher: async () => { throw new Error('must not be called'); },
+    shopifyAppEvents: { clientId: '', clientSecret: '' },
+  });
+  const res = await call(handler, { company: CO });
+  assert.equal(res.status, 502);
+  assert.match(res.headers ? (await res.json()).posted[0].error : '', /not_configured/);
+  assert.equal(db.calls.record.length, 0);
 });
 
 console.log(`\n${passed} usage posting checks passed`);

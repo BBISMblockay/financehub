@@ -209,7 +209,7 @@
             <div class="bil-body" id="invUsage"></div>
           </div>
 
-          <div class="bcn-card bil-card">
+          <div class="bcn-card bil-card" id="invoiceCard">
             <div class="bil-card-head">
               <div class="bil-title"><span data-pay-icon="invoice"></span> Invoice history</div>
               <div class="bil-sub" id="invCount"></div>
@@ -280,6 +280,29 @@
     s.className = `bcn-status bcn-status--${type}`;
     s.textContent = msg; s.hidden = false;
     if (ms) setTimeout(() => { s.hidden = true; }, ms);
+  }
+
+  // Which rail bills this workspace, and what Shopify says if it is theirs.
+  // billing_source_for_company() is the one definition; this page never infers
+  // a rail from a Shopify connection, because a connection is not a billing
+  // fact -- a web signup that connects its store is still a Stripe workspace.
+  let _rail = 'stripe';
+  let _shopify = null;      // the shopify-app-billing `status` answer, or null
+
+  async function callEdge(fn, payload) {
+    const { data: sess } = await sb.auth.getSession();
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/${fn}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${sess?.session?.access_token || ''}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body?.error || `Request failed (${res.status})`);
+    return body;
   }
 
   async function callFn(payload) {
@@ -379,6 +402,92 @@
       ? `as of ${new Date(s.stripe_synced_at).toLocaleString()}` : '';
   }
 
+  // ── The Shopify rail ──────────────────────────────────────────────────
+  // A workspace that installed SILO from the Shopify App Store is billed by
+  // Shopify App Pricing. Shopify's review paused the app on 2026-12-02 over
+  // exactly this page: an App Store app may not charge for itself off platform
+  // (requirement 1.2.1), and the reviewer read "Secure checkout with Stripe",
+  // "$299.00 /month" and three Stripe top-up buttons. So on this rail the page
+  // offers no Stripe anything -- one card, one button, and the button goes to
+  // Shopify's own plan page, where the charge is approved.
+  //
+  // The AI credit and usage cards stay: they are what the workspace is USING,
+  // not how it pays, and the figures come from the same metering on both rails.
+  const SHOPIFY_PILL = {
+    ACTIVE: 'bcn-pill bcn-pill--pos',
+    PENDING: 'bcn-pill bcn-pill--accent',
+    FROZEN: 'bcn-pill bcn-pill--neg',
+    DECLINED: 'bcn-pill bcn-pill--neg',
+    CANCELLED: 'bcn-pill',
+    EXPIRED: 'bcn-pill',
+    none: 'bcn-pill',
+  };
+
+  function renderShopify() {
+    const host = el('current');
+    const sh = _shopify || {};
+    const status = sh.status || 'none';
+    const trialing = sh.trial_ends_at && new Date(sh.trial_ends_at) > new Date();
+    const label = status === 'ACTIVE'
+      ? (trialing ? 'free trial' : 'active')
+      : status === 'none' ? 'no plan' : status.toLowerCase();
+
+    host.innerHTML = `
+      <div class="bil-hero-main">
+        <div class="bil-hero-plan"><span class="pay-symbol">${icon('card')}</span>
+          <div><div class="bil-fact-label">Billed through Shopify</div>
+          <div class="bil-hero-name">${esc(sh.plan_name || sh.plan_handle || 'SILO')}</div></div>
+        </div>
+        <span class="${SHOPIFY_PILL[status] || 'bcn-pill'}">${esc(label)}</span>
+      </div>
+      ${sh.price_amount != null ? `<div class="bil-hero-price">${money(Math.round(Number(sh.price_amount) * 100), sh.price_currency || 'usd')}<small>/ month</small></div>` : ''}
+      ${status === 'ACTIVE' ? '' : '<p class="bil-hero-message bil-hero-message--warn">This workspace has no approved Shopify charge, so SILO is locked until a plan is chosen.</p>'}
+      <div class="bil-current">
+        <div class="bil-fact">
+          <span class="bil-fact-label">${trialing ? 'Free trial ends' : 'Current period ends'}</span>
+          <span class="bil-fact-value">${dateText(trialing ? sh.trial_ends_at : sh.cycle_end_at)}</span>
+        </div>
+        <div class="bil-fact">
+          <span class="bil-fact-label">Store</span>
+          <span class="bil-fact-value bcn-mono">${esc(sh.shop_domain || '—')}</span>
+        </div>
+        <div class="bil-fact">
+          <span class="bil-fact-label">AI usage</span>
+          <span class="bil-fact-value">On your Shopify bill</span>
+          <span class="bil-fact-note">Added as it is used</span>
+        </div>
+      </div>
+      <div class="ws-actions" style="margin-top:14px">
+        ${sh.plan_url ? `<a class="bcn-btn bcn-btn--primary" href="${esc(sh.plan_url)}" target="_blank" rel="noopener">${status === 'ACTIVE' ? 'Manage plan in Shopify' : 'Choose a plan in Shopify'} <span data-pay-icon="arrow"></span></a>` : '<span class="bil-fact-note">The Shopify plan page is not configured yet. Contact SILO support.</span>'}
+      </div>`;
+    decorate();
+    el('subSynced').textContent = sh.synced_at
+      ? `as of ${new Date(sh.synced_at).toLocaleString()}` : '';
+  }
+
+  /** Hide every Stripe surface on this page, and say Shopify where it said
+   *  Stripe. Wording matters here: the reviewer quoted ours back at us. */
+  function applyShopifyRail() {
+    el('planCard').hidden = true;             // Stripe Checkout plans
+    el('btnPortal').hidden = true;            // the Stripe Billing Portal
+    const sync = el('btnSync');
+    if (sync) {
+      sync.setAttribute('aria-label', 'Refresh from Shopify');
+      sync.setAttribute('title', 'Refresh from Shopify');
+    }
+    const foot = document.querySelector('.pay-footnote');
+    if (foot) foot.innerHTML = `<span data-pay-icon="lock"></span> Payment is handled by Shopify, on your Shopify bill.`;
+    const disc = document.querySelector('.pay-disclosure p');
+    if (disc) {
+      disc.textContent = 'Your SILO plan and AI usage are charged by Shopify on your Shopify invoice. '
+        + 'Change or cancel the plan from the Shopify plan page above. When AI credit runs out, AI features '
+        + 'pause until the next period; everything else in SILO keeps working.';
+    }
+    const invUsageSub = el('invUsageCard')?.querySelector('.bil-sub');
+    if (invUsageSub) invUsageSub.textContent = 'AI usage, added daily to your Shopify bill';
+    decorate();
+  }
+
   function renderPlans() {
     const host = el('plans');
     if (!_plans.length) {
@@ -471,9 +580,14 @@
     const avail = Math.max(0, Number(d.available || 0));
     const denom = used + avail;
     const pct = denom > 0 ? Math.min(100, (used / denom) * 100) : 0;
-    const canTop = !!_credit.can_top_up;
+    // No top-ups on the Shopify rail: buying credit with a card would be the
+    // off-platform charge requirement 1.2.1 refuses, and it is not needed --
+    // usage is added to the Shopify bill as it happens.
+    const canTop = !!_credit.can_top_up && _rail !== 'shopify';
     const packsReady = _credit.packs_configured && _packs.length;
-    const topUp = canTop
+    const topUp = _rail === 'shopify'
+      ? '<span class="bil-fact-note">AI usage is added to your Shopify bill as it is used.</span>'
+      : canTop
       ? (packsReady
           ? `<div class="bil-packs">${_packs.map((p) => `<button class="bcn-btn bcn-btn--primary" data-pack="${esc(p.pack_key)}">${icon('plus')} Top up ${esc(p.title)}</button>`).join('')}</div>`
           : '<span class="bil-fact-note">Top-ups are not configured yet.</span>')
@@ -802,6 +916,38 @@
   }
 
   async function load() {
+    // The rail first. A failed read is treated as Stripe, which is what every
+    // existing workspace is: the page never invents a Shopify bill, and a
+    // Shopify workspace whose rail could not be read sees its lock from
+    // billing_entitlement() rather than a Stripe checkout button.
+    try {
+      const { data: rail } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
+      _rail = rail === 'shopify' ? 'shopify' : 'stripe';
+    } catch (_) { _rail = 'stripe'; }
+
+    if (_rail === 'shopify') {
+      applyShopifyRail();
+      el('invoiceCard').hidden = true;        // Stripe invoices; Shopify bills
+      try {
+        _shopify = await callEdge('shopify-app-billing', { action: 'status' });
+      } catch (e) {
+        _shopify = null;
+        setStatus(`Shopify billing could not be read: ${e.message}`, 'info', 10000);
+      }
+      renderShopify();
+      // Usage and credit are the same on both rails -- the metering, the
+      // markup and the ceiling are shared -- so these render unchanged.
+      await loadCredit();
+      await loadMcp();
+      await loadStudio();
+      await loadInvoiceUsage();
+      renderCredit();
+      renderCap();
+      renderStudio();
+      renderInvoiceUsage();
+      return;
+    }
+
     let sq = sb.from('billing_subscriptions_v').select('*');
     if (_co?.id) sq = sq.eq('company_entity_id', _co.id);
     const { data: sub, error: subError } = await sq.maybeSingle();
@@ -919,6 +1065,14 @@
     el('btnSync').addEventListener('click', async () => {
       try {
         setStatus('Asking Stripe…', 'info');
+        if (_rail === 'shopify') {
+          // force: the five-minute cache exists to protect the Partner API's
+          // four-a-second budget, but a person pressing refresh means now.
+          await callEdge('shopify-app-billing', { action: 'status', force: true });
+          await load();
+          setStatus('Up to date.', 'pos', 5000);
+          return;
+        }
         const r = await callFn({ action: 'sync' });
         await load();
         if (r?.topups?.complete === false) setStatus('Plan and invoices are up to date, but not every older top-up payment could be checked. If a top-up is missing from your balance, contact SILO support.', 'info', 15000);

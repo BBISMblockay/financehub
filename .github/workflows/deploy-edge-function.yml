@@ -119,7 +119,7 @@ jobs:
           #     a signed-in admin created is the authorization.
           #   amazon-oauth-callback -- Login with Amazon redirects the browser
           #     here; same single-use state nonce as the others above.
-          NO_JWT_FUNCTIONS="shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled quickbooks-ledger-mirror-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback mcp po-document"
+          NO_JWT_FUNCTIONS="shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled quickbooks-ledger-mirror-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback mcp po-document shopify-billing-webhook"
           if [ "$FN" = "all" ]; then
             supabase functions deploy --project-ref "$PROJECT_REF" --yes
             # A plain deploy applies the default verify_jwt, which would leave

@@ -20107,4 +20107,14 @@ $c$select (select count(*) from v_po_header_summary
 -- resuming puts it back with the window SILO holds; these two columns are how
 -- "off because paused" is told apart from "off because ended".
 \i migrations/20261202230000_affiliate_codes_shopify_pause.sql
+-- 20261203030000: a SECOND billing rail -- Shopify App Pricing -- beside the
+-- Stripe one, for workspaces that installed SILO from the Shopify App Store,
+-- which may not be charged off platform. billing_company_gate.billing_source
+-- says which rail (default 'stripe', so every existing workspace is untouched),
+-- shopify_app_subscriptions mirrors what Shopify says, and billing_entitlement,
+-- billing_usage_companies, billing_usage_next_due and billing_usage_record each
+-- gain a leading branch while their Stripe bodies stay as they were. REQUIRES
+-- 20261129213000 (the gate), 20261130043000 (usage billing) and 20261130220000
+-- (the admin list).
+\i migrations/20261203030000_shopify_app_pricing_rail.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

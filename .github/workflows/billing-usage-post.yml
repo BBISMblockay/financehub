@@ -1,4 +1,8 @@
 name: Usage billing, nightly
+# Two steps: first the Shopify App Pricing workspaces' subscriptions are
+# re-read (20261203030000), then every workspace's unbilled days are posted to
+# the rail that bills it.
+#
 # For every workspace that switched usage billing on in Workspace Settings →
 # Billing, add the days of metered AI usage it has not been billed for to its
 # open Stripe invoice, so they ride the next monthly charge instead of becoming
@@ -32,6 +36,18 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
+      # FIRST, and allowed to fail without stopping the night: a shopify-rail
+      # workspace is billed only while its live subscription is ACTIVE and its
+      # trial is over, so the mirror the next step reads has to be current. A
+      # failure here is reported by the step itself and must not stop the Stripe
+      # workspaces -- which are every workspace that existed before this rail --
+      # from being billed.
+      - name: Re-read every Shopify-billed workspace's subscription
+        continue-on-error: true
+        run: node scripts/shopify-billing-reconcile.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       - name: Add each workspace's unbilled days to its invoice
         run: node scripts/billing-usage-post.mjs
         env:

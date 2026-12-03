@@ -113,6 +113,39 @@ const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stri
         'the page behind the wall is still reachable by keyboard');
     });
 
+    // ── The second rail (20261203030000) ────────────────────────────────────
+    // A workspace billed through Shopify App Pricing has no trial of SILO's to
+    // end and no Stripe to subscribe in, so the same state has to read
+    // differently: Shopify runs the charge, and asking that merchant for a card
+    // would be asking for something that does not exist.
+    const shopifyLocked = await suite.open('/v2/tasks.html', tables(), {
+      rpc: rpcFor(ent({ state: 'locked', locked: true, required: true, source: 'shopify',
+        subscription_status: 'none' })),
+      ready: () => !!document.querySelector('[data-silo-billing-lock]'),
+    });
+    await check('a Shopify-billed workspace is walled in Shopify\'s terms, not Stripe\'s', async () => {
+      const wall = shopifyLocked.locator('[data-silo-billing-lock]');
+      assert.match(await wall.textContent(), /Choose a plan to open this workspace/);
+      assert.match(await wall.textContent(), /billed through Shopify/);
+      assert.doesNotMatch(await wall.textContent(), /trial has ended/);
+      assert.equal(await shopifyLocked.locator('#silo-app[inert]').count(), 1);
+    });
+
+    const shopifyTrial = await suite.open('/v2/tasks.html', tables(), {
+      rpc: rpcFor(ent({ state: 'trialing', required: true, source: 'shopify', days_left: 1,
+        subscription_status: 'ACTIVE' })),
+      ready: () => !!document.querySelector('[data-silo-trial-banner]'),
+    });
+    await check('a Shopify trial says what happens next and never asks for a card', async () => {
+      const banner = shopifyTrial.locator('[data-silo-trial-banner]');
+      assert.match(await banner.textContent(), /Shopify starts billing your plan when it ends/);
+      assert.equal(await shopifyTrial.getByRole('link', { name: 'View plan' }).isVisible(), true);
+      // One day left would open the modal on the Stripe rail. Here Shopify is
+      // already holding an approved charge, so there is nothing to interrupt
+      // anyone for.
+      assert.equal(await shopifyTrial.locator('[data-silo-trial-modal]').count(), 0);
+    });
+
     // ── The way to pay is never walled ──────────────────────────────────────
     const lockedBilling = await suite.open('/v2/billing.html', tables('empty'), {
       rpc: rpcFor(ent({ state: 'locked', locked: true, required: true, days_left: 0 })),

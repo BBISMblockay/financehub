@@ -1638,6 +1638,11 @@ the product cared.
 | `billing_set_company_gate()` | `is_platform_admin()` only — a tenant admin must not lift their own wall. Exempt a workspace, extend a trial, or bring a grandfathered company in. `trial_started_at` is never rewritten. |
 | `billing_trial_end_for_checkout()` | Service role only. The remaining trial end, which `stripe-billing` passes to Checkout as an **absolute** `trial_end`, so subscribing on day 3 of 7 still bills on day 7 and waiting buys no extra free days. Inside 48 hours the handler drops the trial, because Stripe refuses one that close and a refused checkout at the moment someone is paying is the worse failure. |
 | `billing_ungated_companies_v` | Platform admin only: who the gate does not cover, so a trigger miss is visible rather than silent. |
+| `billing_company_gate.billing_source` | Which rail bills the workspace: `stripe` (signed up on the web) or `shopify` (installed from the Shopify App Store, billed by Shopify App Pricing). Set once by the path that CREATED the workspace and never moved automatically — connecting a Shopify store is not a billing event. No row, or no value, reads as `stripe`. 20261203030000. |
+| `billing_source_for_company()` | The one answer to "which rail", defaulting to `stripe`. Every Stripe edge function asks it first and refuses a `shopify` workspace: an App Store app may not charge off platform (1.2.1) or offer a payment path outside Shopify checkout (1.1.2, 1.1.7). |
+| `shopify_app_subscriptions` | Mirror of what Shopify says about a workspace's app subscription: status, plan, trial end, current cycle, shop id. Written only from a Shopify payload or answer, never from what SILO believes happened. Only `ACTIVE` entitles; a mirror nobody could refresh for 26 hours reports `unknown` and locks nobody. |
+| `shopify_app_subscription_upsert()` | Service role only: the one write path for that mirror. Refuses to guess — a shop no live public-app connection claims, or one claimed by two workspaces, comes back unapplied. |
+| `shopify_billing_companies()` | Service role only: the shopify-rail workspaces and their shops, for the nightly reconcile (`scripts/shopify-billing-reconcile.mjs`). |
 
 Two deliberate decisions. **`past_due` does not lock** — Stripe is still
 retrying the renewal and its own dunning handles it better than a wall;

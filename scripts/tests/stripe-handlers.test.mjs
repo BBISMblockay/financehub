@@ -478,7 +478,11 @@ await test('invoice: a create claims the ledger, then builds draft-then-items', 
   const f = await invoiceFixture();
   const out = await f.request({ body: { action: 'create_invoice', request_id: REQ_ID, customer_id: 'cus_1', lines: GOOD_LINES } });
   assert.equal(out.status, 200);
-  const order = f.db.calls.filter((c) => c.rpc).map((c) => c.rpc);
+  // The rail check (20261203030000) runs before any of this and is not part of
+  // the ledger ordering, so it is excluded: what matters is that the key is
+  // claimed before anything that writes.
+  const order = f.db.calls.filter((c) => c.rpc && c.rpc !== 'billing_source_for_company')
+    .map((c) => c.rpc);
   assert.ok(order.indexOf('stripe_begin_invoice_request') === 0, 'the key is claimed before Stripe');
   const paths = f.stripe.pathsCalled();
   assert.ok(paths.indexOf('invoices.create') < paths.indexOf('invoiceItems.create'),
@@ -1319,6 +1323,56 @@ await test('sync: a Stripe error while listing sessions is an error, not `synced
   const out = await f.request({ body: { action: 'sync' } });
   assert.equal(out.status, 502);
   assert.equal(out.body.synced, undefined);
+});
+
+// ── The second rail: Stripe refuses a Shopify App Store workspace ───────────
+//
+// Shopify paused the app on 2026-12-02 because an App Store app may not charge
+// for itself off platform (1.2.1) or offer a payment path outside Shopify
+// checkout (1.1.2, 1.1.7). Hiding those surfaces in the UI is not enough -- a
+// reviewer types URLs -- so each Stripe handler refuses a workspace whose rail
+// is Shopify. These three tests are what make that refusal real rather than
+// commented: break any guard and one fails.
+await test('billing: a Shopify-billed workspace cannot reach Stripe Checkout', async () => {
+  const f = await billingFixture({ rpcs: { billing_source_for_company: 'shopify' } });
+  const out = await f.request({ body: { action: 'checkout', plan_key: 'growth' } });
+  assert.equal(out.status, 403);
+  assert.match(out.body.error, /Shopify App Pricing/);
+  assert.equal(f.stripe.calls.length, 0, 'nothing may reach Stripe');
+});
+
+await test('billing: a Shopify-billed workspace cannot buy a top-up either', async () => {
+  const f = await billingFixture({ rpcs: { billing_source_for_company: 'shopify' } });
+  const out = await f.request({ body: { action: 'topup', pack_key: 'pack_25', request_id: REQ_ID } });
+  assert.equal(out.status, 403);
+  assert.equal(f.stripe.calls.length, 0);
+});
+
+await test('connect and invoicing are refused on a Shopify-billed workspace', async () => {
+  const c = await connectFixture({ rpcs: { billing_source_for_company: 'shopify' } });
+  const cOut = await c.request({ body: { action: 'create_account_link' } });
+  assert.equal(cOut.status, 403);
+  assert.match(cOut.body.error, /billed through Shopify/);
+  assert.equal(c.stripe.calls.length, 0);
+
+  const i = await invoiceFixture({ rpcs: { billing_source_for_company: 'shopify' } });
+  const iOut = await i.request({
+    body: { action: 'create_invoice', request_id: REQ_ID, customer_id: 'cus_1', lines: GOOD_LINES },
+  });
+  assert.equal(iOut.status, 403);
+  assert.match(iOut.body.error, /billed through Shopify/);
+  assert.equal(i.stripe.calls.length, 0, 'no invoice, no customer, nothing');
+});
+
+await test('a rail that cannot be read does NOT refuse: Stripe keeps working', async () => {
+  // The opposite failure is the dangerous one. If an unreadable rail refused,
+  // one bad RPC would take Stripe billing down for every workspace that has
+  // ever paid -- so the guard acts only on a definite 'shopify'.
+  const f = await billingFixture({
+    rpcs: { billing_source_for_company: { data: null, error: { message: 'boom' } } },
+  });
+  const out = await f.request({ body: { action: 'checkout', plan_key: 'growth' } });
+  assert.equal(out.status, 200, 'a failed rail read must not block a paying customer');
 });
 
 console.log(`\n${passed} handler scenarios passed`);

@@ -46,3 +46,12 @@ api_version = "2026-07"
 # anything, and answers 401 on a bad signature as Shopify requires.
 compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
 uri = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-compliance-webhook"
+
+[[webhooks.subscriptions]]
+# Billing. Shopify App Pricing runs the charge; these two tell SILO when it
+# changed, so a lock or an unlock can arrive without waiting for the next read.
+# The pay gate still DECIDES from the live subscription (shopify-app-billing's
+# `status` action and the nightly reconcile), because a webhook can describe a
+# plan the merchant has not paid for -- this only brings the change forward.
+topics = [ "app_subscriptions/update", "app/uninstalled" ]
+uri = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-billing-webhook"

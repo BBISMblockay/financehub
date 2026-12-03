@@ -72,6 +72,17 @@ export async function handleStripeInvoice(req: Request): Promise<Response> {
   const company = profile.active_company_id;
   if (!company) return reply({ error: 'No active company' }, 400);
 
+  // Shopify App Store workspaces are billed by Shopify, and an App Store app
+  // may not offer an off-platform payment path (requirements 1.1.2, 1.1.7,
+  // 1.2.1). Refused here, not just hidden in the UI: a reviewer who types the
+  // URL must find nothing. A stripe-rail workspace is unaffected, and a failed
+  // read of the rail does NOT refuse -- it would take Stripe billing down for
+  // everyone.
+  const { data: rail } = await db.rpc('billing_source_for_company', { p_company: company });
+  if (rail === 'shopify') {
+    return reply({ error: 'This workspace is billed through Shopify. Stripe invoicing is not available on it.' }, 403);
+  }
+
   const caller = createClient(SUPABASE_URL, ANON_KEY, {
     global: { headers: { Authorization: `Bearer ${jwt}` } },
   });

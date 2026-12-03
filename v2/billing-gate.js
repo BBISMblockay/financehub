@@ -111,8 +111,14 @@ function daysText(days) {
 function renderBanner(host, ent) {
   host.querySelector('[data-silo-trial-banner]')?.remove();
   const issue = ent.state === 'payment_issue';
+  // On the Shopify rail a trial means Shopify already holds an approved charge,
+  // so there is no card to add and nothing for the merchant to do: the banner
+  // says what happens next instead of asking for something.
+  const shopify = ent.source === 'shopify';
   const text = issue
     ? 'A payment did not go through. Update the card on file to keep SILO running.'
+    : shopify
+    ? `${daysText(ent.days_left)}. Shopify starts billing your plan when it ends.`
     : `${daysText(ent.days_left)}. Add a card to keep your workspace after it ends.`;
   const banner = node(`
     <div data-silo-trial-banner role="status"
@@ -123,7 +129,7 @@ function renderBanner(host, ent) {
       </span>
       <span style="font-size:13px; color:var(--bcn-band-ink-2); flex:1 1 320px;">${esc(text)}</span>
       <a class="bcn-btn bcn-btn--primary" href="${billingHref()}">
-        ${issue ? 'Update payment' : 'Subscribe'}
+        ${issue ? 'Update payment' : shopify ? 'View plan' : 'Subscribe'}
       </a>
     </div>`);
   const utility = host.querySelector('.silo-utility');
@@ -162,8 +168,24 @@ function renderModal(ent) {
   modal.querySelector('[data-silo-action="trial-later"]').focus();
 }
 
-function renderLock(appEl) {
+function renderLock(appEl, ent) {
   if (document.querySelector('[data-silo-billing-lock]')) return;
+  // A workspace billed through Shopify has no trial of SILO's to end and no
+  // Stripe to subscribe in: Shopify runs the charge, so the wall says what is
+  // true for that rail and sends them to the Billing tab, which carries the
+  // one button to Shopify's plan page. Wording, not a second mechanism -- the
+  // state and the lock are the same for both rails.
+  const shopify = ent?.source === 'shopify';
+  const title = shopify
+    ? (ent?.subscription_status === 'FROZEN'
+        ? 'Your Shopify charge is paused'
+        : 'Choose a plan to open this workspace')
+    : 'Your trial has ended';
+  const body = shopify
+    ? 'SILO is billed through Shopify for this workspace. Approve a plan in Shopify to open it again — '
+      + 'nothing has been deleted and nothing has stopped syncing.'
+    : 'Subscribe to open this workspace again. Nothing has been deleted and nothing has '
+      + 'stopped syncing — everything is waiting where you left it.';
   const lock = node(`
     <div data-silo-billing-lock role="alertdialog" aria-modal="true" aria-labelledby="siloLockTitle"
          style="position:fixed; inset:0; z-index:9999; display:flex; align-items:center;
@@ -171,11 +193,10 @@ function renderLock(appEl) {
       <div class="bcn-card" style="max-width:440px; width:100%;">
         <div class="bcn-card-body">
           <div id="siloLockTitle" style="font-weight:650; font-size:15px; margin-bottom:8px;">
-            Your trial has ended
+            ${esc(title)}
           </div>
           <p style="margin:0 0 14px; font-size:13px; color:var(--bcn-ink-2); line-height:1.5;">
-            Subscribe to open this workspace again. Nothing has been deleted and nothing has
-            stopped syncing — everything is waiting where you left it.
+            ${esc(body)}
           </p>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <a class="bcn-btn bcn-btn--primary" href="${billingHref()}">Go to Billing</a>
@@ -239,7 +260,7 @@ export async function applyBillingGate({ db, appEl } = {}) {
     const state = ent.state;
     if (state === 'locked' && !OPEN_WHILE_LOCKED.has(pageName())) {
       clear(appEl);
-      renderLock(appEl);
+      renderLock(appEl, ent);
       return;
     }
     // Paid, exempt, unknown, or locked on a page that must stay open.
@@ -247,7 +268,10 @@ export async function applyBillingGate({ db, appEl } = {}) {
 
     clear(appEl);
     renderBanner(main, ent);
-    if (state === 'trialing'
+    // No modal on the Shopify rail: its trial ends into a charge Shopify is
+    // already holding, so interrupting someone to ask for a card they have
+    // not got is worse than saying nothing.
+    if (state === 'trialing' && ent.source !== 'shopify'
         && ent.days_left != null && ent.days_left <= MODAL_FROM_DAYS
         && !modalDismissedToday()) {
       renderModal(ent);
