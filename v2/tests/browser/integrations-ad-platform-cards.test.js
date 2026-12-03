@@ -31,6 +31,7 @@
  *   AD_CARDS_MUTATION=no-reload     a retry that succeeds leaves the failure on screen
  *   AD_CARDS_MUTATION=no-fallback   one unreadable column empties the whole page again
  *   AD_CARDS_MUTATION=degraded-edit an unread account looks unset and can be overwritten
+ *   AD_CARDS_MUTATION=probe-ignored  the Amazon card appears on a deployment with no LwA client
  */
 'use strict';
 const { startSuite } = require('../lib/harness');
@@ -66,6 +67,10 @@ const MUTATIONS = {
   // The drill-in is only a simplification while it is CLOSED on arrival. A
   // panel that renders open puts Remove and Replace token back under a stray
   // click and undoes the whole change, silently.
+  // Amazon Ads is launched, so CONFIGURATION is the only gate left on its
+  // card. Revealing it on a deployment with no LwA client registered offers a
+  // Connect button whose only possible outcome is a raw "Failed to fetch".
+  'probe-ignored': [['      if (configured) section.hidden = false;', '      section.hidden = false;']],
   'detail-open': [['      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}" hidden>',
                    '      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}">']],
 };
@@ -345,41 +350,41 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     );
     await live.close();
 
-    // ── An UNLAUNCHED integration stays hidden, however configured ────────
-    // The launch gate is not the configuration probe. Setting
-    // AMAZON_ADS_CLIENT_ID is exactly what shipping the feature requires, so
-    // a card revealed by the probe alone would appear for every customer the
-    // moment the secret existed. A workspace sees it only after opting in
-    // through its own data.
+    // ── Amazon Ads is LAUNCHED: configuration is the only gate left ───────
+    // The launch gate (UNLAUNCHED_PLATFORMS) is empty since 2026-12-03, so a
+    // workspace no longer needs entities.meta.beta_integrations to see the
+    // card. The configuration probe still decides: a deployment with no LwA
+    // client registered must not offer a button that can only fail.
     const amazonConfigured = { 'amazon-oauth-start': { status: 200, body: { configured: true } } };
+    const amazonUnconfigured = { 'amazon-oauth-start': { status: 200, body: { configured: false } } };
     const noAmazon = { ad_platform_connections: [adRow({ id: 't1', platform: 'tiktok_ads', display_name: 'Acme Supply Co' })] };
 
-    const hidden = await suite.open('/v2/integrations.html', noAmazon, {
+    const launched = await suite.open('/v2/integrations.html', noAmazon, {
       ready, rpc: { is_admin_user: true }, edge: amazonConfigured,
       serverCompany: { id: 'test-company', meta: {} },
     });
-    await hidden.waitForTimeout(600);
-    R.eq(
-      await hidden.evaluate(() => document.getElementById('amazon-ads-card')?.hidden),
-      true,
-      'a configured deployment alone must NOT show an unlaunched integration to a workspace',
-    );
-    await hidden.close();
-
-    const optedIn = await suite.open('/v2/integrations.html', noAmazon, {
-      ready, rpc: { is_admin_user: true }, edge: amazonConfigured,
-      serverCompany: { id: 'test-company', meta: { beta_integrations: ['amazon_ads'] } },
-    });
-    await optedIn.waitForFunction(
+    await launched.waitForFunction(
       () => document.getElementById('amazon-ads-card')?.hidden === false,
       null, { timeout: 8000 },
     ).catch(() => {});
     R.eq(
-      await optedIn.evaluate(() => document.getElementById('amazon-ads-card')?.hidden),
+      await launched.evaluate(() => document.getElementById('amazon-ads-card')?.hidden),
       false,
-      'a workspace that opted in sees it',
+      'a configured deployment shows Amazon Ads to a workspace with no opt-in flag',
     );
-    await optedIn.close();
+    await launched.close();
+
+    const unconfigured = await suite.open('/v2/integrations.html', noAmazon, {
+      ready, rpc: { is_admin_user: true }, edge: amazonUnconfigured,
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    await unconfigured.waitForTimeout(600);
+    R.eq(
+      await unconfigured.evaluate(() => document.getElementById('amazon-ads-card')?.hidden),
+      true,
+      'a deployment with no Amazon OAuth client must NOT offer the card',
+    );
+    await unconfigured.close();
 
     // A connection that exists outranks both gates: a live connection must
     // never be invisible on the page that manages it.
