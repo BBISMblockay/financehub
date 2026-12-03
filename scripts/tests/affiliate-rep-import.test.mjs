@@ -35,7 +35,11 @@ const muts = {
   // switches off, because pausing acts on the codes it can see as active.
   imppaused: ['import-reps.mjs', "if (aff && aff.status === 'paused') {", 'if (false) {'],
   // Somebody on the do-not-contact list is imported anyway.
-  impsuppressed: ['import-reps.mjs', "if (pro && pro.status === 'suppressed') {", 'if (false) {'],
+  // Somebody the brand's own prospect row marks do-not-contact is imported
+  // anyway. (Repaired 2026-12-03: the line it used to break now also asks the
+  // database, so the old pattern had stopped matching and the guard was
+  // untested. impsupdb breaks the database half; this one breaks the row.)
+  impsuppressed: ['import-reps.mjs', "if ((pro && pro.status === 'suppressed') || noContact.has(r.email)) {", 'if (noContact.has(r.email)) {'],
   // Commission is backdated from the request, paying a rep again for orders
   // the brand settled before it moved to SILO.
   impbackdate: ['handler.mjs', '        const startsOn = localDay(now(), tz);', '        const startsOn = String(body.starts_on || localDay(now(), tz));'],
@@ -63,6 +67,21 @@ const muts = {
   imppartialquiet: ['handler.mjs', "              wrote: partial || 'nothing',", "              wrote: 'nothing',"],
   // A code that is not in the store is adopted with whatever id came back.
   impnostore: ['import-reps.mjs', '    if (!found) {', '    if (false) {'],
+  // A rep imported with no code is left without one, so the brand has a rep
+  // in SILO who cannot sell anything (Blake 2026-12-03).
+  impnocodenone: ['import-reps.mjs', '      if (!canMake) {', '      if (true) {'],
+  // A code SILO has to MAKE is written active instead of pending, so nothing
+  // ever makes it in Shopify and the rep's code does not exist at checkout.
+  impcreateactive: ['import-reps.mjs', "      status: 'pending',\n      source: 'manual',", "      status: 'active',\n      source: 'manual',"],
+  // The import writes the pending code and never makes it, so the rep waits
+  // on the two-hourly run with no word either way.
+  impnomint: ['handler.mjs', "        const toMake = done.filter((r) => r.code_wrote === 'create' && r.code_id).map((r) => r.code_id);", '        const toMake = [];'],
+  // A code is queued with no percent off to give, which Shopify refuses, so
+  // the rep waits on a code that can never be made.
+  impcreatenopct: ['import-reps.mjs', '  const canMake = canCreate && pct > 0 && pct <= 100;', '  const canMake = canCreate;'],
+  // A code SILO picked itself is recorded as a person's choice, so the make
+  // path will not rename it when the store says the text is taken.
+  impsilocodeowner: ['import-reps.mjs', "      created_by: row.code_from === 'silo' ? null : actor,", '      created_by: actor,'],
 };
 if (MUT && !muts[MUT]) throw new Error(`unknown mutation ${MUT}`);
 
@@ -184,6 +203,60 @@ await test('a code the store does not have: the rep still comes in, and nothing 
   assert.equal(ins.earns_from, '2026-12-03T04:00:00.000Z');
 });
 
+await test('a rep with no code is imported WITH one: SILO makes it, pending, and never backdates it', () => {
+  // Blake 2026-12-03: "some imported may not have code still allow entry
+  // there .. but do what you need for code and link to be live in shopify if
+  // they already have a code or if imported and need code".
+  const r = plan1({ name: 'Pat Trails', email: 'pat@x.com' }, { canCreate: true, discountPercent: 10 });
+  assert.equal(r.plan, 'add');
+  assert.equal(r.code_plan, 'create');
+  assert.equal(r.code_from, 'silo');
+  assert.equal(r.code, '', 'the TEXT is the database\'s suggestion, filled in by the handler');
+  assert.equal(r.discount_percent, 10, 'the program\'s own shopper discount');
+  const ins = I.codeInsert({ ...r, code: 'PATTRAILS10' }, { company: CO, programId: PROG, affiliateId: 'a', actor: 'staff', now: '2026-12-03T04:00:00.000Z' });
+  assert.equal(ins.status, 'pending', 'so the one path that makes every SILO code makes this one');
+  assert.equal(ins.shopify_discount_id, undefined, 'nothing is adopted: this code does not exist yet');
+  assert.equal(ins.source, 'manual');
+  assert.equal(ins.discount_percent, 10);
+  assert.equal(ins.starts_on, TODAY_PT);
+  assert.equal(ins.earns_from, '2026-12-03T04:00:00.000Z', 'a brand-new code still earns from the import instant');
+  assert.equal(ins.created_by, null, 'SILO picked the text, so the make path may rename it if the store says it is taken');
+  // No store SILO may write to: the rep comes in anyway, and the row says
+  // plainly that there is no code rather than inventing one.
+  const noStore = plan1({ name: 'Pat Trails', email: 'pat@x.com' }, { canCreate: false });
+  assert.equal(noStore.plan, 'add');
+  assert.equal(noStore.code_plan, 'none');
+  assert.equal(noStore.code, '');
+  assert.match(noStore.reason, /connect Shopify/);
+  // A store SILO can write to but no program discount: Shopify refuses a
+  // basic discount with no percent, so no code is queued that could never be
+  // made, and the row names the setting that is missing.
+  const noPct = plan1({ name: 'Pat Trails', email: 'pat@x.com' }, { canCreate: true, discountPercent: null });
+  assert.equal(noPct.plan, 'add');
+  assert.equal(noPct.code_plan, 'none');
+  assert.match(noPct.reason, /set this program's discount in Setup/);
+  assert.equal(plan1({ email: 'pat@x.com', code: 'PAT10' }, { canCreate: true, discountPercent: 0, lookups: { PAT10: null } }).code_plan, 'none');
+});
+
+await test('a code the brand types that the store does not have is MADE, under their own text', () => {
+  const r = plan1({ email: 'pat@x.com', code: 'pat10' }, { canCreate: true, discountPercent: 15, lookups: { PAT10: null } });
+  assert.equal(r.code_plan, 'create');
+  assert.equal(r.code_from, 'brand');
+  assert.equal(r.code, 'PAT10');
+  const ins = I.codeInsert(r, { company: CO, programId: PROG, affiliateId: 'a', actor: 'staff', now: '2026-12-03T04:00:00.000Z' });
+  assert.equal(ins.status, 'pending');
+  assert.equal(ins.code, 'PAT10');
+  assert.equal(ins.created_by, 'staff', 'the brand chose this text, so it is never renamed under them');
+  assert.equal(ins.discount_percent, 15);
+});
+
+await test('two blank rows of one list never get the same code text', () => {
+  assert.equal(I.nextFreeCode('PAT10', []), 'PAT10');
+  assert.equal(I.nextFreeCode('PAT10', ['PAT10']), 'PAT10B');
+  assert.equal(I.nextFreeCode('pat10', ['PAT10', 'PAT10B']), 'PAT10C');
+  assert.equal(I.nextFreeCode('', []), 'PARTNER');
+});
+
 await test('a code Shopify could not be asked about is skipped, not guessed at', () => {
   const r = plan1({ email: 'pat@x.com', code: 'PAT10' }, { lookups: { PAT10: { error: 'reconnect Shopify in Integrations' } } });
   assert.equal(r.plan, 'skip');
@@ -286,6 +359,9 @@ function fakeShopify({ codes = { PAT10: { kind: 'DiscountCodeBasic', title: 'Aff
           codes: { nodes: (c.many ? [{ code: body.variables.code }, { code: 'OTHER' }] : [{ code: body.variables.code }]) },
           ...(c.percentage ? { customerGets: { value: { __typename: 'DiscountPercentage', percentage: c.percentage } } } : {}) } } } });
     }
+    if (op === 'create') {
+      return Response.json({ data: { discountCodeBasicCreate: { codeDiscountNode: { id: 'gid://shopify/DiscountCodeNode/77' }, userErrors: [] } } });
+    }
     if (op === 'list') {
       return Response.json({ data: { codeDiscountNodes: { pageInfo: { hasNextPage: false, endCursor: null },
         nodes: Object.entries(codes).map(([code, c]) => ({ id: c.id || 'gid://shopify/DiscountCodeNode/9',
@@ -299,7 +375,7 @@ function fakeShopify({ codes = { PAT10: { kind: 'DiscountCodeBasic', title: 'Aff
 
 const CONN = { id: 'conn1', company_entity_id: CO, shop_domain: 'brand.myshopify.com', is_active: true, access_token: 'shpat_x', api_version: '2025-01' };
 
-function fakeService({ affiliates = [], prospects = [], codes = [], tzError = false, codeInsertError = null, affiliateInsertError = null, conns = [CONN], noContact = [] } = {}) {
+function fakeService({ affiliates = [], prospects = [], codes = [], tzError = false, codeInsertError = null, affiliateInsertError = null, conns = [CONN], noContact = [], suggest = 'PATTRAILS10', discountPercent = 10 } = {}) {
   const log = [];
   const rows = { affiliates, affiliate_prospects: prospects, affiliate_codes: codes };
   let n = 0;
@@ -311,6 +387,9 @@ function fakeService({ affiliates = [], prospects = [], codes = [], tzError = fa
       // The database answers whether this company may contact an address --
       // including by its domain, which no row of its own need exist for.
       if (name === 'affiliate_outreach_can_contact') return { data: !noContact.includes(String(args?.p_email || '')), error: null };
+      // The database names a code the same way it does for a rep who joins
+      // by themselves (affiliate_suggest_code).
+      if (name === 'affiliate_suggest_code') return { data: suggest, error: null };
       return { data: null, error: null };
     },
     from: (table) => {
@@ -336,9 +415,12 @@ function fakeService({ affiliates = [], prospects = [], codes = [], tzError = fa
             res({ data: { id, status: payload.status }, error: null });
             return;
           }
-          if (op === 'update') { res({ data: null, error: null }); return; }
+          // PostgREST hands back the rows an update matched when the caller
+          // asked for them, and createShopifyCodes reads that to tell "no
+          // longer waiting" from "activated".
+          if (op === 'update') { res({ data: [{ id: f.id || `${table}-updated` }], error: null }); return; }
           if (table === 'shopify_connections') { res({ data: conns, error: null }); return; }
-          if (table === 'affiliate_programs') { res({ data: { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, error: null }); return; }
+          if (table === 'affiliate_programs') { res({ data: { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'], default_discount_percent: discountPercent }, error: null }); return; }
           const list = (rows[table] || []).filter((r) => (!f.company_entity_id || r.company_entity_id === f.company_entity_id)
             && (!f.program_id || r.program_id === f.program_id)
             && (!f.status || (f.status.in ? f.status.in.includes(r.status) : r.status === f.status))
@@ -410,6 +492,37 @@ await test('commit: the prospect, the rep and the code, with the store\'s own di
     'a live code is never recreated, renamed, re-dated or re-rated');
   // The prospect is pointed at the rep, so the invite button finds them.
   assert.ok(svc.log.some((x) => x.table === 'affiliate_prospects' && x.op === 'update' && x.payload.affiliate_id));
+});
+
+await test('commit: a rep with no code ends up with one that is LIVE in Shopify', async () => {
+  const svc = fakeService(); const shop = fakeShopify();
+  const out = await (await mk(svc, shop)(post({ action: 'import_reps', mode: 'commit', program_id: PROG,
+    rows: [{ name: 'Pat Trails', email: 'pat@x.com' }] }))).json();
+  // The text comes from the database, so an imported rep's code is named
+  // exactly like one who joined by themselves.
+  assert.ok(svc.log.some((x) => x.kind === 'rpc' && x.name === 'affiliate_suggest_code'));
+  const code = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'insert')?.payload;
+  assert.equal(code.code, 'PATTRAILS10');
+  assert.equal(code.status, 'pending', 'written pending, then made by the one path that makes every code');
+  assert.equal(code.earns_from, NOW.toISOString());
+  assert.equal(code.shopify_discount_id, undefined);
+  // And MADE, in the same request: the point of importing a rep with no code
+  // is that they end up with one that works.
+  assert.ok(shop.calls.some((c) => c.op === 'create'), 'the code is created in Shopify');
+  assert.deepEqual(out.rows.map((r) => [r.plan, r.wrote, r.code_plan, r.code_live]), [['add', 'rep and code', 'create', 'live']]);
+  assert.equal(out.rows[0].code, 'PATTRAILS10');
+});
+
+await test('commit: a code SILO cannot make leaves the rep imported, and says it is not live', async () => {
+  const svc = fakeService();
+  // No write scope: storeForRead says so, so the plan never promises a code.
+  const shop = fakeShopify({ scopes: ['read_orders'] });
+  const out = await (await mk(svc, shop)(post({ action: 'import_reps', mode: 'commit', program_id: PROG,
+    rows: [{ name: 'Pat Trails', email: 'pat@x.com' }] }))).json();
+  assert.deepEqual(out.rows.map((r) => [r.plan, r.code_plan]), [['add', 'none']]);
+  assert.match(out.rows[0].reason, /connect Shopify/);
+  assert.ok(!shop.calls.some((c) => c.op === 'create'), 'and nothing is attempted in the store');
+  assert.ok(!svc.log.some((x) => x.table === 'affiliate_codes' && x.op === 'insert'), 'no code row that could never work');
 });
 
 await test('commit: a code that cannot be written leaves the REP imported and says which part failed', async () => {

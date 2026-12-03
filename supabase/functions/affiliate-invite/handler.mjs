@@ -51,7 +51,7 @@
 import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor } from './affiliate-mail.mjs';
 import { ensureShopifyAccessToken } from './shopify-auth-lib.mjs';
 import { pickConnection, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath, lookupCode, listCodes } from './shopify-codes.mjs';
-import { IMPORT_MAX, normalizeRows, codesToLookUp, emailsToMatch, buildPlan, codeInsert, affiliateInsert, prospectInsert } from './import-reps.mjs';
+import { IMPORT_MAX, normalizeRows, codesToLookUp, emailsToMatch, buildPlan, codeInsert, affiliateInsert, prospectInsert, nextFreeCode } from './import-reps.mjs';
 
 // Mail that was not sent ON PURPOSE (see affiliate-mail.mjs): never retried.
 const DELIBERATE_SKIPS = new Set(['no address on file', 'address is on the suppression list']);
@@ -1117,24 +1117,30 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           codes = data || [];
         }
 
-        // What the store says about each code. Read only.
+        // What the store says about each code. Read only -- and read even
+        // when no row carries a code, because a row WITHOUT one needs to know
+        // whether SILO may make it (rule 6 in import-reps.mjs).
         const lookups = {};
         let store = { status: null, reason: null, can_pause: false, shop_domain: null };
-        if (wantCodes.length) {
-          const st = await storeForRead(company, programId, caches);
-          if (st.status) {
-            store = { status: st.status, reason: st.reason, can_pause: false, shop_domain: null };
-            // No store to ask: every code is "not checked", and the preview
-            // says so rather than adopting an id SILO never saw.
-            for (const c of wantCodes) lookups[c] = { error: st.reason || st.status };
-          } else {
-            store = { status: 'ok', reason: null, can_pause: st.canWrite, shop_domain: st.shop_domain };
-            for (const c of wantCodes) {
-              try { lookups[c] = await lookupCode(st.conn, c, fetchImpl); }
-              catch (e) { lookups[c] = { error: String(e?.message || 'Shopify did not answer').slice(0, 200) }; }
-            }
+        const st = await storeForRead(company, programId, caches);
+        if (st.status) {
+          store = { status: st.status, reason: st.reason, can_pause: false, shop_domain: null };
+          // No store to ask: every code is "not checked", and the preview
+          // says so rather than adopting an id SILO never saw.
+          for (const c of wantCodes) lookups[c] = { error: st.reason || st.status };
+        } else {
+          store = { status: 'ok', reason: null, can_pause: st.canWrite, shop_domain: st.shop_domain };
+          for (const c of wantCodes) {
+            try { lookups[c] = await lookupCode(st.conn, c, fetchImpl); }
+            catch (e) { lookups[c] = { error: String(e?.message || 'Shopify did not answer').slice(0, 200) }; }
           }
         }
+        // Making a code needs WRITE access, which is the same question
+        // storeForRead already answered for pausing.
+        const canCreate = store.status === 'ok' && store.can_pause;
+        const { data: prog } = await service.from('affiliate_programs')
+          .select('default_discount_percent').eq('id', programId).eq('company_entity_id', company).maybeSingle();
+        const discountPercent = Number(prog?.default_discount_percent) > 0 ? Number(prog.default_discount_percent) : null;
 
         // Who this company may not contact -- asked of the database, which
         // knows about a suppressed DOMAIN as well as an address, and about
@@ -1156,7 +1162,34 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           for (const hit of answers) if (hit) suppressed.push(hit);
         }
 
-        const plan = buildPlan({ rows, affiliates, prospects, codes, lookups, suppressed, startsOn });
+        const plan = buildPlan({ rows, affiliates, prospects, codes, lookups, suppressed, startsOn, canCreate, discountPercent });
+
+        // The text of a code SILO picks is the DATABASE's own suggestion
+        // (affiliate_suggest_code, 20261117200000), so an imported rep's code
+        // is named exactly like a rep who joined by themselves. Asked per row
+        // because it reads the company's existing codes; de-duplicated
+        // against the rows above, which are not in the table yet.
+        const picked = [...codes.map((c) => c.code), ...plan.map((r) => r.code).filter(Boolean)];
+        for (const r of plan) {
+          if (r.code_plan !== 'create' || r.code_from !== 'silo' || r.code) continue;
+          let base = null;
+          try {
+            const { data } = await service.rpc('affiliate_suggest_code', {
+              p_company: company, p_name: r.handle || r.name, p_percent: discountPercent,
+            });
+            base = data ? String(data) : null;
+          } catch (e) { console.error('[affiliate-invite] suggest code', r.email, e?.message); }
+          if (!base) {
+            // No suggestion: the rep still comes in, with no code, said
+            // plainly -- never a code text invented here.
+            r.code_plan = 'none'; r.code_from = null;
+            r.reason = 'imported with no code; SILO could not pick one, so add it on their row afterwards';
+            continue;
+          }
+          r.code = nextFreeCode(base, picked);
+          picked.push(r.code);
+          r.reason = `no code yet, so SILO makes ${r.code} in your store`;
+        }
         if (mode === 'preview') return reply({ mode, starts_on: startsOn, store, rows: plan });
 
         // ── Commit. One row at a time, each reporting its own outcome: a
@@ -1215,24 +1248,52 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
               }
             }
             let wrote = r.plan === 'add' ? 'rep' : 'nothing';
-            if (r.code && ['adopt', 'tracked', 'none'].includes(r.code_plan)) {
-              const { error: cErr } = await service.from('affiliate_codes')
-                .insert(codeInsert(r, { company, programId, affiliateId, actor, now: now().toISOString() }));
+            let codeId = null;
+            if (r.code && ['adopt', 'tracked', 'none', 'create'].includes(r.code_plan)) {
+              const { data: cIns, error: cErr } = await service.from('affiliate_codes')
+                .insert(codeInsert(r, { company, programId, affiliateId, actor, now: now().toISOString() }))
+                .select('id').single();
               if (cErr) {
                 // The overlap guard, or a race on the same code. The REP is
                 // in either way, and the row says the code is not.
                 done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote,
-                  code_wrote: 'failed', reason: `${r.code} was not taken over: ${String(cErr.message).replace(/^affiliate_codes:\s*/, '').slice(0, 200)}` });
+                  code_wrote: 'failed', reason: `${r.code} was not ${r.code_plan === 'create' ? 'added' : 'taken over'}: ${String(cErr.message).replace(/^affiliate_codes:\s*/, '').slice(0, 200)}` });
                 continue;
               }
+              codeId = cIns?.id || null;
               wrote = r.plan === 'add' ? 'rep and code' : 'code';
             }
-            done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote, code_wrote: r.code ? r.code_plan : null });
+            done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote, code_id: codeId, code_wrote: r.code ? r.code_plan : null });
           } catch (e) {
             console.error('[affiliate-invite] import row', r.email, e?.message);
             done.push({ ...r, plan: 'failed', prospect_id: prospectId || r.prospect_id || null,
               wrote: partial || 'nothing',
               reason: `${String(e?.message || 'could not be imported').slice(0, 200)}${partial ? ` (their ${partial} is in SILO; importing them again reuses it)` : ''}` });
+          }
+        }
+        // The codes SILO just wrote as pending are MADE in Shopify now, in
+        // the same request, through the one path that makes every SILO code
+        // (createShopifyCodes): the point of importing a rep with no code is
+        // that they end up with one that works. One page of 25 -- beyond that
+        // the two-hourly run makes the rest, and the row says so. A rep whose
+        // code cannot be made is still imported; the code stays pending and
+        // the To do list shows it.
+        const toMake = done.filter((r) => r.code_wrote === 'create' && r.code_id).map((r) => r.code_id);
+        if (toMake.length) {
+          try {
+            const made = await createShopifyCodes({ company, codeIds: toMake.slice(0, 25), actor });
+            const byId = Object.fromEntries((made || []).map((m) => [m.code_id, m]));
+            for (const r of done) {
+              if (!r.code_id) continue;
+              const m = byId[r.code_id];
+              if (!m) { r.code_live = toMake.indexOf(r.code_id) >= 25 ? 'queued' : null; continue; }
+              r.code_live = ['created', 'adopted'].includes(m.status) ? 'live' : m.status;
+              if (m.code && m.code !== r.code) r.code = m.code;
+              if (r.code_live !== 'live') r.reason = `${r.code} is not live in Shopify yet: ${m.reason || m.status}`;
+            }
+          } catch (e) {
+            console.error('[affiliate-invite] import make codes', e?.message);
+            for (const r of done) if (r.code_wrote === 'create') r.code_live = 'queued';
           }
         }
         return reply({ mode, starts_on: startsOn, store, rows: done });
