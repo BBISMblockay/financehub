@@ -15,10 +15,15 @@
 
 client_id = "b845ac64ecab18926ae2f7e6b0e4b367"
 # `name` is required by the CLI and is set to the app's EXISTING title, so a
-# deploy never renames it. `handle` is deliberately absent: a handle is unique
-# across every Shopify app ("silo" is taken), and declaring one fails the whole
-# version. Shopify keeps the handle the app already has.
+# deploy never renames it. `handle` is the app's slug in its App Store URL
+# (apps.shopify.com/<handle>) and is what builds the Shopify App Pricing plan
+# selection URL, so it has to be known rather than assigned: see
+# supabase/functions/shopify-app-billing/handler.mjs and the SHOPIFY_APP_HANDLE
+# secret, which must match this value exactly. A handle is unique across every
+# Shopify app -- plain "silo" is taken, so "getsilo" (chosen by Blake
+# 2026-12-02). Changing it later changes the App Store URL.
 name = "Silo"
+handle = "getsilo"
 application_url = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-app-install"
 embedded = false
 

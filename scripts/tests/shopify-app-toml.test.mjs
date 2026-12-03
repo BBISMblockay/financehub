@@ -56,3 +56,18 @@ test('all three compliance webhooks go to the compliance function', () => {
   assert.ok(toml.includes(`uri = "${FUNCTIONS}/shopify-compliance-webhook"`),
     'the compliance subscription must point at shopify-compliance-webhook');
 });
+
+test('the app declares a handle, which is what builds the plan selection URL', () => {
+  // SHOPIFY_APP_HANDLE (a Supabase secret read by
+  // supabase/functions/shopify-app-billing) builds
+  // admin.shopify.com/store/{shop}/charges/{handle}/pricing_plans -- the page
+  // a merchant on the Shopify rail picks and approves their plan on. Shopify
+  // takes the handle from THIS file, so leaving it out means nobody can know
+  // the value and the plan link is a guess. A handle is also unique across
+  // every Shopify app: a deploy that collides fails loudly, which is the
+  // point -- the alternative is a 404 the first merchant finds.
+  const handle = str('handle');
+  assert.ok(handle, 'shopify.app.toml declares no handle');
+  assert.match(handle, /^[a-z0-9][a-z0-9-]*$/,
+    'a Shopify app handle is lowercase letters, digits and hyphens');
+});
