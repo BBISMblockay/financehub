@@ -545,12 +545,23 @@ function impProgram() {
   if (!id) throw new Error('Pick a program first.');
   return id;
 }
-// Keep what is typed before a re-render replaces the box.
-function impKeepText() {
-  if (!S.imp) return;
-  const el = $('impRepText');
-  if (el) S.imp = { ...S.imp, text: el.value };
+// The import grid lives in the DOM while it is being typed into, so that a
+// keystroke never re-renders the dialog under the person's cursor. Every
+// action that DOES re-render reads it back into state first.
+const IMP_BLANK = () => ({ code: '', name: '', email: '', pct: '' });
+function impReadGrid() {
+  if (!S.imp) return [];
+  const rows = (S.imp.grid || []).map((row, i) => ({
+    code: ($(`impCode${i}`)?.value ?? row.code ?? '').trim().toUpperCase(),
+    name: ($(`impName${i}`)?.value ?? row.name ?? '').trim(),
+    email: ($(`impEmail${i}`)?.value ?? row.email ?? '').trim(),
+    pct: ($(`impPct${i}`)?.value ?? row.pct ?? '').trim(),
+    found: row.found || null,
+  }));
+  S.imp = { ...S.imp, grid: rows, program: $('impProg')?.value || S.imp.program };
+  return rows;
 }
+const impFilled = (r) => !!(r && (r.code || r.name || r.email || r.pct));
 // The rows a commit sends: the ones the person just approved, as THEY were
 // read, so the server re-decides from the same list rather than trusting a
 // plan the browser could have edited.
@@ -558,6 +569,34 @@ const impRowsFor = (rows) => rows.map((r) => ({
   name: r.name, email: r.email, code: r.code, commission_percent: r.commission_percent,
   platform: r.platform, handle: r.handle, profile_url: r.profile_url, note: r.note,
 }));
+// One import, in batches the server will take. Earlier batches have already
+// happened, so a batch that fails keeps every row above it and says where it
+// stopped -- never a list that reports nothing about the half that landed.
+async function impSend(mode, program, rows) {
+  const out = { rows: [], store: null, startsOn: null, error: null };
+  const batches = chunk(rows, IMP_BATCH);
+  for (const batch of batches) {
+    if (batches.length > 1) {
+      setStatus(`${mode === 'commit' ? 'Importing' : 'Checking'} ${num(out.rows.length + 1)}-${num(out.rows.length + batch.length)} of ${num(rows.length)}...`, 'info');
+    }
+    let res;
+    try {
+      res = await invoke('affiliate-invite', { action: 'import_reps', mode, program_id: program, rows: batch });
+    } catch (e) {
+      if (!out.rows.length) throw e;
+      const at = out.rows.length + 1;
+      out.error = `${friendly(e)} Stopped at rep ${num(at)} of ${num(rows.length)}; everything above it is ${mode === 'commit' ? 'imported' : 'checked'}.`;
+      for (const r of rows.slice(out.rows.length)) {
+        out.rows.push({ ...r, plan: 'skip', wrote: 'nothing', reason: 'not reached: the import stopped above this row' });
+      }
+      break;
+    }
+    out.rows.push(...(res.rows || []));
+    out.store = out.store || res.store || null;
+    out.startsOn = out.startsOn || res.starts_on || null;
+  }
+  return out;
+}
 // What each code in the preview has already taken in this store. Read-only
 // history (20261203030000): it is shown so a brand can see what it is not
 // paying for, and a failure to read it leaves the column empty.
@@ -2198,11 +2237,12 @@ function dialogSpec() {
     if (x) return { key: `post:${x.id}:${x.state}:${x.offer_state || ''}:${x.offer_cents || ''}:${x.stats_at || ''}`, title: 'Post', body: contentOpenBody(x) };
   }
   // Importing reps a brand already runs, with the codes they already use.
-  // Keyed by the step and by what came back, so typing in the box never
-  // redraws it from under the person.
+  // Keyed by the step and by the SHAPE of the grid (gridSeq counts a row
+  // added, dropped or filled from a paste), so typing in a cell never redraws
+  // the grid from under the person, and adding a row always does.
   if (S.imp) {
     const title = S.imp.step === 'preview' ? 'Check the import' : S.imp.step === 'done' ? 'Imported' : 'Import reps';
-    const key = `imp:${S.imp.step}:${S.imp.seq || 0}:${S.imp.shop?.codes?.length || 0}:${S.imp.textKey || 0}:${Object.keys(S.imp.hist || {}).length}`;
+    const key = `imp:${S.imp.step}:${S.imp.seq || 0}:${S.imp.gridSeq || 0}:${(S.imp.grid || []).length}:${Object.keys(S.imp.hist || {}).length}`;
     return { key, title, body: repImportBody() };
   }
   // Scheduling a pause and a resume, for one person or for everyone ticked.
@@ -3844,39 +3884,54 @@ function affSchedLine(a) {
 // One dialog, three steps: the list, the preview SILO computed, the outcome.
 // The preview is the server's own plan, not a guess drawn here, so what is
 // approved is exactly what runs.
-const IMP_MAX = 50;
+// How many reps one import can hold, and how many go in one request. Blake
+// 2026-12-03: "limiting to 50 feels small". The server still takes 50 at a
+// time (IMPORT_MAX, which bounds its Shopify lookups and its own run time),
+// so a bigger list is sent as batches of that size, in order, and each
+// batch's own per-row outcomes are kept.
+const IMP_MAX = 500;
+const IMP_BATCH = 50;
 const IMP_PLAN_PILL = { add: ['Add', 'pos'], link: ['Add code', 'accent'], skip: ['Skip', ''], failed: ['Failed', 'neg'] };
 function repImportBody() {
   const imp = S.imp || {};
   if (imp.step === 'preview' || imp.step === 'done') return repImportRows(imp);
-  const sh = imp.shop;
-  const picker = !sh ? '' : sh.status !== 'ok'
-    ? `<div class="bcn-status bcn-status--warn">${esc(sh.reason || 'Shopify could not be read.')}</div>`
-    : `<div class="af-impshop">${sh.codes.length ? `<div class="af-scroll"><table class="bcn-table"><thead><tr><th></th><th>Code</th><th>What it is</th><th>In Shopify</th></tr></thead><tbody>${
-      sh.codes.map((c) => `<tr><td>${c.taken_by ? '' : `<input type="checkbox" class="af-impcode" value="${esc(c.code)}" data-name="${esc(impNameOf(c))}" />`}</td>
-        <td><span class="af-mono">${esc(c.code)}</span></td>
-        <td>${esc(impKindOf(c))}</td>
-        <td>${c.taken_by ? `<span class="af-muted">already ${esc(c.taken_by)}'s in SILO</span>` : `${esc(String(c.shopify_status || '').toLowerCase() || 'unknown')}${c.many_codes ? ' · one of several codes' : ''}`}</td></tr>`).join('')
-      }</tbody></table></div>${btn('Add ticked to the list', 'rep-import-pick', {}, 'primary')}${sh.next ? btn('Load more', 'rep-import-shopify', { after: sh.next }) : ''}`
-      : empty('This store has no discount codes SILO can see.')}</div>`;
   const multiProg = S.programs.length > 1;
-  return `<p class="af-muted">One rep per line: name, email, and the discount code they already use. SILO takes a live code over exactly as it is in Shopify -- it never recreates, renames or re-rates one. Commission starts today; orders the code took before that are shown but never paid.</p>
+  const grid = imp.grid?.length ? imp.grid : [IMP_BLANK()];
+  return `<p class="af-muted">One row per rep. Type in the code column to search the codes your store already has, or leave it blank and SILO makes one. A live code is taken over exactly as it is -- never recreated, renamed or re-rated. Commission starts today; orders a code took before that are shown and never paid.</p>
     ${multiProg ? field('Program', `<select class="bcn-field" id="impProg">${S.programs.filter((x) => x.status !== 'closed').map((x) => `<option value="${esc(x.id)}"${x.id === (imp.program || S.programId) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`) : ''}
-    <textarea class="bcn-field" id="impRepText" rows="7" placeholder="Pat Trails, pat@pattrails.com, PAT10&#10;Jo Rivers, jo@rivers.co, JO15, 15">${esc(imp.text || '')}</textarea>
-    <div class="af-row" style="margin-top:10px;flex-wrap:wrap;">
+    <div class="af-scroll af-impgrid"><table class="bcn-table"><thead><tr>
+      <th>Discount code</th><th>Rep name</th><th>Email</th><th class="af-num">Commission %</th><th>In your store</th><th></th>
+    </tr></thead><tbody id="impGrid">${grid.map((r, i) => impRowHtml(i, r)).join('')}</tbody></table></div>
+    <div class="af-row af-imptools">
+      ${btn('Add a row', 'rep-import-addrow', {}, 'ghost')}
       <input class="bcn-field" type="file" id="impRepFile" accept=".csv,text/csv,.txt" />
       ${btn('Download template', 'rep-import-template', {}, 'ghost')}
-      ${btn('Match from Shopify', 'rep-import-shopify', {}, 'ghost')}
     </div>
-    ${picker}
+    <p class="af-muted af-impnote">Paste a block from a spreadsheet into any cell to fill the rows. Up to ${IMP_MAX} reps at a time; SILO sends them in batches of ${IMP_BATCH}.</p>
     ${dlgFoot(btn('Preview', 'rep-import-preview', {}, 'primary'), btn('Close', 'dialog-close'))}`;
 }
-// The name to offer for a code picked out of Shopify: what the brand called
-// the discount, with SILO's own prefix taken off, never the code text dressed
-// up as a person.
-function impNameOf(c) {
-  const t = String(c.title || '').replace(/^Affiliate:\s*/i, '').trim();
-  return t && t.toUpperCase() !== String(c.code || '').toUpperCase() ? t : '';
+// One grid row. Rendered from state and then left alone: the search, the new
+// blank row and the "in your store" cell are all written straight into these
+// nodes, so typing never costs a render.
+function impRowHtml(i, r = {}) {
+  const found = r.found || null;
+  return `<tr class="af-improw" data-i="${i}">
+    <td class="af-impcell"><input class="bcn-field af-mono af-impsearch" id="impCode${i}" data-i="${i}" value="${esc(r.code || '')}" placeholder="Search or leave blank" autocomplete="off" spellcheck="false" /><div class="af-impsug" id="impSug${i}" hidden></div></td>
+    <td><input class="bcn-field" id="impName${i}" value="${esc(r.name || '')}" placeholder="Name" autocomplete="off" /></td>
+    <td><input class="bcn-field" id="impEmail${i}" type="email" value="${esc(r.email || '')}" placeholder="Email" autocomplete="off" /></td>
+    <td class="af-num"><input class="bcn-field af-num af-imppct" id="impPct${i}" value="${esc(r.pct || '')}" placeholder="—" inputmode="decimal" title="Their own commission rate. Blank uses the program's." /></td>
+    <td class="af-impstate" id="impState${i}">${impStateHtml(found, r.code)}</td>
+    <td>${btn('✕', 'rep-import-droprow', { i }, 'ghost', { title: 'Remove this row' })}</td>
+  </tr>`;
+}
+// What the store says about the code in that row: filled when a code is
+// picked out of the search, and the honest "not checked" until then.
+function impStateHtml(found, code) {
+  if (!code) return '<span class="af-muted">SILO makes a code</span>';
+  if (!found) return '<span class="af-muted">checked when you preview</span>';
+  if (found.taken_by) return `${pill('already taken', 'neg')} <span class="af-muted">${esc(found.taken_by)}'s in SILO</span>`;
+  const kind = impKindOf(found);
+  return `${pill(found.basic && !found.many_codes ? 'taken over as is' : 'tracked only', found.basic && !found.many_codes ? 'pos' : 'warn')} <span class="af-muted">${esc(kind)}</span>`;
 }
 function impKindOf(c) {
   if (c.basic) return c.discount_percent ? `${c.discount_percent}% off` : 'discount code';
@@ -3889,13 +3944,30 @@ function repImportRows(imp) {
   const links = rows.filter((r) => r.plan === 'link').length;
   const skips = rows.filter((r) => r.plan === 'skip').length;
   const failed = rows.filter((r) => r.plan === 'failed').length;
+  const makes = rows.filter((r) => r.code_plan === 'create').length;
   const toInvite = done ? rows.filter((r) => r.prospect_id && r.wrote && r.wrote !== 'nothing') : [];
   const hist = imp.hist || {};
+  // Where this program's affiliate links open, so a rep's code comes with the
+  // link to use it -- the same rule as everywhere else in Studio.
+  const store = storeOf(S.programs.find((x) => x.id === (imp.program || S.programId)) || prog());
+  const codeCell = (r) => {
+    if (!r.code) return '<span class="af-muted">none</span>';
+    const tag = r.code_plan === 'adopt' ? pill('taken over', 'pos')
+      : r.code_plan === 'tracked' ? pill('tracked only', 'warn')
+        : r.code_plan === 'create' ? pill(done ? (r.code_live === 'live' ? 'live in Shopify' : r.code_live === 'queued' ? 'being made' : 'not made yet') : 'SILO makes it', r.code_live && r.code_live !== 'live' ? 'warn' : 'pos')
+          : '';
+    // The link is shown for a code that WORKS at checkout right now: one
+    // adopted or tracked from the store, or one SILO just made. Never for a
+    // code the store does not have.
+    const works = r.code_plan === 'adopt' || r.code_plan === 'tracked' || r.code_live === 'live';
+    const link = done && works && store ? affiliateLink(store, r.code, '/') : null;
+    return `<span class="af-mono">${esc(r.code)}</span> ${tag}${link ? `<div class="af-muted"><a href="${safeHref(link)}" target="_blank" rel="noopener">${esc(link)}</a></div>` : ''}`;
+  };
   const line = (r) => {
     const [label, tone] = IMP_PLAN_PILL[r.plan] || ['Skip', ''];
     const h = r.code ? hist[r.code] : null;
     return `<tr><td>${esc(r.name || '')}<div class="af-muted">${esc(r.email || '')}</div></td>
-      <td>${r.code ? `<span class="af-mono">${esc(r.code)}</span>${r.code_plan === 'adopt' ? ` ${pill('taken over', 'pos')}` : r.code_plan === 'tracked' ? ` ${pill('tracked only', 'warn')}` : ''}` : '<span class="af-muted">none</span>'}</td>
+      <td>${codeCell(r)}</td>
       <td>${done ? esc(r.wrote === 'nothing' ? 'nothing' : r.wrote) : pill(label, tone)}</td>
       <td class="af-muted">${esc(r.reason || (done ? '' : label === 'Add' ? 'new rep' : ''))}</td>
       <td class="af-num">${h && h.orders ? `${num(h.orders)}${h.last ? `<div class="af-muted">to ${fmtDate(h.last)}</div>` : ''}` : '<span class="af-muted">—</span>'}</td></tr>`;
@@ -3906,8 +3978,8 @@ function repImportRows(imp) {
     warn.push('SILO can see these codes but cannot switch them off yet. Reconnect Shopify in Integrations to pause and end codes from SILO.');
   }
   return `<p class="af-muted">${done
-    ? `${num(rows.filter((r) => r.wrote && r.wrote !== 'nothing').length)} imported. Nobody has been emailed yet.`
-    : `${num(adds)} to add, ${num(links)} to get a code, ${num(skips)} skipped. Commission starts ${fmtDate(imp.startsOn)} -- earlier orders are shown below and never paid.`}</p>
+    ? `${num(rows.filter((r) => r.wrote && r.wrote !== 'nothing').length)} imported${rows.some((r) => r.code_live === 'live') ? `, ${num(rows.filter((r) => r.code_live === 'live').length)} with a new code live in Shopify` : ''}. No invites sent yet.`
+    : `${num(adds)} to add, ${num(links)} to get a code, ${num(skips)} skipped.${makes ? ` ${num(makes)} code${makes === 1 ? '' : 's'} SILO will make in your store.` : ''} Commission starts ${fmtDate(imp.startsOn)} -- earlier orders are shown below and never paid.`}</p>
     ${warn.map((w) => `<div class="bcn-status bcn-status--warn">${esc(w)}</div>`).join('')}
     ${failed ? `<div class="bcn-status bcn-status--neg">${num(failed)} could not be written. Fix the reason and import those again.</div>` : ''}
     <div class="af-scroll"><table class="bcn-table"><thead><tr><th>Rep</th><th>Code</th><th>${done ? 'Written' : 'What happens'}</th><th>Why</th><th class="af-num">Past orders</th></tr></thead>
@@ -6153,8 +6225,21 @@ const A = {
   },
   // ── Rep import ─────────────────────────────────────────────────────────
   'rep-import-open': () => {
-    S.imp = { step: 'list', text: '', program: S.programId, hist: {}, textKey: 0 };
+    S.imp = { step: 'list', program: S.programId, grid: [IMP_BLANK(), IMP_BLANK(), IMP_BLANK()], hist: {} };
     S.moreAffiliate = null;
+    render();
+    return null;
+  },
+  'rep-import-addrow': () => {
+    const grid = impReadGrid();
+    if (grid.length >= IMP_MAX) throw new Error(`${IMP_MAX} rows is the most in one go.`);
+    S.imp = { ...S.imp, grid: [...grid, IMP_BLANK()], gridSeq: (S.imp.gridSeq || 0) + 1 };
+    render();
+    return null;
+  },
+  'rep-import-droprow': ({ i }) => {
+    const grid = impReadGrid().filter((_, n) => n !== Number(i));
+    S.imp = { ...S.imp, grid: grid.length ? grid : [IMP_BLANK()], gridSeq: (S.imp.gridSeq || 0) + 1 };
     render();
     return null;
   },
@@ -6167,46 +6252,17 @@ const A = {
     render();
     return null;
   },
-  // The store's own discount codes, so a brand can tick the ones that belong
-  // to a rep instead of typing codes it already has. Read only.
-  'rep-import-shopify': async ({ after }) => {
-    const imp = S.imp || {};
-    impKeepText();
-    const program = impProgram();
-    const out = await invoke('affiliate-invite', { action: 'list_shopify_codes', program_id: program, after: after || null });
-    const prev = after && imp.shop?.codes ? imp.shop.codes : [];
-    S.imp = { ...S.imp, program, shop: { ...out, codes: [...prev, ...(out.codes || [])] } };
-    render();
-    return null;
-  },
-  'rep-import-pick': () => {
-    const picked = [...document.querySelectorAll('.af-impcode:checked')];
-    if (!picked.length) throw new Error('Tick a code first.');
-    impKeepText();
-    // Name and code only: the address is the one thing SILO cannot know from
-    // a discount, and the preview says so for every line left without one.
-    const lines = picked.map((el) => `${el.dataset.name || ''},,${el.value}`);
-    const text = `${(S.imp.text || '').replace(/\s*$/, '')}${S.imp.text ? '\n' : ''}${lines.join('\n')}`;
-    S.imp = { ...S.imp, text, textKey: (S.imp.textKey || 0) + 1 };
-    render();
-    return null;
-  },
   'rep-import-preview': async () => {
     const imp = S.imp || {};
     const program = impProgram();
-    let text = ($('impRepText')?.value || '').trim();
-    const file = $('impRepFile')?.files?.[0];
-    if (!text && file) {
-      if (file.size > 2_000_000) throw new Error('That file is too large for a rep list. Split it up.');
-      text = (await file.text()).trim();
-    }
-    if (!text) throw new Error('Paste your reps, or choose a file.');
-    const parsed = parseRepImport(text);
-    if (!parsed.rows.length) throw new Error('No reps could be read from that.');
-    if (parsed.rows.length > IMP_MAX) throw new Error(`${num(parsed.rows.length)} reps at once is too many. Do up to ${IMP_MAX} at a time.`);
-    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'preview', program_id: program, rows: parsed.rows });
-    S.imp = { ...imp, step: 'preview', seq: (imp.seq || 0) + 1, text, program, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on, hist: {} };
+    const grid = impReadGrid().filter(impFilled);
+    if (!grid.length) throw new Error('Fill in a rep first.');
+    if (grid.length > IMP_MAX) throw new Error(`${num(grid.length)} reps at once is too many. Do up to ${IMP_MAX} at a time.`);
+    const rows = grid.map((r) => ({ name: r.name, email: r.email, code: r.code, commission_percent: r.pct || null }));
+    const out = await impSend('preview', program, rows);
+    S.imp = { ...S.imp, step: 'preview', seq: (imp.seq || 0) + 1, program, rows: out.rows, store: out.store, startsOn: out.startsOn, hist: {} };
     render();
+    if (out.error) setStatus(out.error, 'neg');
     // What each code has already taken, so a brand sees the history it is NOT
     // paying for. Separate from the preview on purpose: it is information,
     // and a slow or missing answer must not stop the import.
@@ -6216,11 +6272,13 @@ const A = {
   'rep-import-commit': async () => {
     const imp = S.imp || {};
     if (!imp.rows?.length) throw new Error('Nothing to import.');
-    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'commit', program_id: imp.program || S.programId, rows: impRowsFor(imp.rows) });
-    S.imp = { ...imp, step: 'done', seq: (imp.seq || 0) + 1, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on };
-    const wrote = (out.rows || []).filter((r) => r.wrote && r.wrote !== 'nothing').length;
-    const failed = (out.rows || []).filter((r) => r.plan === 'failed' || r.code_wrote === 'failed').length;
-    return `${num(wrote)} imported${failed ? `, ${num(failed)} with a problem` : ''}. Nobody has been emailed yet.`;
+    const out = await impSend('commit', imp.program || S.programId, impRowsFor(imp.rows));
+    S.imp = { ...imp, step: 'done', seq: (imp.seq || 0) + 1, rows: out.rows, store: out.store, startsOn: out.startsOn };
+    if (out.error) { render(); setStatus(out.error, 'neg'); return null; }
+    const wrote = out.rows.filter((r) => r.wrote && r.wrote !== 'nothing').length;
+    const failed = out.rows.filter((r) => r.plan === 'failed' || r.code_wrote === 'failed').length;
+    const live = out.rows.filter((r) => r.code_live === 'live').length;
+    return `${num(wrote)} imported${live ? `, ${num(live)} new code${live === 1 ? '' : 's'} live in Shopify` : ''}${failed ? `, ${num(failed)} with a problem` : ''}. No invites sent yet.`;
   },
   // Their invite, through the one path every other invite takes: the prospect
   // row the import made, so suppression, the log and the resend button all
@@ -6707,6 +6765,142 @@ document.addEventListener('change', async (ev) => {
   } finally {
     sel.disabled = false; sel.value = '';
   }
+});
+// ── The import grid's code column IS the picker (Blake 2026-12-03: "pickcode
+// from shopify should just be a row in rep form not some seperate module ...
+// simply search in a column in the imported rep row?"). Typing in it asks
+// Shopify for matching codes; picking one fills that row. Every bit of it is
+// written straight into the DOM: a search must never re-render the dialog
+// under the person's cursor, and a re-render for another reason reads the
+// typed values back first (impReadGrid).
+let impSearchTimer = null;
+const impSearchCache = new Map();
+const impSugCodes = new Map();
+const impSugEl = (i) => $(`impSug${i}`);
+function impCloseSug(i) {
+  const el = impSugEl(i);
+  if (el) { el.hidden = true; el.innerHTML = ''; }
+}
+function impSugItem(i, c) {
+  const taken = c.taken_by ? `already ${c.taken_by}'s in SILO` : impKindOf(c);
+  return `<button type="button" class="af-impsug-item${c.taken_by ? ' af-impsug-item--off' : ''}" data-i="${i}" data-code="${esc(c.code)}">
+    <span class="af-mono">${esc(c.code)}</span><span class="af-muted">${esc(taken)}</span></button>`;
+}
+async function impSearch(i, q) {
+  const box = impSugEl(i);
+  if (!box) return;
+  const program = S.imp?.program || S.programId;
+  const key = `${program}\u0000${q}`;
+  const still = () => (($(`impCode${i}`)?.value || '').trim().toUpperCase() === q);
+  let out = impSearchCache.get(key);
+  if (!out) {
+    box.hidden = false;
+    box.innerHTML = '<div class="af-impsug-note">Looking in your store…</div>';
+    try { out = await invoke('affiliate-invite', { action: 'list_shopify_codes', program_id: program, q }); }
+    catch (e) { out = { status: 'failed', reason: friendly(e), codes: [] }; }
+    impSearchCache.set(key, out);
+  }
+  // Typed on since: that answer belongs to an older query.
+  if (!still() || !impSugEl(i)) return;
+  if (out.status !== 'ok') {
+    box.hidden = false;
+    box.innerHTML = `<div class="af-impsug-note">${esc(out.reason || 'Shopify could not be read.')} Type the code anyway -- the preview says what happens to it.</div>`;
+    return;
+  }
+  const codes = (out.codes || []).slice(0, 8);
+  impSugCodes.set(i, codes);
+  box.hidden = false;
+  box.innerHTML = codes.length
+    ? codes.map((c) => impSugItem(i, c)).join('')
+    : '<div class="af-impsug-note">No code like that in your store, so SILO will make it.</div>';
+}
+// A pasted block fills ROWS, so a brand can bring a spreadsheet over without
+// touching a format: the same reader the CSV upload uses. More than the cap is
+// REFUSED, never cut short -- a list quietly truncated to 50 leaves the reps
+// past it out of SILO with nothing said, which is the worst outcome here.
+function impFillFrom(text, from = 0) {
+  const parsed = parseRepImport(text);
+  if (!parsed.rows.length) return 0;
+  const grid = impReadGrid();
+  const head = grid.slice(0, from).filter(impFilled);
+  const total = head.length + parsed.rows.length;
+  if (total > IMP_MAX) {
+    throw new Error(`That is ${num(total)} reps${head.length ? ` with the ${num(head.length)} already here` : ''}. Do up to ${IMP_MAX} at a time and import the rest after.`);
+  }
+  const rows = parsed.rows.map((r) => ({
+    code: String(r.code || '').toUpperCase(), name: r.name || '', email: r.email || '',
+    pct: r.commission_percent === null || r.commission_percent === undefined ? '' : String(r.commission_percent),
+    found: null,
+  }));
+  const next = [...head, ...rows];
+  S.imp = { ...S.imp, grid: [...next, ...(next.length < IMP_MAX ? [IMP_BLANK()] : [])], gridSeq: (S.imp.gridSeq || 0) + 1 };
+  render();
+  return rows.length;
+}
+document.addEventListener('input', (ev) => {
+  const el = ev.target.closest?.('.af-impsearch');
+  if (!el) return;
+  const i = Number(el.dataset.i);
+  const q = (el.value || '').trim().toUpperCase();
+  const st = $(`impState${i}`);
+  // The row's own state goes back to "not checked" the moment the text
+  // changes: a pill from the code picked before would be a lie about this one.
+  if (S.imp?.grid?.[i]) S.imp.grid[i] = { ...S.imp.grid[i], code: q, found: null };
+  if (st) st.innerHTML = impStateHtml(null, q);
+  clearTimeout(impSearchTimer);
+  if (q.length < 2) { impCloseSug(i); return; }
+  impSearchTimer = setTimeout(() => { impSearch(i, q).catch(() => impCloseSug(i)); }, 350);
+});
+// mousedown, not click: the input's blur must not take the list away first.
+document.addEventListener('mousedown', (ev) => {
+  const item = ev.target.closest?.('.af-impsug-item');
+  if (!item) return;
+  ev.preventDefault();
+  const i = Number(item.dataset.i);
+  const code = item.dataset.code || '';
+  const found = (impSugCodes.get(i) || []).find((c) => String(c.code).toUpperCase() === code.toUpperCase()) || null;
+  const codeEl = $(`impCode${i}`);
+  if (codeEl) codeEl.value = code;
+  // The discount's own title is a name to offer when the row has none; the
+  // code text dressed up as a person never is.
+  const title = String(found?.title || '').replace(/^Affiliate:\s*/i, '').trim();
+  const nameEl = $(`impName${i}`);
+  if (nameEl && !nameEl.value && title && title.toUpperCase() !== code.toUpperCase()) nameEl.value = title;
+  if (S.imp?.grid?.[i]) S.imp.grid[i] = { ...S.imp.grid[i], code: code.toUpperCase(), found };
+  const st = $(`impState${i}`);
+  if (st) st.innerHTML = impStateHtml(found, code);
+  impCloseSug(i);
+  $(`impEmail${i}`)?.focus();
+});
+document.addEventListener('keydown', (ev) => {
+  const el = ev.target.closest?.('.af-impsearch');
+  if (el && ev.key === 'Escape') { impCloseSug(Number(el.dataset.i)); ev.stopPropagation(); }
+});
+document.addEventListener('focusout', (ev) => {
+  const el = ev.target.closest?.('.af-impsearch');
+  if (el) setTimeout(() => impCloseSug(Number(el.dataset.i)), 150);
+});
+document.addEventListener('paste', (ev) => {
+  const cell = ev.target.closest?.('.af-improw input');
+  if (!cell) return;
+  const text = ev.clipboardData?.getData('text') || '';
+  if (!/[\n\t,]/.test(text)) return;
+  ev.preventDefault();
+  const row = Number(ev.target.closest('.af-improw')?.dataset.i || 0);
+  try {
+    const n = impFillFrom(text, row);
+    if (n) setStatus(`${num(n)} row${n === 1 ? '' : 's'} read from what you pasted.`, 'pos', 4000);
+  } catch (e) { setStatus(friendly(e), 'neg'); }
+});
+document.addEventListener('change', async (ev) => {
+  const f = ev.target.closest?.('#impRepFile');
+  if (!f || !f.files?.[0]) return;
+  const file = f.files[0];
+  if (file.size > 2_000_000) { setStatus('That file is too large for a rep list. Split it up.', 'neg'); return; }
+  try {
+    const n = impFillFrom((await file.text()).trim(), 0);
+    setStatus(n ? `${num(n)} rep${n === 1 ? '' : 's'} read from ${file.name}.` : `No reps could be read from ${file.name}.`, n ? 'pos' : 'neg', 5000);
+  } catch (e) { setStatus(friendly(e), 'neg'); }
 });
 // Escape, the backdrop and the browser's own close all mean the same thing:
 // nothing is open any more, so the state that opened it is cleared too.
