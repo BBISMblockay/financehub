@@ -251,6 +251,11 @@ export function cadenceLabel(preset) {
 // same due row and delivering the export twice. Whoever wins the swap owns the
 // slot, which is why the edge function must NOT write next_run_at: a second
 // writer there would hand the row back to the next run and send again.
+//
+// Returns the slot it claimed -- the next_run_at it wrote -- or null when the
+// swap lost. The caller needs that value, not just the fact of winning: a
+// failed delivery re-arms next_run_at for a retry (planRetry), and a retry
+// must never be scheduled past the natural slot this claim just produced.
 export async function claimSchedule(db, row, now = new Date()) {
   const next = computeNextRunAt(row.cadence_preset, row.timezone, now);
   const { data, error } = await db.from('report_email_schedules')
@@ -261,5 +266,49 @@ export async function claimSchedule(db, row, now = new Date()) {
   if (error) throw new Error(error.message);
   // An RLS- or race-refused UPDATE succeeds with ZERO rows, it does not error
   // (supabase/CLAUDE.md). Zero rows means another run claimed this slot.
-  return Array.isArray(data) && data.length === 1;
+  return (Array.isArray(data) && data.length === 1) ? next : null;
 }
+
+// ── Retrying a failed send ───────────────────────────────────────────────
+// The claim advances next_run_at BEFORE delivery, because that lease is what
+// stops two overlapping runs sending the same export twice. The cost is that a
+// failed delivery used to forfeit its slot in silence -- for a monthly
+// schedule, a whole month -- with nothing but a `last_error` column nobody
+// read to show for it. The claim is kept; a failure now SHORTENS it.
+//
+// Two rules keep that from becoming a retry storm:
+//   * bounded attempts (MAX_DELIVERY_RETRIES consecutive failures), after
+//     which the schedule simply waits for its next natural slot. A report
+//     whose query no longer parses must not re-send itself every half hour
+//     for ever.
+//   * never later than the slot the cadence produced anyway. On a daily
+//     schedule the natural slot is often sooner than the backoff, and moving
+//     next_run_at FORWARD would skip a delivery to make room for a retry.
+export const MAX_DELIVERY_RETRIES = 3;
+const RETRY_DELAYS_MS = [30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000];
+
+/**
+ * What a failed attempt should do to the schedule.
+ * @returns {{ consecutive_failures: number, next_run_at?: string }} the columns
+ *   to write. `next_run_at` is absent when the retries are spent, which leaves
+ *   the claimed slot exactly as it is.
+ */
+export function planRetry(failures, claimedNextRunAt, now = new Date()) {
+  const n = Math.max(0, Number(failures) || 0) + 1;
+  if (n > MAX_DELIVERY_RETRIES) return { consecutive_failures: n };
+  const delay = RETRY_DELAYS_MS[Math.min(n, RETRY_DELAYS_MS.length) - 1];
+  const at = now.getTime() + delay;
+  const natural = claimedNextRunAt ? Date.parse(claimedNextRunAt) : NaN;
+  // A retry that lands after the next natural send is no retry at all.
+  if (Number.isFinite(natural) && natural <= at) return { consecutive_failures: n };
+  return { consecutive_failures: n, next_run_at: new Date(at).toISOString() };
+}
+
+// A run row is written `running` before delivery and updated at the end. An
+// edge worker killed mid-export (memory, wall clock) never writes that update,
+// so the row stays `running` for ever and the history reads as "still going"
+// for a send that died weeks ago. Anything older than this is finished as a
+// failure, by the next runner to come past.
+export const RUN_STUCK_AFTER_MS = 60 * 60 * 1000;
+export const STUCK_RUN_MESSAGE =
+  'The delivery worker stopped before it finished, so this send was not completed.';

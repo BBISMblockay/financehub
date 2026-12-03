@@ -62,7 +62,12 @@ await db.exec(`
   create table public.entity_memberships (entity_id uuid, user_id uuid, role text);
   create table public.profiles (id uuid primary key, email text, is_active boolean, department text);
   create table public.report_email_schedules (
-    id uuid primary key, company_entity_id uuid, recipients jsonb, allow_member_subscribe boolean default false);
+    id uuid primary key, company_entity_id uuid, recipients jsonb, allow_member_subscribe boolean default false,
+    -- 20261202190000 added the retry bound, and the verify check this test asserts now requires
+    -- it on the table AND on report_email_schedules_v, which selects every column, so it picks
+    -- this one up from here. Without it the test read MISSING where the real database reads ok,
+    -- which is what turned "Finance database regressions" red on main on 2026-12-02.
+    consecutive_failures integer not null default 0);
   create table public.report_email_subscriptions (schedule_id uuid, profile_id uuid);
   insert into public.profiles values ('${STAFF}', 'staff@co.test', true, 'finance');
   insert into public.entity_memberships values ('${COMPANY}', '${STAFF}', 'admin');

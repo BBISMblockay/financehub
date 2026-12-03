@@ -305,6 +305,8 @@ on:
       - 'supabase/migrations/*po_email_send_scope.sql'
       - 'supabase/migrations/*po_vendor_email_queue_authority.sql'
       - 'supabase/migrations/*po_vendor_email_take_back.sql'
+      - 'supabase/migrations/*po_email_cc_and_recipients.sql'
+      - 'supabase/migrations/*po_email_clean_cc_not_integration_surface.sql'
       - 'scripts/tests/po-email-mcp-database.test.mjs'
       - 'scripts/tests/po-document.test.mjs'
       - 'supabase/functions/po-document/**'
@@ -1498,6 +1500,13 @@ jobs:
       - name: Report email deliver core
         run: node scripts/tests/report-email-deliver.test.mjs
 
+      # The runner itself: select due -> claim -> deliver -> retry or reset.
+      # Separate from the core suite because what lost December 2026's send
+      # was not the cadence arithmetic but the WIRING -- a failed delivery
+      # kept the slot its claim had already advanced, and nothing retried it.
+      - name: Report email runner retries a failed send
+        run: node --test scripts/tests/report-email-sync-runner.test.mjs
+
       # Affiliate Studio, no database: order discount codes and refunds from
       # the Shopify sync (and its pinned copy in ad-platform-sync-run), native
       # discovery, the two edge functions, and the page logic. Each suite
@@ -1517,6 +1526,7 @@ jobs:
           node scripts/tests/affiliate-overview.test.mjs
           node scripts/tests/affiliate-payouts.test.mjs
           node scripts/tests/affiliate-commissions.test.mjs
+          node scripts/tests/affiliate-rep-import.test.mjs
       - name: The Affiliate Studio guards, removed, must break it
         run: |
           set -u
@@ -1532,13 +1542,14 @@ jobs:
           run ORDER_CODES_MUTATION scripts/tests/shopify-order-discount-codes.test.mjs nullcodes nullrefund fold taxrefund pair
           run AFFILIATE_DISCOVERY_MUTATION scripts/tests/affiliate-discovery.test.mjs watch reviewed contact suppress cap dryrun ceiling noretry unpinned goto crumbcut blank
           run AFFILIATE_EDGE_MUTATION scripts/tests/affiliate-edge.test.mjs seedsignup seedtitle rawtoken bodyaddress gateorder bodycompany prospectmail invitekind paidtwice paidnoretry paidretryall paidstuck paidlogignored draftnews byprospectonly anylogo nocodelink offsitelink oldplatform anyhostlink pendingcode plainmaillink linkquery utcday signinleak switchany mailedmint handbackmailed unboundmail noticesweep noticepaused probeopen probethrow kickreplay kickgrant photobodyid photosignup photonotjpeg photohidden photoshared photoshared contentpath contentsignup offersignup previewwrite previewread anyprogram scopefailopen
-          run MUT scripts/tests/affiliate-shopify-codes.test.mjs scnoadopt scnoscope scnotpending scguess scsweepopen scanyco scendday scnoremint scfirstpage scnonext scwrongstore scadoptany scnorename scendanyco scendfailok scendcut scendmissing scseednear scseedstate scseedpages scearnagain scearnanon
+          run MUT scripts/tests/affiliate-shopify-codes.test.mjs scnoadopt scnoscope scnotpending scguess scsweepopen scanyco scendday scnoremint scfirstpage scnonext scwrongstore scadoptany scnorename scendanyco scendfailok scendcut scendmissing scseednear scseedstate scseedpages scearnagain scearnanon scpauseanyco scpausefailok scadoptwindow scadoptend scnowindow scpausednewcode scnocompensate scstaleok scleftonpaused scnoerrcol scschedearly scschedutc scschednoclear scschedpastwindow scschedrace scschedopen scschedanyaff scschedtzguess scschedcodeslate scscheddateguard scwindownosched scwindowpastday scwindowextend scwindowresumeearly scarmrevive scarmfailok scarmanyco scarmended scarmscope scarmcut scarmtzguess sctzcacheutc scpausekeepsownday scpausewindowonly scnewcodenosched scnoalignnew scschedreaderr scresumekeepsownday scpausenoarm scresumenosched scpressnosched scschednocarry
           run AFFILIATE_COMMISSIONS_MUTATION scripts/tests/affiliate-commissions.test.mjs noresolve stopfirst nojob nosweep allcompanies nocompanyfilter longchain syncfatal noseed seedsilent norefresh refreshsilent nomatch matchfatal matchchained matchrebuild nosplit oldestfirst
           run AFFILIATE_SEARCH_MUTATION scripts/tests/affiliate-discovery-run-edge.test.mjs gateorder bodycompany cooldown inactive sourcescope
           run AFFILIATE_RESEARCH_MUTATION scripts/tests/affiliate-research-edge.test.mjs gateorder bodycompany unverified minors importminor followers imageseen imagehttps imagehost doublerun oneround partial onesource notopup topupfirst onesearch sitesplit noshare photoredirect photomagic photostored leadevidence nobrief freecharge ytcompany ytavgrate ythiddenzero ytoverwrite ytblank ytstale nocache knownkept knownbrief knownallco photoclobber ytclobber rpcfallback ytthumb ytnoleads ytanyplat leanoff leanalways leadsunmetered researchnocap discoff discnolimit discpress discrotate discpaused discanyone postco postids postthumb postzero
           run AB_MUTATION scripts/tests/affiliate-customer-city-ab.test.mjs nosup noteam
           run AFFILIATE_SCAN_MUTATION scripts/tests/affiliate-customer-scan-edge.test.mjs nullconsent optoutscan aicount aianyurl firstonly nickquery nonick nickword rescan nojoin noresume resumeoptout forcedtool nocarry carryoptout nochain nohandoff nolegcap nobar programscope programjoin programbar teamskip teamdomain suffix popular offplatform namebasis aikeyleak nohandle maskedmail handleloose noresults handlealways noaileg nogoal nocap namefind bigname nicheloose termsreplace noretry termsunsaved countother nocountask pinx legcpu unsubpool searchnometer nolimitcheck creditignored nomonthcap nonightcap nightlyanyone nightlyoff nightcust pressnightly
           run NIGHTLY_FIND_MUTATION scripts/tests/affiliate-nightly-find.test.mjs allcos capred quietfail discoall nofindfallback
+          run REP_IMPORT_MUTATION scripts/tests/affiliate-rep-import.test.mjs impadoptany impstealcode impdupe impterm imppaused impsuppressed impbackdate imptzguess imppreviewwrites impmaxcut impanyco impnostore impsupdb impnowindow imppartialquiet impearnsadoptonly
           run AFFILIATE_CORE_MUTATION scripts/tests/affiliate-studio-ui.test.mjs formula zerodec rounding href unhide nolinkok pindefault runstatus retiredlive imgshrink imganyhost codeclash badgeall consentgate consentblank windowend minfree supdomain supcase custnolink custpin socialzero socialhref socialident basispromote scorepromote deadlock termsreaderr counthidden unsubmail dmsupp noemaildm poolsupp aliasjoin suplist
           run AFFILIATE_OVERVIEW_MUTATION scripts/tests/affiliate-overview.test.mjs curmix weekcur refused orderdupe undated quietnow stucknow codefresh capok pageerr unclaimed
           run AFFILIATE_PAYOUTS_MUTATION scripts/tests/affiliate-payouts.test.mjs gateorder managergate bodycompany noidem noclaim unknownpaid timeoutrefused secretout zerodecimal dupebatch envmix wrongbatch wrongitem stalereplay connver noconnver fpcounter noauthflag
@@ -3103,9 +3114,19 @@ jobs:
       - name: The Affiliate Studio database guards, removed, must break it
         run: |
           set -u
-          for m in rls company gate moneygate uniqueorder crossprogram appendonly evidence suppression tokenread clamp hold manualonly minor overlap staleterms portalgrant periodguard claimonce termsbump normalize cancelreverse cancelretired inactiveneg stalepayout periodinsert periodreopen samecompany applyoverwrite exportconfirm managedco moneylock anyemail mailedonly boundaddress photohttp nolink nomatchindex connread payoutsecret sendinflight sendunknown unclaimedpaid terminalrewrite sendtenant sendgrant voidinflight voidlock sandboxpaid sandboxblock recordlock pausedclaim anylaunch anyorders autoshareflag autosharepast autosharecrossco autoshareagain autoshareproduct autosharefails autosharenofollow autosharefollowany seedgate seedcountsseed seedrefund seedanyproduct seedotheraff seedtwice seedwholeorder seedprorate seedrefunded seedpaystored seednullrefund seedmixedguess addproggate addprogco termsfilebump termsfilegate portalrevoke sendrecheck exportrecheck retryrecheck anyagerate anyageup anyageactive orderhold orderapproved financeopen anyageunknown scopeopen scopewrite scopeexec scopenull scopeprogco scopeonegrant audall audfeed audpush audprog scoperpc scopeattach audrpcgate audrpcprog audrpcnodelete addprogsrc audrpcscopedel audrpcscopenamed ppmirror ppmirrorkey ppmirrorprovider emailfollow emailrevoke emailscope stopblocked joinopen joinemail joinended joinguard joinscope joincast; do
-            if AFFILIATE_DB_MUTATION="$m" node scripts/tests/affiliate-studio-database.test.mjs >/dev/null 2>&1; then
+          for m in rls company gate moneygate uniqueorder crossprogram appendonly evidence suppression tokenread clamp hold manualonly minor overlap staleterms portalgrant periodguard claimonce termsbump normalize cancelreverse cancelretired inactiveneg stalepayout periodinsert periodreopen samecompany applyoverwrite exportconfirm managedco moneylock anyemail mailedonly boundaddress photohttp nolink nomatchindex connread payoutsecret sendinflight sendunknown unclaimedpaid terminalrewrite sendtenant sendgrant voidinflight voidlock sandboxpaid sandboxblock recordlock pausedclaim anylaunch anyorders autoshareflag autosharepast autosharecrossco autoshareagain autoshareproduct autosharefails autosharenofollow autosharefollowany seedgate seedcountsseed seedrefund seedanyproduct seedotheraff seedtwice seedwholeorder seedprorate seedrefunded seedpaystored seednullrefund seedmixedguess addproggate addprogco termsfilebump termsfilegate portalrevoke sendrecheck exportrecheck retryrecheck anyagerate anyageup anyageactive orderhold orderapproved financeopen anyageunknown scopeopen scopewrite scopeexec scopenull scopeprogco scopeonegrant audall audfeed audpush audprog scoperpc scopeattach audrpcgate audrpcprog audrpcnodelete addprogsrc audrpcscopedel audrpcscopenamed ppmirror ppmirrorkey ppmirrorprovider emailfollow emailrevoke emailscope stopblocked joinopen joinemail joinended joinguard joinscope joincast histcancelled histfold histdefiner histcoalesce impidx impnoemailid impadoptinstant impadoptwindowcols impearnscol histanon; do
+            out=$(AFFILIATE_DB_MUTATION="$m" node scripts/tests/affiliate-studio-database.test.mjs 2>&1) && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            # A non-zero exit is NOT enough: a pattern that has drifted out of
+            # the source makes the mutation refuse to apply, which also exits
+            # non-zero, and the guard then reads as tested while nothing is.
+            # Five mutations had been in that state (anyemail, sendgrant,
+            # voidinflight, anyageactive, audrpcnodelete). Fail on it.
+            if printf '%s' "$out" | grep -q 'pattern not found'; then
+              echo "::error::mutation $m no longer matches the source -- fix its pattern, or the guard it tests is untested"
               exit 1
             fi
             echo "$m failed the suite, as it must"
@@ -3300,7 +3321,7 @@ jobs:
       - name: The po_email:send guards, removed, must break it
         run: |
           set -u
-          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any; do
+          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any no-cc-claim no-recipients app-says-who cap-recipients cc-unclean browser-recipients integration-cleaner; do
             if PO_EMAIL_MUTATION="$m" node scripts/tests/po-email-mcp-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -3337,6 +3358,29 @@ jobs:
           mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"
           mutate "p.drawImage(logo.img, { x: M, y: M - 30, width: logo.w, height: logo.h });" "" "the company logo stops printing in the footer"
           cp /tmp/render.bak "$R"
+      # The handoff itself: the PDF travels WITH the email, because a link is
+      # no use to an application whose sandbox cannot reach SILO's host (a real
+      # send failed that way on 2026-12-02). Bounded, and never fatal -- the
+      # email and its link survive an attachment that cannot be carried.
+      - name: The MCP PO-email handoff, blunted, must break it
+        run: |
+          set -eu
+          H=supabase/functions/mcp/handler.mjs
+          cp "$H" /tmp/handler.bak
+          mutate() {
+            cp /tmp/handler.bak "$H"
+            python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s, sys.argv[2]; open(p,"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' "$H" "$1" "$2"
+            if node --test scripts/tests/mcp-server.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation '$3' did not fail the suite -- that guard is untested"
+              cp /tmp/handler.bak "$H"; exit 1
+            fi
+            echo "$3 failed the suite, as it must"
+          }
+          mutate "att.content_base64 = got.base64;" "" "the PDF goes back to being a link only"
+          mutate "const INLINE_PDF_BUDGET = 500_000;" "const INLINE_PDF_BUDGET = 50_000_000;" "one answer may carry unbounded bytes"
+          mutate "if (bytes.length > room) return tooBig(bytes.length);" "" "a PDF larger than the cap is carried anyway"
+          mutate "att.inline_error = got.error + ' Download it from the link instead.';" "return rpcResult(id, toolErr(got.error));" "a PDF that cannot be carried loses the email too"
+          cp /tmp/handler.bak "$H"
       # TWO CLASS-LEVEL GUARDS, both written after 2026-12-01, when four of
       # the day's five faults were of a kind no existing test could see.
       #

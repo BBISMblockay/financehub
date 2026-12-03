@@ -7,7 +7,7 @@ import {
   formatMoney, minorUnits, parseMajorToMinor, describeCommission, basisLabel, BASIS_LABELS, validateProgram, slugify,
   toCsv, IMPORT_TEMPLATE, fillTemplate, outreachTemplate, templateRow, prospectEditRow, asWebUrl, liveCodeCount, affiliatePhotoUrl, OUTREACH_HEADER, outreachRows, sha256Hex, PAYOUT_HEADER, payoutRows,
   linkUrl, affiliateLink, storeLinkFor, applyUrl, stageLabels, safeHref, SEARCH_COUNTRIES, SEARCH_LANGUAGES, countryName, languageName, friendlySearchError,
-  parseCsv, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
+  parseCsv, parseRepImport, REP_IMPORT_TEMPLATE, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
   dayShift, dayDiff, ovWindow, ovOtherCurrencyOrders, ovLedgerTotal, ovWeekly, ovUnpaid,
   pagedCollect, OV_PAGE_SIZE,
   ovWeeklySellers, ovPerAffiliate, ovReachOut, ovMessage, OV_REASONS, OV_EARNING_BASES, displayImage, suggestCode, seedView,
@@ -313,6 +313,122 @@ async function makeInShopify(ids) {
   const out = await invoke('affiliate-invite', { action: 'create_shopify_codes', code_ids: ids });
   return shopifyCodesMessage(out?.results || []);
 }
+// A schedule is written into SHOPIFY the moment it is saved, moved or
+// cancelled (Blake 2026-12-03: "what if the code wasn't working when
+// scheduled for that day"). A discount is live or not by its dates, so SILO
+// sets the dates and the store turns the code off, or back on, at midnight on
+// the day by itself -- exactly, with no run to be late.
+//
+// Best effort on purpose: the days are already saved in SILO and the
+// two-hourly run still applies them, so a store that will not answer costs
+// sharpness, never the schedule. That is said plainly rather than hidden.
+async function armSchedules(ids) {
+  ids = (ids || []).filter(Boolean);
+  if (!ids.length) return { why: '', failed: [] };
+  let results = [];
+  try {
+    for (const part of chunk(ids, 25)) results = results.concat((await invoke('affiliate-invite', { action: 'arm_shopify_code_schedules', affiliate_ids: part }))?.results || []);
+  } catch (e) { return { why: e.message, failed: ids }; }
+  // 'manual' is a code the brand made itself: theirs to date, nothing owed.
+  // 'ended', 'not_yours' and 'not_found' are affiliates with nothing to arm.
+  const failed = [];
+  let why = '';
+  const add = (id, reason) => { if (!failed.includes(id)) failed.push(id); why = why || reason; };
+  for (const r of results) {
+    if (r.status === 'codes_unread') { add(r.affiliate_id, r.reason || r.status); continue; }
+    for (const c of (r.codes || [])) if (!['armed', 'paused', 'manual'].includes(c.status)) add(r.affiliate_id, c.reason || c.status);
+  }
+  // An affiliate the function never answered for is not assumed done.
+  const answered = new Set(results.map((r) => r.affiliate_id));
+  for (const id of ids) if (!answered.has(id)) add(id, 'no answer from Shopify for one of them');
+  return { why, failed };
+}
+
+/**
+ * The days are saved, then written into Shopify. When that write fails, what
+ * happens next depends on what the store was already holding (review cycle 1
+ * of #1483):
+ *
+ * - Nothing armed before, new days saved: the store holds nothing wrong and
+ *   the two-hourly run applies the days on the day. Keep the save.
+ * - Something armed before, and this cancels or MOVES it: the store still
+ *   holds the old cutoff, and the run only ever visits affiliates with a date
+ *   set -- so a cancellation it could not write is a code that still dies on
+ *   a day nobody can see any more. The days go back exactly as they were, so
+ *   SILO and the store agree again, and this is reported as NOT done.
+ */
+async function saveSchedule(ids, patch, prev) {
+  await updateRows('affiliates', { ...patch, changed_by: me.id }, { id: ids });
+  const { why, failed } = await armSchedules(ids);
+  if (!failed.length) return '';
+  const back = prev.filter((x) => failed.includes(x.id) && (x.pause_on || x.resume_on));
+  if (!back.length) return `Shopify was not told the dates (${why}), so the two-hourly run applies the day instead.`;
+  const groups = new Map();
+  for (const x of back) {
+    const k = `${x.pause_on}|${x.resume_on}`;
+    if (!groups.has(k)) groups.set(k, { pause_on: x.pause_on, resume_on: x.resume_on, ids: [] });
+    groups.get(k).ids.push(x.id);
+  }
+  try {
+    for (const g of groups.values()) await updateRows('affiliates', { pause_on: g.pause_on, resume_on: g.resume_on, changed_by: me.id }, { id: g.ids });
+  } catch (e) {
+    return `Shopify would not take the change (${why}), and SILO could not put the old schedule back either (${e.message}). Check the schedule.`;
+  }
+  // The days are back; now the STORE has to agree with them again. Arming a
+  // selection is one call per affiliate and one write per code, so part of it
+  // can have succeeded before another part was refused -- a code whose cutoff
+  // really was removed must not be left disagreeing with the day SILO has just
+  // gone back to (review cycle 2 of #1483).
+  const again = await armSchedules(back.map((x) => x.id));
+  if (again.failed.length) {
+    return `Shopify would not take the change (${why}), and the old days could not be written back to the store either (${again.why}). SILO still holds them, so the two-hourly run applies the day. Try again.`;
+  }
+  return `Shopify would not take the change (${why}), so ${back.length === 1 ? 'that schedule is' : `${num(back.length)} schedules are`} still exactly as before. Try again.`;
+}
+// Pausing an affiliate switches their code off at checkout too, and resuming
+// puts it back with the window SILO holds (Blake 2026-12-02: "would need bulk
+// pausing for affiliate codes"). Reported, never hidden: a code the store
+// would not change says so, and the affiliate's own status is already saved,
+// so pressing Pause again only retries Shopify.
+async function setCodesActive(ids, on) {
+  ids = (ids || []).filter(Boolean);
+  if (!ids.length) return '';
+  const want = on ? 'resumed' : 'paused';
+  let results = [];
+  try {
+    for (const part of chunk(ids, 25)) results = results.concat((await invoke('affiliate-invite', { action: 'set_shopify_codes_active', code_ids: part, active: on }))?.results || []);
+  } catch (e) { return `Shopify was not told (${e.message}); the code is still ${on ? 'off' : 'on'} there. Press ${on ? 'Resume' : 'Pause'} again.`; }
+  // Every id gets an outcome: one missing is reported, never assumed done.
+  const answered = new Set(results.map((r) => r.code_id));
+  for (const id of ids) if (!answered.has(id)) results.push({ code_id: id, status: 'unanswered', reason: 'no answer from Shopify for one code' });
+  const n = (k) => results.filter((r) => r.status === k).length;
+  const parts = [];
+  if (n(want)) parts.push(`${num(n(want))} code(s) ${on ? 'back on' : 'off'} in Shopify.`);
+  if (n('manual')) parts.push(`${num(n('manual'))} made by hand: turn ${on ? 'it back on' : 'it off'} in Shopify yourself.`);
+  // 'ended' and 'not_live' are codes that are no longer live at all; the
+  // reload shows that, and nothing is owed on them.
+  const bad = results.find((r) => !['manual', 'ended', 'not_live', want].includes(r.status));
+  if (bad) parts.push(`${on ? 'Still off' : 'Still on'} in Shopify: ${bad.reason || bad.status}.`);
+  return parts.join(' ');
+}
+// What a pause or a resume owes Shopify, for one affiliate or for a bulk
+// selection. The affiliates' own rows are already saved when this runs, so a
+// store that cannot be reached leaves SILO right and Shopify owed, and the
+// same press puts it right. Paused: every live code off. Active: every paused
+// code back on, and any code still waiting made (turning an affiliate on
+// queues their first code with affiliate_queue_first_code -- made now, not
+// overnight).
+async function affiliateCodesFollow(ids, s) {
+  if (s === 'terminated') return '';
+  const who = ids.length === 1 ? 'Affiliate' : `${num(ids.length)} affiliates`;
+  if (s !== 'active' && s !== 'paused') return `${who} ${s}.`;
+  const codes = must(await db.from('affiliate_codes').select('id, status').eq('company_entity_id', CO).in('affiliate_id', ids).in('status', ['active', 'pending'])) || [];
+  const live = codes.filter((c) => c.status === 'active').map((c) => c.id);
+  if (s === 'paused') return `${who} paused. ${await setCodesActive(live, false)}`.trim();
+  const waiting = codes.filter((c) => c.status === 'pending').map((c) => c.id);
+  const back = await setCodesActive(live, true);
+  return `${who} active. ${back} ${waiting.length ? await makeInShopify(waiting) : ''}`.replace(/\s+/g, ' ').trim();
+}
 function shopifyCodesMessage(results) {
   const n = (k) => results.filter((r) => k.includes(r.status)).length;
   const made = n(['created', 'adopted']);
@@ -349,7 +465,7 @@ async function invoke(fn, body) {
 }
 // Prospects SILO emails an onboarding invite (affiliate-invite INVITE_SOURCES):
 // added by hand, or applied. A creator a search found is sent a link by a person.
-const INVITE_SOURCES = new Set(['manual', 'applied']);
+const INVITE_SOURCES = new Set(['manual', 'applied', 'imported']);
 // Email the signup invite. When it did not go out, the link is shown to send by hand.
 // `where` is the element beside the button that asked, so the link shows on the visible tab.
 const notEmailedCard = (rows) => card('Invite not emailed: send this link', rows.map((x) => `<p>${x.name ? `<strong>${esc(x.name)}</strong>: ` : ''}${esc(x.out.reason || x.out.email || 'not sent')}. Valid until ${fmtTime(x.out.expires_at)}.</p><div class="bcn-field af-mono af-copy">${esc(x.out.signup_url || '')}</div>`).join(''));
@@ -421,6 +537,43 @@ async function assignToProgram(id, programId, status = 'approved') {
     return made.id;
   }
 }
+// The program an import is for: the dialog's picker when there is more than
+// one, otherwise the program in view.
+function impProgram() {
+  const picked = $('impProg')?.value;
+  const id = picked || S.imp?.program || S.programId;
+  if (!id) throw new Error('Pick a program first.');
+  return id;
+}
+// Keep what is typed before a re-render replaces the box.
+function impKeepText() {
+  if (!S.imp) return;
+  const el = $('impRepText');
+  if (el) S.imp = { ...S.imp, text: el.value };
+}
+// The rows a commit sends: the ones the person just approved, as THEY were
+// read, so the server re-decides from the same list rather than trusting a
+// plan the browser could have edited.
+const impRowsFor = (rows) => rows.map((r) => ({
+  name: r.name, email: r.email, code: r.code, commission_percent: r.commission_percent,
+  platform: r.platform, handle: r.handle, profile_url: r.profile_url, note: r.note,
+}));
+// What each code in the preview has already taken in this store. Read-only
+// history (20261203030000): it is shown so a brand can see what it is not
+// paying for, and a failure to read it leaves the column empty.
+async function impHistory() {
+  const codes = [...new Set((S.imp?.rows || []).map((r) => r.code).filter(Boolean))];
+  if (!codes.length) return;
+  try {
+    const { data, error } = await db.rpc('affiliate_code_order_history', { p_codes: codes });
+    if (error) throw error;
+    const hist = {};
+    for (const row of data || []) hist[row.code] = { orders: Number(row.orders) || 0, last: row.last_order_at, first: row.first_order_at };
+    if (S.imp) { S.imp = { ...S.imp, hist }; render(); }
+  } catch (e) {
+    console.warn('[studio] code history', e?.message || e);
+  }
+}
 function download(name, text, type = 'text/csv') {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
@@ -433,7 +586,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -650,7 +803,7 @@ async function loadAllData(gen = ++loadGen) {
   const keys = ['affiliates', 'codes', 'performance', 'balances'];
   const res = await Promise.all([
     by('affiliates').order('created_at'),
-    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent').order('starts_on', { ascending: false }),
+    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_paused_at, shopify_pause_error').order('starts_on', { ascending: false }),
     by('affiliate_performance_v'),
     by('affiliate_balances_v'),
   ]);
@@ -2034,6 +2187,20 @@ function dialogSpec() {
     const x = (d.content || []).find((y) => y.id === S.contentOpen);
     if (x) return { key: `post:${x.id}:${x.state}:${x.offer_state || ''}:${x.offer_cents || ''}:${x.stats_at || ''}`, title: 'Post', body: contentOpenBody(x) };
   }
+  // Importing reps a brand already runs, with the codes they already use.
+  // Keyed by the step and by what came back, so typing in the box never
+  // redraws it from under the person.
+  if (S.imp) {
+    const title = S.imp.step === 'preview' ? 'Check the import' : S.imp.step === 'done' ? 'Imported' : 'Import reps';
+    const key = `imp:${S.imp.step}:${S.imp.seq || 0}:${S.imp.shop?.codes?.length || 0}:${S.imp.textKey || 0}:${Object.keys(S.imp.hist || {}).length}`;
+    return { key, title, body: repImportBody() };
+  }
+  // Scheduling a pause and a resume, for one person or for everyone ticked.
+  if (S.affSched?.ids?.length) {
+    const rows = S.affSched.ids.map((id) => d.affById[id]).filter(Boolean);
+    const title = rows.length === 1 ? `Schedule for ${rows[0].display_name}` : `Schedule for ${num(rows.length)} affiliates`;
+    return { key: `sched:${S.affSched.ids.join(',')}`, title, body: affSchedBody(S.affSched.ids) };
+  }
   const a = S.affTool ? d.affById[S.affTool.id] : null;
   if (a) {
     const k = S.affTool.k;
@@ -2046,7 +2213,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -3570,7 +3737,7 @@ async function withProductImages(rows) {
   // signup line, a code line and a code state stacked four deep. One chip and
   // one mono sub-line now carry the same facts; the buttons that were mixed in
   // there live on the row and in its menu.
-function affStuck(a) {
+function affStuckBase(a) {
   const d = S.d;
   const codesOf = (x) => d.codes.filter((c) => c.affiliate_id === x.id);
   const from = d.prospectById[a.from_prospect_id];
@@ -3579,6 +3746,16 @@ function affStuck(a) {
     const waiting = codesOf(a).filter((c) => c.status === 'pending');
     const code = liveCodeOf(a.id);
     if (a.status === 'terminated') return { sub: a.terms_accepted_at ? 'ended' : 'ended before signing up' };
+    // A pause or resume SILO made but Shopify would not take. SILO is already
+    // right; the store is owed, so the row says which code and offers the
+    // same press again (nothing else is changed by repeating it).
+    const owed = codesOf(a).find((c) => c.status === 'active' && c.shopify_pause_error);
+    if (owed && (a.status === 'paused' || a.status === 'active')) {
+      const off = a.status === 'paused';
+      return { sub: `${off ? 'paused' : 'active'} · ${owed.code} still ${off ? 'on' : 'off'} in Shopify: ${owed.shopify_pause_error}`, bad: true,
+        act: MANAGE ? btn(off ? 'Retry pause' : 'Retry resume', 'affiliate-status', { id: a.id, s: a.status }, 'primary') : '' };
+    }
+    if (a.status === 'paused' && codesOf(a).some((c) => c.shopify_paused_at)) return { sub: 'paused · code off in Shopify' };
     if (!a.terms_accepted_at) {
       if (invite && invite.status !== 'sent') return { sub: `invite not delivered · ${invite.reason || invite.to_email || ''}`, bad: true, from, act: canInvite ? btn('Resend', 'invite-send', { id: from.id }, 'primary') : '' };
       // The link went out: the next step is the rep's, not ours, so the row
@@ -3624,6 +3801,135 @@ function affRowActions(a) {
   if (!first && !rest) return '';
   return `<div class="af-rowacts">${first}${menu}</div>`;
 }
+// A pause or resume the brand scheduled for a later day (20261203000000.
+// Blake 2026-12-02: "will need scheduled, can't be 'day of' type shit"). The
+// dates are already in Shopify, which switches the code at midnight on the
+// day; the two-hourly run is what catches SILO's own status up. Until then the
+// row says it is coming, because a date nobody can see is a date nobody
+// trusts.
+// The days each of these affiliates has set right now, as the page last read
+// them -- which is what Shopify was armed from.
+const schedNow = (ids) => ids.map((id) => {
+  const a = S.d.affById?.[id] || {};
+  return { id, pause_on: a.pause_on || null, resume_on: a.resume_on || null };
+});
+function affSchedLine(a) {
+  // Ended is the end: a date left on an ended row is inert, and reading
+  // "ended \u00b7 pauses Dec 20" would say otherwise.
+  if (a.status === 'terminated') return '';
+  const parts = [];
+  if (a.pause_on) parts.push(`pauses ${fmtDate(a.pause_on)}`);
+  if (a.resume_on) parts.push(`resumes ${fmtDate(a.resume_on)}`);
+  return parts.join(', ');
+}
+// ── Importing reps a brand already runs ──────────────────────────────────
+// A brand arriving on SILO has reps whose discount codes are LIVE and earning
+// today (Blake 2026-12-02). The whole job is to take those people and those
+// codes over without touching the codes: SILO stores Shopify's discount id
+// and drives the code by that, so pausing, scheduling and ending all work and
+// nothing is recreated, renamed or re-rated. Commission starts on the import
+// day -- the orders a code took before that are SHOWN and never paid, which
+// is Blake's rule ("all prior commissions to be paid out prior to migration").
+//
+// One dialog, three steps: the list, the preview SILO computed, the outcome.
+// The preview is the server's own plan, not a guess drawn here, so what is
+// approved is exactly what runs.
+const IMP_MAX = 50;
+const IMP_PLAN_PILL = { add: ['Add', 'pos'], link: ['Add code', 'accent'], skip: ['Skip', ''], failed: ['Failed', 'neg'] };
+function repImportBody() {
+  const imp = S.imp || {};
+  if (imp.step === 'preview' || imp.step === 'done') return repImportRows(imp);
+  const sh = imp.shop;
+  const picker = !sh ? '' : sh.status !== 'ok'
+    ? `<div class="bcn-status bcn-status--warn">${esc(sh.reason || 'Shopify could not be read.')}</div>`
+    : `<div class="af-impshop">${sh.codes.length ? `<div class="af-scroll"><table class="bcn-table"><thead><tr><th></th><th>Code</th><th>What it is</th><th>In Shopify</th></tr></thead><tbody>${
+      sh.codes.map((c) => `<tr><td>${c.taken_by ? '' : `<input type="checkbox" class="af-impcode" value="${esc(c.code)}" data-name="${esc(impNameOf(c))}" />`}</td>
+        <td><span class="af-mono">${esc(c.code)}</span></td>
+        <td>${esc(impKindOf(c))}</td>
+        <td>${c.taken_by ? `<span class="af-muted">already ${esc(c.taken_by)}'s in SILO</span>` : `${esc(String(c.shopify_status || '').toLowerCase() || 'unknown')}${c.many_codes ? ' · one of several codes' : ''}`}</td></tr>`).join('')
+      }</tbody></table></div>${btn('Add ticked to the list', 'rep-import-pick', {}, 'primary')}${sh.next ? btn('Load more', 'rep-import-shopify', { after: sh.next }) : ''}`
+      : empty('This store has no discount codes SILO can see.')}</div>`;
+  const multiProg = S.programs.length > 1;
+  return `<p class="af-muted">One rep per line: name, email, and the discount code they already use. SILO takes a live code over exactly as it is in Shopify -- it never recreates, renames or re-rates one. Commission starts today; orders the code took before that are shown but never paid.</p>
+    ${multiProg ? field('Program', `<select class="bcn-field" id="impProg">${S.programs.filter((x) => x.status !== 'closed').map((x) => `<option value="${esc(x.id)}"${x.id === (imp.program || S.programId) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`) : ''}
+    <textarea class="bcn-field" id="impRepText" rows="7" placeholder="Pat Trails, pat@pattrails.com, PAT10&#10;Jo Rivers, jo@rivers.co, JO15, 15">${esc(imp.text || '')}</textarea>
+    <div class="af-row" style="margin-top:10px;flex-wrap:wrap;">
+      <input class="bcn-field" type="file" id="impRepFile" accept=".csv,text/csv,.txt" />
+      ${btn('Download template', 'rep-import-template', {}, 'ghost')}
+      ${btn('Match from Shopify', 'rep-import-shopify', {}, 'ghost')}
+    </div>
+    ${picker}
+    ${dlgFoot(btn('Preview', 'rep-import-preview', {}, 'primary'), btn('Close', 'dialog-close'))}`;
+}
+// The name to offer for a code picked out of Shopify: what the brand called
+// the discount, with SILO's own prefix taken off, never the code text dressed
+// up as a person.
+function impNameOf(c) {
+  const t = String(c.title || '').replace(/^Affiliate:\s*/i, '').trim();
+  return t && t.toUpperCase() !== String(c.code || '').toUpperCase() ? t : '';
+}
+function impKindOf(c) {
+  if (c.basic) return c.discount_percent ? `${c.discount_percent}% off` : 'discount code';
+  return ({ DiscountCodeBxgy: 'buy X get Y', DiscountCodeFreeShipping: 'free shipping', DiscountCodeApp: 'from another app' })[c.kind] || 'discount';
+}
+function repImportRows(imp) {
+  const rows = imp.rows || [];
+  const done = imp.step === 'done';
+  const adds = rows.filter((r) => r.plan === 'add').length;
+  const links = rows.filter((r) => r.plan === 'link').length;
+  const skips = rows.filter((r) => r.plan === 'skip').length;
+  const failed = rows.filter((r) => r.plan === 'failed').length;
+  const toInvite = done ? rows.filter((r) => r.prospect_id && r.wrote && r.wrote !== 'nothing') : [];
+  const hist = imp.hist || {};
+  const line = (r) => {
+    const [label, tone] = IMP_PLAN_PILL[r.plan] || ['Skip', ''];
+    const h = r.code ? hist[r.code] : null;
+    return `<tr><td>${esc(r.name || '')}<div class="af-muted">${esc(r.email || '')}</div></td>
+      <td>${r.code ? `<span class="af-mono">${esc(r.code)}</span>${r.code_plan === 'adopt' ? ` ${pill('taken over', 'pos')}` : r.code_plan === 'tracked' ? ` ${pill('tracked only', 'warn')}` : ''}` : '<span class="af-muted">none</span>'}</td>
+      <td>${done ? esc(r.wrote === 'nothing' ? 'nothing' : r.wrote) : pill(label, tone)}</td>
+      <td class="af-muted">${esc(r.reason || (done ? '' : label === 'Add' ? 'new rep' : ''))}</td>
+      <td class="af-num">${h && h.orders ? `${num(h.orders)}${h.last ? `<div class="af-muted">to ${fmtDate(h.last)}</div>` : ''}` : '<span class="af-muted">—</span>'}</td></tr>`;
+  };
+  const warn = [];
+  if (!done && imp.store?.status && imp.store.status !== 'ok') warn.push(`Shopify could not be read, so no code was taken over: ${imp.store.reason || imp.store.status}.`);
+  if (!done && imp.store?.status === 'ok' && !imp.store.can_pause && rows.some((r) => r.code_plan === 'adopt')) {
+    warn.push('SILO can see these codes but cannot switch them off yet. Reconnect Shopify in Integrations to pause and end codes from SILO.');
+  }
+  return `<p class="af-muted">${done
+    ? `${num(rows.filter((r) => r.wrote && r.wrote !== 'nothing').length)} imported. Nobody has been emailed yet.`
+    : `${num(adds)} to add, ${num(links)} to get a code, ${num(skips)} skipped. Commission starts ${fmtDate(imp.startsOn)} -- earlier orders are shown below and never paid.`}</p>
+    ${warn.map((w) => `<div class="bcn-status bcn-status--warn">${esc(w)}</div>`).join('')}
+    ${failed ? `<div class="bcn-status bcn-status--neg">${num(failed)} could not be written. Fix the reason and import those again.</div>` : ''}
+    <div class="af-scroll"><table class="bcn-table"><thead><tr><th>Rep</th><th>Code</th><th>${done ? 'Written' : 'What happens'}</th><th>Why</th><th class="af-num">Past orders</th></tr></thead>
+      <tbody>${rows.map(line).join('')}</tbody></table></div>
+    ${dlgFoot(
+      done ? (toInvite.length ? btn(`Send invites to ${num(toInvite.length)}`, 'rep-import-invite', {}, 'primary') : '') : btn(`Import ${num(adds + links)}`, 'rep-import-commit', {}, 'primary', { disabled: !(adds + links) }),
+      done ? '' : btn('Back', 'rep-import-back'),
+      btn('Close', 'dialog-close'))}`;
+}
+
+// Two days, in the company's own calendar. Set here once and written straight
+// into Shopify, so nobody has to be at a keyboard on the day and the day
+// itself is exact (armSchedules). The same dialog
+// serves one row and a whole selection -- one control, as everywhere else in
+// Studio -- and an empty box means "nothing scheduled on that side", which is
+// also how a schedule is cancelled.
+function affSchedBody(ids) {
+  const rows = ids.map((id) => S.d.affById[id]).filter(Boolean);
+  const one = rows.length === 1 ? rows[0] : null;
+  const anySet = rows.some((a) => a.pause_on || a.resume_on);
+  const paused = rows.filter((a) => a.status === 'paused').length;
+  return `<div class="af-row">${field('Pause on', input('schedPause', `type="date" min="${esc(today())}" value="${esc(one?.pause_on || '')}"`))}${field('Resume on', input('schedResume', `type="date" min="${esc(today())}" value="${esc(one?.resume_on || '')}"`))}</div>
+    <div class="af-muted">Their codes go off at midnight on the pause day and back on at midnight on the resume day, in your timezone. SILO sets those dates in Shopify when you save, so the day is exact. An empty box means nothing scheduled on that side.${paused ? ` ${num(paused)} of these ${paused === 1 ? 'is' : 'are'} already paused: a pause day does nothing for ${paused === 1 ? 'them' : 'those'}.` : ''}</div>
+    ${dlgFoot(`${btn('Save', 'aff-schedule-save', {}, 'primary')}${anySet ? btn('Cancel schedule', 'aff-schedule-clear', {}, 'surface') : ''}${btn('Close', 'dialog-close')}`)}`;
+}
+// Where this person is, plus anything scheduled. One wrapper, so every view
+// that draws the line gets the schedule without repeating the test.
+function affStuck(a) {
+  const st = affStuckBase(a);
+  const sched = affSchedLine(a);
+  return sched ? { ...st, sub: `${st.sub} \u00b7 ${sched}` } : st;
+}
 // The one line under the chip: where this person is, in words.
 const affStuckLine = (a) => affStuck(a).sub;
 
@@ -3655,6 +3961,7 @@ function affActions(a, addProgram = true) {
     if (addProgram && ['active', 'paused'].includes(a.status) && S.programs.some((x) => x.id !== a.program_id && x.status === 'active')) b.push(btn('Add to program', 'aff-tool', { id: a.id, k: 'program' }));
     if (a.status === 'active') b.push(btn('Pause', 'affiliate-status', { id: a.id, s: 'paused' }));
     if (a.status === 'paused') b.push(btn('Resume', 'affiliate-status', { id: a.id, s: 'active' }));
+    if (['active', 'paused'].includes(a.status)) b.push(btn(a.pause_on || a.resume_on ? 'Change schedule' : 'Schedule pause', 'aff-schedule', { id: a.id }));
     if (a.status !== 'terminated') b.push(btn('End', 'affiliate-status', { id: a.id, s: 'terminated' }, 'danger', { confirm: true }));
     return `<div class="af-actions">${b.join('')}</div>`;
   }
@@ -3677,7 +3984,9 @@ function affSteps(a, inMenu = false) {
     const code = liveCodeOf(a.id);
     const all = codesOf(a);
     const waiting = all.filter((c) => c.status === 'pending');
+    const offNow = code ? all.find((c) => c.code === code && c.shopify_paused_at) : null;
     const step2 = a.status === 'terminated' ? ''
+      : offNow ? `${pill(`Code ${code} paused`, 'warn')} <span class="af-muted">off in Shopify while this affiliate is paused</span>`
       : code ? `${pill(`Code ${code} live`, 'pos')} <span class="af-muted">${all.find((c) => c.code === code)?.verified_at ? 'used on an order' : 'not used on an order yet'}</span>`
       : waiting.length ? `${pill(`Code ${waiting[0].code} not in Shopify yet`, 'neg')}${MANAGE ? btn('Retry code', 'code-make', { id: waiting[0].id }) : ''}`
       : a.terms_accepted_at ? `${pill('No code', 'accent')}${MANAGE ? btn('Add code', 'aff-tool', { id: a.id, k: 'code' }) : ''}` : '';
@@ -3702,15 +4011,16 @@ function renderAffiliates() {
     const linkRows = [store && code ? affiliateLink(store, code, '/') : null, ...linksOf(a).map((l) => (store && code ? storeLinkFor(store, code, l.destination_url) : null) || linkUrl(l) || l.destination_url)].filter(Boolean);
     return linkRows.length ? `<div class="af-row">${btn('Copy link', 'copy-text', { t: linkRows[0] }, 'surface')}${linkRows.length > 1 ? `<span class="af-muted">+${num(linkRows.length - 1)} more in their portal</span>` : ''}</div>` : '';
   };
-  const codesHtmlOf = (a) => codesOf(a).map((c) => `<span class="af-code-pill" title="${esc(fmtDate(c.starts_on))} → ${c.ends_on ? esc(fmtDate(c.ends_on)) : 'open'}">${esc(c.code)}${c.status === 'pending' ? ' · waiting' : c.verified_at ? '' : ' · new'}</span>`).join('') || '<span class="af-muted">No codes</span>';
+  const codesHtmlOf = (a) => codesOf(a).map((c) => `<span class="af-code-pill" title="${esc(fmtDate(c.starts_on))} → ${c.ends_on ? esc(fmtDate(c.ends_on)) : 'open'}">${esc(c.code)}${c.status === 'pending' ? ' · waiting' : c.shopify_paused_at ? ' · paused' : c.verified_at ? '' : ' · new'}</span>`).join('') || '<span class="af-muted">No codes</span>';
   const termsOf = (a) => (a.terms_version_accepted ? `Terms v${a.terms_version_accepted}${a.terms_version_accepted < (progOf(a)?.terms_version ?? 0) ? ' · update pending' : ''}` : 'Terms not accepted');
   const affiliateRow = (a) => {
     const terms = termsOf(a);
     const steps = stepsOf(a);
     const codesHtml = codesHtmlOf(a);
     const linksBlock = linksBlockOf(a);
-    return `<article class="af-item af-item--tile af-item--catalog" role="listitem">
+    return `<article class="af-item af-item--tile af-item--catalog${S.affSel.has(a.id) ? ' is-selected' : ''}" role="listitem">
       <header class="af-catalog-head">
+        ${affPick(a)}
         <div class="af-catalog-thumb">${photoAvatar({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}</div>
         <div class="af-catalog-title">
           <div class="af-catalog-name">${esc(a.display_name)}</div>
@@ -3738,7 +4048,7 @@ function renderAffiliates() {
   const shownP = (showEnded ? endedP : currentP).map((x) => ({ ...x, all: x.rows, rows: showEnded ? x.rows : x.rows.filter((a) => a.status !== 'terminated') }));
   const ended = d.affiliates.filter((a) => a.status === 'terminated');
   const affShown = shownP.flatMap((x) => x.rows);
-  const membership = (a, addProgram) => `<div class="af-allprog"><div class="af-allprog-row"><div class="af-allprog-name">${esc(progName(a.program_id))}<div class="af-muted">${esc(effRate(a))} · ${esc(termsOf(a))}</div></div>${affPill(a)}</div>
+  const membership = (a, addProgram) => `<div class="af-allprog${S.affSel.has(a.id) ? ' is-selected' : ''}"><div class="af-allprog-row">${affPick(a)}<div class="af-allprog-name">${esc(progName(a.program_id))}<div class="af-muted">${esc(effRate(a))} · ${esc(termsOf(a))}</div></div>${affPill(a)}</div>
       <div class="af-sub">${esc(affStuckLine(a))}</div><div class="af-codes">${codesHtmlOf(a)}</div>${linksBlockOf(a) ? `<div class="af-catalog-links">${linksBlockOf(a)}</div>` : ''}${affRowActions(a)}</div>`;
   const personCard = (x) => {
     const a = x.rows[0];
@@ -3758,15 +4068,40 @@ function renderAffiliates() {
       ${x.rows.map((r) => membership(r, r.id === addOn)).join('')}
     </article>`;
   };
+  // Ticking people to pause or resume several at once (Blake 2026-12-02:
+  // "would need bulk pausing"). One list, one bulk bar, the Studio's existing
+  // pattern. A tick is on a MEMBERSHIP row, because status is per program.
+  // Ticks on rows that left the view are dropped, so a filter or a search
+  // never acts on someone off screen.
+  // Only what the search left on screen can be ticked, and a tick on a row
+  // the search removed is dropped -- the bulk bar must never act on somebody
+  // nobody can see. These are the same words both views draw the row from, so
+  // a row counted here is a row drawn.
+  const affText = (a) => `${a.display_name || ''} ${a.contact_email || ''} ${codesOf(a).map((c) => c.code).join(' ')}`;
+  const affVisible = findWords().length ? affShown.filter((a) => textHits(plainText(affText(a)))) : affShown;
+  const shownIds = new Set(affVisible.map((a) => a.id));
+  S.affViewIds = affVisible.map((a) => a.id);
+  for (const id of [...S.affSel]) if (!shownIds.has(id)) S.affSel.delete(id);
+  const picked = affVisible.filter((a) => S.affSel.has(a.id));
+  const canPause = picked.filter((a) => a.status === 'active').length;
+  const canResume = picked.filter((a) => a.status === 'paused').length;
+  const affPick = (a) => (MANAGE ? `<input type="checkbox" class="af-pick" data-act="aff-pick" data-id="${esc(a.id)}" aria-label="Select ${esc(a.display_name || 'affiliate')}"${S.affSel.has(a.id) ? ' checked' : ''} />` : '');
+  const allPicked = !!affVisible.length && affVisible.every((a) => S.affSel.has(a.id));
+  const affBulk = MANAGE && S.affSel.size
+    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${canPause || canResume ? btn('Schedule\u2026', 'aff-schedule') : ''}${btn('Clear', 'aff-select-none')}`
+    : '';
   const affChips = endedP.length ? [['current', 'Current', currentP.length], ['ended', 'Ended', endedP.length]].map(([f, label, n]) => `<button type="button" class="bcn-btn af-filter-chip${f === (S.affFilter === 'ended' ? 'ended' : 'current') ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="aff-filter" data-f="${f}">${label} <span class="af-mono">${num(n)}</span></button>`).join('') : '';
   const affEmpty = S.affFilter === 'ended' ? 'No ended affiliates.' : endedP.length ? 'No current affiliates. Ended ones are under Ended.' : 'No affiliates yet. They appear here when someone you invite opens their signup link.';
+  // The control row shows even with nobody in the program yet, because an
+  // empty program is exactly when a brand needs to bring its reps in.
   $('affiliatesBody').innerHTML = [
-    surface('Affiliates', `${d.affiliates.length ? `<div class="af-ctl">${affChips}<span class="af-ctl-gap"></span>${viewToggle()}</div>` : ''}${S.view === 'list'
+    surface('Affiliates', `${d.affiliates.length || MANAGE ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${MANAGE ? btn('Import reps\u2026', 'rep-import-open', {}, 'surface', { title: 'Bring reps you already work with into SILO, with the discount codes they already use' }) : ''}${viewToggle()}</div>` : ''}${S.view === 'list'
       ? table([
+        ...(MANAGE ? [{ h: '', f: affPick }] : []),
         { left: true, h: 'Affiliate', f: (a) => `<div class="af-list-who">${listThumb({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}<div>${esc(a.display_name)}<div class="af-muted">${esc(a.contact_email)}</div></div></div>` },
         ...(multiProg ? [{ left: true, h: 'Program', f: (a) => esc(progName(a.program_id)) }] : []),
         { left: true, h: 'Status', f: (a) => affSignal(a) },
-        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}</span>`).join('') || '<span class="af-muted">None</span>' },
+        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}</span>`).join('') || '<span class="af-muted">None</span>' },
         { h: 'Links', num: true, f: (a) => num(linksOf(a).length) },
         { h: '', f: (a) => affRowActions(a) },
       ], affShown, affEmpty)
@@ -3784,7 +4119,7 @@ function renderAffiliates() {
         { left: true, h: 'Made by', f: (c) => (c.status === 'pending' ? `${pill('waiting for Shopify', 'warn')} <span class="af-sub">${esc(Number(c.discount_percent))}% off</span>` : c.shopify_created_via_app ? `Shopify via ${esc(c.shopify_created_via_app)}` : 'You made it') },
         { left: true, h: 'Window', f: (c) => `<span class="af-sub">${fmtDate(c.starts_on)} → ${c.ends_on ? fmtDate(c.ends_on) : 'open'}</span>` },
         { left: true, h: 'Seen', f: (c) => (c.verified_at ? `<span class="af-sub">${fmtDate(c.verified_at)}</span>` : '<span class="af-muted">never</span>') },
-        { h: '', f: (c) => `<div class="af-rowacts">${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
+        { h: '', f: (c) => `<div class="af-rowacts">${c.status === 'active' && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
           : c.status === 'pending' ? `${btn('Make in Shopify', 'code-make', { id: c.id }, 'primary')}${btn('Cancel', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.shopify_ended_at ? pill('off in Shopify')
           : c.shopify_discount_id && MANAGE ? `${pill('retired')}${btn('Turn off in Shopify', 'code-end', { id: c.id }, 'surface')}${c.shopify_end_error ? `<span class="af-muted">${esc(c.shopify_end_error)}</span>` : ''}`
@@ -5675,6 +6010,160 @@ const A = {
       : `<p>Not emailed (${esc(out.reason || out.email)}). Send this to them yourself; it opens ${esc(co?.title || 'this brand')} only. Valid until ${fmtTime(out.expires_at)}.</p><div class="bcn-field af-mono af-copy">${esc(out.portal_url || '')}</div>`) };
     return out.email === 'sent' ? 'Portal link emailed.' : 'Portal link created.';
   },
+  'aff-pick': ({ id }) => { if (S.affSel.has(id)) S.affSel.delete(id); else S.affSel.add(id); render(); return null; },
+  'aff-select-none': () => { S.affSel.clear(); render(); return null; },
+  'aff-select-all': () => {
+    const ids = S.affViewIds || [];
+    if (ids.every((x) => S.affSel.has(x))) S.affSel.clear(); else for (const x of ids) S.affSel.add(x);
+    render(); return null;
+  },
+  // Pause or resume everyone ticked, in one press (Blake 2026-12-02). The
+  // affiliates MOVE FIRST, in one statement, and only then is Shopify told --
+  // the same order as ending one, and for the same reason: a store that
+  // cannot be reached leaves SILO right and the codes owed, and the button is
+  // still there to press again. Someone already in the state asked for is
+  // left out rather than written over, so the count says what really moved.
+  'aff-bulk-status': async ({ s }) => {
+    const from = s === 'paused' ? 'active' : 'paused';
+    const ids = (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && a.status === from).map((a) => a.id);
+    if (!ids.length) return `Nobody ticked is ${from}.`;
+    await updateRows('affiliates', { status: s, changed_by: me.id }, { id: ids });
+    S.affSel.clear();
+    return affiliateCodesFollow(ids, s);
+  },
+  // ── Rep import ─────────────────────────────────────────────────────────
+  'rep-import-open': () => {
+    S.imp = { step: 'list', text: '', program: S.programId, hist: {}, textKey: 0 };
+    S.moreAffiliate = null;
+    render();
+    return null;
+  },
+  'rep-import-template': () => {
+    download('affiliate-rep-import-template.csv', toCsv(...REP_IMPORT_TEMPLATE));
+    return null;
+  },
+  'rep-import-back': () => {
+    S.imp = { ...(S.imp || {}), step: 'list', rows: null, store: null };
+    render();
+    return null;
+  },
+  // The store's own discount codes, so a brand can tick the ones that belong
+  // to a rep instead of typing codes it already has. Read only.
+  'rep-import-shopify': async ({ after }) => {
+    const imp = S.imp || {};
+    impKeepText();
+    const program = impProgram();
+    const out = await invoke('affiliate-invite', { action: 'list_shopify_codes', program_id: program, after: after || null });
+    const prev = after && imp.shop?.codes ? imp.shop.codes : [];
+    S.imp = { ...S.imp, program, shop: { ...out, codes: [...prev, ...(out.codes || [])] } };
+    render();
+    return null;
+  },
+  'rep-import-pick': () => {
+    const picked = [...document.querySelectorAll('.af-impcode:checked')];
+    if (!picked.length) throw new Error('Tick a code first.');
+    impKeepText();
+    // Name and code only: the address is the one thing SILO cannot know from
+    // a discount, and the preview says so for every line left without one.
+    const lines = picked.map((el) => `${el.dataset.name || ''},,${el.value}`);
+    const text = `${(S.imp.text || '').replace(/\s*$/, '')}${S.imp.text ? '\n' : ''}${lines.join('\n')}`;
+    S.imp = { ...S.imp, text, textKey: (S.imp.textKey || 0) + 1 };
+    render();
+    return null;
+  },
+  'rep-import-preview': async () => {
+    const imp = S.imp || {};
+    const program = impProgram();
+    let text = ($('impRepText')?.value || '').trim();
+    const file = $('impRepFile')?.files?.[0];
+    if (!text && file) {
+      if (file.size > 2_000_000) throw new Error('That file is too large for a rep list. Split it up.');
+      text = (await file.text()).trim();
+    }
+    if (!text) throw new Error('Paste your reps, or choose a file.');
+    const parsed = parseRepImport(text);
+    if (!parsed.rows.length) throw new Error('No reps could be read from that.');
+    if (parsed.rows.length > IMP_MAX) throw new Error(`${num(parsed.rows.length)} reps at once is too many. Do up to ${IMP_MAX} at a time.`);
+    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'preview', program_id: program, rows: parsed.rows });
+    S.imp = { ...imp, step: 'preview', seq: (imp.seq || 0) + 1, text, program, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on, hist: {} };
+    render();
+    // What each code has already taken, so a brand sees the history it is NOT
+    // paying for. Separate from the preview on purpose: it is information,
+    // and a slow or missing answer must not stop the import.
+    await impHistory();
+    return null;
+  },
+  'rep-import-commit': async () => {
+    const imp = S.imp || {};
+    if (!imp.rows?.length) throw new Error('Nothing to import.');
+    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'commit', program_id: imp.program || S.programId, rows: impRowsFor(imp.rows) });
+    S.imp = { ...imp, step: 'done', seq: (imp.seq || 0) + 1, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on };
+    const wrote = (out.rows || []).filter((r) => r.wrote && r.wrote !== 'nothing').length;
+    const failed = (out.rows || []).filter((r) => r.plan === 'failed' || r.code_wrote === 'failed').length;
+    return `${num(wrote)} imported${failed ? `, ${num(failed)} with a problem` : ''}. Nobody has been emailed yet.`;
+  },
+  // Their invite, through the one path every other invite takes: the prospect
+  // row the import made, so suppression, the log and the resend button all
+  // behave exactly as they do for a person added by hand.
+  'rep-import-invite': async () => {
+    const rows = (S.imp?.rows || []).filter((r) => r.prospect_id && r.wrote && r.wrote !== 'nothing');
+    if (!rows.length) throw new Error('Nobody to invite.');
+    let sent = 0; const unsent = [];
+    for (const r of rows) {
+      try {
+        const out = await invoke('affiliate-invite', { action: 'signup_link', prospect_id: r.prospect_id, email: true });
+        if (out.emailed) sent += 1; else unsent.push(`${r.email}: ${out.reason || out.email || 'not sent'}`);
+      } catch (e) { unsent.push(`${r.email}: ${friendly(e)}`); }
+    }
+    S.imp = null;
+    return `${num(sent)} invite${sent === 1 ? '' : 's'} sent${unsent.length ? `. Not sent: ${unsent.slice(0, 3).join('; ')}${unsent.length > 3 ? ` and ${num(unsent.length - 3)} more` : ''}` : '.'}`;
+  },
+  // Scheduling, for one row or for the selection. Nothing is switched now:
+  // the two dates are saved, and then written into Shopify as the code's own
+  // window, which is what makes the day exact (armSchedules). Opening it from the More menu replaces that menu.
+  'aff-schedule': ({ id }) => {
+    const ids = id ? [id] : (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && ['active', 'paused'].includes(a.status)).map((a) => a.id);
+    if (!ids.length) throw new Error('Tick somebody who is active or paused.');
+    S.affSched = { ids };
+    S.moreAffiliate = null;
+    render();
+    return null;
+  },
+  'aff-schedule-save': async () => {
+    const ids = S.affSched?.ids || [];
+    if (!ids.length) throw new Error('Nobody is selected.');
+    const pause = val('schedPause') || null;
+    const resume = val('schedResume') || null;
+    const t = today();
+    // A day already gone would fire on the very next run, which is not what
+    // anyone picking a date means. The database refuses a backwards window
+    // too; this says it in words first.
+    if (pause && pause < t) throw new Error('Pick today or a later day to pause on.');
+    if (resume && resume < t) throw new Error('Pick today or a later day to resume on.');
+    if (pause && resume && resume <= pause) throw new Error('The resume day has to be after the pause day.');
+    // What is armed in the store right now, before anything is written: a
+    // change the store will not take has to be able to go back (saveSchedule).
+    const prev = schedNow(ids);
+    S.affSched = null;
+    S.affSel.clear();
+    // The days are saved; now the store, so the day itself is exact. Emptying
+    // both boxes is how a schedule is cancelled, and that has to reach Shopify
+    // too -- a pause already written there would otherwise still happen.
+    const armed = await saveSchedule(ids, { pause_on: pause, resume_on: resume }, prev);
+    const who = ids.length === 1 ? 'Scheduled' : `Scheduled for ${num(ids.length)} affiliates`;
+    if (!pause && !resume) return `${ids.length === 1 ? 'Schedule' : `Schedule for ${num(ids.length)} affiliates`} cancelled.${armed ? ` ${armed}` : ''}`;
+    return `${who}: ${[pause ? `pause ${fmtDate(pause)}` : '', resume ? `resume ${fmtDate(resume)}` : ''].filter(Boolean).join(', ')}.${armed ? ` ${armed}` : ''}`;
+  },
+  'aff-schedule-clear': async () => {
+    const ids = S.affSched?.ids || [];
+    if (!ids.length) throw new Error('Nobody is selected.');
+    const prev = schedNow(ids);
+    S.affSched = null;
+    S.affSel.clear();
+    const armed = await saveSchedule(ids, { pause_on: null, resume_on: null }, prev);
+    const said = ids.length === 1 ? 'Schedule cancelled.' : `Schedule cancelled for ${num(ids.length)} affiliates.`;
+    return armed ? `${said} ${armed}` : said;
+  },
   'affiliate-status': async ({ id, s }) => {
     if (s === 'terminated') {
       // Ending someone ends their codes, here and at checkout. Pausing does
@@ -5707,11 +6196,7 @@ const A = {
       return `Affiliate ended${live.length ? ` and ${num(live.length)} code(s) retired` : ''}. ${ended}`.trim();
     }
     await updateRows('affiliates', { status: s, changed_by: me.id }, { id });
-    if (s !== 'active') return `Affiliate ${s}.`;
-    // Turning an affiliate on queues their first code in the database
-    // (affiliate_queue_first_code); make it in Shopify now, not overnight.
-    const { data: waiting } = await db.from('affiliate_codes').select('id').eq('company_entity_id', CO).eq('affiliate_id', id).eq('status', 'pending');
-    return waiting?.length ? `Affiliate active. ${await makeInShopify(waiting.map((r) => r.id))}` : 'Affiliate active.';
+    return `${await affiliateCodesFollow([id], s)}`.trim() || `Affiliate ${s}.`;
   },
   'code-add': async () => {
     if (!val('cAff') || !val('cCode')) throw new Error('Pick an affiliate and type the code.');

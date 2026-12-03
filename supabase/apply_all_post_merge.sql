@@ -20090,4 +20090,30 @@ $c$select (select count(*) from v_po_header_summary
 -- CREATE TRIGGER is where EXECUTE is checked, so revoking does not disturb
 -- the live triggers.
 \i migrations/20261202003000_notification_bell_trigger_grants.sql
+-- 20261202190000: a failed scheduled send retries instead of forfeiting the
+-- slot its claim advanced, and shopify_orders gains the tag index a
+-- tag-filtered report needs to stay inside the 8s `authenticated` allows.
+\i migrations/20261202190000_report_email_retry_and_tag_index.sql
+-- 20261203010000: a PO email carries the people who are always copied on one
+-- (the factory's standing list, the list on the email), and the send record
+-- keeps every address it went to. Column additions plus a replace of the
+-- draft, claim and record functions; nothing is turned on by applying it.
+\i migrations/20261203010000_po_email_cc_and_recipients.sql
+-- 20261203020000: po_email_clean_cc off the integration role's EXECUTE list,
+-- which is the developer API's surface (the definer functions that use it do
+-- not need the caller to hold it).
+\i migrations/20261203020000_po_email_clean_cc_not_integration_surface.sql
+-- 20261202230000: pausing an affiliate turns their Shopify code off too, and
+-- resuming puts it back with the window SILO holds; these two columns are how
+-- "off because paused" is told apart from "off because ended".
+\i migrations/20261202230000_affiliate_codes_shopify_pause.sql
+-- 20261203000000: the DAYS a brand schedules a pause and a resume for, applied
+-- in the company's own timezone by the two-hourly Affiliate code schedules run.
+\i migrations/20261203000000_affiliates_pause_schedule.sql
+-- 20261203030000: importing reps a brand already runs, with the codes those
+-- reps already use. Adds affiliate_codes.adopted_at (a code SILO took over
+-- rather than made), affiliates.imported_at, the 'imported' prospect source
+-- with its one-per-email index, and affiliate_code_order_history() -- what a
+-- code already took, shown and never paid.
+\i migrations/20261203030000_affiliate_rep_import.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

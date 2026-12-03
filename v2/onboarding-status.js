@@ -352,23 +352,86 @@
     { key: 'meta_ads', label: 'Meta Ads', why: 'Facebook and Instagram spend, beside the sales it produced.' },
     { key: 'google_ads', label: 'Google Ads', why: 'Search and Shopping spend, beside the sales it produced.' },
     { key: 'tiktok_ads', label: 'TikTok Ads', why: 'TikTok spend, beside the sales it produced.' },
-    { key: 'klaviyo', label: 'Klaviyo', why: 'Email and SMS performance, and the audiences behind it.' },
+    { key: 'klaviyo', label: 'Klaviyo', why: 'Email and SMS performance, and the audiences behind it.', guide: 'klaviyo' },
     { key: 'ga4', label: 'Google Analytics', why: 'Sessions and behaviour before the order.' },
     { key: 'search_console', label: 'Search Console', why: 'What people searched to reach the site.' },
   ];
 
   /* The connect step, one app at a time. Shopify first because every sales
-   * number depends on it; the rest in the order a store usually adds them.
-   * `how` is the one sentence of what the person will actually do -- the real
-   * instructions live on Integrations, and are not copied here where they
-   * would quietly go stale. */
+   * number depends on it; the rest in the order a store usually adds them;
+   * PayPal last, because it only matters once there are affiliates to pay.
+   *
+   * `how` is the one sentence of what the person will actually do. `guide` is
+   * the key of the SAME step-by-step drawer Integrations opens
+   * (v2/integration-guides.js), so the instructions exist once: an app that
+   * needs work on the other side first -- create an app, copy a Client ID and
+   * secret -- is walked through there rather than in a paraphrase here that
+   * would quietly go stale. `url` is where that app is actually connected,
+   * which is not Integrations for all of them. */
   var APP_STEPS = [{
     key: 'shopify', label: 'Shopify',
     why: 'Your orders, products and customers. Every sales number in SILO is built on this one.',
-    how: 'You create a small read-only app in Shopify\u2019s Dev Dashboard and paste its Client ID and secret into SILO. Integrations has the step-by-step guide, and SILO checks the keys with Shopify before saving anything.',
+    how: 'You create a small app in Shopify\u2019s Dev Dashboard, give it the access SILO needs and paste its Client ID and secret into SILO, which checks the pair with Shopify before saving anything. The guide has every step, including the two that trip people up: read_all_orders has to go in a SECOND version (Shopify rejects it on a brand-new app), and without it you only get the last 60 days of orders.',
+    guide: 'shopify_dev_app', url: '/v2/integrations.html',
   }].concat(MARKETING.map(function (m) {
-    return { key: m.key, label: m.label, why: m.why, how: 'Integrations takes you through the sign-in for ' + m.label + '.' };
-  }));
+    return {
+      key: m.key, label: m.label, why: m.why,
+      how: 'Integrations takes you through the sign-in for ' + m.label + '.',
+      guide: m.guide || null, url: '/v2/integrations.html',
+    };
+  })).concat([{
+    key: 'paypal', label: 'PayPal',
+    why: 'How Affiliate Studio pays your affiliates. Skip it if you do not run a programme, or if you would rather pay by hand.',
+    how: 'You create a LIVE app in PayPal\u2019s Developer Dashboard and paste its Client ID and Secret into Affiliate Studio \u2192 Money. Two things are easy to miss, and the guide covers both: the keys must come from a Live app and not a Sandbox one, and PayPal has to approve Payouts on your account separately \u2014 until it does, SILO can connect but cannot send. Every company needs its own approval.',
+    guide: 'paypal_payouts', url: '/v2/affiliates/index.html',
+  }]);
+
+  /** PayPal, read from the company's own payout connection.
+   *
+   * Three things are separate and are reported separately: whether keys are
+   * saved, whether the connection is on, and whether PAYPAL has approved
+   * Payouts -- which SILO does not control and cannot hurry. A connection
+   * whose Payouts are not approved is connected and still cannot pay, so it
+   * is walked past with that said rather than reported as done in silence. */
+  function judgePaypal(probe) {
+    if (probeFailed(probe)) {
+      return { state: 'unknown', detail: 'I could not check your PayPal connection.' };
+    }
+    var row = probe && probe.value;
+    var creds = !!(row && row.credentials_set);
+    var on = !!(row && row.is_active);
+    /* The sender needs BOTH: affiliate-payouts refuses a connection that is
+       not is_active, and refuses one with no client id or secret. So either
+       half missing is still "cannot pay anyone", and the walk must ASK about
+       it rather than step over it as done. */
+    if (!creds && !on) return { state: 'not_connected', detail: '' };
+    if (!on) {
+      return {
+        state: 'not_connected',
+        detail: 'Your PayPal keys are saved, but the connection is switched off, so SILO cannot send payouts. Turn it back on in Affiliate Studio \u2192 Money.',
+      };
+    }
+    if (!creds) {
+      return {
+        state: 'not_connected',
+        detail: 'The PayPal connection is on, but no Client ID and Secret are saved, so SILO cannot send payouts. Paste them in Affiliate Studio \u2192 Money.',
+      };
+    }
+    var who = str(row.account_email);
+    var where = str(row.environment);
+    var head = 'PayPal is connected' + (who ? ' as ' + who : '')
+      + (where && where !== 'live' ? ' (' + where + ' keys, not Live \u2014 a sandbox app cannot pay anyone)' : '') + '.';
+    if (row.payouts_enabled === false) {
+      return {
+        state: 'connected',
+        detail: head + ' PayPal has not approved Payouts on this account yet, so SILO can hold approved payouts but cannot send them. That approval is PayPal\u2019s, per company, and the guide has the request link.',
+      };
+    }
+    if (row.payouts_enabled !== true) {
+      return { state: 'connected', detail: head + ' Whether PayPal has approved Payouts is not readable right now.' };
+    }
+    return { state: 'connected', detail: head + ' Payouts are approved.' };
+  }
 
   function marketingLabel(key) {
     for (var i = 0; i < MARKETING.length; i++) if (MARKETING[i].key === key) return MARKETING[i].label;
@@ -763,6 +826,7 @@
     judgeBilling: judgeBilling,
     APP_STEPS: APP_STEPS,
     judgeMarketing: judgeMarketing,
+    judgePaypal: judgePaypal,
     judgeTasks: judgeTasks,
     tasksSummary: tasksSummary,
     isEligible: isEligible,

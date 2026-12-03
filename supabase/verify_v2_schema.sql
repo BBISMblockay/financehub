@@ -8183,6 +8183,38 @@ select 'Scheduled report CSV email' as check_name,
           where conname = 'report_email_schedules_cadence_preset_check'
           limit 1) not like '%weekdays_0600%'
       then 'MISSING — the cadence CHECK still allows only the original four presets; run 20261120040000_report_email_cadence_matrix.sql, or half the delivery times the schedule panel offers are refused on save'
+    -- 20261202190000. The runner claims a due row by advancing next_run_at
+    -- BEFORE it delivers, so without the failure counter a failed send
+    -- forfeits its slot outright -- a whole month, on a monthly schedule, with
+    -- nothing sent and nothing said. The retry is what turns that claim back
+    -- into a lease, and the column is where its bound is kept.
+    when not exists (select 1 from information_schema.columns
+                     where table_schema = 'public' and table_name = 'report_email_schedules'
+                       and column_name = 'consecutive_failures')
+      then 'MISSING — report_email_schedules.consecutive_failures is gone; run 20261202190000_report_email_retry_and_tag_index.sql, or a failed send is skipped to the next slot instead of retried'
+    when not exists (select 1 from information_schema.columns
+                     where table_schema = 'public' and table_name = 'report_email_schedules_v'
+                       and column_name = 'consecutive_failures')
+      then 'MISSING — report_email_schedules_v predates the retry column; it selects s.*, which a view stores expanded, so it must be rebuilt (20261202190000) rather than replaced'
+    else 'ok'
+  end as status;
+
+-- ---------------------------------------------------------------------------
+-- Order tag index (migration 20261202190000)
+--
+-- `where tags = '<tag>'` over shopify_orders is an ordinary reporting shape
+-- (one customer's wholesale orders, one campaign's orders). Without this index
+-- it is a sequential scan of the whole orders table, which is past the 8s the
+-- `authenticated` role allows once the table is large and the cache is cold --
+-- and a scheduled 7am send competes with the nightly sync for exactly that
+-- cache. That is what failed December's delivery on 2026-12-02.
+-- ---------------------------------------------------------------------------
+select 'Order tag index' as check_name,
+  case
+    when not exists (select 1 from pg_indexes
+                     where schemaname = 'public' and tablename = 'shopify_orders'
+                       and indexname = 'shopify_orders_co_tags_idx')
+      then 'MISSING — run 20261202190000_report_email_retry_and_tag_index.sql; a tag-filtered order report falls back to a full table scan and times out'
     else 'ok'
   end as status;
 
@@ -11065,6 +11097,28 @@ select 'Affiliate codes end in Shopify' as check_name,
     else 'ok'
   end as status;
 
+-- Pausing an affiliate turns their code off in Shopify (20261202230000).
+select 'Affiliate codes pause in Shopify' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_codes' and column_name = 'shopify_paused_at')
+      or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliate_codes' and column_name = 'shopify_pause_error')
+      then 'MISSING — run 20261202230000_affiliate_codes_shopify_pause.sql'
+    else 'ok'
+  end as status;
+
+-- A pause and a resume scheduled for a later day (20261203000000). Both
+-- columns AND the window check: a resume day before the pause day is a typo,
+-- and without the constraint the two-hourly run would pause and resume on the
+-- same pass.
+select 'Affiliate pause schedule' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliates' and column_name = 'pause_on')
+      or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliates' and column_name = 'resume_on')
+      or not exists (select 1 from pg_constraint where conrelid = 'public.affiliates'::regclass and conname = 'affiliates_pause_window_check')
+      then 'MISSING — run 20261203000000_affiliates_pause_schedule.sql'
+    else 'ok'
+  end as status;
+
 -- Why an affiliate's order earnings are pending, approved or paid
 -- (20261119060000): the portal's order list carries the refund-hold end day
 -- and the amount in an approved payout, and stays service role only.
@@ -11524,6 +11578,36 @@ select 'PO emailed to factory by AI' as check_name,
     -- browser cannot move a claimed row and one-live-per-PO blocks queueing
     -- another, so there has to be a way back, and it has to kill the document
     -- link that claim was given.
+    -- 20261203010000. A PO email is copied to the people in the company who
+    -- are always on one, the list is DATA (the factory's standing list, the
+    -- list on the email), and who it went to is written by the database from
+    -- that list -- never by the application, and never by a browser.
+    when to_regprocedure('public.po_email_clean_cc(text[])') is null
+      or not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'po_vendor_emails'
+                        and column_name = 'cc_emails')
+      or not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'factories'
+                        and column_name = 'cc_emails')
+      then 'MISSING — run 20261203010000_po_email_cc_and_recipients.sql'
+    when has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'update')
+      then 'CRITICAL: a browser could rewrite who a purchase-order email was sent to'
+    when not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'insert')
+      or not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'update')
+      or not has_column_privilege('authenticated', 'public.factories', 'cc_emails', 'update')
+      then 'BROKEN — nobody can say who a purchase-order email is copied to'
+    when position('cc_emails' in pg_get_functiondef(to_regprocedure('public.silo_api_po_emails_to_send(integer,text)'))) = 0
+      then 'BROKEN — the cc list a person set is not handed to the AI that sends the email'
+    when position('sent_recipients = v_recipients' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'))) = 0
+      or position('v_e.cc_emails' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_po_email_sent(uuid,text)'))) = 0
+      then 'BROKEN — the send record does not keep every recipient SILO handed over'
+    when not exists (select 1 from pg_trigger t
+                      where t.tgrelid = 'public.po_vendor_emails'::regclass
+                        and t.tgname = 'po_vendor_emails_normalize_cc' and not t.tgisinternal)
+      or not exists (select 1 from pg_trigger t
+                      where t.tgrelid = 'public.factories'::regclass
+                        and t.tgname = 'factories_normalize_cc' and not t.tgisinternal)
+      then 'BROKEN — a cc list is stored however it was typed'
     when to_regprocedure('public.po_vendor_email_take_back(uuid)') is null
       or not has_function_privilege('authenticated', to_regprocedure('public.po_vendor_email_take_back(uuid)'), 'execute')
       then 'BROKEN — a claimed PO email that is never sent cannot be put back, and its PO cannot be emailed again'
@@ -11972,3 +12056,79 @@ select 'Onboarding pilot storage' as check_name,
      and pg_get_triggerdef(t.oid) ~ 'stamp_company_entity_id')
   then 'BROKEN: onboarding_sessions is missing the company stamp trigger (attach_stamp_company_entity_id_triggers)'
  else 'ok' end as status;
+
+-- Importing reps a brand already runs, with the codes those reps already use
+-- (20261203030000). The risk this check exists for is a code that is EARNING
+-- TODAY: SILO adopts it by Shopify's own discount id and must never recreate,
+-- rename, re-date or re-rate it, so `adopted_at` is what says a code was
+-- taken over rather than made, and the history function is what lets a brand
+-- see the orders a code already took WITHOUT paying commission on them.
+select 'Affiliate rep import' as check_name,
+  case
+    when to_regprocedure('public.affiliate_code_order_history(text[])') is null
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql'
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliate_codes')
+                        and attname = 'adopted_at' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes.adopted_at)'
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliates')
+                        and attname = 'imported_at' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliates.imported_at)'
+    -- The brand's OWN discount window, restored on a resume so a pause never
+    -- re-dates their discount or erases an expiry they set on purpose.
+    when (select count(*) from pg_attribute
+           where attrelid = to_regclass('public.affiliate_codes')
+             and attname in ('adopted_starts_at', 'adopted_ends_at') and not attisdropped) <> 2
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes adopted window)'
+    -- An adopted code earns from the INSTANT it was taken over, not from the
+    -- start of that day: the brand settled the morning's orders by hand.
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliate_codes')
+                        and attname = 'earns_from' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes.earns_from)'
+    when position('ac.earns_from' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_resolve_attributions(uuid, date, date)')), '')) = 0
+      then 'BROKEN — the attribution window ignores earns_from, so an order settled before migration can be paid twice'
+    -- An imported rep is an ordinary prospect, so every later step (invite,
+    -- resend, suppression) is the path that already exists.
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_prospects')
+                        and conname = 'affiliate_prospects_source_check')
+      then 'BROKEN — affiliate_prospects has no source check'
+    -- An imported rep is identified by their EMAIL: they have no channel yet,
+    -- so a constraint demanding a handle or a profile URL refuses every one.
+    when position('contact_email' in pg_get_constraintdef(
+           (select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_prospects')
+               and conname = 'affiliate_prospects_identifiable'))) = 0
+      then 'BROKEN — affiliate_prospects_identifiable does not accept an email, so a rep with no channel cannot be imported'
+    when position('imported' in pg_get_constraintdef(
+           (select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_prospects')
+               and conname = 'affiliate_prospects_source_check'))) = 0
+      then 'BROKEN — affiliate_prospects does not accept the imported source, so a rep import cannot record where a rep came from'
+    -- One imported rep per email per program. They have no handle or profile
+    -- URL, so affiliate_prospects_identity keys them all as NULL and permits
+    -- unlimited duplicates: two imports of one list would be two signup links
+    -- to one person.
+    when not exists (select 1 from pg_index i
+                      where i.indrelid = to_regclass('public.affiliate_prospects')
+                        and i.indisunique
+                        and i.indexrelid = to_regclass('public.affiliate_prospects_imported_identity'))
+      then 'BROKEN — affiliate_prospects_imported_identity is missing or not unique, so one rep can be imported twice'
+    -- SECURITY INVOKER: shopify_orders RLS is the whole tenant boundary for
+    -- the history, as it is for shopify_order_discount_codes_v.
+    when (select prosecdef from pg_proc where oid = to_regprocedure('public.affiliate_code_order_history(text[])'))
+      then 'CRITICAL: affiliate_code_order_history() is SECURITY DEFINER — it would read every tenant''s orders'
+    when has_function_privilege('anon', to_regprocedure('public.affiliate_code_order_history(text[])'), 'execute')
+      then 'CRITICAL: anon can read order history through affiliate_code_order_history()'
+    -- Cancelled orders are not history anyone should be shown as sales, and
+    -- the index predicate must stay in the function or the planner stops
+    -- using it (the #1258 timeout).
+    when position('cancelled_at is null' in pg_get_functiondef(to_regprocedure('public.affiliate_code_order_history(text[])'))) = 0
+      then 'BROKEN — the code history counts cancelled orders'
+    when position('discount_codes is not null' in pg_get_functiondef(to_regprocedure('public.affiliate_code_order_history(text[])'))) = 0
+      then 'BROKEN — the code history no longer repeats the partial index predicate, so it cannot use shopify_orders_discount_codes_idx'
+    else 'ok'
+  end as status;

@@ -992,3 +992,135 @@ test('a database refusal of a receipt is a tool error the model can act on, not 
   // decodeRefusal strips the error's own code prefix, so the model gets the sentence.
   assert.match(body.result.content[0].text, /are not lines of this purchase order/);
 });
+
+// ── the PO email handoff carries the PDF itself (2026-12-03) ──────────────
+// A link is no use to an application whose sandbox cannot reach SILO's host,
+// which is how a real send failed on 2026-12-02: the model could not download
+// the PO, so the email went out without it. The bytes now come back with the
+// email, fetched here where the network is ours, and the link stays as a
+// fallback. Bounded twice, because these bytes travel through a context.
+
+const PDF = (n) => {
+  const b = new Uint8Array(n);
+  b.set(new TextEncoder().encode('%PDF-1.7\n'), 0);
+  for (let i = 9; i < n; i += 1) b[i] = 65 + (i % 26);
+  return b;
+};
+/** A claim of `n` emails, each with a PDF of `size` bytes behind its link. */
+function poEmailHarness({ n = 1, size = 2048, pdf = null, status = 200, type = 'application/pdf', throwOn = null, declareLength = true } = {}) {
+  const claimed = [];
+  for (let i = 0; i < n; i += 1) {
+    claimed.push({
+      draft_id: `d${i}`, po_header_id: `p${i}`, to: `ana${i}@factory.test`,
+      cc: ['chris@example.test', 'jay@example.test'],
+      subject: `A-11${i}`, body: 'body text',
+      attachment: { filename: `A-11${i}.pdf`, media_type: 'application/pdf', url_path: `/functions/v1/po-document?t=tok${i}` },
+    });
+  }
+  const docFetches = [];
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.includes('/functions/v1/po-document')) {
+      docFetches.push({ url: u, headers: init && init.headers });
+      if (throwOn && u.includes(throwOn)) throw new TypeError('fetch failed');
+      const bytes = pdf || PDF(size);
+      return new Response(status === 200 ? bytes : 'no', {
+        status,
+        headers: { 'content-type': type, ...(declareLength ? { 'content-length': String(bytes.length) } : {}) },
+      });
+    }
+    return new Response(JSON.stringify({ claimed, skipped: [], replayed: false, via: 'an application' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const handle = createMcpHandler({ env: { SUPABASE_URL: BASE, SUPABASE_ANON_KEY: ANON }, fetchImpl });
+  return { handle, docFetches };
+}
+const claim = async (handle, args = {}) => (await (await handle(post(rpc('tools/call',
+  { name: 'po_emails_to_send', arguments: args })))).json()).result;
+
+test('a claimed PO email comes back with the PDF inline, and with its link', async () => {
+  const bytes = PDF(2048);
+  const { handle, docFetches } = poEmailHarness({ pdf: bytes });
+  const r = await claim(handle, { limit: 1, idempotency_key: 'k' });
+  assert.equal(r.isError, false);
+  const att = r.structuredContent.claimed[0].attachment;
+  assert.equal(att.url, BASE + '/functions/v1/po-document?t=tok0', 'the link is absolute');
+  assert.equal(att.url_path, undefined, 'and the path it was built from is gone');
+  assert.equal(att.byte_length, bytes.length);
+  assert.deepEqual(new Uint8Array(Buffer.from(att.content_base64, 'base64')), bytes,
+    'the bytes a model attaches are the bytes SILO rendered');
+  assert.equal(docFetches.length, 1, 'fetched once, from the claim\'s own link');
+  assert.equal(docFetches[0].headers.accept, 'application/pdf');
+  assert.equal(att.inline_error, undefined);
+  assert.deepEqual(r.structuredContent.claimed[0].cc, ['chris@example.test', 'jay@example.test'],
+    'the cc list a person set is handed over with the email');
+});
+
+test('inline_pdf false asks SILO for nothing, and still hands over the email', async () => {
+  const { handle, docFetches } = poEmailHarness();
+  const r = await claim(handle, { inline_pdf: false });
+  const att = r.structuredContent.claimed[0].attachment;
+  assert.equal(att.content_base64, undefined);
+  assert.equal(att.url, BASE + '/functions/v1/po-document?t=tok0', 'the link is still there');
+  assert.equal(docFetches.length, 0, 'nothing was downloaded');
+  const bad = await claim(poEmailHarness().handle, { inline_pdf: 'yes' });
+  assert.equal(bad.isError, true, 'a non-boolean is a tool error the model can fix');
+});
+
+test('a PDF that cannot be carried is reported, and the email is handed over anyway', async () => {
+  for (const [label, opts] of [
+    ['too big', { size: 500_000 }],
+    ['too big, and it did not say so', { size: 500_000, declareLength: false }],
+    ['refused', { status: 503 }],
+    ['not a PDF', { type: 'text/html' }],
+    ['never arrived', { throwOn: 'tok0' }],
+  ]) {
+    const r = await claim(poEmailHarness(opts).handle, {});
+    const att = r.structuredContent.claimed[0].attachment;
+    assert.equal(r.isError, false, `${label}: the claim still succeeded`);
+    assert.equal(att.content_base64, undefined, label);
+    assert.ok(att.inline_error && att.inline_error.includes('link'), `${label}: it says to use the link`);
+    assert.equal(att.url, BASE + '/functions/v1/po-document?t=tok0', `${label}: the link survives`);
+    assert.equal(r.structuredContent.claimed[0].subject, 'A-110', `${label}: so does the email`);
+  }
+});
+
+test('one call carries only so many bytes, and says where to come back for the rest', async () => {
+  const { handle, docFetches } = poEmailHarness({ n: 3, size: 300_000 });
+  const r = await claim(handle, {});
+  const atts = r.structuredContent.claimed.map((c) => c.attachment);
+  assert.ok(atts[0].content_base64, 'the first one came inline');
+  for (const att of atts.slice(1)) {
+    assert.equal(att.content_base64, undefined, 'the rest did not fit');
+    assert.equal(att.inline_error, undefined, 'and a full budget is not a failure to report');
+    assert.ok(att.inline_skipped.includes('limit 1'), 'it says how to get it: take that one on its own');
+  }
+  assert.equal(atts[2].url, BASE + '/functions/v1/po-document?t=tok2', 'with its link meanwhile');
+  assert.equal(docFetches.length, 2, 'nothing was downloaded that could not be carried');
+
+  // Two that do fit both come inline.
+  const small = poEmailHarness({ n: 2, size: 120_000 });
+  const two = await claim(small.handle, {});
+  assert.ok(two.structuredContent.claimed.every((c) => c.attachment.content_base64), 'both fitted');
+
+  // Each one is a document SILO renders on demand, so a call renders only a
+  // few: ten in one answer is a request that times out rather than a handoff.
+  const many = poEmailHarness({ n: 5, size: 20_000 });
+  const five = await claim(many.handle, {});
+  const inlined = five.structuredContent.claimed.filter((c) => c.attachment.content_base64);
+  assert.equal(inlined.length, 3, 'three came inline');
+  assert.equal(many.docFetches.length, 3, 'and only three documents were asked for');
+  assert.ok(five.structuredContent.claimed[4].attachment.inline_skipped.includes('limit 1'),
+    'the rest say how to come back for them');
+});
+
+test('the PO email tools say what they hand over and who may be copied', async () => {
+  const claimTool = TOOLS.find((t) => t.name === 'po_emails_to_send');
+  const markTool = TOOLS.find((t) => t.name === 'mark_po_email_sent');
+  assert.ok(claimTool.description.includes('content_base64'), 'the PDF comes with the email');
+  assert.ok(claimTool.description.includes('"cc"'), 'and the cc list');
+  assert.ok(/copying\s+every address in "cc" and nobody else/.test(claimTool.description),
+    'the rule is still: these recipients and no others');
+  assert.equal(claimTool.inputSchema.properties.inline_pdf.type, 'boolean');
+  assert.ok(markTool.description.includes('every recipient'), 'the record keeps all of them');
+});

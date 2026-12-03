@@ -394,6 +394,10 @@
         <input class="bcn-field" id="eContactEmail" type="email" />
       </div>
       <div class="bcn-field-group">
+        <label class="bcn-label" for="eCcEmails">Always copy (cc)</label>
+        <input class="bcn-field" id="eCcEmails" placeholder="comma separated, up to 10" />
+      </div>
+      <div class="bcn-field-group">
         <label class="bcn-label" for="ePhone">Phone</label>
         <input class="bcn-field" id="ePhone" />
       </div>
@@ -430,6 +434,10 @@
     <div class="bcn-field-group fac-span-2">
       <label class="bcn-label" for="emTo">To</label>
       <input class="bcn-field" id="emTo" type="email" placeholder="factory contact email" />
+    </div>
+    <div class="bcn-field-group fac-span-2">
+      <label class="bcn-label" for="emCc">Cc</label>
+      <input class="bcn-field" id="emCc" placeholder="comma separated, up to 10 — your AI copies these too" />
     </div>
     <div class="bcn-field-group fac-span-2">
       <label class="bcn-label" for="emSubject">Subject</label>
@@ -525,7 +533,8 @@
   const KNOWN_COUNTRIES = ['Bangladesh','Brazil','Cambodia','Canada','China','Colombia','Dominican Republic','Egypt','El Salvador','France','Germany','Guatemala','Haiti','Honduras','India','Indonesia','Italy','Japan','Jordan','Malaysia','Mexico','Morocco','Myanmar','Nicaragua','Pakistan','Peru','Philippines','Portugal','South Korea','Spain','Sri Lanka','Taiwan','Thailand','Tunisia','Turkey','United Kingdom','United States','Vietnam'];
 
   const EDITABLE = ['factory_name','short_code','contact_name','contact_email','phone','payment_terms','shipping_terms','address','country','notes'];
-  const SELECT_COLUMNS = ['id','factory_name','short_code','contact_name','contact_email','phone','payment_terms','shipping_terms','address','country','notes','is_active'].join(', ');
+  const SELECT_COLUMNS = ['id','factory_name','short_code','contact_name','contact_email','cc_emails','phone','payment_terms','shipping_terms','address','country','notes','is_active'].join(', ');
+  const LEGACY_COLUMNS = SELECT_COLUMNS.split(', ').filter(c => c !== 'cc_emails').join(', ');
 
   /* A PO's stage is COMPANY DATA (po_status_options), never a list in here:
      is_final ends the PO, is_open means it is live with the factory, and
@@ -558,8 +567,8 @@
    'headerSub','facDrawer','btnDrawerClose','dName','dMeta','dOpenPos','dOpenUnits','dLead','dReceived','dDetails',
    'dForm','dPoWrap','dFoot','newFactoryName','newShortCode','newContactName','newContactEmail','newPhone',
    'newPaymentTerms','newShippingTerms','newAddress','newCountry','newNotes','eFactoryName','eShortCode',
-   'kpiQueued','kpiQueuedSub','emailModal','emName','emTo','emSubject','emBody','emNote','btnEmailQueue','btnEmailRemove',
-   'eContactName','eContactEmail','ePhone','ePaymentTerms','eShippingTerms','eAddress','eCountry','eNotes']
+   'kpiQueued','kpiQueuedSub','emailModal','emName','emTo','emCc','emSubject','emBody','emNote','btnEmailQueue','btnEmailRemove',
+   'eContactName','eContactEmail','eCcEmails','ePhone','ePaymentTerms','eShippingTerms','eAddress','eCountry','eNotes']
     .forEach(id => { el[id] = document.getElementById(id); });
 
   /* KNOWN_COUNTRIES is a convenience, not the set of countries that exist.
@@ -600,6 +609,19 @@
     return Math.round((b - a) / 86400000);
   }
 
+  /* A cc list: typed as text, stored as an array. The database normalises it
+     too (po_email_clean_cc), so this only has to be close enough to show the
+     person what will be stored. */
+  function ccList(value) {
+    const seen = [];
+    String(value || '').split(/[,;\s]+/).forEach(part => {
+      const a = part.trim().toLowerCase();
+      if (a.includes('@') && a.length <= 320 && !seen.includes(a)) seen.push(a);
+    });
+    return seen.slice(0, 10);
+  }
+  function ccText(list) { return (Array.isArray(list) ? list : []).join(', '); }
+
   function statusKind(status) {
     const name = clean(status) || '';
     const known = state.statusKinds.get(name.toLowerCase());
@@ -624,9 +646,17 @@
 
   async function loadFactories() {
     setLoadStatus('Loading…');
-    let q = sb.from('factories').select(SELECT_COLUMNS).order('factory_name', { ascending: true });
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
+    // cc_emails arrives with 20261203010000. The page is deployed and the
+    // migration applied by the same merge but not in one instant, so a page
+    // that would not load for the minutes in between reads the older column
+    // list instead of failing.
+    const read = async (cols) => {
+      let q = sb.from('factories').select(cols).order('factory_name', { ascending: true });
+      if (_co?.id) q = q.eq('company_entity_id', _co.id);
+      return q;
+    };
+    let { data, error } = await read(SELECT_COLUMNS);
+    if (error) ({ data, error } = await read(LEGACY_COLUMNS));
     if (error) throw error;
     state.factories = data || [];
   }
@@ -648,13 +678,21 @@
      because of it would be a worse outcome than one without the button. */
   async function loadEmails() {
     state.emails = [];
-    let q = sb.from('po_vendor_emails')
-      .select('id, po_header_id, factory_id, to_email, subject, body, status, queued_at, claimed_at, claimed_by_app, sent_at, sent_via')
-      .in('status', ['queued', 'claimed', 'sent'])
-      .order('queued_at', { ascending: false })
-      .limit(500);
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
+    const EMAIL_COLUMNS = 'id, po_header_id, factory_id, to_email, cc_emails, subject, body, status, queued_at, claimed_at, claimed_by_app, sent_at, sent_via, sent_recipients';
+    const read = async (cols) => {
+      let q = sb.from('po_vendor_emails')
+        .select(cols)
+        .in('status', ['queued', 'claimed', 'sent'])
+        .order('queued_at', { ascending: false })
+        .limit(500);
+      if (_co?.id) q = q.eq('company_entity_id', _co.id);
+      return q;
+    };
+    let { data, error } = await read(EMAIL_COLUMNS);
+    if (error) {
+      ({ data, error } = await read(EMAIL_COLUMNS.split(', ')
+        .filter(c => c !== 'cc_emails' && c !== 'sent_recipients').join(', ')));
+    }
     if (error) { state.emailsUnavailable = true; return; }
     state.emailsUnavailable = false;
     state.emails = data || [];
@@ -890,6 +928,7 @@
     el.dDetails.innerHTML = `
       <dt>Contact</dt>${gap(row.contact_name)}
       <dt>Email</dt>${clean(row.contact_email) ? `<dd>${escapeHtml(row.contact_email)}</dd>` : '<dd class="fac-gap">Not on file — needed to email POs</dd>'}
+      <dt>Always copy</dt>${ccText(row.cc_emails) ? `<dd>${escapeHtml(ccText(row.cc_emails))}</dd>` : '<dd class="fac-gap">Nobody</dd>'}
       <dt>Phone</dt>${gap(row.phone)}
       <dt>Payment terms</dt>${gap(row.payment_terms)}
       <dt>Shipping terms</dt>${gap(row.shipping_terms)}
@@ -903,6 +942,7 @@
       el.eShortCode.value = row.short_code || '';
       el.eContactName.value = row.contact_name || '';
       el.eContactEmail.value = row.contact_email || '';
+      el.eCcEmails.value = ccText(row.cc_emails);
       el.ePhone.value = row.phone || '';
       el.ePaymentTerms.value = row.payment_terms || '';
       el.eShippingTerms.value = row.shipping_terms || '';
@@ -968,7 +1008,8 @@
                       title="Put it back in the queue and kill the link it was given">Take it back</button>`;
     }
     if (e && e.status === 'sent') {
-      return `<span class="bcn-pill bcn-pill--pos" title="Sent ${escapeHtml(String(e.sent_at || '').slice(0, 10))}${e.sent_via ? ' via ' + escapeHtml(e.sent_via) : ''}">Emailed</span>`;
+      const who = ccText(e.sent_recipients);
+      return `<span class="bcn-pill bcn-pill--pos" title="Sent ${escapeHtml(String(e.sent_at || '').slice(0, 10))}${e.sent_via ? ' via ' + escapeHtml(e.sent_via) : ''}${who ? ' to ' + escapeHtml(who) : ''}">Emailed</span>`;
     }
     if (kind === 'final') return '';
     return `<button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-email-po="${escapeHtml(po.id)}">Email</button>`;
@@ -985,7 +1026,7 @@
 
     el.emName.textContent = `Email ${po?.po_name || 'purchase order'}`;
     el.emNote.textContent = 'Reading the purchase order…';
-    el.emTo.value = ''; el.emSubject.value = ''; el.emBody.value = '';
+    el.emTo.value = ''; el.emCc.value = ''; el.emSubject.value = ''; el.emBody.value = '';
     el.btnEmailRemove.hidden = !live;
     el.btnEmailQueue.textContent = live ? 'Save changes' : 'Queue email';
     state.composing = { poId, poName: po?.po_name || '', factoryId: row?.id || null, existing: live };
@@ -993,6 +1034,7 @@
 
     if (live) {
       el.emTo.value = live.to_email || '';
+      el.emCc.value = ccText(live.cc_emails);
       el.emSubject.value = live.subject || '';
       el.emBody.value = live.body || '';
       el.emNote.textContent = 'Queued. Your AI takes it with po_emails_to_send and sends it from your own mailbox.';
@@ -1002,6 +1044,7 @@
     const { data, error } = await sb.rpc('po_vendor_email_draft', { p_po_header_id: poId });
     if (error) { el.emNote.textContent = error.message || 'Could not draft this email.'; return; }
     el.emTo.value = data?.to_email || '';
+    el.emCc.value = ccText(data?.cc);
     el.emSubject.value = data?.subject || '';
     el.emBody.value = data?.body || '';
     const missing = Array.isArray(data?.missing) ? data.missing : [];
@@ -1014,6 +1057,7 @@
     const c = state.composing;
     if (!c) return;
     const to = clean(el.emTo.value);
+    const cc = ccList(el.emCc.value);
     const subject = clean(el.emSubject.value);
     const body = String(el.emBody.value || '').trim();
     if (!to || !to.includes('@')) throw new Error('A factory email address is needed before this can be queued.');
@@ -1022,10 +1066,10 @@
 
     if (c.existing) {
       const { error } = await sb.from('po_vendor_emails')
-        .update({ to_email: to, subject, body }).eq('id', c.existing.id);
+        .update({ to_email: to, cc_emails: cc, subject, body }).eq('id', c.existing.id);
       if (error) throw error;
     } else {
-      const base = { po_header_id: c.poId, factory_id: c.factoryId, to_email: to, subject, body, status: 'queued' };
+      const base = { po_header_id: c.poId, factory_id: c.factoryId, to_email: to, cc_emails: cc, subject, body, status: 'queued' };
       const payload = cfg.withCompany ? cfg.withCompany(base) : (_co?.id ? { ...base, company_entity_id: _co.id } : base);
       const { error } = await sb.from('po_vendor_emails').insert(payload);
       if (error) throw error;
@@ -1082,6 +1126,9 @@
     if (!payload.factory_name) throw new Error('Factory name is required.');
     const changed = {};
     EDITABLE.forEach(col => { if ((clean(row[col]) || null) !== payload[col]) changed[col] = payload[col]; });
+    // cc_emails is an array, not text: compared and sent as one.
+    const cc = ccList(el.eCcEmails.value);
+    if (ccText(cc) !== ccText(row.cc_emails)) changed.cc_emails = cc;
     if (!Object.keys(changed).length) { state.editing = false; renderDrawer(); setStatus('Nothing changed.', 'info', 2000); return; }
     const { error } = await sb.from('factories').update(changed).eq('id', row.id);
     if (error) throw error;

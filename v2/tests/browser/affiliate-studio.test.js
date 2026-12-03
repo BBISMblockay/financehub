@@ -314,7 +314,28 @@ const MUTATIONS = {
   sillodraft: ['/affiliates/studio.js', '    : { tpl: outreachTemplate(p), vars: outreachVars(x, p) };', '    : { tpl: outreachTemplate({}), vars: outreachVars(x, p) };'],
   todomoney: ['/affiliates/studio.js', '  add(MONEY && toApprove,', '  add(toApprove,'],
   codestate: ['/affiliates/portal.html', '${codeState(c, t.today)}', '${codeState(c, new Date().toISOString().slice(0, 10))}'],
-  resumenomake: ['/affiliates/studio.js', "    return waiting?.length ? `Affiliate active. ${await makeInShopify(waiting.map((r) => r.id))}` : 'Affiliate active.';", "    return 'Affiliate active.';"],
+  resumenomake: ['/affiliates/studio.js', "${waiting.length ? await makeInShopify(waiting) : ''}", "${''}"],
+  // Pausing an affiliate leaves their code live at checkout; and the bulk bar
+  // writes over someone who is already in the state asked for.
+  pausenocode: ['/affiliates/studio.js', "  if (s === 'paused') return `${who} paused. ${await setCodesActive(live, false)}`.trim();", "  if (s === 'paused') return `${who} paused.`;"],
+  bulkanystatus: ['/affiliates/studio.js', "S.affSel.has(a.id) && a.status === from", 'S.affSel.has(a.id)'],
+  // Scheduling a pause for a later day (20261203000000): the days are not
+  // written; a day already gone is accepted; a window that ends before it
+  // begins is accepted; a schedule nobody can see on the row; and days that
+  // never reach Shopify.
+  schednodates: ['/affiliates/studio.js', "  await updateRows('affiliates', { ...patch, changed_by: me.id }, { id: ids });", "  await updateRows('affiliates', { changed_by: me.id }, { id: ids });"],
+  schedpastday: ['/affiliates/studio.js', "    if (pause && pause < t) throw new Error('Pick today or a later day to pause on.');", ''],
+  schedbackwards: ['/affiliates/studio.js', "    if (pause && resume && resume <= pause) throw new Error('The resume day has to be after the pause day.');", ''],
+  schedhidden: ['/affiliates/studio.js', '  const sched = affSchedLine(a);', "  const sched = '';"],
+  // The days are saved but never written into Shopify, so the day is only as
+  // punctual as the run that applies it -- what Blake asked about on 2026-12-03.
+  schednoarm: ['/affiliates/studio.js', '  const { why, failed } = await armSchedules(ids);', "  const { why, failed } = { why: '', failed: [] };"],
+  // A change the store would not take is reported as done anyway, and the old
+  // schedule -- still armed in Shopify -- is left with nothing pointing at it.
+  // The days go back in SILO but the store is never asked for them again, so
+  // a half-done arming leaves a code disagreeing with the day SILO holds.
+  schednorearm: ['/affiliates/studio.js', '  const again = await armSchedules(back.map((x) => x.id));', "  const again = { why: '', failed: [] };"],
+  schednorollback: ['/affiliates/studio.js', '  const back = prev.filter((x) => failed.includes(x.id) && (x.pause_on || x.resume_on));', '  const back = [];'],
   makeall: ['/affiliates/studio.js', "makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id))", 'makeInShopify(id ? [id] : S.d.codes.map((c) => c.id))'],
   pendingactive: ['/affiliates/studio.js', "...(ai ? { status: 'pending', discount_percent: pct } : {})", '...{}'],
   silentswitch: ['/affiliates/portal.html', '  if (!brands.length) {', '  if (false) {'],
@@ -1180,12 +1201,139 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await closeDialog(rs);
       await toAffiliates(rs);
       await affClick(rs, '[data-act="affiliate-status"][data-s="active"]');
-      await rs.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'affiliate-invite'), null, { timeout: 5000 });
-      const call = await rs.evaluate(() => window.__EDGE_CALLS__.find((c) => c.name === 'affiliate-invite').body);
-      R.eq(call.code_ids, ['c2'], 'resuming an affiliate makes their waiting code');
+      // Two things, in order: the code that was paused goes back ON, then the
+      // one still waiting is made (2026-12-02).
+      await rs.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'create_shopify_codes'), null, { timeout: 5000 });
+      const calls = await rs.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'affiliate-invite').map((c) => c.body));
+      const back = calls.find((b) => b.action === 'set_shopify_codes_active');
+      R.eq([back?.active, back?.code_ids], [true, ['c1']], 'resuming turns their live code back on in Shopify');
+      R.eq(calls.find((b) => b.action === 'create_shopify_codes')?.code_ids, ['c2'], 'resuming an affiliate makes their waiting code');
       await rs.waitForFunction(() => /live in Shopify/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
       R.ok('and says it is live', true);
       await rs.close();
+    }
+    // Pausing an affiliate turns their code off at checkout too, and the same
+    // goes for a ticked selection (Blake 2026-12-02).
+    {
+      const ps = await suite.open('/v2/affiliates/index.html', loopTables,
+        { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [{ code_id: 'c1', code: 'PAT10', status: 'paused' }] } } } });
+      ps.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(ps);
+      await toAffiliates(ps);
+      await affClick(ps, '[data-act="affiliate-status"][data-s="paused"]');
+      await ps.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'set_shopify_codes_active'), null, { timeout: 5000 });
+      const off = await ps.evaluate(() => window.__EDGE_CALLS__.find((c) => c.body?.action === 'set_shopify_codes_active').body);
+      R.eq([off.active, off.code_ids], [false, ['c1']], 'pausing turns their live code off in Shopify');
+      await ps.waitForFunction(() => /off in Shopify/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('and says so', true);
+      await ps.close();
+    }
+    // The bulk bar: tick people, press Pause once.
+    {
+      // Two people: one active, one already paused. Pressing Pause on both
+      // ticked must move only the active one -- somebody already there is
+      // left as they are, never written over.
+      const bulkTables = { ...loopTables,
+        affiliates: [...loopTables.affiliates, { ...loopTables.affiliates[0], id: 'aff-2', display_name: 'Sam Pine', contact_email: 'sam@creator.invalid', status: 'paused', photo_url: null }] };
+      const bs = await suite.open('/v2/affiliates/index.html', bulkTables,
+        { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [{ code_id: 'c1', code: 'PAT10', status: 'paused' }] } } } });
+      bs.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(bs);
+      await toAffiliates(bs);
+      await bs.click('#affiliatesBody [data-act="aff-select-all"], .af-ctl [data-act="aff-select-all"]');
+      await bs.waitForSelector('[data-act="aff-bulk-status"][data-s="paused"]', { timeout: 5000 });
+      await bs.click('[data-act="aff-bulk-status"][data-s="paused"]');
+      await bs.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'set_shopify_codes_active'), null, { timeout: 5000 });
+      const bulk = await bs.evaluate(() => window.__EDGE_CALLS__.find((c) => c.body?.action === 'set_shopify_codes_active').body);
+      R.eq([bulk.active, bulk.code_ids], [false, ['c1']], 'the bulk bar pauses the ticked people in one press');
+      const moved = await bs.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').pop());
+      R.eq(moved?.patch?.status, 'paused', 'and the affiliates move first, in one statement');
+      R.eq((moved?.filters || []).find((f) => f.op === 'in' && f.col === 'id')?.vals, [AFF], 'only the one who was active: nobody already paused is written over');
+      await bs.close();
+    }
+    // Scheduling a pause and a resume for later days (20261203000000. Blake
+    // 2026-12-02: "will need scheduled, can't be 'day of' type shit"). The
+    // dates are written and NOTHING is switched now; they go straight into
+    // Shopify as the code's own window, which is what makes the day exact
+    // (Blake 2026-12-03), and the row says what is coming.
+    {
+      const sc = await suite.open('/v2/affiliates/index.html', loopTables,
+        { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [] } } } });
+      sc.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(sc);
+      await toAffiliates(sc);
+      await sc.click('#affiliatesBody [data-act="aff-select-all"], .af-ctl [data-act="aff-select-all"]');
+      await sc.waitForSelector('[data-act="aff-schedule"]', { timeout: 5000 });
+      await sc.click('[data-act="aff-schedule"]');
+      await sc.waitForSelector('#schedPause', { timeout: 5000 });
+      const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+      // A day already gone is refused before anything is written.
+      await sc.evaluate((v) => { document.getElementById('schedPause').value = v; }, day(-1));
+      await sc.click('[data-act="aff-schedule-save"]');
+      await sc.waitForFunction(() => /today or a later day/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('a pause day already gone is refused', !(await sc.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliates' && q._op === 'update'))));
+      // A window that ends before it begins is refused too.
+      await sc.evaluate(({ p, r }) => { document.getElementById('schedPause').value = p; document.getElementById('schedResume').value = r; }, { p: day(10), r: day(3) });
+      await sc.click('[data-act="aff-schedule-save"]');
+      await sc.waitForFunction(() => /after the pause day/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('a resume day before the pause day is refused', !(await sc.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliates' && q._op === 'update'))));
+      // The real thing: both days written, in one statement, on the ticked rows.
+      await sc.evaluate(({ p, r }) => { document.getElementById('schedPause').value = p; document.getElementById('schedResume').value = r; }, { p: day(3), r: day(10) });
+      await sc.click('[data-act="aff-schedule-save"]');
+      await sc.waitForFunction(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliates' && q._op === 'update'), null, { timeout: 5000 });
+      const set = await sc.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').pop());
+      R.eq([set?.patch?.pause_on, set?.patch?.resume_on], [day(3), day(10)], 'the two days are written as they were picked');
+      R.eq((set?.filters || []).find((f) => f.op === 'in' && f.col === 'id')?.vals, [AFF], 'on the ticked rows');
+      R.ok('and nothing is switched in Shopify yet', !(await sc.evaluate(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'set_shopify_codes_active'))));
+      // The days DO go to Shopify, as dates: that is what stops the pause day
+      // waiting on a run to be on time.
+      await sc.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'arm_shopify_code_schedules'), null, { timeout: 5000 });
+      const armed = await sc.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'arm_shopify_code_schedules').pop());
+      R.ok('the days are written into Shopify as they are saved', Boolean(armed));
+      R.eq(armed?.body?.affiliate_ids, [AFF], 'for the ticked rows');
+      await sc.close();
+    }
+    // A scheduled day is on the row, so a schedule nobody can see cannot happen.
+    {
+      const schedTables = { ...loopTables,
+        affiliates: loopTables.affiliates.map((a) => ({ ...a, pause_on: '2027-01-04', resume_on: null })) };
+      const sr = await suite.open('/v2/affiliates/index.html', schedTables,
+        { ready, rpc: { can_manage_affiliate_programs: true } });
+      sr.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(sr);
+      await toAffiliates(sr);
+      await sr.waitForFunction(() => /pauses/.test(document.getElementById('affiliatesBody')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('the row says a pause is coming', true);
+      await sr.close();
+    }
+    // Cancelling a schedule Shopify will not take: the store still holds the
+    // cutoff it was armed with, and the run only ever visits affiliates with
+    // a date set -- so the days go back as they were rather than leaving a
+    // code to die on a day nobody can see (review cycle 1 of #1483).
+    {
+      const armedTables = { ...loopTables,
+        affiliates: loopTables.affiliates.map((a) => ({ ...a, pause_on: '2027-01-04', resume_on: null })) };
+      const rb = await suite.open('/v2/affiliates/index.html', armedTables,
+        { ready, rpc: { can_manage_affiliate_programs: true },
+          edge: { 'affiliate-invite': { status: 200, body: { results: [{ affiliate_id: AFF, codes: [{ code: 'PAT10', status: 'failed', reason: 'no dates for you' }] }] } } } });
+      rb.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(rb);
+      await toAffiliates(rb);
+      await rb.click('#affiliatesBody [data-act="aff-select-all"], .af-ctl [data-act="aff-select-all"]');
+      await rb.waitForSelector('[data-act="aff-schedule"]', { timeout: 5000 });
+      await rb.click('[data-act="aff-schedule"]');
+      await rb.waitForSelector('[data-act="aff-schedule-clear"]', { timeout: 5000 });
+      await rb.click('[data-act="aff-schedule-clear"]');
+      await rb.waitForFunction(() => /Try again/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      const writes = await rb.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').map((q) => q.patch));
+      R.eq(writes.length >= 2, true, 'the clear is written, and then put back');
+      R.eq(writes[writes.length - 1]?.pause_on, '2027-01-04', 'the day SILO holds is the day armed in the store again');
+      // And the store is asked AGAIN for those days: arming a selection can
+      // half-succeed, so a code whose cutoff really went must not be left
+      // disagreeing with the day SILO just went back to (review cycle 2).
+      const arms = await rb.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'arm_shopify_code_schedules').length);
+      R.eq(arms >= 2, true, 'the restored days are written back to the store too');
+      await rb.close();
     }
     // Ending an affiliate retires their codes and turns the live one off in Shopify (audit 2026-11-18).
     {

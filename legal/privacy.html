@@ -28,7 +28,7 @@
 </head>
 <body>
   <h1>SILO — Privacy Policy</h1>
-  <p class="meta">Last updated 7 October 2026</p>
+  <p class="meta">Last updated 2 December 2026</p>
 
   <p>SILO is an operations workspace operated by Baseballism (&ldquo;we&rdquo;, &ldquo;us&rdquo;).
   Companies use SILO to bring their sales, inventory, purchasing, finance and marketing data into
@@ -197,6 +197,38 @@
     <li>Authentication is by email and password with sessions managed by our auth provider.
         Access is granted by invitation and can be revoked by the customer company.</li>
   </ul>
+
+  <h2 id="incident-response">Security incident response</h2>
+  <p>We maintain an incident response plan covering monitoring, detection and response. In
+  summary:</p>
+  <ul>
+    <li><strong>Monitoring and detection.</strong> Application, database, authentication and
+        edge-function logs are retained and reviewable. Automated checks run daily against
+        production &mdash; schema and deployment drift, data reconciliation and integration
+        freshness &mdash; and failures alert the engineering owner. Connected-service calls
+        that fail authentication or return unexpected volumes are surfaced in the same
+        checks.</li>
+    <li><strong>Triage.</strong> A suspected incident is assessed by the engineering owner
+        within one business day to confirm whether it is a security event, what data and which
+        customer companies and connected services are involved, and its severity.</li>
+    <li><strong>Containment.</strong> Depending on the event, we revoke or rotate affected
+        credentials and API keys, invalidate sessions, disable the affected integration
+        connection or user account, and restrict or take the affected surface offline. Data is
+        recoverable from managed backups with point-in-time recovery.</li>
+    <li><strong>Notification.</strong> We notify affected customer companies without undue
+        delay once an incident is confirmed, with what we know, what we have done and what
+        they should do, and we follow up as the investigation progresses. We notify regulators
+        and individuals where law requires it.</li>
+    <li><strong>Reporting to platform partners.</strong> Where an incident involves data
+        obtained from a connected platform, we report it to that platform through its
+        designated security contact, within 24 hours of confirming it. For Amazon information
+        that contact is <a href="mailto:security@amazon.com">security@amazon.com</a>.</li>
+    <li><strong>Post-incident review.</strong> After every confirmed incident we record a
+        written timeline, root cause and corrective actions, and track those actions to
+        completion.</li>
+  </ul>
+  <p>To report a suspected security incident or vulnerability, email
+  <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
 
   <h2>Sharing</h2>
   <p>We do not sell personal information. We share data only with the service providers

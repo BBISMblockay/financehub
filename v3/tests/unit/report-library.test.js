@@ -116,5 +116,28 @@ test('dashboard badge: SILO for a SILO board, visibility otherwise', () => {
   eq(L.dashboardScopeLabel({ source: 'user', company_entity_id: 'C1', visibility: 'company' }), 'Company');
 });
 
+test('the library confirms the last send, and names a failure instead of showing a cadence', () => {
+  // The Daniel Gottsch row: a monthly cadence that read as scheduled through
+  // a month in which the one send failed.
+  const failed = L.lastSendConfirmation({
+    last_run_at: '2026-12-02T11:41:03Z', last_run_status: 'failed',
+    last_error: 'canceling statement due to statement timeout',
+  });
+  eq(failed.status, 'Failed');
+  eq(failed.tone, 'neg');
+  eq(failed.detail, 'canceling statement due to statement timeout');
+
+  const sent = L.lastSendConfirmation({ last_run_at: '2026-12-02T11:40:53Z', last_run_status: 'succeeded' });
+  eq(sent.status, 'Sent');
+  eq(sent.tone, 'pos');
+  eq(sent.detail, '');
+
+  truthy(L.lastSendConfirmation({ last_run_at: '2026-12-02T11:40:53Z' }).status === 'Sent',
+    'a run with no recorded status but a finish time is a send, not a failure');
+  eq(L.lastSendConfirmation({ last_run_at: null }), null,
+    'nothing sent yet is not a success');
+  eq(L.lastSendConfirmation(null), null);
+});
+
 const result = R.summary();
 process.exit(result.fail ? 1 : 0);
