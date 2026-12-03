@@ -20163,4 +20163,15 @@ $c$select (select count(*) from v_po_header_summary
 -- affiliate_autopay_runs, so a manager scoped to one program cannot write a
 -- Friday run against another.
 \i migrations/20261203200000_autopay_runs_program_scope_guard.sql
+-- 20261203220000: the App Store install path can produce a customer.
+-- shopify_found_company_from_install() founds a workspace for a merchant who
+-- installed SILO from the Shopify App Store and belongs to none -- the state
+-- /v2/shopify-install.html used to dead-end on -- and sets
+-- billing_company_gate.billing_source = 'shopify' in the SAME transaction, so
+-- an App Store workspace is never on the Stripe rail for an instant. It is
+-- service_role only: the install claim held by shopify-install-claim is the
+-- authorization, and founding must not be something a browser can ask for
+-- (20260918120000). REQUIRES 20261203050000 (billing_source).
+\i migrations/20261203220000_shopify_install_founds_company.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -5,6 +5,11 @@
 //   POST { action: 'peek',  claim }                     -> the store + the
 //        workspaces this person may attach it to, with what each would do
 //   POST { action: 'claim', claim, company_entity_id }  -> attach it
+//   POST { action: 'found', claim, company, timezone, currency }
+//        -> found a NEW workspace for this store and attach it. The path for
+//           a merchant who installed from the App Store and has no SILO
+//           workspace at all; before it existed, peek returned an empty list
+//           and the page was a dead end.
 //
 // The claim token is the one the install callback put in the browser's URL
 // fragment. Only its hash is ever stored or compared.
@@ -47,11 +52,11 @@ export function createClaimHandler({ admin, checkMfa, checkIntegration }) {
     let body;
     try { body = await req.json(); } catch { return json({ error: 'Bad request' }, 400); }
     const action = body?.action;
-    if (!['peek', 'claim'].includes(action) || !isClaimToken(body?.claim)) return json({ error: 'Bad request' }, 400);
+    if (!['peek', 'claim', 'found'].includes(action) || !isClaimToken(body?.claim)) return json({ error: 'Bad request' }, 400);
 
     const claimHash = await hashClaim(body.claim);
     const { data: pending } = await admin.from('shopify_pending_installs')
-      .select('shop_domain, shop_name, expires_at').eq('claim_hash', claimHash).maybeSingle();
+      .select('shop_domain, shop_name, shop_currency, expires_at').eq('claim_hash', claimHash).maybeSingle();
     if (!pending || new Date(pending.expires_at).getTime() <= Date.now()) {
       return json({ outcome: 'expired' }, 410);
     }
@@ -81,8 +86,52 @@ export function createClaimHandler({ admin, checkMfa, checkIntegration }) {
       return json({
         shop_domain: pending.shop_domain,
         shop_name: pending.shop_name,
+        // Shopify's own currency for the store, so founding can default to it
+        // rather than asking a merchant to restate what Shopify already knows.
+        shop_currency: pending.shop_currency,
         expires_at: pending.expires_at,
         workspaces,
+      });
+    }
+
+    if (action === 'found') {
+      // The claim is the authorization: it exists only because this browser
+      // completed an OAuth install of this store. The person still has to be
+      // signed in and active, which the RPC re-checks, and the gates above
+      // have already run.
+      if (profileError) return json({ error: 'Could not read your profile' }, 500);
+      const name = typeof body?.company === 'string' ? body.company.trim() : '';
+      if (!name) return json({ error: 'Name your workspace' }, 400);
+      if (name.length > 120) return json({ error: 'That name is too long' }, 400);
+      const { data: founded, error: foundErr } = await admin.rpc('shopify_found_company_from_install', {
+        p_claim_hash: claimHash,
+        p_user: user.id,
+        p_company: name,
+        p_timezone: typeof body?.timezone === 'string' ? body.timezone : '',
+        p_currency: typeof body?.currency === 'string' ? body.currency : '',
+      });
+      // The RPC's refusals are written for the person who is reading them
+      // (a name, a currency, a timezone SILO cannot anchor to), so they are
+      // passed through rather than flattened into one message.
+      if (foundErr) return json({ error: foundErr.message || 'Could not create the workspace' }, 400);
+      const newCompany = founded?.entity_id;
+      if (!newCompany) return json({ error: 'Could not create the workspace' }, 500);
+      // Connect the store to the workspace that was just founded. A failure
+      // here leaves a usable workspace and a still-valid claim: the page
+      // offers the connect again rather than founding a second workspace.
+      const { data: rows, error } = await admin.rpc('shopify_claim_pending_install', {
+        p_claim_hash: claimHash, p_company: newCompany, p_user: user.id,
+      });
+      if (error) {
+        return json({ outcome: 'founded_not_connected', company_entity_id: newCompany,
+          error: 'Workspace created, but the store could not be connected. Try connecting again.' }, 200);
+      }
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      return json({
+        outcome: row?.outcome ?? 'connected',
+        company_entity_id: newCompany,
+        company: founded?.company ?? name,
+        shop_domain: row?.shop_domain ?? pending.shop_domain,
       });
     }
 
