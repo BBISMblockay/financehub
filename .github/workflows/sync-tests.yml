@@ -989,6 +989,12 @@ jobs:
           npm ci --prefix scripts/tests/plaid-oidc
           node --import ./scripts/tests/plaid-oidc/register.mjs scripts/tests/plaid-scheduled-sync.test.mjs
 
+      # The Friday auto-pay run: only its own workflow on main may spend a
+      # company's PayPal balance, the caller may name no company or payout,
+      # and it sends ONLY what the automation itself approved.
+      - name: Scheduled affiliate auto-pay identity, admission and sending
+        run: node --import ./scripts/tests/plaid-oidc/register.mjs --test scripts/tests/affiliate-autopay-edge.test.mjs
+
       # Background coding preparation: only the two preparation workflows on
       # main may call it, the caller cannot name a company or rows, and the
       # runner walks imports without spinning on work it cannot do now.
@@ -2874,9 +2880,65 @@ jobs:
           set -u
           for m in no-auth no-idempotency record-on-failure charge-held carry-on-error \
                    no-lookup pick-one-of-many trust-the-item window-guessed \
-                   note-after-stripe; do
+                   note-after-stripe shopify-day-timestamp shopify-random-key \
+                   shopify-record-on-failure; do
             echo "--- $m ---"
             out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The rail itself, executed as real roles against the real migration: an
+      # unmoved workspace stays on Stripe, only a CONFIRMED live subscription
+      # entitles or bills, a stale one does neither, and both rails bill the
+      # same cents. (This is the suite that caught min(uuid), which no mocked
+      # test could: the whole mirror write path would have failed at runtime.)
+      - name: Install the embedded Postgres for the App Pricing rail suite
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+
+      - name: Execute the Shopify App Pricing rail database regressions
+        run: node scripts/tests/shopify-app-pricing-database.test.mjs
+
+      - name: Each App Pricing rail guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in stale-active-trusted any-status-entitles rail-defaults-shopify \
+                   trial-billed mirror-client-writable; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_DB_MUTATION="$m" node scripts/tests/shopify-app-pricing-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The Shopify App Pricing rail (20261203050000): what a workspace that
+      # installed from the App Store pays, read from Shopify's Partner API and
+      # mirrored for the pay gate. A failed or malformed read must write
+      # nothing, a Stripe workspace must be refused, and the webhook's HMAC is
+      # its whole authorization.
+      - name: Execute the Shopify App Pricing regressions
+        run: node scripts/tests/shopify-app-pricing-edge.test.mjs
+
+      - name: Each App Pricing guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in write-on-failed-read any-rail webhook-trusts-caller \
+                   uninstall-closes-all trust-any-shape; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_MUTATION="$m" node scripts/tests/shopify-app-pricing-edge.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -3184,6 +3246,24 @@ jobs:
           set -u
           for m in anongrant nomoney overtaken paytwice preview stalecents anyhost; do
             if CONTENT_OFFER_DB_MUTATION="$m" node scripts/tests/affiliate-content-offers-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Friday auto-pay. The real migration on real PostgreSQL, because the
+      # first version of it approved payouts with approved_by null and
+      # approved_at set, which affiliate_payouts_approval refuses outright --
+      # every Friday run would have thrown, for every affiliate. Mocks cannot
+      # see a CHECK constraint.
+      - name: Affiliate auto-pay database (real PostgreSQL)
+        run: node scripts/tests/affiliate-autopay-database.test.mjs
+      - name: The auto-pay guards, removed, must break it
+        run: |
+          set -u
+          for m in nocheck noclaim nobound activeonly noceiling classcode nolock nodup opengate; do
+            if AUTOPAY_DB_MUTATION="$m" node scripts/tests/affiliate-autopay-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

@@ -1,0 +1,57 @@
+name: Affiliate auto-pay
+# Affiliate Studio: the Friday auto-pay run. For every program whose
+# payout_mode is auto_friday, build what each affiliate is owed, approve it if
+# it is at or under that program's ceiling, send it from the COMPANY's own
+# PayPal account, and re-read every attempt that has not settled.
+#
+# The money rule is Blake's (2026-11-13): reconciled, past the program's
+# refund hold, and at or under the ceiling (default $1,000). Over the ceiling
+# the draft is built and left for a person. Off by default for every
+# workspace, and off entirely unless AFFILIATE_AUTOPAY_ENABLED is set on the
+# function.
+#
+# WHY IT RUNS FOUR TIMES A DAY AND NOT ONCE ON FRIDAY
+#
+# "Friday" is each company's own Friday, in its own timezone, which no single
+# UTC cron can be. The database decides whose Friday it is
+# (affiliate_autopay_run) and claims that Friday once per program, so every
+# call after the first is a no-op. Four calls a day therefore pay the week
+# exactly once while giving a missed run three more chances -- and a dropped
+# Friday here is somebody's wages a week late, which is why this workflow
+# takes no concurrency group (scripts/CLAUDE.md): a queued run cancelled by
+# the group would be exactly that dropped run. Two overlapping runs cost
+# nothing, because the Friday claim and the per-payout attempt rows are both
+# serialised in the database.
+#
+# A Friday that is missed is also caught up by the run itself for three days
+# (Friday through Monday). From Tuesday the week just gone is closed.
+#
+# This workflow never holds a database key. It holds a GitHub OIDC identity,
+# which the edge function verifies against this repository, this branch and
+# this file by name.
+on:
+  schedule:
+    - cron: '35 1,7,13,19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  autopay:
+    # Opt in only after the migration is applied, the function deployed, and
+    # a workspace has actually chosen auto_friday.
+    if: vars.AFFILIATE_AUTOPAY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: sync
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build, approve, send and reconcile this week's auto-pay
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: node scripts/affiliate-autopay.mjs

@@ -1638,6 +1638,11 @@ the product cared.
 | `billing_set_company_gate()` | `is_platform_admin()` only — a tenant admin must not lift their own wall. Exempt a workspace, extend a trial, or bring a grandfathered company in. `trial_started_at` is never rewritten. |
 | `billing_trial_end_for_checkout()` | Service role only. The remaining trial end, which `stripe-billing` passes to Checkout as an **absolute** `trial_end`, so subscribing on day 3 of 7 still bills on day 7 and waiting buys no extra free days. Inside 48 hours the handler drops the trial, because Stripe refuses one that close and a refused checkout at the moment someone is paying is the worse failure. |
 | `billing_ungated_companies_v` | Platform admin only: who the gate does not cover, so a trigger miss is visible rather than silent. |
+| `billing_company_gate.billing_source` | Which rail bills the workspace: `stripe` (signed up on the web) or `shopify` (installed from the Shopify App Store, billed by Shopify App Pricing). Set once by the path that CREATED the workspace and never moved automatically — connecting a Shopify store is not a billing event. No row, or no value, reads as `stripe`. 20261203050000. |
+| `billing_source_for_company()` | The one answer to "which rail", defaulting to `stripe`. Every Stripe edge function asks it first and refuses a `shopify` workspace: an App Store app may not charge off platform (1.2.1) or offer a payment path outside Shopify checkout (1.1.2, 1.1.7). |
+| `shopify_app_subscriptions` | Mirror of what Shopify says about a workspace's app subscription: status, plan, trial end, current cycle, shop id. Written only from a Shopify payload or answer, never from what SILO believes happened. Only `ACTIVE` entitles; a mirror nobody could refresh for 26 hours reports `unknown` and locks nobody. |
+| `shopify_app_subscription_upsert()` | Service role only: the one write path for that mirror. Refuses to guess — a shop no live public-app connection claims, or one claimed by two workspaces, comes back unapplied. |
+| `shopify_billing_companies()` | Service role only: the shopify-rail workspaces and their shops, for the nightly reconcile (`scripts/shopify-billing-reconcile.mjs`). |
 
 Two deliberate decisions. **`past_due` does not lock** — Stripe is still
 retrying the renewal and its own dunning handles it better than a wall;
@@ -4719,6 +4724,63 @@ amazon_profile_id, drop column amazon_region;`, and remove `amazon_ads_kpis`
 from the `sync_jobs` job_type list, and remove it from
 `integration_bootstrap_jobs.integration`.
 
+
+### `migrations/20261203080000_affiliate_autopay_and_adjustment_guard.sql` — Friday auto-pay, and the last way to pay somebody twice
+
+Two things that are one question: what may release money to an affiliate with
+no person pressing anything at that moment.
+
+- **`affiliate_programs.payout_mode`** (`approve_each` default / `auto_friday`)
+  and **`auto_pay_ceiling_cents`** (default 100000 = $1,000). `v2/affiliates/studio.js`
+  has read and written `payout_mode` since 2026-11-20 and **neither column had
+  ever existed** — the read is behind `hasOwnProperty`, so the Home switch was
+  simply invisible, and the write would have failed the moment anything showed it.
+- **`affiliate_payouts.approved_automatically`**, and
+  `affiliate_payouts_approval` relaxed from
+  `(approved_at is null) = (approved_by is null)` to
+  `approved_by is null or approved_at is not null`. An unattended approval has
+  no approver, so the old constraint made the Friday run **impossible** — it
+  would have thrown for every affiliate on the first run.
+  `affiliate_payouts_states_in_order` still requires a time for any approved
+  payout, and `affiliate_payouts_auto_has_no_approver` stops a row claiming
+  both a person and the automation.
+- **`affiliate_autopay_runs`** — one row per program per Friday, written whether
+  or not anything was paid (a quiet week and a broken schedule must not look
+  alike). UNIQUE on `(program_id, ran_for_date)` is the CLAIM: a retried or
+  overlapping workflow collides and skips rather than building a second set of
+  payouts. Read by whoever may already read a payout attempt.
+- **`affiliate_build_payout_for()` / `affiliate_approve_payout_for()`** — the
+  live production bodies with the session gate lifted out and the company and
+  actor passed in. Service role only. `affiliate_build_payout(uuid, date)` and
+  `affiliate_approve_payout(uuid)` keep their exact signatures and gates and
+  become thin wrappers, so every existing caller is unaffected.
+- **`affiliate_autopay_run(date)`** — for each `auto_friday` program, the most
+  recent Friday on or before that company's **own** business date, and only
+  while that Friday is at most three days old. That bound is what makes a
+  missed Friday catch up over the weekend while switching the mode on
+  mid-week does not immediately pay last Friday. Active AND paused affiliates
+  (pausing stops earning; it does not cancel what was earned); terminated
+  stays manual. At or under the ceiling it approves; above it the draft is
+  left for a person. **It talks to no provider.**
+- **Failure codes are deliberately not `55000`.** PostgreSQL reads a SQLSTATE
+  ending `000` as its whole class, so a `when sqlstate '55000'` handler also
+  catches `55001` and `55P03`: "below the minimum" and "could not take the
+  lock" would both have been recorded as "nobody was owed anything". Nothing
+  payable is `55002`, below the minimum is `55001`.
+- **`affiliate_ledger_refuse_duplicate_adjustment()`** — BEFORE INSERT on
+  `affiliate_commission_ledger`, refusing a `manual_adjustment` identical to
+  one from the last 7 days (same affiliate, currency, amount and memo,
+  compared case- and whitespace-insensitively). The 2026-11-30 audit found the
+  automated path sound and this the one remaining way to pay somebody twice;
+  29 of the 31 live ledger rows are manual. Accruals are untouched — they are
+  delta-computed and a second order of the same value is real. Changing the
+  memo is the deliberate-repeat escape, and leaves the reason on the record.
+
+Verify block: `affiliate auto-pay`. Deploy `affiliate-payouts-scheduled` (new)
+and `affiliate-payouts` (its send core moved into `createPayoutsCore`, which
+the scheduled function imports) after applying. The run itself stays off until
+`AFFILIATE_AUTOPAY_ENABLED=true` on the function and the
+`AFFILIATE_AUTOPAY_ENABLED` repository variable are both set.
 
 ---
 
