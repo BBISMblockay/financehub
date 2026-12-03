@@ -44,7 +44,19 @@
 
   function loginUrl() { return '/pages/login.html?next=' + encodeURIComponent(PAGE); }
 
-  window.SiloShopifyInstall = { parseFragment, errorText, loginUrl, PLAN_NOTE, STORE_KEY };
+  /** What to call the workspace before the merchant edits it. Shopify's own
+   *  shop name when it sent one, otherwise the store's subdomain with its
+   *  hyphens opened out -- never the raw myshopify.com domain, which reads as
+   *  a URL rather than a business. */
+  function defaultWorkspaceName(shopName, shopDomain) {
+    const given = String(shopName || '').trim();
+    if (given) return given.slice(0, 120);
+    const sub = String(shopDomain || '').split('.')[0].replace(/[-_]+/g, ' ').trim();
+    if (!sub) return '';
+    return sub.replace(/\b[a-z]/g, (c) => c.toUpperCase()).slice(0, 120);
+  }
+
+  window.SiloShopifyInstall = { parseFragment, errorText, loginUrl, defaultWorkspaceName, PLAN_NOTE, STORE_KEY };
   if (typeof document === 'undefined' || !document.getElementById('siSub')) return;
 
   const $ = (id) => document.getElementById(id);
@@ -62,6 +74,25 @@
     set(v) { try { sessionStorage.setItem(STORE_KEY, v); } catch (_) { /* private mode */ } },
     clear() { try { sessionStorage.removeItem(STORE_KEY); } catch (_) { /* ignore */ } },
   };
+
+  /** Where a person goes once the store is on a workspace. A reviewer who is
+   *  left on a page that only says "connected" has been stopped, not finished:
+   *  a workspace billed by Shopify needs to pick a plan next, and every other
+   *  one needs to turn sync on. The rail is read from the database rather than
+   *  assumed, and a failed read simply means Integrations. The link stays on
+   *  the page, so a blocked redirect is still a way forward rather than a dead
+   *  end. */
+  async function continueTo(db, companyId) {
+    let rail = null;
+    try {
+      const { data } = await db.rpc('billing_source_for_company', { p_company: companyId });
+      rail = data;
+    } catch (_) { /* unknown rail: Integrations is right for everyone else */ }
+    return rail === 'shopify' ? '/v2/billing.html' : '/v2/integrations.html';
+  }
+
+  /** Let the person read what happened before the page moves. */
+  function goOn(href) { setTimeout(() => { location.href = href; }, 1600); }
 
   (async function main() {
     const frag = parseFragment(location.hash);
@@ -113,10 +144,62 @@
     const { shop_domain: shop, shop_name: shopName, workspaces = [] } = peek.data;
     $('siTitle').textContent = `Connect ${shopName || shop}`;
     $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> &mdash; choose the SILO workspace this store belongs to.`;
+    // Founding, offered to everyone: a merchant with no workspace must have it
+    // (that was the dead end), and someone who already runs one may well be
+    // adding a second brand rather than a second store to the same books.
+    const openFounding = async () => {
+      $('siNew').hidden = false;
+      $('siName').value = defaultWorkspaceName(shopName, shop);
+      const tz = $('siTz');
+      // The supported list is DATA, read live: onboarding refuses a timezone
+      // SILO cannot anchor daily reporting to, and this must refuse the same
+      // ones rather than keep its own copy that drifts.
+      const { data: zones } = await db.from('supported_business_timezones')
+        .select('tz_name, is_supported').eq('is_supported', true).order('tz_name');
+      const list = (zones || []).map((z) => z.tz_name);
+      tz.innerHTML = (list.length ? list : ['America/Los_Angeles'])
+        .map((z) => `<option value="${esc(z)}">${esc(z)}</option>`).join('');
+      const guess = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (guess && list.includes(guess)) tz.value = guess;
+      $('siCur').value = (peek.data.shop_currency || 'USD').toUpperCase();
+      $('siCreate').addEventListener('click', async () => {
+        const name = $('siName').value.trim();
+        if (!name) { setStatus('Name your workspace.', 'neg'); return; }
+        $('siCreate').disabled = true;
+        setStatus('Creating your workspace…');
+        const out = await call({
+          action: 'found', company: name, timezone: tz.value, currency: $('siCur').value.trim(),
+        });
+        if (out.status !== 200) {
+          setStatus(out.data.error || 'Could not create the workspace.', 'neg');
+          $('siCreate').disabled = false;
+          return;
+        }
+        storage.clear();
+        await db.rpc('set_active_company', { p_entity_id: out.data.company_entity_id });
+        try { localStorage.setItem('silo:company:switched', String(Date.now())); } catch (_) { /* ignore */ }
+        $('siNew').hidden = true; $('siList').hidden = true; $('siActions').hidden = true;
+        if (out.data.outcome === 'founded_not_connected') {
+          $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> &mdash; your workspace is ready, `
+            + 'but the store did not connect. <a href="/v2/integrations.html">Open Integrations</a> to try again.';
+          setStatus(out.data.error || 'Workspace created.', 'warn');
+          return;
+        }
+        const next = await continueTo(db, out.data.company_entity_id);
+        $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is connected to `
+          + `<strong>${esc(out.data.company || name)}</strong>. `
+          + (next === '/v2/billing.html'
+            ? 'Taking you to Billing to choose your plan. <a href="/v2/billing.html">Go now</a>.'
+            : 'Taking you to <a href="/v2/integrations.html">Integrations</a> to turn on sync.');
+        setStatus('✓ Workspace created and store connected.', 'pos');
+        goOn(next);
+      }, { once: false });
+    };
+
     if (!workspaces.length) {
-      $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is installed, but you are not an admin of a SILO workspace. `
-        + 'Ask your SILO admin to sign in and open SILO from Shopify, or contact '
-        + '<a href="mailto:support@get-silo.com">support@get-silo.com</a>.';
+      $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is installed. `
+        + 'Name the SILO workspace it belongs to and you are set up.';
+      await openFounding();
       return;
     }
 
@@ -130,6 +213,17 @@
       </label>`).join('');
     list.hidden = false;
     $('siActions').hidden = false;
+    // Someone who already runs a workspace may be adding a second brand, not a
+    // second store to the same books, so founding stays reachable here too.
+    const or = document.createElement('p');
+    or.className = 'si-or';
+    or.innerHTML = 'or <a href="#" id="siNewLink">create a new workspace for this store</a>.';
+    $('siActions').insertAdjacentElement('afterend', or);
+    $('siNewLink').addEventListener('click', async (e) => {
+      e.preventDefault();
+      or.hidden = true; list.hidden = true; $('siActions').hidden = true;
+      await openFounding();
+    });
     const btn = $('siConnect');
     const chosen = () => list.querySelector('input[name="siWorkspace"]:checked');
     btn.disabled = !chosen();
@@ -147,10 +241,14 @@
         await db.rpc('set_active_company', { p_entity_id: pick.value });
         try { localStorage.setItem('silo:company:switched', String(Date.now())); } catch (_) { /* ignore */ }
         const verb = out.data.outcome === 'refreshed' ? 'reconnected' : 'connected';
-        list.hidden = true; $('siActions').hidden = true;
+        list.hidden = true; $('siActions').hidden = true; or.hidden = true;
+        const next = await continueTo(db, pick.value);
         $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is ${verb}. `
-          + '<a href="/v2/integrations.html">Open Integrations</a> to turn on sync.';
+          + (next === '/v2/billing.html'
+            ? 'Taking you to Billing to choose your plan. <a href="/v2/billing.html">Go now</a>.'
+            : 'Taking you to <a href="/v2/integrations.html">Integrations</a> to turn on sync.');
         setStatus(`✓ Store ${verb}.`, 'pos');
+        goOn(next);
         return;
       }
       if (out.status === 410) {

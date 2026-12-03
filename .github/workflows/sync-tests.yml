@@ -2724,7 +2724,7 @@ jobs:
       - name: The Shopify install guards, removed, must break it
         run: |
           set -u
-          for m in no-hmac any-claimer stale-ok loose-consume append-park; do
+          for m in no-hmac any-claimer stale-ok loose-consume append-park found-unnamed found-ignores-refusal; do
             if SHOPIFY_INSTALL_MUTATION="$m" node scripts/tests/shopify-install.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1
@@ -2755,6 +2755,23 @@ jobs:
           set -u
           for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh; do
             if SHOPIFY_INSTALL_DB_MUTATION="$m" node scripts/tests/shopify-install-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # An App Store install by a merchant who has no SILO workspace used to
+      # dead-end. Founding one is now possible, which makes the grant on
+      # shopify_found_company_from_install the boundary: signUp is public and
+      # the anon key is published (20260918120000).
+      - name: Founding a workspace from a Shopify App Store install (database)
+        run: node scripts/tests/shopify-found-company-database.test.mjs
+      - name: The founding guards, removed, must break it
+        run: |
+          set -u
+          for m in exec-granted any-claim stripe-rail disabled-ok global-role; do
+            if SHOPIFY_FOUND_DB_MUTATION="$m" node scripts/tests/shopify-found-company-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1
             fi
