@@ -20173,5 +20173,14 @@ $c$select (select count(*) from v_po_header_summary
 -- authorization, and founding must not be something a browser can ask for
 -- (20260918120000). REQUIRES 20261203050000 (billing_source).
 \i migrations/20261203220000_shopify_install_founds_company.sql
+-- 20261203234500: the AI credit gate and the usage ceiling follow the billing
+-- rail. A shopify-rail workspace is PRICED but never gated on a credit balance
+-- it cannot have (no Stripe grant, no top-up), because Shopify App Pricing
+-- bills its usage -- enforcing credit as well would charge twice. And its
+-- monthly ceiling is measured against the Shopify billing cycle, not against
+-- every posting ever made, which is what a null Stripe period produced.
+-- REQUIRES 20261001120000 (credit), 20261130043000 (usage) and 20261203050000
+-- (billing_source).
+\i migrations/20261203234500_ai_credit_and_ceiling_follow_the_rail.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
