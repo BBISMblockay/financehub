@@ -501,10 +501,14 @@
     if (foot) foot.innerHTML = `<span data-pay-icon="lock"></span> Payment is handled by Shopify, on your Shopify bill.`;
     const disc = document.querySelector('.pay-disclosure p');
     if (disc) {
-      disc.textContent = 'Your SILO plan and AI usage are charged by Shopify on your Shopify invoice. '
-        + 'Change or cancel the plan from the Shopify plan page above. When AI credit runs out, AI features '
-        + 'pause until the next period; everything else in SILO keeps working.';
+      // No credit balance on this rail, so nothing runs out: what bounds AI
+      // spend here are the caps and limits on this page.
+      disc.textContent = 'Your SILO plan and AI usage are charged by Shopify on your Shopify bill. '
+        + 'Change or cancel the plan from the Shopify plan page above. AI usage is added as it is used, '
+        + 'within the caps and limits you set on this page; everything else in SILO keeps working.';
     }
+    const invUsageTitle = el('invUsageCard')?.querySelector('.bil-title');
+    if (invUsageTitle) invUsageTitle.textContent = 'Usage on your Shopify bill';
     const invUsageSub = el('invUsageCard')?.querySelector('.bil-sub');
     if (invUsageSub) invUsageSub.textContent = 'AI usage, added daily to your Shopify bill';
     decorate();
@@ -590,6 +594,19 @@
 
   function renderCredit() {
     const host = el('credit');
+    // THE SHOPIFY RAIL HAS NO CREDIT BALANCE. Usage is metered to Shopify App
+    // Pricing as it happens (billing-usage-post) and lands on the merchant's
+    // Shopify bill; there is no top-up, no included grant and no balance to
+    // run out of, so a balance, a meter and an included/top-up split are three
+    // numbers that mean nothing here -- and a top-up would be the off-platform
+    // charge requirement 1.2.1 refuses. What usage cost is still shown, once,
+    // on the "Usage on your Shopify bill" card. The spend CONTROLS stay: they
+    // decide what reaches that bill.
+    if (_rail === 'shopify') {
+      el('creditCard').hidden = true;
+      el('usageCard').hidden = true;
+      return;
+    }
     const d = AI.describe(_credit, _creditError);
     if (d.state === 'unavailable' || d.state === 'unconfigured') {
       host.innerHTML = `<div class="bil-fact-label">AI credit</div>
@@ -726,8 +743,10 @@
     el('cap').innerHTML = `
       <div><span class="${pill}">${esc(label)}</span></div>
       <div class="bil-cap-state">${Number(o.attempts_this_month || 0)} preparation${Number(o.attempts_this_month) === 1 ? '' : 's'} this month</div>
-      <div class="bil-callout">On Deck pauses at its cap, even if credit remains. Adding credit does not raise this limit.</div>
-      <p class="bil-note" style="margin-top:12px">Separate from your shared AI credit balance. ${_credit.can_top_up ? '<a href="/v2/settings-company.html#on-deck-settings">Change the cap</a>' : ''}</p>`;
+      <div class="bil-callout">On Deck pauses at its cap${_rail === 'shopify' ? '.' : ', even if credit remains. Adding credit does not raise this limit.'}</div>
+      <p class="bil-note" style="margin-top:12px">${_rail === 'shopify'
+        ? 'Separate from your SILO plan charge.'
+        : 'Separate from your shared AI credit balance.'} ${_credit.can_top_up ? '<a href="/v2/settings-company.html#on-deck-settings">Change the cap</a>' : ''}</p>`;
   }
 
   /* Affiliate Studio: this month's usage (customer dollars, the same figure
@@ -822,6 +841,8 @@
     el('invUsagePeriod').textContent = u.period_start && u.period_end
       ? `${dateText(u.period_start)} – ${dateText(u.period_end)}` : '';
 
+    const shop = _rail === 'shopify';
+    const billName = shop ? 'your Shopify bill' : 'this invoice';
     const lines = ['ai', 'affiliate_studio'].map((k) => {
       const onInvoice = Number(billed[k] || 0) * 10000;
       const notYet = Number(pending[k] || 0);
@@ -830,7 +851,7 @@
       // invoice" would read as a bill that was sent and came to nothing.
       const value = onInvoice || notYet;
       const note = onInvoice
-        ? `on this invoice${notYet ? ` · ${AI.fmtMicros(notYet, { exact: true })} measured since, not billed yet` : ''}`
+        ? `on ${billName}${notYet ? ` · ${AI.fmtMicros(notYet, { exact: true })} measured since, not billed yet` : ''}`
         : 'measured, not billed yet';
       return `<div class="bil-fact"><span class="bil-fact-label">${esc(LINE_NAMES[k])}</span>
         <span class="bil-fact-value">${AI.fmtMicros(value, { exact: true })}</span>
@@ -843,12 +864,12 @@
           || '<div class="bil-fact"><span class="bil-fact-label">Nothing yet</span><span class="bil-fact-note">No AI usage has been billed in this period.</span></div>'}</div>
         ${held ? `<div class="bil-callout">${AI.fmtMicros(held, { exact: true })} is waiting at your monthly ceiling. It is not charged yet, and it is not written off — raise the ceiling and it goes on your next invoice.</div>` : ''}
         <p class="bil-note" style="margin-top:12px">${u.enabled
-          ? 'A day is added once it is over, so today is always still being counted. Everything added here arrives with your subscription charge, not as a second one.'
-          : 'Usage is being measured but nothing is being charged for it. Switch this on to have it billed with your subscription.'}</p>
+          ? `A day is added once it is over, so today is always still being counted. Everything added here arrives ${shop ? 'on your Shopify bill' : 'with your subscription charge'}, not as a second one.`
+          : `Usage is being measured but nothing is being charged for it. Switch this on to have it billed ${shop ? 'on your Shopify bill' : 'with your subscription'}.`}</p>
       </div>
       <form class="bil-studio-form" id="invUsageForm">
         <div class="bil-group">Billing</div>
-        <label class="bil-check"><input type="checkbox" id="iuOn"${u.enabled ? ' checked' : ''}${dis} /> Charge AI usage with my monthly subscription</label>
+        <label class="bil-check"><input type="checkbox" id="iuOn"${u.enabled ? ' checked' : ''}${dis} /> Charge AI usage ${shop ? 'on my Shopify bill' : 'with my monthly subscription'}</label>
         <label>Monthly ceiling ($, blank = none)<input class="bcn-field" type="number" id="iuCeiling" min="0.01" step="0.01" value="${ceiling ? usd(ceiling) : ''}"${dis} /></label>
         <div class="bil-save">${u.can_edit
           ? '<button class="bcn-btn bcn-btn--primary" type="submit" id="iuSave">Save</button>'

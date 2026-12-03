@@ -40,6 +40,9 @@ const MUTATIONS = {
   // The error CODE alone does not say which of Shopify's three refusals it was
   // ("Only public apps...", "Shop not found", feature not enabled). Shopify's
   // own sentence is the only thing that tells whoever has to fix it apart.
+  // The whole point of the Shopify card: a balance, a meter and an
+  // included/top-up split are three numbers that cannot exist on this rail.
+  'credit-on-shopify': ["if (_rail === 'shopify') {\n      el('creditCard').hidden = true;\n      el('usageCard').hidden = true;\n      return;\n    }", ''],
   'swallow-detail': ['${sh.detail ? ` <span class="bcn-mono">${esc(sh.detail)}</span>` : \'\'}', ''],
 };
 const mutation = process.env.SHOPIFY_RETURN_MUTATION || '';
@@ -109,8 +112,16 @@ const rpc = {
     // ── The two a reviewer would have hit ────────────────────────────────────
     const refresh = await open('/v2/billing.html');
     await check('Refresh says Shopify, never Stripe', async () => {
+      // Every word Refresh puts on screen, not whichever one survived the
+      // round trip: the Stripe line is the FIRST one, and it is gone in a blink.
+      await refresh.evaluate(() => {
+        window.__SEEN__ = [];
+        new MutationObserver(() => window.__SEEN__.push(document.getElementById('status').textContent))
+          .observe(document.getElementById('status'), { childList: true, characterData: true, subtree: true });
+      });
       await refresh.locator('#btnSync').click();
-      const seen = await refresh.locator('#status').textContent();
+      await refresh.waitForFunction(() => (window.__SEEN__ || []).length > 0);
+      const seen = (await refresh.evaluate(() => window.__SEEN__)).join(' | ');
       assert.match(seen, /Shopify/, `Refresh said: ${seen}`);
       assert.doesNotMatch(seen, /Stripe/i,
         'a Shopify App Store reviewer must never see Stripe named in SILO');
@@ -154,6 +165,59 @@ const rpc = {
       assert.match(card, /shopify_partner_api_errors/, 'the code must be named');
       assert.match(card, /Only public apps can access active subscription/,
         'without Shopify\'s own sentence nobody can tell which refusal it was');
+    });
+
+    // ── The Shopify rail shows one bill, not two billing systems ───────────
+    const CREDIT = {
+      state: 'active', account_exists: true, available_micros: 64800000,
+      included_micros: 14800000, purchased_micros: 50000000, pending_micros: 0,
+      is_admin: true, can_top_up: true, packs_configured: true,
+      period: { start: '2026-11-10T12:00:00Z', end: '2026-12-10T12:00:00Z', source: 'subscription' },
+      used_this_period_micros: 15200000,
+      usage_by_feature: [{ feature: 'ask_silo', charged_micros: 15200000, succeeded: 84, free_failures: 0, pending: 0 }],
+      on_deck: { enabled: true, cap_state: 'within', attempts_this_month: 12 },
+    };
+    const USAGE = {
+      ok: true, enabled: true, can_edit: true,
+      period_start: '2026-11-10T12:00:00Z', period_end: '2026-12-10T12:00:00Z',
+      billed_cents: { ai: 412 }, unbilled_micros: { affiliate_studio: 900000 },
+      monthly_ceiling_micros: 50000000, held_micros: 0,
+    };
+    const shopPage = await suite.open('/v2/billing.html', { profiles: [{ id: 'test-user', role: 'owner' }] }, {
+      rpc: { ...rpc,
+        ai_credit_summary: Function('return () => (' + JSON.stringify(CREDIT) + ')')(),
+        billing_usage_summary: Function('return () => (' + JSON.stringify(USAGE) + ')')(),
+        is_exec_or_owner: () => true },
+      edge: { 'shopify-app-billing': { status: 200, body: SHOPIFY_STATUS } },
+      ready: () => !!document.getElementById('invUsage')
+        && !!document.getElementById('invUsage').textContent.trim(),
+    });
+    await check('no credit balance, meter or top-up split on the Shopify rail', async () => {
+      // The fixture is a FULL credit summary: without the rail guard every one
+      // of these draws, which is the "two billing systems" the card looked like.
+      assert.equal(await shopPage.locator('#creditCard').isVisible(), false,
+        'the AI credit balance card is a Stripe-rail surface');
+      assert.equal(await shopPage.locator('#usageCard').isVisible(), false,
+        'credit usage is counted against a balance this rail does not have');
+      const page = (await shopPage.locator('.bil-page').textContent()).replace(/\s+/g, ' ');
+      assert.doesNotMatch(page, /Top-up credit left/);
+      assert.doesNotMatch(page, /Included credit left/);
+      assert.doesNotMatch(page, /Top up /);
+    });
+    await check('the spend controls stay -- they decide what reaches the Shopify bill', async () => {
+      const usage = (await shopPage.locator('#invUsageCard').textContent()).replace(/\s+/g, ' ');
+      assert.match(usage, /Usage on your Shopify bill/, 'one usage surface, named for the right bill');
+      assert.match(usage, /Charge AI usage on my Shopify bill/);
+      assert.doesNotMatch(usage, /monthly subscription/, 'that is the Stripe rail\'s sentence');
+      assert.equal(await shopPage.locator('#iuCeiling').isVisible(), true,
+        'the monthly ceiling is a spend control, not Stripe noise');
+      assert.equal(await shopPage.locator('#iuOn').isVisible(), true);
+    });
+    await check('the footer stops promising a credit balance that can run out', async () => {
+      const disc = (await shopPage.locator('.pay-disclosure').textContent()).replace(/\s+/g, ' ');
+      assert.doesNotMatch(disc, /AI credit runs out/,
+        'nothing runs out on this rail; the caps are what bound spend');
+      assert.match(disc, /Shopify bill/);
     });
 
     console.log(`\n${passed} passed`);
