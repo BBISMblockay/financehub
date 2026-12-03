@@ -52,11 +52,16 @@ api_version = "2026-07"
 compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
 uri = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-compliance-webhook"
 
-[[webhooks.subscriptions]]
-# Billing. Shopify App Pricing runs the charge; these two tell SILO when it
-# changed, so a lock or an unlock can arrive without waiting for the next read.
-# The pay gate still DECIDES from the live subscription (shopify-app-billing's
-# `status` action and the nightly reconcile), because a webhook can describe a
-# plan the merchant has not paid for -- this only brings the change forward.
-topics = [ "app_subscriptions/update", "app/uninstalled" ]
-uri = "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/shopify-billing-webhook"
+# The two BILLING topics (app_subscriptions/update, app/uninstalled) are NOT
+# declared here. Shopify refuses the whole version if they are:
+#
+#   App-specific webhook subscriptions are not supported when
+#   use_legacy_install_flow is enabled.
+#
+# (measured 2026-12-03 on this app). Legacy install is not optional for SILO --
+# it is not embedded, so Shopify managed installation, which needs App Bridge
+# session tokens, cannot work. So those two are registered PER STORE with the
+# Admin API once the install has a token: see registerBillingWebhooks in
+# supabase/functions/shopify-app-install/handler.mjs. The compliance block
+# above is a different kind of subscription and is allowed alongside legacy
+# install, which is why it stays.
