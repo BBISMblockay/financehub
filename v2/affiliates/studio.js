@@ -625,7 +625,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'send', sendFilter: 'all', justSent: {}, commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { moneyMore: false, ppConnect: false, programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'send', sendFilter: 'all', justSent: {}, commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -2254,6 +2254,17 @@ function dialogSpec() {
     const title = rows.length === 1 ? `Schedule for ${rows[0].display_name}` : `Schedule for ${num(rows.length)} affiliates`;
     return { key: `sched:${S.affSched.ids.join(',')}`, title, body: affSchedBody(S.affSched.ids) };
   }
+  // Money's payout account: the form that connects it, and the handful of
+  // controls that go with it. Neither belongs on the page itself -- one is
+  // typed once in a company's life, the others are asked for by name.
+  if (S.ppConnect) {
+    return { key: 'ppconnect', title: 'Connect PayPal', body: payAcctConnectBody() };
+  }
+  if (S.moneyMore) {
+    const items = payAcctMenu();
+    return { key: `moneymore:${items.length}`, title: 'Payout account',
+      body: `<div class="af-actions" style="flex-direction:column;align-items:stretch;">${items.join('')}</div>${dlgFoot(btn('Close', 'dialog-close'))}` };
+  }
   // Outreach's ··· : the two views nobody opens weekly, and the CSV.
   if (S.commsMore) {
     const items = (S.commsSecondary || []).map(([k, label]) => btn(label, 'comms-tab', { k })).join('');
@@ -2273,7 +2284,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -4542,7 +4553,6 @@ function commissionsBodyHtml() {
   };
   const ledgerRow = (l) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[l.affiliate_id]?.display_name || '—')} · ${formatMoney(l.amount_cents, l.currency)}</div><div class="af-muted">${fmtTime(l.created_at)} · ${esc(l.kind.replaceAll('_', ' '))}${l.order_id ? ` · <span class="af-mono">${esc(l.order_id)}</span>` : ''}</div>${l.memo ? `<div class="af-kv-line">${esc(l.memo)}</div>` : ''}</div></article>`;
   return [
-    orderLookupHtml(),
     // The same photo leaderboard as Home when the history loaded.
     Array.isArray(d.ovAttributions) && Array.isArray(d.ovLedger) ? ovLeaderboard(ovList()) : card('By affiliate', itemList(perf, perfRow, 'No credited orders yet.'), 'Commissions update every night'),
     // The same window as Home and Money, by two calendar dates (Blake
@@ -4580,6 +4590,11 @@ function commissionsBodyHtml() {
       }), recWin().custom ? 'No commission lines on those dates, within the latest 300.' : 'No commission lines yet.', recSortSpec())}
       ${MONEY ? `<div class="af-row" style="margin-top:8px;">${field('Adjust affiliate', `<select class="bcn-field" id="adjAff">${d.affiliates.map((a) => `<option value="${a.id}">${esc(a.display_name)}</option>`).join('')}</select>`)}${field(`Amount in ${esc(p.currency)}`, input('adjAmt', 'inputmode="decimal"'))}${field('Why', input('adjMemo'))}${btn('Add adjustment', 'adjust', {}, 'primary', { confirm: true })}</div>` : '<p class="af-muted">Manual adjustments need journal-entry approval.</p>'}`),
     ]),
+    // "Why didn't this order count?" is answered on this page and stays here
+    // (Blake 2026-11-18). It is a question asked now and then rather than a
+    // list anybody reads, so it sits at the FOOT -- the middle of Money is for
+    // money (Blake 2026-12-03).
+    orderLookupHtml(),
   ].join('');
 }
 
@@ -4808,6 +4823,44 @@ function moneyAttentionCard() {
     + `<div class="af-row" style="margin-top:8px;">${btn('Check payment status', 'pp-refresh')}</div>`,
   num(rows.length));
 }
+// The payout account's own controls, as a list rather than a row: the bar
+// shows one primary and the ··· holds the rest, and the same list is what
+// the dialog draws. Derived from the database every time it is asked, so a
+// disconnect while the menu is open cannot leave a stale button behind.
+function payAcctMenu() {
+  const conn = S.d?.payConn;
+  const live = payConnLive(conn);
+  const rail = payProgs().some(paysByPaypal);
+  const byHand = payProgs().filter((x) => !paysByPaypal(x));
+  const multi = companyMulti();
+  const out = [];
+  if (rail && live) {
+    out.push(btn('Check connection', 'pp-test'));
+    if (MONEY) out.push(btn('Disconnect', 'pp-disconnect', {}, 'surface', { confirm: true }));
+  }
+  if (rail && !live && MONEY) out.push(btn('Connect PayPal', 'pp-connect-open', {}, 'primary'));
+  // Switching a program onto the rail. On the bar the single-program case is
+  // already the primary, so it is only here when there is more than one.
+  if (MANAGE && byHand.length && (multi || rail || byHand.length > 1)) {
+    out.push(...byHand.map((x) => btn(multi || byHand.length > 1 ? `Pay ${x.name} with PayPal` : 'Pay with PayPal instead', 'pp-use-rail', { pg: x.id }, 'surface', { confirm: true })));
+  }
+  return out;
+}
+// Credentials are typed once, in a dialog. Live only (Blake 2026-11-18): the
+// sandbox choice is gone from setup. A company still on a sandbox app keeps
+// working until it reconnects.
+function payAcctConnectBody() {
+  const ext = (href, label) => `<a class="af-ppc-link" href="${href}" target="_blank" rel="noopener">${label}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>`;
+  return `<section class="af-ppc" aria-label="Connect PayPal">
+      <div class="af-ppc-intro">${paypalMark('af-ppc-logo')}
+        <p class="af-ppc-sub">Pay affiliates straight from your own PayPal balance.</p>
+        <div class="af-ppc-links">${ext('https://www.paypal.com/payoutsweb/landing', 'Get Payouts access')}${ext('https://developer.paypal.com/dashboard/applications', 'Create a Live app')}</div></div>
+      <div class="af-ppc-form">
+        <label class="af-ppc-field"><span>Client ID</span><input class="bcn-field" id="ppId" autocomplete="off" spellcheck="false" placeholder="From your Live app" /></label>
+        <label class="af-ppc-field"><span>Secret</span><input class="bcn-field" id="ppSecret" type="password" autocomplete="off" placeholder="\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" /></label>
+        ${btn('Connect PayPal', 'pp-connect', {}, 'primary')}</div>
+    </section>`;
+}
 function payoutPayHtml() {
   const d = S.d; const multi = companyMulti(); const p = multi ? null : prog();
   // Each row's own program decides its currency and how it is paid.
@@ -4876,41 +4929,43 @@ function payoutPayHtml() {
     return `<div class="af-muted">PayPal${where}: ${esc(SEND_WORDS[sn.state] || sn.state)}${sn.attempt > 1 ? ` · try ${num(sn.attempt)}` : ''}${why ? ` · ${esc(why)}` : ''}</div>`;
   };
 
-  const payConnCard = () => {
-    // The rail used to be reachable only by knowing to set a dropdown on
-    // another tab first, so the thing you came to the Pay tab for was
-    // invisible until then (Blake, first run: "very hidden and bad UI UX").
+  // The account the money leaves from, as ONE line under the money band
+  // rather than a card parked between the payout list and everything below
+  // it (Blake 2026-12-03: "paypal setup in middle of page is wierd layout
+  // spot"). Setting it up is a one-time step, so the form that does it is a
+  // dialog; what stays on the page is the state and a ··· for the handful of
+  // controls that go with it.
+  const payAcctBar = () => {
+    const acts = [];
+    let state; let note = '';
     if (!paypalRail) {
-      return MANAGE
-        ? card('Payout account', `<div class="af-pp-head">${paypalMark('af-pp-logo')}${pill('Not used', '')}</div><p class="af-muted">${multi ? 'Your programs pay by hand.' : 'This program pays by hand.'}</p>
-          <div class="af-row" style="margin-top:8px;">${railBtns('primary')}</div>`)
-        : '';
+      if (!MANAGE) return '';
+      state = pill('Not used', '');
+      note = multi ? 'Your programs pay by hand.' : 'This program pays by hand.';
+      if (!multi && byHand.length === 1) acts.push(btn('Pay with PayPal instead', 'pp-use-rail', { pg: byHand[0].id }, 'primary', { confirm: true }));
+    } else if (live) {
+      state = conn.payouts_enabled === false ? pill('Payouts not enabled', 'warn')
+        : conn.environment === 'live' ? pill('Live', 'pos') : pill('Sandbox', 'warn');
+      note = conn.payouts_enabled === false
+        ? 'PayPal has not enabled Payouts on this account yet.'
+        : conn.environment !== 'live' ? 'Sandbox: test payments only. Nobody is paid.'
+          : (conn.last_test_success === false && conn.last_test_error) || '';
+      // Asking PayPal what happened to the payments already sent is a MONEY
+      // action, not setup, so it stays on the page rather than going behind
+      // the ···.
+      acts.push(btn('Check payment status', 'pp-refresh'));
+    } else {
+      state = pill('Not connected', 'warn');
+      note = MONEY ? 'Payouts cannot be sent until this is connected.' : 'Someone who can approve payouts connects it.';
+      if (MONEY) acts.push(btn('Connect PayPal', 'pp-connect-open', {}, 'primary'));
     }
-    if (live) {
-      const warn = conn.payouts_enabled === false
-        ? `<p class="af-muted">PayPal has not enabled Payouts on this account yet. <a href="https://www.paypal.com/payoutsweb/landing" target="_blank" rel="noopener">Request access</a>.</p>`
-        : (conn.last_test_success === false && conn.last_test_error ? `<p class="af-muted">${esc(conn.last_test_error)}</p>` : '');
-      const sandbox = conn.environment !== 'live'
-        ? '<p class="af-muted">Sandbox: test payments only. Nobody is paid and no payout is recorded as paid.</p>'
-        : '';
-      const state = conn.payouts_enabled === false ? pill('Payouts not enabled', 'warn') : conn.environment === 'live' ? pill('Live', 'pos') : pill('Sandbox', 'warn');
-      return card('Payout account', `<div class="af-pp-head">${paypalMark('af-pp-logo')}${state}${conn.account_email ? `<span class="af-mono af-muted">${esc(conn.account_email)}</span>` : ''}</div>${sandbox}${warn}
-        <div class="af-row" style="margin-top:8px;">${btn('Check connection', 'pp-test')}${btn('Check payment status', 'pp-refresh')}${MONEY ? btn('Disconnect', 'pp-disconnect', {}, 'surface', { confirm: true }) : ''}</div>${
-          multi && byHand.length && MANAGE ? `<p class="af-muted">Paid by hand: ${esc(byHand.map((x) => x.name).join(', '))}</p><div class="af-row">${railBtns('surface')}</div>` : ''}`);
-    }
-    if (!MONEY) return card('Payout account', `<div class="af-pp-head">${paypalMark('af-pp-logo')}${pill('Not connected', 'warn')}</div><p class="af-muted">Someone who can approve payouts connects it.</p>`);
-    // Live only (Blake 2026-11-18): the sandbox choice is gone from setup. A
-    // company still on a sandbox app keeps working above until it reconnects.
-    const ext = (href, label) => `<a class="af-ppc-link" href="${href}" target="_blank" rel="noopener">${label}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>`;
-    return `<section class="af-ppc" aria-label="Connect PayPal">
-      <div class="af-ppc-intro">${paypalMark('af-ppc-logo')}<h3 class="af-ppc-title">Connect PayPal</h3>
-        <p class="af-ppc-sub">Pay affiliates straight from your own PayPal balance.</p>
-        <div class="af-ppc-links">${ext('https://www.paypal.com/payoutsweb/landing', 'Get Payouts access')}${ext('https://developer.paypal.com/dashboard/applications', 'Create a Live app')}</div></div>
-      <div class="af-ppc-form">
-        <label class="af-ppc-field"><span>Client ID</span><input class="bcn-field" id="ppId" autocomplete="off" spellcheck="false" placeholder="From your Live app" /></label>
-        <label class="af-ppc-field"><span>Secret</span><input class="bcn-field" id="ppSecret" type="password" autocomplete="off" placeholder="••••••••" /></label>
-        ${btn('Connect PayPal', 'pp-connect', {}, 'primary')}</div>
-    </section>`;
+    // One primary, then the rest behind the ···. The menu is only offered
+    // when it would hold something.
+    if (payAcctMenu().length) acts.push(btn('···', 'money-more', {}, 'ghost', { title: 'Payout account', cls: 'af-more-btn' }));
+    return `<div class="af-acct" id="payAcct"><span class="af-acct-who">${paypalMark('af-acct-logo')}${state}${
+      live && conn.account_email ? `<span class="af-mono af-muted af-acct-mail">${esc(conn.account_email)}</span>` : ''}</span>`
+      + `<span class="af-acct-note af-muted">${esc(note)}</span>`
+      + `<span class="af-acct-acts">${acts.join('')}</span></div>`;
   };
   const ppChip = (affId) => {
     const em = d.payEmailByAff[affId];
@@ -4940,15 +4995,13 @@ function payoutPayHtml() {
     ? btn(approved.length ? `Export CSV · ${num(approved.length)}` : 'Export CSV', 'payout-export', {}, approved.length && !sendable.length ? 'primary' : 'surface',
       { confirm: !!approved.length, disabled: !approved.length, title: approved.length ? `Download ${plural(approved.length, 'approved payout')} as a CSV` : 'Nothing approved to export yet. Build a payout, approve it, and this downloads it as a CSV.' })
     : '';
-  // Money opens with money (audit finding 4): what is owed, who is waiting
-  // and the payouts themselves. Connecting PayPal is a one-time setup step,
-  // so it sits under them -- with a chip up here while it is missing.
-  const connChip = paypalRail && !live && MANAGE
-    ? `<div class="bcn-status bcn-status--warn" id="payConnWanted">PayPal is not connected yet, so payouts cannot be sent. Connect it under Payout account below.</div>`
-    : '';
   return [
   moneyTop(),
-  connChip,
+  // Money opens with money (audit finding 4): what is owed, who is waiting
+  // and the payouts themselves. The account it all leaves from is one line
+  // under the band -- state, and its controls behind a ··· -- so setting it
+  // up never sits between two lists of payments again.
+  payAcctBar(),
   // Before the queues: a payment that needs chasing outranks the next one to
   // build, and what the automation did last Friday is the first thing anyone
   // who turned it on wants to see.
@@ -4967,14 +5020,22 @@ function payoutPayHtml() {
     { text: 'Nothing waiting in a payout yet.', go: btn('See credited orders', 'go-tab', { t: 'records', k: 'orders' }) }), plural(bal.length, 'affiliate')),
   d.payouts.some((x) => x.status === 'draft') ? surface('To approve', queue('payouts', d.payouts.filter((x) => x.status === 'draft'), payoutRow,
     MONEY ? [['Approve selected', 'q-payout-ok', 'primary', { confirm: true }]] : [], ''), `${num(d.payouts.filter((x) => x.status === 'draft').length)} draft(s)`) : '',
-  surface('Payouts', `${itemList(d.payouts.filter((x) => x.status !== 'draft'), payoutRow, 'No payouts yet.')}
-    ${MANAGE && MONEY && sendable.length ? `<div class="af-pay-actions">${
-      // Pay day is one button, not one per affiliate. Each payout is still its
-      // own attempt, its own idempotency key and its own row -- the loop is in
-      // the page, not in the payment -- so nothing about sending twice changes.
-      btn(`${sendTest ? 'Test send' : 'Send'} ${plural(sendable.length, 'approved payout')}`, 'pp-send-all', {}, 'primary', { confirm: true })
-    }</div>` : ''}`, '', '', exportBtn),
-  payConnCard(),
+  // Lined up, not stacked: the same rows, four to a screen instead of two,
+  // with every control for the whole list in the header (audit finding 7,
+  // applied to Payouts 2026-12-03).
+  surface('Payouts', table([
+    { left: true, h: 'Affiliate', f: (x) => `<div class="af-list-who">${face(d.affById[x.affiliate_id])}<div>${esc(d.affById[x.affiliate_id]?.display_name || '—')}${multi ? `<div class="af-muted">${esc(progName(x.program_id))}</div>` : ''}</div></div>` },
+    { num: true, h: 'Amount', f: (x) => `${formatMoney(x.amount_cents, x.currency)}${x.method === 'paypal_payouts' ? paypalMark('af-pp-inline') : ''}` },
+    { left: true, h: 'Status', f: (x) => `${statusPill(x.status)}${sendLine(x)}` },
+    { left: true, h: 'When', f: (x) => `<span class="af-sub">${fmtDate(x.created_at)}</span><div class="af-sub">${esc(plural(x.item_count, 'line'))}${x.external_reference ? ` · ref ${esc(x.external_reference)}` : ''}</div>${x.void_reason ? `<div class="af-sub">${esc(x.void_reason)}</div>` : ''}${x.note ? `<div class="af-sub">${esc(x.note)}</div>` : ''}` },
+    { h: '', f: (x) => `<div class="af-rowacts">${act(x)}</div>` },
+  ], d.payouts.filter((x) => x.status !== 'draft'), 'No payouts yet.'), '', '',
+  `${MANAGE && MONEY && sendable.length
+    // Pay day is one button, not one per affiliate. Each payout is still its
+    // own attempt, its own idempotency key and its own row -- the loop is in
+    // the page, not in the payment -- so nothing about sending twice changes.
+    ? btn(`${sendTest ? 'Test send' : 'Send'} ${plural(sendable.length, 'approved payout')}`, 'pp-send-all', {}, 'primary', { confirm: true })
+    : ''}${exportBtn}`),
   // Build payout lives on Money (audit finding 10); this is the record, so it
   // reads rather than repeating the button.
   more('Balances', [card('All balances', table([
@@ -6191,6 +6252,8 @@ const A = {
   },
   'send-filter': ({ k }) => { S.sendFilter = ['email', 'dm'].includes(k) ? k : 'all'; keepFields('outreachBody', renderOutreach); return null; },
   'comms-more': () => { S.commsMore = true; render(); return null; },
+  'money-more': () => { S.moneyMore = true; render(); return null; },
+  'pp-connect-open': () => { S.moneyMore = false; S.ppConnect = true; render(); return null; },
   // "I already sent this one myself." A message sent by hand outside SILO is
   // the ordinary case, so it is marked in one press from wherever the draft
   // sits -- approval and the send recorded together, because they happened
@@ -6642,6 +6705,9 @@ const A = {
     const id = val('ppId'); const secret = $('ppSecret')?.value?.trim();
     if (!id || !secret) throw new Error('Paste the client ID and the secret from your PayPal app.');
     const r = await invoke('affiliate-payouts', { action: 'connect', environment: 'live', client_id: id, client_secret: secret });
+    // The form has done its job. It closes on the way out so the page behind
+    // it shows the connected account, which is the answer to what was asked.
+    S.ppConnect = false;
     return r.warning ? `Connected. ${r.warning}` : 'PayPal connected.';
   },
   'pp-test': async () => {
