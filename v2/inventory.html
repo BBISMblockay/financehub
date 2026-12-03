@@ -15,34 +15,44 @@
   <script src="silo-chrome.js"></script>
   <script src="inventory-signals.js"></script>
   <style>
+    /* This page used to carry its OWN palette and its own font (Inter over a
+     * hand-written slate ramp), which is why it read as older than the rest of
+     * SILO and why it stayed light when the app went dark. The names below are
+     * kept only as aliases onto the Beacon tokens, so the page inherits the
+     * design system -- light and dark -- without every rule below having to be
+     * rewritten at once. New rules should use the --bcn-* tokens directly. */
     :root {
-      --bg: #f1f5f9;
-      --rail: #ffffff;
-      --rail-border: #e2e8f0;
-      --rail-text: #0f172a;
-      --rail-muted: #64748b;
-      --canvas: #f1f5f9;
-      --card: #ffffff;
-      --line: #e2e8f0;
-      --text: #0f172a;
-      --muted: #64748b;
-      --accent: #3b82f6;
-      --accent-deep: #1d4ed8;
-      --good: #059669;
-      --warn: #d97706;
-      --danger: #dc2626;
+      --bg: var(--bcn-bg);
+      --canvas: var(--bcn-bg);
+      --card: var(--bcn-surface);
+      --sunken: var(--bcn-sunken);
+      --line: var(--bcn-border);
+      --text: var(--bcn-ink);
+      --muted: var(--bcn-ink-3);
+      --accent: var(--bcn-accent);
+      --accent-deep: var(--bcn-accent);
+      --accent-soft: var(--bcn-accent-soft);
+      --good: var(--bcn-pos);
+      --warn: var(--bcn-warn);
+      --danger: var(--bcn-neg);
+      --mono: var(--bcn-mono);
       --dock-w: 320px;
-      --rail-w: 272px;
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
     body.inv-v2 {
-      font-family: Inter, system-ui, sans-serif;
+      font-family: var(--bcn-font);
       color: var(--text);
       background: var(--canvas);
     }
     button, input, select { font: inherit; }
-    .mono { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+    /* Table numbers and status read in IBM Plex Mono, like every other SILO
+     * surface -- not merely in tabular figures of the UI face. */
+    .mono {
+      font-family: var(--bcn-mono);
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+    }
 
     .silo-main.inv-workbench {
       display: flex;
@@ -69,70 +79,40 @@
       background: var(--canvas);
     }
 
-    .panel-backdrop {
-      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
-      opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
-      z-index: 55;
+    /* —— Filters popover: one control row, everything else one click away —— */
+    .toolbar-anchor { position: relative; display: inline-flex; }
+    .inv-popover {
+      position: absolute; top: calc(100% + 6px); right: 0;
+      width: 364px; max-height: min(74vh, 640px);
+      display: flex; flex-direction: column;
+      background: var(--bcn-surface); border: 1px solid var(--line); border-radius: var(--bcn-radius);
+      box-shadow: 0 18px 44px rgba(15,23,42,0.16);
+      z-index: 45;
     }
-    .filter-rail-toggle {
-      position: absolute; right: calc(var(--rail-w) - 12px); top: 18px; z-index: 35;
-      width: 24px; height: 48px; border-radius: 8px 0 0 8px;
-      border: 1px solid var(--line); border-right: none;
-      background: #fff; color: var(--muted);
-      font-size: 14px; font-weight: 800; cursor: pointer;
-      box-shadow: -4px 0 12px rgba(15,23,42,0.08);
+    .inv-popover[hidden] { display: none; }
+    .inv-popover--tag { left: 0; right: auto; width: 300px; }
+    .pop-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 12px; border-bottom: 1px solid var(--line);
+      font-size: 11px; font-weight: 800; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--muted);
     }
-    body.filter-rail-collapsed .filter-rail-toggle {
-      right: 0;
-      border-radius: 8px 0 0 8px;
-      border-right: none;
-      border-left: 1px solid var(--line);
+    .pop-x {
+      border: none; background: none; cursor: pointer;
+      font-size: 18px; line-height: 1; color: var(--muted); padding: 0 2px;
     }
-    body.filter-rail-collapsed .filter-rail {
-      width: 0; min-width: 0; padding: 0; border: none; overflow: hidden; opacity: 0;
-    }
-
-    /* —— Filter rail —— */
-    .filter-rail {
-      width: var(--rail-w);
-      min-width: var(--rail-w);
-      order: 2;
-      transition: width 0.2s ease, min-width 0.2s ease, opacity 0.2s ease;
-      background: var(--rail);
-      color: var(--rail-text);
-      border-left: 1px solid var(--rail-border);
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      z-index: 30;
-    }
-    .rail-brand {
-      padding: 14px 16px 12px;
-      border-bottom: 1px solid var(--rail-border);
-      display: flex; align-items: center; gap: 10px;
-    }
-    .rail-brand-mark {
-      width: 30px; height: 30px; border-radius: 8px;
-      background: #0f172a;
-      display: grid; place-items: center;
-      font-size: 10px; font-weight: 800; color: #fff; letter-spacing: 0.04em;
-      flex-shrink: 0;
-    }
-    .rail-brand-text h1 {
-      margin: 0; font-size: 13px; font-weight: 700; letter-spacing: -0.01em; color: var(--text);
-    }
-    .rail-brand-text p {
-      margin: 1px 0 0; font-size: 11px; color: var(--muted); line-height: 1.3;
-    }
-    .rail-brand a { color: var(--accent-deep); font-weight: 600; text-decoration: none; }
-    .rail-brand a:hover { text-decoration: underline; }
-
-    .rail-scroll {
-      flex: 1; overflow-y: auto; padding: 12px 14px 14px;
+    .pop-x:hover { color: var(--text); }
+    .pop-body {
+      flex: 1; overflow-y: auto; padding: 12px;
       display: flex; flex-direction: column; gap: 14px;
     }
-    .rail-scroll::-webkit-scrollbar { width: 6px; }
-    .rail-scroll::-webkit-scrollbar-thumb { background: rgba(15,23,42,0.12); border-radius: 99px; }
+    .pop-body::-webkit-scrollbar { width: 6px; }
+    .pop-body::-webkit-scrollbar-thumb { background: rgba(15,23,42,0.12); border-radius: 99px; }
+    .pop-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bcn-sunken);
+      border-radius: 0 0 10px 10px;
+    }
 
     .filter-block { display: flex; flex-direction: column; gap: 8px; }
     .filter-label {
@@ -142,36 +122,36 @@
     }
 
     .seg {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 3px;
-      padding: 3px; border-radius: 8px;
-      background: #f1f5f9;
+      display: inline-flex; gap: 3px;
+      padding: 3px; border-radius: var(--bcn-radius);
+      background: var(--bcn-sunken);
       border: 1px solid var(--line);
     }
     .seg button {
       border: 1px solid transparent; background: transparent;
-      color: var(--muted); border-radius: 6px;
-      padding: 7px 6px; font-size: 11px; font-weight: 700;
-      cursor: pointer; transition: 0.15s ease; line-height: 1.2;
+      color: var(--muted); border-radius: var(--bcn-radius);
+      padding: 0 11px; height: 26px; font-size: 11px; font-weight: 700;
+      cursor: pointer; transition: 0.15s ease; line-height: 1.2; white-space: nowrap;
     }
-    .seg button:hover { background: #fff; color: var(--text); }
+    .seg button:hover { background: var(--bcn-surface); color: var(--text); }
     .seg button.active {
-      background: #0f172a;
-      color: #fff; border-color: transparent;
+      background: var(--bcn-band);
+      color: var(--bcn-band-ink); border-color: transparent;
     }
 
-    .field, .filter-rail select {
+    .field, .inv-popover select {
       width: 100%; height: 34px;
       border: 1px solid var(--line);
-      background: #fff;
-      color: var(--text); border-radius: 7px;
+      background: var(--bcn-surface);
+      color: var(--text); border-radius: var(--bcn-radius);
       padding: 0 10px; font-size: 12px; outline: none;
     }
-    .field::placeholder { color: #94a3b8; }
-    .field:focus, .filter-rail select:focus {
+    .field::placeholder { color: var(--bcn-ink-4); }
+    .field:focus, .inv-popover select:focus {
       border-color: rgba(59,130,246,0.6);
       box-shadow: 0 0 0 3px rgba(59,130,246,0.12);
     }
-    .filter-rail select option { color: #0f172a; background: #fff; }
+    .inv-popover select option { color: var(--bcn-band); background: var(--bcn-surface); }
 
     .search-wrap { position: relative; }
     .search-wrap svg {
@@ -180,65 +160,43 @@
     }
     .search-wrap .field { padding-left: 32px; }
 
-    .lens-grid {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
-    }
+    .lens-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     .top-chip {
       border: 1px solid var(--line);
-      background: #fff;
+      background: var(--bcn-surface);
       color: var(--text);
-      border-radius: 7px; padding: 6px 8px;
+      border-radius: var(--bcn-radius); padding: 6px 8px;
       font-size: 11px; font-weight: 700; cursor: pointer;
       transition: 0.15s ease; text-align: center;
     }
-    .top-chip:hover { background: #f1f5f9; }
+    .top-chip:hover { background: var(--bcn-sunken); }
     .top-chip[aria-pressed="true"] {
-      background: #eff6ff;
-      border-color: #93c5fd;
+      background: var(--bcn-accent-soft);
+      border-color: var(--bcn-accent-border);
       color: var(--accent-deep);
     }
 
-    .thresh-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
-    .thresh-grid .field { height: 34px; padding: 0 8px; font-size: 11px; text-align: center; }
+    .thresh-grid {
+      display: grid; grid-template-columns: 1fr 104px;
+      gap: 6px 10px; align-items: center;
+    }
+    .thresh-grid .lbl { margin-bottom: 0; color: var(--text); }
+    .thresh-grid .field { height: 30px; padding: 0 8px; font-size: 11px; text-align: right; }
 
-    .rail-acc {
-      border: 1px solid var(--line);
-      border-radius: 8px; overflow: hidden;
-      background: #fff;
-    }
-    .rail-acc > summary {
-      list-style: none; cursor: pointer;
-      padding: 9px 12px; font-size: 12px; font-weight: 700;
-      display: flex; justify-content: space-between; align-items: center;
-      color: var(--text);
-    }
-    .rail-acc > summary:hover { background: #f8fafc; }
-    .rail-acc > summary::-webkit-details-marker { display: none; }
-    .rail-acc > summary span { color: var(--muted); font-size: 10px; font-weight: 600; }
-    .rail-acc-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; }
 
-    .rail-foot {
-      padding: 12px 14px; border-top: 1px solid var(--line);
-      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
-      background: #f8fafc;
-    }
     .btn {
-      height: 36px; border-radius: 9px; border: 1px solid var(--line);
+      height: 36px; border-radius: var(--bcn-radius); border: 1px solid var(--line);
       background: var(--card); color: var(--text);
       font-size: 12px; font-weight: 700; cursor: pointer;
       display: inline-flex; align-items: center; justify-content: center;
       padding: 0 12px; transition: 0.15s ease;
     }
-    .btn:hover { background: #f8fafc; }
+    .btn:hover { background: var(--bcn-sunken); }
     .btn-dark {
       background: linear-gradient(135deg, var(--accent-deep), var(--accent));
-      border-color: transparent; color: #fff;
+      border-color: transparent; color: var(--bcn-surface);
     }
     .btn-dark:hover { filter: brightness(1.05); }
-    .btn-ghost-rail {
-      background: #fff; border-color: var(--line); color: var(--text);
-    }
-    .btn-ghost-rail:hover { background: #f1f5f9; }
 
     .lbl { font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 4px; display: block; }
     .lbl-light { font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 4px; display: block; }
@@ -267,7 +225,7 @@
     .inv-table-foot {
       display: flex; align-items: center; justify-content: space-between;
       padding: 8px 12px; gap: 12px;
-      background: var(--bcn-surface-2, #f8fafc);
+      background: var(--bcn-surface-2, var(--bcn-sunken));
       border-top: 1px solid var(--bcn-border);
       flex-shrink: 0;
     }
@@ -280,19 +238,19 @@
       border-bottom: 1px solid var(--line);
       flex-shrink: 0;
     }
-    .inv-toolbar .search-wrap { flex: 1 1 260px; min-width: 200px; max-width: 420px; }
+    .inv-toolbar .search-wrap { flex: 1 1 240px; min-width: 180px; max-width: 360px; }
     .inv-toolbar .field { height: 32px; }
-    .inv-toolbar select.field { max-width: 190px; }
-    .toolbar-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
+    .inv-toolbar select.field { width: auto; max-width: 180px; }
     .toolbar-spacer { flex: 1 1 auto; }
     .inv-toolbar .seg { flex: 0 0 auto; }
-    .inv-toolbar .seg button { padding: 0 10px; height: 32px; }
+    .inv-selbar[hidden] { display: none; }
 
     .btn-morefilters { position: relative; }
+    .btn-morefilters[aria-expanded="true"] { background: var(--bcn-accent-soft); border-color: var(--bcn-accent-border); color: var(--accent-deep); }
     .btn-morefilters .count-badge {
       display: inline-block; min-width: 16px; height: 16px; line-height: 16px;
       padding: 0 4px; margin-left: 6px; border-radius: 99px;
-      background: var(--accent-deep); color: #fff;
+      background: var(--accent-deep); color: var(--bcn-surface);
       font-size: 10px; font-weight: 700; text-align: center;
     }
 
@@ -310,7 +268,7 @@
     .filter-chip {
       display: inline-flex; align-items: center; gap: 5px;
       border: 1px solid var(--line); border-radius: 99px;
-      background: #fff; color: var(--text);
+      background: var(--bcn-surface); color: var(--text);
       padding: 2px 4px 2px 9px; font-size: 11px; font-weight: 600;
     }
     .filter-chip button {
@@ -318,8 +276,8 @@
       color: var(--muted); font-size: 13px; line-height: 1; font-weight: 700;
       border-radius: 99px;
     }
-    .filter-chip button:hover { background: #f1f5f9; color: var(--danger); }
-    .filter-chip.chip-lens { border-color: #bfdbfe; background: #eff6ff; color: #1e3a8a; }
+    .filter-chip button:hover { background: var(--bcn-sunken); color: var(--danger); }
+    .filter-chip.chip-lens { border-color: var(--bcn-accent-border); background: var(--bcn-accent-soft); color: var(--bcn-accent); }
     /* A filter that has no meaning at this view level still shows, struck
        through, rather than silently returning nothing. */
     .filter-chip.chip-inactive { opacity: 0.6; border-style: dashed; }
@@ -336,13 +294,13 @@
     .inv-updating-note {
       display: none; align-items: center; gap: 6px;
       padding: 4px 12px; font-size: 11px; font-weight: 600;
-      color: var(--accent-deep); background: #eff6ff;
-      border-bottom: 1px solid #bfdbfe; flex-shrink: 0;
+      color: var(--accent-deep); background: var(--bcn-accent-soft);
+      border-bottom: 1px solid var(--bcn-accent-border); flex-shrink: 0;
     }
     body.inv-updating .inv-updating-note { display: flex; }
     .inv-spinner {
       width: 10px; height: 10px; border-radius: 99px;
-      border: 2px solid #bfdbfe; border-top-color: var(--accent-deep);
+      border: 2px solid var(--bcn-accent-border); border-top-color: var(--accent-deep);
       animation: inv-spin 0.7s linear infinite;
     }
     @keyframes inv-spin { to { transform: rotate(360deg); } }
@@ -356,11 +314,13 @@
     .bcn-kpi-band { padding-top: 4px; padding-bottom: 4px; }
     .bcn-kpi { padding-top: 4px; padding-bottom: 4px; }
     .bcn-kpi-value { font-size: 15px !important; }
+    .bcn-kpi-label { white-space: nowrap; }
+    .bcn-kpi[hidden] { display: none; }
     .bcn-kpi-delta { display: none; }
 
     .stickyHead thead th {
       position: sticky; top: 0; z-index: 10;
-      background: #f8fafc !important;
+      background: var(--bcn-sunken) !important;
       border-bottom: 1px solid var(--line) !important;
     }
     #mainTable {
@@ -372,18 +332,30 @@
          actually visible, so opening the More filters drawer narrows the
          workspace without pushing the Inventory column out of view. */
       font-size: 11px;
-      background: #fff;
+      background: var(--bcn-surface);
     }
+    /* Beacon's own table metrics, at their compact end. The page used to run
+       9px headers and 11px cells on 4px padding, which is what made it read as
+       an older, tighter admin screen than the rest of SILO. */
     #mainTable .th-compact,
     #mainTable .td-compact {
-      padding: 4px 6px !important;
-      font-size: 11px !important;
-      line-height: 1.25;
+      padding: 6px 9px !important;
+      font-size: 12px !important;
+      line-height: 1.3;
       vertical-align: middle;
     }
+    #mainTable thead .th-sortable { cursor: pointer; user-select: none; }
+    #mainTable thead .th-sortable:hover { background: var(--bcn-sunken) !important; color: var(--text); }
+    #mainTable thead .th-sortable:focus-visible {
+      outline: 2px solid rgba(59,130,246,0.6); outline-offset: -2px;
+    }
+    #mainTable thead .th-sortable.is-sorted { color: var(--accent-deep); }
+    #mainTable thead .th-arrow { font-size: 9px; margin-left: 3px; font-weight: 700; }
     #mainTable thead .th-compact {
-      font-size: 9px !important;
-      letter-spacing: 0.04em;
+      font-size: 11px !important;
+      font-weight: 600;
+      color: var(--bcn-ink-3);
+      letter-spacing: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -393,83 +365,77 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    /* Status reads as a pill, the way every other SILO surface shows one.
+       It was flattened to bare coloured text once to save width; the column
+       is wide enough for the pill, and a pill is what the design system says
+       a status is. */
     #mainTable .badge {
       font-size: 9px !important;
-      padding: 0 !important;
-      border: none !important;
-      background: transparent !important;
-      border-radius: 0 !important;
+      padding: 1px 6px !important;
+      border-radius: var(--bcn-radius-sm) !important;
       font-weight: 700;
+      letter-spacing: 0.01em;
       max-width: 100%;
+      font-family: var(--mono, monospace);
     }
-    #mainTable .badge.inv-flag--buynow   { color: #92400e; }
-    #mainTable .badge.inv-flag--hold     { color: #991b1b; }
-    #mainTable .badge.inv-flag--review   { color: #5b21b6; }
-    #mainTable .badge.inv-flag--transfer { color: #0369a1; }
-    #mainTable .badge.inv-flag--overstock{ color: #64748b; }
-    #mainTable .badge.inv-flag--oos      { color: #9f1239; }
-    #mainTable .badge.inv-flag--watch    { color: #a16207; }
-    #mainTable .badge.inv-flag--unknown  { color: #4338ca; }
-    #mainTable .badge.inv-flag--stale    { color: #475569; }
-    #mainTable .badge.inv-flag--hero     { color: #15803d; }
-    #mainTable .badge.inv-flag--new      { color: #3730a3; }
-    #mainTable .badge.inv-flag--promo    { color: #92400e; }
-    #mainTable .badge.inv-flag--wholesale{ color: #0369a1; }
-    #mainTable .badge.inv-flag--seasonal { color: #9a3412; }
     #mainTable button[data-details] {
       padding: 2px 6px !important;
       font-size: 9px !important;
-      border-radius: 5px !important;
+      border-radius: var(--bcn-radius) !important;
       line-height: 1.2;
     }
     #mainTable img.h-7 { width: 1.75rem; height: 1.75rem; }
     #mainTable tbody td {
-      border-bottom: 1px solid #f1f5f9;
-      border-right: 1px solid #eef2f7;
-      background: #fff;
-      color: var(--text);
+      border-bottom: 1px solid var(--bcn-border);
+      border-right: 1px solid var(--bcn-border);
+      background: var(--bcn-surface);
+      color: var(--bcn-ink);
     }
-    #mainTable tbody tr:nth-child(even) td { background: #fbfdff; }
-    #mainTable tbody tr.row-risk td { background: #fff1f2; }
-    #mainTable tbody tr.row-warn td { background: #fffbeb; }
+    /* No zebra. Beacon rules rows with a line, not with a second background;
+       striping on top of the signal tints gave four competing row colours. */
+    #mainTable tbody tr.row-risk td { background: var(--bcn-neg-soft); }
+    #mainTable tbody tr.row-warn td { background: color-mix(in oklch, var(--bcn-warn) 14%, var(--bcn-surface)); }
     #mainTable tbody tr:hover td { background: rgba(59,130,246,0.04) !important; }
     /* When the table is genuinely wider than the space (many optional columns
        switched on), the row's identity must not be what scrolls away. */
-    #mainTable [data-col="_select"] { width: 30px !important; }
+    #mainTable [data-col="_select"] { width: 32px !important; }
     #mainTable th[data-col="product"],
     #mainTable td[data-col="product"] {
       position: sticky; left: 0; z-index: 2;
       box-shadow: 1px 0 0 var(--line);
     }
-    #mainTable td[data-col="product"] { background: #fff; }
-    #mainTable tbody tr:nth-child(even) td[data-col="product"] { background: #fbfdff; }
-    #mainTable tbody tr.row-risk td[data-col="product"] { background: #fff1f2; }
-    #mainTable tbody tr.row-warn td[data-col="product"] { background: #fffbeb; }
+    #mainTable td[data-col="product"] { background: var(--bcn-surface); }
+    #mainTable tbody tr.row-risk td[data-col="product"] { background: var(--bcn-neg-soft); }
+    #mainTable tbody tr.row-warn td[data-col="product"] { background: color-mix(in oklch, var(--bcn-warn) 14%, var(--bcn-surface)); }
     #mainTable thead th[data-col="product"] { z-index: 4; }
-    #mainTable [data-col="_details"] { width: 44px !important; }
-    #mainTable [data-col="image"] { width: 38px !important; }
+    #mainTable [data-col="_details"] { width: 48px !important; }
+    #mainTable [data-col="image"] { width: 44px !important; }
     #mainTable [data-col="product"] { width: 200px !important; white-space: normal !important; word-break: break-word; text-align: left !important; }
-    #mainTable [data-col="product_type"] { width: 88px !important; }
-    #mainTable [data-col="location"] { width: 72px !important; }
-    #mainTable [data-col="sku"] { width: 88px !important; }
-    #mainTable [data-col="barcode"] { width: 80px !important; }
-    #mainTable [data-col="variant"] { width: 56px !important; }
-    #mainTable [data-col="tag"]             { width: 72px !important; }
-    #mainTable [data-col="sub_tag"]         { width: 80px !important; }
-    #mainTable [data-col="collection"]      { width: 88px !important; }
-    #mainTable [data-col="indicator_group"] { width: 72px !important; }
-    #mainTable [data-col="source"]          { width: 64px !important; }
+    #mainTable [data-col="product_type"] { width: 96px !important; }
+    #mainTable [data-col="location"] { width: 86px !important; }
+    #mainTable [data-col="sku"] { width: 104px !important; }
+    #mainTable [data-col="barcode"] { width: 92px !important; }
+    #mainTable [data-col="variant"] { width: 74px !important; }
+    #mainTable [data-col="tag"]             { width: 84px !important; }
+    #mainTable [data-col="sub_tag"]         { width: 92px !important; }
+    #mainTable [data-col="collection"]      { width: 100px !important; }
+    #mainTable [data-col="indicator_group"] { width: 96px !important; }
+    #mainTable [data-col="source"]          { width: 76px !important; }
     #mainTable [data-col="driver"],
-    #mainTable [data-col="transfer_flag"] { width: 86px !important; }
-    #mainTable [data-col="last_sold_date"] { width: 68px !important; }
-    #mainTable [data-col="velocity_basis"] { width: 52px !important; }
-    #mainTable [data-col="products_count"],
-    #mainTable [data-col="sku_count"],
-    #mainTable [data-col="variant_count"],
-    #mainTable [data-col="locations_count"],
-    #mainTable [data-col="risk_count"],
-    #mainTable [data-col="stale_count"],
-    #mainTable [data-col="negative_count"] { width: 48px !important; }
+    #mainTable [data-col="transfer_flag"] { width: 96px !important; }
+    #mainTable [data-col="last_sold_date"] { width: 92px !important; }
+    #mainTable [data-col="velocity_basis"] { width: 104px !important; }
+    /* One width each, matching COL_W: these headers are different lengths
+       ("SKUs" against "Negative Inv Items") and one shared width either
+       ellipses the long ones or wastes the short ones. */
+    #mainTable [data-col="sku_count"]       { width: 66px !important; }
+    #mainTable [data-col="variant_count"]   { width: 74px !important; }
+    #mainTable [data-col="products_count"]  { width: 80px !important; }
+    #mainTable [data-col="locations_count"] { width: 86px !important; }
+    #mainTable [data-col="stale_count"]     { width: 86px !important; }
+    #mainTable [data-col="risk_count"]      { width: 100px !important; }
+    #mainTable [data-col="negative_count"]  { width: 112px !important; }
+    #mainTable [data-col="unknown_count"]   { width: 124px !important; }
     #mainTable [data-col="avail_qty"],
     #mainTable [data-col="qty_7d"],
     #mainTable [data-col="sold_30"],
@@ -481,92 +447,124 @@
     #mainTable [data-col="avg_day_90"],
     #mainTable [data-col="avg_day_120"],
     #mainTable [data-col="avg_day_365"],
-    #mainTable [data-col="inv_value"] { width: 72px !important; }
+    #mainTable [data-col="inv_value"] { width: 92px !important; }
     /* Days cover can now read "Unknown" / "No sales" rather than a blank, so
        it needs room for a word. That width IS the fix being displayed. */
-    #mainTable [data-col="days_oos"] { width: 92px !important; }
-    #mainTable [data-col="inventory_signal"] { width: 108px !important; }
+    #mainTable [data-col="days_oos"] { width: 100px !important; }
+    #mainTable [data-col="inventory_signal"] { width: 120px !important; }
 
     .thin-scroll::-webkit-scrollbar { height: 8px; width: 8px; }
     .thin-scroll::-webkit-scrollbar-thumb { background: rgba(15,23,42,0.15); border-radius: 99px; }
 
     /* JS-rendered helpers */
     .badge {
-      display: inline-flex; align-items: center; gap: 0.25rem;
-      border: 1px solid var(--line); background: #fff; color: var(--text);
-      border-radius: 3px; padding: 1px 5px;
-      font-size: 10px; font-weight: 700; white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 5px;
+      border: 1px solid var(--bcn-border);
+      background: var(--bcn-sunken); color: var(--bcn-ink-2);
+      border-radius: var(--bcn-radius-sm); padding: 2px 7px;
+      font-family: var(--bcn-font); font-size: 11px; font-weight: 600;
+      letter-spacing: 0.02em; white-space: nowrap;
     }
-    /* Semantic flag variants — replaces Tailwind color pills */
-    .inv-flag--buynow{ border-color:#fde68a; background:#fffbeb; color:#78350f; }
-    .inv-flag--hold  { border-color:#fecaca; background:#fff1f2; color:#7f1d1d; }
-    .inv-flag--oos   { border-color:#fecdd3; background:#fff1f2; color:#9f1239; }
-    .inv-flag--watch { border-color:#fef08a; background:#fefce8; color:#854d0e; }
-    .inv-flag--unknown { border-color:#c7d2fe; background:#eef2ff; color:#3730a3; }
-    .inv-flag--stale { border-color:#e2e8f0; background:#f8fafc; color:#334155; }
-    .inv-flag--review{ border-color:#ddd6fe; background:#f5f3ff; color:#3b0764; }
-    .inv-flag--transfer { border-color:#bae6fd; background:#f0f9ff; color:#0c4a6e; }
-    .inv-flag--overstock{ border-color:#e2e8f0; background:#f8fafc; color:#475569; }
-    .inv-flag--hero  { border-color:#bbf7d0; background:#f0fdf4; color:#14532d; }
-    .inv-flag--new   { border-color:#c7d2fe; background:#eef2ff; color:#1e1b4b; }
-    .inv-flag--promo { border-color:#fde68a; background:#fffbeb; color:#78350f; }
-    .inv-flag--wholesale { border-color:#bae6fd; background:#f0f9ff; color:#0c4a6e; }
-    .inv-flag--seasonal  { border-color:#fed7aa; background:#fff7ed; color:#7c2d12; }
+    /* Semantic flag variants, on Beacon's own tones rather than a private
+     * ramp. The SIGNAL column is a severity, which is exactly what those tones
+     * encode, so it uses them. The tag/driver pills are user labels, not
+     * severities -- six bespoke hues for them said nothing a reader could
+     * decode, and none of them survived dark mode -- so they are the neutral
+     * Beacon pill and let their own words carry the meaning. */
+    .inv-flag--oos,
+    .inv-flag--hold {
+      border-color: var(--bcn-neg-border); background: var(--bcn-neg-soft); color: var(--bcn-neg);
+    }
+    .inv-flag--buynow,
+    .inv-flag--watch {
+      border-color: color-mix(in oklch, var(--bcn-warn) 55%, var(--bcn-surface));
+      background: color-mix(in oklch, var(--bcn-warn) 14%, var(--bcn-surface));
+      color: var(--bcn-warn);
+    }
+    .inv-flag--unknown,
+    .inv-flag--transfer {
+      border-color: var(--bcn-accent-border); background: var(--bcn-accent-soft); color: var(--bcn-accent);
+    }
+    .inv-flag--hero {
+      border-color: var(--bcn-pos-border); background: var(--bcn-pos-soft); color: var(--bcn-pos);
+    }
+    .inv-flag--stale,
+    .inv-flag--overstock,
+    .inv-flag--review,
+    .inv-flag--new,
+    .inv-flag--promo,
+    .inv-flag--wholesale,
+    .inv-flag--seasonal {
+      border-color: var(--bcn-border); background: var(--bcn-sunken); color: var(--bcn-ink-2);
+    }
     /* Row tinting — replaces Tailwind row classes */
-    #mainTable tbody tr.row-risk td { background: #fff1f2; }
-    #mainTable tbody tr.row-warn td { background: #fffbeb; }
+    #mainTable tbody tr.row-risk td { background: var(--bcn-neg-soft); }
+    #mainTable tbody tr.row-warn td { background: color-mix(in oklch, var(--bcn-warn) 14%, var(--bcn-surface)); }
     /* Detail-panel modal layout */
     .dl-space { display: flex; flex-direction: column; gap: 10px; }
-    .dl-panel { border: 1px solid var(--line); border-radius: 5px; background: #fff; padding: 10px 12px; }
+    .dl-panel { border: 1px solid var(--line); border-radius: var(--bcn-radius); background: var(--bcn-surface); padding: 10px 12px; }
     .dl-title { font-size: 13px; font-weight: 700; color: var(--text); }
     .dl-sub   { font-size: 11px; color: var(--muted); margin-top: 2px; }
     .dl-badges{ display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
     .dl-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
-    .dl-metric { border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; background: #fff; }
+    .dl-metric { border: 1px solid var(--line); border-radius: var(--bcn-radius); padding: 6px 8px; background: var(--bcn-surface); }
     .dl-metric-label { font-size: 9px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
     .dl-metric-value { font-size: 12px; font-weight: 700; font-family: var(--mono, monospace); margin-top: 2px; }
-    .dl-table-wrap { border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
-    .dl-table-head { padding: 6px 10px; background: #f8fafc; border-bottom: 1px solid var(--line); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .dl-table-wrap { border: 1px solid var(--line); border-radius: var(--bcn-radius); overflow: hidden; }
+    .dl-table-head { padding: 6px 10px; background: var(--bcn-sunken); border-bottom: 1px solid var(--line); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
     .dl-table-scroll { max-height: 46vh; overflow: auto; }
     .dl-table { width: 100%; font-size: 11px; border-collapse: collapse; }
-    .dl-table th { padding: 5px 8px; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--line); background: #f8fafc; white-space: nowrap; text-align: left; }
+    .dl-table th { padding: 5px 8px; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--line); background: var(--bcn-sunken); white-space: nowrap; text-align: left; }
     .dl-table th.text-right { text-align: right; }
-    .dl-table td { padding: 4px 8px; border-bottom: 1px solid #f1f5f9; }
+    .dl-table td { padding: 4px 8px; border-bottom: 1px solid var(--bcn-sunken); }
     .dl-table td.text-right { text-align: right; font-family: var(--mono, monospace); }
     .dl-table td.mono { font-family: var(--mono, monospace); }
     .dl-table tbody tr:hover td { background: rgba(59,130,246,0.04); }
     .dl-cols-3 { display: grid; grid-template-columns: 128px 1fr; gap: 10px; align-items: start; }
-    .dl-img-wrap { border: 1px solid var(--line); border-radius: 4px; background: #f8fafc; padding: 8px; display: flex; align-items: center; justify-content: center; }
+    .dl-img-wrap { border: 1px solid var(--line); border-radius: var(--bcn-radius); background: var(--bcn-sunken); padding: 8px; display: flex; align-items: center; justify-content: center; }
     .dl-img { max-width: 112px; max-height: 112px; object-fit: contain; display: block; }
     .dl-img-placeholder { width: 112px; height: 72px; display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--muted); }
     .kbd {
-      border: 1px solid var(--line); background: #f8fafc;
-      border-radius: 6px; padding: 1px 5px; font-size: 10px;
+      border: 1px solid var(--line); background: var(--bcn-sunken);
+      border-radius: var(--bcn-radius); padding: 1px 5px; font-size: 10px;
     }
+    /* A cell that opens a detail panel is still text first. Every Product and
+       Type cell rendered as a bold underlined blue link, which is most of what
+       made the table look dated. */
     .click-link {
-      color: var(--accent-deep); font-weight: 700; cursor: pointer; text-decoration: underline;
+      color: var(--bcn-ink); font-weight: 500; cursor: pointer; text-decoration: none;
       border: none; background: none; padding: 0; font: inherit;
       -webkit-appearance: none; appearance: none; display: inline;
     }
-    .click-link:hover { text-decoration: underline; }
+    .click-link:hover { color: var(--bcn-accent); text-decoration: underline; text-underline-offset: 2px; }
+    .click-link:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; border-radius: var(--bcn-radius-sm); }
     .shadow-soft { box-shadow: 0 20px 50px rgba(15,23,42,0.15); }
 
     /* Modal */
     #modal.hidden { display: none !important; }
     #modal .modal-card {
-      border-radius: 14px; overflow: hidden;
-      background: #fff; border: 1px solid var(--line);
+      border-radius: var(--bcn-radius); overflow: hidden;
+      background: var(--bcn-surface); border: 1px solid var(--line);
     }
     body.overflow-hidden { overflow: hidden; }
 
     @media (max-width: 900px) {
       .workbench-layout { flex-direction: column; }
-      .filter-rail-toggle { display: none; }
-      .filter-rail { display: none; }
-      body.filter-rail-open .filter-rail {
-        display: flex; position: fixed; top: 0; right: 0; bottom: 0;
-        z-index: 50; box-shadow: 8px 0 32px rgba(15,23,42,0.2);
+      .inv-popover {
+        position: fixed; left: 12px; right: 12px; top: auto; bottom: 12px;
+        width: auto; max-height: 76vh;
       }
+      .inv-popover--tag { left: 12px; right: 12px; }
+      .inv-toolbar { gap: 6px; padding: 8px 10px; }
+      .inv-toolbar .seg { width: 100%; }
+      .inv-toolbar .seg button { flex: 1 1 0; }
+      .inv-toolbar .search-wrap { flex: 1 1 100%; max-width: none; }
+      .inv-toolbar select.field { flex: 1 1 0; min-width: 0; max-width: none; }
+      .inv-toolbar .toolbar-spacer { display: none; }
+      .inv-toolbar .toolbar-anchor { flex: 0 0 auto; }
+      /* RELOAD and COLUMNS are not what a phone comes here for. */
+      .inv-toolbar #btnReload, .inv-toolbar #btnColumns { display: none; }
+      .inv-selbar { flex-wrap: wrap; gap: 6px; }
     }
   </style>
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
@@ -576,119 +574,6 @@
   <div id="silo-app" class="silo-app">
     <main class="silo-main inv-workbench">
       <div class="workbench-layout">
-      <button id="btnFilterRailToggle" type="button" class="filter-rail-toggle" aria-label="Toggle filters" title="Toggle filters">›</button>
-      <aside id="filterRail" class="filter-rail" aria-label="Filters and planning">
-      <div class="rail-brand">
-        <div class="rail-brand-mark">INV</div>
-        <div class="rail-brand-text">
-          <h1>More filters</h1>
-          <p>Tags, signals and thresholds</p>
-        </div>
-      </div>
-      <div class="rail-scroll thin-scroll">
-        <div class="filter-block">
-          <div class="filter-label">Inventory signal</div>
-          <select id="selSignalFilter" class="field" aria-label="Inventory signal">
-            <option value="__ALL__">All signals</option>
-          </select>
-          <p class="legend-note" id="signalHelp">Pick a signal to see only rows in that state.</p>
-        </div>
-
-        <div class="filter-block">
-          <div class="filter-label">Tags &amp; indicators</div>
-          <p class="legend-note" id="tagLevelNote" hidden>Tags are recorded per product, so they do not apply at the Product type level. They are kept and re-applied when you switch back.</p>
-          <select id="selTagFilter" class="field">
-            <option value="__ALL__">All tags</option>
-          </select>
-          <select id="selSubTagFilter" class="field">
-            <option value="__ALL__">All sub tags</option>
-          </select>
-          <select id="selIndicatorFilter" class="field">
-            <option value="__ALL__">All indicators</option>
-          </select>
-        </div>
-
-        <div class="filter-block">
-          <div class="filter-label">Quick lenses</div>
-          <div class="lens-grid">
-            <button data-lens="cover7" class="top-chip" type="button" aria-pressed="false">Cover ≤ 7 days</button>
-            <button data-lens="cover14" class="top-chip" type="button" aria-pressed="false">Cover ≤ 14 days</button>
-            <button data-lens="onhand10" class="top-chip" type="button" aria-pressed="false">On hand ≤ 10</button>
-            <button data-lens="oos" class="top-chip" type="button" aria-pressed="false">Out of stock</button>
-            <button data-lens="unknown" class="top-chip" type="button" aria-pressed="false">Unknown demand</button>
-            <button data-lens="negative" class="top-chip" type="button" aria-pressed="false">Negative inventory</button>
-            <button data-lens="stale" class="top-chip" type="button" aria-pressed="false">Stale first</button>
-          </div>
-          <button id="btnClearLenses" class="top-chip" type="button" style="width:100%">Clear lenses</button>
-          <p class="legend-note">Clears only the lenses above. Your search, location and product type stay put — use <b>Reset all</b> at the bottom to clear everything.</p>
-        </div>
-
-        <div class="filter-block">
-          <div class="filter-label">Thresholds</div>
-          <div>
-            <label class="lbl" for="numMaxDays">Max days of cover</label>
-            <input id="numMaxDays" type="number" min="0" step="1" placeholder="e.g. 14" class="field mono" />
-            <p class="legend-note">Rows whose cover cannot be measured are excluded — an unknown cover has not been shown to be under the limit.</p>
-          </div>
-          <div>
-            <label class="lbl" for="numMaxQty">Max units on hand</label>
-            <input id="numMaxQty" type="number" min="0" step="1" placeholder="e.g. 10" class="field mono" />
-          </div>
-          <div>
-            <label class="lbl" for="numMinSold30">Min units sold, last 30 days</label>
-            <input id="numMinSold30" type="number" min="0" step="1" placeholder="e.g. 1" class="field mono" />
-          </div>
-          <div>
-            <label class="lbl" for="numRiskDays">Low-cover threshold (days)</label>
-            <input id="numRiskDays" type="number" min="1" step="1" value="14" class="field mono" />
-            <p class="legend-note">At or under this many days of cover a row is flagged <b>Low cover</b>. Also drives the Transfer “Short here” flag.</p>
-          </div>
-        </div>
-
-        <div class="filter-block">
-          <div class="filter-label">Sort by</div>
-          <select id="selSort" class="field" aria-label="Sort rows by"></select>
-        </div>
-
-        <details class="rail-acc">
-          <summary>Tag selected rows <span>Supabase</span></summary>
-          <div class="rail-acc-body">
-            <label class="lbl">Tag as</label>
-            <select id="selDriver" class="field">
-              <option value="">Blank</option>
-              <option value="core">Core</option>
-              <option value="hero">Hero</option>
-              <option value="new">New</option>
-              <option value="influencer">Influencer</option>
-              <option value="wholesale">Wholesale</option>
-              <option value="promo">Promo</option>
-              <option value="seasonal">Seasonal</option>
-              <option value="hold">Hold</option>
-              <option value="keep">Keep</option>
-              <option value="review">Review</option>
-            </select>
-            <label class="lbl">Sub tag</label>
-            <input id="txtSupabaseSubTag" type="text" class="field" placeholder="optional" />
-            <label class="lbl">Indicator group</label>
-            <select id="selIndicatorGroup" class="field">
-              <option value="">Blank</option>
-              <option value="Situational">Situational</option>
-              <option value="Brand Direction">Brand Direction</option>
-              <option value="Urgency">Urgency</option>
-              <option value="Growth">Growth</option>
-              <option value="Planning">Planning</option>
-            </select>
-            <button id="btnApplyTag" type="button" class="btn btn-dark" style="width:100%">Apply tags</button>
-            <button id="btnClearTags" type="button" class="btn btn-ghost-rail" style="width:100%">Clear tag fields</button>
-          </div>
-        </details>
-      </div>
-
-      <div class="rail-foot">
-        <button id="btnResetAll" type="button" class="btn btn-ghost-rail">Reset all</button>
-        <button id="btnFiltersDone" type="button" class="btn btn-dark">Done</button>
-      </div>
-      </aside>
 
       <div class="workspace">
       <header class="bcn-header">
@@ -700,33 +585,32 @@
           </div>
         </div>
         <div class="bcn-header-actions">
-          <span id="authEmail" class="bcn-btn bcn-btn--ghost bcn-btn--mono" style="pointer-events:none;opacity:0.7;font-size:11px;"></span>
-          <button id="btnReload" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">RELOAD</button>
-          <button id="btnColumns" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">COLUMNS</button>
-          <button id="btnExportFiltered" type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono">EXPORT CSV</button>
-          <button id="logoutBtn" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">LOGOUT</button>
+          <!-- The shell's top bar already names the signed-in user and carries
+               sign-out. These stay in the DOM because the page writes to them
+               and binds the handler, but they are not a second copy on screen. -->
+          <span id="authEmail" hidden></span>
+          <button id="logoutBtn" type="button" hidden>Log out</button>
         </div>
       </header>
 
       <section class="bcn-kpi-band" aria-label="Key metrics">
         <div class="bcn-kpi"><div class="bcn-kpi-label">ROWS</div><div class="bcn-kpi-value bcn-mono" id="kRows">0</div></div>
         <div class="bcn-kpi"><div class="bcn-kpi-label">UNITS ON HAND</div><div class="bcn-kpi-value bcn-mono" id="kUnits">0</div></div>
-        <div class="bcn-kpi" title="Retail value of the units on hand, at selling price. This is NOT inventory cost."><div class="bcn-kpi-label">RETAIL VALUE @ SELL</div><div class="bcn-kpi-value bcn-mono" id="kRetailValue">$0</div></div>
+        <div class="bcn-kpi" title="Retail value of the units on hand, at selling price. This is NOT inventory cost."><div class="bcn-kpi-label">RETAIL VALUE</div><div class="bcn-kpi-value bcn-mono" id="kRetailValue">$0</div></div>
         <div class="bcn-kpi"><div class="bcn-kpi-label">SOLD 30D</div><div class="bcn-kpi-value bcn-mono" id="kSold30">0</div></div>
-        <div class="bcn-kpi" title="Averaged over the filtered rows whose cover can actually be measured. Rows with unknown demand are excluded rather than counted as zero."><div class="bcn-kpi-label">AVG COVER (MEASURED)</div><div class="bcn-kpi-value bcn-mono" id="kAvgDays">—</div></div>
-        <div class="bcn-kpi" title="Filtered rows whose demand could not be matched to sales history, so their cover is unknown."><div class="bcn-kpi-label">UNKNOWN DEMAND</div><div class="bcn-kpi-value bcn-mono" id="kUnknown">0</div></div>
-        <div class="bcn-kpi" title="Retail value on hand of filtered rows flagged Out of stock, Low cover or Data review."><div class="bcn-kpi-label">AT RISK @ SELL</div><div class="bcn-kpi-value bcn-mono" id="kRiskRetail">$0</div></div>
-        <div class="bcn-kpi"><div class="bcn-kpi-label">SELECTED</div><div class="bcn-kpi-value bcn-mono" id="kSelected">0</div></div>
+        <div class="bcn-kpi" title="Averaged over the filtered rows whose cover can actually be measured. Rows with unknown demand are excluded rather than counted as zero."><div class="bcn-kpi-label">AVG COVER</div><div class="bcn-kpi-value bcn-mono" id="kAvgDays">—</div></div>
+        <div class="bcn-kpi" title="Filtered rows whose demand could not be matched to sales history, so their cover is unknown."><div class="bcn-kpi-label">UNKNOWN</div><div class="bcn-kpi-value bcn-mono" id="kUnknown">0</div></div>
+        <div class="bcn-kpi" title="Retail value on hand of filtered rows flagged Out of stock, Low cover or Data review."><div class="bcn-kpi-label">AT RISK</div><div class="bcn-kpi-value bcn-mono" id="kRiskRetail">$0</div></div>
+        <div class="bcn-kpi" hidden><div class="bcn-kpi-label">SELECTED</div><div class="bcn-kpi-value bcn-mono" id="kSelected">0</div></div>
       </section>
 
-      <section class="inv-toolbar" aria-label="Inventory filters">
+      <section class="inv-toolbar" aria-label="Inventory controls">
         <div class="seg" role="group" aria-label="View level">
           <button id="btnModeProduct" class="active" type="button">Product</button>
           <button id="btnModeSku" type="button">SKU</button>
           <button id="btnModeType" type="button">Type</button>
           <button id="btnModeLocation" type="button">Location</button>
         </div>
-        <div class="toolbar-sep" aria-hidden="true"></div>
         <div class="search-wrap">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 21l-4.3-4.3m1.8-5.2a7 7 0 11-14 0 7 7 0 0114 0z" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           <input id="txtSearch" type="search" class="field" aria-label="Search product, SKU or barcode" placeholder="Search product, SKU or barcode…" />
@@ -737,17 +621,125 @@
         <select id="selProductTypeFilter" class="field" aria-label="Product type">
           <option value="__ALL__">All product types</option>
         </select>
+        <div class="toolbar-anchor">
+          <button id="btnMoreFilters" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono btn-morefilters" aria-expanded="false">FILTERS<span class="count-badge" id="moreFiltersCount" hidden>0</span></button>
+      <div id="filterPanel" class="inv-popover" role="dialog" aria-label="Filters" hidden>
+        <div class="pop-head">
+          <span>Filters</span>
+          <button id="btnFiltersDone" type="button" class="pop-x" aria-label="Close filters">&times;</button>
+        </div>
+        <div class="pop-body thin-scroll">
+          <div class="filter-block">
+            <div class="filter-label">Quick lenses</div>
+            <div class="lens-grid">
+              <button data-lens="cover7" class="top-chip" type="button" aria-pressed="false">Cover &le; 7 days</button>
+              <button data-lens="cover14" class="top-chip" type="button" aria-pressed="false">Cover &le; 14 days</button>
+              <button data-lens="onhand10" class="top-chip" type="button" aria-pressed="false">On hand &le; 10</button>
+              <button data-lens="oos" class="top-chip" type="button" aria-pressed="false">Out of stock</button>
+              <button data-lens="unknown" class="top-chip" type="button" aria-pressed="false">Unknown demand</button>
+              <button data-lens="negative" class="top-chip" type="button" aria-pressed="false">Negative inventory</button>
+              <button data-lens="stale" class="top-chip" type="button" aria-pressed="false">Stale first</button>
+              <button id="btnClearLenses" class="top-chip" type="button">Clear lenses</button>
+            </div>
+          </div>
+
+          <div class="filter-block">
+            <div class="filter-label">Inventory signal</div>
+            <select id="selSignalFilter" class="field" aria-label="Inventory signal">
+              <option value="__ALL__">All signals</option>
+            </select>
+          </div>
+
+          <div class="filter-block">
+            <div class="filter-label">Tags &amp; indicators</div>
+            <p class="legend-note" id="tagLevelNote" hidden>Tags are recorded per product, so they do not apply at the Product type level. They are kept and re-applied when you switch back.</p>
+            <select id="selTagFilter" class="field" aria-label="Tag">
+              <option value="__ALL__">All tags</option>
+            </select>
+            <select id="selSubTagFilter" class="field" aria-label="Sub tag">
+              <option value="__ALL__">All sub tags</option>
+            </select>
+            <select id="selIndicatorFilter" class="field" aria-label="Indicator">
+              <option value="__ALL__">All indicators</option>
+            </select>
+          </div>
+
+          <div class="filter-block">
+            <div class="filter-label">Thresholds</div>
+            <div class="thresh-grid">
+              <label class="lbl" for="numMaxDays">Max days of cover</label>
+              <input id="numMaxDays" type="number" min="0" step="1" placeholder="e.g. 14" class="field mono" />
+              <label class="lbl" for="numMaxQty">Max units on hand</label>
+              <input id="numMaxQty" type="number" min="0" step="1" placeholder="e.g. 10" class="field mono" />
+              <label class="lbl" for="numMinSold30">Min sold, 30 days</label>
+              <input id="numMinSold30" type="number" min="0" step="1" placeholder="e.g. 1" class="field mono" />
+              <label class="lbl" for="numRiskDays">Low-cover at (days)</label>
+              <input id="numRiskDays" type="number" min="1" step="1" value="14" class="field mono" />
+            </div>
+            <p class="legend-note">A row whose cover cannot be measured is excluded from the cover limit — an unknown cover has not been shown to be under it.</p>
+          </div>
+        </div>
+        <div class="pop-foot">
+          <button id="btnResetAll" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">RESET ALL</button>
+          <button id="btnFiltersApply" type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono">DONE</button>
+        </div>
+      </div>
+        </div>
         <div class="toolbar-spacer"></div>
-        <button id="btnMoreFilters" type="button" class="btn btn-morefilters">More filters<span class="count-badge" id="moreFiltersCount" hidden>0</span></button>
+        <button id="btnReload" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">RELOAD</button>
+        <button id="btnColumns" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">COLUMNS</button>
+        <button id="btnExportFiltered" type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono">EXPORT</button>
       </section>
 
       <section class="inv-chipbar" id="chipBar" aria-label="Active filters" aria-live="polite" hidden></section>
 
       <div class="inv-updating-note" role="status"><span class="inv-spinner" aria-hidden="true"></span><span id="updatingText">Refreshing inventory…</span></div>
 
-      <section class="bcn-filter-bar">
-        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-          <button id="btnTagSelected" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">TAG SELECTED</button>
+      <section class="bcn-filter-bar inv-selbar" id="selBar" hidden>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <span id="selBarCount" class="bcn-mono" style="font-size:11px;font-weight:700;color:var(--bcn-ink-2);"></span>
+          <span class="toolbar-anchor">
+            <button id="btnTagSelected" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">TAG SELECTED</button>
+            <div id="tagPanel" class="inv-popover inv-popover--tag" role="dialog" aria-label="Tag selected rows" hidden>
+              <div class="pop-head">
+                <span>Tag selected rows</span>
+                <button id="btnTagPanelClose" type="button" class="pop-x" aria-label="Close">&times;</button>
+              </div>
+              <div class="pop-body thin-scroll">
+                <div class="filter-block">
+                  <label class="lbl" for="selDriver">Tag as</label>
+                  <select id="selDriver" class="field">
+                    <option value="">Blank</option>
+                    <option value="core">Core</option>
+                    <option value="hero">Hero</option>
+                    <option value="new">New</option>
+                    <option value="influencer">Influencer</option>
+                    <option value="wholesale">Wholesale</option>
+                    <option value="promo">Promo</option>
+                    <option value="seasonal">Seasonal</option>
+                    <option value="hold">Hold</option>
+                    <option value="keep">Keep</option>
+                    <option value="review">Review</option>
+                  </select>
+                  <label class="lbl" for="txtSupabaseSubTag">Sub tag</label>
+                  <input id="txtSupabaseSubTag" type="text" class="field" placeholder="optional" />
+                  <label class="lbl" for="selIndicatorGroup">Indicator group</label>
+                  <select id="selIndicatorGroup" class="field">
+                    <option value="">Blank</option>
+                    <option value="Situational">Situational</option>
+                    <option value="Brand Direction">Brand Direction</option>
+                    <option value="Urgency">Urgency</option>
+                    <option value="Growth">Growth</option>
+                    <option value="Planning">Planning</option>
+                  </select>
+                </div>
+              </div>
+              <div class="pop-foot">
+                <button id="btnClearTags" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">CLEAR</button>
+                <button id="btnApplyTag" type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono">APPLY TAGS</button>
+              </div>
+            </div>
+          </span>
         </div>
         <div style="display:flex;gap:6px;margin-left:auto;">
           <button id="btnExportSelected" type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono">EXPORT SELECTED</button>
@@ -781,7 +773,7 @@
     <div style="position:absolute;inset:0;background:rgba(0,0,0,0.4);" data-modal-overlay="1"></div>
     <div style="position:absolute;left:0;right:0;top:40px;margin:0 auto;max-width:80rem;padding:0 16px;">
       <div class="modal-card shadow-soft">
-        <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #e2e8f0;">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--bcn-border);">
           <div style="font-size:13px;font-weight:600;" id="modalTitle">Modal</div>
           <button id="btnCloseModal" type="button" class="btn">Close</button>
         </div>
@@ -793,43 +785,48 @@
 
 <script>
 (function initInvV2Chrome() {
-  const body = document.body;
+  /* The filters used to live in a left-hand rail that squeezed the table.
+   * They are a popover off a single control row now: one row of controls,
+   * everything else one click away, and the table keeps the full width. */
+  const panel = document.getElementById("filterPanel");
+  const btn = document.getElementById("btnMoreFilters");
+  const tagPanel = document.getElementById("tagPanel");
 
-  // The More filters drawer is a flex sibling of the table on wide screens,
-  // so opening it narrows the table rather than covering it -- that is the
-  // "must not obscure essential columns" requirement, handled by layout
-  // rather than by z-index. It starts CLOSED so the table gets the full width
-  // on load; the controls people use every visit are in the toolbar now.
-  body.classList.add("filter-rail-collapsed");
+  function closeAll() {
+    if (panel) panel.hidden = true;
+    if (tagPanel) tagPanel.hidden = true;
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+  window.__invClosePanels = closeAll;
 
-  function toggleFilterRail() {
-    const smallScreen = window.matchMedia && window.matchMedia("(max-width: 900px)").matches;
-    if (smallScreen) {
-      body.classList.toggle("filter-rail-open");
-      body.classList.remove("filter-rail-collapsed");
-      return;
-    }
-    body.classList.remove("filter-rail-open");
-    body.classList.toggle("filter-rail-collapsed");
-    const collapsed = body.classList.contains("filter-rail-collapsed");
-    const t = document.getElementById("btnFilterRailToggle");
-    if (t) t.textContent = collapsed ? "\u2039" : "\u203a";
+  function openPanel(which) {
+    const target = which === "tag" ? tagPanel : panel;
+    if (!target) return;
+    const wasOpen = !target.hidden;
+    closeAll();
+    if (wasOpen) return;
+    target.hidden = false;
+    if (which !== "tag" && btn) btn.setAttribute("aria-expanded", "true");
   }
 
-  function closeFilterRail() {
-    body.classList.remove("filter-rail-open");
-    body.classList.add("filter-rail-collapsed");
-    const t = document.getElementById("btnFilterRailToggle");
-    if (t) t.textContent = "\u2039";
-  }
-
-  document.getElementById("btnFilterRailToggle")?.addEventListener("click", toggleFilterRail);
-  document.getElementById("btnMoreFilters")?.addEventListener("click", toggleFilterRail);
-  document.getElementById("btnFiltersDone")?.addEventListener("click", closeFilterRail);
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") body.classList.remove("filter-rail-open");
-  });
+  btn?.addEventListener("click", (e) => { e.stopPropagation(); openPanel("filters"); });
+  document.getElementById("btnTagSelected")?.addEventListener("click", (e) => { e.stopPropagation(); openPanel("tag"); });
+  document.getElementById("btnFiltersDone")?.addEventListener("click", closeAll);
+  document.getElementById("btnFiltersApply")?.addEventListener("click", closeAll);
+  document.getElementById("btnTagPanelClose")?.addEventListener("click", closeAll);
+  /* No backdrop: a click outside closes the popover AND reaches what was
+   * clicked, so changing the view level while Filters is open is one click,
+   * not two. */
+  const tagBtn = document.getElementById("btnTagSelected");
+  document.addEventListener("click", (e) => {
+    if (panel?.hidden !== false && tagPanel?.hidden !== false) return;
+    if (panel?.contains(e.target) || tagPanel?.contains(e.target)) return;
+    // The toggles do their own open/close. Closing here first would make a
+    // second click on FILTERS close and immediately reopen the popover.
+    if (btn?.contains(e.target) || tagBtn?.contains(e.target)) return;
+    closeAll();
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAll(); });
 })();
 </script>
 
@@ -1080,16 +1077,16 @@
      * constant -- a constant sized for the old wide column sets is what made
      * the drawer push the Inventory column off the right edge. */
     const COL_W = {
-      _select: 30, _details: 44, image: 38,
-      product: 200, product_type: 88, location: 72, sku: 88, barcode: 80,
-      variant: 56, tag: 72, sub_tag: 80, collection: 88, indicator_group: 72,
-      driver: 86, transfer_flag: 86, inventory_signal: 108,
-      last_sold_date: 68, velocity_basis: 90, demand_coverage: 70,
-      days_oos: 92, inv_value: 72,
-      products_count: 48, sku_count: 48, variant_count: 48, locations_count: 48,
-      risk_count: 60, stale_count: 60, unknown_count: 70, negative_count: 70
+      _select: 32, _details: 48, image: 44,
+      product: 208, product_type: 96, location: 86, sku: 104, barcode: 92,
+      variant: 74, tag: 84, sub_tag: 92, collection: 100, indicator_group: 96,
+      driver: 96, transfer_flag: 96, inventory_signal: 120,
+      last_sold_date: 92, velocity_basis: 104, demand_coverage: 104,
+      days_oos: 100, inv_value: 92,
+      products_count: 80, sku_count: 66, variant_count: 74, locations_count: 86,
+      risk_count: 100, stale_count: 86, unknown_count: 124, negative_count: 112
     };
-    const COL_W_DEFAULT = 56;
+    const COL_W_DEFAULT = 74;
 
     function setTableWidth(){
       const table = el("mainTable");
@@ -1387,29 +1384,201 @@
       setTimeout(() => URL.revokeObjectURL(url), 500);
     }
 
-    async function loadInventoryCurrentPaginated(){
-      if (!SUPABASE) throw new Error("Supabase client not initialized.");
+    /* ------------------------------------------------------------------
+     * Loading 68,835 rows, and how long that is allowed to take.
+     *
+     * This view is a nightly snapshot: the biggest workspace is ~68,800
+     * location rows and ~52 MB of JSON once PostgREST has serialised it. The
+     * page used to fetch that as SEVEN requests one after another, so the wall
+     * time was the SUM of seven downloads, and it paid that in full on every
+     * single visit, including the ones a second apart.
+     *
+     * Two changes, neither of which touches a single number:
+     *
+     *   1. The pages go out TOGETHER. One small aggregate says how many rows
+     *      there are, which is what makes the ranges knowable up front; the
+     *      wall time is then the SLOWEST page rather than the sum of all of
+     *      them. Concurrency is capped so a big workspace does not open eight
+     *      sockets at once.
+     *   2. The result is KEPT, keyed on (company, row count, newest snapshot).
+     *      The source only changes when the nightly sync refreshes the
+     *      matview, so a second visit before that reads from IndexedDB and
+     *      issues no row request at all. RELOAD always goes to the network,
+     *      and a key that does not match exactly is a miss -- staleness is
+     *      decided by the data's own fingerprint, never by a timer alone.
+     *
+     * Everything here is fail-soft: if the fingerprint query, IndexedDB or
+     * the cached shape is unavailable or unexpected, the page falls back to
+     * exactly the serial walk it did before. A slow load is a bad day; a
+     * wrong or missing row is a bug.
+     * ------------------------------------------------------------------ */
+
+    const INVENTORY_FETCH_CONCURRENCY = 4;
+    const INV_CACHE_DB = "silo_inventory_cache";
+    const INV_CACHE_STORE = "rows";
+    /* Bumped whenever INVENTORY_COLUMNS or the cached shape changes, so an
+     * older entry can never be read as if it were the current shape. */
+    const INV_CACHE_SHAPE = "v1";
+    /* A backstop only. The fingerprint is what decides freshness; this just
+     * means a cache entry cannot outlive a day if the fingerprint query is
+     * ever answered from something that does not move. */
+    const INV_CACHE_MAX_AGE_MS = 20 * 60 * 60 * 1000;
+
+    /** One aggregate: how many rows, and how new they are. */
+    async function loadInventoryFingerprint(){
+      /* active_company_id() comes back from the SAME call, so the cache is
+       * keyed on exactly the tenant the rows were read as -- not on a company
+       * read separately, which could have changed in between. */
+      const sql = "select count(*)::bigint as n, max(snapshot_at) as t,"
+        + " active_company_id()::text as co from public.inventory_workboard_v";
+      const { data, error } = await SUPABASE.rpc("chat_run_readonly_query", { query: sql, p_offset: 0 });
+      if (error) throw error;
+      const row = Array.isArray(data) ? data[0] : null;
+      const n = row ? Number(row.n) : NaN;
+      if (!Number.isFinite(n) || n < 0) throw new Error("Unexpected row count");
+      return {
+        count: n,
+        stamp: row && row.t ? String(row.t) : "",
+        company: row && row.co ? String(row.co) : ""
+      };
+    }
+
+    /** Null when the tenant is not known: an unkeyed cache is not a cache,
+     *  it is a way to show one workspace another workspace's stock. */
+    function invCacheKey(fp){
+      if (!fp.company) return null;
+      return `${INV_CACHE_SHAPE}|${fp.company}|${fp.count}|${fp.stamp}`;
+    }
+
+    function idb(){
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error("no indexedDB"));
+        const req = indexedDB.open(INV_CACHE_DB, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(INV_CACHE_STORE)) db.createObjectStore(INV_CACHE_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error("indexedDB open failed"));
+      });
+    }
+
+    async function readInvCache(key){
+      const db = await idb();
+      try {
+        const rec = await new Promise((resolve, reject) => {
+          const tx = db.transaction(INV_CACHE_STORE, "readonly");
+          const r = tx.objectStore(INV_CACHE_STORE).get("current");
+          r.onsuccess = () => resolve(r.result || null);
+          r.onerror = () => reject(r.error || new Error("read failed"));
+        });
+        if (!rec || rec.key !== key || !Array.isArray(rec.rows)) return null;
+        if (!rec.savedAt || (Date.now() - rec.savedAt) > INV_CACHE_MAX_AGE_MS) return null;
+        // The fingerprint said how many rows there are. Anything else is a
+        // half-written entry, and a short table is worse than a slow one.
+        if (rec.rows.length !== rec.count) return null;
+        return rec.rows;
+      } finally { db.close(); }
+    }
+
+    async function writeInvCache(key, rows, count){
+      const db = await idb();
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(INV_CACHE_STORE, "readwrite");
+          tx.objectStore(INV_CACHE_STORE).put({ key, rows, count, savedAt: Date.now() }, "current");
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error("write failed"));
+          tx.onabort = () => reject(tx.error || new Error("write aborted"));
+        });
+      } finally { db.close(); }
+    }
+
+    /** One range of the view. No .order() -- see INVENTORY_PAGE_SIZE above. */
+    async function fetchInventoryRange(from){
+      const { data, error } = await SUPABASE
+        .from(INVENTORY_VIEW)
+        .select(INVENTORY_COLUMNS)
+        .range(from, from + INVENTORY_PAGE_SIZE - 1);
+      if (error) throw error;
+      return data || [];
+    }
+
+    /** The walk this page has always done: one page after another, no count
+     *  needed. Still the path when the fingerprint is unavailable. */
+    async function loadInventorySerial(){
       const out = [];
       let from = 0;
-
       while (true){
-        const to = from + INVENTORY_PAGE_SIZE - 1;
-        // No .order() here on purpose -- see INVENTORY_PAGE_SIZE above.
-        // Ordering this view forces a full sort before the first row and
-        // blows the 8s statement timeout on a cold cache.
-        const { data, error } = await SUPABASE
-          .from(INVENTORY_VIEW)
-          .select(INVENTORY_COLUMNS)
-          .range(from, to);
-
-        if (error) throw error;
-        if (!data || !data.length) break;
+        const data = await fetchInventoryRange(from);
+        if (!data.length) break;
         out.push(...data);
-        setStatus(`Loading Supabase inventory… <b>${out.length.toLocaleString()}</b> rows received so far.`);
+        setStatus(`Loading inventory\u2026 <b>${out.length.toLocaleString()}</b> rows received.`);
         if (data.length < INVENTORY_PAGE_SIZE) break;
         from += INVENTORY_PAGE_SIZE;
       }
       return out;
+    }
+
+    /** Every page at once, up to the concurrency cap. Pages are written back
+     *  at their own index, so the assembled order does not depend on which
+     *  request happened to answer first. */
+    async function loadInventoryParallel(count){
+      const starts = [];
+      for (let from = 0; from < count; from += INVENTORY_PAGE_SIZE) starts.push(from);
+      if (!starts.length) return [];
+      const pages = new Array(starts.length);
+      let next = 0;
+      let done = 0;
+      const worker = async () => {
+        while (true){
+          const i = next++;
+          if (i >= starts.length) return;
+          pages[i] = await fetchInventoryRange(starts[i]);
+          done++;
+          setStatus(`Loading inventory\u2026 <b>${done}</b> of <b>${starts.length}</b> pages.`);
+        }
+      };
+      const lanes = Math.min(INVENTORY_FETCH_CONCURRENCY, starts.length);
+      await Promise.all(Array.from({ length: lanes }, worker));
+      const out = [];
+      for (const page of pages) out.push(...page);
+      return out;
+    }
+
+    /**
+     * @param {boolean} force RELOAD: skip the cache and refresh it.
+     * @returns {Promise<{rows: Array, cached: boolean}>}
+     */
+    async function loadInventoryCurrentPaginated(force){
+      if (!SUPABASE) throw new Error("Supabase client not initialized.");
+
+      let fp = null;
+      try { fp = await loadInventoryFingerprint(); }
+      catch (err){ console.warn("inventory fingerprint unavailable, loading serially", err); }
+
+      if (!fp) return { rows: await loadInventorySerial(), cached: false };
+
+      const key = invCacheKey(fp);
+      if (!key) return { rows: await loadInventoryParallel(fp.count), cached: false };
+      if (!force){
+        try {
+          const hit = await readInvCache(key);
+          if (hit) return { rows: hit, cached: true };
+        } catch (err){ console.warn("inventory cache unreadable", err); }
+      }
+
+      const rows = await loadInventoryParallel(fp.count);
+      // Only a complete result is worth keeping. A short one would come back
+      // on the next visit looking authoritative.
+      if (rows.length === fp.count){
+        // Not awaited: the rows are in hand, and the table should not wait on
+        // a ~50MB write to show them. A failed write only costs the next load
+        // its head start.
+        writeInvCache(key, rows, fp.count)
+          .catch(err => console.warn("inventory cache not written", err));
+      }
+      return { rows, cached: false };
     }
 
     async function loadProductTagsPaginated(){
@@ -1970,7 +2139,8 @@
         : "Loading inventory…";
     }
 
-    async function loadAll(){
+    /** @param {boolean} force RELOAD: go to the network, ignoring the cache. */
+    async function loadAll(force){
       if (!APP_READY || !SUPABASE) return;
       if (IS_LOADING) return;
 
@@ -1984,13 +2154,14 @@
       try{
         // Both fetches at once: product_tags is small but used to be awaited
         // in full before the inventory request was even issued.
-        const [tagsResult, invRows] = await Promise.all([
+        const [tagsResult, invResult] = await Promise.all([
           loadProductTagsPaginated().then(
             rows => ({ ok: true, rows }),
             err => ({ ok: false, err })
           ),
-          loadInventoryCurrentPaginated()
+          loadInventoryCurrentPaginated(!!force)
         ]);
+        const invRows = invResult.rows;
         if (mySeq !== LOAD_SEQ) return;
 
         if (tagsResult.ok){
@@ -2025,21 +2196,24 @@
           + `<b>${PRODUCT_ROWS.length.toLocaleString()}</b> products · `
           + `<b>${TYPE_ROWS.length.toLocaleString()}</b> types across `
           + `<b>${locCount.toLocaleString()}</b> location(s) in ${(elapsed / 1000).toFixed(1)}s.`;
+        msg += invResult.cached
+          ? ` <span title="Read from this browser's copy of last night's snapshot. RELOAD fetches it again.">Cached</span>.`
+          : "";
         if (unknown){
           msg += ` <span title="These rows have no matched sales history, so their days-cover is unknown rather than zero.">`
             + `<b>${unknown.toLocaleString()}</b> row(s) have unknown demand.</span>`;
         }
-        if (tagLoadWarning) msg += ` <span style="color:#b45309;font-weight:600">${escapeHtml(tagLoadWarning)}</span>`;
+        if (tagLoadWarning) msg += ` <span style="color:var(--bcn-warn);font-weight:600">${escapeHtml(tagLoadWarning)}</span>`;
         setStatus(msg);
 
       } catch(err){
         console.error(err);
-        setStatus(`<span style="color:#be123c;font-weight:600">Inventory load failed:</span> ${escapeHtml(err.message || String(err))}`
+        setStatus(`<span style="color:var(--bcn-neg);font-weight:600">Inventory load failed:</span> ${escapeHtml(err.message || String(err))}`
           + (HAS_DATA ? ` Showing the previous load.` : ""));
         if (!HAS_DATA){
           openModal("Inventory load failed", `
             <div class="dl-space">
-              <div class="dl-panel" style="color:#991b1b;font-weight:700">${escapeHtml(err.message || String(err))}</div>
+              <div class="dl-panel" style="color:var(--bcn-neg);font-weight:700">${escapeHtml(err.message || String(err))}</div>
               <div class="dl-sub">
                 Check that <span class="kbd">${INVENTORY_VIEW}</span> exists and the signed-in user has SELECT access.
               </div>
@@ -2094,7 +2268,9 @@
       FILTERS.subTag = el("selSubTagFilter")?.value || "__ALL__";
       FILTERS.indicator = el("selIndicatorFilter")?.value || "__ALL__";
       FILTERS.signal = el("selSignalFilter")?.value || "__ALL__";
-      FILTERS.sort = el("selSort")?.value || "signal";
+      // The sort lives on the column headers; only an explicit header click
+      // (or a deep link) changes it, so a filter edit must leave it alone.
+      if (el("selSort")) FILTERS.sort = el("selSort").value || FILTERS.sort;
       FILTERS.maxCoverDays = numOrNull("numMaxDays");
       FILTERS.maxOnHand = numOrNull("numMaxQty");
       FILTERS.minSold30 = numOrNull("numMinSold30");
@@ -2115,12 +2291,128 @@
       return RAW;
     }
 
+    /* ------------------------------------------------------------------
+     * Sorting. Every column header sorts, in both directions.
+     *
+     * FILTERS.sort keeps the old named values ("signal", "cover_asc", ...)
+     * so saved deep links still mean what they meant, and adds "col:<key>:asc"
+     * / ":desc" for a header click on any other column. A named value that a
+     * header can express maps onto that header, so the arrow is right whichever
+     * way the sort was set.
+     * ------------------------------------------------------------------ */
+
+    // A named sort <-> the column header that expresses it.
+    const SORT_BY_COL = {
+      days_oos: { asc: "cover_asc", desc: "cover_desc" },
+      avail_qty: { asc: "qty_asc", desc: "qty_desc" },
+      inventory_signal: { asc: "signal", desc: "col:inventory_signal:desc" }
+    };
+    const NAMED_SORT_COL = {
+      cover_asc: ["days_oos", "asc"], cover_desc: ["days_oos", "desc"],
+      qty_asc: ["avail_qty", "asc"], qty_desc: ["avail_qty", "desc"],
+      sold30_desc: ["sold_30", "desc"], sold7_desc: ["qty_7d", "desc"],
+      sold365_desc: ["qty_365d", "desc"], value_desc: ["inv_value", "desc"],
+      // stale_desc is deliberately absent: the Stale-first lens puts rows with
+      // no sale at the TOP, where a Last Sold header click puts unknowns last.
+      // Claiming that header's arrow for it would mislabel the order shown.
+      signal: ["inventory_signal", "asc"]
+    };
+
+    /** Which column is sorted now, and which way. */
+    function activeSort(){
+      const v = FILTERS.sort || "signal";
+      if (v.startsWith("col:")){
+        const parts = v.split(":");
+        return { key: parts[1], dir: parts[2] === "desc" ? "desc" : "asc" };
+      }
+      const m = NAMED_SORT_COL[v];
+      if (m) return { key: m[0], dir: m[1] };
+      // name_asc and anything else has no single column at every level.
+      return { key: null, dir: "asc" };
+    }
+
+    /** The sort token a click on `key` should produce, given where we are. */
+    function sortTokenFor(key, dir){
+      const named = SORT_BY_COL[key];
+      if (named && named[dir]) return named[dir];
+      return `col:${key}:${dir}`;
+    }
+
+    /* Values a column sorts on. Only the columns whose displayed value is NOT
+     * simply row[key] need an entry; everything else falls through to the
+     * field of the same name, which is how the rows are built. */
+    function sortValue(row, key, opts){
+      switch (key){
+        case "days_oos": return SIG.coverDays(row);
+        case "inventory_signal": return SIG.inventorySignal(row, opts).sev;
+        case "product": return row.product || row.product_title || "";
+        case "sku": return row.sku || row.variant_sku || "";
+        case "variant": return row.variant || row.variant_title || "";
+        case "location": return row.location_label || row.location || "";
+        case "last_sold_date": return row.last_sold_ms ?? null;
+        case "demand_coverage": {
+          // The cell shows a percentage; sort on that, not on the {known,total}
+          // object demandCoverage() returns.
+          const cov = SIG.demandCoverage ? SIG.demandCoverage(row) : null;
+          return cov && cov.total ? cov.known / cov.total : null;
+        }
+        case "velocity_basis": return row.velocity_basis || "";
+        case "image": return row.product_image_url ? 1 : 0;
+        default: return row[key];
+      }
+    }
+
+    /** Compare on one column. Blanks sort last in BOTH directions: an unknown
+     *  is not the smallest value and it is not the largest. */
+    function compareByColumn(a, b, key, dir, opts){
+      const av = sortValue(a, key, opts);
+      const bv = sortValue(b, key, opts);
+      const aEmpty = av === null || av === undefined || av === "";
+      const bEmpty = bv === null || bv === undefined || bv === "";
+      if (aEmpty && bEmpty) return 0;
+      if (aEmpty) return 1;
+      if (bEmpty) return -1;
+      let c;
+      if (typeof av === "number" && typeof bv === "number") c = av - bv;
+      else if (typeof av === "boolean" || typeof bv === "boolean") c = (av ? 1 : 0) - (bv ? 1 : 0);
+      else c = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: "base" });
+      return dir === "desc" ? -c : c;
+    }
+
+    /** A header click: same column flips direction, a new column starts at the
+     *  direction that is useful first -- biggest for a number, A-Z for text. */
+    function sortByColumn(key){
+      const cols = currentCols();
+      const col = cols.find(c => c && c.key === key);
+      if (!col || col.structural) return;
+      const act = activeSort();
+      const firstDir = (col.align === "right" || key === "days_oos") ? "desc" : "asc";
+      // Days cover reads lowest-first on the first click: that is the urgent end.
+      const startDir = key === "days_oos" ? "asc" : firstDir;
+      const dir = act.key === key ? (act.dir === "asc" ? "desc" : "asc") : startDir;
+      FILTERS.sort = sortTokenFor(key, dir);
+      const opts = signalOpts();
+      VIEW.sort((a, b) => compareForSort(a, b, opts));
+      PAGE = 1;
+      render();
+    }
+
+    /** The one comparator the table uses, named sorts and column sorts alike. */
+    function compareForSort(a, b, opts){
+      const v = FILTERS.sort || "signal";
+      if (!v.startsWith("col:")) return SIG.compareRows(a, b, v, opts);
+      const parts = v.split(":");
+      const c = compareByColumn(a, b, parts[1], parts[2] === "desc" ? "desc" : "asc", opts);
+      // A stable tiebreak keeps paging from reshuffling equal rows.
+      return c !== 0 ? c : num(b.inv_value) - num(a.inv_value);
+    }
+
     function applyFilters(){
       FILTERS.level = MODE;
       const opts = signalOpts();
       const base = currentBaseRows();
       VIEW = base.filter(r => SIG.matchesFilters(r, FILTERS, opts));
-      VIEW.sort((a, b) => SIG.compareRows(a, b, FILTERS.sort, opts));
+      VIEW.sort((a, b) => compareForSort(a, b, opts));
       PAGE = 1;
       renderChips();
       render();
@@ -2177,10 +2469,26 @@
 
     /* ------------------------------------------------------------------ KPIs */
 
+    /* The selection actions are a row of their own. It only earns that row
+     * once something is actually selected. */
+    function syncSelectionUI(){
+      const n = SELECTED.size;
+      const k = el("kSelected");
+      if (k) k.textContent = String(n);
+      const bar = el("selBar");
+      if (bar) bar.hidden = n === 0;
+      const count = el("selBarCount");
+      if (count) count.textContent = n === 1 ? "1 row selected" : `${n.toLocaleString()} rows selected`;
+      if (n === 0 && window.__invClosePanels) {
+        const tp = el("tagPanel");
+        if (tp && !tp.hidden) window.__invClosePanels();
+      }
+    }
+
     function toggleSelect(id, on){
       if (on) SELECTED.add(id);
       else SELECTED.delete(id);
-      el("kSelected").textContent = String(SELECTED.size);
+      syncSelectionUI();
     }
 
     /* Every KPI is computed over the WHOLE filtered result (VIEW), never the
@@ -2220,7 +2528,7 @@
       el("kAvgDays").textContent = avgCover === null
         ? "—"
         : (Object.is(Math.round(avgCover * 10) / 10, -0) ? "0.0" : avgCover.toFixed(1));
-      el("kSelected").textContent = String(SELECTED.size);
+      syncSelectionUI();
     }
 
     function openColumnsModal(){
@@ -2551,6 +2859,7 @@
 
     function renderThead(){
       if (!VISIBLE) return;
+      const act = activeSort();
       const tr = el("theadRow");
       tr.innerHTML = "";
       const cols = currentCols();
@@ -2563,8 +2872,28 @@
           continue;
         }
         const align = colAlignClass(c);
-        tr.innerHTML += `<th data-col="${escapeHtml(c.key)}" class="th-compact ${align}" title="${escapeHtml(c.help || c.label)}">${escapeHtml(colHeaderLabel(c))}</th>`;
+        if (c.structural){
+          tr.innerHTML += `<th data-col="${escapeHtml(c.key)}" class="th-compact ${align}" title="${escapeHtml(c.help || c.label)}">${escapeHtml(colHeaderLabel(c))}</th>`;
+          continue;
+        }
+        // Every data column sorts. The arrow shows only on the sorted one.
+        const on = act.key === c.key;
+        const arrow = on ? (act.dir === "desc" ? "\u2193" : "\u2191") : "";
+        const aria = on ? (act.dir === "desc" ? "descending" : "ascending") : "none";
+        const help = c.help ? `${c.help} \u2014 click to sort` : `Click to sort by ${c.label}`;
+        tr.innerHTML += `<th data-col="${escapeHtml(c.key)}" data-sortcol="${escapeHtml(c.key)}" `
+          + `class="th-compact ${align} th-sortable${on ? " is-sorted" : ""}" `
+          + `aria-sort="${aria}" tabindex="0" role="columnheader" title="${escapeHtml(help)}">`
+          + `${escapeHtml(colHeaderLabel(c))}<span class="th-arrow" aria-hidden="true">${arrow}</span></th>`;
       }
+
+      tr.querySelectorAll("th[data-sortcol]").forEach(th => {
+        const go = () => sortByColumn(th.getAttribute("data-sortcol"));
+        th.addEventListener("click", go);
+        th.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " "){ e.preventDefault(); go(); }
+        });
+      });
 
       const chkAll = document.getElementById("chkAll");
       if (chkAll){
@@ -2641,7 +2970,7 @@
         await loadAll();
       } catch(err){
         console.error(err);
-        openModal("Save failed", `<div class="dl-panel" style="color:#991b1b">${escapeHtml(err.message || String(err))}</div>`);
+        openModal("Save failed", `<div class="dl-panel" style="color:var(--bcn-neg)">${escapeHtml(err.message || String(err))}</div>`);
       }
     }
 
@@ -2727,8 +3056,8 @@
         const rowTint = (code === "data_review" || code === "out_of_stock") ? "row-risk"
           : (code === "low_cover") ? "row-warn" : "";
         const thumb = r.image_url
-          ? `<button data-img="${escapeHtml(r.image_url)}" style="line-height:0;border:none;background:none;padding:0;cursor:pointer"><img src="${escapeHtml(r.image_url)}" alt="" style="width:22px;height:22px;border:1px solid var(--line);border-radius:2px;object-fit:cover;background:#f8fafc" loading="lazy" /></button>`
-          : `<div style="width:22px;height:22px;border:1px solid var(--line);border-radius:2px;background:#f8fafc;display:flex;align-items:center;justify-content:center;font-size:8px;color:var(--muted)">—</div>`;
+          ? `<button data-img="${escapeHtml(r.image_url)}" style="line-height:0;border:none;background:none;padding:0;cursor:pointer"><img src="${escapeHtml(r.image_url)}" alt="" style="width:22px;height:22px;border:1px solid var(--line);border-radius:2px;object-fit:cover;background:var(--bcn-sunken)" loading="lazy" /></button>`
+          : `<div style="width:22px;height:22px;border:1px solid var(--line);border-radius:2px;background:var(--bcn-sunken);display:flex;align-items:center;justify-content:center;font-size:8px;color:var(--muted)">—</div>`;
         const detailsBtn = `<button data-details="${escapeHtml(r._id)}" type="button" title="Details">···</button>`;
         const lastSoldTxt = r.last_sold_date ? escapeHtml(r.last_sold_date) : "—";
         const driverBadge = driverBadgeForRow(r);
@@ -2850,7 +3179,7 @@
         window.location.href = LOGIN_PATH;
       });
 
-      el("btnReload").addEventListener("click", () => loadAll());
+      el("btnReload").addEventListener("click", () => loadAll(true));
       el("btnColumns").addEventListener("click", openColumnsModal);
       el("btnExportFiltered").addEventListener("click", () => {
         if (!VIEW.length) return;

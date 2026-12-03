@@ -242,9 +242,13 @@ const r = createReporter('inventory-page');
         key: i.getAttribute('data-col-toggle'),
         label: i.parentElement.querySelector('span').textContent.trim(),
       })),
-      headers: [...document.querySelectorAll('#theadRow th')].map((th) => ({
-        key: th.getAttribute('data-col'), text: th.textContent.trim(),
-      })),
+      // The sort indicator is a span of its own, so the label compared here
+      // is the header's own text -- not its text plus an arrow.
+      headers: [...document.querySelectorAll('#theadRow th')].map((th) => {
+        const copy = th.cloneNode(true);
+        copy.querySelectorAll('.th-arrow').forEach((n) => n.remove());
+        return { key: th.getAttribute('data-col'), text: copy.textContent.trim() };
+      }),
     }));
     r.ok('_select is not offered in the picker',
       !picker.entries.some((e) => e.key === '_select'), JSON.stringify(picker.entries.slice(0, 3)));
@@ -305,6 +309,136 @@ const r = createReporter('inventory-page');
       await unknown.evaluate(() => document.getElementById('selSignalFilter').value) === '__ALL__');
     await deep.close();
     await unknown.close();
+
+    /* ----------------------------------------- sorting from the headers --- */
+    console.log('\n── every column header sorts, both ways ──');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('#btnModeSku').click();
+    await page.waitForTimeout(150);
+
+    const colValues = (key) => page.evaluate((k) => [...document.querySelectorAll('#tbody tr')]
+      .map((tr) => tr.querySelector(`[data-col="${k}"]`)?.textContent.trim()), key);
+
+    await page.locator('#theadRow th[data-sortcol="avail_qty"]').click();
+    await page.waitForTimeout(150);
+    // The cells are formatted with thousands separators, so read them back
+    // the way a person does, not with a bare Number().
+    const toNum = (t) => Number(String(t == null ? '' : t).replace(/,/g, ''));
+    const qtyDescRaw = await colValues('avail_qty');
+    const qtyDesc = qtyDescRaw.map(toNum);
+    r.ok('a click on On Hand sorts it, biggest first',
+      qtyDesc.length > 1 && qtyDesc.every((v, i) => i === 0 || qtyDesc[i - 1] >= v),
+      JSON.stringify(qtyDescRaw));
+    r.ok('and the header says so',
+      await page.locator('#theadRow th[data-sortcol="avail_qty"]').getAttribute('aria-sort') === 'descending');
+
+    await page.locator('#theadRow th[data-sortcol="avail_qty"]').click();
+    await page.waitForTimeout(150);
+    const qtyAsc = (await colValues('avail_qty')).map(toNum);
+    r.ok('a second click reverses it',
+      qtyAsc.length > 1 && qtyAsc.every((v, i) => i === 0 || qtyAsc[i - 1] <= v),
+      JSON.stringify(qtyAsc));
+    r.ok('and only one header claims the sort',
+      await page.evaluate(() => document.querySelectorAll('#theadRow th[aria-sort]:not([aria-sort="none"])').length) === 1);
+
+    // A row whose cover cannot be measured is not the lowest cover and not the
+    // highest. It belongs at the END of the sort, whichever way it points.
+    await page.locator('#theadRow th[data-sortcol="days_oos"]').click();
+    await page.waitForTimeout(150);
+    const isUnknown = (t) => /unknown|no sale/i.test(t || '');
+    const coverAsc = await colValues('days_oos');
+    // Guard against passing because there was nothing to place: this fixture
+    // deliberately carries rows whose demand never matched.
+    r.ok('the fixture has rows with no measurable cover to place',
+      coverAsc.some(isUnknown), JSON.stringify(coverAsc));
+    const firstUnknownAsc = coverAsc.findIndex(isUnknown);
+    r.ok('unknown cover sorts last ascending',
+      firstUnknownAsc !== -1 && coverAsc.slice(firstUnknownAsc).every(isUnknown),
+      JSON.stringify(coverAsc));
+    await page.locator('#theadRow th[data-sortcol="days_oos"]').click();
+    await page.waitForTimeout(150);
+    const coverDesc = await colValues('days_oos');
+    const firstUnknownDesc = coverDesc.findIndex(isUnknown);
+    r.ok('and last descending too, not flipped to the front',
+      firstUnknownDesc !== -1 && coverDesc.slice(firstUnknownDesc).every(isUnknown),
+      JSON.stringify(coverDesc));
+
+    /* Days cover has its own comparator (it is the one sort where "unknown"
+     * is a meaning, not a gap). A plain text column with real blanks exercises
+     * the generic one, so turn Last Sold on and sort by it. */
+    await page.locator('#btnColumns').click();
+    await page.waitForSelector('#modal:not(.hidden)');
+    await page.locator('[data-col-toggle="last_sold_date"]').check();
+    await page.locator('#btnCloseModal').click();
+    await page.waitForTimeout(200);
+    const soldAsc = await colValues('last_sold_date');
+    const blank = (t) => !t || t === '\u2014' || t === '-' || /never|no sale/i.test(t);
+    r.ok('the fixture has rows that have never sold', soldAsc.some(blank), JSON.stringify(soldAsc));
+    await page.locator('#theadRow th[data-sortcol="last_sold_date"]').click();
+    await page.waitForTimeout(150);
+    const lastAsc = await colValues('last_sold_date');
+    const firstBlankAsc = lastAsc.findIndex(blank);
+    r.ok('a row that never sold sorts last, not first, ascending',
+      firstBlankAsc !== -1 && lastAsc.slice(firstBlankAsc).every(blank), JSON.stringify(lastAsc));
+    await page.locator('#theadRow th[data-sortcol="last_sold_date"]').click();
+    await page.waitForTimeout(150);
+    const lastDesc = await colValues('last_sold_date');
+    const firstBlankDesc = lastDesc.findIndex(blank);
+    r.ok('and last descending too \u2014 a blank is not the biggest value either',
+      firstBlankDesc !== -1 && lastDesc.slice(firstBlankDesc).every(blank), JSON.stringify(lastDesc));
+
+    r.ok('a structural column offers no sort',
+      await page.evaluate(() => !document.querySelector('#theadRow th[data-col="_select"]')?.hasAttribute('data-sortcol')));
+
+    /* ------------------------------------------- the filters popover ------ */
+    console.log('\n── filters are a popover, not a rail ──');
+    r.ok('there is no filter rail left',
+      await page.evaluate(() => !document.getElementById('filterRail')));
+    r.ok('the popover starts closed',
+      await page.evaluate(() => document.getElementById('filterPanel').hidden));
+    await page.locator('#btnMoreFilters').click();
+    await page.waitForTimeout(150);
+    r.ok('FILTERS opens it',
+      await page.evaluate(() => !document.getElementById('filterPanel').hidden));
+    const tableWidth = await page.evaluate(() => {
+      const el = document.querySelector('.inv-table-card');
+      return el ? Math.round(el.getBoundingClientRect().width) : 0;
+    });
+    await page.locator('#btnMoreFilters').click();
+    await page.waitForTimeout(150);
+    r.ok('FILTERS closes it again rather than reopening it',
+      await page.evaluate(() => document.getElementById('filterPanel').hidden));
+    const closedWidth = await page.evaluate(() => {
+      const el = document.querySelector('.inv-table-card');
+      return el ? Math.round(el.getBoundingClientRect().width) : 0;
+    });
+    // The whole point: the filters float over the table instead of squeezing
+    // it, so the table is the same width open or closed.
+    r.ok('the table keeps its width while the filters are open',
+      Math.abs(tableWidth - closedWidth) <= 1, `open ${tableWidth} vs closed ${closedWidth}`);
+
+    await page.locator('#btnMoreFilters').click();
+    await page.waitForTimeout(100);
+    await page.locator('#btnModeProduct').click();
+    await page.waitForTimeout(200);
+    r.ok('a click outside closes it AND reaches what was clicked',
+      await page.evaluate(() => document.getElementById('filterPanel').hidden
+        && document.getElementById('btnModeProduct').className === 'active'));
+
+    /* ------------------------------------------- the selection bar -------- */
+    console.log('\n── the selection bar earns its row ──');
+    r.ok('it is hidden with nothing selected',
+      await page.evaluate(() => document.getElementById('selBar').hidden));
+    await page.locator('#tbody tr input[type=checkbox]').first().check();
+    await page.waitForTimeout(150);
+    r.ok('selecting a row shows it',
+      await page.evaluate(() => !document.getElementById('selBar').hidden));
+    r.ok('and it says how many',
+      /1 row selected/.test(await page.evaluate(() => document.getElementById('selBarCount').textContent)));
+    await page.locator('#btnClearSelection').click();
+    await page.waitForTimeout(150);
+    r.ok('clearing the selection hides it again',
+      await page.evaluate(() => document.getElementById('selBar').hidden));
 
     console.log('\n── narrow screen ──');
     await page.setViewportSize({ width: 480, height: 900 });

@@ -211,11 +211,27 @@ r.test('the inventory fetch is NOT ordered, and pages stay at 10,000', () => {
   // times out on its own, where the same page unordered is 474ms. One
   // all-rows request instead of seven pages timed out for the same reason.
   // If you are here to "fix" the missing ORDER BY: it is load-bearing.
-  const start = html.indexOf('async function loadInventoryCurrentPaginated()');
-  if (start === -1) throw new Error('loadInventoryCurrentPaginated() not found');
+  // fetchInventoryRange() is the ONE place a range of the view is requested,
+  // for the serial walk and the parallel one alike, so it is the only place
+  // an .order() could get back in.
+  const start = html.indexOf('async function fetchInventoryRange(');
+  if (start === -1) throw new Error('fetchInventoryRange() not found');
   const body = html.slice(start, html.indexOf('\n    }', start));
+  r.has(body, `.from(INVENTORY_VIEW)`, 'it must be the view fetch');
   r.not(body, '.order(', 'the inventory fetch must not be ordered');
   r.has(html, 'const INVENTORY_PAGE_SIZE = 10000;');
+});
+
+r.test('the pages go out together, and a cache miss is the safe default', () => {
+  // Seven serial downloads of a 52MB view was the whole of the slow load.
+  r.has(html, 'async function loadInventoryParallel(', 'parallel page fetch');
+  r.has(html, 'async function loadInventorySerial(', 'the fallback walk must stay');
+  r.has(html, 'INVENTORY_FETCH_CONCURRENCY', 'the fan-out must be capped');
+  // The cache is keyed on the tenant the rows were actually read as. Without
+  // one there is no key, and without a key there is no cache.
+  r.has(html, 'if (!fp.company) return null;', 'no tenant, no cache key');
+  r.has(html, 'rec.rows.length !== rec.count', 'a short cache entry is a miss');
+  r.has(html, 'loadAll(true)', 'RELOAD must bypass the cache');
 });
 r.test('id is not requested, since nothing reads it any more', () => {
   r.not(html, '"id", "location_tag"');
