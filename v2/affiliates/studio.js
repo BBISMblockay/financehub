@@ -981,8 +981,8 @@ const empty = (t, go = '') => `<div class="bcn-empty">${esc(t)}${go ? `<div clas
 // need to be searchable"; he chose filter-in-place plus jump links). Every
 // list the page draws goes through table / itemList / queue / shareList, and
 // each keeps only the rows whose visible text holds every word typed.
-// Button and menu labels are not part of a row's text, so "short" never
-// matches a Shortlist button.
+// Button and menu labels are not part of a row's text, so "reach" never
+// matches a Reach out button.
 const findWords = () => String(S.find || '').toLowerCase().split(/\s+/).filter(Boolean);
 const plainText = (html) => String(html || '')
   .replace(/<(button|select)\b[\s\S]*?<\/\1>/gi, ' ')

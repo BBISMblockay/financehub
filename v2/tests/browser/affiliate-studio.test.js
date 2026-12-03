@@ -3440,7 +3440,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await typeFind('samruns');
       const disc = await text(fq, '#prospectsBody');
       R.ok('typing filters the list on the tab you are on', disc.includes('Sam Runs') && !disc.includes('Never Bought'));
-      await typeFind('shortlist');
+      await typeFind('reach out');
       R.ok('a button label is not a match', !(await text(fq, '#prospectsBody')).includes('Sam Runs'));
       await fq.click('#tabs [data-tab="share"]');
       await typeFind('pat trails');
