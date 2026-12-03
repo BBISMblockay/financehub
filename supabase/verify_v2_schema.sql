@@ -12056,3 +12056,79 @@ select 'Onboarding pilot storage' as check_name,
      and pg_get_triggerdef(t.oid) ~ 'stamp_company_entity_id')
   then 'BROKEN: onboarding_sessions is missing the company stamp trigger (attach_stamp_company_entity_id_triggers)'
  else 'ok' end as status;
+
+-- Importing reps a brand already runs, with the codes those reps already use
+-- (20261203030000). The risk this check exists for is a code that is EARNING
+-- TODAY: SILO adopts it by Shopify's own discount id and must never recreate,
+-- rename, re-date or re-rate it, so `adopted_at` is what says a code was
+-- taken over rather than made, and the history function is what lets a brand
+-- see the orders a code already took WITHOUT paying commission on them.
+select 'Affiliate rep import' as check_name,
+  case
+    when to_regprocedure('public.affiliate_code_order_history(text[])') is null
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql'
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliate_codes')
+                        and attname = 'adopted_at' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes.adopted_at)'
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliates')
+                        and attname = 'imported_at' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliates.imported_at)'
+    -- The brand's OWN discount window, restored on a resume so a pause never
+    -- re-dates their discount or erases an expiry they set on purpose.
+    when (select count(*) from pg_attribute
+           where attrelid = to_regclass('public.affiliate_codes')
+             and attname in ('adopted_starts_at', 'adopted_ends_at') and not attisdropped) <> 2
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes adopted window)'
+    -- An adopted code earns from the INSTANT it was taken over, not from the
+    -- start of that day: the brand settled the morning's orders by hand.
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliate_codes')
+                        and attname = 'earns_from' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes.earns_from)'
+    when position('ac.earns_from' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_resolve_attributions(uuid, date, date)')), '')) = 0
+      then 'BROKEN — the attribution window ignores earns_from, so an order settled before migration can be paid twice'
+    -- An imported rep is an ordinary prospect, so every later step (invite,
+    -- resend, suppression) is the path that already exists.
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_prospects')
+                        and conname = 'affiliate_prospects_source_check')
+      then 'BROKEN — affiliate_prospects has no source check'
+    -- An imported rep is identified by their EMAIL: they have no channel yet,
+    -- so a constraint demanding a handle or a profile URL refuses every one.
+    when position('contact_email' in pg_get_constraintdef(
+           (select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_prospects')
+               and conname = 'affiliate_prospects_identifiable'))) = 0
+      then 'BROKEN — affiliate_prospects_identifiable does not accept an email, so a rep with no channel cannot be imported'
+    when position('imported' in pg_get_constraintdef(
+           (select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_prospects')
+               and conname = 'affiliate_prospects_source_check'))) = 0
+      then 'BROKEN — affiliate_prospects does not accept the imported source, so a rep import cannot record where a rep came from'
+    -- One imported rep per email per program. They have no handle or profile
+    -- URL, so affiliate_prospects_identity keys them all as NULL and permits
+    -- unlimited duplicates: two imports of one list would be two signup links
+    -- to one person.
+    when not exists (select 1 from pg_index i
+                      where i.indrelid = to_regclass('public.affiliate_prospects')
+                        and i.indisunique
+                        and i.indexrelid = to_regclass('public.affiliate_prospects_imported_identity'))
+      then 'BROKEN — affiliate_prospects_imported_identity is missing or not unique, so one rep can be imported twice'
+    -- SECURITY INVOKER: shopify_orders RLS is the whole tenant boundary for
+    -- the history, as it is for shopify_order_discount_codes_v.
+    when (select prosecdef from pg_proc where oid = to_regprocedure('public.affiliate_code_order_history(text[])'))
+      then 'CRITICAL: affiliate_code_order_history() is SECURITY DEFINER — it would read every tenant''s orders'
+    when has_function_privilege('anon', to_regprocedure('public.affiliate_code_order_history(text[])'), 'execute')
+      then 'CRITICAL: anon can read order history through affiliate_code_order_history()'
+    -- Cancelled orders are not history anyone should be shown as sales, and
+    -- the index predicate must stay in the function or the planner stops
+    -- using it (the #1258 timeout).
+    when position('cancelled_at is null' in pg_get_functiondef(to_regprocedure('public.affiliate_code_order_history(text[])'))) = 0
+      then 'BROKEN — the code history counts cancelled orders'
+    when position('discount_codes is not null' in pg_get_functiondef(to_regprocedure('public.affiliate_code_order_history(text[])'))) = 0
+      then 'BROKEN — the code history no longer repeats the partial index predicate, so it cannot use shopify_orders_discount_codes_idx'
+    else 'ok'
+  end as status;

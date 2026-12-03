@@ -40,9 +40,18 @@
 //                                                   (the two-hourly run); every company in one walk.
 //   deliver_code_notices { code_id? }           -> mails "your code is live" for each notice the database
 //                                                   owes; no session needed with a code_id, service key without
+//   list_shopify_codes { program_id, after?, q? } -> the store's EXISTING discount codes, read only, with
+//                                                   whom SILO already holds each for (rep import picker)
+//   import_reps { program_id, rows, mode }      -> reps a brand already runs, with the codes those reps
+//                                                   already use. mode 'preview' writes nothing; 'commit'
+//                                                   creates the prospect, the affiliate and the code, and
+//                                                   ADOPTS the live Shopify discount by its id -- never
+//                                                   creating, renaming, re-dating or re-rating it. Commission
+//                                                   starts on the import day; nothing is backdated
 import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor } from './affiliate-mail.mjs';
 import { ensureShopifyAccessToken } from './shopify-auth-lib.mjs';
-import { pickConnection, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath } from './shopify-codes.mjs';
+import { pickConnection, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath, lookupCode, listCodes } from './shopify-codes.mjs';
+import { IMPORT_MAX, normalizeRows, codesToLookUp, emailsToMatch, buildPlan, codeInsert, affiliateInsert, prospectInsert } from './import-reps.mjs';
 
 // Mail that was not sent ON PURPOSE (see affiliate-mail.mjs): never retried.
 const DELIBERATE_SKIPS = new Set(['no address on file', 'address is on the suppression list']);
@@ -62,10 +71,12 @@ export const SIGNUP_LINK_DAYS = 14;
 export const PORTAL_LINK_DAYS = 90;
 // How far back the nightly earnings notice looks (a missed night is still covered).
 export const EARNINGS_LOOKBACK_H = 72;
-// Prospects SILO may email an onboarding invite: added by a manager, or
-// applied themselves. Never 'serp' / 'ai_research' / 'csv_import' -- a
-// creator a search found has not asked to hear from this brand.
-export const INVITE_SOURCES = new Set(['manual', 'applied']);
+// Prospects SILO may email an onboarding invite: added by a manager, applied
+// themselves, or brought in on the brand's own list of reps it ALREADY works
+// with ('imported', 20261203030000). Never 'serp' / 'ai_research' /
+// 'csv_import' -- a creator a search found has not asked to hear from this
+// brand, and that is the distinction, not whether a file was involved.
+export const INVITE_SOURCES = new Set(['manual', 'applied', 'imported']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // A date (YYYY-MM-DD) as the company's own calendar day; UTC when the zone
 // is missing or unknown.
@@ -202,8 +213,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   // for the brand's own AI (codes:create), exactly as before.
   // The Shopify store a program's codes are made in, ready to write, or why not.
   const newStoreCaches = () => ({ conns: new Map(), ready: new Map(), tzs: new Map(), progs: new Map() });
-  async function storeFor(co, programId, caches) {
-    const { conns, ready, tzs, progs } = caches;
+  // The company's stores and the program's pick, loaded once per request.
+  async function fillStoreCaches(co, programId, caches) {
+    const { conns, tzs, progs } = caches;
     if (!conns.has(co)) {
       const { data } = await service.from('shopify_connections')
         .select('id, company_entity_id, shop_domain, is_active, access_token, api_version, auth_method, token_expires_at')
@@ -221,6 +233,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         .eq('id', programId).eq('company_entity_id', co).maybeSingle();
       progs.set(programId, data);
     }
+  }
+  async function storeFor(co, programId, caches) {
+    const { ready, progs, conns } = caches;
+    await fillStoreCaches(co, programId, caches);
     const conn = pickConnection(progs.get(programId), conns.get(co));
     if (!conn) return { status: 'no_store', reason: 'Pick the program\'s Shopify store in Setup.' };
     if (!ready.has(conn.id)) {
@@ -250,6 +266,37 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       return { status: 'no_store', reason: `the program's store address is not ${conn.shop_domain}; fix it in Setup` };
     }
     return { conn };
+  }
+
+  /**
+   * The program's Shopify store for READING (the rep import). Unlike
+   * storeFor, write_discounts is NOT required: adopting a rep's existing code
+   * is a lookup plus the discount id SILO stores, and a brand migrating its
+   * reps today should not be stopped because pausing from SILO is not
+   * granted yet. Whether it IS granted comes back as `canWrite`, so the
+   * preview can say which codes SILO will be able to switch off later
+   * instead of implying it can switch all of them.
+   */
+  async function storeForRead(co, programId, caches) {
+    const { ready, progs, conns } = caches;
+    await fillStoreCaches(co, programId, caches);
+    const conn = pickConnection(progs.get(programId), conns.get(co));
+    if (!conn) return { status: 'no_store', reason: 'Pick the program\'s Shopify store in Setup.' };
+    try { await ensureShopifyAccessToken(service, conn, { fetchImpl, env }); }
+    catch (e) {
+      console.error('[affiliate-invite] import token', conn.shop_domain, e?.message);
+      return { status: e?.kind === 'needs_scope' ? 'needs_scope' : 'failed', reason: 'reconnect Shopify in Integrations' };
+    }
+    if (!conn.access_token) return { status: 'needs_scope', reason: 'reconnect Shopify in Integrations' };
+    // Cached with the write-scope answer storeFor keeps, which is the same
+    // question; a failure to ask is not cached as "no".
+    let can = ready.get(conn.id);
+    if (can === undefined) {
+      try { can = await canMakeCodes(conn, fetchImpl); }
+      catch (e) { can = e?.kind === 'needs_scope' ? false : null; }
+      if (can !== null) ready.set(conn.id, can);
+    }
+    return { conn, canWrite: can === true, shop_domain: conn.shop_domain };
   }
 
   /**
@@ -441,7 +488,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       let codes = [];
       if (to) {
         const { data, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
           .eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');
         if (cErr) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
         codes = data || [];
@@ -926,7 +973,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
         if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
         const { data: codes, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
           .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
         if (cErr) throw new Error(cErr.message);
         // Their affiliates' scheduled days, so a press by hand works WITH the
@@ -972,6 +1019,225 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         return reply({ results });
       }
 
+      // ── Rep import (Blake 2026-12-02) ──────────────────────────────────
+      // A brand moving onto SILO already has reps with codes that WORK. Two
+      // actions serve that, and neither writes a thing to Shopify:
+      //   list_shopify_codes  the store's existing discount codes, so a
+      //                       person can tick which rep each belongs to
+      //   import_reps         preview (mode 'preview') and then commit
+      //
+      // Adoption is by stored discount id. SILO never recreates, renames,
+      // re-dates or re-rates a code it adopts: see import-reps.mjs for the
+      // rules and shopify-codes.mjs for why an id is the only handle.
+      if (action === 'list_shopify_codes') {
+        const programId = UUID_RE.test(String(body.program_id || '')) ? String(body.program_id) : null;
+        if (!programId) return reply({ error: 'program_id is required' }, 400);
+        if (!await allowProgram(programId)) return refuseProgram();
+        const caches = newStoreCaches();
+        const st = await storeForRead(company, programId, caches);
+        if (st.status) return reply({ status: st.status, reason: st.reason, codes: [], next: null });
+        let page;
+        try { page = await listCodes(st.conn, { after: body.after || null, q: body.q || null }, fetchImpl); }
+        catch (e) {
+          return reply({ status: e?.kind === 'needs_scope' ? 'needs_scope' : 'failed',
+            reason: String(e?.message || 'Shopify did not answer').slice(0, 240), codes: [], next: null });
+        }
+        // Which of them SILO already holds, and for whom: a picker that
+        // offers a code already earning for somebody is how two reps end up
+        // claiming one code.
+        const texts = [...new Set(page.codes.map((c) => String(c.code || '').toUpperCase()))];
+        let held = [];
+        if (texts.length) {
+          const { data } = await service.from('affiliate_codes').select('code, affiliate_id, status')
+            .eq('company_entity_id', company).in('status', ['active', 'pending']).in('code', texts);
+          held = data || [];
+        }
+        const whoIds = [...new Set(held.map((h) => h.affiliate_id).filter(Boolean))];
+        let who = {};
+        if (whoIds.length) {
+          const { data } = await service.from('affiliates').select('id, display_name')
+            .eq('company_entity_id', company).in('id', whoIds);
+          who = Object.fromEntries((data || []).map((a) => [a.id, a.display_name]));
+        }
+        const takenBy = Object.fromEntries(held.map((h) => [h.code, who[h.affiliate_id] || 'another affiliate']));
+        return reply({
+          status: 'ok',
+          shop_domain: st.shop_domain,
+          can_pause: st.canWrite,
+          codes: page.codes.map((c) => ({ ...c, taken_by: takenBy[String(c.code || '').toUpperCase()] || null })),
+          next: page.next,
+        });
+      }
+
+      if (action === 'import_reps') {
+        const mode = body.mode === 'commit' ? 'commit' : 'preview';
+        const programId = UUID_RE.test(String(body.program_id || '')) ? String(body.program_id) : null;
+        if (!programId) return reply({ error: 'program_id is required' }, 400);
+        if (!await allowProgram(programId)) return refuseProgram();
+        if (!Array.isArray(body.rows) || !body.rows.length) return reply({ error: 'No reps to import' }, 400);
+        // Refused, never silently cut short: a list half imported with no
+        // word about the rest is the worst outcome here.
+        if (body.rows.length > IMPORT_MAX) return reply({ error: `At most ${IMPORT_MAX} reps at a time.` }, 400);
+        const rows = normalizeRows(body.rows);
+
+        const caches = newStoreCaches();
+        // The company's own calendar day. Commission starts TODAY: Blake
+        // 2026-12-02, "all prior commissions to be paid out prior to
+        // migration, then payments can calculate going forward". There is
+        // deliberately no way to backdate it from here -- an earlier start
+        // would pay a rep again for orders the brand has already settled.
+        const tz = await companyTz(company, caches);
+        if (!tz) return reply({ error: 'Could not read your company timezone. Try again.' }, 503);
+        const startsOn = localDay(now(), tz);
+
+        // The brand's own records, by the addresses on the list.
+        const emails = emailsToMatch(rows);
+        let affiliates = []; let prospects = [];
+        if (emails.length) {
+          const { data: aff, error: aErr } = await service.from('affiliates')
+            .select('id, contact_email, status, display_name')
+            .eq('company_entity_id', company).eq('program_id', programId).in('contact_email', emails);
+          if (aErr) throw new Error(aErr.message);
+          affiliates = aff || [];
+          const { data: pro, error: pErr } = await service.from('affiliate_prospects')
+            .select('id, contact_email, status, source, affiliate_id')
+            .eq('company_entity_id', company).eq('program_id', programId).in('contact_email', emails);
+          if (pErr) throw new Error(pErr.message);
+          prospects = pro || [];
+        }
+        // Codes already spoken for, ACROSS the company: one code has one
+        // owner, and a code earning in another program is still earning.
+        const wantCodes = codesToLookUp(rows);
+        let codes = [];
+        if (wantCodes.length) {
+          const { data, error: cErr } = await service.from('affiliate_codes')
+            .select('id, code, affiliate_id, status, starts_on, ends_on')
+            .eq('company_entity_id', company).in('status', ['active', 'pending']).in('code', wantCodes);
+          if (cErr) throw new Error(cErr.message);
+          codes = data || [];
+        }
+
+        // What the store says about each code. Read only.
+        const lookups = {};
+        let store = { status: null, reason: null, can_pause: false, shop_domain: null };
+        if (wantCodes.length) {
+          const st = await storeForRead(company, programId, caches);
+          if (st.status) {
+            store = { status: st.status, reason: st.reason, can_pause: false, shop_domain: null };
+            // No store to ask: every code is "not checked", and the preview
+            // says so rather than adopting an id SILO never saw.
+            for (const c of wantCodes) lookups[c] = { error: st.reason || st.status };
+          } else {
+            store = { status: 'ok', reason: null, can_pause: st.canWrite, shop_domain: st.shop_domain };
+            for (const c of wantCodes) {
+              try { lookups[c] = await lookupCode(st.conn, c, fetchImpl); }
+              catch (e) { lookups[c] = { error: String(e?.message || 'Shopify did not answer').slice(0, 200) }; }
+            }
+          }
+        }
+
+        // Who this company may not contact -- asked of the database, which
+        // knows about a suppressed DOMAIN as well as an address, and about
+        // entries that have no prospect row at all. In small batches because
+        // fifty one-at-a-time round trips is most of a request's time budget;
+        // a check that errors is treated as "no objection", because the
+        // invite path asks again before anything is ever sent.
+        const suppressed = [];
+        for (let i = 0; i < emails.length; i += 10) {
+          const slice = emails.slice(i, i + 10);
+          const answers = await Promise.all(slice.map(async (email) => {
+            try {
+              const { data } = await service.rpc('affiliate_outreach_can_contact', {
+                p_company_entity_id: company, p_program_id: programId, p_email: email, p_handle: null, p_profile_url: null,
+              });
+              return data === false ? email : null;
+            } catch { return null; }
+          }));
+          for (const hit of answers) if (hit) suppressed.push(hit);
+        }
+
+        const plan = buildPlan({ rows, affiliates, prospects, codes, lookups, suppressed, startsOn });
+        if (mode === 'preview') return reply({ mode, starts_on: startsOn, store, rows: plan });
+
+        // ── Commit. One row at a time, each reporting its own outcome: a
+        // list of 50 must not fail as a unit, and a row that cannot be
+        // written says which part did not.
+        const done = [];
+        for (const r of plan) {
+          if (r.plan === 'skip') { done.push({ ...r, wrote: 'nothing' }); continue; }
+          // Outside the try, so the catch can say what landed before the
+          // failure: an operator told "nothing" would not look for the
+          // prospect this left behind, and would import the person again.
+          let prospectId = r.prospect_id;
+          let partial = null;
+          try {
+            let affiliateId = r.affiliate_id;
+            if (r.plan === 'add') {
+              // The prospect first, so every step AFTER the import -- invite,
+              // resend, suppression, the status line -- is the path that
+              // already exists for a person added by hand.
+              if (!prospectId) {
+                const { data: ins, error: pErr } = await service.from('affiliate_prospects')
+                  .insert(prospectInsert(r, { company, programId, actor })).select('id').single();
+                if (pErr) {
+                  // The database's own one-per-email guard
+                  // (affiliate_prospects_imported_identity): somebody else
+                  // imported the same list at the same moment. Reuse theirs.
+                  if (!/duplicate|unique/i.test(pErr.message)) throw new Error(pErr.message);
+                  const { data: again } = await service.from('affiliate_prospects').select('id')
+                    .eq('company_entity_id', company).eq('program_id', programId).eq('source', 'imported')
+                    .ilike('contact_email', r.email.replace(/[\\%_]/g, (c) => `\\${c}`)).maybeSingle();
+                  prospectId = again?.id || null;
+                } else { prospectId = ins.id; partial = 'rep list entry'; }
+              } else {
+                // A prospect that was already here keeps its own source and
+                // history; only its state moves on.
+                await service.from('affiliate_prospects')
+                  .update({ status: 'invited', updated_at: now().toISOString(), changed_by: actor })
+                  .eq('id', prospectId).eq('company_entity_id', company).in('status', ['new', 'qualified', 'approved']);
+                partial = 'rep list entry';
+              }
+              const { data: aIns, error: aErr } = await service.from('affiliates')
+                .insert(affiliateInsert(r, { company, programId, actor, now: now().toISOString(), prospectId })).select('id, status').single();
+              if (aErr) {
+                if (!/duplicate|unique/i.test(aErr.message)) throw new Error(aErr.message);
+                // affiliates_identity: this person is already a rep of this
+                // program (a race, or a second tab). Treat the row as a link.
+                const { data: again } = await service.from('affiliates').select('id, status')
+                  .eq('company_entity_id', company).eq('program_id', programId)
+                  .ilike('contact_email', r.email.replace(/[\\%_]/g, (c) => `\\${c}`)).maybeSingle();
+                if (!again?.id) throw new Error(aErr.message);
+                affiliateId = again.id;
+              } else affiliateId = aIns.id;
+              if (prospectId) {
+                await service.from('affiliate_prospects').update({ affiliate_id: affiliateId, updated_at: now().toISOString() })
+                  .eq('id', prospectId).eq('company_entity_id', company);
+              }
+            }
+            let wrote = r.plan === 'add' ? 'rep' : 'nothing';
+            if (r.code && ['adopt', 'tracked', 'none'].includes(r.code_plan)) {
+              const { error: cErr } = await service.from('affiliate_codes')
+                .insert(codeInsert(r, { company, programId, affiliateId, actor, now: now().toISOString() }));
+              if (cErr) {
+                // The overlap guard, or a race on the same code. The REP is
+                // in either way, and the row says the code is not.
+                done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote,
+                  code_wrote: 'failed', reason: `${r.code} was not taken over: ${String(cErr.message).replace(/^affiliate_codes:\s*/, '').slice(0, 200)}` });
+                continue;
+              }
+              wrote = r.plan === 'add' ? 'rep and code' : 'code';
+            }
+            done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote, code_wrote: r.code ? r.code_plan : null });
+          } catch (e) {
+            console.error('[affiliate-invite] import row', r.email, e?.message);
+            done.push({ ...r, plan: 'failed', prospect_id: prospectId || r.prospect_id || null,
+              wrote: partial || 'nothing',
+              reason: `${String(e?.message || 'could not be imported').slice(0, 200)}${partial ? ` (their ${partial} is in SILO; importing them again reuses it)` : ''}` });
+          }
+        }
+        return reply({ mode, starts_on: startsOn, store, rows: done });
+      }
+
       // Write a scheduled pause or resume into the store NOW, the moment the
       // brand saves, moves or cancels it (Blake 2026-12-03: "what if the code
       // wasn't working when scheduled for that day"). Nothing is switched by
@@ -1001,7 +1267,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           // on that row is inert, and nothing should put dates back in a store.
           if (a.status === 'terminated') { results.push({ ...out, status: 'ended' }); continue; }
           const { data: codes, error: cErr } = await service.from('affiliate_codes')
-            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
             .eq('company_entity_id', company).eq('affiliate_id', a.id).eq('status', 'active');
           if (cErr) { results.push({ ...out, status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
           for (const c of codes || []) {
@@ -1016,6 +1282,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const seenAff = new Set((affs || []).map((a) => a.id));
         for (const id of ids) if (!seenAff.has(id)) results.push({ affiliate_id: id, status: 'not_found', reason: 'not an affiliate of this company' });
         return reply({ results });
+
       }
 
       if (action === 'signup_link') {
