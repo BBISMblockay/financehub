@@ -12,7 +12,48 @@
 import { normalizeShopDomain, verifyOAuthHmac, PUBLIC_SCOPES, exchangeOAuthCode } from './shopify-auth-lib.mjs';
 import {
   installRequestKind, launchIsFresh, newClaimToken, hashClaim, claimRedirect, errorRedirect,
+  BILLING_WEBHOOK_TOPICS, billingWebhookUrl,
 } from './shopify-install-lib.mjs';
+
+/** Subscribe this store to the billing topics, one Admin API call per topic.
+ *
+ *  Shop-specific, because an app on the legacy install flow may not declare
+ *  app-specific subscriptions (see BILLING_WEBHOOK_TOPICS). Idempotent by
+ *  Shopify's own behaviour: re-registering a topic at the same address comes
+ *  back as a userError saying the address is taken, which is the state we
+ *  wanted, so it is counted as registered rather than as a failure -- a
+ *  reinstall must not end up reporting a problem that is not one.
+ *
+ *  Returns what happened per topic. The caller never fails an install on it. */
+export async function registerBillingWebhooks({ shop, accessToken, apiVersion, callbackUrl, fetchImpl }) {
+  const out = {};
+  for (const topic of BILLING_WEBHOOK_TOPICS) {
+    try {
+      const res = await fetchImpl(`https://${shop}/admin/api/${apiVersion}/graphql.json`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': accessToken },
+        body: JSON.stringify({
+          query: `mutation($topic: WebhookSubscriptionTopic!, $sub: WebhookSubscriptionInput!) {
+            webhookSubscriptionCreate(topic: $topic, webhookSubscription: $sub) {
+              webhookSubscription { id }
+              userErrors { field message }
+            }
+          }`,
+          variables: { topic, sub: { callbackUrl, format: 'JSON' } },
+        }),
+      });
+      if (!res.ok) { out[topic] = 'http_error'; continue; }
+      const body = await res.json();
+      const r = body?.data?.webhookSubscriptionCreate;
+      if (r?.webhookSubscription?.id) { out[topic] = 'created'; continue; }
+      const errs = Array.isArray(r?.userErrors) ? r.userErrors : [];
+      // "Address for this topic has already been taken" -- already subscribed.
+      out[topic] = errs.some((e) => /already been taken|already exists/i.test(e?.message || ''))
+        ? 'already' : 'refused';
+    } catch { out[topic] = 'unreachable'; }
+  }
+  return out;
+}
 
 /** How long a parked install waits for an admin to claim it. */
 export const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
@@ -75,6 +116,20 @@ export function createInstallHandler({ env, db, fetchImpl, now = () => Date.now(
       });
     } catch { return fail('token_exchange_failed'); }
     const accessToken = minted.accessToken;
+
+    // Billing webhooks, best effort: a store whose subscription never fires a
+    // webhook is still gated correctly by the nightly reconcile and by the
+    // live read on every page load, so this must not cost the merchant their
+    // install. Failures are visible in the function's logs, not to the user.
+    try {
+      const hookUrl = billingWebhookUrl(selfUrl, env.SHOPIFY_BILLING_WEBHOOK_URL);
+      if (hookUrl) {
+        const result = await registerBillingWebhooks({
+          shop, accessToken, apiVersion, callbackUrl: hookUrl, fetchImpl,
+        });
+        console.log('billing webhooks', shop, JSON.stringify(result));
+      }
+    } catch (e) { console.log('billing webhooks failed', shop, String(e)); }
 
     let shopInfo = {};
     try {

@@ -2731,6 +2731,21 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      # The billing webhooks are shop-specific, registered at install, because
+      # Shopify refuses app-specific subscriptions while the app uses the
+      # legacy install flow (measured 2026-12-03; the deploy failed with it).
+      - name: Shopify billing webhooks are registered per store
+        run: node scripts/tests/shopify-billing-webhooks-install.test.mjs
+      - name: The billing webhook guards, removed, must break it
+        run: |
+          set -u
+          for m in hooks-fatal taken-is-fail one-topic; do
+            if SHOPIFY_HOOKS_MUTATION="$m" node scripts/tests/shopify-billing-webhooks-install.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
       - name: Meta Ads OAuth state migration (database; the earlier run skipped it)
         run: node scripts/tests/meta-oauth.test.mjs | tee /dev/stderr | grep -q '(db) the migration admits meta_ads'
       - name: Shopify install claim (database)
