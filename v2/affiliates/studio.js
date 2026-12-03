@@ -6822,7 +6822,10 @@ const A = {
   // so it cannot be starved by the endpoint's oldest-50 window either.
   'order-lookup': async () => orderLookup(val('olq')),
   'order-lookup-clear': () => { S.lookup = null; renderDialog(); return null; },
-  'order-explain': async ({ q }) => { S.tab = 'payouts'; render(); const r = await orderLookup(q); $('olq')?.scrollIntoView({ block: 'center' }); return r; },
+  // Explain, from an order in Records. The lookup draws in a dialog since
+  // 2026-12-03, so the flag that opens it has to be set here too -- without it
+  // the lookup ran and showed nobody anything.
+  'order-explain': async ({ q }) => { S.orderLookup = true; S.tab = 'payouts'; render(); return orderLookup(q); },
   'pp-retry': async ({ id }) => {
     const r = await invoke('affiliate-payouts', { action: 'refresh', payout_id: id, retry: true });
     const x = (r.results || [])[0] || {};
