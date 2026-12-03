@@ -45,6 +45,46 @@ export function pickConnection(program, connections) {
   return live.length === 1 ? live[0] : null;
 }
 
+/**
+ * EVERY Shopify store a program's codes belong in (Blake 2026-12-03: "if
+ * program has multiple stores, it will work accordingly").
+ *
+ * A brand's online store and its retail stores are separate Shopify stores
+ * with separate discounts, and an affiliate's code has to work in all of
+ * them -- orders from every ticked store already credit them. So this is a
+ * list, not a pick:
+ *   * the program's own ticked stores (shop_domains), with the store its
+ *     LINKS open first, because that is the one a single-id reader means;
+ *   * else, nothing ticked, the one store `pickConnection` infers -- which is
+ *     exactly what every program did before this existed.
+ *
+ * `explicit` says the brand ticked the stores itself, which is what lets in a
+ * retail store the program's links never open (see storeMatches).
+ * `missing` is a ticked store with no live connection: named, never silently
+ * dropped, because the brand believes the code is being made there.
+ */
+export function pickStores(program, connections) {
+  const live = (connections || []).filter((c) => c && c.is_active !== false);
+  const byDomain = (d) => live.find((c) => String(c.shop_domain || '').toLowerCase() === String(d || '').toLowerCase()) || null;
+  const picked = [...new Set((Array.isArray(program?.shop_domains) ? program.shop_domains : [])
+    .filter(Boolean).map((d) => String(d).toLowerCase()))];
+  if (!picked.length) {
+    const one = pickConnection(program, connections);
+    return { stores: one ? [one] : [], missing: [], explicit: false };
+  }
+  let linkHost = null;
+  try { linkHost = bareHost(new URL(String(program?.store_url || '')).host); } catch { /* no address */ }
+  // The link store first. Compared bare, so www.brand.myshopify.com and
+  // brand.myshopify.com are one store.
+  const order = [...picked].sort((a, b) => Number(bareHost(b) === linkHost) - Number(bareHost(a) === linkHost));
+  const stores = []; const missing = [];
+  for (const d of order) {
+    const c = byDomain(d);
+    if (c) stores.push(c); else missing.push(d);
+  }
+  return { stores, missing, explicit: true };
+}
+
 const bareHost = (h) => String(h || '').toLowerCase().replace(/^www\./, '');
 
 /**

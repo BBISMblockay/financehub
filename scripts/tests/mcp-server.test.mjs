@@ -555,7 +555,7 @@ test('the outreach tools pass only what the bot was handed, and refuse anything 
   assert.equal(calls.length, before, 'a refused shape never reaches the database');
 });
 
-test('the code tools pass only an id and a Shopify discount id, and refuse anything else', async () => {
+test('the code tools pass an id, a Shopify discount id and the store, and refuse anything else', async () => {
   const C = '11111111-2222-4333-8444-666666666666';
   const { handle, calls } = harness();
   let body = await (await handle(post(rpc('tools/call', { name: 'affiliate_codes_to_create', arguments: { limit: 10 } })))).json();
@@ -566,7 +566,13 @@ test('the code tools pass only an id and a Shopify discount id, and refuse anyth
     arguments: { code_id: C, shopify_discount_id: ' gid://shopify/DiscountCodeNode/1631384698950 ' } })))).json();
   assert.equal(body.result.isError, false);
   assert.equal(calls[1].fn, 'silo_api_mark_code_created');
-  assert.deepEqual(calls[1].body, { p_code_id: C, p_shopify_discount_id: 'gid://shopify/DiscountCodeNode/1631384698950' });
+  // No store named: null, which the database accepts only for a program with
+  // exactly one store (20261204010000).
+  assert.deepEqual(calls[1].body, { p_code_id: C, p_shopify_discount_id: 'gid://shopify/DiscountCodeNode/1631384698950', p_shop_domain: null });
+  body = await (await handle(post(rpc('tools/call', { name: 'mark_affiliate_code_created',
+    arguments: { code_id: C, shopify_discount_id: '1631384698950', shop_domain: ' Retail.myshopify.com ' } })))).json();
+  assert.equal(body.result.isError, false);
+  assert.deepEqual(calls[2].body, { p_code_id: C, p_shopify_discount_id: '1631384698950', p_shop_domain: 'retail.myshopify.com' }, 'the store, folded');
   const before = calls.length;
   for (const [name, args, expected] of [
     ['affiliate_codes_to_create', { limit: 0 }, /1 to 50/],
@@ -574,6 +580,7 @@ test('the code tools pass only an id and a Shopify discount id, and refuse anyth
     ['mark_affiliate_code_created', { shopify_discount_id: '1' }, /code_id/],
     ['mark_affiliate_code_created', { code_id: C }, /Shopify discount id/],
     ['mark_affiliate_code_created', { code_id: C, shopify_discount_id: 'gid://shopify/PriceRule/1' }, /Shopify discount id/],
+    ['mark_affiliate_code_created', { code_id: C, shopify_discount_id: '1', shop_domain: 'https://brand.myshopify.com/admin' }, /one of the stores/],
   ]) {
     const out = await (await handle(post(rpc('tools/call', { name, arguments: args })))).json();
     assert.equal(out.result.isError, true, `${name} ${JSON.stringify(args)}`);

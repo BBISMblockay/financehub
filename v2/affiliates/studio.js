@@ -430,10 +430,19 @@ async function affiliateCodesFollow(ids, s) {
   return `${who} active. ${back} ${waiting.length ? await makeInShopify(waiting) : ''}`.replace(/\s+/g, ' ').trim();
 }
 function shopifyCodesMessage(results) {
+  // A 'filled' result is one STORE of an already live code catching up -- a
+  // store that refused before, or one the brand ticked since. Counted on its
+  // own line, so "live in Shopify" stays a count of codes.
+  const fills = (results || []).filter((r) => r.filled);
+  results = (results || []).filter((r) => !r.filled);
   const n = (k) => results.filter((r) => k.includes(r.status)).length;
   const made = n(['created', 'adopted']);
   const parts = [];
   if (made) parts.push(`${num(made)} code(s) live in Shopify.`);
+  // Live, but not in every store the program sells through. Said plainly:
+  // the rest are retried, and the code's row names the store.
+  const partial = results.find((r) => r.status === 'partial');
+  if (partial) parts.push(`${num(n(['partial']))} live in some of this program's stores: ${partial.reason}.`);
   const scope = results.find((r) => r.status === 'needs_scope');
   if (scope) parts.push(`${num(n(['needs_scope']))} waiting: ${scope.reason || 'reconnect Shopify in Integrations so SILO can make codes'}.`);
   const nostore = results.find((r) => r.status === 'no_store');
@@ -444,7 +453,60 @@ function shopifyCodesMessage(results) {
   if (noprod) parts.push(`${num(n(['no_product']))} waiting: ${noprod.reason}.`);
   const failed = results.filter((r) => r.status === 'failed');
   if (failed.length) parts.push(`${num(failed.length)} not made: ${failed[0].reason || 'Shopify said no'}.`);
+  const fillOk = fills.filter((f) => ['created', 'adopted'].includes(f.status)).length;
+  if (fillOk) parts.push(`${num(fillOk)} code(s) added to another store.`);
+  const fillBad = fills.find((f) => !['created', 'adopted'].includes(f.status));
+  if (fillBad) parts.push(`${esc(fillBad.code || 'One code')} is still not in ${esc(storeName(fillBad.shop || ''))}: ${fillBad.reason || fillBad.status}.`);
   return parts.join(' ') || 'Nothing was waiting.';
+}
+
+// ── A code across the program's stores (20261204010000) ───────────────────
+// A program can sell through several Shopify stores -- a brand's online store
+// and its retail stores, each its own Shopify with its own POS -- and a
+// discount belongs to ONE store. So an affiliate's code is a discount in each
+// of them, and "live" means live in all of them.
+
+/** The stores a program sells through: its ticked list, else its one store. */
+function programStores(programId) {
+  const p = (S.programs || []).find((x) => x.id === programId) || prog();
+  const picked = Array.isArray(p?.shop_domains) ? p.shop_domains.filter(Boolean) : [];
+  if (picked.length) return [...new Set(picked.map((d) => String(d).toLowerCase()))];
+  const st = Array.isArray(S.d?.stores) ? S.d.stores : [];
+  return st.length === 1 ? [String(st[0]).toLowerCase()] : [];
+}
+
+/**
+ * Where one code stands store by store. A code made before the per-store
+ * records existed has its id on the code itself, and back then SILO only made
+ * a code when the program had exactly ONE store -- so that is read as being
+ * in that store, not as missing from it.
+ */
+function codeStores(c) {
+  const want = programStores(c.program_id);
+  // Not read at all (the all-programs view, or before the migration): nothing
+  // is claimed about the stores, rather than "missing from every one of them".
+  if (!Array.isArray(S.d?.codeShops)) return { want: [], byShop: {}, of: 0, missing: [], n: 0, paused: [] };
+  const rows = S.d.codeShops.filter((x) => x.code_id === c.id);
+  const byShop = Object.fromEntries(rows.map((r) => [String(r.shop_domain || '').toLowerCase(), r]));
+  const legacy = want.length <= 1 && !rows.length && Boolean(c.shopify_discount_id);
+  const missing = legacy ? [] : want.filter((d) => !byShop[d]?.shopify_discount_id);
+  return { want, byShop, of: want.length, missing, n: want.length - missing.length,
+    paused: want.filter((d) => byShop[d]?.shopify_paused_at) };
+}
+
+/** "in 3 stores", or which store is still owed the code, with the retry. */
+function codeStoreLine(c) {
+  const s = codeStores(c);
+  if (s.of < 2 || c.status !== 'active') return '';
+  if (!s.missing.length) return `<span class="af-sub">in ${num(s.of)} stores</span>`;
+  const why = s.missing.map((d) => { const r = s.byShop[d]; return `${storeName(d)}${r?.shopify_create_error ? `: ${r.shopify_create_error}` : ''}`; }).join('; ');
+  return `${pill(`in ${num(s.n)} of ${num(s.of)} stores`, 'warn')}<span class="af-muted">${esc(why)}</span>${MANAGE ? btn('Add to the rest', 'code-make', { id: c.id }, 'surface') : ''}`;
+}
+
+/** A short "· 1 of 2 stores" for a code pill, or nothing to say. */
+function codeStoreTag(c) {
+  const s = codeStores(c);
+  return s.of > 1 && s.missing.length ? ` · ${s.n} of ${s.of} stores` : '';
 }
 
 // A preview link: 32 random bytes, URL-safe, the shape the portal accepts.
@@ -700,6 +762,11 @@ async function loadProgramData() {
     drafts: by('affiliate_outreach_drafts').order('created_at', { ascending: false }).limit(cap),
     batches: by('affiliate_outreach_batches').order('created_at', { ascending: false }).limit(50),
     codes: by('affiliate_codes').order('starts_on', { ascending: false }),
+    // Each code's Shopify store rows (20261204010000): a program can sell
+    // through several stores, and a discount belongs to one store. Fail-soft
+    // like seeding -- before the migration there is no table, and every code
+    // then reads as the one store it has always been in.
+    codeShops: by('affiliate_code_shops'),
     links: by('affiliate_links').order('starts_on', { ascending: false }),
     attributions: by('affiliate_attributions').order('order_day', { ascending: false }).limit(300),
     performance: by('affiliate_performance_v'),
@@ -751,6 +818,9 @@ async function loadProgramData() {
     d[keys[i]] = r.data ?? (keys[i] === 'health' ? null : []);
     if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }
     if (r.error && keys[i] === 'content') { d.content = null; return; }
+    // Before 20261204010000 there is no per-store table: no rows is the right
+    // answer, and a code reads as being in its program's one store.
+    if (r.error && keys[i] === 'codeShops') { d.codeShops = []; return; }
     // Before 20261203080000 there is no auto-pay log. An empty list is the
     // right answer then, and Money leaves the card out.
     if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
@@ -2585,7 +2655,10 @@ const storesCard = (p, dis) => {
   const hidden = st.filter((x) => !shown.includes(x));
   // The hidden chips stay in the form, off-screen, so saving reads the same
   // answer whether or not the list was opened.
-  return card('Stores', setRow('Counts orders from', `<div class="af-chips-tog">${shown.map(chip).join('')}${
+  // Every ticked store counts the affiliate's orders AND gets their discount
+  // code: a discount belongs to one store, so SILO makes one in each
+  // (20261204010000).
+  return card('Stores', setRow('Counts orders and makes codes in', `<div class="af-chips-tog">${shown.map(chip).join('')}${
     hidden.length ? `<button type="button" class="af-chip-tog af-chip-more" data-act="stores-all">+${num(hidden.length)} more</button>` : ''}</div>${
     hidden.length ? `<div class="af-chips-off">${hidden.map(chip).join('')}</div>` : ''}`), '', '', shopifyMark('af-head-mark'));
 };
@@ -4290,7 +4363,7 @@ function renderAffiliates() {
         { left: true, h: 'Affiliate', f: (a) => `<div class="af-list-who">${listThumb({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}<div>${esc(a.display_name)}<div class="af-muted">${esc(a.contact_email)}</div></div></div>` },
         ...(multiProg ? [{ left: true, h: 'Program', f: (a) => esc(progName(a.program_id)) }] : []),
         { left: true, h: 'Status', f: (a) => affSignal(a) },
-        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}</span>`).join('') || '<span class="af-muted">None</span>' },
+        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</span>`).join('') || '<span class="af-muted">None</span>' },
         { h: 'Links', num: true, f: (a) => num(linksOf(a).length) },
         { h: '', f: (a) => affRowActions(a) },
       ], affShown, affEmpty)
@@ -4308,7 +4381,7 @@ function renderAffiliates() {
         { left: true, h: 'Made by', f: (c) => (c.status === 'pending' ? `${pill('waiting for Shopify', 'warn')} <span class="af-sub">${esc(Number(c.discount_percent))}% off</span>` : c.shopify_created_via_app ? `Shopify via ${esc(c.shopify_created_via_app)}` : 'You made it') },
         { left: true, h: 'Window', f: (c) => `<span class="af-sub">${fmtDate(c.starts_on)} → ${c.ends_on ? fmtDate(c.ends_on) : 'open'}</span>` },
         { left: true, h: 'Seen', f: (c) => (c.verified_at ? `<span class="af-sub">${fmtDate(c.verified_at)}</span>` : '<span class="af-muted">never</span>') },
-        { h: '', f: (c) => `<div class="af-rowacts">${c.status === 'active' && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
+        { h: '', f: (c) => `<div class="af-rowacts">${codeStoreLine(c)}${c.status === 'active' && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
           : c.status === 'pending' ? `${btn('Make in Shopify', 'code-make', { id: c.id }, 'primary')}${btn('Cancel', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.shopify_ended_at ? pill('off in Shopify')
           : c.shopify_discount_id && MANAGE ? `${pill('retired')}${btn('Turn off in Shopify', 'code-end', { id: c.id }, 'surface')}${c.shopify_end_error ? `<span class="af-muted">${esc(c.shopify_end_error)}</span>` : ''}`

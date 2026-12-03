@@ -293,8 +293,9 @@ export const TOOLS = [
     name: 'affiliate_codes_to_create',
     title: 'List affiliate codes to create in Shopify',
     description: 'Lists the affiliate discount codes a person asked for in SILO\'s Affiliate Studio that are waiting to '
-      + 'be created in their Shopify store: each code, the percent off it gives, its dates, and the affiliate it is '
-      + 'for, plus exactly how to create it. SILO does not write to Shopify: you create each one in the person\'s '
+      + 'be created in their Shopify store: each code, the percent off it gives, its dates, the affiliate it is '
+      + 'for, the stores it belongs in (a program can sell through several, and a discount belongs to one store) '
+      + 'and the stores it is already in, plus exactly how to create it. SILO does not write to Shopify: you create each one in the person\'s '
       + 'own store with a Shopify tool they connected (a discount CODE, percent off the whole order), then call '
       + 'mark_affiliate_code_created with the Shopify discount id. Until then the code earns nothing and affiliates '
       + 'are not given it. If a discount with that code already exists in Shopify, use its id rather than creating '
@@ -313,15 +314,19 @@ export const TOOLS = [
     name: 'mark_affiliate_code_created',
     title: 'Record an affiliate code as created in Shopify',
     description: 'After you created (or found) a code from affiliate_codes_to_create in the person\'s Shopify store, '
-      + 'records it in SILO with the Shopify discount id (gid://shopify/DiscountCodeNode/<number>), marked as this '
-      + 'application. That makes the code live: it earns commission for its affiliate and their links start '
-      + 'applying it. Only for a code that really exists in Shopify now. Calling it again for the same code returns '
-      + 'the first record. Each one is one of the connection\'s writes for the day (50).',
+      + 'records it in SILO with the Shopify discount id (gid://shopify/DiscountCodeNode/<number>) and the store it '
+      + 'is in, marked as this application. The first call makes the code live: it earns commission for its '
+      + 'affiliate and their links start applying it. A program can sell through SEVERAL stores (the code\'s '
+      + '`stores`), and a discount belongs to one store -- so call this ONCE PER STORE, with that store\'s '
+      + 'shop_domain and the discount id it has there. Only for a code that really exists in that store now. '
+      + 'Calling it again for the same code and store returns the first record. Each one is one of the '
+      + 'connection\'s writes for the day (50).',
     inputSchema: {
       type: 'object',
       properties: {
         code_id: { type: 'string', description: 'code_id from affiliate_codes_to_create.' },
-        shopify_discount_id: { type: 'string', description: 'The Shopify discount id, gid://shopify/DiscountCodeNode/<number>.' },
+        shopify_discount_id: { type: 'string', description: 'The Shopify discount id IN THIS STORE, gid://shopify/DiscountCodeNode/<number>.' },
+        shop_domain: { type: 'string', description: 'The store you created it in, as it appears in the code\'s stores (e.g. brand.myshopify.com). May be left out only when the code has exactly one store.' },
       },
       required: ['code_id', 'shopify_discount_id'],
       additionalProperties: false,
@@ -947,7 +952,14 @@ export function createMcpHandler({ env, fetchImpl }) {
       if (!/^(gid:\/\/shopify\/DiscountCodeNode\/)?[0-9]{1,20}$/.test(gid)) {
         return rpcResult(id, toolErr('shopify_discount_id must be the Shopify discount id, gid://shopify/DiscountCodeNode/<number>.'));
       }
-      const r = await callRpc(authorization, 'silo_api_mark_code_created', { p_code_id: code, p_shopify_discount_id: gid });
+      // The store the discount is in. A program with several stores needs it
+      // (the database refuses the call without it, naming them); one store
+      // means it can be left out, as it always could.
+      const shop = typeof args.shop_domain === 'string' ? args.shop_domain.trim().toLowerCase() : '';
+      if (shop && !/^[a-z0-9][a-z0-9.-]{0,180}$/.test(shop)) {
+        return rpcResult(id, toolErr('shop_domain must be one of the stores listed for this code, e.g. brand.myshopify.com.'));
+      }
+      const r = await callRpc(authorization, 'silo_api_mark_code_created', { p_code_id: code, p_shopify_discount_id: gid, p_shop_domain: shop || null });
       if (!r.ok) return refusalResponse(id, r, true);
       // The rep hears their code is live now, not at the nightly sweep.
       // Fail-soft and bounded: the mark is already recorded, and the sweep
