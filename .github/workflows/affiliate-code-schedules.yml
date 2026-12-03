@@ -1,0 +1,36 @@
+name: Affiliate code schedules
+# Affiliate Studio: apply the pause and resume DAYS a brand scheduled on its
+# affiliates (affiliates.pause_on / resume_on, 20261203000000). The
+# affiliate-invite edge function does the work; this just walks its pages
+# (scripts/affiliate-code-schedules.mjs).
+#
+# Every two hours, at :25 to stay off the top of the hour where the syncs run.
+# A date is applied only once the company's OWN calendar day has reached it,
+# so a pause never lands early wherever the brand is, and at worst two hours
+# after midnight there.
+#
+# No concurrency group (scripts/CLAUDE.md): each date is cleared as it is
+# applied and every step is conditional on the status it read, so two
+# overlapping runs cost nothing, while a dropped run would leave a brand's
+# codes live through a blackout it had scheduled.
+on:
+  schedule:
+    - cron: '25 */2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  schedules:
+    runs-on: ubuntu-latest
+    environment: sync
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Apply the scheduled pauses and resumes
+        run: node scripts/affiliate-code-schedules.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

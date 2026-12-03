@@ -11106,6 +11106,19 @@ select 'Affiliate codes pause in Shopify' as check_name,
     else 'ok'
   end as status;
 
+-- A pause and a resume scheduled for a later day (20261203000000). Both
+-- columns AND the window check: a resume day before the pause day is a typo,
+-- and without the constraint the two-hourly run would pause and resume on the
+-- same pass.
+select 'Affiliate pause schedule' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliates' and column_name = 'pause_on')
+      or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliates' and column_name = 'resume_on')
+      or not exists (select 1 from pg_constraint where conrelid = 'public.affiliates'::regclass and conname = 'affiliates_pause_window_check')
+      then 'MISSING — run 20261203000000_affiliates_pause_schedule.sql'
+    else 'ok'
+  end as status;
+
 -- Why an affiliate's order earnings are pending, approved or paid
 -- (20261119060000): the portal's order list carries the refund-hold end day
 -- and the amount in an approved payout, and stays service role only.
