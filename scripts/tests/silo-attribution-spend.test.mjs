@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {loadSpend,summarizeSpend,knownSpend,spendTotal,spendNote} from '../../v2/silo-attribution-spend.js';
+import {loadSpend,summarizeSpend,knownSpend,spendTotal,spendNote,mapChannelSources} from '../../v2/silo-attribution-spend.js';
 const company='00000000-0000-0000-0000-000000000001',period={start:'2026-09-01',end:'2026-09-30',currency:'USD'};
 const win=(job_type,startDate,endDate)=>({job_type,window:{startDate,endDate}});
 const allJobs=['meta_ads_kpis','google_ads_kpis','tiktok_ads_kpis','redo_marketing'];
@@ -211,4 +211,41 @@ test("an unreported sending cost stays unreported: null is not a free send",()=>
   ],windows:klaviyoWindows,attempted:klaviyoAttempted,connections:klaviyoAdmin},period);
   assert.equal(email.get('Klaviyo SMS (flows)').status,'complete');
   assert.equal(email.get('Klaviyo SMS (flows)').unreported,0);
+});
+
+// A company can set its own ad spend beside its own commerce channel.
+//
+// This is the Amazon case and nothing about it names Amazon: a row in
+// shopify_channel_map says "this channel's revenue is what this platform's
+// spend buys", and the source takes the company's own label, which is also the
+// name the model credits those orders to -- so spend and revenue meet on the
+// page without a lookup.
+test('a channel linked to an ad platform gets its own spend source, once', () => {
+  const rows=[
+    {source_name:'amazon',display_name:'Amazon',ad_platform:'amazon_ads'},
+    {source_name:'amazon-us',display_name:'Amazon',ad_platform:'amazon_ads'},
+    {source_name:'web',display_name:'Online Store',ad_platform:null},
+    // Already a SPEND_SOURCES platform: counted once, against the channel it
+    // is already set beside, never twice.
+    {source_name:'tiktok',display_name:'TikTok Shop',ad_platform:'tiktok_ads'},
+  ];
+  const mappedSources=mapChannelSources(rows);
+  assert.deepEqual(mappedSources.map(s=>[s.channel,s.key,s.job]),[['Amazon','amazon_ads','amazon_ads_kpis']]);
+
+  const period={start:'2026-09-01',end:'2026-09-02',currency:'USD'};
+  const windows=[{job_type:'amazon_ads_kpis',window:{startDate:'2026-09-01',endDate:'2026-09-02'}}];
+  const spend=summarizeSpend({
+    kpi:[
+      {platform:'amazon_ads',day_date:'2026-09-01',spend:100,connection_id:'a'},
+      {platform:'amazon_ads',day_date:'2026-09-02',spend:50.25,connection_id:'a'},
+    ],
+    windows,mappedSources,attempted:{amazon_ads_kpis:true},
+    connections:{ads:[{id:'a',platform:'amazon_ads'}],redo:[],klaviyo:[]},
+  },period);
+  const amazon=spend.get('Amazon');
+  assert.equal(amazon.cents,15025);
+  assert.equal(amazon.status,'complete');
+  // And it has not been added to any storefront-attributed channel.
+  assert.equal(spend.get('Meta Ads').cents,null);
+  assert.equal(spend.get('TikTok Ads').cents,null);
 });

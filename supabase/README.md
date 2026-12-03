@@ -4719,3 +4719,48 @@ amazon_profile_id, drop column amazon_region;`, and remove `amazon_ads_kpis`
 from the `sync_jobs` job_type list, and remove it from
 `integration_bootstrap_jobs.integration`.
 
+
+---
+
+### Attribution channels are company data (`20261203081500_shopify_channel_map_attribution.sql`)
+
+`shopify_channel_map` gains `commerce_channel boolean`, `credit_name text` and
+`ad_platform text`, plus a shape CHECK on `ad_platform`
+(`^[a-z][a-z0-9_]{1,40}$`, checked by shape so a new ad platform never needs a
+migration here).
+
+**Why.** `v2/silo-attribution-model.js` carried two hardcoded objects naming
+every sales channel, including one company's own Shopify app ids. That is the
+hardcoding the project rule forbids, and it was wrong for every other tenant:
+another company's marketplace orders match none of those keys, fall through to
+the advertising model, and can be credited to Meta, Google or TikTok. A
+marketplace order arrives already attributed to its channel; inferring ad
+credit for it inflates the ad channels.
+
+- `commerce_channel` TRUE — the sale is credited to the channel itself and no ad
+  credit is inferred (a marketplace, POS, wholesale, a draft order). FALSE —
+  ordinary storefront traffic, run the attribution model. NULL — undecided, and
+  the model falls back to Shopify's own universal source names (`pos`, `amazon`,
+  `sell-on-amazon`, `tiktok`, `faire`, `shopify_draft_order`), which is all a
+  company that has never opened this page can be judged by.
+- `credit_name` — the name the channel is CREDITED under when it differs from
+  `display_name`. `display_name` is already published (`shopify_orders_v.
+  resolved_channel_name`, which Ask SILO answers from), and allocations are
+  stored under the name they were credited with, so without this column a
+  company could not rename a channel for attribution without moving a published
+  number and splitting one channel's stored history into two report rows.
+- `ad_platform` — the `ad_platform_connections.platform` whose spend belongs
+  beside this channel's revenue. Amazon Ads buys placements on the Amazon
+  channel, so its spend is honest next to Amazon-channel sales and dishonest
+  divided into storefront-attributed revenue; naming it here gives that
+  platform its own spend source on the attribution page instead.
+
+**Nothing is seeded.** Which of a company's channels are marketplaces is that
+company's own fact, and a migration that wrote one company's answer would be
+exactly what this removes. Every column is nullable and a company with none set
+behaves as it does today.
+
+**No deploy.** Rollback: `alter table public.shopify_channel_map drop column
+commerce_channel, drop column credit_name, drop column ad_platform;` (the CHECK
+goes with them). Verified by the `shopify_order_level_analytics` check in
+`verify_v2_schema.sql`.

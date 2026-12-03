@@ -60,12 +60,57 @@ function rawClassification(raw) {
   const c=classify({utmParameters:{source:t.utm_source,medium:t.utm_medium,campaign:t.utm_campaign||t.utm_id,content:t.utm_content,term:t.utm_term}});
   return c.channel&&c.channel!=='Direct'?c:null;
 }
-const salesChannels={web:'Online Store',pos:'Retail (POS)',tiktok:'TikTok Shop',amazon:'Amazon','amazon-us':'Amazon',faire:'Faire Wholesale','2329312':'Meta Shop','3890849':'Shop App','3426665':'AfterSell Upsell',shopify_draft_order:'Draft Orders',Canal:'Canal','Edit Order':'Order Edits'};
-const commerceCategories={pos:'Retail (POS)',tiktok:'TikTok Shop',amazon:'Amazon','amazon-us':'Amazon',faire:'Faire Wholesale','2329312':'Meta Shop','3890849':'Shop App',shopify_draft_order:'Draft / Assisted Sales',Canal:'Canal'};
+// Which sales channel an order arrived through, and whether that channel is
+// one where the sale belongs to the channel itself.
+//
+// A marketplace, a till or a wholesale portal hands over an order that is
+// ALREADY attributed: there is no storefront journey to read, and running the
+// advertising model over it credits an ad channel for a sale it never touched.
+// So those orders are assigned their own channel and stop there.
+//
+// WHERE THE ANSWER COMES FROM. The company's own `shopify_channel_map`, via
+// catalog.channels -- one row per Shopify source_name, carrying the label the
+// company chose and whether it is such a channel. This file used to carry that
+// list hardcoded, one company's Shopify app ids included, which was wrong twice
+// over: company facts belong in data, and every OTHER company's marketplace
+// orders matched none of those keys and fell through to the advertising model.
+//
+// DEFAULTS, for a company that has not answered yet. These are Shopify's own
+// source names, identical in every store that installs the channel -- never an
+// app id, which is per store. A company that has filled its map overrides them
+// row by row; one that has never opened the page is still not told its Amazon
+// sales came from Meta.
+const DEFAULT_COMMERCE_CHANNELS={pos:'Retail (POS)',tiktok:'TikTok Shop',amazon:'Amazon','amazon-us':'Amazon','sell-on-amazon':'Amazon',faire:'Faire Wholesale',shopify_draft_order:'Draft / Assisted Sales'};
+const DEFAULT_SALES_CHANNELS={...DEFAULT_COMMERCE_CHANNELS,web:'Online Store',shopify_draft_order:'Draft Orders'};
+
+/** The company's row for this source_name, or null. */
+function channelRow(catalog,sourceName){
+  const row=catalog?.channels instanceof Map?catalog.channels.get(sourceName):null;
+  return row||null;
+}
+/** Label for the channel an order came through -- display only. */
+export function salesChannelOf(catalog,sourceName){
+  return channelRow(catalog,sourceName)?.label||DEFAULT_SALES_CHANNELS[sourceName]||sourceName||'Unknown';
+}
+/** The channel a sale belongs to outright, or null to run the ad model.
+ *
+ *  The CREDITED name is credit_name when the company set one, because
+ *  display_name is published elsewhere (shopify_orders_v) and because stored
+ *  allocations carry the name they were credited under -- renaming a channel
+ *  splits its history across two rows of the report. */
+export function commerceChannelOf(catalog,sourceName){
+  const row=channelRow(catalog,sourceName);
+  // An explicit FALSE is an answer: this channel's orders go through the model
+  // even if Shopify's own name for it would have defaulted the other way.
+  if(row&&row.commerce===false)return null;
+  if(row&&row.commerce===true)return row.creditName||row.label||DEFAULT_COMMERCE_CHANNELS[sourceName]||sourceName;
+  return DEFAULT_COMMERCE_CHANNELS[sourceName]||null;
+}
 function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
   const id=order.id.split('/').at(-1),j=order.customerJourneySummary;
-  const base={order_id:id,order_name:order.name,created_at:order.createdAt,sales_source:order.sourceName||'',sales_channel:salesChannels[order.sourceName]||order.sourceName||'Unknown',model_version:MODEL_VERSION,weight:1,window_days:windowDays,campaign_id:'',campaign_name:'',ad_id:'',ad_name:'',campaign_match:'none',visit_id:'',visit_time:'',source:'',medium:'',campaign:'',content:'',term:'',evidence_type:'',raw_landing_truncated:!!raw?.landing_truncated};
-  if(commerceCategories[order.sourceName])return {...base,channel:commerceCategories[order.sourceName],assignment:'sales_channel',reason:'Commerce channel identified by Shopify; no advertising credit inferred'};
+  const base={order_id:id,order_name:order.name,created_at:order.createdAt,sales_source:order.sourceName||'',sales_channel:salesChannelOf(catalog,order.sourceName),model_version:MODEL_VERSION,weight:1,window_days:windowDays,campaign_id:'',campaign_name:'',ad_id:'',ad_name:'',campaign_match:'none',visit_id:'',visit_time:'',source:'',medium:'',campaign:'',content:'',term:'',evidence_type:'',raw_landing_truncated:!!raw?.landing_truncated};
+  const commerce=commerceChannelOf(catalog,order.sourceName);
+  if(commerce)return {...base,channel:commerce,assignment:'sales_channel',reason:'Commerce channel identified by Shopify; no advertising credit inferred'};
   if(!j||!j.ready)return {...base,channel:j?'Pending':'Unattributed',assignment:j?'pending':'missing_journey',reason:j?'Shopify journey is not ready':'Shopify supplied no journey'};
   if(j.moments?.pageInfo?.hasNextPage)throw new Error('Unpaginated journey for '+id);
   const unique=new Map();for(const v of [j.firstVisit,...(j.moments?.nodes||[]),j.lastVisit])if(v?.id&&(!v.__typename||v.__typename==='CustomerVisit'))unique.set(v.id,v);

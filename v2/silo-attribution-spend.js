@@ -12,14 +12,18 @@ export const SPEND_SOURCES=[
   {channel:'Meta Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'meta_ads',job:'meta_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
   {channel:'Google Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'google_ads',job:'google_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
   {channel:'TikTok Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'tiktok_ads',job:'tiktok_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
-  // Amazon Ads is DELIBERATELY ABSENT, and that is not an oversight to fill in.
-  // This panel sets spend beside SILO's attributed revenue, which is modelled
-  // from the Shopify storefront's own sessions and orders. Amazon ad spend
-  // buys placements on Amazon's storefront, so dividing it into
-  // Shopify-attributed revenue would compute an efficiency figure whose
-  // numerator and denominator are different shops. Amazon spend is reported on
-  // Marketing Overview and in Explorer, where it stands beside what Amazon
-  // itself claims, and that comparison is the honest one.
+  // Amazon Ads is deliberately absent HERE and arrives another way, below.
+  // This list is for platforms whose spend is set beside revenue the
+  // storefront model attributed. Amazon ad spend buys placements on Amazon's
+  // storefront, so dividing it into Shopify-attributed revenue would compute
+  // an efficiency figure whose numerator and denominator are different shops.
+  //
+  // What it CAN be set beside is its own commerce channel: the orders Shopify
+  // itself labels Amazon, which the model credits to that channel and to no
+  // ad. A company says which channel belongs to which platform in its own
+  // shopify_channel_map (ad_platform), and mappedSources turns each such row
+  // into a source. Nothing is named here, so this works for any marketplace
+  // any company sells through.
   {channel:'Redo Email',table:'redo_marketing_daily',rows:'redo',connections:'redo',column:'channel',key:'EMAIL',job:'redo_marketing',kind:'Sending cost',spendColumn:'spend',currencyColumn:'spend_currency'},
   {channel:'Redo SMS',table:'redo_marketing_daily',rows:'redo',connections:'redo',column:'channel',key:'SMS',job:'redo_marketing',kind:'Sending cost',spendColumn:'spend',currencyColumn:'spend_currency'},
   // Klaviyo's SMS sending cost for FLOWS, by day. Klaviyo charges for email by
@@ -56,7 +60,16 @@ async function pages(query){
 
 export async function loadSpend(db,companyId,start,end){
   if(!uuid.test(companyId)||![start,end].every(v=>isoDay.test(v))||start>end)throw Error('Invalid spend filters');
-  const of=table=>SPEND_SOURCES.filter(s=>s.table===table).map(s=>s.key),jobs=[...new Set(SPEND_SOURCES.map(s=>s.job))];
+  // The company's channel -> ad platform links, read first because they decide
+  // which platforms the KPI read below asks for. A platform already in
+  // SPEND_SOURCES is skipped: its spend is counted once, against the
+  // storefront-attributed channel it is already set beside.
+  const {data:channelRows,error:channelError}=await db.from('shopify_channel_map')
+    .select('source_name,display_name,ad_platform').eq('company_entity_id',companyId);
+  if(channelError)throw Error('Channel map unavailable: '+channelError.message);
+  const mappedSources=mapChannelSources(Array.isArray(channelRows)?channelRows:[]);
+  const all=[...SPEND_SOURCES,...mappedSources];
+  const of=table=>all.filter(s=>s.table===table).map(s=>s.key),jobs=[...new Set(all.map(s=>s.job))];
   // The connection tables are admin-only under RLS, and RLS hides rows rather
   // than erroring, so an empty list proves nothing for a non-admin. Only a
   // confirmed admin's list counts; otherwise the count is unknown (null).
@@ -76,7 +89,7 @@ export async function loadSpend(db,companyId,start,end){
     readable(db.from('redo_connections').select('id').eq('company_entity_id',companyId)),
     readable(db.from('klaviyo_connections').select('id').eq('company_entity_id',companyId).eq('is_active',true)),
   ]);
-  return {kpi,redo,klaviyo,klaviyoCampaign,windows,attempted:Object.fromEntries(attempted),connections:{ads:adConnections,redo:redoConnections,klaviyo:klaviyoConnections}};
+  return {kpi,redo,klaviyo,klaviyoCampaign,windows,mappedSources,attempted:Object.fromEntries(attempted),connections:{ads:adConnections,redo:redoConnections,klaviyo:klaviyoConnections}};
 }
 
 const addDay=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -85,10 +98,34 @@ const addDay=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOStr
 // than one connection, or the connection list is not visible to this viewer:
 // windows are company-level, not per connection) | none (not tracked) |
 // currency (cannot confirm the currency).
-export function summarizeSpend({kpi=[],redo=[],klaviyo=[],klaviyoCampaign=[],windows=[],attempted={},connections={ads:null,redo:null,klaviyo:null}},{start,end,currency}){
+// One spend source per channel a company has linked to an ad platform. The
+// channel NAME is the company's own label, which is also the name the model
+// credits those orders to, so the two meet on the page without a lookup.
+//
+// A platform already in SPEND_SOURCES is skipped and a platform linked to two
+// channels is taken once: either would show the same spend twice, in two rows,
+// and the page adds its rows up.
+export function mapChannelSources(rows=[]){
+  const seen=new Set(SPEND_SOURCES.map(s=>s.key)),out=[];
+  for(const r of rows){
+    const platform=r?.ad_platform;
+    if(!platform||seen.has(platform))continue;
+    seen.add(platform);
+    out.push({
+      channel:r.display_name||r.source_name||platform,
+      table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:platform,
+      job:`${platform}_kpis`,kind:'Ad spend',spendColumn:'spend',currencyColumn:null,
+      // Set beside the channel's OWN orders, not beside modelled revenue.
+      commerceChannel:true,
+    });
+  }
+  return out;
+}
+
+export function summarizeSpend({kpi=[],redo=[],klaviyo=[],klaviyoCampaign=[],windows=[],mappedSources=[],attempted={},connections={ads:null,redo:null,klaviyo:null}},{start,end,currency}){
   const out=new Map(),days=[],rowsByKey={kpi,redo,klaviyo,klaviyoCampaign};
   for(let d=start;d<=end;d=addDay(d,1))days.push(d);
-  for(const s of SPEND_SOURCES){
+  for(const s of [...SPEND_SOURCES,...mappedSources]){
     const rows=(rowsByKey[s.rows]||[]).filter(r=>r[s.column]===s.key);
     const spans=windows.filter(w=>w.job_type===s.job&&isoDay.test(w.window?.startDate)&&isoDay.test(w.window?.endDate)).map(w=>w.window);
     const covered=days.filter(d=>spans.some(w=>w.startDate<=d&&d<=w.endDate)).length;

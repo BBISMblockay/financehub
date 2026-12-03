@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {allocate,classify,cents} from '../../v2/silo-attribution-model.js';
+import {buildCatalog} from '../lib/silo-attribution-catalog.mjs';
 const visit=(id,source,medium='',campaign='',time='2026-09-20T10:00:00Z')=>({id,occurredAt:time,source:source==='direct'?'direct':'an unknown source',landingPage:'https://www.baseballism.com/collections/caps',utmParameters:source==='direct'?null:{source,medium,campaign},__typename:'CustomerVisit'});
 const order=(visits,extra={})=>({id:'gid://shopify/Order/123',name:'#123',createdAt:'2026-09-21T12:00:00Z',sourceName:'web',customerJourneySummary:{ready:true,firstVisit:visits[0]||null,lastVisit:visits.at(-1)||null,moments:{nodes:visits,pageInfo:{hasNextPage:false}}},...extra});
 const meta=visit('m','facebook','paid','campaign');
@@ -9,7 +10,41 @@ assert.equal(allocate(order([meta,visit('r','redo','sms','sale','2026-09-21T11:0
 assert.equal(allocate(order([direct])).channel,'Direct');
 assert.equal(allocate(order([])).channel,'Unattributed');
 assert.equal(allocate(order([meta],{sourceName:'tiktok'})).channel,'TikTok Shop');
-assert.equal(allocate(order([meta],{sourceName:'2329312'})).channel,'Meta Shop');
+// A numeric Shopify APP ID is per store, so it is no longer in the model's
+// defaults: the company's own shopify_channel_map answers for it, through the
+// catalog. Without that row the order falls to the advertising model, which is
+// the honest default -- the model cannot know a store's app ids.
+const chanCatalog=rows=>buildCatalog([],[],rows);
+assert.equal(allocate(order([meta],{sourceName:'2329312'})).channel,'Meta Ads');
+assert.equal(
+  allocate(order([meta],{sourceName:'2329312'}),null,chanCatalog([{source_name:'2329312',display_name:'Meta Shop',commerce_channel:true}])).channel,
+  'Meta Shop');
+// Shopify's own universal source names still default to commerce channels, so
+// a company that has never filled its map is not told its marketplace sales
+// came from an ad.
+assert.equal(allocate(order([meta],{sourceName:'amazon'})).channel,'Amazon');
+assert.equal(allocate(order([meta],{sourceName:'sell-on-amazon'})).channel,'Amazon');
+// An explicit FALSE overrides that default: this company runs the model on it.
+assert.equal(
+  allocate(order([meta],{sourceName:'amazon'}),null,chanCatalog([{source_name:'amazon',display_name:'Amazon',commerce_channel:false}])).channel,
+  'Meta Ads');
+// A company's own label wins over the default label.
+assert.equal(
+  allocate(order([meta],{sourceName:'amazon'}),null,chanCatalog([{source_name:'amazon',display_name:'Amazon US',commerce_channel:true}])).channel,
+  'Amazon US');
+// credit_name wins over display_name for the CREDITED channel, which is how a
+// company keeps its published label (shopify_orders_v.resolved_channel_name)
+// while leaving the attribution report's history under one name.
+assert.equal(
+  allocate(order([meta],{sourceName:'2329312'}),null,chanCatalog([{source_name:'2329312',display_name:'Instagram / Facebook',credit_name:'Meta Shop',commerce_channel:true}])).channel,
+  'Meta Shop');
+assert.equal(
+  allocate(order([meta],{sourceName:'2329312'}),null,chanCatalog([{source_name:'2329312',display_name:'Instagram / Facebook',credit_name:'Meta Shop',commerce_channel:true}])).sales_channel,
+  'Instagram / Facebook');
+// The sales_channel label is display only and follows the same data.
+assert.equal(
+  allocate(order([meta],{sourceName:'tiktok'}),null,chanCatalog([{source_name:'tiktok',display_name:'TikTok Shop US',commerce_channel:true}])).sales_channel,
+  'TikTok Shop US');
 assert.equal(allocate(order([visit('old','facebook','paid','','2026-08-01T10:00:00Z')])).channel,'Unattributed');
 assert.equal(allocate(order([visit('future','facebook','paid','','2026-09-22T10:00:00Z')])).channel,'Unattributed');
 assert.equal(allocate(order([meta],{customerJourneySummary:{ready:false}})).channel,'Pending');
