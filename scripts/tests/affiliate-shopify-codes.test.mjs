@@ -122,6 +122,10 @@ const muts = {
   // schedule read that failed, taken as "nobody has one", which lets a Resume
   // erase a pause day already armed in the store.
   scnewcodenosched: ['handler.mjs', 'tzOf(co), fetchImpl, schedOf(co)); }\n        catch (e) {', 'tzOf(co), fetchImpl); }\n        catch (e) {'],
+  // Review cycle 2 of #1483: a code made or adopted while a blackout is
+  // already saved is left with the wrong window in the store -- for a paused
+  // affiliate the deactivation eats the resume day it was just given.
+  scnoalignnew: ['handler.mjs', '        if (a?.pause_on || a?.resume_on) {\n          const r = await alignCode(', '        if (false) {\n          const r = await alignCode('],
   scschedreaderr: ['handler.mjs', "      .select('id, pause_on, resume_on').eq('company_entity_id', co).in('id', ids);\n    if (error) throw new Error(error.message);", "      .select('id, pause_on, resume_on').eq('company_entity_id', co).in('id', ids);"],
   // A code SILO picked itself is left waiting instead of taking the next free text.
   scnorename: ['handler.mjs', "if (e?.kind !== 'taken' || c.created_by) throw e;", 'throw e;'],
@@ -1085,6 +1089,33 @@ await test('a code minted after a blackout was saved is made WITH that blackout 
   const made = shop.calls.find((c) => c.op === 'create').vars.basicCodeDiscount;
   assert.equal(made.endsAt, '2026-12-10T07:59:59.000Z', 'it stops when the blackout starts, without waiting for a run');
   assert.equal(made.startsAt, '2026-11-17T08:00:00.000Z');
+});
+
+await test('a code made during a blackout, or adopted from an earlier try, is put on the schedule the affiliate already has', async () => {
+  // Paused affiliate, resume ahead: the code is made, turned off, and then
+  // given the resume day as its start, so it comes back by itself.
+  let svc = fakeService({ codes: [pending({ ends_on: '2026-12-31' })], affiliateStatus: 'paused', affSched: { resume_on: '2026-12-20' } });
+  let shop = fakeShopify();
+  let out = await (await mk(svc, shop, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['created']);
+  assert.ok(shop.calls.some((c) => c.op === 'end'), 'off for a paused affiliate, by the call that proves it');
+  const back = shop.calls.filter((c) => c.op === 'window').pop();
+  assert.equal(back.vars.basicCodeDiscount.startsAt, '2026-12-20T08:00:00.000Z', 'and the deactivation does not eat the resume day');
+  // Adopted: a discount SILO made on an earlier try keeps the window it was
+  // made with, so it is aligned to the schedule saved since.
+  svc = fakeService({ codes: [pending({ ends_on: '2026-12-31' })], affSched: { pause_on: '2026-12-10' } });
+  shop = fakeShopify({ existing: { PAT10: 'gid://shopify/DiscountCodeNode/9' } });
+  out = await (await mk(svc, shop, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['adopted']);
+  assert.ok(!shop.calls.some((c) => c.op === 'create'), 'never made twice');
+  const win = shop.calls.find((c) => c.op === 'window');
+  assert.equal(win.vars.id, 'gid://shopify/DiscountCodeNode/9');
+  assert.equal(win.vars.basicCodeDiscount.endsAt, '2026-12-10T07:59:59.000Z', 'the adopted discount is put on the blackout too');
+  // No schedule, nothing to align: the store is not written to for nothing.
+  svc = fakeService({ codes: [pending({ ends_on: '2026-12-31' })] });
+  shop = fakeShopify();
+  await (await mk(svc, shop, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.ok(!shop.calls.some((c) => c.op === 'window'), 'no dates to set');
 });
 
 await test('a schedule that could not be READ stops the press, rather than acting as though nobody had one', async () => {

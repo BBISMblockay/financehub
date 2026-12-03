@@ -695,6 +695,20 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
               .eq('id', c.id).eq('company_entity_id', co).eq('status', 'active');
           }
         }
+        // The store's window is then made to AGREE with the schedule this
+        // affiliate already has (review cycle 2 of #1483). Two paths need it
+        // and neither is covered by making the code: a discount ADOPTED from
+        // an earlier attempt keeps whatever window it was first made with,
+        // and a code just deactivated for a paused affiliate has had its
+        // future start replaced by an immediate expiry -- so a blackout saved
+        // before the code existed would have been missing from both, and the
+        // code usable through it until the run noticed. Best effort, like all
+        // the arming: the run on the day is still behind it.
+        if (a?.pause_on || a?.resume_on) {
+          const r = await alignCode(co, { ...c, status: 'active', shopify_discount_id: made.id, shopify_ended_at: null,
+            shopify_paused_at: a.status === 'paused' ? now().toISOString() : null }, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+          if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a new code', c.id, r.reason || r.status);
+        }
         try { await deliverCodeNotices({ code_id: c.id }); } catch (e) { console.error('[affiliate-invite] live notice', c.id, e?.message); }
       } catch (e) {
         console.error('[affiliate-invite] shopify code', c.id, e?.message);

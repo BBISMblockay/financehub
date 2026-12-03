@@ -374,6 +374,15 @@ async function saveSchedule(ids, patch, prev) {
   } catch (e) {
     return `Shopify would not take the change (${why}), and SILO could not put the old schedule back either (${e.message}). Check the schedule.`;
   }
+  // The days are back; now the STORE has to agree with them again. Arming a
+  // selection is one call per affiliate and one write per code, so part of it
+  // can have succeeded before another part was refused -- a code whose cutoff
+  // really was removed must not be left disagreeing with the day SILO has just
+  // gone back to (review cycle 2 of #1483).
+  const again = await armSchedules(back.map((x) => x.id));
+  if (again.failed.length) {
+    return `Shopify would not take the change (${why}), and the old days could not be written back to the store either (${again.why}). SILO still holds them, so the two-hourly run applies the day. Try again.`;
+  }
   return `Shopify would not take the change (${why}), so ${back.length === 1 ? 'that schedule is' : `${num(back.length)} schedules are`} still exactly as before. Try again.`;
 }
 // Pausing an affiliate switches their code off at checkout too, and resuming

@@ -332,6 +332,9 @@ const MUTATIONS = {
   schednoarm: ['/affiliates/studio.js', '  const { why, failed } = await armSchedules(ids);', "  const { why, failed } = { why: '', failed: [] };"],
   // A change the store would not take is reported as done anyway, and the old
   // schedule -- still armed in Shopify -- is left with nothing pointing at it.
+  // The days go back in SILO but the store is never asked for them again, so
+  // a half-done arming leaves a code disagreeing with the day SILO holds.
+  schednorearm: ['/affiliates/studio.js', '  const again = await armSchedules(back.map((x) => x.id));', "  const again = { why: '', failed: [] };"],
   schednorollback: ['/affiliates/studio.js', '  const back = prev.filter((x) => failed.includes(x.id) && (x.pause_on || x.resume_on));', '  const back = [];'],
   makeall: ['/affiliates/studio.js', "makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id))", 'makeInShopify(id ? [id] : S.d.codes.map((c) => c.id))'],
   pendingactive: ['/affiliates/studio.js', "...(ai ? { status: 'pending', discount_percent: pct } : {})", '...{}'],
@@ -1321,10 +1324,15 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await rb.click('[data-act="aff-schedule"]');
       await rb.waitForSelector('[data-act="aff-schedule-clear"]', { timeout: 5000 });
       await rb.click('[data-act="aff-schedule-clear"]');
-      await rb.waitForFunction(() => /still exactly as before/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      await rb.waitForFunction(() => /Try again/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
       const writes = await rb.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').map((q) => q.patch));
       R.eq(writes.length >= 2, true, 'the clear is written, and then put back');
-      R.eq(writes[writes.length - 1]?.pause_on, '2027-01-04', 'the day SILO holds agrees with the day armed in the store again');
+      R.eq(writes[writes.length - 1]?.pause_on, '2027-01-04', 'the day SILO holds is the day armed in the store again');
+      // And the store is asked AGAIN for those days: arming a selection can
+      // half-succeed, so a code whose cutoff really went must not be left
+      // disagreeing with the day SILO just went back to (review cycle 2).
+      const arms = await rb.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'arm_shopify_code_schedules').length);
+      R.eq(arms >= 2, true, 'the restored days are written back to the store too');
       await rb.close();
     }
     // Ending an affiliate retires their codes and turns the live one off in Shopify (audit 2026-11-18).
