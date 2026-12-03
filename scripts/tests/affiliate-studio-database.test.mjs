@@ -360,12 +360,35 @@ for (const [k, f] of Object.entries(files)) {
 sql.follow = sql.follow.slice(sql.follow.indexOf('create or replace function public.affiliate_autoshare_launch_trg()'));
 // A later migration that redefines the same function carries the live body,
 // so a mutation must reach it too or it tests a body production never runs.
+// The order the migrations are APPLIED in below, so `mutate` can reach a
+// later file that re-states the same function.
+const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport'];
 function mutateLive(keys, from, to) {
   for (const k of keys) mutate(k, from, to);
 }
+// Every (from -> to) this run has already made somewhere. A mutation that
+// names several files is then free to find its text already replaced by the
+// propagation below, while a pattern that was never found anywhere still
+// fails loudly -- which is the protection this assertion exists for.
+const mutated = new Set();
 function mutate(key, from, to) {
-  assert.ok(sql[key].includes(from), `mutation ${MUT}: pattern not found in ${files[key]}`);
+  if (!sql[key].includes(from)) {
+    assert.ok(mutated.has(`${from}\u0000${to}`), `mutation ${MUT}: pattern not found in ${files[key]}`);
+    return;
+  }
   sql[key] = sql[key].split(from).join(to);
+  mutated.add(`${from}\u0000${to}`);
+  // A LATER file that carries the same text has the last word -- the applied
+  // schema is the last definition, so mutating only the first file leaves the
+  // guard intact and the mutation passes for the wrong reason. That is a real
+  // trap here: 20261203030000 re-states affiliate_resolve_attributions() to
+  // add the adoption-instant bound, so every mutation of that function's body
+  // has to reach it too (the same rule the `returns` file carries for
+  // affiliate_payout_send_record). Applied to each later file that holds it,
+  // rather than listed by hand, so a new re-statement cannot be forgotten.
+  for (const k of EXEC_ORDER.slice(EXEC_ORDER.indexOf(key) + 1)) {
+    if (sql[k] && sql[k].includes(from)) sql[k] = sql[k].split(from).join(to);
+  }
 }
 switch (MUT) {
   case '': break;
@@ -655,9 +678,12 @@ switch (MUT) {
     // closing assertion goes too, so the suite fails on the cross-company
     // rejection this mutation is about rather than on the migration refusing
     // to apply.
-    for (const k of ['portal', 'twins', 'returns']) {
-      mutate(k, "       and (cl.relname = 'affiliates' or cl.relname like 'affiliate\\_%')\n       and (pl.relname", "       and false\n       and (pl.relname");
-    }
+    // One call: `mutate` carries it to every LATER file holding the same loop
+    // (20261111181000 moved it into a function, 20261201214000 redefines that
+    // function and calls it again), which is what the paragraph above is
+    // about -- neutering only the first copy left the last one to put every
+    // twin back, and the mutation went green while the guard was untested.
+    mutate('portal', "       and (cl.relname = 'affiliates' or cl.relname like 'affiliate\\_%')\n       and (pl.relname", "       and false\n       and (pl.relname");
     mutate('twins', "  if to_regclass('public.affiliate_feed_items') is not null", '  if false'); break;
   case 'applyoverwrite':
     mutate('portal', `       contact_email = case
@@ -759,7 +785,7 @@ switch (MUT) {
 
 // Each is applied TWICE, which is what pins every migration here as
 // idempotent -- `create index if not exists` included.
-for (const k of ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport']) {
+for (const k of EXEC_ORDER) {
   await db.exec(sql[k]);
   await db.exec(sql[k]);
 }
