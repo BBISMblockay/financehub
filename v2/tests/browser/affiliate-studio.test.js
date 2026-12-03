@@ -433,6 +433,7 @@ const MUTATIONS = {
   moneyplain: ['/affiliates/studio.js', "  moneyTop(),\n  // A payment that needs chasing", "  // A payment that needs chasing"],
   moneyacct: ['/affiliates/studio.js', "    return `<span class=\"af-acct\" id=\"payAcct\">", "    return `<span class=\"af-ppc\" id=\"payAcctGone\">"],
   moneyview: ['/affiliates/studio.js', "  const view = Object.prototype.hasOwnProperty.call(VIEWS, S.moneyView) ? S.moneyView : 'all';", "  const view = 'owed';"],
+  explaindlg: ['/affiliates/studio.js', "  'order-explain': async ({ q }) => { S.orderLookup = true;", "  'order-explain': async ({ q }) => { S.orderLookup = false;"],
   editnomove: ['/affiliates/studio.js', "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()) {", '    if (false) {'],
   tplsetup: ['/affiliates/studio.js', "    ...($('pBonus') ? { content_bonus: val('pBonus') } : {}),", "    ...($('pBonus') ? { content_bonus: val('pBonus') } : {}), outreach_subject: '', outreach_body: '',"],
   autopayearly: ['/affiliates/studio.js', "  const hasAutoPay = Object.prototype.hasOwnProperty.call(p, 'payout_mode');", '  const hasAutoPay = true;'],
@@ -1847,6 +1848,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.ok('an order SILO has not read yet says so', true);
       await closeDialog(lk);
       R.ok('and Money itself is payments, not a lookup form', !(await lk.$('#payoutsBody #olq')));
+      // Explain, on an order in Records, opens the same dialog on that order.
+      await openRecords(lk);
+      await recTab(lk, 'orders');
+      await lk.click('#recordsBody [data-act="order-explain"]');
+      await lk.waitForFunction(() => /Eligible for commission/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
+      R.has(await text(lk, '#afDialogBody'), 'PAT10', 'Explain on an order in Records opens the lookup on that order');
+      await closeDialog(lk);
       await lk.close();
     }
 
