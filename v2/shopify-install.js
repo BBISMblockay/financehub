@@ -75,6 +75,25 @@
     clear() { try { sessionStorage.removeItem(STORE_KEY); } catch (_) { /* ignore */ } },
   };
 
+  /** Where a person goes once the store is on a workspace. A reviewer who is
+   *  left on a page that only says "connected" has been stopped, not finished:
+   *  a workspace billed by Shopify needs to pick a plan next, and every other
+   *  one needs to turn sync on. The rail is read from the database rather than
+   *  assumed, and a failed read simply means Integrations. The link stays on
+   *  the page, so a blocked redirect is still a way forward rather than a dead
+   *  end. */
+  async function continueTo(db, companyId) {
+    let rail = null;
+    try {
+      const { data } = await db.rpc('billing_source_for_company', { p_company: companyId });
+      rail = data;
+    } catch (_) { /* unknown rail: Integrations is right for everyone else */ }
+    return rail === 'shopify' ? '/v2/billing.html' : '/v2/integrations.html';
+  }
+
+  /** Let the person read what happened before the page moves. */
+  function goOn(href) { setTimeout(() => { location.href = href; }, 1600); }
+
   (async function main() {
     const frag = parseFragment(location.hash);
     if (location.hash) history.replaceState(null, '', PAGE);
@@ -166,10 +185,14 @@
           setStatus(out.data.error || 'Workspace created.', 'warn');
           return;
         }
+        const next = await continueTo(db, out.data.company_entity_id);
         $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is connected to `
           + `<strong>${esc(out.data.company || name)}</strong>. `
-          + '<a href="/v2/integrations.html">Open Integrations</a> to turn on sync.';
+          + (next === '/v2/billing.html'
+            ? 'Taking you to Billing to choose your plan. <a href="/v2/billing.html">Go now</a>.'
+            : 'Taking you to <a href="/v2/integrations.html">Integrations</a> to turn on sync.');
         setStatus('✓ Workspace created and store connected.', 'pos');
+        goOn(next);
       }, { once: false });
     };
 
@@ -218,10 +241,14 @@
         await db.rpc('set_active_company', { p_entity_id: pick.value });
         try { localStorage.setItem('silo:company:switched', String(Date.now())); } catch (_) { /* ignore */ }
         const verb = out.data.outcome === 'refreshed' ? 'reconnected' : 'connected';
-        list.hidden = true; $('siActions').hidden = true;
+        list.hidden = true; $('siActions').hidden = true; or.hidden = true;
+        const next = await continueTo(db, pick.value);
         $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is ${verb}. `
-          + '<a href="/v2/integrations.html">Open Integrations</a> to turn on sync.';
+          + (next === '/v2/billing.html'
+            ? 'Taking you to Billing to choose your plan. <a href="/v2/billing.html">Go now</a>.'
+            : 'Taking you to <a href="/v2/integrations.html">Integrations</a> to turn on sync.');
         setStatus(`✓ Store ${verb}.`, 'pos');
+        goOn(next);
         return;
       }
       if (out.status === 410) {
