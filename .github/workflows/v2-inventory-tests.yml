@@ -282,6 +282,15 @@ jobs:
           set -u
           for m in always-integrations always-billing no-redirect no-link; do
             out="$(SHOPIFY_CONTINUE_MUTATION="$m" node v2/tests/browser/shopify-install-continue.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
       # Coming back from Shopify's plan selection page. The status answer is
       # cached for five minutes to protect the Partner API's budget, and that
       # cache is exactly wrong on the one arrival that follows an approval.
@@ -290,7 +299,8 @@ jobs:
       - name: Shopify plan return guards (mutations)
         run: |
           set -u
-          for m in never-force always-force keep-param stripe-word unread-is-no-plan; do
+          for m in never-force always-force keep-param stripe-word unread-is-no-plan \
+                   swallow-detail credit-on-shopify; do
             out="$(SHOPIFY_RETURN_MUTATION="$m" node v2/tests/browser/shopify-plan-return.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
