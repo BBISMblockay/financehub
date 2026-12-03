@@ -30,6 +30,16 @@
 //    program LINKS to them (and may add their code); a row matching a
 //    prospect reuses that prospect rather than making a second one.
 // 5. Nothing is written for a row that cannot be done. There is no half-row.
+// 6. Every imported rep ends up with a code that works (Blake 2026-12-03:
+//    "some imported may not have code still allow entry there .. but do what
+//    you need for code and link to be live in shopify if they already have a
+//    code or if imported and need code"). A row with no code, or with a code
+//    the store does not have, is planned as CREATE: SILO writes it pending
+//    and makes it in Shopify through the same path a new affiliate's first
+//    code takes. The code text for a blank row is the DATABASE's suggestion
+//    (affiliate_suggest_code), so SILO has one code-naming rule, not two.
+//    Without a Shopify store that SILO may write to, there is nothing to
+//    create, and such a row is imported with no code and says so.
 
 export const IMPORT_MAX = 50;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -102,21 +112,31 @@ const sameEmail = (a, b) => lowerEmail(a) === lowerEmail(b) && lowerEmail(a) !==
  *   codes       the COMPANY's live/pending codes  [{ id, code, affiliate_id, status, starts_on, ends_on }]
  *   lookups     Shopify's answer per code         { CODE: { shopify_discount_id, basic, many_codes, ... } | null | { error } }
  *   startsOn    the day commission starts (YYYY-MM-DD)
+ *   canCreate   true when this program has a Shopify store SILO may WRITE to,
+ *               so a missing code can be made; false means import without one
+ *   discountPercent  the program's own shopper discount, for a code SILO makes
  *
  * Each returned row carries:
  *   plan        'add' | 'link' | 'skip'   what happens to the PERSON
- *   code_plan   'adopt' | 'tracked' | 'already' | 'none' | null
+ *   code_plan   'adopt' | 'tracked' | 'already' | 'create' | 'none' | null
+ *   code_from   'brand' (they already use this text) | 'silo' (SILO picks it)
  *   reason      one line, in a brand's words, for every outcome
  */
-export function buildPlan({ rows, affiliates = [], prospects = [], codes = [], lookups = {}, suppressed = [], startsOn }) {
+export function buildPlan({ rows, affiliates = [], prospects = [], codes = [], lookups = {}, suppressed = [], startsOn, canCreate = false, discountPercent = null }) {
   const noContact = new Set((suppressed || []).map((e) => lowerEmail(e)).filter(Boolean));
+  // A code SILO makes has to give the shopper something: Shopify refuses a
+  // basic discount with no percent (discountInput), so without the program's
+  // own discount there is nothing to make and the row says which part is
+  // missing rather than queueing a code that can never be created.
+  const pct = Number(discountPercent);
+  const canMake = canCreate && pct > 0 && pct <= 100;
   const seenEmail = new Map();
   const seenCode = new Map();
   return rows.map((r) => {
     // starts_on is on EVERY row from the start: a code written without one
     // is refused by the table (NOT NULL since 20261110084000), and the row
     // that would have hit that is the one carrying no Shopify discount.
-    const out = { ...r, plan: 'skip', code_plan: null, reason: null, affiliate_id: null, prospect_id: null, discount: null, starts_on: startsOn };
+    const out = { ...r, plan: 'skip', code_plan: null, code_from: null, reason: null, affiliate_id: null, prospect_id: null, discount: null, starts_on: startsOn };
     if (r.error) { out.reason = r.error; return out; }
 
     // Twice on the same list: the first line wins, so a second signup link
@@ -171,9 +191,23 @@ export function buildPlan({ rows, affiliates = [], prospects = [], codes = [], l
     // decide whether somebody is imported: the rep comes in either way and
     // the code is said to be the thing that did not.
     if (!r.code) {
-      out.code_plan = 'none';
-      out.reason = out.plan === 'link' ? 'already in SILO; nothing to change' : 'imported with no code';
-      if (out.plan === 'link') out.plan = 'skip';
+      // A rep already in SILO keeps whatever they have: the row carries no
+      // code, so there is nothing to add, and their first code is the join
+      // flow's business (affiliate_queue_first_code).
+      if (out.plan === 'link') { out.code_plan = 'none'; out.reason = 'already in SILO; nothing to change'; out.plan = 'skip'; return out; }
+      if (!canMake) {
+        out.code_plan = 'none';
+        out.reason = canCreate
+          ? 'imported with no code; set this program\'s discount in Setup and SILO can make one'
+          : 'imported with no code; connect Shopify in Integrations to have SILO make one';
+        return out;
+      }
+      // The TEXT is filled in by the handler from affiliate_suggest_code,
+      // because picking it needs the company's codes and this file does no IO.
+      out.code_plan = 'create';
+      out.code_from = 'silo';
+      out.discount_percent = discountPercent;
+      out.reason = 'no code yet, so SILO makes one in your store';
       return out;
     }
 
@@ -200,9 +234,18 @@ export function buildPlan({ rows, affiliates = [], prospects = [], codes = [], l
       return out;
     }
     if (!found) {
-      // Recorded anyway: a brand that is about to make the code, or made it
-      // in a store SILO is not connected to, still wants the rep in SILO,
-      // and an order carrying that code will credit them when one arrives.
+      // The brand says this is their rep's code and the store does not have
+      // it. With write access SILO makes it, so the code the brand just typed
+      // actually works; without, the row is recorded anyway -- a code made in
+      // a store SILO is not connected to still credits the rep when an order
+      // carrying it arrives.
+      if (canMake) {
+        out.code_plan = 'create';
+        out.code_from = 'brand';
+        out.discount_percent = discountPercent;
+        out.reason = `${r.code} is not in your store yet, so SILO makes it`;
+        return out;
+      }
       out.code_plan = 'none';
       out.reason = `${r.code} is not in this Shopify store yet; SILO will credit orders that use it`;
       return out;
@@ -233,9 +276,44 @@ function shopifyKind(kind) {
   })[kind] || 'discount SILO does not drive';
 }
 
+/**
+ * The next free code text, when two blank rows of one list are suggested the
+ * same one: the database's suggestion is right about the codes that EXIST and
+ * knows nothing about the row above. Same tail as affiliate_suggest_code.
+ */
+export function nextFreeCode(base, used = []) {
+  const taken = new Set((used || []).map((c) => foldCode(c)).filter(Boolean));
+  const stem = foldCode(base) || 'PARTNER';
+  if (!taken.has(stem)) return stem;
+  for (const l of 'BCDEFGHJKLMNPQRSTUVWXYZ') if (!taken.has(stem + l)) return stem + l;
+  return `${stem}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
 /** The affiliate_codes row an approved plan writes. Pure, so the test can read it. */
 export function codeInsert(row, { company, programId, affiliateId, actor, now }) {
   const adopt = row.code_plan === 'adopt';
+  // A code the store does not have yet is written PENDING, with no Shopify
+  // id, and made in Shopify by createShopifyCodes -- the same path every
+  // other SILO code takes, so there is one way a code is born. created_by is
+  // null for a text SILO picked itself, which is what lets that path rename
+  // it (CODEB, CODEC) if the store says the text is taken; a text the brand
+  // typed is theirs and is never renamed.
+  if (row.code_plan === 'create') {
+    return {
+      company_entity_id: company,
+      program_id: programId,
+      affiliate_id: affiliateId,
+      code: row.code,
+      starts_on: row.starts_on,
+      earns_from: now,
+      ends_on: null,
+      status: 'pending',
+      source: 'manual',
+      ...(row.discount_percent ? { discount_percent: row.discount_percent } : {}),
+      note: `Imported ${now.slice(0, 10)}. ${row.code_from === 'silo' ? 'Code picked by SILO' : 'Not in the store yet, so SILO makes it'}.`,
+      created_by: row.code_from === 'silo' ? null : actor,
+    };
+  }
   return {
     company_entity_id: company,
     program_id: programId,
