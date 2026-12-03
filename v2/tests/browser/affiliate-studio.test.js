@@ -430,7 +430,8 @@ const MUTATIONS = {
   nocontacted: ['/affiliates/studio.js', "  if (['new', 'qualified', 'approved'].includes(x.status) && !live.has(x.id) && !contacted.has(x.id)) b.push(btn('Mark contacted'", "  if (false) b.push(btn('Mark contacted'"],
   noinbound: ['/affiliates/studio.js', "  const applied = d.prospects.filter((x) => x.source === 'applied' && ['new', 'qualified'].includes(x.status));", '  const applied = [];'],
   showempty: ['/affiliates/studio.js', "const card = (title, body, meta = '', extraClass = '', icon = '') => (EMPTY_ONLY.test(body) ? ''", "const card = (title, body, meta = '', extraClass = '', icon = '') => (false ? ''"],
-  moneyplain: ['/affiliates/studio.js', "  moneyTop(),\n  connChip,", "  connChip,"],
+  moneyplain: ['/affiliates/studio.js', "  moneyTop(),\n  // Money opens with money", "  // Money opens with money"],
+  moneyacct: ['/affiliates/studio.js', "    return `<div class=\"af-acct\" id=\"payAcct\">", "    return `<div class=\"af-ppc\" id=\"payAcctGone\">"],
   editnomove: ['/affiliates/studio.js', "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()) {", '    if (false) {'],
   tplsetup: ['/affiliates/studio.js', "    ...($('pBonus') ? { content_bonus: val('pBonus') } : {}),", "    ...($('pBonus') ? { content_bonus: val('pBonus') } : {}), outreach_subject: '', outreach_body: '',"],
   autopayearly: ['/affiliates/studio.js', "  const hasAutoPay = Object.prototype.hasOwnProperty.call(p, 'payout_mode');", '  const hasAutoPay = true;'],
@@ -1708,7 +1709,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // with two programs each payout names its own.
     await pay.waitForFunction(() => /Pat Trails/.test(document.querySelector('#payoutsBody')?.textContent || ''), null, { timeout: 5000 });
     R.ok('Money has no program picker', await pay.evaluate(() => { const el = document.getElementById('progPick'); return !el || el.hidden || !el.querySelector('[data-act="pick-prog"]'); }));
-    R.ok('each payout names its program', await pay.evaluate(() => [...document.querySelectorAll('#payoutsBody .af-item--compact')].some((el) => /Creators/.test(el.textContent))));
+    // The payouts list is a table since 2026-12-03; the program is named on
+    // the row, under the affiliate, and the assertion follows it there.
+    R.ok('each payout names its program', await pay.evaluate(() => [...document.querySelectorAll('#payoutsBody table.bcn-table tbody tr')].some((el) => /Creators/.test(el.textContent))));
     await openRecords(pay);
     await recTab(pay, 'money');
     R.has(await text(pay, '#recordsBody'), '$1,234.56', 'a period total comes from the database, not the lines on the page');
@@ -2375,19 +2378,32 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await ppOff.click('#tabs [data-tab="payouts"]');
     const offText = await text(ppOff, '#payoutsBody');
     R.has(offText, 'Connect PayPal', 'an unconnected program is asked to connect');
-    R.ok('with somewhere to get Payouts access', !!(await ppOff.$('#payoutsBody a[href*="payoutsweb/landing"]')));
     R.ok('no Send button before PayPal is connected', !(await ppOff.$('#payoutsBody [data-act="pp-send"]')));
-    R.ok('setup offers no Sandbox choice (live only)', !(await ppOff.$('#ppEnv')) && !/sandbox/i.test(offText));
+    // The credentials are typed in a dialog since 2026-12-03, so the page
+    // itself carries the state and the button, and the form it opens carries
+    // the fields and the links.
+    R.ok('setup is not a card parked in the middle of Money', !(await ppOff.$('#payoutsBody .af-ppc')) && !!(await ppOff.$('#payAcct')));
     if (process.env.PP_SHOT) { await ppOff.setViewportSize({ width: 1280, height: 1000 }); await (await ppOff.$('#payoutsBody')).screenshot({ path: process.env.PP_SHOT }); }
     const voidOpener = `#payoutsBody [data-act="payout-void-open"][data-id="${PP}"]`;
     R.ok('void starts as one button, no reason box showing', !(await ppOff.isVisible(`#vr-${PP}`)) && await ppOff.isVisible(voidOpener));
-    await ppOff.fill('#ppId', 'typed-before-void');
+    // Something typed elsewhere ON Money, to prove opening Void redraws those
+    // two nodes and not the tab.
+    await ppOff.fill('#olq', 'typed-before-void');
     await ppOff.click(voidOpener);
     R.ok('pressing Void opens the reason box', await ppOff.isVisible(`#vr-${PP}`));
     await ppOff.click(`#payoutsBody [data-act="payout-void-close"][data-id="${PP}"]`);
     R.ok('Cancel closes it and brings the Void button back', !(await ppOff.isVisible(`#vr-${PP}`)) && await ppOff.isVisible(voidOpener));
-    R.ok('opening and cancelling Void keeps what was typed elsewhere on Money', (await ppOff.inputValue('#ppId')) === 'typed-before-void');
+    R.ok('opening and cancelling Void keeps what was typed elsewhere on Money', (await ppOff.inputValue('#olq')) === 'typed-before-void');
     R.has(offText, 'Connect PayPal first', 'and the payout says why it cannot be sent');
+    // The credentials themselves are typed in a dialog since 2026-12-03, so
+    // the page carries the state and the button, and the form it opens
+    // carries the fields and the links.
+    await ppOff.click('#payoutsBody [data-act="pp-connect-open"]');
+    await ppOff.waitForSelector('#ppId', { timeout: 5000 });
+    const ppForm = await text(ppOff, '#afDialogBody');
+    R.ok('with somewhere to get Payouts access', !!(await ppOff.$('#afDialogBody a[href*="payoutsweb/landing"]')));
+    R.ok('setup offers no Sandbox choice (live only)', !(await ppOff.$('#ppEnv')) && !/sandbox/i.test(ppForm) && !/sandbox/i.test(offText));
+    await closeDialog(ppOff);
     await ppOff.close();
 
     // Invited, never signed up, then ended (Quintin, Blake 2026-11-18: "there is
@@ -2533,7 +2549,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await ppNoAddr.click('#tabs [data-tab="payouts"]');
     const noAddr = await text(ppNoAddr, '#payoutsBody');
     R.has(noAddr, 'brand@pay.invalid', 'a connected rail names the account it pays from');
-    R.ok('under the PayPal mark, marked Sandbox', !!(await ppNoAddr.$('#payoutsBody .af-pp-head img[alt="PayPal"]')) && (await text(ppNoAddr, '#payoutsBody .af-pp-head')).includes('Sandbox'));
+    // The account line under the money band since 2026-12-03, in place of the
+    // card that used to sit between two lists of payments.
+    R.ok('under the PayPal mark, marked Sandbox', !!(await ppNoAddr.$('#payAcct img[alt="PayPal"]')) && (await text(ppNoAddr, '#payAcct')).includes('Sandbox'));
     R.ok('the flow ends in PayPal', !!(await ppNoAddr.$('#payoutsBody .af-flow-step:last-child img[alt="PayPal"]')));
     R.has(noAddr, 'No PayPal address from them yet', 'an affiliate who has not given an address cannot be paid');
     R.ok('and there is nothing to click', !(await ppNoAddr.$('#payoutsBody [data-act="pp-send"]')));
