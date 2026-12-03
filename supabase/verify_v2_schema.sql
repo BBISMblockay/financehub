@@ -12324,3 +12324,42 @@ select 'affiliate auto-pay' as check_name,
       then 'BROKEN — a browser session can execute the duplicate-adjustment trigger function directly'
     else 'ok'
   end as status;
+
+-- ── Founding a workspace from a Shopify App Store install (20261203220000) ──
+-- The App Store path has to be able to produce a customer: a merchant who
+-- installs SILO and has no workspace names one and is set up. The danger is
+-- the one 20260918120000 was written for -- signUp is public and the anon key
+-- is published, so founding must never be something a caller can ask for. The
+-- install's claim is held by an edge function and the function is service-role
+-- only; that grant IS the boundary. And the workspace must land on the Shopify
+-- rail in the same transaction, because a workspace billed by Stripe after an
+-- App Store install is exactly what Shopify paused the app over.
+select 'Shopify App Store install founding' as check_name,
+  case
+    when to_regprocedure('public.shopify_found_company_from_install(text,uuid,text,text,text)') is null
+      then 'MISSING — run 20261203220000_shopify_install_founds_company.sql; an App Store install with no workspace is a dead end'
+    when exists (select 1 from unnest(array['anon', 'authenticated', 'silo_integration']) r(role)
+                  where has_function_privilege(r.role,
+                    'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure,
+                    'execute'))
+      then 'CRITICAL: a browser or integration role can found a workspace directly, bypassing the install claim'
+    when not has_function_privilege('service_role',
+            'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure, 'execute')
+      then 'BROKEN — the install function cannot found a workspace, so an App Store install dead-ends'
+    when position('shopify' in pg_get_functiondef(
+            'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure)) = 0
+      then 'CRITICAL: founding does not set the Shopify billing rail -- an App Store workspace would be charged by Stripe'
+    when position('expires_at <= now()' in pg_get_functiondef(
+            'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure)) = 0
+      then 'CRITICAL: founding does not refuse a stale install claim'
+    when exists (select 1 from public.entities e
+                  join public.billing_company_gate g on g.company_entity_id = e.id
+                 where e.source = 'shopify_app_store' and g.billing_source <> 'shopify')
+      then 'CRITICAL: a workspace founded from the Shopify App Store is being billed by Stripe'
+    when exists (select 1 from public.entities e
+                 where e.source = 'shopify_app_store'
+                   and not exists (select 1 from public.entity_memberships m
+                                    where m.entity_id = e.id and m.role = 'owner_admin'))
+      then 'BROKEN — a workspace founded from an App Store install has no owner'
+    else 'ok'
+  end as status;

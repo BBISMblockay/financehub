@@ -272,6 +272,34 @@ jobs:
       # and must fail OPEN. Both guards are invisible until one exact sequence
       # happens: a workspace switched in another tab, or an entitlement read
       # that fails after a wall was already drawn.
+      # An App Store reviewer left on "your store is connected" has been
+      # stopped, not finished: a Shopify-billed workspace has to pick a plan
+      # next. The rail decides where the page carries on to, and it is read.
+      - name: Shopify install carries on after connecting
+        run: node v2/tests/browser/shopify-install-continue.test.js
+      - name: Those guards, removed, must break it
+        run: |
+          set -u
+          for m in always-integrations always-billing no-redirect no-link; do
+            out="$(SHOPIFY_CONTINUE_MUTATION="$m" node v2/tests/browser/shopify-install-continue.test.js 2>&1)" && rc=0 || rc=$?
+      # Coming back from Shopify's plan selection page. The status answer is
+      # cached for five minutes to protect the Partner API's budget, and that
+      # cache is exactly wrong on the one arrival that follows an approval.
+      - name: Shopify plan return
+        run: node v2/tests/browser/shopify-plan-return.test.js
+      - name: Shopify plan return guards (mutations)
+        run: |
+          set -u
+          for m in never-force always-force keep-param stripe-word unread-is-no-plan; do
+            out="$(SHOPIFY_RETURN_MUTATION="$m" node v2/tests/browser/shopify-plan-return.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
       - name: Pay gate guards (mutations)
         run: |
           set -u

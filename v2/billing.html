@@ -423,13 +423,32 @@
     none: 'bcn-pill',
   };
 
+  // Why Shopify's billing could not be read, in words rather than a code --
+  // and the code too, because the ones that matter are a SILO misconfiguration
+  // that someone has to go and fix.
+  const SHOPIFY_READ_ERROR = {
+    shopify_partner_api_not_configured: 'SILO cannot read your Shopify plan yet: its Shopify Partner credentials are not set.',
+    shopify_app_gid_not_configured: 'SILO cannot read your Shopify plan yet: its Shopify app id is not set.',
+    shopify_app_handle_not_configured: 'SILO cannot open your Shopify plan page yet: its Shopify app handle is not set.',
+    partner_api_unexpected_shape: 'Shopify answered in a way SILO could not read. Your plan is unchanged.',
+    no_public_app_connection: 'No Shopify store is connected to this workspace, so there is no plan to read.',
+    _default: 'SILO could not read your plan from Shopify just now. Your plan is unchanged; try Refresh.',
+  };
+
   function renderShopify() {
     const host = el('current');
     const sh = _shopify || {};
+    // The function answers 200 even when it could NOT read Shopify, so that a
+    // failed read never locks anybody (it returns the mirror with stale:true).
+    // The page has to tell those two apart: with no mirror yet, an unread
+    // answer and a genuine "no subscription" are both status 'none', and
+    // drawing the second one tells a merchant who may well be paying that
+    // they have no plan and are locked. Say what actually happened instead.
+    const unreadable = sh.ok === false;
     const status = sh.status || 'none';
     const trialing = sh.trial_ends_at && new Date(sh.trial_ends_at) > new Date();
-    const label = status === 'ACTIVE'
-      ? (trialing ? 'free trial' : 'active')
+    const label = unreadable ? 'not read'
+      : status === 'ACTIVE' ? (trialing ? 'free trial' : 'active')
       : status === 'none' ? 'no plan' : status.toLowerCase();
 
     host.innerHTML = `
@@ -438,10 +457,12 @@
           <div><div class="bil-fact-label">Billed through Shopify</div>
           <div class="bil-hero-name">${esc(sh.plan_name || sh.plan_handle || 'SILO')}</div></div>
         </div>
-        <span class="${SHOPIFY_PILL[status] || 'bcn-pill'}">${esc(label)}</span>
+        <span class="${unreadable ? 'bcn-pill' : SHOPIFY_PILL[status] || 'bcn-pill'}">${esc(label)}</span>
       </div>
       ${sh.price_amount != null ? `<div class="bil-hero-price">${money(Math.round(Number(sh.price_amount) * 100), sh.price_currency || 'usd')}<small>/ month</small></div>` : ''}
-      ${status === 'ACTIVE' ? '' : '<p class="bil-hero-message bil-hero-message--warn">This workspace has no approved Shopify charge, so SILO is locked until a plan is chosen.</p>'}
+      ${unreadable
+        ? `<p class="bil-hero-message bil-hero-message--warn">${esc(SHOPIFY_READ_ERROR[sh.error] || SHOPIFY_READ_ERROR._default)} <span class="bcn-mono">${esc(sh.error || 'unknown')}</span></p>`
+        : status === 'ACTIVE' ? '' : '<p class="bil-hero-message bil-hero-message--warn">This workspace has no approved Shopify charge, so SILO is locked until a plan is chosen.</p>'}
       <div class="bil-current">
         <div class="bil-fact">
           <span class="bil-fact-label">${trialing ? 'Free trial ends' : 'Current period ends'}</span>
@@ -973,7 +994,21 @@
       applyShopifyRail();
       el('invoiceCard').hidden = true;        // Stripe invoices; Shopify bills
       try {
-        _shopify = await callEdge('shopify-app-billing', { action: 'status' });
+        // Shopify appends plan_handle to its redirect after a merchant
+        // approves a plan, so its presence means "they just paid". The status
+        // answer is cached for five minutes to protect the Partner API's
+        // budget, and that cache is exactly wrong here: the merchant would be
+        // shown the plan they had BEFORE approving, seconds after approving.
+        // One forced read, only on that arrival.
+        const justApproved = new URLSearchParams(location.search).has('plan_handle');
+        _shopify = await callEdge('shopify-app-billing',
+          justApproved ? { action: 'status', force: true } : { action: 'status' });
+        if (justApproved) {
+          // Drop the parameter so a reload is an ordinary load, not another
+          // forced read.
+          history.replaceState(null, '', location.pathname + location.hash);
+          setStatus('Your plan is set. Shopify bills it with your Shopify invoice.', 'pos', 8000);
+        }
       } catch (e) {
         _shopify = null;
         setStatus(`Shopify billing could not be read: ${e.message}`, 'info', 10000);
@@ -1108,7 +1143,11 @@
 
     el('btnSync').addEventListener('click', async () => {
       try {
-        setStatus('Asking Stripe…', 'info');
+        // The rail decides the WORD, not just the call. A Shopify App Store
+        // reviewer must never see Stripe named anywhere in SILO -- that is
+        // what the app was paused over -- and this line used to say it to
+        // every workspace because it ran before the branch below.
+        setStatus(_rail === 'shopify' ? 'Asking Shopify…' : 'Asking Stripe…', 'info');
         if (_rail === 'shopify') {
           // force: the five-minute cache exists to protect the Partner API's
           // four-a-second budget, but a person pressing refresh means now.
