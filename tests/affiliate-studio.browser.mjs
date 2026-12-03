@@ -3,9 +3,9 @@
 //
 // What this proves, on the real studio.js:
 //   - a closed program sits last in the picker and the default is an open one
-//   - Discovery has To review / Shortlisted / Archive / All; signed-up people
+//   - Discovery has Found / Reaching out / Archive / All; signed-up people
 //     are not in Discovery; a person with an open row shows only that row
-//   - Your customers has Likely / Check / Under the bar / Shortlisted /
+//   - Your customers has Likely / Check / Under the bar / Reaching out /
 //     Archive, the score reads "Likely 90%" with a reason on hover
 //   - Do not contact archives ONLY the finds whose do-not-contact entry
 //     landed: a refused insert leaves that find on the working list
@@ -184,16 +184,16 @@ out.errors = errors;
 await browser.close();
 assert.deepEqual(out.errors, [], 'no page errors');
 assert.deepEqual(out.picker, ['All programs', 'Starting Lineup · active*', 'closed:Test Program · closed'], 'closed program last, open one picked');
-assert.deepEqual(out.segs, ['To review 2', 'Shortlisted 2', 'Archive 1', 'All 5'], 'signed up is not in Discovery; the person with an open row counts once');
+assert.deepEqual(out.segs, ['Found 2', 'Reaching out 2', 'Archive 1', 'All 5'], 'signed up is not in Discovery; the person with an open row counts once');
 assert.match(out.archiveText, /Not Fit/); assert.doesNotMatch(out.archiveText, /New One/);
-assert.deepEqual(out.tiers, ['Likely · 750+ 1', 'Check · 750+ 1', 'Under the bar', 'Shortlisted 1', 'Archive 1']);
+assert.deepEqual(out.tiers, ['Likely · 750+ 1', 'Check · 750+ 1', 'Under the bar', 'Reaching out 1', 'Archive 1']);
 assert.equal(out.pills.length, 1);
 assert.match(out.pills[0], /^Likely 90% \| 90% sure .*city.*70% and up is Likely/);
-assert.deepEqual(out.bulk, ['Shortlist', 'Not a fit', 'Not them', 'Do not contact', 'Clear']);
+assert.deepEqual(out.bulk, ['Reach out', 'Not a fit', 'Not them', 'Do not contact', 'Clear']);
 assert.deepEqual(out.dncRpc, [], 'a refused do-not-contact insert archives nothing');
 assert.match(out.status, /^0 added .* 1 could not be added\./);
 assert.deepEqual(out.dncRpc2.map((r) => [r.args.p_keys, r.args.p_review]), [[['c1'], 'suppressed']], 'only the find that was listed is archived');
-assert.deepEqual(out.allBulk, ['Shortlist', 'Not a fit', 'Not them', 'Do not contact', 'Clear'], 'All customers has the same bulk bar');
+assert.deepEqual(out.allBulk, ['Reach out', 'Not a fit', 'Not them', 'Do not contact', 'Clear'], 'All customers has the same bulk bar');
 assert.ok(out.allRows > 0 && out.allTicked === out.allRows, 'Select all ticks every customer on the page');
 assert.match(out.setupAuto, /^\.\.\/billing\.html#studioCard \| Automatic searches/);
 console.log('affiliate-studio.browser: all checks passed');
