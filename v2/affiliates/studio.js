@@ -6649,18 +6649,24 @@ async function impSearch(i, q) {
     : '<div class="af-impsug-note">No code like that in your store, so SILO will make it.</div>';
 }
 // A pasted block fills ROWS, so a brand can bring a spreadsheet over without
-// touching a format: the same reader the CSV upload uses.
+// touching a format: the same reader the CSV upload uses. More than the cap is
+// REFUSED, never cut short -- a list quietly truncated to 50 leaves the reps
+// past it out of SILO with nothing said, which is the worst outcome here.
 function impFillFrom(text, from = 0) {
   const parsed = parseRepImport(text);
   if (!parsed.rows.length) return 0;
   const grid = impReadGrid();
-  const rows = parsed.rows.slice(0, IMP_MAX).map((r) => ({
+  const head = grid.slice(0, from).filter(impFilled);
+  const total = head.length + parsed.rows.length;
+  if (total > IMP_MAX) {
+    throw new Error(`That is ${num(total)} reps${head.length ? ` with the ${num(head.length)} already here` : ''}. Do up to ${IMP_MAX} at a time and import the rest after.`);
+  }
+  const rows = parsed.rows.map((r) => ({
     code: String(r.code || '').toUpperCase(), name: r.name || '', email: r.email || '',
     pct: r.commission_percent === null || r.commission_percent === undefined ? '' : String(r.commission_percent),
     found: null,
   }));
-  const head = grid.slice(0, from).filter(impFilled);
-  const next = [...head, ...rows].slice(0, IMP_MAX);
+  const next = [...head, ...rows];
   S.imp = { ...S.imp, grid: [...next, ...(next.length < IMP_MAX ? [IMP_BLANK()] : [])], gridSeq: (S.imp.gridSeq || 0) + 1 };
   render();
   return rows.length;
@@ -6715,8 +6721,10 @@ document.addEventListener('paste', (ev) => {
   if (!/[\n\t,]/.test(text)) return;
   ev.preventDefault();
   const row = Number(ev.target.closest('.af-improw')?.dataset.i || 0);
-  const n = impFillFrom(text, row);
-  if (n) setStatus(`${num(n)} row${n === 1 ? '' : 's'} read from what you pasted.`, 'pos', 4000);
+  try {
+    const n = impFillFrom(text, row);
+    if (n) setStatus(`${num(n)} row${n === 1 ? '' : 's'} read from what you pasted.`, 'pos', 4000);
+  } catch (e) { setStatus(friendly(e), 'neg'); }
 });
 document.addEventListener('change', async (ev) => {
   const f = ev.target.closest?.('#impRepFile');

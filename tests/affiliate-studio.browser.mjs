@@ -231,6 +231,16 @@ await page.evaluate(() => {
 await page.waitForTimeout(500);
 out.impPasted = await page.$$eval('.af-improw', (rows) => rows.map((r) => [...r.querySelectorAll('input')].map((i) => i.value).join('|')));
 await page.screenshot({ path: OUT + 'affiliates-import-grid.png', fullPage: false });
+// More reps than the cap is REFUSED, not cut down to the cap: the grid is
+// left exactly as it was and the message says to split the list.
+await page.evaluate(() => {
+  const dt = new DataTransfer();
+  dt.setData('text', Array.from({ length: 51 }, (_, i) => `Rep ${i},rep${i}@ex.test,CODE${i}`).join('\n'));
+  document.getElementById('impCode3').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+});
+await page.waitForTimeout(400);
+out.impTooMany = (await page.textContent('#status')).replace(/\s+/g, ' ').trim();
+out.impAfterTooMany = await page.$$eval('.af-improw', (rows) => rows.length);
 // Preview sends what the grid holds, with a blank code left blank.
 await page.fill('#impEmail0', 'pat@trails.test');
 await page.evaluate(() => document.querySelector('[data-act="rep-import-preview"]')?.click());
@@ -273,4 +283,6 @@ assert.deepEqual(out.impPasted, ['PAT10|Pat Trails||', 'JO15|Jo Rivers|jo@rivers
 assert.deepEqual(out.impSent, [['preview', ['Pat Trails/pat@trails.test/PAT10/', 'Jo Rivers/jo@rivers.test/JO15/15', 'Mina Alvarez/mina@alvarez.test//']]],
   'the grid is what is sent, and a blank code stays blank for the server to fill');
 assert.match(out.impPreview, /SILO makes it/, 'and the preview says which codes SILO will make');
+assert.match(out.impTooMany, /^That is 54 reps with the 3 already here\. Do up to 50 at a time/, 'an oversized paste is refused, never silently cut to the cap');
+assert.equal(out.impAfterTooMany, 4, 'and the grid is left as it was');
 console.log('affiliate-studio.browser: all checks passed');
