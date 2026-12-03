@@ -11,6 +11,7 @@ import { generateKeyPair, SignJWT } from 'npm:jose@6.2.12';
 import { verifySchedulerIdentity, WORKFLOWS } from '../../supabase/functions/affiliate-payouts-scheduled/oidc.mjs';
 import { createScheduledPayoutsHandler } from '../../supabase/functions/affiliate-payouts-scheduled/handler.mjs';
 import { lastFriday, nextFriday } from '../../v2/affiliates/studio-core.js';
+import { runAffiliateAutopay } from '../affiliate-autopay.mjs';
 
 const keys = await generateKeyPair('RS256');
 const audience = 'https://synthetic.supabase.co/functions/v1/affiliate-payouts-scheduled';
@@ -66,15 +67,24 @@ function fakeDb({
       : name === 'affiliate_programs' ? programs
         : name === 'affiliate_payout_sends' ? sends
           : name === 'affiliate_payout_connections' ? (connection ? [connection] : []) : [];
+    // `gt` and `limit` are HONOURED, not just recorded: a cursor that the
+    // function sets and the fixture ignores would let a paging bug pass.
+    let after = null; let cap = null;
+    const page = () => {
+      let out = rows;
+      if (after !== null) out = out.filter((r) => r.id > after);
+      return cap === null ? out : out.slice(0, cap);
+    };
     const q = {
       _rows: rows,
       select() { return q; }, eq(...a) { calls.push(['eq', name, ...a]); return q; },
       is(...a) { calls.push(['is', name, ...a]); return q; },
       in(...a) { calls.push(['in', name, ...a]); return q; },
-      gt(...a) { calls.push(['gt', name, ...a]); return q; },
-      order() { return q; }, limit() { return q; }, update(patch) { calls.push(['update', name, patch]); return q; },
-      maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
-      then: (res, rej) => Promise.resolve({ data: rows, error: null }).then(res, rej),
+      gt(...a) { calls.push(['gt', name, ...a]); if (a[0] === 'id') after = a[1]; return q; },
+      order() { return q; }, limit(n) { cap = n; return q; },
+      update(patch) { calls.push(['update', name, patch]); return q; },
+      maybeSingle: async () => ({ data: page()[0] ?? null, error: null }),
+      then: (res, rej) => Promise.resolve({ data: page(), error: null }).then(res, rej),
     };
     return q;
   };
@@ -270,7 +280,7 @@ test('refresh re-reads open attempts and POSTS nothing', async () => {
     }],
   }, { fetchImpl });
   const body = await (await call({ phase: 'refresh' })).json();
-  assert.deepEqual(body, { phase: 'refresh', open: 1, checked: 1, changed: 1, failed: 0, stuck: 0 });
+  assert.deepEqual(body, { phase: 'refresh', done: true, open: 1, checked: 1, changed: 1, failed: 0, stuck: 0 });
   // A status check must never be the first submission of a payment.
   assert.deepEqual(posted, []);
   assert.ok(db.calls.some((c) => c[0] === 'rpc' && c[1] === 'affiliate_payout_send_record'));
@@ -310,7 +320,7 @@ test('an attempt made with a different PayPal app is counted as a failure, not r
     }],
   }, { fetchImpl });
   const body = await (await call({ phase: 'refresh' })).json();
-  assert.deepEqual(body, { phase: 'refresh', open: 1, checked: 0, changed: 0, failed: 1, stuck: 0 });
+  assert.deepEqual(body, { phase: 'refresh', done: true, open: 1, checked: 0, changed: 0, failed: 1, stuck: 0 });
 });
 
 test('refresh only reaches PayPal for workspaces that turned auto-pay on', async () => {
@@ -326,7 +336,7 @@ test('refresh only reaches PayPal for workspaces that turned auto-pay on', async
     }],
   }, { fetchImpl });
   const body = await (await call({ phase: 'refresh' })).json();
-  assert.deepEqual(body, { phase: 'refresh', open: 0, checked: 0, changed: 0, failed: 0, stuck: 0 });
+  assert.deepEqual(body, { phase: 'refresh', done: true, open: 0, checked: 0, changed: 0, failed: 0, stuck: 0 });
   // Not even a read of the attempts: a workspace that never asked for a
   // schedule gets no scheduled call to PayPal on its behalf.
   assert.ok(!db.calls.some((c) => c[0] === 'from' && c[1] === 'affiliate_payout_sends'));
@@ -368,6 +378,85 @@ test('an attempt a day old that never reached PayPal is reported stuck, not carr
   // Nothing can settle it by asking -- only a person or a Send may make that
   // first submission -- so it must turn the run red rather than ride along.
   assert.equal(body.stuck, 1);
+});
+
+test('refresh pages past the attempts it has already checked, so a newer one is never starved', async () => {
+  // Fifty-one open attempts. The first fifty are the kind that sit open for
+  // weeks (UNCLAIMED money waiting in PayPal); the fifty-first is newer and
+  // PayPal has since RETURNED it. A fixed window of the oldest fifty would
+  // re-read the first fifty every Friday and never ask about the returned
+  // one, while the run reported green.
+  const asked = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/v1/oauth2/token')) return Response.json({ access_token: 'tok' });
+    assert.equal(init?.method || 'GET', 'GET', 'a status check must never post');
+    const batch = String(url).split('/').pop();
+    asked.push(batch);
+    const n = batch.slice(1);
+    const returned = n === '51';
+    return Response.json({
+      batch_header: {
+        payout_batch_id: batch, batch_status: 'SUCCESS',
+        sender_batch_header: { sender_batch_id: `silo-${n}-1` },
+      },
+      items: [{
+        payout_item: { sender_item_id: `silo-${n}-1` },
+        transaction_status: returned ? 'RETURNED' : 'UNCLAIMED', payout_item_id: `I${n}`,
+      }],
+    });
+  };
+  const sends = Array.from({ length: 51 }, (_, i) => {
+    const n = i + 1;
+    return {
+      id: `55555555-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      payout_id: PAYOUT, company_entity_id: COMPANY,
+      request_id: `silo-${n}-1`, sender_batch_id: `silo-${n}-1`, provider_batch_id: `B${n}`,
+      amount_cents: 1000, currency: 'USD', payout_email: 'rep@example.test',
+      state: n === 51 ? 'sent' : 'unclaimed', environment: 'live', connection_fingerprint: 'fp',
+      created_at: new Date(Date.parse('2026-01-01T00:00:00Z') + n * 60000).toISOString(),
+    };
+  });
+  const { call } = build({ connection: LIVE_CONN, sends }, { fetchImpl });
+
+  const first = await (await call({ phase: 'refresh' })).json();
+  assert.equal(first.open, 50);
+  // A full page is never the last one: the cursor must be handed back.
+  assert.equal(first.done, false);
+  assert.equal(first.after, sends[49].id);
+
+  const second = await (await call({ phase: 'refresh', after: first.after })).json();
+  assert.equal(second.open, 1);
+  assert.equal(second.done, true);
+  assert.equal(second.after, undefined);
+  // The newer, returned attempt was actually asked about.
+  assert.ok(asked.includes('B51'), 'the attempt behind the first page must be reconciled');
+  assert.equal(second.changed, 1);
+});
+
+test('the runner walks the refresh cursor to the end and adds up what every page found', async () => {
+  // The driver's own loop. Without it the function could page perfectly and
+  // the run would still only ever read the first page.
+  const seen = [];
+  const pages = [
+    { phase: 'refresh', done: false, after: SEND, open: 50, checked: 50, changed: 0, failed: 0, stuck: 0 },
+    { phase: 'refresh', done: true, open: 2, checked: 1, changed: 1, failed: 1, stuck: 1 },
+  ];
+  const result = await runAffiliateAutopay({
+    url: 'https://synthetic.supabase.co',
+    getToken: async () => 'token',
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      seen.push(body);
+      if (body.phase !== 'refresh') return Response.json({ done: true });
+      return Response.json(pages.shift());
+    },
+  });
+  const refreshCalls = seen.filter((c) => c.phase === 'refresh');
+  assert.equal(refreshCalls.length, 2);
+  assert.equal(refreshCalls[0].after, undefined);
+  assert.equal(refreshCalls[1].after, SEND);
+  // Summed across pages, not taken from the last one.
+  assert.deepEqual(result.refresh, { open: 52, checked: 51, changed: 1, failed: 1, stuck: 1 });
 });
 
 test('the page and the database agree on which Friday a run is for', () => {

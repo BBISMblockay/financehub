@@ -12221,6 +12221,9 @@ select 'affiliate auto-pay' as check_name,
                         and tgname = 'affiliate_ledger_refuse_duplicate_adjustment_trg'
                         and tgenabled <> 'D')
       then 'BROKEN — nothing refuses a manual adjustment typed twice, which is the one way left to pay an affiliate twice'
+    when position('pg_advisory_xact_lock' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()')), '')) = 0
+      then 'BROKEN — the duplicate-adjustment check is not serialized, so two concurrent inserts can both pass it'
     when has_function_privilege('authenticated', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
          or has_function_privilege('anon', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
       then 'BROKEN — a browser session can execute the duplicate-adjustment trigger function directly'

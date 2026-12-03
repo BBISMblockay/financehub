@@ -8,7 +8,7 @@
 // Three phases in order, because each depends on the one before:
 //   build    one program per call -- approve what the rule allows
 //   send     one approved payout per call, until there are none left
-//   refresh  re-ask PayPal about every attempt still open
+//   refresh  re-ask PayPal about every attempt still open, a page at a time
 //
 // One program and one payout PER CALL, with the cursor here rather than in
 // the function: the money lock is an advisory transaction lock, so a single
@@ -116,7 +116,25 @@ export async function runAffiliateAutopay({ url, getToken = githubIdentityToken,
     after = body.payout_id;
   }
 
-  const refresh = await call({ phase: 'refresh' });
+  // Refresh, paged to the end. A fixed window of the oldest open attempts
+  // would re-read the same rows every week and never reach a newer one that
+  // PayPal has since returned, so the cursor is walked until the function
+  // says there is nothing behind it.
+  const refresh = { open: 0, checked: 0, changed: 0, failed: 0, stuck: 0 };
+  let openAfter = null;
+  for (let i = 0; i < 500; i += 1) {
+    const body = await call({ phase: 'refresh', ...(openAfter ? { after: openAfter } : {}) });
+    refresh.open += Number(body.open) || 0;
+    refresh.checked += Number(body.checked) || 0;
+    refresh.changed += Number(body.changed) || 0;
+    refresh.failed += Number(body.failed) || 0;
+    refresh.stuck += Number(body.stuck) || 0;
+    if (body.done !== false) break;
+    if (!uuid(body.after) || (openAfter && body.after <= openAfter)) {
+      throw new Error('Invalid auto-pay response');
+    }
+    openAfter = body.after;
+  }
 
   // Paid means PayPal said SUCCESS. `unclaimed` is NOT paid -- it is money
   // sitting in PayPal that comes back after thirty days -- so it is counted
@@ -135,10 +153,7 @@ export async function runAffiliateAutopay({ url, getToken = githubIdentityToken,
     unclaimed,
     unconfirmed,
     not_sent: notSent.length,
-    refresh: {
-      open: refresh.open ?? 0, checked: refresh.checked ?? 0,
-      changed: refresh.changed ?? 0, failed: refresh.failed ?? 0, stuck: refresh.stuck ?? 0,
-    },
+    refresh,
     results: sent,
   };
 }

@@ -246,16 +246,33 @@ export function createScheduledPayoutsHandler({
       .eq('payout_mode', 'auto_friday');
     if (inErr || !Array.isArray(optedIn)) return reply({ error_code: 'refresh_failed' }, 503);
     const companies = [...new Set(optedIn.map((r) => r.company_entity_id))];
-    if (!companies.length) return reply({ phase: 'refresh', open: 0, checked: 0, changed: 0, failed: 0, stuck: 0 });
+    if (!companies.length) return reply({ phase: 'refresh', done: true, open: 0, checked: 0, changed: 0, failed: 0, stuck: 0 });
 
-    const { data: open, error: openErr } = await service
+    // PAGED, by id, with the caller carrying the cursor -- the same shape as
+    // the two phases above. Ordering by id rather than by age is deliberate:
+    // a fixed window of the OLDEST open attempts never advances, so once 50
+    // unclaimed or persistently unknown attempts sit at the front, every run
+    // re-reads those same rows and a newer attempt that PayPal has since
+    // returned or refused is never asked about -- while the run still reports
+    // green. An arbitrary but stable order that the cursor walks to the end
+    // reaches every open attempt; being read oldest-first is worth nothing
+    // next to being read at all.
+    const PAGE = 50;
+    let oq = service
       .from('affiliate_payout_sends')
       .select('id, payout_id, company_entity_id, request_id, sender_batch_id, provider_batch_id, amount_cents, currency, payout_email, state, environment, connection_fingerprint, created_at')
       .in('company_entity_id', companies)
       .in('state', ['unknown', 'sent', 'unclaimed'])
-      .order('created_at', { ascending: true })
-      .limit(50);
+      .order('id', { ascending: true })
+      .limit(PAGE);
+    if (input.after) oq = oq.gt('id', input.after);
+    const { data: open, error: openErr } = await oq;
     if (openErr || !Array.isArray(open)) return reply({ error_code: 'refresh_failed' }, 503);
+    const last = open.length ? open[open.length - 1].id : null;
+    // A cursor that does not advance would loop this run forever.
+    if (open.length && (!uuid(last) || (input.after && last <= input.after))) {
+      return reply({ error_code: 'refresh_failed' }, 503);
+    }
 
     const byCompany = new Map();
     let checked = 0; let changed = 0; let failed = 0; let stuck = 0;
@@ -284,6 +301,13 @@ export function createScheduledPayoutsHandler({
         failed += 1;
       }
     }
-    return reply({ phase: 'refresh', open: open.length, checked, changed, failed, stuck });
+    return reply({
+      phase: 'refresh',
+      // A full page may not be the last one. Only an empty or short page
+      // proves there is nothing left behind the cursor.
+      done: open.length < PAGE,
+      ...(open.length === PAGE ? { after: last } : {}),
+      open: open.length, checked, changed, failed, stuck,
+    });
   };
 }

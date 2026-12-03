@@ -85,6 +85,18 @@ begin
     return new;
   end if;
 
+  -- Serialize before looking. Without this the check below is a
+  -- read-then-write race: two tabs, or a retry overlapping the request it is
+  -- retrying, each run this SELECT before the other's row is visible, both
+  -- see nothing, and the same manual amount lands in the payout ledger twice.
+  -- The lock is keyed on the affiliate inside the company and taken ONLY for
+  -- manual adjustments, so accruals and refund adjustments -- the high-volume
+  -- paths -- never contend. It is a transaction lock: it is held until the
+  -- insert commits, which is exactly the window the check needs, and released
+  -- without anybody remembering to.
+  perform pg_advisory_xact_lock(hashtextextended(
+    'affiliate_adjustment:' || new.company_entity_id::text || ':' || new.affiliate_id::text, 0));
+
   -- Same person, same money, same stated reason, inside a week. Memo is
   -- compared case- and whitespace-insensitively so that re-typing the same
   -- sentence is still caught; a DIFFERENT memo is always allowed through,
@@ -122,7 +134,7 @@ revoke execute on function public.affiliate_ledger_refuse_duplicate_adjustment()
   from public, anon, authenticated;
 
 comment on function public.affiliate_ledger_refuse_duplicate_adjustment() is
-  'Refuses a manual_adjustment identical to one from the last 7 days (same affiliate, currency, amount and memo). Accruals and refund adjustments are untouched -- those are delta-computed and cannot repeat. Changing the memo is the deliberate-repeat escape, and leaves the reason on the record.';
+  'Refuses a manual_adjustment identical to one from the last 7 days (same affiliate, currency, amount and memo), serialized per affiliate with a transaction advisory lock so two concurrent inserts cannot both pass the check. Accruals and refund adjustments are untouched -- those are delta-computed and cannot repeat. Changing the memo is the deliberate-repeat escape, and leaves the reason on the record.';
 
 -- ---------------------------------------------------------------------------
 -- 3. The run log -- a Friday that paid nobody is still a Friday that ran

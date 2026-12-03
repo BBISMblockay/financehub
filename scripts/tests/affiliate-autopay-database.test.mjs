@@ -22,6 +22,9 @@
 //      each outcome is distinguishable on the run row
 //   F  a repeated manual adjustment is refused inside 7 days; a different
 //      memo, a different amount and an accrual are not
+//   F2 the check is serialized per affiliate for the length of the insert,
+//      so two concurrent inserts cannot both pass it, and an accrual takes
+//      no lock at all
 //   G  the _for work functions are service-role only, and the public
 //      wrappers keep their own gates
 //   H  the production verify_v2_schema.sql predicates for all of this read
@@ -34,6 +37,7 @@
 //   AUTOPAY_DB_MUTATION=nobound      the three-day catch-up bound is removed
 //   AUTOPAY_DB_MUTATION=activeonly   paused affiliates are left unpaid
 //   AUTOPAY_DB_MUTATION=noceiling    the ceiling is ignored and all approved
+//   AUTOPAY_DB_MUTATION=nolock       the duplicate check is no longer serialized
 //   AUTOPAY_DB_MUTATION=nodup        the duplicate-adjustment guard is dropped
 //   AUTOPAY_DB_MUTATION=opengate     the work functions are granted to clients
 
@@ -183,6 +187,12 @@ switch (MUT) {
   case 'classcode':
     mutate("      using errcode = '55002';", "      using errcode = '55000';");
     mutate("        when sqlstate '55002' then", "        when sqlstate '55000' then");
+    break;
+  case 'nolock':
+    // The check is left exactly as it was, minus the serialization: the
+    // window between its SELECT and the INSERT is reopened.
+    mutate(`  perform pg_advisory_xact_lock(hashtextextended(
+    'affiliate_adjustment:' || new.company_entity_id::text || ':' || new.affiliate_id::text, 0));`, '');
     break;
   case 'nodup':
     mutate('create trigger affiliate_ledger_refuse_duplicate_adjustment_trg', 'create trigger unused_affiliate_ledger_refuse_duplicate_adjustment_trg');
@@ -341,6 +351,43 @@ await test('F: the same manual adjustment twice is refused; a different memo, am
   await earn(aff, 5000, { day: '2026-09-02' });
   await earn(aff, 5000, { day: '2026-09-02' });
   assert.equal((await q(`select count(*)::int n from public.affiliate_commission_ledger where affiliate_id = '${aff}'`))[0].n, 5);
+});
+
+await test("F2: the duplicate check holds a lock for the affiliate until the insert commits, and takes none for an accrual", async () => {
+  // PGlite is a single backend, so the race itself cannot be RUN here: two
+  // sessions do not exist. What is asserted instead is the mechanism that
+  // decides it -- that the insert is serialized on the affiliate before the
+  // check reads, and stays serialized until it commits. Without the lock,
+  // check-then-insert is a read-then-write race and two concurrent tabs both
+  // pass it, which is how the same manual amount enters the payout ledger
+  // twice.
+  const aff = await affiliate();
+  const held = async () => (await q(`
+    with k as (select hashtextextended('affiliate_adjustment:${CO}:${aff}', 0) as key)
+    select count(*)::int n
+      from pg_locks l, k
+     where l.locktype = 'advisory'
+       and (l.classid::bigint::numeric * 4294967296 + l.objid::bigint::numeric)
+           = case when k.key < 0 then k.key::numeric + 18446744073709551616 else k.key::numeric end`))[0].n;
+
+  assert.equal(await held(), 0, 'nothing is locked before the insert');
+  await db.exec('begin');
+  await db.exec(`insert into public.affiliate_commission_ledger
+    (company_entity_id, program_id, affiliate_id, kind, source, amount_cents, currency, memo)
+    values ('${CO}', '${PROG}', '${aff}', 'manual_adjustment', 'manual', 7700, 'USD', 'Lock check')`);
+  assert.equal(await held(), 1, 'the affiliate is locked for the rest of the transaction');
+  await db.exec('rollback');
+  // A transaction lock needs nobody to remember to release it.
+  assert.equal(await held(), 0, 'the lock goes with the transaction');
+
+  // And it is taken ONLY for a manual adjustment: accruals are the
+  // high-volume path and must not queue behind one another.
+  await db.exec('begin');
+  await db.exec(`insert into public.affiliate_commission_ledger
+    (company_entity_id, program_id, affiliate_id, kind, source, amount_cents, currency, memo)
+    values ('${CO}', '${PROG}', '${aff}', 'accrual', 'resolver', 100, 'USD', 'An order')`);
+  assert.equal(await held(), 0, 'an accrual takes no lock');
+  await db.exec('rollback');
 });
 
 await test('G: the work functions are service-role only, and the public wrappers keep their gates', async () => {

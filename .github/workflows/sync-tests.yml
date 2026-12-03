@@ -3206,7 +3206,7 @@ jobs:
       - name: The auto-pay guards, removed, must break it
         run: |
           set -u
-          for m in nocheck noclaim nobound activeonly noceiling classcode nodup opengate; do
+          for m in nocheck noclaim nobound activeonly noceiling classcode nolock nodup opengate; do
             if AUTOPAY_DB_MUTATION="$m" node scripts/tests/affiliate-autopay-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
