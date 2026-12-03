@@ -137,7 +137,7 @@ export function codeWindow(code, tz, sched = {}) {
  * Blake 2026-11-17, a one-use code emailed only to the affiliate stands in
  * for a customer lock.
  */
-export function discountInput(code, tz) {
+export function discountInput(code, tz, sched = {}) {
   const pct = Number(code.discount_percent);
   if (!(pct > 0 && pct <= 100)) throw new Error('This code has no percent off to give.');
   const text = String(code.code || '').trim();
@@ -145,7 +145,7 @@ export function discountInput(code, tz) {
   return {
     title: `${SILO_TITLE}${String(code.affiliate || text).slice(0, 200)}`,
     code: text,
-    ...codeWindow(code, tz),
+    ...codeWindow(code, tz, sched),
     customerSelection: { all: true },
     customerGets: {
       value: { percentage: Math.round(pct * 100) / 10000 },
@@ -250,7 +250,7 @@ export async function canMakeCodes(conn, fetchImpl = fetch) {
  * again after a TAKEN refusal, for the race where it appeared in between.
  * Any other discount with the same text throws 'taken'.
  */
-export async function makeCode(conn, code, tz, fetchImpl = fetch) {
+export async function makeCode(conn, code, tz, fetchImpl = fetch, sched = {}) {
   const call = (query, variables) => adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query, variables, fetchImpl });
   const text = String(code.code).trim();
   const find = async () => {
@@ -262,7 +262,7 @@ export async function makeCode(conn, code, tz, fetchImpl = fetch) {
   };
   const existing = await find();
   if (existing) return { id: existing, adopted: true };
-  const data = await call(CREATE_M, { basicCodeDiscount: discountInput(code, tz) });
+  const data = await call(CREATE_M, { basicCodeDiscount: discountInput(code, tz, sched) });
   const out = data?.discountCodeBasicCreate;
   const errs = out?.userErrors || [];
   if (out?.codeDiscountNode?.id && !errs.length) return { id: out.codeDiscountNode.id, adopted: false };

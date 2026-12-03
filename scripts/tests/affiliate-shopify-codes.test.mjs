@@ -117,6 +117,12 @@ const muts = {
   scresumenosched: ['handler.mjs', "fetchImpl, { pause_on: sched.pause_on, today: localDay(now(), tz) }), reason: null, leftOn: false };", 'fetchImpl, {}), reason: null, leftOn: false };'],
   scpressnosched: ['handler.mjs', "          const r = await setCodeActive(company, c, on, caches, scheds.get(c.affiliate_id) || {});", '          const r = await setCodeActive(company, c, on, caches, {});'],
   scschednocarry: ['handler.mjs', "        const r = await setCodeActive(a.company_entity_id, c, on, caches, { pause_on: pauseDue ? null : a.pause_on, resume_on: resumeDue ? null : a.resume_on });", '        const r = await setCodeActive(a.company_entity_id, c, on, caches, {});'],
+  // Review cycle 1 of #1483: a new code made without its affiliate's schedule,
+  // so it is born live and usable through a blackout already saved; and a
+  // schedule read that failed, taken as "nobody has one", which lets a Resume
+  // erase a pause day already armed in the store.
+  scnewcodenosched: ['handler.mjs', 'tzOf(co), fetchImpl, schedOf(co)); }\n        catch (e) {', 'tzOf(co), fetchImpl); }\n        catch (e) {'],
+  scschedreaderr: ['handler.mjs', "      .select('id, pause_on, resume_on').eq('company_entity_id', co).in('id', ids);\n    if (error) throw new Error(error.message);", "      .select('id, pause_on, resume_on').eq('company_entity_id', co).in('id', ids);"],
   // A code SILO picked itself is left waiting instead of taking the next free text.
   scnorename: ['handler.mjs', "if (e?.kind !== 'taken' || c.created_by) throw e;", 'throw e;'],
 };
@@ -251,7 +257,7 @@ const CO = '3f000000-0000-4000-8000-000000000001';
 const OTHER = '3f000000-0000-4000-8000-0000000000ff';
 const PROG = '3f000000-0000-4000-8000-000000000002';
 const CODE = '3f000000-0000-4000-8000-000000000009';
-function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false, affiliates = null } = {}) {
+function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false, affiliates = null, affSched = {}, schedError = false } = {}) {
   const log = [];
   return {
     log,
@@ -309,13 +315,15 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
             const dateOk = (col) => (`${col}__is` in f ? row[col] == null : !(col in f) || row[col] === f[col]);
             data = row && (!f.status || row.status === f.status) && dateOk('pause_on') && dateOk('resume_on') ? [{ id: row.id }] : [];
             if (data.length) Object.assign(row, payload);
+          } else if (table === 'affiliates' && op === 'select' && f.id?.in && schedError) {
+            res({ data: null, error: { message: 'affiliates unavailable' } }); return;
           } else if (table === 'affiliates' && f.id?.in) {
             // Several affiliates at once (schedFor, and arming a schedule):
             // PostgREST answers with an ARRAY, never the single row below.
             const rows = affiliates || [{ id: 'aff', program_id: PROG, display_name: 'Pat', status: affiliateStatus, pause_on: null, resume_on: null }];
             data = rows.filter((a) => f.id.in.includes(a.id) && (!f.company_entity_id || (a.company_entity_id || CO) === f.company_entity_id))
               .map((r) => (f.__cols ? Object.fromEntries(f.__cols.map((k) => [k, r[k]])) : { ...r }));
-          } else if (table === 'affiliates') data = { id: 'aff', program_id: PROG, display_name: 'Pat', contact_email: 'pat@example.test', status: affiliateStatus };
+          } else if (table === 'affiliates') data = { id: 'aff', program_id: PROG, display_name: 'Pat', contact_email: 'pat@example.test', status: affiliateStatus, pause_on: null, resume_on: null, ...affSched };
           if (table === 'entities') data = { title: 'Brandco' };
           if (table === 'affiliate_commission_ledger') data = ledger.filter((r) => r.kind === f.kind && r.created_at > f.created_at__gt);
           if (table === 'affiliate_notifications' && op === 'select') data = sentEarnings.filter((n) => n.affiliate_id === f.affiliate_id);
@@ -1067,6 +1075,26 @@ await test('arming: only this manager\'s programs, never an ended affiliate, and
   assert.equal((await mk(fakeService({ codes: [] }), fakeShopify())(arm(Array.from({ length: 26 }, (_, i) => `3f000000-0000-4000-8000-0000000${String(i).padStart(5, '0')}`)))).status, 400);
   out = await (await mk(fakeService({ codes: [], affiliates: [] }), fakeShopify(), { now: DUE })(arm([A2]))).json();
   assert.deepEqual(out.results.map((r) => r.status), ['not_found']);
+});
+
+await test('a code minted after a blackout was saved is made WITH that blackout in its window, not born live', async () => {
+  const svc = fakeService({ codes: [pending({ ends_on: '2026-12-31' })], affSched: { pause_on: '2026-12-10', resume_on: '2026-12-20' } });
+  const shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['created']);
+  const made = shop.calls.find((c) => c.op === 'create').vars.basicCodeDiscount;
+  assert.equal(made.endsAt, '2026-12-10T07:59:59.000Z', 'it stops when the blackout starts, without waiting for a run');
+  assert.equal(made.startsAt, '2026-11-17T08:00:00.000Z');
+});
+
+await test('a schedule that could not be READ stops the press, rather than acting as though nobody had one', async () => {
+  const svc = fakeService({ codes: [codeOf(A1, { id: CODE, shopify_paused_at: '2026-12-01T00:00:00Z' })], schedError: true });
+  const shop = fakeShopify();
+  const res = await mk(svc, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }));
+  assert.equal(res.status, 500);
+  assert.ok(!shop.calls.some((c) => ['window', 'activate', 'end'].includes(c.op)),
+    'nothing reaches the store: a resume on an empty schedule would have erased a pause day already armed there');
+  assert.ok(!svc.log.some((x) => x.table === 'affiliate_codes' && x.op === 'update'), 'and nothing is recorded as done');
 });
 
 console.log(`\naffiliate-shopify-codes: ${passed} passed`);

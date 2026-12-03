@@ -338,12 +338,22 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     return { ...(r.leftOn ? { shopify_paused_at: null } : {}), shopify_pause_error: r.reason || r.status };
   }
 
-  /** The pause_on / resume_on of each of these affiliates, by id. */
+  /**
+   * The pause_on / resume_on of each of these affiliates, by id.
+   *
+   * THROWS if the read fails, rather than answering "nobody has a schedule"
+   * (review cycle 1 of #1483). An empty answer is indistinguishable from a
+   * real one, and the caller acts on it: a transient failure here would have
+   * let a Resume write the code's own end date back and erase a pause day
+   * already armed in the store, while reporting 'resumed'. Nothing reaches
+   * Shopify unless the schedule behind the decision was actually read.
+   */
   async function schedFor(co, ids) {
     const by = new Map();
     if (!ids.length) return by;
-    const { data } = await service.from('affiliates')
+    const { data, error } = await service.from('affiliates')
       .select('id, pause_on, resume_on').eq('company_entity_id', co).in('id', ids);
+    if (error) throw new Error(error.message);
     for (const a of data || []) by.set(a.id, { pause_on: a.pause_on, resume_on: a.resume_on });
     return by;
   }
@@ -634,9 +644,14 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const { conn } = st;
         const tzs = caches.tzs;
         const tzOf = (c2) => tzs.get(c2) || 'UTC';
-        const { data: a } = await service.from('affiliates').select('display_name, status').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
+        // The affiliate's SCHEDULE comes with their name: a code minted after
+        // a blackout was already saved is made with that blackout in its
+        // window, instead of being born live and waiting for the run to
+        // notice (review cycle 1 of #1483).
+        const { data: a } = await service.from('affiliates').select('display_name, status, pause_on, resume_on').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
+        const schedOf = (c2) => ({ pause_on: a?.pause_on, resume_on: a?.resume_on, today: localDay(now(), tzOf(c2)) });
         let made;
-        try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzOf(co), fetchImpl); }
+        try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzOf(co), fetchImpl, schedOf(co)); }
         catch (e) {
           // A code SILO picked by itself on joining (created_by null) has not
           // been shown to anyone yet: take the next free text and try again.
@@ -651,7 +666,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
               .eq('id', c.id).eq('company_entity_id', co).eq('status', 'pending').select('id');
             if (rErr || !re?.length) continue;
             c.code = text; out.code = text;
-            try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzOf(co), fetchImpl); }
+            try { made = await makeCode(conn, { ...c, affiliate: a?.display_name, code: text }, tzOf(co), fetchImpl, schedOf(co)); }
             catch (e2) { if (e2?.kind !== 'taken') throw e2; }
           }
           if (!made) throw e;

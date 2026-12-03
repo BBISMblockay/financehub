@@ -324,16 +324,57 @@ async function makeInShopify(ids) {
 // sharpness, never the schedule. That is said plainly rather than hidden.
 async function armSchedules(ids) {
   ids = (ids || []).filter(Boolean);
-  if (!ids.length) return '';
+  if (!ids.length) return { why: '', failed: [] };
   let results = [];
   try {
     for (const part of chunk(ids, 25)) results = results.concat((await invoke('affiliate-invite', { action: 'arm_shopify_code_schedules', affiliate_ids: part }))?.results || []);
-  } catch (e) { return `Shopify was not told the dates (${e.message}), so the two-hourly run applies the day instead.`; }
+  } catch (e) { return { why: e.message, failed: ids }; }
   // 'manual' is a code the brand made itself: theirs to date, nothing owed.
-  const bad = [];
-  for (const r of results) for (const c of (r.codes || [])) if (!['armed', 'paused', 'manual'].includes(c.status)) bad.push(c);
-  if (!bad.length) return '';
-  return `Shopify did not take the dates for ${num(bad.length)} code(s): ${bad[0].reason || bad[0].status}. The two-hourly run applies the day instead.`;
+  // 'ended', 'not_yours' and 'not_found' are affiliates with nothing to arm.
+  const failed = [];
+  let why = '';
+  const add = (id, reason) => { if (!failed.includes(id)) failed.push(id); why = why || reason; };
+  for (const r of results) {
+    if (r.status === 'codes_unread') { add(r.affiliate_id, r.reason || r.status); continue; }
+    for (const c of (r.codes || [])) if (!['armed', 'paused', 'manual'].includes(c.status)) add(r.affiliate_id, c.reason || c.status);
+  }
+  // An affiliate the function never answered for is not assumed done.
+  const answered = new Set(results.map((r) => r.affiliate_id));
+  for (const id of ids) if (!answered.has(id)) add(id, 'no answer from Shopify for one of them');
+  return { why, failed };
+}
+
+/**
+ * The days are saved, then written into Shopify. When that write fails, what
+ * happens next depends on what the store was already holding (review cycle 1
+ * of #1483):
+ *
+ * - Nothing armed before, new days saved: the store holds nothing wrong and
+ *   the two-hourly run applies the days on the day. Keep the save.
+ * - Something armed before, and this cancels or MOVES it: the store still
+ *   holds the old cutoff, and the run only ever visits affiliates with a date
+ *   set -- so a cancellation it could not write is a code that still dies on
+ *   a day nobody can see any more. The days go back exactly as they were, so
+ *   SILO and the store agree again, and this is reported as NOT done.
+ */
+async function saveSchedule(ids, patch, prev) {
+  await updateRows('affiliates', { ...patch, changed_by: me.id }, { id: ids });
+  const { why, failed } = await armSchedules(ids);
+  if (!failed.length) return '';
+  const back = prev.filter((x) => failed.includes(x.id) && (x.pause_on || x.resume_on));
+  if (!back.length) return `Shopify was not told the dates (${why}), so the two-hourly run applies the day instead.`;
+  const groups = new Map();
+  for (const x of back) {
+    const k = `${x.pause_on}|${x.resume_on}`;
+    if (!groups.has(k)) groups.set(k, { pause_on: x.pause_on, resume_on: x.resume_on, ids: [] });
+    groups.get(k).ids.push(x.id);
+  }
+  try {
+    for (const g of groups.values()) await updateRows('affiliates', { pause_on: g.pause_on, resume_on: g.resume_on, changed_by: me.id }, { id: g.ids });
+  } catch (e) {
+    return `Shopify would not take the change (${why}), and SILO could not put the old schedule back either (${e.message}). Check the schedule.`;
+  }
+  return `Shopify would not take the change (${why}), so ${back.length === 1 ? 'that schedule is' : `${num(back.length)} schedules are`} still exactly as before. Try again.`;
 }
 // Pausing an affiliate switches their code off at checkout too, and resuming
 // puts it back with the window SILO holds (Blake 2026-12-02: "would need bulk
@@ -3702,6 +3743,12 @@ function affRowActions(a) {
 // day; the two-hourly run is what catches SILO's own status up. Until then the
 // row says it is coming, because a date nobody can see is a date nobody
 // trusts.
+// The days each of these affiliates has set right now, as the page last read
+// them -- which is what Shopify was armed from.
+const schedNow = (ids) => ids.map((id) => {
+  const a = S.d.affById?.[id] || {};
+  return { id, pause_on: a.pause_on || null, resume_on: a.resume_on || null };
+});
 function affSchedLine(a) {
   // Ended is the end: a date left on an ended row is inert, and reading
   // "ended \u00b7 pauses Dec 20" would say otherwise.
@@ -5855,13 +5902,15 @@ const A = {
     if (pause && pause < t) throw new Error('Pick today or a later day to pause on.');
     if (resume && resume < t) throw new Error('Pick today or a later day to resume on.');
     if (pause && resume && resume <= pause) throw new Error('The resume day has to be after the pause day.');
-    await updateRows('affiliates', { pause_on: pause, resume_on: resume, changed_by: me.id }, { id: ids });
+    // What is armed in the store right now, before anything is written: a
+    // change the store will not take has to be able to go back (saveSchedule).
+    const prev = schedNow(ids);
     S.affSched = null;
     S.affSel.clear();
     // The days are saved; now the store, so the day itself is exact. Emptying
     // both boxes is how a schedule is cancelled, and that has to reach Shopify
     // too -- a pause already written there would otherwise still happen.
-    const armed = await armSchedules(ids);
+    const armed = await saveSchedule(ids, { pause_on: pause, resume_on: resume }, prev);
     const who = ids.length === 1 ? 'Scheduled' : `Scheduled for ${num(ids.length)} affiliates`;
     if (!pause && !resume) return `${ids.length === 1 ? 'Schedule' : `Schedule for ${num(ids.length)} affiliates`} cancelled.${armed ? ` ${armed}` : ''}`;
     return `${who}: ${[pause ? `pause ${fmtDate(pause)}` : '', resume ? `resume ${fmtDate(resume)}` : ''].filter(Boolean).join(', ')}.${armed ? ` ${armed}` : ''}`;
@@ -5869,10 +5918,10 @@ const A = {
   'aff-schedule-clear': async () => {
     const ids = S.affSched?.ids || [];
     if (!ids.length) throw new Error('Nobody is selected.');
-    await updateRows('affiliates', { pause_on: null, resume_on: null, changed_by: me.id }, { id: ids });
+    const prev = schedNow(ids);
     S.affSched = null;
     S.affSel.clear();
-    const armed = await armSchedules(ids);
+    const armed = await saveSchedule(ids, { pause_on: null, resume_on: null }, prev);
     const said = ids.length === 1 ? 'Schedule cancelled.' : `Schedule cancelled for ${num(ids.length)} affiliates.`;
     return armed ? `${said} ${armed}` : said;
   },
