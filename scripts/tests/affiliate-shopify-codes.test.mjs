@@ -35,7 +35,7 @@ const muts = {
   // A code is made in a store the program's links do not open.
   scwrongstore: ['handler.mjs', 'if (!storeMatches(progs.get(programId), conn)) {', 'if (false) {'],
   // End dates are inclusive of the whole last day.
-  scendday: ['shopify-codes.mjs', 'dayStartIso(nextDay(code.ends_on), tz)) - 1000', 'dayStartIso(code.ends_on, tz)) - 1000'],
+  scendday: ['shopify-codes.mjs', 'code.ends_on ? secondBefore(nextDay(code.ends_on)) : null', 'code.ends_on ? secondBefore(code.ends_on) : null'],
   // Any discount with the same text is adopted, a store promo included.
   scadoptany: ['shopify-codes.mjs', "if (d.__typename === 'DiscountCodeBasic' && String(d.title || '').startsWith(SILO_TITLE)) return node.id;", 'return node.id;'],
   // Seeding: any near match counts as the product; the claim is marked whatever its state; every sweep page makes seeds.
@@ -81,6 +81,42 @@ const muts = {
   scschedcodeslate: ['handler.mjs', "        if (cErr) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason:", "        if (false) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason:"],
   scscheddateguard: ['handler.mjs', "      upd = a.pause_on ? upd.eq('pause_on', a.pause_on) : upd.is('pause_on', null);\n", ''],
   scschedanyaff: ['handler.mjs', ".eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');", ".eq('company_entity_id', a.company_entity_id).eq('status', 'active');"],
+  // The dates ARE the switch (Blake 2026-12-03): a pause day ignored, so
+  // nothing is armed and the run is back to being the only thing that acts; a
+  // day already gone armed as though it were ahead; a blackout extending a
+  // code past its own end day; and a resume day pulling a code's start EARLIER
+  // than the day the brand gave it.
+  scwindownosched: ['shopify-codes.mjs', '  if (pauseOn && pauseOn > today) {', '  if (false) {'],
+  scwindowpastday: ['shopify-codes.mjs', '  if (pauseOn && pauseOn > today) {', '  if (pauseOn) {'],
+  scwindowextend: ['shopify-codes.mjs', 'endsAt: endsAt && endsAt < stop ? endsAt : stop', 'endsAt: stop'],
+  scwindowresumeearly: ['shopify-codes.mjs', 'startsAt: startsAt > back ? startsAt : back', 'startsAt: back'],
+  // Arming: a cancelled blackout left armed, so the code comes back anyway; a
+  // refusal reported as armed; any company's affiliates; an ended affiliate's
+  // dates written back into a store; a program this manager was not given;
+  // the cap dropped; and the zone guess that would put the dates hours out.
+  scarmrevive: ['handler.mjs', '      if (c.shopify_paused_at && !ahead) return { status: await pauseCode(', '      if (false) return { status: await pauseCode('],
+  scarmfailok: ['handler.mjs', "            const ok = r.status === 'armed' || r.status === 'paused';", '            const ok = true;'],
+  scarmanyco: ['handler.mjs', "'id, program_id, display_name, status, pause_on, resume_on')\n          .eq('company_entity_id', company).in('id', ids);", "'id, program_id, display_name, status, pause_on, resume_on')\n          .in('id', ids);"],
+  scarmended: ['handler.mjs', "          if (a.status === 'terminated') { results.push({ ...out, status: 'ended' }); continue; }", '          if (false) { continue; }'],
+  scarmscope: ['handler.mjs', '          if (!await allowProgram(a.program_id)) {', '          if (false) {'],
+  scarmcut: ['handler.mjs', "        if (ids.length > 25) return reply({ error: 'At most 25 affiliates at a time.' }, 400);", ''],
+  scarmtzguess: ['handler.mjs', "      if (!tz) return { status: 'failed', reason: 'This company\\'s timezone could not be read, so the dates were not set in Shopify. Save the schedule again.' };", "      if (!tz) { /* on */ }"],
+  // A zone that could not be read, cached as UTC by the store lookup -- which
+  // is what silently defeated every later guard against guessing it.
+  sctzcacheutc: ['handler.mjs', '      if (tz) tzs.set(co, tz);', "      tzs.set(co, tz || 'UTC');"],
+  // A pause no longer arms the resume day with it, and a resume no longer
+  // knows about a pause still to come, so each wipes the other's day out.
+  // A day on the row beating a press that is happening NOW: the pause leaves
+  // the code live until its own pause day, and the resume leaves it off until
+  // its own resume day.
+  scpausekeepsownday: ['handler.mjs', "codeWindow(c, tz, { resume_on: sched.resume_on, today: localDay(now(), tz) })", 'codeWindow(c, tz, { ...sched, today: localDay(now(), tz) })'],
+  // The pause rides on the window write alone, with no deactivate behind it.
+  scpausewindowonly: ['handler.mjs', '        const off = await pauseCode(st.conn, c.shopify_discount_id, fetchImpl);', "        const off = 'paused';"],
+  scresumekeepsownday: ['handler.mjs', "fetchImpl, { pause_on: sched.pause_on, today: localDay(now(), tz) })", 'fetchImpl, { ...sched, today: localDay(now(), tz) })'],
+  scpausenoarm: ['handler.mjs', "        const ahead = off === 'paused' && tz && sched.resume_on && String(sched.resume_on) > localDay(now(), tz);", '        const ahead = false;'],
+  scresumenosched: ['handler.mjs', "fetchImpl, { pause_on: sched.pause_on, today: localDay(now(), tz) }), reason: null, leftOn: false };", 'fetchImpl, {}), reason: null, leftOn: false };'],
+  scpressnosched: ['handler.mjs', "          const r = await setCodeActive(company, c, on, caches, scheds.get(c.affiliate_id) || {});", '          const r = await setCodeActive(company, c, on, caches, {});'],
+  scschednocarry: ['handler.mjs', "        const r = await setCodeActive(a.company_entity_id, c, on, caches, { pause_on: pauseDue ? null : a.pause_on, resume_on: resumeDue ? null : a.resume_on });", '        const r = await setCodeActive(a.company_entity_id, c, on, caches, {});'],
   // A code SILO picked itself is left waiting instead of taking the next free text.
   scnorename: ['handler.mjs', "if (e?.kind !== 'taken' || c.created_by) throw e;", 'throw e;'],
 };
@@ -215,7 +251,7 @@ const CO = '3f000000-0000-4000-8000-000000000001';
 const OTHER = '3f000000-0000-4000-8000-0000000000ff';
 const PROG = '3f000000-0000-4000-8000-000000000002';
 const CODE = '3f000000-0000-4000-8000-000000000009';
-function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false } = {}) {
+function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false, affiliates = null } = {}) {
   const log = [];
   return {
     log,
@@ -273,6 +309,12 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
             const dateOk = (col) => (`${col}__is` in f ? row[col] == null : !(col in f) || row[col] === f[col]);
             data = row && (!f.status || row.status === f.status) && dateOk('pause_on') && dateOk('resume_on') ? [{ id: row.id }] : [];
             if (data.length) Object.assign(row, payload);
+          } else if (table === 'affiliates' && f.id?.in) {
+            // Several affiliates at once (schedFor, and arming a schedule):
+            // PostgREST answers with an ARRAY, never the single row below.
+            const rows = affiliates || [{ id: 'aff', program_id: PROG, display_name: 'Pat', status: affiliateStatus, pause_on: null, resume_on: null }];
+            data = rows.filter((a) => f.id.in.includes(a.id) && (!f.company_entity_id || (a.company_entity_id || CO) === f.company_entity_id))
+              .map((r) => (f.__cols ? Object.fromEntries(f.__cols.map((k) => [k, r[k]])) : { ...r }));
           } else if (table === 'affiliates') data = { id: 'aff', program_id: PROG, display_name: 'Pat', contact_email: 'pat@example.test', status: affiliateStatus };
           if (table === 'entities') data = { title: 'Brandco' };
           if (table === 'affiliate_commission_ledger') data = ledger.filter((r) => r.kind === f.kind && r.created_at > f.created_at__gt);
@@ -867,6 +909,164 @@ await test('scheduled: a date moved between the read and the write wins, and the
   assert.equal(schedule[0].pause_on, '2027-03-01', 'the day the manager just picked is still there');
   assert.equal(schedule[0].status, 'active', 'and they were not paused on the old one');
   assert.equal(shop.calls.length, 0);
+});
+
+// ── The dates ARE the switch ───────────────────────────────────────────────
+// Blake 2026-12-03: "what if the code wasn't working when scheduled for that
+// day". A discount is live or not by its window, so the day is written into
+// the store ahead of time and Shopify switches the code at midnight itself.
+const TZ = 'America/Los_Angeles';
+
+await test('the window: a pause day still to come ends the code the second before it; once the blackout has begun the resume day becomes its start', () => {
+  const code = { starts_on: '2026-11-17', ends_on: '2026-12-31' };
+  const plain = L.codeWindow(code, TZ);
+  assert.equal(plain.startsAt, '2026-11-17T08:00:00.000Z');
+  assert.equal(plain.endsAt, '2027-01-01T07:59:59.000Z');
+  assert.deepEqual(L.codeWindow(code, TZ, { pause_on: '2026-12-10', resume_on: '2026-12-12' }), plain,
+    'no day to compare against: nothing is shifted, which is what a brand-new code gets');
+  // Live, with a pause to come: Shopify ends it at midnight on that day.
+  const armed = L.codeWindow(code, TZ, { today: '2026-12-05', pause_on: '2026-12-10', resume_on: '2026-12-12' });
+  assert.equal(armed.startsAt, plain.startsAt);
+  assert.equal(armed.endsAt, '2026-12-10T07:59:59.000Z', 'the last second of Dec 9 in Los Angeles');
+  assert.equal(L.codeWindow({ ...code, ends_on: '2026-12-07' }, TZ, { today: '2026-12-05', pause_on: '2026-12-10' }).endsAt,
+    '2026-12-08T07:59:59.000Z', 'its own end day comes first: a blackout never extends a code');
+  // In the blackout, with a resume to come: Shopify starts it at midnight.
+  const back = L.codeWindow(code, TZ, { today: '2026-12-10', pause_on: '2026-12-10', resume_on: '2026-12-12' });
+  assert.equal(back.startsAt, '2026-12-12T08:00:00.000Z');
+  assert.equal(back.endsAt, plain.endsAt);
+  assert.equal(L.codeWindow({ ...code, starts_on: '2026-12-20' }, TZ, { today: '2026-12-10', resume_on: '2026-12-12' }).startsAt,
+    '2026-12-20T08:00:00.000Z', 'a code that has not begun yet keeps its own later start');
+  assert.deepEqual(L.codeWindow(code, TZ, { today: '2026-12-20', pause_on: '2026-12-10', resume_on: '2026-12-12' }), plain,
+    'both days gone: its own window, untouched');
+});
+
+const arm = (ids) => post({ action: 'arm_shopify_code_schedules', affiliate_ids: ids });
+
+await test('scheduled: saving the days writes them into Shopify at once, so the pause day falls at midnight and no run has to be on time', async () => {
+  const svc = fakeService({ codes: [codeOf(A1)], affiliates: [aff(A1, { pause_on: '2026-12-10', resume_on: '2026-12-12' })] });
+  const shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: DUE })(arm([A1]))).json();
+  assert.deepEqual(out.results.map((r) => [r.affiliate_id, r.status]), [[A1, 'armed']]);
+  assert.deepEqual(out.results[0].codes.map((c) => c.status), ['armed']);
+  const win = shop.calls.find((c) => c.op === 'window');
+  assert.equal(win.vars.id, 'gid://shopify/DiscountCodeNode/91');
+  assert.equal(win.vars.basicCodeDiscount.endsAt, '2026-12-10T07:59:59.000Z', 'the store itself stops the code at midnight on the 10th');
+  assert.equal(win.vars.basicCodeDiscount.startsAt, '2026-11-17T08:00:00.000Z', 'and it is live until then');
+  assert.ok(!shop.calls.some((c) => ['end', 'activate'].includes(c.op)), 'nothing is switched by hand');
+  const asel = svc.log.find((x) => x.table === 'affiliates' && x.op === 'select');
+  assert.equal(asel.f.company_entity_id, CO, 'only this company\'s affiliates');
+  const cupd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
+  assert.deepEqual(cupd.payload, { shopify_pause_error: null }, 'the dates are set: no error outstanding, and the pause itself is not claimed yet');
+});
+
+await test('scheduled: in the blackout the resume day is armed as the code\'s start; cancelling it turns the code off rather than letting it come back', async () => {
+  const off = { shopify_paused_at: '2026-12-10T00:00:00Z' };
+  let svc = fakeService({ codes: [codeOf(A1, off)], affiliates: [aff(A1, { status: 'paused', resume_on: '2026-12-12' })] });
+  let shop = fakeShopify();
+  let out = await (await mk(svc, shop, { now: DUE })(arm([A1]))).json();
+  assert.deepEqual(out.results[0].codes.map((c) => c.status), ['armed']);
+  assert.equal(shop.calls.find((c) => c.op === 'window').vars.basicCodeDiscount.startsAt, '2026-12-12T08:00:00.000Z');
+  assert.ok(!shop.calls.some((c) => c.op === 'end'), 'it is already off; the dates bring it back');
+  // Cancelled: nothing is ahead any more, so the day already written into the
+  // store must not stand -- the code is made sure to be off.
+  svc = fakeService({ codes: [codeOf(A1, off)], affiliates: [aff(A1, { status: 'paused' })] });
+  shop = fakeShopify();
+  out = await (await mk(svc, shop, { now: DUE })(arm([A1]))).json();
+  assert.deepEqual(out.results[0].codes.map((c) => c.status), ['paused']);
+  assert.ok(!shop.calls.some((c) => c.op === 'window'), 'a window here would bring a cancelled blackout back');
+  assert.deepEqual(shop.calls.filter((c) => c.op === 'end').map((c) => c.vars.id), ['gid://shopify/DiscountCodeNode/91']);
+});
+
+await test('scheduled: the day a blackout starts, the day it ENDS is armed in the same write, so coming back is exact too', async () => {
+  const schedule = [aff(A1, { pause_on: '2026-12-05', resume_on: '2026-12-12' })];
+  const svc = fakeService({ codes: [codeOf(A1)], schedule });
+  const shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: DUE })(sched({ action: 'apply_code_schedules' }))).json();
+  assert.deepEqual(out.results.map((r) => [r.status, r.moved]), [['moved', 'paused']]);
+  assert.deepEqual(shop.calls.filter((c) => c.op === 'end').map((c) => c.vars.id), ['gid://shopify/DiscountCodeNode/91'],
+    'off by the call that is PROVEN to switch a code off, never by a window write alone');
+  const win = shop.calls.find((c) => c.op === 'window');
+  assert.equal(win.vars.basicCodeDiscount.startsAt, '2026-12-12T08:00:00.000Z', 'and back by itself on the 12th');
+  const cupd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
+  assert.ok(cupd.payload.shopify_paused_at, 'off in Shopify is off, however it was done');
+  assert.equal(cupd.payload.shopify_pause_error, null);
+  // A store that will not take the dates falls back to the plain deactivate:
+  // the pause still happens, and the run on the resume day puts it back.
+  const shop2 = fakeShopify({ winErr: { code: 'INVALID', message: 'no dates for you' } });
+  const svc2 = fakeService({ codes: [codeOf(A1)], schedule: [aff(A1, { pause_on: '2026-12-05', resume_on: '2026-12-12' })] });
+  const out2 = await (await mk(svc2, shop2, { now: DUE })(sched({ action: 'apply_code_schedules' }))).json();
+  assert.deepEqual(out2.results[0].codes.map((c) => c.status), ['paused'], 'the pause stands on its own; only its sharpness is lost');
+  assert.deepEqual(shop2.calls.filter((c) => c.op === 'end').map((c) => c.vars.id), ['gid://shopify/DiscountCodeNode/91']);
+  assert.equal(svc2.log.filter((x) => x.table === 'affiliate_codes' && x.op === 'update').pop().payload.shopify_pause_error, null,
+    'and nothing is owed on the code: the day it comes back is the run\'s again, not an error');
+});
+
+await test('by hand, with the schedule: Pause arms the resume day, and Resume keeps a pause day still to come', async () => {
+  // Resume pressed while a pause is scheduled for the 10th: the window it
+  // writes back ENDS at that day, so the schedule is not wiped out.
+  let svc = fakeService({ codes: [codeOf(A1, { id: CODE, shopify_paused_at: '2026-12-01T00:00:00Z' })], affiliates: [aff(A1, { pause_on: '2026-12-10' })] });
+  let shop = fakeShopify();
+  let out = await (await mk(svc, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['resumed']);
+  assert.equal(shop.calls.find((c) => c.op === 'window').vars.basicCodeDiscount.endsAt, '2026-12-10T07:59:59.000Z');
+  // Pause pressed with a resume scheduled: one window write does both.
+  svc = fakeService({ codes: [codeOf(A1, { id: CODE })], affiliates: [aff(A1, { status: 'paused', resume_on: '2026-12-12' })] });
+  shop = fakeShopify();
+  out = await (await mk(svc, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['paused']);
+  assert.ok(shop.calls.some((c) => c.op === 'end'), 'off by deactivate');
+  assert.equal(shop.calls.find((c) => c.op === 'window').vars.basicCodeDiscount.startsAt, '2026-12-12T08:00:00.000Z');
+  // A press NOW beats the day on the row, both ways round. Pausing while a
+  // pause day is also still ahead must not leave the code live until then...
+  svc = fakeService({ codes: [codeOf(A1, { id: CODE })], affiliates: [aff(A1, { pause_on: '2026-12-10', resume_on: '2026-12-20' })] });
+  shop = fakeShopify();
+  out = await (await mk(svc, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['paused']);
+  assert.equal(shop.calls.find((c) => c.op === 'window').vars.basicCodeDiscount.startsAt, '2026-12-20T08:00:00.000Z',
+    'off now, and back on the 20th -- not live until the 10th');
+  // ...and resuming while a resume day is still ahead must bring it back now.
+  svc = fakeService({ codes: [codeOf(A1, { id: CODE, shopify_paused_at: '2026-12-01T00:00:00Z' })], affiliates: [aff(A1, { status: 'paused', resume_on: '2026-12-20' })] });
+  shop = fakeShopify();
+  out = await (await mk(svc, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['resumed']);
+  const w = shop.calls.find((c) => c.op === 'window').vars.basicCodeDiscount;
+  assert.equal(w.startsAt, '2026-11-17T08:00:00.000Z', 'live now, not scheduled for the 20th');
+  assert.equal(w.endsAt, '2027-01-01T07:59:59.000Z');
+});
+
+await test('arming: only this manager\'s programs, never an ended affiliate, and a store that refuses leaves the reason on the code', async () => {
+  // A program this manager was not given: nothing reaches the store.
+  let shop = fakeShopify();
+  let res = await createInviteHandler({ service: fakeService({ codes: [codeOf(A1)], affiliates: [aff(A1, { pause_on: '2026-12-10' })] }),
+    userClientFor: staff({ data: CO, error: null }, false), siteUrl: 'https://app.test', resendKey: '',
+    serviceKey: 'svc-key', fetchImpl: shop.fetchImpl, isServiceToken: async () => false, now: DUE })(arm([A1]));
+  assert.deepEqual((await res.json()).results.map((r) => r.status), ['not_yours']);
+  assert.equal(shop.calls.length, 0);
+  // Ended: their codes are off for good, and no dates go back into a store.
+  shop = fakeShopify();
+  let out = await (await mk(fakeService({ codes: [codeOf(A1)], affiliates: [aff(A1, { status: 'terminated', pause_on: '2026-12-10' })] }), shop, { now: DUE })(arm([A1]))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['ended']);
+  assert.equal(shop.calls.length, 0);
+  // A code the brand made itself is theirs to date.
+  out = await (await mk(fakeService({ codes: [codeOf(A1, { shopify_discount_id: null })], affiliates: [aff(A1, { pause_on: '2026-12-10' })] }), fakeShopify(), { now: DUE })(arm([A1]))).json();
+  assert.deepEqual(out.results[0].codes.map((c) => c.status), ['manual']);
+  // A refusal is recorded on the code, never reported as armed.
+  const svc = fakeService({ codes: [codeOf(A1)], affiliates: [aff(A1, { pause_on: '2026-12-10' })] });
+  out = await (await mk(svc, fakeShopify({ winErr: { code: 'INVALID', message: 'no dates for you' } }), { now: DUE })(arm([A1]))).json();
+  assert.equal(out.results[0].codes[0].status, 'failed');
+  assert.match(svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update').payload.shopify_pause_error, /no dates for you/);
+  // No timezone, no dates: a guess would be wrong by hours.
+  const tzsvc = fakeService({ codes: [codeOf(A1)], affiliates: [aff(A1, { pause_on: '2026-12-10' })], tzError: true });
+  shop = fakeShopify();
+  out = await (await mk(tzsvc, shop, { now: DUE })(arm([A1]))).json();
+  assert.equal(out.results[0].codes[0].status, 'failed');
+  assert.match(out.results[0].codes[0].reason, /timezone/);
+  assert.ok(!shop.calls.some((c) => c.op === 'window'), 'nothing written on a guessed zone');
+  // Ids: required, capped, and one that is not this company's is said.
+  assert.equal((await mk(fakeService({ codes: [] }), fakeShopify())(arm([]))).status, 400);
+  assert.equal((await mk(fakeService({ codes: [] }), fakeShopify())(arm(Array.from({ length: 26 }, (_, i) => `3f000000-0000-4000-8000-0000000${String(i).padStart(5, '0')}`)))).status, 400);
+  out = await (await mk(fakeService({ codes: [], affiliates: [] }), fakeShopify(), { now: DUE })(arm([A2]))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['not_found']);
 });
 
 console.log(`\naffiliate-shopify-codes: ${passed} passed`);

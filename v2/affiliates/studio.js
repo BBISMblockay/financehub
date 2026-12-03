@@ -313,6 +313,28 @@ async function makeInShopify(ids) {
   const out = await invoke('affiliate-invite', { action: 'create_shopify_codes', code_ids: ids });
   return shopifyCodesMessage(out?.results || []);
 }
+// A schedule is written into SHOPIFY the moment it is saved, moved or
+// cancelled (Blake 2026-12-03: "what if the code wasn't working when
+// scheduled for that day"). A discount is live or not by its dates, so SILO
+// sets the dates and the store turns the code off, or back on, at midnight on
+// the day by itself -- exactly, with no run to be late.
+//
+// Best effort on purpose: the days are already saved in SILO and the
+// two-hourly run still applies them, so a store that will not answer costs
+// sharpness, never the schedule. That is said plainly rather than hidden.
+async function armSchedules(ids) {
+  ids = (ids || []).filter(Boolean);
+  if (!ids.length) return '';
+  let results = [];
+  try {
+    for (const part of chunk(ids, 25)) results = results.concat((await invoke('affiliate-invite', { action: 'arm_shopify_code_schedules', affiliate_ids: part }))?.results || []);
+  } catch (e) { return `Shopify was not told the dates (${e.message}), so the two-hourly run applies the day instead.`; }
+  // 'manual' is a code the brand made itself: theirs to date, nothing owed.
+  const bad = [];
+  for (const r of results) for (const c of (r.codes || [])) if (!['armed', 'paused', 'manual'].includes(c.status)) bad.push(c);
+  if (!bad.length) return '';
+  return `Shopify did not take the dates for ${num(bad.length)} code(s): ${bad[0].reason || bad[0].status}. The two-hourly run applies the day instead.`;
+}
 // Pausing an affiliate switches their code off at checkout too, and resuming
 // puts it back with the window SILO holds (Blake 2026-12-02: "would need bulk
 // pausing for affiliate codes"). Reported, never hidden: a code the store
@@ -3676,8 +3698,10 @@ function affRowActions(a) {
 }
 // A pause or resume the brand scheduled for a later day (20261203000000.
 // Blake 2026-12-02: "will need scheduled, can't be 'day of' type shit"). The
-// two-hourly run applies it; until then the row says it is coming, because a
-// date nobody can see is a date nobody trusts.
+// dates are already in Shopify, which switches the code at midnight on the
+// day; the two-hourly run is what catches SILO's own status up. Until then the
+// row says it is coming, because a date nobody can see is a date nobody
+// trusts.
 function affSchedLine(a) {
   // Ended is the end: a date left on an ended row is inert, and reading
   // "ended \u00b7 pauses Dec 20" would say otherwise.
@@ -3687,8 +3711,9 @@ function affSchedLine(a) {
   if (a.resume_on) parts.push(`resumes ${fmtDate(a.resume_on)}`);
   return parts.join(', ');
 }
-// Two days, in the company's own calendar. Set here once; the two-hourly run
-// applies them, so nobody has to be at a keyboard on the day. The same dialog
+// Two days, in the company's own calendar. Set here once and written straight
+// into Shopify, so nobody has to be at a keyboard on the day and the day
+// itself is exact (armSchedules). The same dialog
 // serves one row and a whole selection -- one control, as everywhere else in
 // Studio -- and an empty box means "nothing scheduled on that side", which is
 // also how a schedule is cancelled.
@@ -3698,7 +3723,7 @@ function affSchedBody(ids) {
   const anySet = rows.some((a) => a.pause_on || a.resume_on);
   const paused = rows.filter((a) => a.status === 'paused').length;
   return `<div class="af-row">${field('Pause on', input('schedPause', `type="date" min="${esc(today())}" value="${esc(one?.pause_on || '')}"`))}${field('Resume on', input('schedResume', `type="date" min="${esc(today())}" value="${esc(one?.resume_on || '')}"`))}</div>
-    <div class="af-muted">Applied that day in your timezone, within two hours of midnight. Their codes go off and back on in Shopify with them. An empty box means nothing scheduled on that side.${paused ? ` ${num(paused)} of these ${paused === 1 ? 'is' : 'are'} already paused: a pause day does nothing for ${paused === 1 ? 'them' : 'those'}.` : ''}</div>
+    <div class="af-muted">Their codes go off at midnight on the pause day and back on at midnight on the resume day, in your timezone. SILO sets those dates in Shopify when you save, so the day is exact. An empty box means nothing scheduled on that side.${paused ? ` ${num(paused)} of these ${paused === 1 ? 'is' : 'are'} already paused: a pause day does nothing for ${paused === 1 ? 'them' : 'those'}.` : ''}</div>
     ${dlgFoot(`${btn('Save', 'aff-schedule-save', {}, 'primary')}${anySet ? btn('Cancel schedule', 'aff-schedule-clear', {}, 'surface') : ''}${btn('Close', 'dialog-close')}`)}`;
 }
 // Where this person is, plus anything scheduled. One wrapper, so every view
@@ -5807,9 +5832,9 @@ const A = {
     S.affSel.clear();
     return affiliateCodesFollow(ids, s);
   },
-  // Scheduling, for one row or for the selection. Only the two dates are
-  // written; nothing is switched now, and the run that applies them is what
-  // tells Shopify. Opening it from the More menu replaces that menu.
+  // Scheduling, for one row or for the selection. Nothing is switched now:
+  // the two dates are saved, and then written into Shopify as the code's own
+  // window, which is what makes the day exact (armSchedules). Opening it from the More menu replaces that menu.
   'aff-schedule': ({ id }) => {
     const ids = id ? [id] : (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && ['active', 'paused'].includes(a.status)).map((a) => a.id);
     if (!ids.length) throw new Error('Tick somebody who is active or paused.');
@@ -5833,9 +5858,13 @@ const A = {
     await updateRows('affiliates', { pause_on: pause, resume_on: resume, changed_by: me.id }, { id: ids });
     S.affSched = null;
     S.affSel.clear();
+    // The days are saved; now the store, so the day itself is exact. Emptying
+    // both boxes is how a schedule is cancelled, and that has to reach Shopify
+    // too -- a pause already written there would otherwise still happen.
+    const armed = await armSchedules(ids);
     const who = ids.length === 1 ? 'Scheduled' : `Scheduled for ${num(ids.length)} affiliates`;
-    if (!pause && !resume) return `${ids.length === 1 ? 'Schedule' : `Schedule for ${num(ids.length)} affiliates`} cancelled.`;
-    return `${who}: ${[pause ? `pause ${fmtDate(pause)}` : '', resume ? `resume ${fmtDate(resume)}` : ''].filter(Boolean).join(', ')}.`;
+    if (!pause && !resume) return `${ids.length === 1 ? 'Schedule' : `Schedule for ${num(ids.length)} affiliates`} cancelled.${armed ? ` ${armed}` : ''}`;
+    return `${who}: ${[pause ? `pause ${fmtDate(pause)}` : '', resume ? `resume ${fmtDate(resume)}` : ''].filter(Boolean).join(', ')}.${armed ? ` ${armed}` : ''}`;
   },
   'aff-schedule-clear': async () => {
     const ids = S.affSched?.ids || [];
@@ -5843,7 +5872,9 @@ const A = {
     await updateRows('affiliates', { pause_on: null, resume_on: null, changed_by: me.id }, { id: ids });
     S.affSched = null;
     S.affSel.clear();
-    return ids.length === 1 ? 'Schedule cancelled.' : `Schedule cancelled for ${num(ids.length)} affiliates.`;
+    const armed = await armSchedules(ids);
+    const said = ids.length === 1 ? 'Schedule cancelled.' : `Schedule cancelled for ${num(ids.length)} affiliates.`;
+    return armed ? `${said} ${armed}` : said;
   },
   'affiliate-status': async ({ id, s }) => {
     if (s === 'terminated') {
