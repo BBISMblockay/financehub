@@ -39,11 +39,19 @@ const MUTATIONS = {
     'try { ent = await read(db); } catch (_) { clear(appEl); return; }',
     'try { ent = await read(db); } catch (_) { return; }',
   ],
+  // The rail that could not be read used to fall back to Stripe, which drew
+  // Stripe Checkout at a Shopify merchant (review finding on #1482).
+  'rail-unknown-is-stripe': [
+    '    const rail = await readRail();\n    if (rail === null) {\n      renderRailUnknown();\n      return;\n    }\n    _rail = rail;',
+    "    _rail = (await readRail()) || 'stripe';",
+    'v2/billing.html',
+  ],
 };
 const MUT = process.env.PAY_GATE_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 const transform = (rel, source) => {
-  if (!MUT || !rel.endsWith('/billing-gate.js')) return source;
+  const target = (MUTATIONS[MUT] || [])[2] || 'v2/billing-gate.js';
+  if (!MUT || !rel.endsWith(target.replace(/^v2/, ''))) return source;
   const [from, to] = MUTATIONS[MUT];
   assert.ok(source.includes(from), `mutation ${MUT}: pattern missing`);
   return source.split(from).join(to);
@@ -156,6 +164,29 @@ const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stri
       assert.equal(await lockedBilling.locator('#silo-app[inert]').count(), 0);
       assert.equal(
         await lockedBilling.getByRole('button', { name: 'Subscribe', exact: true }).isVisible(), true);
+    });
+
+    // A rail nobody could read is not a Stripe workspace. Showing the plans
+    // grid and the top-up buttons on a guess is the off-platform offer Shopify
+    // paused the app for (requirement 1.2.1), and the two reads fail together
+    // whenever the database is briefly unreachable.
+    const railDown = await suite.open('/v2/billing.html', tables(), {
+      rpc: {
+        billing_source_for_company: () => ({ __error: { message: 'boom', code: '42883' } }),
+        billing_entitlement: () => ({ __error: { message: 'boom', code: '42883' } }),
+      },
+      ready: () => !!document.getElementById('btnRailRetry'),
+    });
+    await check('an unreadable rail offers no way to pay at all, on either rail', async () => {
+      assert.equal(await railDown.locator('#planCard').isVisible(), false);
+      assert.equal(await railDown.locator('#invoiceCard').isVisible(), false);
+      assert.equal(await railDown.locator('#btnPortal').isVisible(), false);
+      assert.equal(await railDown.locator('[data-pack]').count(), 0);
+      // innerText, not textContent: the plans card is hidden rather than removed,
+      // and what matters is what a reviewer can SEE and click.
+      assert.doesNotMatch(await railDown.locator('.silo-main').innerText(), /Secure checkout with Stripe/);
+      assert.doesNotMatch(await railDown.locator('.silo-main').innerText(), /Card details stay with Stripe/);
+      assert.match(await railDown.locator('#current').textContent(), /could not be read/);
     });
 
     // ── Paying, and failing to pay ──────────────────────────────────────────

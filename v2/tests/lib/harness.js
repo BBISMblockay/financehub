@@ -547,6 +547,13 @@ window.__QUERIES__ = [];
             // Fall back to a table fixture of the same name so a suite does
             // not have to restate the same rows twice.
             if (all === undefined) all = (window.__FIXTURE_TABLES__ || {})[name];
+            // A function that ALWAYS answers in production gets its production
+            // answer here, so a suite that never mentions it is not quietly
+            // testing a state that cannot happen. billing_source_for_company()
+            // has a default and returns 'stripe' for every workspace that has
+            // not been moved to another rail (20261203030000); a suite that
+            // wants the Shopify rail, or a failing read, names it.
+            if (all === undefined && name === 'billing_source_for_company') all = 'stripe';
             if (all === undefined) all = [];
             if (typeof all === 'function') all = all(args) || [];
             if (q.range) all = all.slice(q.range[0], q.range[1] + 1);

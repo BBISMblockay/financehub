@@ -207,7 +207,13 @@ begin
   -- Which workspace owns this shop. Only a public-app connection counts: a
   -- store connected with the merchant's own custom app is not a merchant of
   -- OUR App Store listing and is not billed by Shopify.
-  select count(*), min(c.company_entity_id) into v_n, v_co
+  -- array_agg, not min(): Postgres has no min(uuid), and this is the only
+  -- place the workspace is resolved -- the whole write path would have failed
+  -- at runtime with "function min(uuid) does not exist". Caught by
+  -- scripts/tests/shopify-app-pricing-database.test.mjs, which runs this
+  -- migration for real. Only ever read when exactly one row matched.
+  select count(*), (array_agg(c.company_entity_id order by c.company_entity_id))[1]
+    into v_n, v_co
     from public.shopify_connections c
    where lower(c.shop_domain) = v_shop
      and c.is_active
@@ -295,6 +301,28 @@ comment on function public.shopify_billing_companies() is
 revoke all on function public.shopify_billing_companies() from public, anon, authenticated;
 grant execute on function public.shopify_billing_companies() to service_role;
 
+-- How old a mirrored subscription may be before SILO stops treating it as
+-- evidence of anything. The nightly reconcile refreshes every shopify-rail
+-- workspace minutes before the usage run, and the Billing page refreshes the
+-- one it is showing, so a row older than this means every one of those failed.
+--
+-- It is one definition because it is used for OPPOSITE purposes, and getting
+-- either one wrong is a real incident: the pay gate fails OPEN on a stale row
+-- (a merchant must never be locked out of their workspace because Shopify was
+-- unreachable), while usage posting fails CLOSED (a billing event must never be
+-- sent against a subscription nobody has confirmed still exists -- the days are
+-- not forgiven, they wait for a fresh read).
+create or replace function public.shopify_billing_staleness()
+returns interval language sql immutable set search_path to 'public' as $$
+  select interval '26 hours'
+$$;
+comment on function public.shopify_billing_staleness() is
+  'How old a shopify_app_subscriptions row may be before the pay gate reports '
+  '`unknown` (locking nobody) and the nightly usage run holds the day. One '
+  'definition for both. 20261203030000.';
+revoke all on function public.shopify_billing_staleness() from public, anon, authenticated;
+grant execute on function public.shopify_billing_staleness() to service_role;
+
 -- 3 ── One entitlement answer, now for two rails ────────────────────────────
 -- The Stripe branch below is the body of 20261129213000, unchanged. The whole
 -- of this migration's behaviour change for existing workspaces is that the
@@ -342,9 +370,14 @@ begin
     -- stale answer here reports `unknown` and locks nothing: the Billing page
     -- refreshes it on sight and the nightly reconcile refreshes them all. The
     -- rest of the gate already fails open, and this is the same rule.
+    -- Review finding on #1482 (cycle 1, P1): this used to exempt a last known
+    -- ACTIVE, which meant a merchant who cancelled while the webhook was missed
+    -- and the Partner API unreachable stayed reported as subscribed for ever.
+    -- Staleness is now about the ROW's age and nothing else. It still locks
+    -- nobody -- an unverifiable subscription is not a decision, and the way out
+    -- is a fresh read, which the page and the nightly reconcile both attempt.
     if v_sh.company_entity_id is not null
-       and coalesce(v_sh.status, 'none') <> 'ACTIVE'
-       and v_sh.synced_at < now() - interval '26 hours' then
+       and v_sh.synced_at < now() - public.shopify_billing_staleness() then
       return jsonb_build_object(
         'state', 'unknown', 'locked', false,
         'required', coalesce(g.billing_required, true), 'source', 'shopify',
@@ -533,6 +566,7 @@ returns setof uuid language sql stable security definer set search_path to 'publ
    where s.enabled
      and public.billing_source_for_company(s.company_entity_id) = 'shopify'
      and sh.status = 'ACTIVE'
+     and sh.synced_at > now() - public.shopify_billing_staleness()
      and (sh.trial_ends_at is null or sh.trial_ends_at <= now())
    order by 1
 $$;
@@ -574,6 +608,15 @@ begin
     if not found or coalesce(v_sh.status, 'none') <> 'ACTIVE' then
       return jsonb_build_object('company', p_company, 'eligible', false, 'rail', v_source,
                                 'reason', 'no_live_subscription', 'due', '[]'::jsonb);
+    end if;
+    -- Review finding on #1482 (cycle 1, P1): ACTIVE is only worth acting on if
+    -- somebody confirmed it recently. A billing event against a subscription
+    -- that may have been cancelled is a charge we cannot justify, so the night
+    -- holds -- and holding costs nothing, because the day stays unposted and
+    -- the next run with a fresh mirror bills it.
+    if v_sh.synced_at < p_as_of - public.shopify_billing_staleness() then
+      return jsonb_build_object('company', p_company, 'eligible', false, 'rail', v_source,
+                                'reason', 'subscription_stale', 'due', '[]'::jsonb);
     end if;
     -- A billing event sent during a trial is rejected PERIOD_CLOSED, and there
     -- is no synchronous error to notice it by. So the night does not try: the

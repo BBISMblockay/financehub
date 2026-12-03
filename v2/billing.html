@@ -915,15 +915,59 @@
     } catch (e) { setStatus(e.message, 'neg', 12000); }
   }
 
-  async function load() {
-    // The rail first. A failed read is treated as Stripe, which is what every
-    // existing workspace is: the page never invents a Shopify bill, and a
-    // Shopify workspace whose rail could not be read sees its lock from
-    // billing_entitlement() rather than a Stripe checkout button.
+  /** Which rail bills this workspace, or null when nobody could tell us.
+   *
+   *  Review finding on #1482 (cycle 1, P2): a failed read used to fall back to
+   *  Stripe, which drew the plans grid and the top-up buttons -- the exact
+   *  off-platform offer requirement 1.2.1 refuses -- for a Shopify merchant
+   *  whose rail read happened to fail. So the rail is now either KNOWN or
+   *  unknown, and a failure is never read as "Stripe".
+   *
+   *  Two sources, because they fail separately: the rail function, and the
+   *  entitlement answer the pay gate reads on every page, which carries the
+   *  same `source`. Only when both fail is the rail unknown, and then the page
+   *  offers no way to pay at all until a reload settles it. */
+  async function readRail() {
     try {
-      const { data: rail } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
-      _rail = rail === 'shopify' ? 'shopify' : 'stripe';
-    } catch (_) { _rail = 'stripe'; }
+      const { data, error } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
+      if (!error && (data === 'stripe' || data === 'shopify')) return data;
+    } catch (_) { /* fall through to the entitlement */ }
+    try {
+      const { data, error } = await sb.rpc('billing_entitlement');
+      const ent = Array.isArray(data) ? data[0] : data;
+      if (!error && ent && (ent.source === 'stripe' || ent.source === 'shopify')) return ent.source;
+    } catch (_) { /* unknown */ }
+    return null;
+  }
+
+  /** No plans, no top-ups, no portal, no invoices -- and no claim about who
+   *  bills this workspace, because we do not know. */
+  function renderRailUnknown() {
+    el('planCard').hidden = true;
+    el('btnPortal').hidden = true;
+    el('invoiceCard').hidden = true;
+    el('current').innerHTML = `
+      <p class="bil-hero-message bil-hero-message--warn">Billing could not be read just now, so this page is not showing plans or payment options. Nothing has changed about your subscription or your access.</p>
+      <div class="ws-actions" style="margin-top:14px">
+        <button class="bcn-btn bcn-btn--primary" id="btnRailRetry">Try again</button>
+      </div>`;
+    el('btnRailRetry')?.addEventListener('click', () => window.location.reload());
+    // The credit card would otherwise sit on "Loading…" for ever: its balance
+    // is the same on both rails, but the top-up buttons are not, so it is not
+    // drawn until the rail is known either.
+    el('credit').innerHTML = '<div class="bil-empty">Not shown while billing cannot be read.</div>';
+    const foot = document.querySelector('.pay-footnote');
+    if (foot) foot.textContent = '';
+    decorate();
+  }
+
+  async function load() {
+    const rail = await readRail();
+    if (rail === null) {
+      renderRailUnknown();
+      return;
+    }
+    _rail = rail;
 
     if (_rail === 'shopify') {
       applyShopifyRail();

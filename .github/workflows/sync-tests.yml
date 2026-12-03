@@ -2872,9 +2872,65 @@ jobs:
           set -u
           for m in no-auth no-idempotency record-on-failure charge-held carry-on-error \
                    no-lookup pick-one-of-many trust-the-item window-guessed \
-                   note-after-stripe; do
+                   note-after-stripe shopify-day-timestamp shopify-random-key \
+                   shopify-record-on-failure; do
             echo "--- $m ---"
             out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The rail itself, executed as real roles against the real migration: an
+      # unmoved workspace stays on Stripe, only a CONFIRMED live subscription
+      # entitles or bills, a stale one does neither, and both rails bill the
+      # same cents. (This is the suite that caught min(uuid), which no mocked
+      # test could: the whole mirror write path would have failed at runtime.)
+      - name: Install the embedded Postgres for the App Pricing rail suite
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+
+      - name: Execute the Shopify App Pricing rail database regressions
+        run: node scripts/tests/shopify-app-pricing-database.test.mjs
+
+      - name: Each App Pricing rail guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in stale-active-trusted any-status-entitles rail-defaults-shopify \
+                   trial-billed mirror-client-writable; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_DB_MUTATION="$m" node scripts/tests/shopify-app-pricing-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The Shopify App Pricing rail (20261203030000): what a workspace that
+      # installed from the App Store pays, read from Shopify's Partner API and
+      # mirrored for the pay gate. A failed or malformed read must write
+      # nothing, a Stripe workspace must be refused, and the webhook's HMAC is
+      # its whole authorization.
+      - name: Execute the Shopify App Pricing regressions
+        run: node scripts/tests/shopify-app-pricing-edge.test.mjs
+
+      - name: Each App Pricing guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in write-on-failed-read any-rail webhook-trusts-caller \
+                   uninstall-closes-all trust-any-shape; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_MUTATION="$m" node scripts/tests/shopify-app-pricing-edge.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

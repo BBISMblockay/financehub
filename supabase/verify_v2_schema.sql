@@ -11824,6 +11824,26 @@ select 'Shopify App Pricing rail' as check_name,
            where conrelid = 'public.billing_usage_postings'::regclass
              and conname = 'billing_usage_posted_has_item') not like '%external_item_id%'
       then 'BROKEN — a Shopify-billed day cannot be written down; apply 20261203030000'
+    -- A subscription nobody could confirm must not be acted on in EITHER
+    -- direction: it never locks a merchant out, and it never bills one. Both
+    -- rules read the one staleness definition, so losing it is losing both.
+    when to_regprocedure('public.shopify_billing_staleness()') is null
+      then 'BROKEN — the staleness rule is gone; a stale subscription would be trusted'
+    when pg_get_functiondef('public.billing_entitlement()'::regprocedure)
+         not like '%shopify_billing_staleness%'
+      then 'CRITICAL: the pay gate trusts a Shopify subscription of any age -- a cancelled plan whose webhook was missed stays open for ever'
+    when pg_get_functiondef('public.billing_usage_next_due(uuid,timestamptz)'::regprocedure)
+         not like '%subscription_stale%'
+      then 'CRITICAL: the nightly run bills against a Shopify subscription nobody confirmed'
+    when pg_get_functiondef('public.billing_usage_companies()'::regprocedure)
+         not like '%shopify_billing_staleness%'
+      then 'CRITICAL: the nightly list includes a Shopify workspace whose subscription is stale'
+    -- Postgres has no min(uuid): this resolved the workspace that owns a shop,
+    -- and the whole mirror write path failed at runtime until it was replaced.
+    when pg_get_functiondef(
+           'public.shopify_app_subscription_upsert(text,text,text,text,text,timestamptz,timestamptz,timestamptz,numeric,text,boolean,text,jsonb)'::regprocedure)
+         like '%min(c.company_entity_id)%'
+      then 'BROKEN — the mirror writer calls min(uuid), which does not exist; every Shopify billing write fails'
     else 'ok'
   end as status;
 

@@ -291,7 +291,24 @@ export function createHandler({
         stale: true, plan_url: planUrl, ...summary(mirror) }, 200);
     }
 
-    const sub = answer.data?.activeSubscription ?? null;
+    // Review finding on #1482 (cycle 1, P1): a 200 whose body is not the shape
+    // we asked for is a FAILED read, not an answer of "no subscription". Only
+    // the field being present and explicitly null means that -- which is how
+    // the Partner API reports a merchant with no active charge. Anything else
+    // (no `data`, no `activeSubscription` key, a non-object where the
+    // subscription should be) leaves the mirror alone, exactly like a network
+    // failure, because writing 'none' is what locks a paying merchant out.
+    const answered = answer.data;
+    const shaped = answered && typeof answered === 'object'
+      && Object.prototype.hasOwnProperty.call(answered, 'activeSubscription')
+      && (answered.activeSubscription === null
+          || typeof answered.activeSubscription === 'object');
+    if (!shaped) {
+      return json({ ok: false, error: 'partner_api_unexpected_shape', stale: true,
+        plan_url: planUrl, ...summary(mirror) }, 200);
+    }
+
+    const sub = answered.activeSubscription ?? null;
     const facts = planFacts(sub);
     const { data: applied, error: upErr } = await db.rpc('shopify_app_subscription_upsert', {
       p_shop_domain: connection.shop_domain,

@@ -28,12 +28,13 @@
 //   APP_PRICING_MUTATION=any-rail               (the rail is not checked)
 //   APP_PRICING_MUTATION=webhook-trusts-caller  (the HMAC is not checked)
 //   APP_PRICING_MUTATION=uninstall-closes-all   (an uninstall closes every connection)
+//   APP_PRICING_MUTATION=trust-any-shape        (a 200 of the wrong shape is believed)
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHmac } from 'node:crypto';
 
 const MUTATIONS = ['', 'write-on-failed-read', 'any-rail', 'webhook-trusts-caller',
-  'uninstall-closes-all'];
+  'uninstall-closes-all', 'trust-any-shape'];
 const mutation = process.env.APP_PRICING_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown mutation: ${mutation}`);
 
@@ -51,6 +52,11 @@ const billing = await load('../../supabase/functions/shopify-app-billing/handler
   }
   if (mutation === 'any-rail') {
     const from = `    if (rail !== 'shopify') {`;
+    assert.ok(src.includes(from));
+    return src.replace(from, '    if (false) {');
+  }
+  if (mutation === 'trust-any-shape') {
+    const from = '    if (!shaped) {';
     assert.ok(src.includes(from));
     return src.replace(from, '    if (false) {');
   }
@@ -241,6 +247,36 @@ await test('billing: a FAILED read writes nothing at all', async () => {
     assert.equal(db.rpcs.some((c) => c.name === 'shopify_app_subscription_upsert'), false,
       'writing on a failed read is how a paying merchant gets locked out');
   }
+});
+
+await test('billing: a 200 that is not the answer we asked for is a failed read', async () => {
+  // Review finding on #1482 (cycle 1, P1). Each of these is a 200 with no
+  // GraphQL error, so the only thing separating it from "this merchant has no
+  // subscription" is the SHAPE. Treating it as the latter writes 'none' and
+  // locks a paying merchant out of their own workspace.
+  for (const partner of [{ data: null }, {}, { data: {} },
+    { data: { activeSubscription: 'yes' } }, { data: { somethingElse: 1 } }]) {
+    const db = makeDb({ mirror: [{ company_entity_id: CO, shop_domain: SHOP,
+      shop_gid: 'gid://shopify/Shop/99', status: 'ACTIVE', synced_at: '2026-11-01T00:00:00Z' }] });
+    const handler = billing.createHandler({
+      createDb: () => db, createCaller: () => makeCaller(), env: ENV,
+      fetchImpl: makeFetch({ partner }).impl });
+    const res = await post(handler, { action: 'status' });
+    const body = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(body.stale, true, JSON.stringify(partner));
+    assert.equal(body.status, 'ACTIVE', 'the mirror stands');
+    assert.equal(db.rpcs.some((c) => c.name === 'shopify_app_subscription_upsert'), false,
+      `a malformed 200 must not be written down: ${JSON.stringify(partner)}`);
+  }
+  // And the one shape that DOES mean no subscription is still believed.
+  const db = makeDb();
+  const handler = billing.createHandler({
+    createDb: () => db, createCaller: () => makeCaller(), env: ENV,
+    fetchImpl: makeFetch({ partner: { data: { activeSubscription: null } } }).impl });
+  await post(handler, { action: 'status' });
+  assert.equal(db.rpcs.find((c) => c.name === 'shopify_app_subscription_upsert').args.p_status,
+    'none', 'an explicit null is the merchant having no charge, and must still lock');
 });
 
 await test('billing: a mirror read minutes ago is reused, to spare the Partner API', async () => {
