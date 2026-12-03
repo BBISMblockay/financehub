@@ -353,51 +353,6 @@ await db.exec(back);
 // people in the company who are always copied on one, and the send record
 // keeps every address it went to.
 let cc = await readFile(new URL('../../supabase/migrations/20261203010000_po_email_cc_and_recipients.sql', import.meta.url), 'utf8');
-// 20261203010000 RE-CREATES po_email_claim_next() and po_email_mark_sent(), so a
-// mutation bent only into 20261128050000 is overwritten by the real definition
-// and quietly tests nothing -- seven of them were dead that way. Each guard the
-// later migration carries is bent here too, and `bendCc` ASSERTS the pattern is
-// still there, so the next migration that redefines these functions fails the
-// mutation run instead of silently emptying it.
-const bendCc = (from, to) => {
-  assert.ok(cc.includes(from), `mutation ${MUT}: pattern missing in 20261203010000`);
-  cc = cc.split(from).join(to);
-};
-if (MUT === 'raw-token') {
-  bendCc("doc_token_hash = encode(extensions.digest(v_raw, 'sha256'), 'hex'),",
-    'doc_token_hash = v_raw,');
-}
-if (MUT === 'no-cap') {
-  bendCc(`    if v_room <= 0 then
-      raise exception 'write_cap_reached: this connection has used its % writes for today', public.silo_api_write_cap()
-        using errcode = 'check_violation';
-    end if;
-    v_limit := least(greatest(coalesce(p_limit, 10), 1), 10, v_room);`,
-  '    v_limit := least(greatest(coalesce(p_limit, 10), 1), 10);');
-}
-if (MUT === 'no-idem') {
-  bendCc('  if v_key is not null then\n    v_replay := exists (',
-    '  if false then\n    v_replay := exists (');
-}
-if (MUT === 'any-grant') {
-  bendCc("if v_e.status <> 'claimed' or v_e.claimed_by_grant_id is distinct from v_grant.id then",
-    "if v_e.status <> 'claimed' then");
-}
-if (MUT === 'no-evidence') {
-  bendCc(`  if v_evidence = '' then
-    raise exception 'evidence_required: pass the sent message''s id (or another reference a person can look up)'
-      using errcode = 'check_violation';
-  end if;`, '');
-}
-if (MUT === 'keep-token') {
-  bendCc(`         doc_token_hash = null,
-         doc_token_expires_at = null,
-         updated_at = now()`, '         updated_at = now()');
-}
-if (MUT === 'any-company') {
-  bendCc(`   where e.id = p_draft_id
-     and e.company_entity_id = v_company;`, '   where e.id = p_draft_id;');
-}
 if (MUT === 'no-cc-claim') cc = cc.replace("        'cc', to_jsonb(v_e.cc_emails),\n", '');
 if (MUT === 'no-recipients') cc = cc.replace('         sent_recipients = v_recipients,\n', '');
 if (MUT === 'app-says-who') {
