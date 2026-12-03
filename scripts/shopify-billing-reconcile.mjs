@@ -1,5 +1,5 @@
 // Re-read every Shopify App Pricing workspace's live subscription, nightly
-// (20261203030000).
+// (20261203050000).
 //
 // WHY THIS EXISTS. The pay gate for a shopify-rail workspace reads the mirror
 // in shopify_app_subscriptions, and Shopify's own guidance is to gate on the

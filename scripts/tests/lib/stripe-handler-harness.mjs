@@ -27,7 +27,7 @@ export function fakeSupabase({
   tables = {}, rpcs = {}, user = null, authError = false, gates = {}, storage = {},
 } = {}) {
   // Every Stripe handler asks which rail bills the workspace before it does
-  // anything (20261203030000), and the answer for all but a Shopify App Store
+  // anything (20261203050000), and the answer for all but a Shopify App Store
   // workspace is 'stripe'. Defaulted here rather than restated in forty tests,
   // and overridable -- stripe-handlers.test.mjs sets 'shopify' to prove each
   // handler refuses.

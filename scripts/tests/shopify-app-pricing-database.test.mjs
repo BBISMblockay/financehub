@@ -1,5 +1,5 @@
 // The Shopify App Pricing rail, executed against the real migration as real
-// roles (20261203030000).
+// roles (20261203050000).
 //
 // Shopify paused the app on 2026-12-02 (reference 156519) because an App Store
 // app may not charge for itself off platform. The answer is a SECOND rail
@@ -146,7 +146,7 @@ for (const f of ['20260919120000_stripe_billing_and_connect.sql',
   await db.exec(await readFile(new URL('supabase/migrations/' + f, root), 'utf8'));
 }
 
-const file = new URL('supabase/migrations/20261203030000_shopify_app_pricing_rail.sql', root);
+const file = new URL('supabase/migrations/20261203050000_shopify_app_pricing_rail.sql', root);
 let sql = await readFile(file, 'utf8');
 const bend = (from, to) => {
   assert.ok(sql.includes(from), `mutation ${mutation}: pattern missing`);

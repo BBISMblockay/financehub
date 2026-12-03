@@ -11578,7 +11578,7 @@ select 'PO emailed to factory by AI' as check_name,
     -- browser cannot move a claimed row and one-live-per-PO blocks queueing
     -- another, so there has to be a way back, and it has to kill the document
     -- link that claim was given.
-    -- 20261203030000. A PO email is copied to the people in the company who
+    -- 20261203050000. A PO email is copied to the people in the company who
     -- are always on one, the list is DATA (the factory's standing list, the
     -- list on the email), and who it went to is written by the database from
     -- that list -- never by the application, and never by a browser.
@@ -11589,7 +11589,7 @@ select 'PO emailed to factory by AI' as check_name,
       or not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'factories'
                         and column_name = 'cc_emails')
-      then 'MISSING — run 20261203030000_po_email_cc_and_recipients.sql'
+      then 'MISSING — run 20261203050000_po_email_cc_and_recipients.sql'
     when has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'update')
       then 'CRITICAL: a browser could rewrite who a purchase-order email was sent to'
     when not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'insert')
@@ -11787,7 +11787,7 @@ select 'Pay gate and trial' as check_name,
     else 'ok'
   end as status;
 
--- ── The second billing rail: Shopify App Pricing (20261203030000) ───────────
+-- ── The second billing rail: Shopify App Pricing (20261203050000) ───────────
 -- A workspace that installed SILO from the Shopify App Store is billed by
 -- Shopify, not by Stripe, because an App Store app may not charge for itself
 -- off platform. Three things have to hold: every OTHER workspace still reads as
@@ -11796,7 +11796,7 @@ select 'Pay gate and trial' as check_name,
 select 'Shopify App Pricing rail' as check_name,
   case
     when to_regclass('public.shopify_app_subscriptions') is null
-      then 'BROKEN — 20261203030000 has not been applied; a Shopify App Store workspace cannot be billed'
+      then 'BROKEN — 20261203050000 has not been applied; a Shopify App Store workspace cannot be billed'
     when not exists (
       select 1 from information_schema.columns
        where table_schema = 'public' and table_name = 'billing_company_gate'
@@ -11836,7 +11836,7 @@ select 'Shopify App Pricing rail' as check_name,
     when (select pg_get_constraintdef(oid) from pg_constraint
            where conrelid = 'public.billing_usage_postings'::regclass
              and conname = 'billing_usage_posted_has_item') not like '%external_item_id%'
-      then 'BROKEN — a Shopify-billed day cannot be written down; apply 20261203030000'
+      then 'BROKEN — a Shopify-billed day cannot be written down; apply 20261203050000'
     -- A subscription nobody could confirm must not be acted on in EITHER
     -- direction: it never locks a merchant out, and it never bills one. Both
     -- rules read the one staleness definition, so losing it is losing both.

@@ -35,7 +35,7 @@ import { readFile } from 'node:fs/promises';
 const MUTATIONS = ['', 'no-auth', 'no-idempotency', 'record-on-failure', 'charge-held',
   'carry-on-error', 'no-lookup', 'pick-one-of-many', 'trust-the-item', 'window-guessed',
   'note-after-stripe',
-  // The second rail (20261203030000).
+  // The second rail (20261203050000).
   'shopify-day-timestamp', 'shopify-random-key', 'shopify-record-on-failure'];
 const mutation = process.env.USAGE_POST_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown usage post mutation: ${mutation}`);

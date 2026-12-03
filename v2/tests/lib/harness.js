@@ -551,7 +551,7 @@ window.__QUERIES__ = [];
             // answer here, so a suite that never mentions it is not quietly
             // testing a state that cannot happen. billing_source_for_company()
             // has a default and returns 'stripe' for every workspace that has
-            // not been moved to another rail (20261203030000); a suite that
+            // not been moved to another rail (20261203050000); a suite that
             // wants the Shopify rail, or a failing read, names it.
             if (all === undefined && name === 'billing_source_for_company') all = 'stripe';
             if (all === undefined) all = [];

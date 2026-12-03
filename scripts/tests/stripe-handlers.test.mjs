@@ -478,7 +478,7 @@ await test('invoice: a create claims the ledger, then builds draft-then-items', 
   const f = await invoiceFixture();
   const out = await f.request({ body: { action: 'create_invoice', request_id: REQ_ID, customer_id: 'cus_1', lines: GOOD_LINES } });
   assert.equal(out.status, 200);
-  // The rail check (20261203030000) runs before any of this and is not part of
+  // The rail check (20261203050000) runs before any of this and is not part of
   // the ledger ordering, so it is excluded: what matters is that the key is
   // claimed before anything that writes.
   const order = f.db.calls.filter((c) => c.rpc && c.rpc !== 'billing_source_for_company')

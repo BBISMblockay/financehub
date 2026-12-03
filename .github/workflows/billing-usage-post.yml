@@ -1,6 +1,6 @@
 name: Usage billing, nightly
 # Two steps: first the Shopify App Pricing workspaces' subscriptions are
-# re-read (20261203030000), then every workspace's unbilled days are posted to
+# re-read (20261203050000), then every workspace's unbilled days are posted to
 # the rail that bills it.
 #
 # For every workspace that switched usage billing on in Workspace Settings →

@@ -2916,7 +2916,7 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
-      # The Shopify App Pricing rail (20261203030000): what a workspace that
+      # The Shopify App Pricing rail (20261203050000): what a workspace that
       # installed from the App Store pays, read from Shopify's Partner API and
       # mirrored for the pay gate. A failed or malformed read must write
       # nothing, a Stripe workspace must be refused, and the webhook's HMAC is

@@ -121,7 +121,7 @@ const rpcFor = (e) => ({ billing_entitlement: new Function('return ' + JSON.stri
         'the page behind the wall is still reachable by keyboard');
     });
 
-    // ── The second rail (20261203030000) ────────────────────────────────────
+    // ── The second rail (20261203050000) ────────────────────────────────────
     // A workspace billed through Shopify App Pricing has no trial of SILO's to
     // end and no Stripe to subscribe in, so the same state has to read
     // differently: Shopify runs the charge, and asking that merchant for a card

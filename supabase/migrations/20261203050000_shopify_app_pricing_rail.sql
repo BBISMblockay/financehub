@@ -1,4 +1,4 @@
--- 20261203030000: a second billing rail -- Shopify App Pricing -- beside the
+-- 20261203050000: a second billing rail -- Shopify App Pricing -- beside the
 -- Stripe one, for workspaces that arrive through the Shopify App Store.
 --
 -- WHY. Shopify paused the public app "Silo" on 2026-12-02 (reference 156519)
@@ -71,7 +71,7 @@ comment on column public.billing_company_gate.billing_source is
   'Pricing). Set once, by the path that CREATED the workspace, and never moved '
   'automatically -- connecting or disconnecting a Shopify store is not a billing '
   'event. No row, or no value, reads as ''stripe'', which is how every workspace '
-  'that existed before this migration keeps the behaviour it has. 20261203030000.';
+  'that existed before this migration keeps the behaviour it has. 20261203050000.';
 
 -- The one answer to "which rail", for every caller. A workspace with no gate
 -- row is a Stripe workspace: that is the eighteen that predate the pay gate,
@@ -92,7 +92,7 @@ comment on function public.billing_source_for_company(uuid) is
   'The billing rail for one workspace: ''stripe'' or ''shopify''. Defaults to '
   '''stripe'' when the workspace has no gate row. The single definition -- no '
   'caller re-derives it from a Shopify connection, because a connection is not '
-  'a billing fact. 20261203030000.';
+  'a billing fact. 20261203050000.';
 revoke all on function public.billing_source_for_company(uuid) from public, anon;
 grant execute on function public.billing_source_for_company(uuid) to authenticated;
 
@@ -132,7 +132,7 @@ comment on table public.shopify_app_subscriptions is
   'Shopify payload or answer (the APP_SUBSCRIPTIONS_UPDATE webhook, the '
   'app/uninstalled webhook, or a sync), never from what SILO believes happened. '
   'Read by billing_entitlement() for shopify-rail workspaces. One row per '
-  'workspace. 20261203030000.';
+  'workspace. 20261203050000.';
 comment on column public.shopify_app_subscriptions.status is
   'Only ACTIVE entitles. The Partner API''s activeSubscription returns an object '
   'or null and carries no status of its own, so a SYNC writes ''ACTIVE'' or '
@@ -264,7 +264,7 @@ comment on function public.shopify_app_subscription_upsert(text, text, text, tex
   'workspace that owns a shop through the PUBLIC app. Refuses to guess -- a shop '
   'no live public-app connection claims, or one claimed by two workspaces, is '
   'reported back unapplied. A null field means "not told", except status, which '
-  'is always taken as given. 20261203030000.';
+  'is always taken as given. 20261203050000.';
 revoke all on function public.shopify_app_subscription_upsert(text, text, text, text, text, timestamptz, timestamptz, timestamptz, numeric, text, boolean, text, jsonb)
   from public, anon, authenticated;
 grant execute on function public.shopify_app_subscription_upsert(text, text, text, text, text, timestamptz, timestamptz, timestamptz, numeric, text, boolean, text, jsonb)
@@ -297,7 +297,7 @@ as $$
 $$;
 comment on function public.shopify_billing_companies() is
   'Service role only: every shopify-rail workspace with its public-app shop and '
-  'last known subscription state, for the nightly reconcile. 20261203030000.';
+  'last known subscription state, for the nightly reconcile. 20261203050000.';
 revoke all on function public.shopify_billing_companies() from public, anon, authenticated;
 grant execute on function public.shopify_billing_companies() to service_role;
 
@@ -319,7 +319,7 @@ $$;
 comment on function public.shopify_billing_staleness() is
   'How old a shopify_app_subscriptions row may be before the pay gate reports '
   '`unknown` (locking nobody) and the nightly usage run holds the day. One '
-  'definition for both. 20261203030000.';
+  'definition for both. 20261203050000.';
 revoke all on function public.shopify_billing_staleness() from public, anon, authenticated;
 grant execute on function public.shopify_billing_staleness() to service_role;
 
@@ -453,7 +453,7 @@ comment on function public.billing_entitlement() is
   'ACTIVE entitles, the trial window comes from Shopify, and everything else '
   '(PENDING, DECLINED, FROZEN, CANCELLED, none) locks to the plan page -- which '
   'is what makes a decline and a reinstall ask again with no stored flag. '
-  '20261129213000; source 20261203030000.';
+  '20261129213000; source 20261203050000.';
 revoke all on function public.billing_entitlement() from public, anon;
 grant execute on function public.billing_entitlement() to authenticated;
 
@@ -519,7 +519,7 @@ comment on function public.billing_set_company_gate(uuid, boolean, timestamptz, 
   'a grandfathered company brought into the gate, or a workspace moved onto '
   'Shopify App Pricing -- all as data, no deploy. trial_started_at is never '
   'rewritten, and a null source leaves the rail alone. 20261129213000; '
-  'p_source 20261203030000.';
+  'p_source 20261203050000.';
 revoke all on function public.billing_set_company_gate(uuid, boolean, timestamptz, text, text)
   from public, anon, authenticated;
 grant execute on function public.billing_set_company_gate(uuid, boolean, timestamptz, text, text)
@@ -534,7 +534,7 @@ alter table public.billing_usage_postings
 comment on column public.billing_usage_postings.external_item_id is
   'The id the OTHER rail gave for this posting -- a Shopify App Events billing '
   'event''s idempotency key. Null on the Stripe rail, where '
-  'stripe_invoice_item_id holds it. 20261203030000.';
+  'stripe_invoice_item_id holds it. 20261203050000.';
 
 -- A posted day needs an id from whichever rail it went to. The original check
 -- demanded a Stripe one, which a Shopify posting cannot have.
@@ -575,7 +575,7 @@ comment on function public.billing_usage_companies() is
   'with a live subscription on the rail that bills them. A shopify-rail '
   'workspace inside its free trial is deliberately absent -- Shopify does not '
   'bill usage during a trial, so the days wait and the first paid cycle bills '
-  'them. 20261130043000; two rails 20261203030000.';
+  'them. 20261130043000; two rails 20261203050000.';
 revoke all on function public.billing_usage_companies() from public, anon, authenticated;
 grant execute on function public.billing_usage_companies() to service_role;
 
@@ -676,7 +676,7 @@ comment on function public.billing_usage_next_due(uuid, timestamptz) is
   'rails, so the rail cannot change what is owed. Shopify-rail reasons of its '
   'own: shopify_trial_not_billable (Shopify does not bill usage during a trial, '
   'so the days wait) and shop_id_unknown. 20261130043000; two rails '
-  '20261203030000.';
+  '20261203050000.';
 revoke all on function public.billing_usage_next_due(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function public.billing_usage_next_due(uuid, timestamptz) to service_role;
 
@@ -770,7 +770,7 @@ comment on function public.billing_usage_record(uuid, date, text, text, text, te
   'or the wrong day is refused rather than believed. The id the caller supplies '
   'lands in stripe_invoice_item_id on the stripe rail and in external_item_id on '
   'the shopify rail. Replay is a no-op and says so. 20261130043000; two rails '
-  '20261203030000.';
+  '20261203050000.';
 revoke all on function public.billing_usage_record(uuid, date, text, text, text, text, timestamptz)
   from public, anon, authenticated;
 grant execute on function public.billing_usage_record(uuid, date, text, text, text, text, timestamptz)
@@ -797,7 +797,7 @@ returns table(
   gate_required boolean,
   gate_trial_ends_at timestamptz,
   gate_note text,
-  -- Appended 20261203030000, so every earlier column keeps its position.
+  -- Appended 20261203050000, so every earlier column keeps its position.
   gate_source text,
   shopify_subscription_status text)
 language plpgsql
@@ -847,7 +847,7 @@ comment on function public.platform_list_companies() is
   'Platform admin only: every tenant on this project, with its membership '
   'counts, settings, subscription, last successful sync, PAY GATE state and '
   'BILLING RAIL (gate_source / shopify_subscription_status, appended '
-  '20261203030000). Read-only -- the gate and the rail are written by '
+  '20261203050000). Read-only -- the gate and the rail are written by '
   'billing_set_company_gate(). 20260920120000.';
 
 revoke all on function public.platform_list_companies() from public, anon;
