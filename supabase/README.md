@@ -4280,6 +4280,19 @@ rep at 3pm would pay that morning's already-settled orders a second time. A code
 reported at adoption and are what a resume restores, so pausing a brand's discount never re-dates it or erases an
 expiry they set. Apply, then deploy affiliate-invite (`import_reps`, `list_shopify_codes`).
 
+`20261204010000_affiliate_code_shops.sql` adds `affiliate_code_shops` — one row per (affiliate code, Shopify store):
+the discount SILO made or adopted in THAT store, and whether it is paused, ended or still waiting, with the reason the
+last attempt did not land. A discount belongs to one store, so a program that ticks several stores
+(`affiliate_programs.shop_domains` — a brand's online store plus its retail stores, each with its own Shopify and POS)
+needs one discount per store; before this, `affiliate_codes` carried ONE `shopify_discount_id` and SILO refused to make
+a code at all with more than one store ticked (`no_store`), while pausing, resuming and ending each touched a single
+discount. `affiliate_codes.shopify_discount_id` stays the FIRST store's id, so every existing reader is unchanged and a
+one-store program behaves exactly as it did. A row takes its `company_entity_id` from the code (trigger), RLS is on, and
+`anon` is revoked. The same file re-states the two `codes:create` functions: `silo_api_codes_to_create` now reports each
+code's `stores` and `already_in`, and `silo_api_mark_code_created(uuid, text, text)` takes `shop_domain` and is called
+ONCE PER STORE — it replaces the two-argument form (both would make every two-argument call ambiguous) and may be called
+without a store only when the program has exactly one. Apply, then deploy affiliate-invite and mcp.
+
 `20261203000000_affiliates_pause_schedule.sql` adds `affiliates.pause_on` and `resume_on` (dates) plus `affiliates_pause_window_check`: the days a brand schedules a pause and a resume for. The `Affiliate code schedules` workflow runs every two hours and applies the ones whose day has come in the company's own timezone, clearing each date as it is applied, so nothing fires early or twice.
 Retiring a code or ending an affiliate in Studio now calls affiliate-invite's `end_shopify_codes`, which deactivates
 the Shopify discount SILO made (never deletes it) and records the outcome there. Apply, then deploy affiliate-invite.

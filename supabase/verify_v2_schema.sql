@@ -12379,3 +12379,37 @@ select 'AI credit and ceiling follow the billing rail' as check_name,
       then 'BROKEN — the usage ceiling has no Shopify cycle to measure against, so a monthly ceiling acts as a lifetime one'
     else 'ok'
   end as status;
+
+-- One affiliate code, every store its program sells through (20261204010000).
+-- A discount belongs to ONE Shopify store, so a program that ticks several
+-- stores needs one discount a store. The risk this check exists for: the
+-- per-store records missing while the edge function pauses by them, which
+-- would leave a rep's code live at a retail store's checkout after a pause.
+select 'Affiliate code stores' as check_name,
+  case
+    when to_regclass('public.affiliate_code_shops') is null
+      then 'MISSING — run 20261204010000_affiliate_code_shops.sql'
+    when not (select relrowsecurity from pg_class where oid = 'public.affiliate_code_shops'::regclass)
+      then 'BROKEN — affiliate_code_shops has RLS off'
+    when (select count(*) from pg_policy where polrelid = 'public.affiliate_code_shops'::regclass) < 2
+      then 'BROKEN — affiliate_code_shops is missing its policies'
+    when not exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'affiliate_code_shops_once')
+      then 'BROKEN — a code could hold two records for one store, and a pause would switch only one of them'
+    when has_table_privilege('anon', 'public.affiliate_code_shops', 'select')
+      then 'CRITICAL: anon can read affiliate_code_shops'
+    when not exists (select 1 from pg_trigger where tgname = 'affiliate_code_shops_guard_trg'
+                      and tgrelid = 'public.affiliate_code_shops'::regclass)
+      then 'BROKEN — the guard that takes a row''s company from its code is missing'
+    when to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)') is null
+      then 'MISSING — run 20261204010000_affiliate_code_shops.sql (per-store marking)'
+    when to_regprocedure('public.silo_api_mark_code_created(uuid,text)') is not null
+      then 'BROKEN — both forms of silo_api_mark_code_created exist, so every two-argument call is ambiguous'
+    when position('affiliate_code_shops' in pg_get_functiondef(
+            'public.silo_api_codes_to_create(integer)'::regprocedure)) = 0
+      then 'BROKEN — codes_to_create does not tell an AI which stores a code is already in, so it would make a second discount'
+    when not has_function_privilege('silo_integration', 'public.silo_api_mark_code_created(uuid,text,text)', 'execute')
+      then 'BROKEN — a connection with codes:create cannot record a created code'
+    when has_function_privilege('authenticated', 'public.silo_api_mark_code_created(uuid,text,text)', 'execute')
+      then 'CRITICAL: a browser session can record a code as created'
+    else 'ok'
+  end as status;

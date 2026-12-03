@@ -271,6 +271,11 @@ const files = {
   // answers for an invited rep, and accepting terms no longer reads the
   // program's status. Applied after `signin`, which it re-states.
   repsignin: '20261201180000_affiliate_rep_signin_when_intake_closed.sql',
+  // One code, every store the program sells through (20261204010000): the
+  // per-store records, and the two codes:create functions re-stated to name
+  // the stores and to record one store at a time. Applied last, so these are
+  // the live bodies.
+  codeshops: '20261204010000_affiliate_code_shops.sql',
 };
 const sql = {};
 let CT = null;
@@ -1606,3 +1611,133 @@ await check('RS1 an invite email also counts toward the sign-in cooldown', async
   assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['bpat@creator.test'])).length, 1, 'after 10 minutes: again');
 });
 
+// ── CS: one code, every store the program sells through (20261204010000) ──
+// A program can tick several Shopify stores, and a discount belongs to ONE
+// store -- so a code is a discount in each of them, recorded per store.
+await db.exec('reset role');
+await db.exec(sql.codeshops);
+await db.exec(sql.codeshops);
+
+await check('CS1 the per-store table is company-scoped, RLS on, one row per code per store, and takes its company from the code', async () => {
+  assert.equal((await one(`select relrowsecurity from pg_class where oid = 'public.affiliate_code_shops'::regclass`)).relrowsecurity, true);
+  const pols = (await all(`select polname from pg_policy where polrelid = 'public.affiliate_code_shops'::regclass order by 1`)).map((r) => r.polname);
+  assert.deepEqual(pols, ['affiliate_code_shops_select', 'affiliate_code_shops_write']);
+  assert.ok((await all(`select indexname from pg_indexes where schemaname='public' and indexname='affiliate_code_shops_once'`)).length, 'one row per code per store');
+  for (const role of ['anon']) {
+    for (const priv of ['select', 'insert', 'update', 'delete']) {
+      assert.equal((await one(`select has_table_privilege('${role}', 'public.affiliate_code_shops', '${priv}') as v`)).v, false, `${role} ${priv}`);
+    }
+  }
+  // The three-argument form replaces the two: both present would make every
+  // existing two-argument call ambiguous.
+  assert.equal(Number((await one(`select count(*) n from pg_proc where proname = 'silo_api_mark_code_created'`)).n), 1);
+  const three = 'silo_api_mark_code_created(uuid, text, text)';
+  for (const role of ['anon', 'authenticated', 'silo_revoked']) {
+    assert.equal((await one(`select has_function_privilege('${role}', 'public.${three}', 'execute') as v`)).v, false, role);
+  }
+  assert.equal((await one(`select has_function_privilege('silo_integration', 'public.${three}', 'execute') as v`)).v, true);
+  // Still VOLATILE, and still takes the connection's write lock BEFORE it
+  // counts the cap (K9, on the live body).
+  assert.equal((await one(`select provolatile from pg_proc where proname = 'silo_api_mark_code_created'`)).provolatile, 'v');
+  const def = (await one("select pg_get_functiondef('public.silo_api_mark_code_created(uuid,text,text)'::regprocedure) d")).d;
+  assert.ok(def.indexOf("pg_advisory_xact_lock(hashtextextended('silo_api_writes:' || v_grant.id::text, 0))") > 0
+    && def.indexOf("pg_advisory_xact_lock(hashtextextended('silo_api_writes:' || v_grant.id::text, 0))") < def.indexOf('from public.silo_api_writes w'),
+    'the write lock is taken before the writes are counted');
+  const cid = await pendingCode(A, progA, kAff2, 'SAM15');
+  // The company is the CODE's, whatever the caller passes: a row filed under
+  // another tenant would hand them a discount id.
+  await db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain, shopify_discount_id)
+    values ($1,$2,'BRAND-A.myshopify.com','gid://shopify/DiscountCodeNode/900')`, [B, cid]);
+  const row = await one('select company_entity_id, shop_domain from affiliate_code_shops where code_id = $1', [cid]);
+  assert.equal(row.company_entity_id, A, 'the code\'s company');
+  assert.equal(row.shop_domain, 'brand-a.myshopify.com', 'folded');
+  await assert.rejects(db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain, shopify_discount_id)
+    values ($1,$2,'brand-a.myshopify.com','gid://shopify/DiscountCodeNode/901')`, [A, cid]), /affiliate_code_shops_once/);
+  await assert.rejects(db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain, shopify_discount_id)
+    values ($1,$2,'other.myshopify.com','PriceRule/9')`, [A, cid]), /affiliate_code_shops_discount_id/);
+  await db.query('delete from affiliate_code_shops where code_id = $1', [cid]);
+  await db.query('delete from affiliate_codes where id = $1', [cid]);
+});
+
+await check('CS2 the AI is told every store a code belongs in, and which it is already in', async () => {
+  // Company A has two connected stores (K6 added the retail one) and the
+  // program ticks both.
+  await db.query(`update affiliate_programs set shop_domains = array['brand-a.myshopify.com','brand-a-retail.myshopify.com'] where id = $1`, [progA]);
+  const id = await pendingCode(A, progA, kAff, 'TWOSTORE');
+  const r = await toCreate({ grant: GK.codes });
+  const c = r.codes.find((x) => x.code === 'TWOSTORE');
+  assert.deepEqual([...c.stores].sort(), ['brand-a-retail.myshopify.com', 'brand-a.myshopify.com']);
+  assert.deepEqual(c.already_in, [], 'nothing made yet');
+  assert.match(r.how_to_create, /EVERY store listed in stores/);
+  assert.match(r.how_to_create, /ONCE PER STORE/);
+  assert.match(r.how_to_create_seed_codes, /ONE store only/, 'a one-use product code stays in one store');
+  return id;
+});
+
+await check('CS3 a two-store program must say WHICH store, and refuses a store it does not sell through', async () => {
+  const id = (await one(`select id from affiliate_codes where code = 'TWOSTORE'`)).id;
+  await assert.rejects(created([id, '11'], { grant: GK.codes }), /store_required/, 'no store named, two to mean');
+  await assert.rejects(created([id, '11', 'somebody-else.myshopify.com'], { grant: GK.codes }), /unknown_store/);
+  assert.equal(Number((await one('select count(*) n from affiliate_code_shops where code_id = $1', [id])).n), 0, 'and nothing recorded');
+  assert.equal((await one('select status from affiliate_codes where id = $1', [id])).status, 'pending', 'still waiting');
+});
+
+await check('CS4 each store is recorded on its own, the first call makes the code live, and a replay spends nothing', async () => {
+  const id = (await one(`select id from affiliate_codes where code = 'TWOSTORE'`)).id;
+  const before = Number((await one(`select count(*) n from silo_api_writes where grant_id = $1`, [GK.codes])).n);
+  const first = await created([id, '11', 'brand-a.myshopify.com'], { grant: GK.codes });
+  assert.equal(first.status, 'active');
+  assert.deepEqual(first.still_to_create_in, ['brand-a-retail.myshopify.com'], 'the store still owed it is named');
+  assert.match(first.note, /not in brand-a-retail/);
+  const code = await one('select status, shopify_discount_id from affiliate_codes where id = $1', [id]);
+  assert.deepEqual([code.status, code.shopify_discount_id], ['active', 'gid://shopify/DiscountCodeNode/11']);
+  // The second store: recorded against an ALREADY ACTIVE code, which is the
+  // whole point of the store parameter.
+  const second = await created([id, '12', 'brand-a-retail.myshopify.com'], { grant: GK.codes });
+  assert.equal(second.replayed, false);
+  assert.deepEqual([...second.created_in].sort(), ['brand-a-retail.myshopify.com', 'brand-a.myshopify.com']);
+  assert.deepEqual(second.still_to_create_in, [], 'nothing owed now');
+  assert.equal(second.note, null);
+  const rows = await all('select shop_domain, shopify_discount_id, shopify_created_via_app from affiliate_code_shops where code_id = $1 order by shop_domain', [id]);
+  assert.deepEqual(rows.map((r) => [r.shop_domain, r.shopify_discount_id, r.shopify_created_via_app]), [
+    ['brand-a-retail.myshopify.com', 'gid://shopify/DiscountCodeNode/12', 'Claude'],
+    ['brand-a.myshopify.com', 'gid://shopify/DiscountCodeNode/11', 'Claude'],
+  ]);
+  assert.equal((await one('select shopify_discount_id from affiliate_codes where id = $1', [id])).shopify_discount_id,
+    'gid://shopify/DiscountCodeNode/11', 'the code keeps the FIRST store\'s id');
+  const again = await created([id, '12', 'brand-a-retail.myshopify.com'], { grant: GK.codes });
+  assert.equal(again.replayed, true);
+  assert.equal(Number((await one(`select count(*) n from silo_api_writes where grant_id = $1`, [GK.codes])).n), before + 2, 'two stores, two writes, and a replay spends nothing');
+  // A retired code is nobody\'s to record against, store or no store.
+  await db.query(`update affiliate_codes set status = 'retired' where id = $1`, [id]);
+  await assert.rejects(created([id, '13', 'brand-a.myshopify.com'], { grant: GK.codes }), /not_pending/);
+  await db.query(`update affiliate_codes set status = 'active' where id = $1`, [id]);
+  await db.query(`update affiliate_programs set shop_domains = null where id = $1`, [progA]);
+});
+
+await check('CS5 one store: the store may still be left out, and the code records that store', async () => {
+  await db.query(`update affiliate_programs set shop_domains = array['brand-a.myshopify.com'] where id = $1`, [progA]);
+  const id = await pendingCode(A, progA, kAff, 'ONESTORE');
+  const r = await created([id, '21'], { grant: GK.codes });
+  assert.equal(r.status, 'active');
+  assert.equal(r.shop_domain, 'brand-a.myshopify.com', 'the one store it can only have meant');
+  assert.deepEqual(r.still_to_create_in, []);
+  assert.equal((await one('select shop_domain from affiliate_code_shops where code_id = $1', [id])).shop_domain, 'brand-a.myshopify.com');
+  await db.query(`update affiliate_programs set shop_domains = null where id = $1`, [progA]);
+});
+
+await check('CS6 the verify check for this migration reads ok once it is applied, and the blanket affiliate rules hold', async () => {
+  const v = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const i = v.indexOf("select 'Affiliate code stores' as check_name");
+  assert.ok(i > 0, 'verify_v2_schema has the check');
+  const q = v.slice(i, v.indexOf('end as status;', i) + 'end as status'.length);
+  assert.equal((await one(q)).status, 'ok');
+  // The two blanket rules, for the table this migration adds. (Other tables
+  // in this fixture are cut-down stand-ins, so only this one is asserted.)
+  assert.equal((await one(`select relrowsecurity from pg_class where oid = 'public.affiliate_code_shops'::regclass`)).relrowsecurity, true);
+  assert.equal((await one(`select has_table_privilege('anon', 'public.affiliate_code_shops', 'select') as v`)).v, false);
+  // And the migration is applied by the post-merge script, with 20260922170000 still last.
+  const apply = await readFile(new URL('../../supabase/apply_all_post_merge.sql', import.meta.url), 'utf8');
+  assert.ok(apply.includes('20261204010000_affiliate_code_shops.sql'), 'apply_all_post_merge includes it');
+  assert.ok(apply.indexOf('20261204010000_affiliate_code_shops.sql') < apply.indexOf('20260922170000_record_report_catalog_cleanup.sql'));
+});

@@ -20182,5 +20182,12 @@ $c$select (select count(*) from v_po_header_summary
 -- REQUIRES 20261001120000 (credit), 20261130043000 (usage) and 20261203050000
 -- (billing_source).
 \i migrations/20261203234500_ai_credit_and_ceiling_follow_the_rail.sql
+-- 20261204010000: one affiliate code, every store its program sells through.
+-- affiliate_code_shops holds the discount SILO made or adopted in EACH ticked
+-- store (a discount belongs to one store), and the codes:create pair now name
+-- the stores and record one store at a time -- silo_api_mark_code_created
+-- takes shop_domain, replacing its two-argument form. REQUIRES 20261110160000
+-- (codes:create) and 20261117030000 (affiliate_programs.shop_domains).
+\i migrations/20261204010000_affiliate_code_shops.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
