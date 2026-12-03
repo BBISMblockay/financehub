@@ -7,7 +7,7 @@ import {
   formatMoney, minorUnits, parseMajorToMinor, describeCommission, basisLabel, BASIS_LABELS, validateProgram, slugify,
   toCsv, IMPORT_TEMPLATE, fillTemplate, outreachTemplate, templateRow, prospectEditRow, asWebUrl, liveCodeCount, affiliatePhotoUrl, OUTREACH_HEADER, outreachRows, sha256Hex, PAYOUT_HEADER, payoutRows,
   linkUrl, affiliateLink, storeLinkFor, applyUrl, stageLabels, safeHref, SEARCH_COUNTRIES, SEARCH_LANGUAGES, countryName, languageName, friendlySearchError,
-  parseCsv, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
+  parseCsv, parseRepImport, REP_IMPORT_TEMPLATE, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
   dayShift, dayDiff, ovWindow, ovOtherCurrencyOrders, ovLedgerTotal, ovWeekly, ovUnpaid,
   pagedCollect, OV_PAGE_SIZE,
   ovWeeklySellers, ovPerAffiliate, ovReachOut, ovMessage, OV_REASONS, OV_EARNING_BASES, displayImage, suggestCode, seedView,
@@ -465,7 +465,7 @@ async function invoke(fn, body) {
 }
 // Prospects SILO emails an onboarding invite (affiliate-invite INVITE_SOURCES):
 // added by hand, or applied. A creator a search found is sent a link by a person.
-const INVITE_SOURCES = new Set(['manual', 'applied']);
+const INVITE_SOURCES = new Set(['manual', 'applied', 'imported']);
 // Email the signup invite. When it did not go out, the link is shown to send by hand.
 // `where` is the element beside the button that asked, so the link shows on the visible tab.
 const notEmailedCard = (rows) => card('Invite not emailed: send this link', rows.map((x) => `<p>${x.name ? `<strong>${esc(x.name)}</strong>: ` : ''}${esc(x.out.reason || x.out.email || 'not sent')}. Valid until ${fmtTime(x.out.expires_at)}.</p><div class="bcn-field af-mono af-copy">${esc(x.out.signup_url || '')}</div>`).join(''));
@@ -537,6 +537,43 @@ async function assignToProgram(id, programId, status = 'approved') {
     return made.id;
   }
 }
+// The program an import is for: the dialog's picker when there is more than
+// one, otherwise the program in view.
+function impProgram() {
+  const picked = $('impProg')?.value;
+  const id = picked || S.imp?.program || S.programId;
+  if (!id) throw new Error('Pick a program first.');
+  return id;
+}
+// Keep what is typed before a re-render replaces the box.
+function impKeepText() {
+  if (!S.imp) return;
+  const el = $('impRepText');
+  if (el) S.imp = { ...S.imp, text: el.value };
+}
+// The rows a commit sends: the ones the person just approved, as THEY were
+// read, so the server re-decides from the same list rather than trusting a
+// plan the browser could have edited.
+const impRowsFor = (rows) => rows.map((r) => ({
+  name: r.name, email: r.email, code: r.code, commission_percent: r.commission_percent,
+  platform: r.platform, handle: r.handle, profile_url: r.profile_url, note: r.note,
+}));
+// What each code in the preview has already taken in this store. Read-only
+// history (20261203030000): it is shown so a brand can see what it is not
+// paying for, and a failure to read it leaves the column empty.
+async function impHistory() {
+  const codes = [...new Set((S.imp?.rows || []).map((r) => r.code).filter(Boolean))];
+  if (!codes.length) return;
+  try {
+    const { data, error } = await db.rpc('affiliate_code_order_history', { p_codes: codes });
+    if (error) throw error;
+    const hist = {};
+    for (const row of data || []) hist[row.code] = { orders: Number(row.orders) || 0, last: row.last_order_at, first: row.first_order_at };
+    if (S.imp) { S.imp = { ...S.imp, hist }; render(); }
+  } catch (e) {
+    console.warn('[studio] code history', e?.message || e);
+  }
+}
 function download(name, text, type = 'text/csv') {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
@@ -549,7 +586,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -2140,6 +2177,14 @@ function dialogSpec() {
     const x = (d.content || []).find((y) => y.id === S.contentOpen);
     if (x) return { key: `post:${x.id}:${x.state}:${x.offer_state || ''}:${x.offer_cents || ''}:${x.stats_at || ''}`, title: 'Post', body: contentOpenBody(x) };
   }
+  // Importing reps a brand already runs, with the codes they already use.
+  // Keyed by the step and by what came back, so typing in the box never
+  // redraws it from under the person.
+  if (S.imp) {
+    const title = S.imp.step === 'preview' ? 'Check the import' : S.imp.step === 'done' ? 'Imported' : 'Import reps';
+    const key = `imp:${S.imp.step}:${S.imp.seq || 0}:${S.imp.shop?.codes?.length || 0}:${S.imp.textKey || 0}:${Object.keys(S.imp.hist || {}).length}`;
+    return { key, title, body: repImportBody() };
+  }
   // Scheduling a pause and a resume, for one person or for everyone ticked.
   if (S.affSched?.ids?.length) {
     const rows = S.affSched.ids.map((id) => d.affById[id]).filter(Boolean);
@@ -2158,7 +2203,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -3767,6 +3812,92 @@ function affSchedLine(a) {
   if (a.resume_on) parts.push(`resumes ${fmtDate(a.resume_on)}`);
   return parts.join(', ');
 }
+// ── Importing reps a brand already runs ──────────────────────────────────
+// A brand arriving on SILO has reps whose discount codes are LIVE and earning
+// today (Blake 2026-12-02). The whole job is to take those people and those
+// codes over without touching the codes: SILO stores Shopify's discount id
+// and drives the code by that, so pausing, scheduling and ending all work and
+// nothing is recreated, renamed or re-rated. Commission starts on the import
+// day -- the orders a code took before that are SHOWN and never paid, which
+// is Blake's rule ("all prior commissions to be paid out prior to migration").
+//
+// One dialog, three steps: the list, the preview SILO computed, the outcome.
+// The preview is the server's own plan, not a guess drawn here, so what is
+// approved is exactly what runs.
+const IMP_MAX = 50;
+const IMP_PLAN_PILL = { add: ['Add', 'pos'], link: ['Add code', 'accent'], skip: ['Skip', ''], failed: ['Failed', 'neg'] };
+function repImportBody() {
+  const imp = S.imp || {};
+  if (imp.step === 'preview' || imp.step === 'done') return repImportRows(imp);
+  const sh = imp.shop;
+  const picker = !sh ? '' : sh.status !== 'ok'
+    ? `<div class="bcn-status bcn-status--warn">${esc(sh.reason || 'Shopify could not be read.')}</div>`
+    : `<div class="af-impshop">${sh.codes.length ? `<div class="af-scroll"><table class="bcn-table"><thead><tr><th></th><th>Code</th><th>What it is</th><th>In Shopify</th></tr></thead><tbody>${
+      sh.codes.map((c) => `<tr><td>${c.taken_by ? '' : `<input type="checkbox" class="af-impcode" value="${esc(c.code)}" data-name="${esc(impNameOf(c))}" />`}</td>
+        <td><span class="af-mono">${esc(c.code)}</span></td>
+        <td>${esc(impKindOf(c))}</td>
+        <td>${c.taken_by ? `<span class="af-muted">already ${esc(c.taken_by)}'s in SILO</span>` : `${esc(String(c.shopify_status || '').toLowerCase() || 'unknown')}${c.many_codes ? ' · one of several codes' : ''}`}</td></tr>`).join('')
+      }</tbody></table></div>${btn('Add ticked to the list', 'rep-import-pick', {}, 'primary')}${sh.next ? btn('Load more', 'rep-import-shopify', { after: sh.next }) : ''}`
+      : empty('This store has no discount codes SILO can see.')}</div>`;
+  const multiProg = S.programs.length > 1;
+  return `<p class="af-muted">One rep per line: name, email, and the discount code they already use. SILO takes a live code over exactly as it is in Shopify -- it never recreates, renames or re-rates one. Commission starts today; orders the code took before that are shown but never paid.</p>
+    ${multiProg ? field('Program', `<select class="bcn-field" id="impProg">${S.programs.filter((x) => x.status !== 'closed').map((x) => `<option value="${esc(x.id)}"${x.id === (imp.program || S.programId) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`) : ''}
+    <textarea class="bcn-field" id="impRepText" rows="7" placeholder="Pat Trails, pat@pattrails.com, PAT10&#10;Jo Rivers, jo@rivers.co, JO15, 15">${esc(imp.text || '')}</textarea>
+    <div class="af-row" style="margin-top:10px;flex-wrap:wrap;">
+      <input class="bcn-field" type="file" id="impRepFile" accept=".csv,text/csv,.txt" />
+      ${btn('Download template', 'rep-import-template', {}, 'ghost')}
+      ${btn('Match from Shopify', 'rep-import-shopify', {}, 'ghost')}
+    </div>
+    ${picker}
+    ${dlgFoot(btn('Preview', 'rep-import-preview', {}, 'primary'), btn('Close', 'dialog-close'))}`;
+}
+// The name to offer for a code picked out of Shopify: what the brand called
+// the discount, with SILO's own prefix taken off, never the code text dressed
+// up as a person.
+function impNameOf(c) {
+  const t = String(c.title || '').replace(/^Affiliate:\s*/i, '').trim();
+  return t && t.toUpperCase() !== String(c.code || '').toUpperCase() ? t : '';
+}
+function impKindOf(c) {
+  if (c.basic) return c.discount_percent ? `${c.discount_percent}% off` : 'discount code';
+  return ({ DiscountCodeBxgy: 'buy X get Y', DiscountCodeFreeShipping: 'free shipping', DiscountCodeApp: 'from another app' })[c.kind] || 'discount';
+}
+function repImportRows(imp) {
+  const rows = imp.rows || [];
+  const done = imp.step === 'done';
+  const adds = rows.filter((r) => r.plan === 'add').length;
+  const links = rows.filter((r) => r.plan === 'link').length;
+  const skips = rows.filter((r) => r.plan === 'skip').length;
+  const failed = rows.filter((r) => r.plan === 'failed').length;
+  const toInvite = done ? rows.filter((r) => r.prospect_id && r.wrote && r.wrote !== 'nothing') : [];
+  const hist = imp.hist || {};
+  const line = (r) => {
+    const [label, tone] = IMP_PLAN_PILL[r.plan] || ['Skip', ''];
+    const h = r.code ? hist[r.code] : null;
+    return `<tr><td>${esc(r.name || '')}<div class="af-muted">${esc(r.email || '')}</div></td>
+      <td>${r.code ? `<span class="af-mono">${esc(r.code)}</span>${r.code_plan === 'adopt' ? ` ${pill('taken over', 'pos')}` : r.code_plan === 'tracked' ? ` ${pill('tracked only', 'warn')}` : ''}` : '<span class="af-muted">none</span>'}</td>
+      <td>${done ? esc(r.wrote === 'nothing' ? 'nothing' : r.wrote) : pill(label, tone)}</td>
+      <td class="af-muted">${esc(r.reason || (done ? '' : label === 'Add' ? 'new rep' : ''))}</td>
+      <td class="af-num">${h && h.orders ? `${num(h.orders)}${h.last ? `<div class="af-muted">to ${fmtDate(h.last)}</div>` : ''}` : '<span class="af-muted">—</span>'}</td></tr>`;
+  };
+  const warn = [];
+  if (!done && imp.store?.status && imp.store.status !== 'ok') warn.push(`Shopify could not be read, so no code was taken over: ${imp.store.reason || imp.store.status}.`);
+  if (!done && imp.store?.status === 'ok' && !imp.store.can_pause && rows.some((r) => r.code_plan === 'adopt')) {
+    warn.push('SILO can see these codes but cannot switch them off yet. Reconnect Shopify in Integrations to pause and end codes from SILO.');
+  }
+  return `<p class="af-muted">${done
+    ? `${num(rows.filter((r) => r.wrote && r.wrote !== 'nothing').length)} imported. Nobody has been emailed yet.`
+    : `${num(adds)} to add, ${num(links)} to get a code, ${num(skips)} skipped. Commission starts ${fmtDate(imp.startsOn)} -- earlier orders are shown below and never paid.`}</p>
+    ${warn.map((w) => `<div class="bcn-status bcn-status--warn">${esc(w)}</div>`).join('')}
+    ${failed ? `<div class="bcn-status bcn-status--neg">${num(failed)} could not be written. Fix the reason and import those again.</div>` : ''}
+    <div class="af-scroll"><table class="bcn-table"><thead><tr><th>Rep</th><th>Code</th><th>${done ? 'Written' : 'What happens'}</th><th>Why</th><th class="af-num">Past orders</th></tr></thead>
+      <tbody>${rows.map(line).join('')}</tbody></table></div>
+    ${dlgFoot(
+      done ? (toInvite.length ? btn(`Send invites to ${num(toInvite.length)}`, 'rep-import-invite', {}, 'primary') : '') : btn(`Import ${num(adds + links)}`, 'rep-import-commit', {}, 'primary', { disabled: !(adds + links) }),
+      done ? '' : btn('Back', 'rep-import-back'),
+      btn('Close', 'dialog-close'))}`;
+}
+
 // Two days, in the company's own calendar. Set here once and written straight
 // into Shopify, so nobody has to be at a keyboard on the day and the day
 // itself is exact (armSchedules). The same dialog
@@ -3951,8 +4082,10 @@ function renderAffiliates() {
     : '';
   const affChips = endedP.length ? [['current', 'Current', currentP.length], ['ended', 'Ended', endedP.length]].map(([f, label, n]) => `<button type="button" class="bcn-btn af-filter-chip${f === (S.affFilter === 'ended' ? 'ended' : 'current') ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="aff-filter" data-f="${f}">${label} <span class="af-mono">${num(n)}</span></button>`).join('') : '';
   const affEmpty = S.affFilter === 'ended' ? 'No ended affiliates.' : endedP.length ? 'No current affiliates. Ended ones are under Ended.' : 'No affiliates yet. They appear here when someone you invite opens their signup link.';
+  // The control row shows even with nobody in the program yet, because an
+  // empty program is exactly when a brand needs to bring its reps in.
   $('affiliatesBody').innerHTML = [
-    surface('Affiliates', `${d.affiliates.length ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${viewToggle()}</div>` : ''}${S.view === 'list'
+    surface('Affiliates', `${d.affiliates.length || MANAGE ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${MANAGE ? btn('Import reps\u2026', 'rep-import-open', {}, 'surface', { title: 'Bring reps you already work with into SILO, with the discount codes they already use' }) : ''}${viewToggle()}</div>` : ''}${S.view === 'list'
       ? table([
         ...(MANAGE ? [{ h: '', f: affPick }] : []),
         { left: true, h: 'Affiliate', f: (a) => `<div class="af-list-who">${listThumb({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}<div>${esc(a.display_name)}<div class="af-muted">${esc(a.contact_email)}</div></div></div>` },
@@ -5887,6 +6020,93 @@ const A = {
     await updateRows('affiliates', { status: s, changed_by: me.id }, { id: ids });
     S.affSel.clear();
     return affiliateCodesFollow(ids, s);
+  },
+  // ── Rep import ─────────────────────────────────────────────────────────
+  'rep-import-open': () => {
+    S.imp = { step: 'list', text: '', program: S.programId, hist: {}, textKey: 0 };
+    S.moreAffiliate = null;
+    render();
+    return null;
+  },
+  'rep-import-template': () => {
+    download('affiliate-rep-import-template.csv', toCsv(...REP_IMPORT_TEMPLATE));
+    return null;
+  },
+  'rep-import-back': () => {
+    S.imp = { ...(S.imp || {}), step: 'list', rows: null, store: null };
+    render();
+    return null;
+  },
+  // The store's own discount codes, so a brand can tick the ones that belong
+  // to a rep instead of typing codes it already has. Read only.
+  'rep-import-shopify': async ({ after }) => {
+    const imp = S.imp || {};
+    impKeepText();
+    const program = impProgram();
+    const out = await invoke('affiliate-invite', { action: 'list_shopify_codes', program_id: program, after: after || null });
+    const prev = after && imp.shop?.codes ? imp.shop.codes : [];
+    S.imp = { ...S.imp, program, shop: { ...out, codes: [...prev, ...(out.codes || [])] } };
+    render();
+    return null;
+  },
+  'rep-import-pick': () => {
+    const picked = [...document.querySelectorAll('.af-impcode:checked')];
+    if (!picked.length) throw new Error('Tick a code first.');
+    impKeepText();
+    // Name and code only: the address is the one thing SILO cannot know from
+    // a discount, and the preview says so for every line left without one.
+    const lines = picked.map((el) => `${el.dataset.name || ''},,${el.value}`);
+    const text = `${(S.imp.text || '').replace(/\s*$/, '')}${S.imp.text ? '\n' : ''}${lines.join('\n')}`;
+    S.imp = { ...S.imp, text, textKey: (S.imp.textKey || 0) + 1 };
+    render();
+    return null;
+  },
+  'rep-import-preview': async () => {
+    const imp = S.imp || {};
+    const program = impProgram();
+    let text = ($('impRepText')?.value || '').trim();
+    const file = $('impRepFile')?.files?.[0];
+    if (!text && file) {
+      if (file.size > 2_000_000) throw new Error('That file is too large for a rep list. Split it up.');
+      text = (await file.text()).trim();
+    }
+    if (!text) throw new Error('Paste your reps, or choose a file.');
+    const parsed = parseRepImport(text);
+    if (!parsed.rows.length) throw new Error('No reps could be read from that.');
+    if (parsed.rows.length > IMP_MAX) throw new Error(`${num(parsed.rows.length)} reps at once is too many. Do up to ${IMP_MAX} at a time.`);
+    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'preview', program_id: program, rows: parsed.rows });
+    S.imp = { ...imp, step: 'preview', seq: (imp.seq || 0) + 1, text, program, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on, hist: {} };
+    render();
+    // What each code has already taken, so a brand sees the history it is NOT
+    // paying for. Separate from the preview on purpose: it is information,
+    // and a slow or missing answer must not stop the import.
+    await impHistory();
+    return null;
+  },
+  'rep-import-commit': async () => {
+    const imp = S.imp || {};
+    if (!imp.rows?.length) throw new Error('Nothing to import.');
+    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'commit', program_id: imp.program || S.programId, rows: impRowsFor(imp.rows) });
+    S.imp = { ...imp, step: 'done', seq: (imp.seq || 0) + 1, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on };
+    const wrote = (out.rows || []).filter((r) => r.wrote && r.wrote !== 'nothing').length;
+    const failed = (out.rows || []).filter((r) => r.plan === 'failed' || r.code_wrote === 'failed').length;
+    return `${num(wrote)} imported${failed ? `, ${num(failed)} with a problem` : ''}. Nobody has been emailed yet.`;
+  },
+  // Their invite, through the one path every other invite takes: the prospect
+  // row the import made, so suppression, the log and the resend button all
+  // behave exactly as they do for a person added by hand.
+  'rep-import-invite': async () => {
+    const rows = (S.imp?.rows || []).filter((r) => r.prospect_id && r.wrote && r.wrote !== 'nothing');
+    if (!rows.length) throw new Error('Nobody to invite.');
+    let sent = 0; const unsent = [];
+    for (const r of rows) {
+      try {
+        const out = await invoke('affiliate-invite', { action: 'signup_link', prospect_id: r.prospect_id, email: true });
+        if (out.emailed) sent += 1; else unsent.push(`${r.email}: ${out.reason || out.email || 'not sent'}`);
+      } catch (e) { unsent.push(`${r.email}: ${friendly(e)}`); }
+    }
+    S.imp = null;
+    return `${num(sent)} invite${sent === 1 ? '' : 's'} sent${unsent.length ? `. Not sent: ${unsent.slice(0, 3).join('; ')}${unsent.length > 3 ? ` and ${num(unsent.length - 3)} more` : ''}` : '.'}`;
   },
   // Scheduling, for one row or for the selection. Nothing is switched now:
   // the two dates are saved, and then written into Shopify as the code's own

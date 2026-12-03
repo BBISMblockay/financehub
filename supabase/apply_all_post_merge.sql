@@ -20110,4 +20110,10 @@ $c$select (select count(*) from v_po_header_summary
 -- 20261203000000: the DAYS a brand schedules a pause and a resume for, applied
 -- in the company's own timezone by the two-hourly Affiliate code schedules run.
 \i migrations/20261203000000_affiliates_pause_schedule.sql
+-- 20261203030000: importing reps a brand already runs, with the codes those
+-- reps already use. Adds affiliate_codes.adopted_at (a code SILO took over
+-- rather than made), affiliates.imported_at, the 'imported' prospect source
+-- with its one-per-email index, and affiliate_code_order_history() -- what a
+-- code already took, shown and never paid.
+\i migrations/20261203030000_affiliate_rep_import.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -385,6 +385,100 @@ export function parseCsv(text) {
   const header = nonBlank[0].map((h) => h.trim().toLowerCase());
   return nonBlank.slice(1).map((r) => Object.fromEntries(header.map((h, i) => [h, (r[i] ?? '').trim()]).filter(([h]) => h)));
 }
+// ── Importing reps a brand already runs ──────────────────────────────────
+// The columns SILO reads, and the template it hands out. `code` is the
+// discount code that rep is ALREADY using in the store: SILO adopts it as it
+// is and never recreates or alters it.
+export const REP_IMPORT_TEMPLATE = [['name', 'email', 'code', 'commission_percent', 'platform', 'handle', 'profile_url', 'note'],
+  [['Pat Trails', 'pat@pattrails.com', 'PAT10', '10', 'instagram', 'pattrails', 'https://www.instagram.com/pattrails', 'Since 2024']]];
+
+// Every spelling of a column people actually paste, mapped to the one field
+// the importer reads. A column SILO does not know is ignored, never guessed
+// at: a mis-mapped email would invite the wrong person.
+const REP_COLUMNS = {
+  name: 'name', rep: 'name', affiliate: 'name', 'full name': 'name', display_name: 'name', 'display name': 'name',
+  email: 'email', 'e-mail': 'email', 'email address': 'email', contact_email: 'email', 'contact email': 'email',
+  code: 'code', discount: 'code', 'discount code': 'code', discount_code: 'code', 'promo code': 'code', coupon: 'code',
+  commission: 'commission_percent', commission_percent: 'commission_percent', 'commission %': 'commission_percent',
+  'commission percent': 'commission_percent', percent: 'commission_percent', rate: 'commission_percent',
+  platform: 'platform', channel: 'platform',
+  handle: 'handle', username: 'handle', 'user name': 'handle',
+  profile_url: 'profile_url', profile: 'profile_url', url: 'profile_url', link: 'profile_url', 'profile url': 'profile_url',
+  note: 'note', notes: 'note', comment: 'note',
+};
+// Positional order for a list with no header row, which is what someone
+// pasting three columns out of a spreadsheet has.
+const REP_POSITIONS = ['name', 'email', 'code', 'commission_percent'];
+
+/**
+ * A pasted or uploaded rep list to rows the importer can send. Accepts CSV, a
+ * tab-separated paste, with or without a header row. Returns { rows, header }
+ * and throws only on a file that cannot be read at all -- a row with a
+ * missing or malformed field is kept, because the server's preview is where
+ * every row gets its reason, and dropping rows here would hide them.
+ */
+export function parseRepImport(text) {
+  let s = String(text ?? '').replace(/^\uFEFF/, '').trim();
+  if (!s) return { rows: [], header: false };
+  // A spreadsheet paste is tab-separated. Only when there are no commas at
+  // all, so a quoted "Trails, Pat" is never split.
+  if (s.includes('\t') && !s.includes(',')) s = s.split('\n').map((l) => l.split('\t').join(',')).join('\n');
+  const lines = s.split(/\r?\n/).filter((l) => l.trim() !== '');
+  if (!lines.length) return { rows: [], header: false };
+  const firstCells = parseCsvRow(lines[0]);
+  const header = firstCells.some((c) => REP_COLUMNS[c.trim().toLowerCase()] !== undefined)
+    && !firstCells.some((c) => c.includes('@'));
+  const map = header
+    ? firstCells.map((c) => REP_COLUMNS[c.trim().toLowerCase()] || null)
+    : REP_POSITIONS;
+  const rows = [];
+  for (const line of lines.slice(header ? 1 : 0)) {
+    const cells = parseCsvRow(line);
+    const row = {};
+    cells.forEach((cell, i) => {
+      const key = map[i];
+      if (key && String(cell).trim() !== '') row[key] = String(cell).trim();
+    });
+    // A line with an address in it but in no column SILO reads (someone
+    // pasted "Pat Trails <pat@x.com>" or "Pat - pat@x.com") still carries the
+    // one field that matters, and the name is what is left of that cell.
+    if (!row.email) {
+      for (const cell of cells) {
+        const hit = /[^\s@,;<>()]+@[^\s@,;<>()]+\.[A-Za-z]{2,}/.exec(String(cell));
+        if (!hit) continue;
+        row.email = hit[0];
+        const rest = String(cell).replace(hit[0], '').replace(/[<>()|,;]+/g, ' ').replace(/\s[-\u2013\u2014]\s/g, ' ').trim();
+        if (rest && (!row.name || row.name === String(cell).trim())) row.name = rest;
+        else if (row.name === String(cell).trim()) row.name = '';
+        break;
+      }
+    }
+    if (Object.keys(row).length) rows.push(row);
+  }
+  return { rows, header };
+}
+
+/** One CSV line to cells, quotes honoured. Throws on an unclosed quote. */
+export function parseCsvRow(line) {
+  const out = parseCsvCells(String(line));
+  return out;
+}
+function parseCsvCells(s) {
+  const cells = []; let cell = ''; let q = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (q) {
+      if (ch === '"') { if (s[i + 1] === '"') { cell += '"'; i += 1; } else q = false; }
+      else cell += ch;
+    } else if (ch === '"' && cell.trim() === '') { q = true; cell = ''; }
+    else if (ch === ',') { cells.push(cell); cell = ''; }
+    else cell += ch;
+  }
+  if (q) throw new Error('That list has an unclosed quote, so it cannot be read.');
+  cells.push(cell);
+  return cells;
+}
+
 export const chunk = (list, size) => { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; };
 
 // What kind of run a discovery-runs row is, in words.
@@ -476,7 +570,7 @@ export function pastCustomerBadge(p, currency = 'USD') {
   };
 }
 
-export const SOURCE_LABELS = { serp: 'search', manual: 'added by hand', csv_import: 'your list', applied: 'applied', ai_research: 'AI research' };
+export const SOURCE_LABELS = { serp: 'search', manual: 'added by hand', csv_import: 'your list', applied: 'applied', ai_research: 'AI research', imported: 'your rep list', customer: 'your customer' };
 export const sourceLabel = (s) => SOURCE_LABELS[s] || s || '';
 
 // ── Overview maths (Affiliate Studio's Overview tab) ─────────────────────
