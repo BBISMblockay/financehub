@@ -235,7 +235,7 @@ await page.screenshot({ path: OUT + 'affiliates-import-grid.png', fullPage: fals
 // left exactly as it was and the message says to split the list.
 await page.evaluate(() => {
   const dt = new DataTransfer();
-  dt.setData('text', Array.from({ length: 51 }, (_, i) => `Rep ${i},rep${i}@ex.test,CODE${i}`).join('\n'));
+  dt.setData('text', Array.from({ length: 501 }, (_, i) => `Rep ${i},rep${i}@ex.test,CODE${i}`).join('\n'));
   document.getElementById('impCode3').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
 });
 await page.waitForTimeout(400);
@@ -248,6 +248,22 @@ await page.waitForTimeout(800);
 out.impSent = edge.filter((b) => b.action === 'import_reps')
   .map((b) => [b.mode, b.rows.map((r) => `${r.name}/${r.email}/${r.code}/${r.commission_percent || ''}`)]);
 out.impPreview = (await page.textContent('#afDialog')).replace(/\s+/g, ' ').slice(0, 700);
+// A list longer than one request is sent in batches the server will take,
+// in order (Blake 2026-12-03: "limiting to 50 feels small").
+const sentBefore = edge.filter((b) => b.action === 'import_reps').length;
+await page.evaluate(() => document.querySelector('[data-act="rep-import-back"]')?.click());
+await page.waitForTimeout(400);
+await page.evaluate(() => {
+  const dt = new DataTransfer();
+  dt.setData('text', Array.from({ length: 60 }, (_, i) => `Rep ${i},rep${i}@ex.test,CODE${i}`).join('\n'));
+  document.getElementById('impCode0').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+});
+await page.waitForTimeout(600);
+out.impBigRows = await page.$$eval('.af-improw', (r) => r.length);
+await page.evaluate(() => document.querySelector('[data-act="rep-import-preview"]')?.click());
+await page.waitForTimeout(1500);
+out.impBatches = edge.filter((b) => b.action === 'import_reps').slice(sentBefore).map((b) => b.rows.length);
+out.impBigPreview = await page.$$eval('#afDialog tbody tr', (r) => r.length);
 await page.evaluate(() => document.querySelector('[data-act="dialog-close"]')?.click());
 await page.waitForTimeout(300);
 
@@ -283,6 +299,9 @@ assert.deepEqual(out.impPasted, ['PAT10|Pat Trails||', 'JO15|Jo Rivers|jo@rivers
 assert.deepEqual(out.impSent, [['preview', ['Pat Trails/pat@trails.test/PAT10/', 'Jo Rivers/jo@rivers.test/JO15/15', 'Mina Alvarez/mina@alvarez.test//']]],
   'the grid is what is sent, and a blank code stays blank for the server to fill');
 assert.match(out.impPreview, /SILO makes it/, 'and the preview says which codes SILO will make');
-assert.match(out.impTooMany, /^That is 54 reps with the 3 already here\. Do up to 50 at a time/, 'an oversized paste is refused, never silently cut to the cap');
+assert.match(out.impTooMany, /^That is 504 reps with the 3 already here\. Do up to 500 at a time/, 'an oversized paste is refused, never silently cut to the cap');
 assert.equal(out.impAfterTooMany, 4, 'and the grid is left as it was');
+assert.equal(out.impBigRows, 61, '60 pasted reps all land in the grid, plus the next blank row');
+assert.deepEqual(out.impBatches, [50, 10], 'and go out as batches the server takes, in order');
+assert.equal(out.impBigPreview, 60, 'with every row back in one preview');
 console.log('affiliate-studio.browser: all checks passed');

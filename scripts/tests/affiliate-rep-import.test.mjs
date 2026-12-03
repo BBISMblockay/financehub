@@ -76,6 +76,9 @@ const muts = {
   // The import writes the pending code and never makes it, so the rep waits
   // on the two-hourly run with no word either way.
   impnomint: ['handler.mjs', "        const toMake = done.filter((r) => r.code_wrote === 'create' && r.code_id).map((r) => r.code_id);", '        const toMake = [];'],
+  // Only the first page of 25 codes is made, so a bigger batch leaves the
+  // rest pending while the rows say nothing is wrong.
+  impmintfirstpage: ['handler.mjs', '        for (let i = 0; i < toMake.length; i += 25) {', '        for (let i = 0; i < Math.min(toMake.length, 25); i += 25) {'],
   // A code is queued with no percent off to give, which Shopify refuses, so
   // the rep waits on a code that can never be made.
   impcreatenopct: ['import-reps.mjs', '  const canMake = canCreate && pct > 0 && pct <= 100;', '  const canMake = canCreate;'],
@@ -395,7 +398,7 @@ function fakeService({ affiliates = [], prospects = [], codes = [], tzError = fa
     from: (table) => {
       const f = {}; let op = 'select'; let payload = null;
       const b = {
-        select() { return b; }, order() { return b; }, limit() { return b; },
+        select() { return b; }, order() { return b; }, limit(n) { b.lim = n; return b; },
         eq(k, v) { f[k] = v; return b; },
         in(k, v) { f[k] = { in: v }; return b; },
         is(k, v) { f[`${k}__is`] = v; return b; },
@@ -425,8 +428,13 @@ function fakeService({ affiliates = [], prospects = [], codes = [], tzError = fa
             && (!f.program_id || r.program_id === f.program_id)
             && (!f.status || (f.status.in ? f.status.in.includes(r.status) : r.status === f.status))
             && (!f.contact_email?.in || f.contact_email.in.includes(String(r.contact_email || '').toLowerCase()))
+            // Asked for particular ids (createShopifyCodes pages by id), only
+            // those come back -- and never more than the page it asked for.
+            && (!f.id?.in || f.id.in.includes(r.id))
+            && (!f.id || typeof f.id !== 'string' || r.id === f.id)
             && (!f.code?.in || f.code.in.includes(r.code)));
-          res({ data: b.one ? (list[0] || null) : list, error: null });
+          const page = b.lim ? list.slice(0, b.lim) : list;
+          res({ data: b.one ? (page[0] || null) : page, error: null });
         },
       };
       return b;
@@ -511,6 +519,18 @@ await test('commit: a rep with no code ends up with one that is LIVE in Shopify'
   assert.ok(shop.calls.some((c) => c.op === 'create'), 'the code is created in Shopify');
   assert.deepEqual(out.rows.map((r) => [r.plan, r.wrote, r.code_plan, r.code_live]), [['add', 'rep and code', 'create', 'live']]);
   assert.equal(out.rows[0].code, 'PATTRAILS10');
+});
+
+await test('commit: every code a batch writes is made, not just the first page of 25', async () => {
+  // createShopifyCodes takes 25 at a time, so a batch of 30 reps with no code
+  // needs two pages. A code left pending with nothing making it would read as
+  // "being made" until the two-hourly run.
+  const svc = fakeService(); const shop = fakeShopify();
+  const rows = Array.from({ length: 30 }, (_, i) => ({ name: `Rep ${i}`, email: `rep${i}@x.com` }));
+  const out = await (await mk(svc, shop)(post({ action: 'import_reps', mode: 'commit', program_id: PROG, rows }))).json();
+  assert.equal(out.rows.length, 30);
+  assert.equal(out.rows.filter((r) => r.code_live === 'live').length, 30, 'all of them live, across both pages');
+  assert.equal(shop.calls.filter((c) => c.op === 'create').length, 30);
 });
 
 await test('commit: a code SILO cannot make leaves the rep imported, and says it is not live', async () => {

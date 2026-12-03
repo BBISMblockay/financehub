@@ -1274,27 +1274,32 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         // The codes SILO just wrote as pending are MADE in Shopify now, in
         // the same request, through the one path that makes every SILO code
         // (createShopifyCodes): the point of importing a rep with no code is
-        // that they end up with one that works. One page of 25 -- beyond that
-        // the two-hourly run makes the rest, and the row says so. A rep whose
-        // code cannot be made is still imported; the code stays pending and
-        // the To do list shows it.
+        // that they end up with one that works. It takes 25 at a time, so
+        // EVERY code written by this request is walked, in pages -- a code
+        // left pending because the loop stopped early would read as "being
+        // made" with nothing making it until the two-hourly run. A rep whose
+        // code cannot be made is still imported, and the row says why.
         const toMake = done.filter((r) => r.code_wrote === 'create' && r.code_id).map((r) => r.code_id);
-        if (toMake.length) {
+        const madeById = {};
+        let madeAll = true;
+        for (let i = 0; i < toMake.length; i += 25) {
           try {
-            const made = await createShopifyCodes({ company, codeIds: toMake.slice(0, 25), actor });
-            const byId = Object.fromEntries((made || []).map((m) => [m.code_id, m]));
-            for (const r of done) {
-              if (!r.code_id) continue;
-              const m = byId[r.code_id];
-              if (!m) { r.code_live = toMake.indexOf(r.code_id) >= 25 ? 'queued' : null; continue; }
-              r.code_live = ['created', 'adopted'].includes(m.status) ? 'live' : m.status;
-              if (m.code && m.code !== r.code) r.code = m.code;
-              if (r.code_live !== 'live') r.reason = `${r.code} is not live in Shopify yet: ${m.reason || m.status}`;
-            }
+            const made = await createShopifyCodes({ company, codeIds: toMake.slice(i, i + 25), actor });
+            for (const m of made || []) madeById[m.code_id] = m;
           } catch (e) {
             console.error('[affiliate-invite] import make codes', e?.message);
-            for (const r of done) if (r.code_wrote === 'create') r.code_live = 'queued';
+            madeAll = false;
           }
+        }
+        for (const r of done) {
+          if (!r.code_id || r.code_wrote !== 'create') continue;
+          const m = madeById[r.code_id];
+          // No answer for this code: it is still pending, and the run that
+          // makes pending codes will make it. Never reported as live.
+          if (!m) { r.code_live = madeAll ? null : 'queued'; continue; }
+          r.code_live = ['created', 'adopted'].includes(m.status) ? 'live' : m.status;
+          if (m.code && m.code !== r.code) r.code = m.code;
+          if (r.code_live !== 'live') r.reason = `${r.code} is not live in Shopify yet: ${m.reason || m.status}`;
         }
         return reply({ mode, starts_on: startsOn, store, rows: done });
       }

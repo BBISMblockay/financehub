@@ -569,6 +569,34 @@ const impRowsFor = (rows) => rows.map((r) => ({
   name: r.name, email: r.email, code: r.code, commission_percent: r.commission_percent,
   platform: r.platform, handle: r.handle, profile_url: r.profile_url, note: r.note,
 }));
+// One import, in batches the server will take. Earlier batches have already
+// happened, so a batch that fails keeps every row above it and says where it
+// stopped -- never a list that reports nothing about the half that landed.
+async function impSend(mode, program, rows) {
+  const out = { rows: [], store: null, startsOn: null, error: null };
+  const batches = chunk(rows, IMP_BATCH);
+  for (const batch of batches) {
+    if (batches.length > 1) {
+      setStatus(`${mode === 'commit' ? 'Importing' : 'Checking'} ${num(out.rows.length + 1)}-${num(out.rows.length + batch.length)} of ${num(rows.length)}...`, 'info');
+    }
+    let res;
+    try {
+      res = await invoke('affiliate-invite', { action: 'import_reps', mode, program_id: program, rows: batch });
+    } catch (e) {
+      if (!out.rows.length) throw e;
+      const at = out.rows.length + 1;
+      out.error = `${friendly(e)} Stopped at rep ${num(at)} of ${num(rows.length)}; everything above it is ${mode === 'commit' ? 'imported' : 'checked'}.`;
+      for (const r of rows.slice(out.rows.length)) {
+        out.rows.push({ ...r, plan: 'skip', wrote: 'nothing', reason: 'not reached: the import stopped above this row' });
+      }
+      break;
+    }
+    out.rows.push(...(res.rows || []));
+    out.store = out.store || res.store || null;
+    out.startsOn = out.startsOn || res.starts_on || null;
+  }
+  return out;
+}
 // What each code in the preview has already taken in this store. Read-only
 // history (20261203030000): it is shown so a brand can see what it is not
 // paying for, and a failure to read it leaves the column empty.
@@ -3836,7 +3864,13 @@ function affSchedLine(a) {
 // One dialog, three steps: the list, the preview SILO computed, the outcome.
 // The preview is the server's own plan, not a guess drawn here, so what is
 // approved is exactly what runs.
-const IMP_MAX = 50;
+// How many reps one import can hold, and how many go in one request. Blake
+// 2026-12-03: "limiting to 50 feels small". The server still takes 50 at a
+// time (IMPORT_MAX, which bounds its Shopify lookups and its own run time),
+// so a bigger list is sent as batches of that size, in order, and each
+// batch's own per-row outcomes are kept.
+const IMP_MAX = 500;
+const IMP_BATCH = 50;
 const IMP_PLAN_PILL = { add: ['Add', 'pos'], link: ['Add code', 'accent'], skip: ['Skip', ''], failed: ['Failed', 'neg'] };
 function repImportBody() {
   const imp = S.imp || {};
@@ -3853,7 +3887,7 @@ function repImportBody() {
       <input class="bcn-field" type="file" id="impRepFile" accept=".csv,text/csv,.txt" />
       ${btn('Download template', 'rep-import-template', {}, 'ghost')}
     </div>
-    <p class="af-muted af-impnote">Paste a block from a spreadsheet into any cell to fill the rows. Up to ${IMP_MAX} reps at a time.</p>
+    <p class="af-muted af-impnote">Paste a block from a spreadsheet into any cell to fill the rows. Up to ${IMP_MAX} reps at a time; SILO sends them in batches of ${IMP_BATCH}.</p>
     ${dlgFoot(btn('Preview', 'rep-import-preview', {}, 'primary'), btn('Close', 'dialog-close'))}`;
 }
 // One grid row. Rendered from state and then left alone: the search, the new
@@ -6095,9 +6129,10 @@ const A = {
     if (!grid.length) throw new Error('Fill in a rep first.');
     if (grid.length > IMP_MAX) throw new Error(`${num(grid.length)} reps at once is too many. Do up to ${IMP_MAX} at a time.`);
     const rows = grid.map((r) => ({ name: r.name, email: r.email, code: r.code, commission_percent: r.pct || null }));
-    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'preview', program_id: program, rows });
-    S.imp = { ...S.imp, step: 'preview', seq: (imp.seq || 0) + 1, program, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on, hist: {} };
+    const out = await impSend('preview', program, rows);
+    S.imp = { ...S.imp, step: 'preview', seq: (imp.seq || 0) + 1, program, rows: out.rows, store: out.store, startsOn: out.startsOn, hist: {} };
     render();
+    if (out.error) setStatus(out.error, 'neg');
     // What each code has already taken, so a brand sees the history it is NOT
     // paying for. Separate from the preview on purpose: it is information,
     // and a slow or missing answer must not stop the import.
@@ -6107,11 +6142,12 @@ const A = {
   'rep-import-commit': async () => {
     const imp = S.imp || {};
     if (!imp.rows?.length) throw new Error('Nothing to import.');
-    const out = await invoke('affiliate-invite', { action: 'import_reps', mode: 'commit', program_id: imp.program || S.programId, rows: impRowsFor(imp.rows) });
-    S.imp = { ...imp, step: 'done', seq: (imp.seq || 0) + 1, rows: out.rows || [], store: out.store || null, startsOn: out.starts_on };
-    const wrote = (out.rows || []).filter((r) => r.wrote && r.wrote !== 'nothing').length;
-    const failed = (out.rows || []).filter((r) => r.plan === 'failed' || r.code_wrote === 'failed').length;
-    const live = (out.rows || []).filter((r) => r.code_live === 'live').length;
+    const out = await impSend('commit', imp.program || S.programId, impRowsFor(imp.rows));
+    S.imp = { ...imp, step: 'done', seq: (imp.seq || 0) + 1, rows: out.rows, store: out.store, startsOn: out.startsOn };
+    if (out.error) { render(); setStatus(out.error, 'neg'); return null; }
+    const wrote = out.rows.filter((r) => r.wrote && r.wrote !== 'nothing').length;
+    const failed = out.rows.filter((r) => r.plan === 'failed' || r.code_wrote === 'failed').length;
+    const live = out.rows.filter((r) => r.code_live === 'live').length;
     return `${num(wrote)} imported${live ? `, ${num(live)} new code${live === 1 ? '' : 's'} live in Shopify` : ''}${failed ? `, ${num(failed)} with a problem` : ''}. No invites sent yet.`;
   },
   // Their invite, through the one path every other invite takes: the prospect
