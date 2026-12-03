@@ -353,6 +353,36 @@ await db.exec(back);
 // people in the company who are always copied on one, and the send record
 // keeps every address it went to.
 let cc = await readFile(new URL('../../supabase/migrations/20261203010000_po_email_cc_and_recipients.sql', import.meta.url), 'utf8');
+// This file REDEFINES silo_api_claim_po_emails_to_send and
+// silo_api_mark_po_email_sent, and `create or replace` means the last
+// definition wins -- so a mutation of either body applied to 20261128050000
+// alone is put straight BACK by this one, and stops testing anything without
+// saying so. Five had, from the day this migration landed (2026-12-02):
+// raw-token, no-cap, no-idem, any-grant and no-evidence all passed the suite,
+// and CI's own stale check could not see it because the text was still in the
+// file it was applied to. A body mutation belongs in BOTH; add the pair here
+// whenever a later migration redefines the function it breaks.
+for (const [from, to] of (MUT === 'raw-token' ? [["doc_token_hash = encode(extensions.digest(v_raw, 'sha256'), 'hex'),", 'doc_token_hash = v_raw,']]
+  : MUT === 'no-cap' ? [[`    if v_room <= 0 then
+      raise exception 'write_cap_reached: this connection has used its % writes for today', public.silo_api_write_cap()
+        using errcode = 'check_violation';
+    end if;
+    v_limit := least(greatest(coalesce(p_limit, 10), 1), 10, v_room);`,
+    '    v_limit := least(greatest(coalesce(p_limit, 10), 1), 10);']]
+  : MUT === 'no-idem' ? [['  if v_key is not null then\n    v_replay := exists (', '  if false then\n    v_replay := exists (']]
+  : MUT === 'any-grant' ? [["if v_e.status <> 'claimed' or v_e.claimed_by_grant_id is distinct from v_grant.id then", "if v_e.status <> 'claimed' then"]]
+  : MUT === 'no-evidence' ? [[`  if v_evidence = '' then
+    raise exception 'evidence_required: pass the sent message''s id (or another reference a person can look up)'
+      using errcode = 'check_violation';
+  end if;`, '']]
+  : MUT === 'keep-token' ? [[`         doc_token_hash = null,
+         doc_token_expires_at = null,
+         updated_at = now()`, '         updated_at = now()']]
+  : MUT === 'any-company' ? [[`   where e.id = p_draft_id
+     and e.company_entity_id = v_company;`, '   where e.id = p_draft_id;']]
+  : [])) {
+  cc = cc.split(from).join(to);
+}
 if (MUT === 'no-cc-claim') cc = cc.replace("        'cc', to_jsonb(v_e.cc_emails),\n", '');
 if (MUT === 'no-recipients') cc = cc.replace('         sent_recipients = v_recipients,\n', '');
 if (MUT === 'app-says-who') {

@@ -4257,6 +4257,8 @@ accrued at. It only ever reduces. Service role only. No deploy needed (the night
 `20261119050000_affiliate_codes_shopify_end.sql` adds `affiliate_codes.shopify_ended_at` and `shopify_end_error`.
 
 `20261202230000_affiliate_codes_shopify_pause.sql` adds `affiliate_codes.shopify_paused_at` and `shopify_pause_error`: pausing an affiliate deactivates the Shopify discount SILO made for them, and resuming turns it back on with the window SILO holds.
+
+`20261203000000_affiliates_pause_schedule.sql` adds `affiliates.pause_on` and `resume_on` (dates) plus `affiliates_pause_window_check`: the days a brand schedules a pause and a resume for. The `Affiliate code schedules` workflow runs every two hours and applies the ones whose day has come in the company's own timezone, clearing each date as it is applied, so nothing fires early or twice.
 Retiring a code or ending an affiliate in Studio now calls affiliate-invite's `end_shopify_codes`, which deactivates
 the Shopify discount SILO made (never deletes it) and records the outcome there. Apply, then deploy affiliate-invite.
 

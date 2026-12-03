@@ -477,7 +477,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -2068,6 +2068,12 @@ function dialogSpec() {
     const x = (d.content || []).find((y) => y.id === S.contentOpen);
     if (x) return { key: `post:${x.id}:${x.state}:${x.offer_state || ''}:${x.offer_cents || ''}:${x.stats_at || ''}`, title: 'Post', body: contentOpenBody(x) };
   }
+  // Scheduling a pause and a resume, for one person or for everyone ticked.
+  if (S.affSched?.ids?.length) {
+    const rows = S.affSched.ids.map((id) => d.affById[id]).filter(Boolean);
+    const title = rows.length === 1 ? `Schedule for ${rows[0].display_name}` : `Schedule for ${num(rows.length)} affiliates`;
+    return { key: `sched:${S.affSched.ids.join(',')}`, title, body: affSchedBody(S.affSched.ids) };
+  }
   const a = S.affTool ? d.affById[S.affTool.id] : null;
   if (a) {
     const k = S.affTool.k;
@@ -2080,7 +2086,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -3604,7 +3610,7 @@ async function withProductImages(rows) {
   // signup line, a code line and a code state stacked four deep. One chip and
   // one mono sub-line now carry the same facts; the buttons that were mixed in
   // there live on the row and in its menu.
-function affStuck(a) {
+function affStuckBase(a) {
   const d = S.d;
   const codesOf = (x) => d.codes.filter((c) => c.affiliate_id === x.id);
   const from = d.prospectById[a.from_prospect_id];
@@ -3668,6 +3674,40 @@ function affRowActions(a) {
   if (!first && !rest) return '';
   return `<div class="af-rowacts">${first}${menu}</div>`;
 }
+// A pause or resume the brand scheduled for a later day (20261203000000.
+// Blake 2026-12-02: "will need scheduled, can't be 'day of' type shit"). The
+// two-hourly run applies it; until then the row says it is coming, because a
+// date nobody can see is a date nobody trusts.
+function affSchedLine(a) {
+  // Ended is the end: a date left on an ended row is inert, and reading
+  // "ended \u00b7 pauses Dec 20" would say otherwise.
+  if (a.status === 'terminated') return '';
+  const parts = [];
+  if (a.pause_on) parts.push(`pauses ${fmtDate(a.pause_on)}`);
+  if (a.resume_on) parts.push(`resumes ${fmtDate(a.resume_on)}`);
+  return parts.join(', ');
+}
+// Two days, in the company's own calendar. Set here once; the two-hourly run
+// applies them, so nobody has to be at a keyboard on the day. The same dialog
+// serves one row and a whole selection -- one control, as everywhere else in
+// Studio -- and an empty box means "nothing scheduled on that side", which is
+// also how a schedule is cancelled.
+function affSchedBody(ids) {
+  const rows = ids.map((id) => S.d.affById[id]).filter(Boolean);
+  const one = rows.length === 1 ? rows[0] : null;
+  const anySet = rows.some((a) => a.pause_on || a.resume_on);
+  const paused = rows.filter((a) => a.status === 'paused').length;
+  return `<div class="af-row">${field('Pause on', input('schedPause', `type="date" min="${esc(today())}" value="${esc(one?.pause_on || '')}"`))}${field('Resume on', input('schedResume', `type="date" min="${esc(today())}" value="${esc(one?.resume_on || '')}"`))}</div>
+    <div class="af-muted">Applied that day in your timezone, within two hours of midnight. Their codes go off and back on in Shopify with them. An empty box means nothing scheduled on that side.${paused ? ` ${num(paused)} of these ${paused === 1 ? 'is' : 'are'} already paused: a pause day does nothing for ${paused === 1 ? 'them' : 'those'}.` : ''}</div>
+    ${dlgFoot(`${btn('Save', 'aff-schedule-save', {}, 'primary')}${anySet ? btn('Cancel schedule', 'aff-schedule-clear', {}, 'surface') : ''}${btn('Close', 'dialog-close')}`)}`;
+}
+// Where this person is, plus anything scheduled. One wrapper, so every view
+// that draws the line gets the schedule without repeating the test.
+function affStuck(a) {
+  const st = affStuckBase(a);
+  const sched = affSchedLine(a);
+  return sched ? { ...st, sub: `${st.sub} \u00b7 ${sched}` } : st;
+}
 // The one line under the chip: where this person is, in words.
 const affStuckLine = (a) => affStuck(a).sub;
 
@@ -3699,6 +3739,7 @@ function affActions(a, addProgram = true) {
     if (addProgram && ['active', 'paused'].includes(a.status) && S.programs.some((x) => x.id !== a.program_id && x.status === 'active')) b.push(btn('Add to program', 'aff-tool', { id: a.id, k: 'program' }));
     if (a.status === 'active') b.push(btn('Pause', 'affiliate-status', { id: a.id, s: 'paused' }));
     if (a.status === 'paused') b.push(btn('Resume', 'affiliate-status', { id: a.id, s: 'active' }));
+    if (['active', 'paused'].includes(a.status)) b.push(btn(a.pause_on || a.resume_on ? 'Change schedule' : 'Schedule pause', 'aff-schedule', { id: a.id }));
     if (a.status !== 'terminated') b.push(btn('End', 'affiliate-status', { id: a.id, s: 'terminated' }, 'danger', { confirm: true }));
     return `<div class="af-actions">${b.join('')}</div>`;
   }
@@ -3825,7 +3866,7 @@ function renderAffiliates() {
   const affPick = (a) => (MANAGE ? `<input type="checkbox" class="af-pick" data-act="aff-pick" data-id="${esc(a.id)}" aria-label="Select ${esc(a.display_name || 'affiliate')}"${S.affSel.has(a.id) ? ' checked' : ''} />` : '');
   const allPicked = !!affVisible.length && affVisible.every((a) => S.affSel.has(a.id));
   const affBulk = MANAGE && S.affSel.size
-    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${btn('Clear', 'aff-select-none')}`
+    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${canPause || canResume ? btn('Schedule\u2026', 'aff-schedule') : ''}${btn('Clear', 'aff-select-none')}`
     : '';
   const affChips = endedP.length ? [['current', 'Current', currentP.length], ['ended', 'Ended', endedP.length]].map(([f, label, n]) => `<button type="button" class="bcn-btn af-filter-chip${f === (S.affFilter === 'ended' ? 'ended' : 'current') ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="aff-filter" data-f="${f}">${label} <span class="af-mono">${num(n)}</span></button>`).join('') : '';
   const affEmpty = S.affFilter === 'ended' ? 'No ended affiliates.' : endedP.length ? 'No current affiliates. Ended ones are under Ended.' : 'No affiliates yet. They appear here when someone you invite opens their signup link.';
@@ -5765,6 +5806,44 @@ const A = {
     await updateRows('affiliates', { status: s, changed_by: me.id }, { id: ids });
     S.affSel.clear();
     return affiliateCodesFollow(ids, s);
+  },
+  // Scheduling, for one row or for the selection. Only the two dates are
+  // written; nothing is switched now, and the run that applies them is what
+  // tells Shopify. Opening it from the More menu replaces that menu.
+  'aff-schedule': ({ id }) => {
+    const ids = id ? [id] : (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && ['active', 'paused'].includes(a.status)).map((a) => a.id);
+    if (!ids.length) throw new Error('Tick somebody who is active or paused.');
+    S.affSched = { ids };
+    S.moreAffiliate = null;
+    render();
+    return null;
+  },
+  'aff-schedule-save': async () => {
+    const ids = S.affSched?.ids || [];
+    if (!ids.length) throw new Error('Nobody is selected.');
+    const pause = val('schedPause') || null;
+    const resume = val('schedResume') || null;
+    const t = today();
+    // A day already gone would fire on the very next run, which is not what
+    // anyone picking a date means. The database refuses a backwards window
+    // too; this says it in words first.
+    if (pause && pause < t) throw new Error('Pick today or a later day to pause on.');
+    if (resume && resume < t) throw new Error('Pick today or a later day to resume on.');
+    if (pause && resume && resume <= pause) throw new Error('The resume day has to be after the pause day.');
+    await updateRows('affiliates', { pause_on: pause, resume_on: resume, changed_by: me.id }, { id: ids });
+    S.affSched = null;
+    S.affSel.clear();
+    const who = ids.length === 1 ? 'Scheduled' : `Scheduled for ${num(ids.length)} affiliates`;
+    if (!pause && !resume) return `${ids.length === 1 ? 'Schedule' : `Schedule for ${num(ids.length)} affiliates`} cancelled.`;
+    return `${who}: ${[pause ? `pause ${fmtDate(pause)}` : '', resume ? `resume ${fmtDate(resume)}` : ''].filter(Boolean).join(', ')}.`;
+  },
+  'aff-schedule-clear': async () => {
+    const ids = S.affSched?.ids || [];
+    if (!ids.length) throw new Error('Nobody is selected.');
+    await updateRows('affiliates', { pause_on: null, resume_on: null, changed_by: me.id }, { id: ids });
+    S.affSched = null;
+    S.affSel.clear();
+    return ids.length === 1 ? 'Schedule cancelled.' : `Schedule cancelled for ${num(ids.length)} affiliates.`;
   },
   'affiliate-status': async ({ id, s }) => {
     if (s === 'terminated') {
