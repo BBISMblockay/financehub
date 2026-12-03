@@ -1783,7 +1783,22 @@ await check('R10 accrual, payout build and approval take the program money lock'
   for (const f of ['affiliate_accrue_commissions(uuid,date,date,uuid)', 'affiliate_build_payout(uuid,date)',
                    'affiliate_approve_payout(uuid)', 'affiliate_claim_payout_export(uuid,uuid[],uuid)']) {
     const src = (await one(`select pg_get_functiondef('public.${f}'::regprocedure) as s`)).s;
-    assert.match(src, /affiliate_lock_program_money\(/, f);
+    if (/affiliate_lock_program_money\(/.test(src)) continue;
+    // 20261203080000 made build and approve thin gates over a '<name>_for' core.
+    // That keeps the guarantee, because the lock is a pg_advisory_xact_lock held
+    // for the whole transaction -- but only while the core itself is out of a
+    // client's reach, or the gate can simply be stepped around.
+    const cores = (await db.query(`select p.proname, pg_get_functiondef(p.oid) as s, p.oid::text as oid
+                                     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                                    where n.nspname = 'public' and p.proname like 'affiliate\\_%\\_for'`)).rows
+      .filter((r) => src.includes(`${r.proname}(`) && /affiliate_lock_program_money\(/.test(r.s));
+    assert.ok(cores.length, `${f} neither takes the money lock nor delegates to a core that does`);
+    for (const core of cores) {
+      for (const role of ['authenticated', 'anon']) {
+        assert.equal((await one(`select has_function_privilege($1, $2::oid, 'execute') as x`, [role, core.oid])).x,
+          false, `${role} can call ${core.proname}, so the ${f} gate is bypassable`);
+      }
+    }
   }
 });
 
