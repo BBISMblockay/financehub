@@ -52,6 +52,12 @@ const muts = {
   // Somebody the DATABASE says must not be contacted (an address, or a whole
   // suppressed domain with no prospect row) is imported anyway.
   impsupdb: ['import-reps.mjs', "if ((pro && pro.status === 'suppressed') || noContact.has(r.email)) {", "if (pro && pro.status === 'suppressed') {"],
+  // The brand's own discount window is not kept, so a pause and resume
+  // rewrites their dates from SILO's import day and no end.
+  impnowindow: ['import-reps.mjs', '      adopted_starts_at: row.discount.starts_at || null,\n', ''],
+  // A row that fails after its prospect landed reports that nothing was
+  // written, so the half-written person is never looked for.
+  imppartialquiet: ['handler.mjs', "              wrote: partial || 'nothing',", "              wrote: 'nothing',"],
   // A code that is not in the store is adopted with whatever id came back.
   impnostore: ['import-reps.mjs', '    if (!found) {', '    if (false) {'],
 };
@@ -120,7 +126,7 @@ await test('one row, cleaned: the code folded, a bad percent refused, a missing 
 });
 
 // ── The decision ───────────────────────────────────────────────────────────
-const basic = (over = {}) => ({ shopify_discount_id: 'gid://shopify/DiscountCodeNode/9', kind: 'DiscountCodeBasic', basic: true, many_codes: false, title: 'Pat', shopify_status: 'ACTIVE', discount_percent: 10, ...over });
+const basic = (over = {}) => ({ shopify_discount_id: 'gid://shopify/DiscountCodeNode/9', kind: 'DiscountCodeBasic', basic: true, many_codes: false, title: 'Pat', shopify_status: 'ACTIVE', discount_percent: 10, starts_at: '2026-06-01T07:00:00Z', ends_at: '2026-12-25T07:59:59Z', ...over });
 const plan1 = (raw, ctx = {}) => I.buildPlan({ rows: I.normalizeRows([raw]), startsOn: TODAY_PT, ...ctx })[0];
 
 await test('a live basic code is adopted as it is, and commission starts on the import day', () => {
@@ -136,6 +142,11 @@ await test('a live basic code is adopted as it is, and commission starts on the 
   assert.equal(ins.status, 'active');
   assert.equal(ins.discount_percent, 10, 'what the store actually gives, read from Shopify');
   assert.equal(ins.code, 'PAT10');
+  // The brand's OWN window, kept so a pause and resume restores it instead
+  // of SILO's commission dates, which would re-date their discount and erase
+  // the expiry they set.
+  assert.equal(ins.adopted_starts_at, '2026-06-01T07:00:00Z');
+  assert.equal(ins.adopted_ends_at, '2026-12-25T07:59:59Z');
 });
 
 await test('a discount SILO cannot drive is tracked, never adopted by id', () => {
@@ -278,7 +289,7 @@ function fakeShopify({ codes = { PAT10: { kind: 'DiscountCodeBasic', title: 'Aff
 
 const CONN = { id: 'conn1', company_entity_id: CO, shop_domain: 'brand.myshopify.com', is_active: true, access_token: 'shpat_x', api_version: '2025-01' };
 
-function fakeService({ affiliates = [], prospects = [], codes = [], tzError = false, codeInsertError = null, conns = [CONN], noContact = [] } = {}) {
+function fakeService({ affiliates = [], prospects = [], codes = [], tzError = false, codeInsertError = null, affiliateInsertError = null, conns = [CONN], noContact = [] } = {}) {
   const log = [];
   const rows = { affiliates, affiliate_prospects: prospects, affiliate_codes: codes };
   let n = 0;
@@ -308,6 +319,7 @@ function fakeService({ affiliates = [], prospects = [], codes = [], tzError = fa
           log.push({ table, op, f: { ...f }, payload });
           if (op === 'insert') {
             if (table === 'affiliate_codes' && codeInsertError) { res({ data: null, error: { message: codeInsertError } }); return; }
+            if (table === 'affiliates' && affiliateInsertError) { res({ data: null, error: { message: affiliateInsertError } }); return; }
             n += 1;
             const id = `${table}-${n}`;
             (rows[table] ||= []).push({ id, ...payload });
@@ -350,6 +362,21 @@ await test('preview writes NOTHING, and says what each row would do', async () =
   assert.equal(out.store.can_pause, true);
   assert.ok(!svc.log.some((x) => x.op === 'insert' || x.op === 'update'), 'a dry run writes nothing');
   assert.ok(!shop.calls.some((c) => ['create', 'end', 'activate', 'window'].includes(c.op)), 'and asks Shopify for nothing but a look');
+});
+
+await test('a row that fails after its prospect landed says so, and never reports "nothing"', async () => {
+  // The prospect goes in first, so every later step is the existing path. If
+  // the rep insert then fails, saying nothing was written would send an
+  // operator looking for a person SILO has half of -- and importing them
+  // again. The row names what landed instead.
+  const svc = fakeService({ affiliateInsertError: 'the database went away' });
+  const out = await (await mk(svc, fakeShopify())(post({ action: 'import_reps', mode: 'commit', program_id: PROG, rows: PASTE }))).json();
+  assert.deepEqual(out.rows.map((r) => r.plan), ['failed']);
+  assert.equal(out.rows[0].wrote, 'rep list entry');
+  assert.ok(out.rows[0].prospect_id, 'and names it, so it can be found');
+  assert.match(out.rows[0].reason, /importing them again reuses it/);
+  assert.ok(!svc.log.some((x) => x.table === 'affiliate_codes' && x.op === 'insert'),
+    'and no code is taken over for a rep who is not there');
 });
 
 await test('commit: the prospect, the rep and the code, with the store\'s own discount id -- and no Shopify write at all', async () => {

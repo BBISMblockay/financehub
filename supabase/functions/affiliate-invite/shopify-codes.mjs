@@ -298,9 +298,18 @@ export async function resumeCode(conn, id, code, tz, fetchImpl = fetch) {
   // the start of starts_on and the last second of ends_on, in the company's
   // timezone. Shopify then decides from the dates whether the code is live,
   // scheduled or over -- a code resumed after its end day stays over.
+  //
+  // An ADOPTED code (rep import) is the exception: its `starts_on` is the
+  // IMPORT day, not the day the brand's discount began, and its `ends_on` is
+  // null because SILO added no end. Writing those back would re-date the
+  // brand's own discount and erase an expiry it had on purpose. So an adopted
+  // code restores the instants Shopify reported when SILO took it over, and
+  // an `ends_on` SILO has since been given still wins over the brand's.
   const window = {
-    startsAt: dayStartIso(code.starts_on, tz),
-    endsAt: code.ends_on ? new Date(Date.parse(dayStartIso(nextDay(code.ends_on), tz)) - 1000).toISOString() : null,
+    startsAt: code.adopted_starts_at || dayStartIso(code.starts_on, tz),
+    endsAt: code.ends_on
+      ? new Date(Date.parse(dayStartIso(nextDay(code.ends_on), tz)) - 1000).toISOString()
+      : (code.adopted_ends_at || null),
   };
   let updErrs;
   try {

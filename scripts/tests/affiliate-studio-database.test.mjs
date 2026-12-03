@@ -174,6 +174,11 @@ grant usage on schema auth to anon, authenticated, service_role;
 create table auth.users(id uuid primary key);
 create function auth.uid() returns uuid language sql stable as
   $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
+-- The resolver reads auth.role() to tell a cron run from a person's run
+-- (20261117040000). Postgres has no such function; Supabase's GUC does, so
+-- the stub reads the same place, and the tests act as a person throughout.
+create function auth.role() returns text language sql stable as
+  $$ select coalesce(nullif(current_setting('test.role', true), ''), 'authenticated') $$;
 create function gen_random_uuid() returns uuid language sql as
   $$ select md5(random()::text || clock_timestamp()::text)::uuid $$;
 create table entities(id uuid primary key, title text);
@@ -336,6 +341,17 @@ const files = {
   // than made, the imported prospect source and its one-per-email index, and
   // the read-only history of what a code already took.
   repimport: '20261203030000_affiliate_rep_import.sql',
+  // The three later definitions of affiliate_resolve_attributions, so the
+  // resolver this suite runs is the one production runs: the loop's own
+  // changes (20261110180000), per-program stores (20261117030000) and the
+  // refund-after-payment notice (20261117040000). Without them the file
+  // above would replace the FIRST version with a body built from the LAST,
+  // and the adoption-instant rule would be tested against a resolver nobody
+  // has. They come before repimport in the list below, which is where the
+  // replacement belongs: last wins, exactly as in production.
+  loop: '20261110180000_affiliate_loop.sql',
+  progstores: '20261117030000_affiliate_program_stores.sql',
+  refundnotice: '20261117040000_affiliate_store_refunds_paid_notice.sql',
 };
 const sql = {};
 for (const [k, f] of Object.entries(files)) {
@@ -450,6 +466,10 @@ switch (MUT) {
   case 'impnoemailid': mutate('repimport', "      or btrim(coalesce(contact_email, '')) <> ''", '      or false'); break;
   case 'impidx': mutate('repimport', 'create unique index if not exists affiliate_prospects_imported_identity', 'create index if not exists affiliate_prospects_imported_identity'); break;
   // anon can read a store's order history.
+  // The adoption instant is what keeps a settled morning order from being
+  // paid twice; dropping it leaves only the day rule.
+  case 'impadoptinstant': mutate('repimport', '       and (ac.adopted_at is null or e.ord_at >= ac.adopted_at)\n', ''); break;
+  case 'impadoptwindowcols': mutate('repimport', 'add column if not exists adopted_ends_at timestamptz', 'add column if not exists adopted_ends_at_unused timestamptz'); break;
   case 'histanon': mutate('repimport', 'revoke all on function public.affiliate_code_order_history(text[]) from public, anon;', ''); break;
   // A paused affiliate may read their portal but must not raise a hand: the
   // brand's launch page would then name someone who is not earning.
@@ -738,7 +758,7 @@ switch (MUT) {
 
 // Each is applied TWICE, which is what pins every migration here as
 // idempotent -- `create index if not exists` included.
-for (const k of ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport']) {
+for (const k of ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport']) {
   await db.exec(sql[k]);
   await db.exec(sql[k]);
 }
@@ -3421,6 +3441,46 @@ await check('S3 an imported rep is an ordinary prospect, and cannot be imported 
   await db.query(`delete from affiliate_codes where code = 'TRAILS10'`);
   await db.query(`delete from affiliates where id = $1`, [aff.id]);
   await db.query(`delete from affiliate_prospects where id = $1`, [made.id]);
+});
+
+await check('S4 an adopted code earns from the INSTANT it was adopted, not from that morning', async () => {
+  await as(U.mgrA, A);
+  // The brand settled this rep by hand and imported them at midday. Two
+  // orders on the SAME company-local day, one each side of that instant:
+  // `starts_on` is a day, so without the adoption instant the morning's
+  // order would be attributed and paid a second time.
+  await asSuper();
+  const aff = await newAff('Dana Noon', 'dana@noon.test', 'imported_at=now()');
+  await db.query(`insert into affiliate_codes(company_entity_id, program_id, affiliate_id, code, starts_on, status, source, adopted_at)
+    values ($1,$2,$3,'NOON10','2026-11-20','active','shopify_discount_code','2026-11-20T20:00:00Z')`, [A, progA, aff]);
+  for (const [id, at] of [['1101', '2026-11-20T18:00:00Z'], ['1102', '2026-11-20T22:00:00Z']]) {
+    await db.query(`insert into shopify_orders(company_entity_id, shop_domain, order_id, order_number, currency, subtotal_price, refunded_subtotal, discount_codes, shopify_created_at)
+      values ($1,'a.myshopify.com',$2,$3,'USD',10000,0,'["NOON10"]',$4)`, [A, id, `#${id}`, at]);
+  }
+  await as(U.mgrA, A);
+  await db.query(`select public.affiliate_resolve_attributions($1,'2026-11-20','2026-11-20')`, [progA]);
+  const rows = Object.fromEntries((await all(
+    `select order_id, basis, affiliate_id, commissionable_cents from affiliate_attributions
+      where company_entity_id = $1 and order_id in ('1101','1102')`, [A])).map((r) => [r.order_id, r]));
+  assert.equal(rows['1101'].basis, 'code_outside_window', 'the morning order was settled before migration and must not be paid again');
+  assert.equal(rows['1101'].affiliate_id, null);
+  assert.equal(rows['1102'].basis, 'single_affiliate_code', 'an order after the adoption instant earns normally');
+  assert.equal(rows['1102'].affiliate_id, aff);
+  assert.equal(Number(rows['1102'].commissionable_cents), 1000000, 'the whole order, in cents');
+  // A code SILO made itself has no adoption instant, and the day rule is
+  // exactly as it was: the same morning order earns once that code owns it.
+  await asSuper();
+  await db.query(`update affiliate_codes set adopted_at = null where code = 'NOON10'`);
+  await db.query(`delete from affiliate_attributions where company_entity_id = $1 and order_id = '1101'`, [A]);
+  await as(U.mgrA, A);
+  await db.query(`select public.affiliate_resolve_attributions($1,'2026-11-20','2026-11-20')`, [progA]);
+  assert.equal((await one(`select basis from affiliate_attributions where order_id = '1101'`)).basis, 'single_affiliate_code',
+    'the instant bound applies to adopted codes only');
+  await asSuper();
+  await db.query(`delete from affiliate_attributions where company_entity_id = $1 and order_id in ('1101','1102')`, [A]);
+  await db.query(`delete from shopify_orders where company_entity_id = $1 and order_id in ('1101','1102')`, [A]);
+  await db.query(`delete from affiliate_codes where code = 'NOON10'`);
+  await db.query(`delete from affiliates where id = $1`, [aff]);
 });
 
 await check('N1 verify_v2_schema.sql reads ok for order codes and Affiliate Studio', async () => {

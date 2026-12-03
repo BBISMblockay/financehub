@@ -53,6 +53,10 @@ const muts = {
   // resume cleared never restored; a code made for a paused affiliate left on.
   scpauseanyco: ['handler.mjs', ".eq('company_entity_id', company).eq('status', 'active').in('id', ids);", ".eq('status', 'active').in('id', ids);"],
   scpausefailok: ['handler.mjs', "const done = r.status === (on ? 'resumed' : 'paused');", 'const done = true;'],
+  // An adopted code resumed with SILO's commission dates instead of the
+  // brand's own window: their start is moved and their expiry erased.
+  scadoptwindow: ['shopify-codes.mjs', 'startsAt: code.adopted_starts_at || dayStartIso(code.starts_on, tz),', 'startsAt: dayStartIso(code.starts_on, tz),'],
+  scadoptend: ['shopify-codes.mjs', '      : (code.adopted_ends_at || null),', '      : null,'],
   scnowindow: ['shopify-codes.mjs', '  const upd = (await call(WINDOW_M, { id: gid, basicCodeDiscount: window }))?.discountCodeBasicUpdate;', "  const upd = { codeDiscountNode: { id: gid }, userErrors: [] };"],
   scpausednewcode: ['handler.mjs', "        if (a?.status === 'paused') {", '        if (false) {'],
   // A resume that activated but could not restore the window leaves the code
@@ -654,6 +658,31 @@ await test('pausing an affiliate turns their live code off in Shopify; resuming 
   assert.equal(win.vars.basicCodeDiscount.endsAt, '2027-01-01T07:59:59.000Z');
   upd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
   assert.equal(upd.payload.shopify_paused_at, null);
+});
+
+await test('resuming an ADOPTED code restores the brand\'s own window, not SILO\'s import dates', async () => {
+  // The rep import gives an adopted code starts_on = the IMPORT day and no
+  // ends_on, because that is when commission starts. The brand's discount
+  // began earlier and may stop on purpose. Writing SILO's dates back would
+  // re-date their discount and run an expiring one for ever.
+  const adopted = {
+    ...pending(), status: 'active', starts_on: '2026-12-03', ends_on: null,
+    shopify_discount_id: 'gid://shopify/DiscountCodeNode/77', shopify_paused_at: '2026-12-03T18:00:00Z',
+    adopted_starts_at: '2026-06-01T07:00:00Z', adopted_ends_at: '2026-12-25T07:59:59Z',
+  };
+  let svc = fakeService({ codes: [adopted] }); let shop = fakeShopify();
+  let out = await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }))).json();
+  assert.deepEqual(out.results.map((r) => r.status), ['resumed']);
+  let win = shop.calls.find((c) => c.op === 'window');
+  assert.equal(win.vars.basicCodeDiscount.startsAt, '2026-06-01T07:00:00Z', 'the brand\'s own start, not the import day');
+  assert.equal(win.vars.basicCodeDiscount.endsAt, '2026-12-25T07:59:59Z', 'the expiry the brand set stands');
+  // An ends_on SILO has since been given wins: that is SILO scheduling the
+  // code's end, which is the brand asking for it.
+  svc = fakeService({ codes: [{ ...adopted, ends_on: '2026-12-10' }] }); shop = fakeShopify();
+  await (await mk(svc, shop)(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: true }))).json();
+  win = shop.calls.find((c) => c.op === 'window');
+  assert.equal(win.vars.basicCodeDiscount.startsAt, '2026-06-01T07:00:00Z');
+  assert.equal(win.vars.basicCodeDiscount.endsAt, '2026-12-11T07:59:59.000Z', 'the last second of SILO\'s end day');
 });
 
 await test('pausing: a refusal is recorded, never reported as off; a hand-made code is left to the person; a no-op costs no call', async () => {

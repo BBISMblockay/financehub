@@ -406,7 +406,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       let codes = [];
       if (to) {
         const { data, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
           .eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');
         if (cErr) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
         codes = data || [];
@@ -869,7 +869,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
         if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
         const { data: codes, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
           .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
         if (cErr) throw new Error(cErr.message);
         const caches = newStoreCaches();
@@ -1057,9 +1057,13 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const done = [];
         for (const r of plan) {
           if (r.plan === 'skip') { done.push({ ...r, wrote: 'nothing' }); continue; }
+          // Outside the try, so the catch can say what landed before the
+          // failure: an operator told "nothing" would not look for the
+          // prospect this left behind, and would import the person again.
+          let prospectId = r.prospect_id;
+          let partial = null;
           try {
             let affiliateId = r.affiliate_id;
-            let prospectId = r.prospect_id;
             if (r.plan === 'add') {
               // The prospect first, so every step AFTER the import -- invite,
               // resend, suppression, the status line -- is the path that
@@ -1076,13 +1080,14 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
                     .eq('company_entity_id', company).eq('program_id', programId).eq('source', 'imported')
                     .ilike('contact_email', r.email.replace(/[\\%_]/g, (c) => `\\${c}`)).maybeSingle();
                   prospectId = again?.id || null;
-                } else prospectId = ins.id;
+                } else { prospectId = ins.id; partial = 'rep list entry'; }
               } else {
                 // A prospect that was already here keeps its own source and
                 // history; only its state moves on.
                 await service.from('affiliate_prospects')
                   .update({ status: 'invited', updated_at: now().toISOString(), changed_by: actor })
                   .eq('id', prospectId).eq('company_entity_id', company).in('status', ['new', 'qualified', 'approved']);
+                partial = 'rep list entry';
               }
               const { data: aIns, error: aErr } = await service.from('affiliates')
                 .insert(affiliateInsert(r, { company, programId, actor, now: now().toISOString(), prospectId })).select('id, status').single();
@@ -1117,7 +1122,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
             done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote, code_wrote: r.code ? r.code_plan : null });
           } catch (e) {
             console.error('[affiliate-invite] import row', r.email, e?.message);
-            done.push({ ...r, plan: 'failed', wrote: 'nothing', reason: String(e?.message || 'could not be imported').slice(0, 240) });
+            done.push({ ...r, plan: 'failed', prospect_id: prospectId || r.prospect_id || null,
+              wrote: partial || 'nothing',
+              reason: `${String(e?.message || 'could not be imported').slice(0, 200)}${partial ? ` (their ${partial} is in SILO; importing them again reuses it)` : ''}` });
           }
         }
         return reply({ mode, starts_on: startsOn, store, rows: done });

@@ -251,6 +251,11 @@ export function codeInsert(row, { company, programId, affiliateId, actor, now })
     ...(adopt ? {
       shopify_discount_id: row.discount.shopify_discount_id,
       adopted_at: now,
+      // The brand's OWN window, kept verbatim so a later pause and resume
+      // restores it instead of SILO's commission dates (which start at the
+      // import day and have no end). Never used to decide commission.
+      adopted_starts_at: row.discount.starts_at || null,
+      adopted_ends_at: row.discount.ends_at || null,
       // What the store actually gives the shopper, read from Shopify, not
       // assumed. It is display and the window restore after a pause; the
       // rep's commission is the program's rate or their own override.
