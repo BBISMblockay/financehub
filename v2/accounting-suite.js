@@ -1,7 +1,14 @@
 /* Accounting workspace tab strip. Cross-page links live here; sidebar mirrors them. */
 (function () {
   'use strict';
-  const pages = () => window.SiloNav?.ACCOUNTING_PAGES || [];
+  // A destination the active workspace's billing rail hides is not in the
+  // strip or its dropdown. Today that is Invoicing on a Shopify App Pricing
+  // workspace: it settles payments to the merchant's own Stripe, which an App
+  // Store app may not offer (requirements 1.1.2, 1.1.7). The rail may not have
+  // loaded on the first paint, so the page itself refuses too -- that is the
+  // part that holds.
+  const pages = () => (window.SiloNav?.ACCOUNTING_PAGES || [])
+    .filter(([id]) => !window.SiloNav?.railHides?.(id));
   function contains(active) { return pages().some(([id]) => id === active); }
 
   const ICONS = {
