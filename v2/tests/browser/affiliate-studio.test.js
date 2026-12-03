@@ -3023,6 +3023,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(pb, 'In progress · 1', 'bought products are grouped apart from requests');
     R.has(pb, '$45.00 / $60.00', 'a bought product shows its progress toward 3x what they paid');
     R.has(pb, '50% off · sell 3×', 'the offer is named once');
+    // The search narrows a tick list, and Select all with it. Money's payout
+    // queue moved to a table of its own (2026-12-03), so the requests queue is
+    // where the plain tick list is exercised now.
+    await seed.fill('#studioQ', 'snow'); await seed.waitForTimeout(400);
+    R.eq(await seed.evaluate(() => [...document.querySelectorAll('#recordsBody .af-q-pick[data-q="seeds"]')].map((x) => x.dataset.id)), ['sc1'],
+      'a search narrows a queue to the matching rows');
+    await seed.fill('#studioQ', ''); await seed.waitForTimeout(400);
     await closeDialog(seed);
     await seed.click('#tabs [data-tab="program"]');
     await seed.waitForFunction(() => !!document.getElementById('pSeedPct'), null, { timeout: 5000 });
