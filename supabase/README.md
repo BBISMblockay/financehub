@@ -4258,6 +4258,15 @@ accrued at. It only ever reduces. Service role only. No deploy needed (the night
 
 `20261202230000_affiliate_codes_shopify_pause.sql` adds `affiliate_codes.shopify_paused_at` and `shopify_pause_error`: pausing an affiliate deactivates the Shopify discount SILO made for them, and resuming turns it back on with the window SILO holds.
 
+`20261203030000_affiliate_rep_import.sql` makes room for importing reps a brand ALREADY runs, with the discount
+codes those reps already use. Adds `affiliate_codes.adopted_at` (SILO took this code over rather than making it: it
+is driven only by `shopify_discount_id`, so the brand's own title, dates and rate stand and nothing is recreated or
+renamed), `affiliates.imported_at`, the `imported` prospect source with a one-per-email-per-program unique index
+(`affiliate_prospects_imported_identity`), and `affiliate_code_order_history(text[])` — how many orders each code has
+already taken, when, and for how much. That history is SHOWN and never earns: commission starts at
+`affiliate_codes.starts_on`, which the import sets to the import day (Blake 2026-12-02: prior commission is settled
+before the move). Apply, then deploy affiliate-invite (`import_reps`, `list_shopify_codes`).
+
 `20261203000000_affiliates_pause_schedule.sql` adds `affiliates.pause_on` and `resume_on` (dates) plus `affiliates_pause_window_check`: the days a brand schedules a pause and a resume for. The `Affiliate code schedules` workflow runs every two hours and applies the ones whose day has come in the company's own timezone, clearing each date as it is applied, so nothing fires early or twice.
 Retiring a code or ending an affiliate in Studio now calls affiliate-invite's `end_shopify_codes`, which deactivates
 the Shopify discount SILO made (never deletes it) and records the outcome there. Apply, then deploy affiliate-invite.

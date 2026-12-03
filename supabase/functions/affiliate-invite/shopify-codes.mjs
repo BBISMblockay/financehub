@@ -319,3 +319,126 @@ export async function resumeCode(conn, id, code, tz, fetchImpl = fetch) {
   catch { throw new ShopifyCodeError(`Shopify would not restore the code's dates (${why}) and would not turn it off again: it is ON in Shopify with no end date. Press Resume again.`, 'left_on'); }
   throw new ShopifyCodeError(`Shopify would not restore the code's dates (${why}), so it was turned off again. Press Resume again.`);
 }
+
+// ───────────────────────────────────────────────────────────────────────────
+// ADOPTING A CODE THAT IS ALREADY WORKING (rep import, Blake 2026-12-02)
+//
+// A brand moving its reps into SILO already has their codes live in Shopify,
+// earning money today. Everything below is READ ONLY: it looks a code up and
+// reports what the store says about it. Nothing here creates, renames,
+// re-dates or re-rates anything -- that is the whole point of adoption, and
+// it is why `makeCode` is not reused: `makeCode` deliberately REFUSES a
+// discount it did not make (it would be a store promo, and crediting matches
+// by code text), while an import is a person stating "this one is my rep's".
+//
+// What SILO does with the answer is store `shopify_discount_id`, which is the
+// only handle every Shopify write in this file accepts (`discountId()`). So
+// an adopted code pauses, resumes, re-schedules and ends by id, with no
+// dependence on its text or on the "Affiliate: " title SILO puts on its own.
+//
+// Two shapes SILO treats differently, honestly:
+//   * DiscountCodeBasic -- adoptable in full. Pause, resume and end all work,
+//     and the window SILO holds can be written back after a pause.
+//   * anything else (Bxgy, free shipping, an app's discount) -- the id is
+//     reported with `basic: false`. The caller must NOT store it: SILO's
+//     resume writes a basic window (discountCodeBasicUpdate), which would
+//     fail on those, and a code SILO half-controls is worse than one it
+//     admits it cannot switch. Those import as tracked-only.
+// ───────────────────────────────────────────────────────────────────────────
+
+// Two codes asked for, never a count: `codesCount` is only in newer API
+// versions and a store's connection pins its own (conn.api_version), so a
+// field that does not exist there would fail the whole lookup. Two is all
+// the question needs -- one code means a discount made for one rep, more
+// than one means a bulk batch, which is never adopted for a single person.
+const CODES_FRAGMENT = 'codes(first: 2) { nodes { code } }';
+
+const GETS_FRAGMENT = `customerGets { value { __typename
+  ... on DiscountPercentage { percentage }
+  ... on DiscountAmount { amount { amount currencyCode } } } }`;
+
+const ADOPT_Q = `query SiloAdoptCode($code: String!) {
+  codeDiscountNodeByCode(code: $code) {
+    id
+    codeDiscount { __typename
+      ... on DiscountCodeBasic { title status startsAt endsAt ${CODES_FRAGMENT} ${GETS_FRAGMENT} }
+      ... on DiscountCodeBxgy { title status startsAt endsAt }
+      ... on DiscountCodeFreeShipping { title status startsAt endsAt }
+      ... on DiscountCodeApp { title status startsAt endsAt }
+    }
+  }
+}`;
+
+const LIST_Q = `query SiloListCodes($after: String, $q: String) {
+  codeDiscountNodes(first: 50, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id
+      codeDiscount { __typename
+        ... on DiscountCodeBasic { title status startsAt endsAt ${CODES_FRAGMENT} ${GETS_FRAGMENT} }
+        ... on DiscountCodeBxgy { title status ${CODES_FRAGMENT} }
+        ... on DiscountCodeFreeShipping { title status ${CODES_FRAGMENT} }
+        ... on DiscountCodeApp { title status ${CODES_FRAGMENT} }
+      }
+    }
+  }
+}`;
+
+/** The percent off a basic discount gives, or null when it is not a percentage. */
+function percentOf(d) {
+  const v = d?.customerGets?.value;
+  if (v?.__typename !== 'DiscountPercentage') return null;
+  const pct = Number(v.percentage) * 100;
+  // Stored as numeric(5,2) with a > 0 check, so only a real percentage passes.
+  return pct > 0 && pct <= 100 ? Math.round(pct * 100) / 100 : null;
+}
+
+/** One discount, described for a person to confirm. Never a write. */
+function describe(node) {
+  const d = node?.codeDiscount || {};
+  const basic = d.__typename === 'DiscountCodeBasic';
+  return {
+    shopify_discount_id: node?.id || null,
+    kind: d.__typename || 'unknown',
+    basic,
+    title: d.title ?? null,
+    shopify_status: d.status ?? null,
+    starts_at: d.startsAt ?? null,
+    ends_at: d.endsAt ?? null,
+    discount_percent: basic ? percentOf(d) : null,
+    // A discount can carry MANY codes (a bulk batch). Adopting one of those
+    // for a single rep would hand them every code in the batch, so "more than
+    // one" travels with the answer and the caller refuses it.
+    many_codes: (d?.codes?.nodes || []).length > 1,
+    code: d?.codes?.nodes?.[0]?.code ?? null,
+  };
+}
+
+/**
+ * What the store says about one code, or null when it has no such code.
+ * READ ONLY. `basic: false` means SILO can see it but must not drive it.
+ */
+export async function lookupCode(conn, code, fetchImpl = fetch) {
+  const text = String(code || '').trim();
+  if (!text) return null;
+  const data = await adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version, query: ADOPT_Q, variables: { code: text }, fetchImpl });
+  const node = data?.codeDiscountNodeByCode;
+  if (!node?.id) return null;
+  // The code asked for, not the discount's first code: a two-code discount
+  // answers this lookup for either of them, and the row is about this one.
+  return { ...describe(node), code: text };
+}
+
+/**
+ * One page of the store's existing discount codes, newest first, for the
+ * "match from Shopify" picker. READ ONLY. `q` is Shopify's own search string
+ * (a title or code fragment) or null for everything.
+ */
+export async function listCodes(conn, { after = null, q = null } = {}, fetchImpl = fetch) {
+  const data = await adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version,
+    query: LIST_Q, variables: { after: after || null, q: q ? String(q).slice(0, 120) : null }, fetchImpl });
+  const page = data?.codeDiscountNodes || {};
+  return {
+    codes: (page.nodes || []).map(describe).filter((c) => c.code),
+    next: page.pageInfo?.hasNextPage ? page.pageInfo.endCursor || null : null,
+  };
+}
