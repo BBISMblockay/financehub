@@ -563,17 +563,26 @@
     .af-flow-sub { font-size: 12px; color: var(--bcn-ink-3); }
     .af-flow-arrow { display: flex; align-items: center; justify-content: center; }
     .af-flow-arrow svg { width: 18px; height: 18px; fill: none; stroke: var(--bcn-ink-3); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .af-flow-note { margin: 6px 2px 0; font-size: 11.5px; color: var(--bcn-ink-3); }
-    /* The payout account, as one line under the money band: state, the
-       account it pays from, and its controls behind a ···. It replaced a card
-       sitting between two lists of payments (Blake 2026-12-03). */
-    .af-acct { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 2px 0; padding: 8px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
-    .af-acct-who { display: inline-flex; align-items: center; gap: 8px; flex: none; }
-    .af-acct-logo { height: 16px; width: auto; display: block; }
-    .af-acct-mail { font-size: 12px; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .af-acct-note { flex: 1 1 12ch; min-width: 0; font-size: 12px; }
-    .af-acct-acts { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
-    .af-money .af-acct-acts button.bcn-btn { padding: 6px 12px; font-size: 12.5px; }
+    /* Money's one control row: the window, the account the money leaves from,
+       one primary and one ··· (Blake 2026-12-03, "rethink whole page ui"). */
+    .af-money-ctl { align-items: center; gap: 10px; margin: 0 2px 12px; }
+    .af-money-ctl-gap { flex: 1 1 auto; }
+    .af-acct { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 10px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    .af-acct-logo { height: 15px; width: auto; display: block; }
+    .af-acct-note { min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
+    /* The slice chips sit beside the list's name; the one-line summary of what
+       the automation will do next goes to the far right. */
+    #moneyPayouts .af-surface-head { align-items: center; }
+    #moneyPayouts .af-surface-acts { margin-left: 0; order: 2; }
+    #moneyPayouts .af-surface-head > .af-muted { order: 3; margin-left: auto; font-size: 12px; }
+    #moneyPayouts .af-subtabs { border: 0; margin: 0; }
+    /* The questions asked now and then, under the payments. */
+    .af-money-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; padding-top: 12px; }
+    /* Read as links, not as three more buttons under the payments. */
+    .af-money .af-money-foot button.bcn-btn { padding: 0; background: none; border-color: transparent; color: var(--bcn-ink-2); font-weight: 500; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
+    .af-money .af-money-foot button.bcn-btn:hover:not([disabled]) { color: var(--bcn-ink); background: none; }
+    .af-money .af-money-foot button.bcn-btn[disabled] { color: var(--bcn-ink-3); text-decoration: none; }
+    .af-olq { display: block; }
     .af-pp-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
     .af-pp-logo { height: 24px; width: auto; display: block; }
     .af-pp-inline { height: 14px; width: auto; margin-left: 8px; vertical-align: -1px; }
