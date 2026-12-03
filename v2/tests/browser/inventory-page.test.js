@@ -478,7 +478,15 @@ const r = createReporter('inventory-page');
 
     console.log('\n── the fast load path actually engages ──');
     const invPath = '/v2/inventory.html';
-    const invTables = { inventory_workboard_v: viewRows(), product_tags: [] };
+    /* Every row carries its tenant, as the view does, so the loader can
+     * prove a page belongs to the workspace it sized the fetch for. */
+    const CO_A = 'co-fixture-1';
+    const CO_B = 'co-fixture-2';
+    const rowsFor = (co, prefix) => viewRows().map((row) => Object.assign({}, row, {
+      company_entity_id: co,
+      product_title: (prefix || '') + row.product_title,
+    }));
+    const invTables = { inventory_workboard_v: rowsFor(CO_A), product_tags: [] };
     const fast = await suite.open(invPath, invTables, { rpc: { chat_run_readonly_query: ENGINE_FIXTURE } });
     const fastQ = await fast.evaluate(() => ({
       rpc: window.__QUERIES__.filter((q) => q.table === 'rpc:chat_run_readonly_query').map((q) => q.args && q.args.query),
@@ -511,6 +519,73 @@ const r = createReporter('inventory-page');
     r.ok('and still renders them', cachedQ.rendered > 0, `${cachedQ.rendered} rows`);
     await fast.close();
 
+    console.log('\n── a switch away and back again is caught by the rows ──');
+    /* The hard case: another tab switches A -> B while the ranges are in
+     * flight and back to A before the second fingerprint, so BOTH
+     * fingerprints say A and the counts are equal. Only the rows themselves
+     * can tell, which is why company_entity_id is fetched. */
+    const flip = await suite.open(invPath, invTables, {
+      rpc: {
+        chat_run_readonly_query: function (args) {
+          var q = String((args && args.query) || '');
+          var tabs = (window.__FIXTURE_TABLES__ || {});
+          window.__FP_CALLS__ = (window.__FP_CALLS__ || 0) + 1;
+          // Call 1 sizes the fetch, then the active company "switches" to B.
+          // Call 2 is the re-check, by which point it is back on A -- and the
+          // rows the ranges returned in between are B's.
+          if (window.__FP_CALLS__ === 1) {
+            window.__A_ROWS__ = tabs.inventory_workboard_v.slice();
+            tabs.inventory_workboard_v = window.__A_ROWS__.map(function (row) {
+              var copy = Object.assign({}, row);
+              copy.company_entity_id = 'co-fixture-2';
+              copy.product_title = 'OTHER ' + copy.product_title;
+              return copy;
+            });
+          } else {
+            tabs.inventory_workboard_v = window.__A_ROWS__;
+          }
+          var rows = window.__A_ROWS__ || tabs.inventory_workboard_v || [];
+          // A snapshot of its own, so the entry cached above cannot answer
+          // this load and the ranges really do run.
+          var vals = [rows.length, '2026-12-02T18:00:00.000+00:00', 'co-fixture-1'];
+          var out = {};
+          var re = /\bas\s+([a-z_][a-z0-9_]*)/gi;
+          var m, i = 0;
+          while ((m = re.exec(q)) !== null) { out[m[1]] = vals[i]; i++; }
+          if ('t' in out) return [out.t];
+          return [out];
+        },
+      },
+    });
+    const flipQ = await flip.evaluate(() => ({
+      rpc: window.__QUERIES__.filter((q) => q.table === 'rpc:chat_run_readonly_query').length,
+      foreign: [...document.querySelectorAll('#tbody tr')]
+        .filter((tr) => /OTHER /.test(tr.textContent)).length,
+      rendered: document.querySelectorAll('#tbody tr').length,
+    }));
+    const flipKey = await flip.evaluate(() => new Promise((resolve) => {
+      const req = indexedDB.open('silo_inventory_cache', 1);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('rows')) { db.close(); return resolve(''); }
+        const g = db.transaction('rows', 'readonly').objectStore('rows').get('current');
+        g.onsuccess = () => { const rec = g.result; db.close(); resolve(JSON.stringify({
+          key: (rec && rec.key) || '',
+          cos: rec && rec.rows ? [...new Set(rec.rows.map((x) => x.company_entity_id))] : [],
+        })); };
+        g.onerror = () => { db.close(); resolve(''); };
+      };
+      req.onerror = () => resolve('');
+    }));
+    r.ok('matching fingerprints are not enough on their own',
+      flipQ.rpc > 2, `${flipQ.rpc} engine calls`);
+    r.ok('the other workspace never reaches the screen',
+      flipQ.foreign === 0 && flipQ.rendered > 0,
+      `${flipQ.foreign} foreign of ${flipQ.rendered} rows`);
+    r.ok('and it is never written into the cache',
+      !/co-fixture-2/.test(flipKey), flipKey || '(no entry)');
+    await flip.close();
+
     console.log('\n── a short result is never shown as the whole table ──');
     /* The fingerprint promises a count; the pages come back short. That is a
      * sync landing mid-load, and a table missing rows it does not know about
@@ -520,7 +595,7 @@ const r = createReporter('inventory-page');
         chat_run_readonly_query: function (args) {
           var q = String((args && args.query) || '');
           var rows = (window.__FIXTURE_TABLES__ || {}).inventory_workboard_v || [];
-          var vals = [rows.length + 5, '2026-12-02T13:23:52.566+00:00', 'co-short-1'];
+          var vals = [rows.length + 5, '2026-12-02T19:00:00.000+00:00', 'co-fixture-1'];
           var out = {};
           var re = /\bas\s+([a-z_][a-z0-9_]*)/gi;
           var m, i = 0;
@@ -552,7 +627,7 @@ const r = createReporter('inventory-page');
       shortQ.ranges > 2, `${shortQ.ranges} range requests`);
     r.ok('the rows it did get are still shown', shortQ.rendered > 0, `${shortQ.rendered} rows`);
     r.ok('a short result is never written to the cache',
-      !/co-short-/.test(shortKey), shortKey || '(no entry)');
+      !/19:00:00/.test(shortKey), shortKey || '(no entry)');
     await short.close();
 
     console.log('\n── a company switch mid-load is not shown or cached ──');
@@ -581,6 +656,7 @@ const r = createReporter('inventory-page');
       rpc: window.__QUERIES__.filter((q) => q.table === 'rpc:chat_run_readonly_query').length,
       ranges: window.__QUERIES__.filter((q) => q.table === 'inventory_workboard_v').length,
       rendered: document.querySelectorAll('#tbody tr').length,
+      status: (document.getElementById('statusLine') || {}).textContent || '',
     }));
     const movedKey = await moving.evaluate(() => new Promise((resolve) => {
       const req = indexedDB.open('silo_inventory_cache', 1);
@@ -595,9 +671,13 @@ const r = createReporter('inventory-page');
     }));
     r.ok('it retries rather than accepting the first answer',
       movedQ.rpc > 2, `${movedQ.rpc} engine calls`);
-    r.ok('it falls back to a walk that needs no count',
+    r.ok('it does not stop at the pages it already had',
       movedQ.ranges > 2, `${movedQ.ranges} range requests`);
-    r.ok('the page is still populated', movedQ.rendered > 0, `${movedQ.rendered} rows`);
+    // Nothing here can be shown truthfully: every row belongs to a workspace
+    // that is no longer the active one. Saying so beats drawing a table.
+    r.ok('it says the load failed rather than drawing foreign rows',
+      movedQ.rendered === 0 && /fail/i.test(movedQ.status),
+      `${movedQ.rendered} rows, status ${JSON.stringify(movedQ.status)}`);
     // The cache must still hold the settled tenant's rows, under its own key.
     r.ok('one tenant is never cached under another tenant key',
       !!movedKey && !/co-switch-/.test(movedKey), movedKey || '(no entry)');

@@ -248,6 +248,20 @@ r.test('the fingerprint query cannot name a column "t"', () => {
   r.not(body, ' as t ', 'no output column may be aliased "t"');
 });
 
+r.test('a page of rows is proven to be this workspace\'s', () => {
+  // Fingerprints taken before and after the ranges both agree if the active
+  // company switches away and back again mid-load, so the rows themselves
+  // carry the tenant and every one of them is checked.
+  r.has(html, '"company_entity_id"', 'the tenant must be fetched with the rows');
+  r.has(html, 'INV_TENANT_MOVED', 'and a foreign page must be distinguishable');
+  const start = html.indexOf('async function fetchInventoryRange(');
+  if (start === -1) throw new Error('fetchInventoryRange() not found');
+  const body = html.slice(start, html.indexOf('\n    }', start));
+  r.has(body, 'String(row.company_entity_id || "") !== expectCompany',
+    'every row, not the first one');
+  r.has(html, 'loadInventoryParallel(fp.count, fp.company)', 'the tenant goes down to the fetch');
+});
+
 r.test('a load must settle before it is shown or cached', () => {
   // The ranges are separate requests from the fingerprint and each is scoped
   // by active_company_id() as it stands at that moment, so the fingerprint is

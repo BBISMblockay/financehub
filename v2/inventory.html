@@ -896,7 +896,12 @@
       "avg_day_7", "avg_day_30", "avg_day_90", "avg_day_120", "avg_day_365",
       // The two that make the difference between "no cover" and "unknown".
       "days_oos", "velocity_basis", "velocity_matched", "velocity_source",
-      "last_sold_date"
+      "last_sold_date",
+      // Not rendered. It is here so a page of rows can be PROVEN to belong to
+      // the workspace the fetch was sized for -- see fetchInventoryRange().
+      // ~3MB on a 52MB fetch, against the alternative of trusting that
+      // active_company_id() did not move between requests.
+      "company_entity_id"
     ].join(",");
 
     // product_tags.raw_row is 147 kB of the table's 217 kB and nothing reads it.
@@ -1510,23 +1515,47 @@
       } finally { db.close(); }
     }
 
-    /** One range of the view. No .order() -- see INVENTORY_PAGE_SIZE above. */
-    async function fetchInventoryRange(from){
+    /* Thrown when a page of rows does not belong to the workspace the fetch
+     * was sized for. Caught by name, because it is not a failure: it means
+     * the active company moved and the load has to start again. */
+    const INV_TENANT_MOVED = "inventory-tenant-moved";
+
+    /**
+     * One range of the view. No .order() -- see INVENTORY_PAGE_SIZE above.
+     *
+     * @param {number} from first row of the range.
+     * @param {string} [expectCompany] the workspace this page must belong to.
+     *   Every row carries its own company_entity_id, so this is checked rather
+     *   than assumed: RLS scopes each request independently at the moment it
+     *   runs, and another tab can call set_active_company() in between. One
+     *   foreign row and the whole load is abandoned.
+     */
+    async function fetchInventoryRange(from, expectCompany){
       const { data, error } = await SUPABASE
         .from(INVENTORY_VIEW)
         .select(INVENTORY_COLUMNS)
         .range(from, from + INVENTORY_PAGE_SIZE - 1);
       if (error) throw error;
-      return data || [];
+      const rows = data || [];
+      if (expectCompany){
+        for (const row of rows){
+          if (String(row.company_entity_id || "") !== expectCompany){
+            const err = new Error("Inventory rows came back for another workspace.");
+            err.code = INV_TENANT_MOVED;
+            throw err;
+          }
+        }
+      }
+      return rows;
     }
 
     /** The walk this page has always done: one page after another, no count
      *  needed. Still the path when the fingerprint is unavailable. */
-    async function loadInventorySerial(){
+    async function loadInventorySerial(expectCompany){
       const out = [];
       let from = 0;
       while (true){
-        const data = await fetchInventoryRange(from);
+        const data = await fetchInventoryRange(from, expectCompany);
         if (!data.length) break;
         out.push(...data);
         setStatus(`Loading inventory\u2026 <b>${out.length.toLocaleString()}</b> rows received.`);
@@ -1539,7 +1568,7 @@
     /** Every page at once, up to the concurrency cap. Pages are written back
      *  at their own index, so the assembled order does not depend on which
      *  request happened to answer first. */
-    async function loadInventoryParallel(count){
+    async function loadInventoryParallel(count, expectCompany){
       const starts = [];
       for (let from = 0; from < count; from += INVENTORY_PAGE_SIZE) starts.push(from);
       if (!starts.length) return [];
@@ -1550,7 +1579,7 @@
         while (true){
           const i = next++;
           if (i >= starts.length) return;
-          pages[i] = await fetchInventoryRange(starts[i]);
+          pages[i] = await fetchInventoryRange(starts[i], expectCompany);
           done++;
           setStatus(`Loading inventory\u2026 <b>${done}</b> of <b>${starts.length}</b> pages.`);
         }
@@ -1597,7 +1626,15 @@
           } catch (err){ console.warn("inventory cache unreadable", err); }
         }
 
-        const rows = await loadInventoryParallel(fp.count);
+        /* fp.company is passed down, so every row is checked against it. A
+         * company that switches away and back again -- so that both
+         * fingerprints agree -- is caught here and nowhere else. */
+        let rows = null;
+        try { rows = await loadInventoryParallel(fp.count, fp.company); }
+        catch (err){
+          if (err && err.code !== INV_TENANT_MOVED) throw err;
+          console.warn("inventory rows belonged to another workspace, retrying", err);
+        }
 
         // Did anything move under us? A short result, a new sync or another
         // tab switching company all show up here.
@@ -1605,7 +1642,7 @@
         try { after = await loadInventoryFingerprint(); }
         catch (err){ console.warn("inventory fingerprint re-check failed", err); }
 
-        if (rows.length === fp.count && after && sameInventoryFingerprint(fp, after)){
+        if (rows && rows.length === fp.count && after && sameInventoryFingerprint(fp, after)){
           if (key){
             // Not awaited: the rows are in hand, and the table should not wait
             // on a ~50MB write to show them. A failed write only costs the
@@ -1617,15 +1654,18 @@
         }
 
         console.warn("inventory load did not settle, retrying", {
-          expected: fp.count, received: rows.length, moved: !sameInventoryFingerprint(fp, after)
+          expected: fp.count, received: rows ? rows.length : null,
+          moved: !sameInventoryFingerprint(fp, after)
         });
         if (!after) break;
         fp = after;
       }
 
-      // It would not settle. The serial walk is self-terminating, so it needs
-      // no count to be right, and its result is never cached.
-      return { rows: await loadInventorySerial(), cached: false };
+      /* It would not settle. The serial walk is self-terminating, so it needs
+       * no count to be right, and its result is never cached. The tenant is
+       * still checked: a load that cannot be shown truthfully should fail
+       * rather than show one workspace another workspace's stock. */
+      return { rows: await loadInventorySerial(fp.company), cached: false };
     }
 
     async function loadProductTagsPaginated(){
