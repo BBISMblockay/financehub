@@ -77,7 +77,7 @@ test('invalid or out-of-period rows fail instead of skewing spend',()=>{
 });
 
 // Minimal PostgREST-shaped mock: every builder is thenable; range() pages; limit() ends.
-function mockDb({fail=false,cap=400,redoTotal=1500,windows=fullWindows,isAdmin=true}={}){
+function mockDb({fail=false,cap=400,redoTotal=1500,windows=fullWindows,isAdmin=true,channel=null}={}){
   const calls=[];
   const db={calls,rpc:async name=>(calls.push({rpc:name}),name==='is_admin_user'?(isAdmin==='error'?{data:null,error:{message:'rpc failed'}}:{data:isAdmin,error:null}):{data:null,error:{message:'unexpected rpc'}}),from(table){const q={table,eq:{},filters:[],range:null};const rows=()=>table==='redo_marketing_daily'?Array.from({length:redoTotal},()=>({channel:'SMS',day_date:'2026-09-02',spend:1,spend_currency:'USD',connection_id:'r'})):table==='sync_jobs'?windows:[];
     const chain={select(){return chain;},eq(k,v){q.eq[k]=v;return chain;},in(){return chain;},gte(k,v){q.filters.push(['gte',k,v]);return chain;},lte(k,v){q.filters.push(['lte',k,v]);return chain;},order(){return chain;},
@@ -85,7 +85,7 @@ function mockDb({fail=false,cap=400,redoTotal=1500,windows=fullWindows,isAdmin=t
       range(a,b){q.range=[a,b];calls.push(q);if(fail&&table==='redo_marketing_daily')return Promise.resolve({data:null,error:Error('denied')});
         // The server caps pages below the 1,000 asked for.
         const all=rows(),n=Math.max(0,Math.min(cap,b-a+1,all.length-a));return Promise.resolve({data:all.slice(a,a+n),error:null,count:all.length});},
-      then(resolve){calls.push(q);resolve(table==='ad_platform_connections'?{data:[{id:'m',platform:'meta_ads'}],error:null}:table==='redo_connections'?{data:[{id:'r'}],error:null}:table==='klaviyo_connections'?{data:[{id:'k'}],error:null}:{data:[],error:null});}};
+      then(resolve){calls.push(q);resolve(table==='shopify_channel_map'?(channel||{data:[],error:null}):table==='ad_platform_connections'?{data:[{id:'m',platform:'meta_ads'}],error:null}:table==='redo_connections'?{data:[{id:'r'}],error:null}:table==='klaviyo_connections'?{data:[{id:'k'}],error:null}:{data:[],error:null});}};
     return chain;}};
   return db;
 }
@@ -248,4 +248,22 @@ test('a channel linked to an ad platform gets its own spend source, once', () =>
   // And it has not been added to any storefront-attributed channel.
   assert.equal(spend.get('Meta Ads').cents,null);
   assert.equal(spend.get('TikTok Ads').cents,null);
+});
+
+// The channel -> ad platform link is read from a column that arrives in a
+// migration queued minutes behind the static deploy, and Postgres refuses a
+// select that merely NAMES a missing column. That read must therefore never be
+// what empties the spend panel: no link read means no extra spend source,
+// which is exactly the behaviour before this column existed.
+test('a channel-map read that fails leaves the rest of the spend panel intact',async()=>{
+  const broken=await loadSpend(mockDb({channel:{data:null,error:{message:'column shopify_channel_map.ad_platform does not exist'}}}),company,'2026-09-01','2026-09-30');
+  assert.deepEqual(broken.mappedSources,[],'no extra source is invented from a failed read');
+  assert.equal(broken.redo.length,1500,'and every other read still landed');
+  const out=summarizeSpend(broken,period);
+  assert.equal(out.get('Redo SMS').cents,150000);
+  assert.equal(out.get('Meta Ads').status,'complete');
+  // A readable link still produces its source, so the fallback is not a
+  // permanent "never read the map".
+  const live=await loadSpend(mockDb({channel:{data:[{source_name:'amazon',display_name:'Amazon',ad_platform:'amazon_ads'}],error:null}}),company,'2026-09-01','2026-09-30');
+  assert.deepEqual(live.mappedSources.map(s=>s.key),['amazon_ads']);
 });

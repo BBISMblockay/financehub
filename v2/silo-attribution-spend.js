@@ -64,10 +64,14 @@ export async function loadSpend(db,companyId,start,end){
   // which platforms the KPI read below asks for. A platform already in
   // SPEND_SOURCES is skipped: its spend is counted once, against the
   // storefront-attributed channel it is already set beside.
+  // ad_platform arrives in a migration that queues minutes behind the static
+  // deploy, and a select that merely NAMES a missing column is refused
+  // outright, so this must not be the thing that empties the spend panel for
+  // the length of that gap. No link read means no extra spend source, which is
+  // exactly today's behaviour.
   const {data:channelRows,error:channelError}=await db.from('shopify_channel_map')
     .select('source_name,display_name,ad_platform').eq('company_entity_id',companyId);
-  if(channelError)throw Error('Channel map unavailable: '+channelError.message);
-  const mappedSources=mapChannelSources(Array.isArray(channelRows)?channelRows:[]);
+  const mappedSources=mapChannelSources(channelError?[]:(Array.isArray(channelRows)?channelRows:[]));
   const all=[...SPEND_SOURCES,...mappedSources];
   const of=table=>all.filter(s=>s.table===table).map(s=>s.key),jobs=[...new Set(all.map(s=>s.job))];
   // The connection tables are admin-only under RLS, and RLS hides rows rather

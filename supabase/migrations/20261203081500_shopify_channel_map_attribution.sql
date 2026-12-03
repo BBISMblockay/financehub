@@ -68,3 +68,75 @@ begin
 end $$;
 
 select public.refresh_chat_schema_catalog();
+
+-- ---------------------------------------------------------------------------
+-- Behaviour preservation for every company that already has orders.
+--
+-- The list this migration replaces was in SHARED code, so it applied to every
+-- tenant, not only the one whose app ids it named. Measured on production
+-- 2026-12-03: '2329312' (Shopify's Facebook / Instagram channel) and
+-- '3890849' (the Shop App) carry orders for four companies, and both were
+-- credited to their own channel by that list. Remove the list and seed
+-- nothing, and those orders would start running the advertising model --
+-- every one of those companies' ad channels would gain revenue it did not
+-- earn, on the day this merges.
+--
+-- So this seeds the ANSWER THE OLD CODE GAVE, and only where a company has
+-- not decided for itself (`commerce_channel is null`). It is not a company
+-- fact: every key below is either one of Shopify's universal source names or
+-- one of Shopify's own global app ids, the same value in every store. Which
+-- channels a company adds, renames or decides differently afterwards remains
+-- entirely its own data, and this never overwrites a decision.
+--
+-- credit_name is set explicitly, to the label the old code credited under,
+-- rather than left to fall back to display_name. That is the point: a company
+-- may have named the channel anything, and the credited name is what the
+-- stored allocations and the report's history are keyed on.
+do $$
+declare
+  seed record;
+begin
+  for seed in
+    select * from (values
+      -- source_name,            commerce, credited as
+      ('pos',                     true,  'Retail (POS)'),
+      ('tiktok',                  true,  'TikTok Shop'),
+      ('amazon',                  true,  'Amazon'),
+      ('amazon-us',               true,  'Amazon'),
+      -- Shopify's own Amazon sales channel. The old list had no entry for it,
+      -- so these orders ran the advertising model; crediting them to Amazon is
+      -- the one deliberate correction here. It moves nothing measurable today:
+      -- no company has an in-window order on it (765 rows across production,
+      -- all 2018-2021).
+      ('sell-on-amazon',          true,  'Amazon'),
+      ('faire',                   true,  'Faire Wholesale'),
+      ('shopify_draft_order',     true,  'Draft / Assisted Sales'),
+      ('Canal',                   true,  'Canal'),
+      ('2329312',                 true,  'Meta Shop'),
+      ('3890849',                 true,  'Shop App'),
+      -- Storefront and app-assisted traffic: the attribution model decides.
+      ('web',                     false, null),
+      ('3426665',                 false, null),
+      ('Edit Order',              false, null)
+    ) as t(source_name, commerce, credited)
+  loop
+    update public.shopify_channel_map m
+       set commerce_channel = seed.commerce,
+           credit_name = coalesce(m.credit_name, seed.credited)
+     where m.source_name = seed.source_name
+       and m.commerce_channel is null;
+
+    -- A channel the old code credited by app id needs a ROW, because an app id
+    -- is not one of the universal source names the model falls back to. Only
+    -- for a company that actually has orders on it, and never for a company
+    -- that already has the row.
+    if seed.commerce and seed.source_name ~ '^[0-9]+$' then
+      insert into public.shopify_channel_map
+        (company_entity_id, source_name, display_name, commerce_channel, credit_name)
+      select distinct o.company_entity_id, seed.source_name, seed.credited, true, seed.credited
+        from public.shopify_orders o
+       where o.source_name = seed.source_name
+      on conflict (company_entity_id, source_name) do nothing;
+    end if;
+  end loop;
+end $$;

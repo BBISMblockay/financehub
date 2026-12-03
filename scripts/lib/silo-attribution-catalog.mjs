@@ -37,9 +37,24 @@ export async function loadCatalog(db,companyId) {
     }
     throw Error('Attribution catalog row cap exceeded');
   }
+  // The three attribution columns arrive in a migration, and the static site
+  // deploys within seconds of a merge while that migration queues behind a
+  // GitHub runner for minutes. A page that merely NAMES a column the database
+  // does not have yet is refused outright, so without this fallback every
+  // attribution surface would break for the length of that gap -- the exact
+  // shape of the 2026-12-01 Integrations outage. Falling back to the two
+  // columns that have always existed leaves the model on its universal
+  // source-name defaults for those minutes, which is a worse answer than the
+  // company's own data and a far better one than an error.
+  let channels;
+  try {
+    channels = await all('shopify_channel_map','source_name,display_name,commerce_channel,credit_name,ad_platform','source_name');
+  } catch (e) {
+    channels = await all('shopify_channel_map','source_name,display_name','source_name');
+  }
   return buildCatalog(
     await all('meta_ad_creatives','ad_id,ad_name,campaign_id','ad_id'),
     await all('silo_attribution_campaigns_v','platform,campaign_id,campaign_name','campaign_id'),
-    await all('shopify_channel_map','source_name,display_name,commerce_channel,credit_name,ad_platform','source_name'),
+    channels,
   );
 }
