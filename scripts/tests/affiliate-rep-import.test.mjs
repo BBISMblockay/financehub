@@ -52,6 +52,9 @@ const muts = {
   // Somebody the DATABASE says must not be contacted (an address, or a whole
   // suppressed domain with no prospect row) is imported anyway.
   impsupdb: ['import-reps.mjs', "if ((pro && pro.status === 'suppressed') || noContact.has(r.email)) {", "if (pro && pro.status === 'suppressed') {"],
+  // The instant bound is set only on an adopted code, so a tracked-only or
+  // not-yet-in-the-store code pays that morning's orders again.
+  impearnsadoptonly: ['import-reps.mjs', '    earns_from: now,', "    ...(row.code_plan === 'adopt' ? { earns_from: now } : {}),"],
   // The brand's own discount window is not kept, so a pause and resume
   // rewrites their dates from SILO's import day and no end.
   impnowindow: ['import-reps.mjs', '      adopted_starts_at: row.discount.starts_at || null,\n', ''],
@@ -145,6 +148,7 @@ await test('a live basic code is adopted as it is, and commission starts on the 
   // The brand's OWN window, kept so a pause and resume restores it instead
   // of SILO's commission dates, which would re-date their discount and erase
   // the expiry they set.
+  assert.equal(ins.earns_from, '2026-12-03T04:00:00.000Z', 'the instant, because starts_on is only a day');
   assert.equal(ins.adopted_starts_at, '2026-06-01T07:00:00Z');
   assert.equal(ins.adopted_ends_at, '2026-12-25T07:59:59Z');
 });
@@ -160,6 +164,9 @@ await test('a discount SILO cannot drive is tracked, never adopted by id', () =>
     const ins = I.codeInsert(r, { company: CO, programId: PROG, affiliateId: 'a', actor: null, now: '2026-12-03T04:00:00.000Z' });
     assert.equal(ins.shopify_discount_id, undefined, 'no id stored, so SILO never writes to it');
     assert.equal(ins.adopted_at, undefined);
+    // Tracked only, but still imported: the instant bound applies, or the
+    // morning's orders on a free-shipping code would be paid again.
+    assert.equal(ins.earns_from, '2026-12-03T04:00:00.000Z');
     assert.match(ins.note, /Tracked only/);
   }
 });
@@ -172,6 +179,9 @@ await test('a code the store does not have: the rep still comes in, and nothing 
   const ins = I.codeInsert(r, { company: CO, programId: PROG, affiliateId: 'a', actor: null, now: '2026-12-03T04:00:00.000Z' });
   assert.equal(ins.shopify_discount_id, undefined);
   assert.equal(ins.starts_on, TODAY_PT, 'and it still has the day it starts earning');
+  // A code the store does not hold can still have orders against its text
+  // (a discount the brand deleted), so the instant bound applies here too.
+  assert.equal(ins.earns_from, '2026-12-03T04:00:00.000Z');
 });
 
 await test('a code Shopify could not be asked about is skipped, not guessed at', () => {
@@ -392,6 +402,7 @@ await test('commit: the prospect, the rep and the code, with the store\'s own di
   assert.equal(aff.imported_at, NOW.toISOString());
   assert.equal(code.shopify_discount_id, 'gid://shopify/DiscountCodeNode/9');
   assert.equal(code.adopted_at, NOW.toISOString());
+  assert.equal(code.earns_from, NOW.toISOString(), 'no order from earlier today can earn on it');
   assert.equal(code.starts_on, TODAY_PT);
   assert.equal(code.discount_percent, 10);
   assert.equal(code.status, 'active');

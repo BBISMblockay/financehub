@@ -242,6 +242,11 @@ export function codeInsert(row, { company, programId, affiliateId, actor, now })
     affiliate_id: affiliateId,
     code: row.code,
     starts_on: row.starts_on,
+    // starts_on is a DAY; this is the instant. A brand settles prior
+    // commissions by hand before migrating, so an order from earlier the
+    // same day must not be attributed. Set on EVERY imported code, adopted
+    // or only tracked, because a code text can carry orders either way.
+    earns_from: now,
     ends_on: null,
     status: 'active',
     // 'shopify_discount_code' is what both are: a code the brand's store

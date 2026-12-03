@@ -4265,7 +4265,13 @@ renamed), `affiliates.imported_at`, the `imported` prospect source with a one-pe
 (`affiliate_prospects_imported_identity`), and `affiliate_code_order_history(text[])` — how many orders each code has
 already taken, when, and for how much. That history is SHOWN and never earns: commission starts at
 `affiliate_codes.starts_on`, which the import sets to the import day (Blake 2026-12-02: prior commission is settled
-before the move). Apply, then deploy affiliate-invite (`import_reps`, `list_shopify_codes`).
+before the move). `starts_on` is only a DAY, so the file also adds `affiliate_codes.earns_from` — the exact instant
+from which an imported code may earn, set on every code the import writes (adopted, tracked-only, or not in the store
+yet) — and replaces `affiliate_resolve_attributions()` so its window carries that instant. Without it, importing a
+rep at 3pm would pay that morning's already-settled orders a second time. A code SILO created itself has
+`earns_from` null and keeps the day rule unchanged. `adopted_starts_at` / `adopted_ends_at` hold the window Shopify
+reported at adoption and are what a resume restores, so pausing a brand's discount never re-dates it or erases an
+expiry they set. Apply, then deploy affiliate-invite (`import_reps`, `list_shopify_codes`).
 
 `20261203000000_affiliates_pause_schedule.sql` adds `affiliates.pause_on` and `resume_on` (dates) plus `affiliates_pause_window_check`: the days a brand schedules a pause and a resume for. The `Affiliate code schedules` workflow runs every two hours and applies the ones whose day has come in the company's own timezone, clearing each date as it is applied, so nothing fires early or twice.
 Retiring a code or ending an affiliate in Studio now calls affiliate-invite's `end_shopify_codes`, which deactivates

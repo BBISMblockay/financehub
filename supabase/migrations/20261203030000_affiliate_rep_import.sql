@@ -68,6 +68,24 @@ comment on column public.affiliate_codes.adopted_starts_at is
 comment on column public.affiliate_codes.adopted_ends_at is
   'The endsAt Shopify reported for an adopted discount, at adoption (null = the brand set no end). Restored when SILO resumes the code, unless SILO has since been given an ends_on of its own, which then wins. 20261203030000.';
 
+-- ── 1c. The instant an IMPORTED code starts earning ──────────────────────
+-- `starts_on` is a DAY, and that is not fine enough for an import: a brand
+-- that settles a rep by hand at noon and imports them at 3pm would otherwise
+-- have that morning's orders attributed and paid a second time. This column
+-- is the exact instant from which a code may earn, and the import sets it on
+-- EVERY code it writes -- a code SILO adopts and drives by id, a code it can
+-- only track by text (a free-shipping or batch discount), and a code the
+-- store does not hold yet, because orders can carry a code text whose
+-- discount was deleted. `adopted_at` says SILO took a discount over, which
+-- is a different fact and is not every imported code (review cycle 2, P1).
+--
+-- Null for every code SILO created itself, which is all of them until this
+-- migration: those keep the day rule exactly as it was.
+alter table public.affiliate_codes add column if not exists earns_from timestamptz;
+
+comment on column public.affiliate_codes.earns_from is
+  'The exact instant from which this code may earn commission. Set on every code a rep import writes, because starts_on is only a day and a brand settles prior commissions by hand before migrating (Blake 2026-12-02). Null = no instant bound, so affiliate_resolve_attributions() uses starts_on alone, which is every code SILO created itself. 20261203030000.';
+
 -- ── 3. What a code did before SILO ────────────────────────────────────────
 -- Read-only history for the import preview and the codes table: how many
 -- orders have already used each code, over what period, and for how much.
@@ -185,8 +203,8 @@ comment on index public.affiliate_prospects_imported_identity is
 -- DAY. A brand that settles a rep's commission by hand and then imports them
 -- at 3pm would have that morning's orders attributed and accrued a second
 -- time -- exactly what "all prior commissions to be paid out prior to
--- migration" rules out. For an adopted code the real boundary is
--- `adopted_at`, the instant SILO took it over, so the window now carries it.
+-- migration" rules out. For an imported code the real boundary is
+-- `earns_from`, the instant the import ran, so the window now carries it.
 --
 -- Byte-identical to the live definition (20261117040000, verified against
 -- production with pg_get_functiondef) apart from `ord_at` in `ords` and the
@@ -296,14 +314,15 @@ begin
       ac.id as code_id,
       ac.affiliate_id,
       (e.order_day >= ac.starts_on
-       -- An ADOPTED code (rep import, 20261203030000) was already earning in
+       -- An IMPORTED code (rep import, 20261203030000) was already in use in
        -- the brand's store before SILO knew about it, and the brand settled
        -- those commissions by hand before migrating. `starts_on` is a DAY, so
-       -- a code adopted at 3pm would otherwise take that morning's orders and
-       -- pay them a second time. `adopted_at` is the exact instant SILO took
-       -- the code over, and for an adopted code it is the real lower bound.
-       -- Null for every code SILO created itself, which is unchanged.
-       and (ac.adopted_at is null or e.ord_at >= ac.adopted_at)
+       -- a code imported at 3pm would otherwise take that morning's orders
+       -- and pay them a second time. `earns_from` is the exact instant from
+       -- which it may earn, set on every imported code -- adopted, tracked by
+       -- text, or not in the store yet. Null for every code SILO created
+       -- itself, which is unchanged.
+       and (ac.earns_from is null or e.ord_at >= ac.earns_from)
        and e.order_day <= coalesce(ac.ends_on + v_prog.attribution_window_days, 'infinity'::date))
         as in_window
     from exploded e

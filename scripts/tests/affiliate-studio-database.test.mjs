@@ -468,8 +468,9 @@ switch (MUT) {
   // anon can read a store's order history.
   // The adoption instant is what keeps a settled morning order from being
   // paid twice; dropping it leaves only the day rule.
-  case 'impadoptinstant': mutate('repimport', '       and (ac.adopted_at is null or e.ord_at >= ac.adopted_at)\n', ''); break;
+  case 'impadoptinstant': mutate('repimport', '       and (ac.earns_from is null or e.ord_at >= ac.earns_from)\n', ''); break;
   case 'impadoptwindowcols': mutate('repimport', 'add column if not exists adopted_ends_at timestamptz', 'add column if not exists adopted_ends_at_unused timestamptz'); break;
+  case 'impearnscol': mutate('repimport', 'add column if not exists earns_from timestamptz', 'add column if not exists earns_from_unused timestamptz'); break;
   case 'histanon': mutate('repimport', 'revoke all on function public.affiliate_code_order_history(text[]) from public, anon;', ''); break;
   // A paused affiliate may read their portal but must not raise a hand: the
   // brand's launch page would then name someone who is not earning.
@@ -3443,7 +3444,7 @@ await check('S3 an imported rep is an ordinary prospect, and cannot be imported 
   await db.query(`delete from affiliate_prospects where id = $1`, [made.id]);
 });
 
-await check('S4 an adopted code earns from the INSTANT it was adopted, not from that morning', async () => {
+await check('S4 an imported code earns from the INSTANT of the import, not from that morning', async () => {
   await as(U.mgrA, A);
   // The brand settled this rep by hand and imported them at midday. Two
   // orders on the SAME company-local day, one each side of that instant:
@@ -3451,8 +3452,8 @@ await check('S4 an adopted code earns from the INSTANT it was adopted, not from 
   // order would be attributed and paid a second time.
   await asSuper();
   const aff = await newAff('Dana Noon', 'dana@noon.test', 'imported_at=now()');
-  await db.query(`insert into affiliate_codes(company_entity_id, program_id, affiliate_id, code, starts_on, status, source, adopted_at)
-    values ($1,$2,$3,'NOON10','2026-11-20','active','shopify_discount_code','2026-11-20T20:00:00Z')`, [A, progA, aff]);
+  await db.query(`insert into affiliate_codes(company_entity_id, program_id, affiliate_id, code, starts_on, status, source, adopted_at, earns_from)
+    values ($1,$2,$3,'NOON10','2026-11-20','active','shopify_discount_code','2026-11-20T20:00:00Z','2026-11-20T20:00:00Z')`, [A, progA, aff]);
   for (const [id, at] of [['1101', '2026-11-20T18:00:00Z'], ['1102', '2026-11-20T22:00:00Z']]) {
     await db.query(`insert into shopify_orders(company_entity_id, shop_domain, order_id, order_number, currency, subtotal_price, refunded_subtotal, discount_codes, shopify_created_at)
       values ($1,'a.myshopify.com',$2,$3,'USD',10000,0,'["NOON10"]',$4)`, [A, id, `#${id}`, at]);
@@ -3467,15 +3468,25 @@ await check('S4 an adopted code earns from the INSTANT it was adopted, not from 
   assert.equal(rows['1102'].basis, 'single_affiliate_code', 'an order after the adoption instant earns normally');
   assert.equal(rows['1102'].affiliate_id, aff);
   assert.equal(Number(rows['1102'].commissionable_cents), 1000000, 'the whole order, in cents');
-  // A code SILO made itself has no adoption instant, and the day rule is
-  // exactly as it was: the same morning order earns once that code owns it.
+  // A code only TRACKED by its text -- a free-shipping or batch discount SILO
+  // cannot drive, so it has no adoption at all -- carries the same instant,
+  // and the morning order stays unpaid (review cycle 2, P1).
   await asSuper();
   await db.query(`update affiliate_codes set adopted_at = null where code = 'NOON10'`);
   await db.query(`delete from affiliate_attributions where company_entity_id = $1 and order_id = '1101'`, [A]);
   await as(U.mgrA, A);
   await db.query(`select public.affiliate_resolve_attributions($1,'2026-11-20','2026-11-20')`, [progA]);
+  assert.equal((await one(`select basis from affiliate_attributions where order_id = '1101'`)).basis, 'code_outside_window',
+    'a tracked-only imported code bounds the same way: the instant, not the day');
+  // A code SILO made itself has no instant at all, and the day rule is
+  // exactly as it was: the same morning order earns once that code owns it.
+  await asSuper();
+  await db.query(`update affiliate_codes set earns_from = null where code = 'NOON10'`);
+  await db.query(`delete from affiliate_attributions where company_entity_id = $1 and order_id = '1101'`, [A]);
+  await as(U.mgrA, A);
+  await db.query(`select public.affiliate_resolve_attributions($1,'2026-11-20','2026-11-20')`, [progA]);
   assert.equal((await one(`select basis from affiliate_attributions where order_id = '1101'`)).basis, 'single_affiliate_code',
-    'the instant bound applies to adopted codes only');
+    'the instant bound applies to imported codes only');
   await asSuper();
   await db.query(`delete from affiliate_attributions where company_entity_id = $1 and order_id in ('1101','1102')`, [A]);
   await db.query(`delete from shopify_orders where company_entity_id = $1 and order_id in ('1101','1102')`, [A]);

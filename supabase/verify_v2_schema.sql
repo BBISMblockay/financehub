@@ -12083,9 +12083,13 @@ select 'Affiliate rep import' as check_name,
       then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes adopted window)'
     -- An adopted code earns from the INSTANT it was taken over, not from the
     -- start of that day: the brand settled the morning's orders by hand.
-    when position('ac.adopted_at' in coalesce(pg_get_functiondef(
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliate_codes')
+                        and attname = 'earns_from' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes.earns_from)'
+    when position('ac.earns_from' in coalesce(pg_get_functiondef(
            to_regprocedure('public.affiliate_resolve_attributions(uuid, date, date)')), '')) = 0
-      then 'BROKEN — the attribution window ignores adopted_at, so an order settled before migration can be paid twice'
+      then 'BROKEN — the attribution window ignores earns_from, so an order settled before migration can be paid twice'
     -- An imported rep is an ordinary prospect, so every later step (invite,
     -- resend, suppression) is the path that already exists.
     when not exists (select 1 from pg_constraint
