@@ -2739,7 +2739,7 @@ jobs:
       - name: The billing webhook guards, removed, must break it
         run: |
           set -u
-          for m in hooks-fatal taken-is-fail one-topic; do
+          for m in hooks-fatal taken-is-fail one-topic await-hooks hooks-first; do
             if SHOPIFY_HOOKS_MUTATION="$m" node scripts/tests/shopify-billing-webhooks-install.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1

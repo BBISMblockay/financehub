@@ -15,6 +15,15 @@ import {
   BILLING_WEBHOOK_TOPICS, billingWebhookUrl,
 } from './shopify-install-lib.mjs';
 
+/** How long one webhook registration may take before it is abandoned. */
+export const WEBHOOK_TIMEOUT_MS = 5000;
+
+/** AbortSignal.timeout where the runtime has it, nothing where it does not --
+ *  a missing signal costs a bounded call, never an error. */
+function abortAfter(ms) {
+  try { return AbortSignal.timeout(ms); } catch { return undefined; }
+}
+
 /** Subscribe this store to the billing topics, one Admin API call per topic.
  *
  *  Shop-specific, because an app on the legacy install flow may not declare
@@ -25,12 +34,13 @@ import {
  *  reinstall must not end up reporting a problem that is not one.
  *
  *  Returns what happened per topic. The caller never fails an install on it. */
-export async function registerBillingWebhooks({ shop, accessToken, apiVersion, callbackUrl, fetchImpl }) {
+export async function registerBillingWebhooks({ shop, accessToken, apiVersion, callbackUrl, fetchImpl, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
   const out = {};
   for (const topic of BILLING_WEBHOOK_TOPICS) {
     try {
       const res = await fetchImpl(`https://${shop}/admin/api/${apiVersion}/graphql.json`, {
         method: 'POST',
+        signal: abortAfter(timeoutMs),
         headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': accessToken },
         body: JSON.stringify({
           query: `mutation($topic: WebhookSubscriptionTopic!, $sub: WebhookSubscriptionInput!) {
@@ -55,10 +65,20 @@ export async function registerBillingWebhooks({ shop, accessToken, apiVersion, c
   return out;
 }
 
+/** Run work that must not delay the response. Supabase's runtime keeps a
+ *  promise alive past the handler when it is handed one; without that, the
+ *  work is simply started and its result ignored -- which is the right
+ *  trade here, because nothing depends on these webhooks arriving. */
+function defaultWaitUntil(promise) {
+  const w = globalThis.EdgeRuntime?.waitUntil;
+  if (typeof w === 'function') { try { w.call(globalThis.EdgeRuntime, promise); return; } catch { /* fall through */ } }
+  promise.catch(() => {});
+}
+
 /** How long a parked install waits for an admin to claim it. */
 export const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 
-export function createInstallHandler({ env, db, fetchImpl, now = () => Date.now() }) {
+export function createInstallHandler({ env, db, fetchImpl, now = () => Date.now(), waitUntil = defaultWaitUntil }) {
   const clientId = env.SHOPIFY_PUBLIC_CLIENT_ID;
   const clientSecret = env.SHOPIFY_PUBLIC_CLIENT_SECRET;
   const appUrl = env.SILO_APP_URL || 'https://silo-baseballism.com';
@@ -117,20 +137,6 @@ export function createInstallHandler({ env, db, fetchImpl, now = () => Date.now(
     } catch { return fail('token_exchange_failed'); }
     const accessToken = minted.accessToken;
 
-    // Billing webhooks, best effort: a store whose subscription never fires a
-    // webhook is still gated correctly by the nightly reconcile and by the
-    // live read on every page load, so this must not cost the merchant their
-    // install. Failures are visible in the function's logs, not to the user.
-    try {
-      const hookUrl = billingWebhookUrl(selfUrl, env.SHOPIFY_BILLING_WEBHOOK_URL);
-      if (hookUrl) {
-        const result = await registerBillingWebhooks({
-          shop, accessToken, apiVersion, callbackUrl: hookUrl, fetchImpl,
-        });
-        console.log('billing webhooks', shop, JSON.stringify(result));
-      }
-    } catch (e) { console.log('billing webhooks failed', shop, String(e)); }
-
     let shopInfo = {};
     try {
       const res = await fetchImpl(`https://${shop}/admin/api/${apiVersion}/shop.json`, {
@@ -157,6 +163,23 @@ export function createInstallHandler({ env, db, fetchImpl, now = () => Date.now(
       expires_at: new Date(now() + PENDING_TTL_MS).toISOString(),
     }, { onConflict: 'shop_domain' });
     if (parkErr) return fail('save_failed');
+
+    // Billing webhooks, best effort and OFF the response path. Two rules, and
+    // the install state is why both matter: the callback has already consumed
+    // its single-use state row, so a request that dies here cannot be retried
+    // -- the merchant would have to start the install again. So this runs
+    // only once the token is parked (the install is already recoverable by
+    // then: the claim link is all that is left), and it is never awaited, so
+    // a Shopify endpoint that simply never answers cannot hold the redirect
+    // open. Each call is bounded as well, in case the runtime does wait.
+    const hookUrl = billingWebhookUrl(selfUrl, env.SHOPIFY_BILLING_WEBHOOK_URL);
+    if (hookUrl) {
+      waitUntil(registerBillingWebhooks({
+        shop, accessToken, apiVersion, callbackUrl: hookUrl, fetchImpl,
+        timeoutMs: WEBHOOK_TIMEOUT_MS,
+      }).then((result) => console.log('billing webhooks', shop, JSON.stringify(result)),
+        (e) => console.log('billing webhooks failed', shop, String(e))));
+    }
     return go(claimRedirect(appUrl, claim));
   };
 }

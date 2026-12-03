@@ -20,12 +20,21 @@
  *      reads the live subscription, so a missing webhook costs promptness and
  *      nothing else.
  *   5. The delivery URL is derived from the install function's own URL, so the
- *      two cannot point at different projects.
+ *      two cannot point at different projects, and SHOPIFY_BILLING_WEBHOOK_URL
+ *      overrides it -- including through the deployed index.ts.
+ *   6. A registration that NEVER ANSWERS still returns the claim link. The
+ *      callback has already consumed its single-use state row by then, so a
+ *      request that dies waiting cannot be retried: the merchant would have to
+ *      start the install over, for a webhook nothing depends on.
+ *   7. The token is parked BEFORE any registration is started, for the same
+ *      reason.
  *
  * Mutations (each must make this file FAIL):
  *   SHOPIFY_HOOKS_MUTATION=hooks-fatal   (a registration failure fails the install)
  *   SHOPIFY_HOOKS_MUTATION=taken-is-fail ("already taken" counts as a failure)
  *   SHOPIFY_HOOKS_MUTATION=one-topic     (only the first topic is registered)
+ *   SHOPIFY_HOOKS_MUTATION=await-hooks   (the redirect waits for registration)
+ *   SHOPIFY_HOOKS_MUTATION=hooks-first   (registration runs before the token is parked)
  *
  * No network, no database. Run: node scripts/tests/shopify-billing-webhooks-install.test.mjs */
 import assert from 'node:assert/strict';
@@ -39,7 +48,7 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
 const mutation = process.env.SHOPIFY_HOOKS_MUTATION || '';
-assert.ok(['', 'hooks-fatal', 'taken-is-fail', 'one-topic'].includes(mutation), `Unknown mutation ${mutation}`);
+assert.ok(['', 'hooks-fatal', 'taken-is-fail', 'one-topic', 'await-hooks', 'hooks-first'].includes(mutation), `Unknown mutation ${mutation}`);
 
 const EDITS = {
   'hooks-fatal': [[
@@ -53,6 +62,16 @@ const EDITS = {
   'one-topic': [[
     '  for (const topic of BILLING_WEBHOOK_TOPICS) {',
     '  for (const topic of BILLING_WEBHOOK_TOPICS.slice(0, 1)) {',
+  ]],
+  'await-hooks': [[
+    '      waitUntil(registerBillingWebhooks({',
+    '      await (registerBillingWebhooks({',
+  ]],
+  'hooks-first': [[
+    '    const claim = newClaimToken();',
+    "    await registerBillingWebhooks({ shop, accessToken, apiVersion, "
+    + "callbackUrl: billingWebhookUrl(selfUrl, env.SHOPIFY_BILLING_WEBHOOK_URL), fetchImpl });\n"
+    + '    const claim = newClaimToken();',
   ]],
 };
 
@@ -168,6 +187,13 @@ function fakeDb(state) {
     },
   };
 }
+/** Collects the work the handler hands off, so a test can await what
+ *  production deliberately does not. */
+function collector() {
+  const pending = [];
+  return { pending, waitUntil: (p) => { pending.push(p); } };
+}
+
 function signed(params) {
   const q = new URLSearchParams(params);
   q.delete('hmac');
@@ -178,31 +204,106 @@ function signed(params) {
 await checkAsync('an install still succeeds when every webhook registration fails', async () => {
   const state = {};
   const { seen, fetchImpl } = shopifyStub({ reply: dead });
+  const bg = collector();
   const handle = mod.createInstallHandler({
     env: { SHOPIFY_PUBLIC_CLIENT_ID: 'cid', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRET,
       SHOPIFY_INSTALL_CALLBACK_URL: SELF, SILO_APP_URL: 'https://app' },
-    db: fakeDb(state), fetchImpl, now: () => Date.now(),
+    db: fakeDb(state), fetchImpl, now: () => Date.now(), waitUntil: bg.waitUntil,
   });
   const res = await handle(new Request(signed({ code: 'c', state: 'n1', shop: SHOP, timestamp: '1' })));
   assert.equal(res.status, 302);
   const loc = res.headers.get('Location');
   assert.ok(loc.includes('#claim='), `install did not park a claim: ${loc}`);
   assert.equal(state.parked?.access_token, 'tok-live', 'the token must still be parked');
+  await Promise.all(bg.pending);
   assert.equal(seen.length, 2, 'both topics must still have been attempted');
+});
+
+await checkAsync('a registration that never answers still returns the claim link', async () => {
+  // The callback has already consumed its one-use state row, so an install
+  // that dies waiting here cannot be retried at all.
+  const state = {};
+  let started = 0;
+  const base = shopifyStub({ reply: ok });
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/graphql.json')) { started++; return new Promise(() => {}); }
+    return base.fetchImpl(url, opts);
+  };
+  const bg = collector();
+  const handle = mod.createInstallHandler({
+    env: { SHOPIFY_PUBLIC_CLIENT_ID: 'cid', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRET,
+      SHOPIFY_INSTALL_CALLBACK_URL: SELF, SILO_APP_URL: 'https://app' },
+    db: fakeDb(state), fetchImpl, now: () => Date.now(), waitUntil: bg.waitUntil,
+  });
+  const res = await Promise.race([
+    handle(new Request(signed({ code: 'c', state: 'n1', shop: SHOP, timestamp: '1' }))),
+    new Promise((r) => setTimeout(() => r('HUNG'), 1500)),
+  ]);
+  assert.notEqual(res, 'HUNG', 'the handler waited on a registration that never answers');
+  assert.ok(res.headers.get('Location').includes('#claim='));
+  assert.equal(state.parked?.access_token, 'tok-live');
+  assert.equal(started, 1, 'registration must have been started, just not awaited');
+});
+
+await checkAsync('the token is parked before any registration starts', async () => {
+  const state = {};
+  const order = [];
+  const base = shopifyStub({ reply: ok });
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/graphql.json')) order.push('register');
+    return base.fetchImpl(url, opts);
+  };
+  const db = fakeDb(state);
+  const from = db.from.bind(db);
+  db.from = (t) => {
+    const q = from(t);
+    const upsert = q.upsert;
+    q.upsert = async (row) => { order.push('park'); return upsert(row); };
+    return q;
+  };
+  const bg = collector();
+  const handle = mod.createInstallHandler({
+    env: { SHOPIFY_PUBLIC_CLIENT_ID: 'cid', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRET,
+      SHOPIFY_INSTALL_CALLBACK_URL: SELF, SILO_APP_URL: 'https://app' },
+    db, fetchImpl, now: () => Date.now(), waitUntil: bg.waitUntil,
+  });
+  await handle(new Request(signed({ code: 'c', state: 'n1', shop: SHOP, timestamp: '1' })));
+  await Promise.all(bg.pending);
+  assert.equal(order[0], 'park', `registration ran before the token was parked: ${order.join(' -> ')}`);
 });
 
 await checkAsync('a successful install registers both topics at the derived URL', async () => {
   const state = {};
   const { seen, fetchImpl } = shopifyStub({ reply: ok });
+  const bg = collector();
   const handle = mod.createInstallHandler({
     env: { SHOPIFY_PUBLIC_CLIENT_ID: 'cid', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRET,
       SHOPIFY_INSTALL_CALLBACK_URL: SELF, SILO_APP_URL: 'https://app' },
-    db: fakeDb(state), fetchImpl, now: () => Date.now(),
+    db: fakeDb(state), fetchImpl, now: () => Date.now(), waitUntil: bg.waitUntil,
   });
   const res = await handle(new Request(signed({ code: 'c', state: 'n1', shop: SHOP, timestamp: '1' })));
   assert.ok(res.headers.get('Location').includes('#claim='));
+  await Promise.all(bg.pending);
   assert.deepEqual(seen.map((s) => s.topic), ['APP_SUBSCRIPTIONS_UPDATE', 'APP_UNINSTALLED']);
   assert.deepEqual([...new Set(seen.map((s) => s.callbackUrl))], [HOOK]);
+});
+
+await checkAsync('the override reaches the handler from the deployed entrypoint', async () => {
+  const index = read('supabase/functions/shopify-app-install/index.ts');
+  assert.match(index, /SHOPIFY_BILLING_WEBHOOK_URL:\s*Deno\.env\.get\('SHOPIFY_BILLING_WEBHOOK_URL'\)/,
+    'index.ts must pass SHOPIFY_BILLING_WEBHOOK_URL through, or the override is documented but dead');
+  const state = {};
+  const { seen, fetchImpl } = shopifyStub({ reply: ok });
+  const bg = collector();
+  const handle = mod.createInstallHandler({
+    env: { SHOPIFY_PUBLIC_CLIENT_ID: 'cid', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRET,
+      SHOPIFY_INSTALL_CALLBACK_URL: SELF, SILO_APP_URL: 'https://app',
+      SHOPIFY_BILLING_WEBHOOK_URL: 'https://moved/hook' },
+    db: fakeDb(state), fetchImpl, now: () => Date.now(), waitUntil: bg.waitUntil,
+  });
+  await handle(new Request(signed({ code: 'c', state: 'n1', shop: SHOP, timestamp: '1' })));
+  await Promise.all(bg.pending);
+  assert.deepEqual([...new Set(seen.map((s) => s.callbackUrl))], ['https://moved/hook']);
 });
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
