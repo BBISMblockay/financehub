@@ -4781,3 +4781,71 @@ and `affiliate-payouts` (its send core moved into `createPayoutsCore`, which
 the scheduled function imports) after applying. The run itself stays off until
 `AFFILIATE_AUTOPAY_ENABLED=true` on the function and the
 `AFFILIATE_AUTOPAY_ENABLED` repository variable are both set.
+
+---
+
+### Attribution channels are company data (`20261203081500_shopify_channel_map_attribution.sql`)
+
+`shopify_channel_map` gains `commerce_channel boolean`, `credit_name text` and
+`ad_platform text`, plus a shape CHECK on `ad_platform`
+(`^[a-z][a-z0-9_]{1,40}$`, checked by shape so a new ad platform never needs a
+migration here).
+
+**Why.** `v2/silo-attribution-model.js` carried two hardcoded objects naming
+every sales channel, including one company's own Shopify app ids. That is the
+hardcoding the project rule forbids, and it was wrong for every other tenant:
+another company's marketplace orders match none of those keys, fall through to
+the advertising model, and can be credited to Meta, Google or TikTok. A
+marketplace order arrives already attributed to its channel; inferring ad
+credit for it inflates the ad channels.
+
+- `commerce_channel` TRUE — the sale is credited to the channel itself and no ad
+  credit is inferred (a marketplace, POS, wholesale, a draft order). FALSE —
+  ordinary storefront traffic, run the attribution model. NULL — undecided, and
+  the model falls back to Shopify's own universal source names (`pos`, `amazon`,
+  `sell-on-amazon`, `tiktok`, `faire`, `shopify_draft_order`), which is all a
+  company that has never opened this page can be judged by.
+- `credit_name` — the name the channel is CREDITED under when it differs from
+  `display_name`. `display_name` is already published (`shopify_orders_v.
+  resolved_channel_name`, which Ask SILO answers from), and allocations are
+  stored under the name they were credited with, so without this column a
+  company could not rename a channel for attribution without moving a published
+  number and splitting one channel's stored history into two report rows.
+- `ad_platform` — the `ad_platform_connections.platform` whose spend belongs
+  beside this channel's revenue. Amazon Ads buys placements on the Amazon
+  channel, so its spend is honest next to Amazon-channel sales and dishonest
+  divided into storefront-attributed revenue; naming it here gives that
+  platform its own spend source on the attribution page instead.
+
+**What IS seeded, and why that is not a company fact.** The list this replaces
+lived in SHARED code, so it applied to every tenant, not only the one whose app
+ids it named. Measured on production 2026-12-03, `2329312` (Shopify's Facebook /
+Instagram channel) and `3890849` (the Shop App) carry orders for FOUR companies,
+and both were credited to their own channel by that list. Removing it and
+seeding nothing would push those orders into the advertising model on the day it
+merged -- every one of those companies' ad channels gaining revenue it did not
+earn. So the migration seeds the answer the old code gave, and only where a
+company has not decided for itself (`commerce_channel is null`): every key it
+writes is either one of Shopify's universal source names or one of Shopify's own
+global app ids, the same value in every store. A company's own decision is never
+overwritten, which makes it idempotent, and the one numeric-app-id row a company
+lacks is INSERTED only where that company actually has orders on it. The single
+deliberate correction is `sell-on-amazon`, which the old list had no entry for at
+all: it is now credited to Amazon, and moves nothing measurable today (765 rows
+across production, all 2018-2021).
+
+Which channels a company adds, renames or decides differently afterwards remains
+entirely its own data. Every column is nullable.
+
+**The code fails soft while the migration queues.** The static site deploys
+within seconds of a merge and this migration queues behind a GitHub runner for
+minutes, and Postgres refuses a select that merely NAMES a column it does not
+have -- the exact shape of the 2026-12-01 Integrations outage. `loadCatalog`
+retries with `source_name, display_name` alone, and `loadSpend` treats a failed
+channel read as "no links", so for those minutes attribution runs on its
+universal defaults instead of erroring.
+
+**No deploy.** Rollback: `alter table public.shopify_channel_map drop column
+commerce_channel, drop column credit_name, drop column ad_platform;` (the CHECK
+goes with them). Verified by the `shopify_order_level_analytics` check in
+`verify_v2_schema.sql`.

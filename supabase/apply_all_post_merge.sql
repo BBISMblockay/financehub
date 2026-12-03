@@ -9362,6 +9362,25 @@ create table if not exists public.shopify_channel_map (
   unique (company_entity_id, source_name)
 );
 
+-- 20261203081500: the channel map answers attribution's questions. Nothing is
+-- seeded -- which channels are marketplaces is each company's own fact.
+alter table public.shopify_channel_map
+  add column if not exists commerce_channel boolean,
+  add column if not exists credit_name text,
+  add column if not exists ad_platform text;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conrelid = 'public.shopify_channel_map'::regclass
+       and conname = 'shopify_channel_map_ad_platform_shape') then
+    alter table public.shopify_channel_map
+      add constraint shopify_channel_map_ad_platform_shape
+      check (ad_platform is null or ad_platform ~ '^[a-z][a-z0-9_]{1,40}$');
+  end if;
+end $$;
+
 alter table public.shopify_channel_map enable row level security;
 
 drop policy if exists shopify_channel_map_select on public.shopify_channel_map;
