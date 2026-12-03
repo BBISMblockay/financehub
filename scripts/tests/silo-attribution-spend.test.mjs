@@ -232,6 +232,20 @@ test('a channel linked to an ad platform gets its own spend source, once', () =>
   const mappedSources=mapChannelSources(rows);
   assert.deepEqual(mappedSources.map(s=>[s.channel,s.key,s.job]),[['Amazon','amazon_ads','amazon_ads_kpis']]);
 
+  // The scorecard joins spend to revenue by exact channel name, and the model
+  // credits revenue under credit_name. A mapped source that took display_name
+  // would put a company's marketplace revenue and that marketplace's ad spend
+  // in two different rows, and the return -- the only reason this source
+  // exists -- could not be computed.
+  assert.deepEqual(
+    mapChannelSources([{source_name:'amazon',display_name:'Amazon Marketplace',credit_name:'Amazon',ad_platform:'amazon_ads'}]).map(s=>s.channel),
+    ['Amazon'],
+    'a mapped spend source is named by credit_name, the name revenue is credited under');
+  assert.deepEqual(
+    mapChannelSources([{source_name:'amazon',display_name:'Amazon Marketplace',ad_platform:'amazon_ads'}]).map(s=>s.channel),
+    ['Amazon Marketplace'],
+    'and falls back to display_name when no credit name is set');
+
   const period={start:'2026-09-01',end:'2026-09-02',currency:'USD'};
   const windows=[{job_type:'amazon_ads_kpis',window:{startDate:'2026-09-01',endDate:'2026-09-02'}}];
   const spend=summarizeSpend({

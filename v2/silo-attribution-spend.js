@@ -70,7 +70,7 @@ export async function loadSpend(db,companyId,start,end){
   // the length of that gap. No link read means no extra spend source, which is
   // exactly today's behaviour.
   const {data:channelRows,error:channelError}=await db.from('shopify_channel_map')
-    .select('source_name,display_name,ad_platform').eq('company_entity_id',companyId);
+    .select('source_name,display_name,credit_name,ad_platform').eq('company_entity_id',companyId);
   const mappedSources=mapChannelSources(channelError?[]:(Array.isArray(channelRows)?channelRows:[]));
   const all=[...SPEND_SOURCES,...mappedSources];
   const of=table=>all.filter(s=>s.table===table).map(s=>s.key),jobs=[...new Set(all.map(s=>s.job))];
@@ -116,7 +116,13 @@ export function mapChannelSources(rows=[]){
     if(!platform||seen.has(platform))continue;
     seen.add(platform);
     out.push({
-      channel:r.display_name||r.source_name||platform,
+      // The CREDITED name, not the display name. commerceChannelOf credits
+      // revenue under credit_name when it is set, and the scorecard joins
+      // spend to revenue by exact channel name -- so reading display_name
+      // here would put a company's Amazon revenue and its Amazon Ads spend
+      // in two different rows and make the return uncomputable, which is the
+      // one thing this source exists to produce.
+      channel:r.credit_name||r.display_name||r.source_name||platform,
       table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:platform,
       job:`${platform}_kpis`,kind:'Ad spend',spendColumn:'spend',currencyColumn:null,
       // Set beside the channel's OWN orders, not beside modelled revenue.
