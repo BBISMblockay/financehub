@@ -1414,6 +1414,9 @@
      * ------------------------------------------------------------------ */
 
     const INVENTORY_FETCH_CONCURRENCY = 4;
+    /* How many times the parallel load may be re-tried when the table moves
+     * under it before falling back to the serial walk. */
+    const INVENTORY_FETCH_ATTEMPTS = 2;
     const INV_CACHE_DB = "silo_inventory_cache";
     const INV_CACHE_STORE = "rows";
     /* Bumped whenever INVENTORY_COLUMNS or the cached shape changes, so an
@@ -1424,23 +1427,36 @@
      * ever answered from something that does not move. */
     const INV_CACHE_MAX_AGE_MS = 20 * 60 * 60 * 1000;
 
-    /** One aggregate: how many rows, and how new they are. */
+    /** One aggregate: how many rows, how new they are, and whose they are. */
     async function loadInventoryFingerprint(){
       /* active_company_id() comes back from the SAME call, so the cache is
-       * keyed on exactly the tenant the rows were read as -- not on a company
-       * read separately, which could have changed in between. */
-      const sql = "select count(*)::bigint as n, max(snapshot_at) as t,"
+       * keyed on exactly the tenant the aggregate was read as -- not on a
+       * company read separately, which could have changed in between.
+       *
+       * No output column here may be named "t". The report engine wraps the
+       * query as `from (<query>) t` and serialises with row_to_json(t), so a
+       * column called "t" shadows the row itself and the result comes back as
+       * that one value instead of an object. */
+      const sql = "select count(*)::bigint as n, max(snapshot_at) as stamp,"
         + " active_company_id()::text as co from public.inventory_workboard_v";
       const { data, error } = await SUPABASE.rpc("chat_run_readonly_query", { query: sql, p_offset: 0 });
       if (error) throw error;
-      const row = Array.isArray(data) ? data[0] : null;
+      const row = (Array.isArray(data) && data[0] && typeof data[0] === "object") ? data[0] : null;
       const n = row ? Number(row.n) : NaN;
       if (!Number.isFinite(n) || n < 0) throw new Error("Unexpected row count");
       return {
         count: n,
-        stamp: row && row.t ? String(row.t) : "",
-        company: row && row.co ? String(row.co) : ""
+        stamp: row.stamp ? String(row.stamp) : "",
+        company: row.co ? String(row.co) : ""
       };
+    }
+
+    /** Two fingerprints describe the same table for the same tenant. */
+    function sameInventoryFingerprint(a, b){
+      return !!a && !!b
+        && a.company === b.company
+        && a.count === b.count
+        && a.stamp === b.stamp;
     }
 
     /** Null when the tenant is not known: an unkeyed cache is not a cache,
@@ -1547,6 +1563,18 @@
     }
 
     /**
+     * The ranges are separate requests from the fingerprint, and each one is
+     * scoped by whatever active_company_id() says AT THAT MOMENT -- which is
+     * server-side state shared by every tab. So the fingerprint is read again
+     * afterwards and the two must agree: same tenant, same row count, same
+     * snapshot. If they do not, the pages may straddle two tenants or two
+     * syncs, and the result is thrown away rather than shown or cached.
+     *
+     * The alternative -- an explicit `company_entity_id = <id>` on every
+     * range -- was measured and rejected: it turns the matview's index scan
+     * into a sequential scan (~450ms a page against ~50ms), because the
+     * planner already has active_company_id() as a one-time filter.
+     *
      * @param {boolean} force RELOAD: skip the cache and refresh it.
      * @returns {Promise<{rows: Array, cached: boolean}>}
      */
@@ -1557,28 +1585,47 @@
       try { fp = await loadInventoryFingerprint(); }
       catch (err){ console.warn("inventory fingerprint unavailable, loading serially", err); }
 
+      // No fingerprint: the old walk, which needs no count and stops itself.
       if (!fp) return { rows: await loadInventorySerial(), cached: false };
 
-      const key = invCacheKey(fp);
-      if (!key) return { rows: await loadInventoryParallel(fp.count), cached: false };
-      if (!force){
-        try {
-          const hit = await readInvCache(key);
-          if (hit) return { rows: hit, cached: true };
-        } catch (err){ console.warn("inventory cache unreadable", err); }
+      for (let attempt = 0; attempt < INVENTORY_FETCH_ATTEMPTS; attempt++){
+        const key = invCacheKey(fp);
+        if (key && !force){
+          try {
+            const hit = await readInvCache(key);
+            if (hit) return { rows: hit, cached: true };
+          } catch (err){ console.warn("inventory cache unreadable", err); }
+        }
+
+        const rows = await loadInventoryParallel(fp.count);
+
+        // Did anything move under us? A short result, a new sync or another
+        // tab switching company all show up here.
+        let after = null;
+        try { after = await loadInventoryFingerprint(); }
+        catch (err){ console.warn("inventory fingerprint re-check failed", err); }
+
+        if (rows.length === fp.count && after && sameInventoryFingerprint(fp, after)){
+          if (key){
+            // Not awaited: the rows are in hand, and the table should not wait
+            // on a ~50MB write to show them. A failed write only costs the
+            // next load its head start.
+            writeInvCache(key, rows, fp.count)
+              .catch(err => console.warn("inventory cache not written", err));
+          }
+          return { rows, cached: false };
+        }
+
+        console.warn("inventory load did not settle, retrying", {
+          expected: fp.count, received: rows.length, moved: !sameInventoryFingerprint(fp, after)
+        });
+        if (!after) break;
+        fp = after;
       }
 
-      const rows = await loadInventoryParallel(fp.count);
-      // Only a complete result is worth keeping. A short one would come back
-      // on the next visit looking authoritative.
-      if (rows.length === fp.count){
-        // Not awaited: the rows are in hand, and the table should not wait on
-        // a ~50MB write to show them. A failed write only costs the next load
-        // its head start.
-        writeInvCache(key, rows, fp.count)
-          .catch(err => console.warn("inventory cache not written", err));
-      }
-      return { rows, cached: false };
+      // It would not settle. The serial walk is self-terminating, so it needs
+      // no count to be right, and its result is never cached.
+      return { rows: await loadInventorySerial(), cached: false };
     }
 
     async function loadProductTagsPaginated(){

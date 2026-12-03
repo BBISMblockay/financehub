@@ -233,6 +233,32 @@ r.test('the pages go out together, and a cache miss is the safe default', () => 
   r.has(html, 'rec.rows.length !== rec.count', 'a short cache entry is a miss');
   r.has(html, 'loadAll(true)', 'RELOAD must bypass the cache');
 });
+
+r.test('the fingerprint query cannot name a column "t"', () => {
+  // chat_run_readonly_query wraps the query as `from (<query>) t` and
+  // serialises row_to_json(t), so an output column called "t" IS the row:
+  // the result comes back as that one value and the fingerprint is
+  // unreadable, which silently disables the whole fast path.
+  const start = html.indexOf('async function loadInventoryFingerprint(');
+  if (start === -1) throw new Error('loadInventoryFingerprint() not found');
+  const body = html.slice(start, html.indexOf('\n    }', start));
+  r.has(body, 'count(*)::bigint as n', 'the row count');
+  r.has(body, 'active_company_id()::text as co', 'the tenant it was read as');
+  r.not(body, ' as t,', 'no output column may be aliased "t"');
+  r.not(body, ' as t ', 'no output column may be aliased "t"');
+});
+
+r.test('a load must settle before it is shown or cached', () => {
+  // The ranges are separate requests from the fingerprint and each is scoped
+  // by active_company_id() as it stands at that moment, so the fingerprint is
+  // read again afterwards and the two must agree.
+  r.has(html, 'function sameInventoryFingerprint(', 'the agreement check');
+  r.has(html, 'rows.length === fp.count && after && sameInventoryFingerprint(fp, after)',
+    'count, tenant and snapshot must all still agree');
+  r.has(html, 'INVENTORY_FETCH_ATTEMPTS', 'a bounded number of retries');
+  r.has(html, 'return { rows: await loadInventorySerial(), cached: false };',
+    'and the self-terminating walk as the last word');
+});
 r.test('id is not requested, since nothing reads it any more', () => {
   r.not(html, '"id", "location_tag"');
 });
