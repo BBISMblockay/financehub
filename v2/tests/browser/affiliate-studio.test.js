@@ -340,11 +340,21 @@ const MUTATIONS = {
   bulkanystatus: ['/affiliates/studio.js', "S.affSel.has(a.id) && a.status === from", 'S.affSel.has(a.id)'],
   // Scheduling a pause for a later day (20261203000000): the days are not
   // written; a day already gone is accepted; a window that ends before it
-  // begins is accepted; and a schedule nobody can see on the row.
-  schednodates: ['/affiliates/studio.js', "await updateRows('affiliates', { pause_on: pause, resume_on: resume, changed_by: me.id }, { id: ids });", "await updateRows('affiliates', { changed_by: me.id }, { id: ids });"],
+  // begins is accepted; a schedule nobody can see on the row; and days that
+  // never reach Shopify.
+  schednodates: ['/affiliates/studio.js', "  await updateRows('affiliates', { ...patch, changed_by: me.id }, { id: ids });", "  await updateRows('affiliates', { changed_by: me.id }, { id: ids });"],
   schedpastday: ['/affiliates/studio.js', "    if (pause && pause < t) throw new Error('Pick today or a later day to pause on.');", ''],
   schedbackwards: ['/affiliates/studio.js', "    if (pause && resume && resume <= pause) throw new Error('The resume day has to be after the pause day.');", ''],
   schedhidden: ['/affiliates/studio.js', '  const sched = affSchedLine(a);', "  const sched = '';"],
+  // The days are saved but never written into Shopify, so the day is only as
+  // punctual as the run that applies it -- what Blake asked about on 2026-12-03.
+  schednoarm: ['/affiliates/studio.js', '  const { why, failed } = await armSchedules(ids);', "  const { why, failed } = { why: '', failed: [] };"],
+  // A change the store would not take is reported as done anyway, and the old
+  // schedule -- still armed in Shopify -- is left with nothing pointing at it.
+  // The days go back in SILO but the store is never asked for them again, so
+  // a half-done arming leaves a code disagreeing with the day SILO holds.
+  schednorearm: ['/affiliates/studio.js', '  const again = await armSchedules(back.map((x) => x.id));', "  const again = { why: '', failed: [] };"],
+  schednorollback: ['/affiliates/studio.js', '  const back = prev.filter((x) => failed.includes(x.id) && (x.pause_on || x.resume_on));', '  const back = [];'],
   makeall: ['/affiliates/studio.js', "makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id))", 'makeInShopify(id ? [id] : S.d.codes.map((c) => c.id))'],
   pendingactive: ['/affiliates/studio.js', "...(ai ? { status: 'pending', discount_percent: pct } : {})", '...{}'],
   silentswitch: ['/affiliates/portal.html', '  if (!brands.length) {', '  if (false) {'],
@@ -1285,8 +1295,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     }
     // Scheduling a pause and a resume for later days (20261203000000. Blake
     // 2026-12-02: "will need scheduled, can't be 'day of' type shit"). The
-    // dates are written and NOTHING is switched now -- the two-hourly run is
-    // what tells Shopify -- and the row says what is coming.
+    // dates are written and NOTHING is switched now; they go straight into
+    // Shopify as the code's own window, which is what makes the day exact
+    // (Blake 2026-12-03), and the row says what is coming.
     {
       const sc = await suite.open('/v2/affiliates/index.html', loopTables,
         { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [] } } } });
@@ -1316,6 +1327,12 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.eq([set?.patch?.pause_on, set?.patch?.resume_on], [day(3), day(10)], 'the two days are written as they were picked');
       R.eq((set?.filters || []).find((f) => f.op === 'in' && f.col === 'id')?.vals, [AFF], 'on the ticked rows');
       R.ok('and nothing is switched in Shopify yet', !(await sc.evaluate(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'set_shopify_codes_active'))));
+      // The days DO go to Shopify, as dates: that is what stops the pause day
+      // waiting on a run to be on time.
+      await sc.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'arm_shopify_code_schedules'), null, { timeout: 5000 });
+      const armed = await sc.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'arm_shopify_code_schedules').pop());
+      R.ok('the days are written into Shopify as they are saved', Boolean(armed));
+      R.eq(armed?.body?.affiliate_ids, [AFF], 'for the ticked rows');
       await sc.close();
     }
     // A scheduled day is on the row, so a schedule nobody can see cannot happen.
@@ -1330,6 +1347,35 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await sr.waitForFunction(() => /pauses/.test(document.getElementById('affiliatesBody')?.textContent || ''), null, { timeout: 5000 });
       R.ok('the row says a pause is coming', true);
       await sr.close();
+    }
+    // Cancelling a schedule Shopify will not take: the store still holds the
+    // cutoff it was armed with, and the run only ever visits affiliates with
+    // a date set -- so the days go back as they were rather than leaving a
+    // code to die on a day nobody can see (review cycle 1 of #1483).
+    {
+      const armedTables = { ...loopTables,
+        affiliates: loopTables.affiliates.map((a) => ({ ...a, pause_on: '2027-01-04', resume_on: null })) };
+      const rb = await suite.open('/v2/affiliates/index.html', armedTables,
+        { ready, rpc: { can_manage_affiliate_programs: true },
+          edge: { 'affiliate-invite': { status: 200, body: { results: [{ affiliate_id: AFF, codes: [{ code: 'PAT10', status: 'failed', reason: 'no dates for you' }] }] } } } });
+      rb.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(rb);
+      await toAffiliates(rb);
+      await rb.click('#affiliatesBody [data-act="aff-select-all"], .af-ctl [data-act="aff-select-all"]');
+      await rb.waitForSelector('[data-act="aff-schedule"]', { timeout: 5000 });
+      await rb.click('[data-act="aff-schedule"]');
+      await rb.waitForSelector('[data-act="aff-schedule-clear"]', { timeout: 5000 });
+      await rb.click('[data-act="aff-schedule-clear"]');
+      await rb.waitForFunction(() => /Try again/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      const writes = await rb.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').map((q) => q.patch));
+      R.eq(writes.length >= 2, true, 'the clear is written, and then put back');
+      R.eq(writes[writes.length - 1]?.pause_on, '2027-01-04', 'the day SILO holds is the day armed in the store again');
+      // And the store is asked AGAIN for those days: arming a selection can
+      // half-succeed, so a code whose cutoff really went must not be left
+      // disagreeing with the day SILO just went back to (review cycle 2).
+      const arms = await rb.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'arm_shopify_code_schedules').length);
+      R.eq(arms >= 2, true, 'the restored days are written back to the store too');
+      await rb.close();
     }
     // Ending an affiliate retires their codes and turns the live one off in Shopify (audit 2026-11-18).
     {
