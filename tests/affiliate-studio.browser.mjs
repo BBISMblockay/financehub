@@ -10,6 +10,9 @@
 //   - Do not contact archives ONLY the finds whose do-not-contact entry
 //     landed: a refused insert leaves that find on the working list
 //   - Setup links to Billing for the automatic searches
+//   - Import reps is ONE grid: typing in the code column searches the store's
+//     own codes, picking one fills the row, a pasted block fills rows, and a
+//     row left without a code says SILO will make one (Blake 2026-12-03)
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
@@ -111,8 +114,33 @@ await ctx.addInitScript((DATA) => {
     channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel() {},
   });
 }, DATA);
+// studio.js calls the edge functions with fetch, so the import's two actions
+// are answered here, and what the page asked for is kept for the assertions.
+const edge = [];
+const SHOP_CODES = [
+  { code: 'PAT10', title: 'Affiliate: Pat Trails', basic: true, many_codes: false, discount_percent: 10, kind: 'DiscountCodeBasic', shopify_status: 'ACTIVE', taken_by: null },
+  { code: 'PATIO5', title: 'Patio sale', basic: true, many_codes: false, discount_percent: 5, kind: 'DiscountCodeBasic', shopify_status: 'ACTIVE', taken_by: 'Dana Hale' },
+];
 await ctx.route('**/*', async (route) => {
   const url = new URL(route.request().url());
+  if (url.pathname.startsWith('/functions/v1/')) {
+    const body = JSON.parse(route.request().postData() || '{}');
+    edge.push(body);
+    if (body.action === 'list_shopify_codes') {
+      const q = String(body.q || '').toUpperCase();
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ status: 'ok', shop_domain: 'brand.myshopify.com',
+        can_pause: true, next: null, codes: SHOP_CODES.filter((c) => !q || c.code.includes(q)) }) });
+    }
+    if (body.action === 'import_reps') {
+      const rows = (body.rows || []).map((r) => ({ ...r, plan: 'add',
+        code_plan: r.code ? 'adopt' : 'create', code_from: r.code ? 'brand' : 'silo',
+        code: r.code || 'MINA10', starts_on: '2026-11-20',
+        reason: r.code ? `${r.code} adopted as it is (10% off)` : 'no code yet, so SILO makes MINA10 in your store' }));
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ mode: body.mode, starts_on: '2026-11-20',
+        store: { status: 'ok', can_pause: true }, rows }) });
+    }
+    return route.fulfill({ contentType: 'application/json', body: '{}' });
+  }
   if (url.hostname === 'cdn.jsdelivr.net') return route.fulfill({ contentType: 'text/javascript', body: 'window.supabase = {createClient: globalThis.__fixtureCreateClient};' });
   if (url.hostname.includes('fonts.') ) return route.fulfill({ contentType: 'text/css', body: '' });
   if (url.hostname !== 'get-silo.com') return route.fulfill({ status: 204 });
@@ -175,6 +203,70 @@ await page.waitForTimeout(300);
 out.allBulk = await page.$$eval('#customersBody .af-bulk button', (b) => b.map((x) => x.textContent.trim()));
 out.allTicked = await page.$$eval('#customersBody tbody input[data-act="cust-pick"]:checked', (b) => b.length);
 out.allRows = await page.$$eval('#customersBody tbody tr', (r) => r.length);
+// Import reps: one grid, and the code column is the search (Blake 2026-12-03,
+// "simply search in a column in the imported rep row?").
+await page.evaluate(() => document.querySelector('[data-act="people-sub"][data-k="affiliates"]')?.click());
+await page.waitForTimeout(600);
+await page.evaluate(() => document.querySelector('[data-act="rep-import-open"]')?.click());
+await page.waitForTimeout(500);
+out.impHeads = await page.$$eval('.af-impgrid thead th', (h) => h.map((x) => x.textContent.trim()));
+out.impRows = await page.$$eval('.af-improw', (r) => r.length);
+out.impNoCode = (await page.textContent('#impState0')).replace(/\s+/g, ' ').trim();
+// Typing in the code column searches the store, debounced.
+await page.fill('#impCode0', 'PAT');
+await page.waitForTimeout(900);
+out.impSug = await page.$$eval('#impSug0 .af-impsug-item', (b) => b.map((x) => x.textContent.replace(/\s+/g, ' ').trim()));
+out.impSearchQ = edge.filter((b) => b.action === 'list_shopify_codes').map((b) => b.q);
+// Picking one fills that row, and nothing else moves.
+await page.evaluate(() => document.querySelector('#impSug0 .af-impsug-item')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+await page.waitForTimeout(300);
+out.impPicked = await page.evaluate(() => [document.getElementById('impCode0').value, document.getElementById('impName0').value,
+  document.getElementById('impState0').textContent.replace(/\s+/g, ' ').trim()]);
+// A pasted block fills ROWS, so no comma has to be typed by hand.
+await page.evaluate(() => {
+  const dt = new DataTransfer();
+  dt.setData('text', 'Jo Rivers,jo@rivers.test,JO15,15\nMina Alvarez,mina@alvarez.test,');
+  document.getElementById('impCode1').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+});
+await page.waitForTimeout(500);
+out.impPasted = await page.$$eval('.af-improw', (rows) => rows.map((r) => [...r.querySelectorAll('input')].map((i) => i.value).join('|')));
+await page.screenshot({ path: OUT + 'affiliates-import-grid.png', fullPage: false });
+// More reps than the cap is REFUSED, not cut down to the cap: the grid is
+// left exactly as it was and the message says to split the list.
+await page.evaluate(() => {
+  const dt = new DataTransfer();
+  dt.setData('text', Array.from({ length: 501 }, (_, i) => `Rep ${i},rep${i}@ex.test,CODE${i}`).join('\n'));
+  document.getElementById('impCode3').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+});
+await page.waitForTimeout(400);
+out.impTooMany = (await page.textContent('#status')).replace(/\s+/g, ' ').trim();
+out.impAfterTooMany = await page.$$eval('.af-improw', (rows) => rows.length);
+// Preview sends what the grid holds, with a blank code left blank.
+await page.fill('#impEmail0', 'pat@trails.test');
+await page.evaluate(() => document.querySelector('[data-act="rep-import-preview"]')?.click());
+await page.waitForTimeout(800);
+out.impSent = edge.filter((b) => b.action === 'import_reps')
+  .map((b) => [b.mode, b.rows.map((r) => `${r.name}/${r.email}/${r.code}/${r.commission_percent || ''}`)]);
+out.impPreview = (await page.textContent('#afDialog')).replace(/\s+/g, ' ').slice(0, 700);
+// A list longer than one request is sent in batches the server will take,
+// in order (Blake 2026-12-03: "limiting to 50 feels small").
+const sentBefore = edge.filter((b) => b.action === 'import_reps').length;
+await page.evaluate(() => document.querySelector('[data-act="rep-import-back"]')?.click());
+await page.waitForTimeout(400);
+await page.evaluate(() => {
+  const dt = new DataTransfer();
+  dt.setData('text', Array.from({ length: 60 }, (_, i) => `Rep ${i},rep${i}@ex.test,CODE${i}`).join('\n'));
+  document.getElementById('impCode0').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+});
+await page.waitForTimeout(600);
+out.impBigRows = await page.$$eval('.af-improw', (r) => r.length);
+await page.evaluate(() => document.querySelector('[data-act="rep-import-preview"]')?.click());
+await page.waitForTimeout(1500);
+out.impBatches = edge.filter((b) => b.action === 'import_reps').slice(sentBefore).map((b) => b.rows.length);
+out.impBigPreview = await page.$$eval('#afDialog tbody tr', (r) => r.length);
+await page.evaluate(() => document.querySelector('[data-act="dialog-close"]')?.click());
+await page.waitForTimeout(300);
+
 // Setup
 await page.evaluate(() => document.querySelector('#tab-program')?.click());
 await page.waitForTimeout(800);
@@ -196,4 +288,20 @@ assert.deepEqual(out.dncRpc2.map((r) => [r.args.p_keys, r.args.p_review]), [[['c
 assert.deepEqual(out.allBulk, ['Shortlist', 'Not a fit', 'Not them', 'Do not contact', 'Clear'], 'All customers has the same bulk bar');
 assert.ok(out.allRows > 0 && out.allTicked === out.allRows, 'Select all ticks every customer on the page');
 assert.match(out.setupAuto, /^\.\.\/billing\.html#studioCard \| Automatic searches/);
+assert.deepEqual(out.impHeads, ['Discount code', 'Rep name', 'Email', 'Commission %', 'In your store', ''], 'one grid, code first');
+assert.equal(out.impRows, 3, 'rows to type into, not a box to format by hand');
+assert.match(out.impNoCode, /SILO makes a code/, 'a row with no code still imports, with a code SILO makes');
+assert.deepEqual(out.impSearchQ, ['PAT'], 'the code column searches the store, once, debounced');
+assert.deepEqual(out.impSug, ['PAT1010% off', "PATIO5already Dana Hale's in SILO"], 'with what each code is, and who already holds one');
+assert.deepEqual(out.impPicked, ['PAT10', 'Pat Trails', 'taken over as is 10% off'], 'picking fills the row from the discount itself');
+assert.deepEqual(out.impPasted, ['PAT10|Pat Trails||', 'JO15|Jo Rivers|jo@rivers.test|15', '|Mina Alvarez|mina@alvarez.test|', '|||'],
+  'a pasted block fills rows and keeps the row above it');
+assert.deepEqual(out.impSent, [['preview', ['Pat Trails/pat@trails.test/PAT10/', 'Jo Rivers/jo@rivers.test/JO15/15', 'Mina Alvarez/mina@alvarez.test//']]],
+  'the grid is what is sent, and a blank code stays blank for the server to fill');
+assert.match(out.impPreview, /SILO makes it/, 'and the preview says which codes SILO will make');
+assert.match(out.impTooMany, /^That is 504 reps with the 3 already here\. Do up to 500 at a time/, 'an oversized paste is refused, never silently cut to the cap');
+assert.equal(out.impAfterTooMany, 4, 'and the grid is left as it was');
+assert.equal(out.impBigRows, 61, '60 pasted reps all land in the grid, plus the next blank row');
+assert.deepEqual(out.impBatches, [50, 10], 'and go out as batches the server takes, in order');
+assert.equal(out.impBigPreview, 60, 'with every row back in one preview');
 console.log('affiliate-studio.browser: all checks passed');
