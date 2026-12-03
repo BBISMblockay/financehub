@@ -20158,4 +20158,9 @@ $c$select (select count(*) from v_po_header_summary
 -- affiliate_autopay_runs.program_id, so a Friday claim cannot name another
 -- workspace's program.
 \i migrations/20261203190000_autopay_runs_same_company_twin.sql
+
+-- 20261203200000: the three program-scope triggers 20261203080000 left off
+-- affiliate_autopay_runs, so a manager scoped to one program cannot write a
+-- Friday run against another.
+\i migrations/20261203200000_autopay_runs_program_scope_guard.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
