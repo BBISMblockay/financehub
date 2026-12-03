@@ -191,7 +191,28 @@ jobs:
           i=0
           for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany pushalways ordersrestart ordersshut ordersgid checkfromcache qcodesall qpayanycur autopaymoney autopayearly offsetpage seedpush seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain makeall resumenomake pausenocode bulkanystatus schednodates schedpastday schedbackwards schedhidden schednoarm schednorollback schednorearm endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr reachapproves dmtapsent undostamps stuckhidden custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice loadgen prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid; do
             i=$((i + 1)); [ $(( (i - 1) % 20 )) = "${{ matrix.shard }}" ] || continue
-            AFFILIATE_UI_MUTATION="$m" node v2/tests/browser/affiliate-studio.test.js >/dev/null 2>&1 && code=0 || code=$?
+            # A run is given a hard stop twice over: the harness's own watchdog
+            # (SILO_TEST_SUITE_TIMEOUT_MS, exit 4, and it names the last
+            # assertion in the log) and `timeout` under it in case the process
+            # is wedged past answering. A browser that hangs used to run the
+            # whole job into its 30-minute cap, which reports as CANCELLED and
+            # names nothing; a hang is retried once and then reported by name.
+            attempt=1
+            while :; do
+              SILO_TEST_SUITE_TIMEOUT_MS=360000 AFFILIATE_UI_MUTATION="$m" \
+                timeout -k 10 420 node v2/tests/browser/affiliate-studio.test.js >"/tmp/$m.log" 2>&1 && code=0 || code=$?
+              # 4 is the watchdog; 124 is `timeout` having to do it instead;
+              # 137 is the SIGKILL that follows -k. All three mean it hung.
+              case "$code" in
+                4|124|137)
+                  if [ "$attempt" = "1" ]; then
+                    echo "mutation $m hung; one retry"; attempt=2; continue
+                  fi
+                  echo "::error::mutation $m hung twice -- the suite never finished, so the guard is untested"
+                  tail -20 "/tmp/$m.log"; exit 1;;
+              esac
+              break
+            done
             if [ "$code" = "0" ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
