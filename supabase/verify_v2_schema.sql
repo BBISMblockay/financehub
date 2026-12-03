@@ -1182,6 +1182,12 @@ select
     when not exists (select 1 from information_schema.tables
                      where table_schema='public' and table_name='shopify_channel_map')
       then 'MISSING — shopify_channel_map'
+    -- 20261203081500. Attribution reads these three: without them the
+    -- catalog load throws and every attribution surface goes blank.
+    when (select count(*) from information_schema.columns
+           where table_schema='public' and table_name='shopify_channel_map'
+             and column_name in ('commerce_channel','credit_name','ad_platform')) <> 3
+      then 'MISSING — run 20261203081500_shopify_channel_map_attribution.sql'
     when not exists (select 1 from pg_policies
                      where schemaname='public' and tablename='shopify_orders'
                        and policyname='shopify_orders_active_select')

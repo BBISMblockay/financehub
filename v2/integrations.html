@@ -3104,7 +3104,12 @@
     // Generic on purpose: no company name, key or id appears here, so any
     // workspace can be given an unlaunched integration by an update of its
     // own row, and the next one to be built needs nothing but its key added.
-    const UNLAUNCHED_PLATFORMS = ['amazon_ads'];
+    //
+    // Amazon Ads was launched for everybody 2026-12-03 and left the list, so
+    // the list is currently empty and the gate passes every platform: that is
+    // what "the launch is one line" meant. It stays as a mechanism because the
+    // next integration needs it, and an empty list costs a single `includes`.
+    const UNLAUNCHED_PLATFORMS = [];
 
     function platformLaunched(platform, co) {
       if (!UNLAUNCHED_PLATFORMS.includes(platform)) return true;
@@ -4381,10 +4386,12 @@
     // not see this yet". A platform in UNLAUNCHED_PLATFORMS is hidden from
     // every workspace that has not deliberately opted in, HOWEVER configured
     // the deployment is -- because setting AMAZON_ADS_CLIENT_ID is exactly
-    // what Blake has to do to test the flow himself, and a card that appeared
-    // the moment that secret existed would appear for every customer at the
-    // same time. Opting in is the company's own data
-    // (entities.meta.beta_integrations), never a name or an id in this file.
+    // what testing the flow requires, and a card that appeared the moment
+    // that secret existed would appear for every customer at the same time.
+    // Opting in is the company's own data (entities.meta.beta_integrations),
+    // never a name or an id in this file. **Amazon Ads passes this gate now**:
+    // it launched 2026-12-03 and is no longer in that list, so CONFIGURATION
+    // is the only gate left for it.
     //
     // The second is CONFIGURATION, which probeKlaviyoOauth answers the same
     // way: Amazon OAuth needs an LwA client registered for this deployment
