@@ -37,6 +37,10 @@ const MUTATIONS = {
   'stripe-word': ["setStatus(_rail === 'shopify' ? 'Asking Shopify…' : 'Asking Stripe…', 'info');",
     "setStatus('Asking Stripe…', 'info');"],
   'unread-is-no-plan': ['const unreadable = sh.ok === false;', 'const unreadable = false;'],
+  // The error CODE alone does not say which of Shopify's three refusals it was
+  // ("Only public apps...", "Shop not found", feature not enabled). Shopify's
+  // own sentence is the only thing that tells whoever has to fix it apart.
+  'swallow-detail': ['${sh.detail ? ` <span class="bcn-mono">${esc(sh.detail)}</span>` : \'\'}', ''],
 };
 const mutation = process.env.SHOPIFY_RETURN_MUTATION || '';
 assert.ok(!mutation || mutation in MUTATIONS, `Unknown mutation ${mutation}`);
@@ -129,6 +133,27 @@ const rpc = {
       assert.match(card, /not read/, 'the pill must not claim a plan state SILO does not know');
       assert.match(card, /Partner credentials are not set/, 'it must say what actually went wrong');
       assert.match(card, /shopify_partner_api_not_configured/, 'and name it, so someone can fix it');
+    });
+
+    const refused = await suite.open('/v2/billing.html', { profiles: [{ id: 'test-user', role: 'owner' }] }, {
+      rpc,
+      // A GraphQL error from the Partner API. The code is the same for all
+      // three of Shopify's refusals, so the sentence Shopify sent is the only
+      // thing that says which one happened.
+      edge: { 'shopify-app-billing': { status: 200,
+        body: { ok: false, error: 'shopify_partner_api_errors',
+          detail: 'Only public apps can access active subscription', stale: true,
+          status: 'none', plan_url: SHOPIFY_STATUS.plan_url } } },
+      ready: () => !!window.__EDGE_CALLS__
+        && window.__EDGE_CALLS__.some((c) => c.name === 'shopify-app-billing'),
+    });
+    await check('when Shopify refuses the read, its own reason is on the page', async () => {
+      const card = (await refused.locator('#current').textContent()).replace(/\s+/g, ' ');
+      assert.doesNotMatch(card, /locked until a plan is chosen/);
+      assert.match(card, /not read/);
+      assert.match(card, /shopify_partner_api_errors/, 'the code must be named');
+      assert.match(card, /Only public apps can access active subscription/,
+        'without Shopify\'s own sentence nobody can tell which refusal it was');
     });
 
     console.log(`\n${passed} passed`);

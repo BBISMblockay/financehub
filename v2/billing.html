@@ -430,6 +430,7 @@
     shopify_partner_api_not_configured: 'SILO cannot read your Shopify plan yet: its Shopify Partner credentials are not set.',
     shopify_app_gid_not_configured: 'SILO cannot read your Shopify plan yet: its Shopify app id is not set.',
     shopify_app_handle_not_configured: 'SILO cannot open your Shopify plan page yet: its Shopify app handle is not set.',
+    shopify_partner_api_errors: 'Shopify refused SILO\'s request for your plan. Shopify\'s own words for why are below.',
     partner_api_unexpected_shape: 'Shopify answered in a way SILO could not read. Your plan is unchanged.',
     no_public_app_connection: 'No Shopify store is connected to this workspace, so there is no plan to read.',
     _default: 'SILO could not read your plan from Shopify just now. Your plan is unchanged; try Refresh.',
@@ -461,7 +462,7 @@
       </div>
       ${sh.price_amount != null ? `<div class="bil-hero-price">${money(Math.round(Number(sh.price_amount) * 100), sh.price_currency || 'usd')}<small>/ month</small></div>` : ''}
       ${unreadable
-        ? `<p class="bil-hero-message bil-hero-message--warn">${esc(SHOPIFY_READ_ERROR[sh.error] || SHOPIFY_READ_ERROR._default)} <span class="bcn-mono">${esc(sh.error || 'unknown')}</span></p>`
+        ? `<p class="bil-hero-message bil-hero-message--warn">${esc(SHOPIFY_READ_ERROR[sh.error] || SHOPIFY_READ_ERROR._default)} <span class="bcn-mono">${esc(sh.error || 'unknown')}</span>${sh.detail ? ` <span class="bcn-mono">${esc(sh.detail)}</span>` : ''}</p>`
         : status === 'ACTIVE' ? '' : '<p class="bil-hero-message bil-hero-message--warn">This workspace has no approved Shopify charge, so SILO is locked until a plan is chosen.</p>'}
       <div class="bil-current">
         <div class="bil-fact">
