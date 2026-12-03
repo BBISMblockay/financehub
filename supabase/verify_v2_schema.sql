@@ -9969,11 +9969,27 @@ select 'Affiliate Studio' as check_name,
                    and (pl.relname = 'affiliates' or pl.relname like 'affiliate\_%')
                    and c.confdeltype = 'n' and t.confdeltype <> 'n')
       then 'CRITICAL — a SET NULL affiliate reference has a NO ACTION same-company twin, so deleting the parent can be refused instead of keeping the row; re-run attach_affiliate_same_company_twins()'
+    -- The money lock may be taken by the entry point itself OR by a '<name>_for'
+    -- core it delegates to: 20261203080000 made build and approve thin gates over
+    -- affiliate_build_payout_for / affiliate_approve_payout_for, which is safe
+    -- because affiliate_lock_program_money() is a pg_advisory_xact_lock held for
+    -- the whole transaction, so a lock taken one call deeper still covers the
+    -- caller. A core only counts when NEITHER authenticated NOR anon can execute
+    -- it, otherwise the gate is bypassable and the lock proves nothing.
     when exists (select 1 from unnest(array['public.affiliate_accrue_commissions(uuid,date,date,uuid)',
                                             'public.affiliate_build_payout(uuid,date)',
                                             'public.affiliate_approve_payout(uuid)']) f(sig)
-                  where pg_get_functiondef(to_regprocedure(f.sig)) not like '%affiliate_lock_program_money(%')
-      then 'CRITICAL — accrual or a payout step no longer takes the program money lock, so overlapping runs can double-count'
+                  cross join lateral (select pg_get_functiondef(to_regprocedure(f.sig)) as own) d
+                  where d.own not like '%affiliate_lock_program_money(%'
+                    and not exists (select 1 from pg_proc p
+                                     join pg_namespace n on n.oid = p.pronamespace
+                                    where n.nspname = 'public'
+                                      and p.proname like 'affiliate\_%\_for'
+                                      and d.own like '%' || p.proname || '(%'
+                                      and pg_get_functiondef(p.oid) like '%affiliate_lock_program_money(%'
+                                      and not has_function_privilege('authenticated', p.oid, 'execute')
+                                      and not has_function_privilege('anon', p.oid, 'execute')))
+      then 'CRITICAL — accrual or a payout step no longer takes the program money lock, directly or through a non-client-callable _for core, so overlapping runs can double-count'
     when pg_get_functiondef('public.affiliate_periods_guard()'::regprocedure) not like '%tg_op = ''INSERT''%'
       then 'CRITICAL — a commission period can be inserted already approved, skipping the money gate'
     when to_regprocedure('public.affiliate_managed_company()') is null
