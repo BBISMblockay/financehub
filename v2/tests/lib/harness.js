@@ -613,6 +613,24 @@ window.__SILO_CONFIG__ = {
 };
 `;
 
+/* How long one suite may run before the harness gives up on it.
+ * A hung suite used to take the whole CI job down with it: the job hit its
+ * 30-minute cap, reported as CANCELLED, named no test and left a
+ * chrome-headless-shell behind for the runner to reap -- so a flake in one
+ * browser looked exactly like every guard in the shard being broken. The
+ * watchdog turns that into a named, non-zero exit in minutes.
+ *
+ * Exit 4 is the hang, kept distinct from 1 (a real assertion failure) and 3
+ * (a stale mutation pattern) so a caller can retry a hang without hiding a
+ * failure. SILO_TEST_SUITE_TIMEOUT_MS overrides it; 0 switches it off. */
+const SUITE_TIMEOUT_MS = (() => {
+  const raw = process.env.SILO_TEST_SUITE_TIMEOUT_MS;
+  if (raw === undefined || raw === '') return 600000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 600000;
+})();
+const HANG_EXIT_CODE = 4;
+
 async function startSuite(options = {}) {
   const viewport = options.viewport || { width: 1440, height: 900 };
   const { chromium } = requirePlaywright();
@@ -809,7 +827,49 @@ async function startSuite(options = {}) {
     return page;
   }
 
+  // Armed once the browser exists, so the watchdog can take it down with it:
+  // a Chromium left running is what the runner reports as an orphan process.
+  // Playwright's own timeouts cover the waits it knows about; this covers the
+  // ones it does not, above all an evaluate() awaiting a promise in the page
+  // that nothing ever resolves -- that has no timeout at all.
+  let watchdog = null;
+  let hung = false;
+  // Registering these listeners also takes over Node's own crash handling, so
+  // they must end the process either way: a suite that throws has to keep
+  // failing as loudly as it did before the watchdog existed.
+  const bail = (err) => {
+    if (hung) process.exit(HANG_EXIT_CODE);
+    console.error(err);
+    process.exit(1);
+  };
+  process.on('uncaughtException', bail);
+  process.on('unhandledRejection', bail);
+  if (SUITE_TIMEOUT_MS > 0) {
+    watchdog = setTimeout(() => {
+      // Closing the browser rejects whatever the suite was awaiting, which
+      // surfaces as an unhandled rejection and would otherwise exit 1 -- the
+      // code that means "a real assertion failed". Claim the exit code first
+      // and keep it: a hang must never read as a guard the suite caught.
+      hung = true;
+      process.exitCode = HANG_EXIT_CODE;
+      const last = globalThis.__V2_LAST_ASSERT__;
+      console.error(`\n  TIMED OUT: this suite ran past ${Math.round(SUITE_TIMEOUT_MS / 1000)}s and was stopped.`);
+      console.error(`  Last assertion reached: ${last || '(none -- it hung before the first one)'}`);
+      if (process.env.AFFILIATE_UI_MUTATION) console.error(`  Mutation: ${process.env.AFFILIATE_UI_MUTATION}`);
+      // Best effort, then go: the point of the watchdog is that this process
+      // ends, so nothing here may be awaited.
+      browser.close().catch(() => {});
+      server.close();
+      setTimeout(() => process.exit(HANG_EXIT_CODE), 2000).unref();
+    }, SUITE_TIMEOUT_MS);
+    // Unref'd so a suite that finishes early is not held open by the timer.
+    watchdog.unref();
+  }
+
   async function close() {
+    if (watchdog) clearTimeout(watchdog);
+    process.off('uncaughtException', bail);
+    process.off('unhandledRejection', bail);
     await context.close();
     await browser.close();
     await new Promise((resolve) => server.close(resolve));
