@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {loadSpend,summarizeSpend,knownSpend,spendTotal,spendNote,mapChannelSources} from '../../v2/silo-attribution-spend.js';
+import {loadSpend,summarizeSpend,knownSpend,spendTotal,spendNote,mapChannelSources,inferChannelSources,keepEvidenced,inferredPlatformKey} from '../../v2/silo-attribution-spend.js';
 const company='00000000-0000-0000-0000-000000000001',period={start:'2026-09-01',end:'2026-09-30',currency:'USD'};
 const win=(job_type,startDate,endDate)=>({job_type,window:{startDate,endDate}});
 const allJobs=['meta_ads_kpis','google_ads_kpis','tiktok_ads_kpis','redo_marketing'];
@@ -280,4 +280,91 @@ test('a channel-map read that fails leaves the rest of the spend panel intact',a
   // permanent "never read the map".
   const live=await loadSpend(mockDb({channel:{data:[{source_name:'amazon',display_name:'Amazon',ad_platform:'amazon_ads'}],error:null}}),company,'2026-09-01','2026-09-30');
   assert.deepEqual(live.mappedSources.map(s=>s.key),['amazon_ads']);
+});
+
+// ── A link nobody set by hand ──────────────────────────────────────────────
+//
+// Nothing in SILO writes shopify_channel_map.ad_platform, so until a company
+// edits that column directly its marketplace ad spend appears NOWHERE on this
+// page: not beside storefront revenue (where it would be dishonest) and not
+// beside its own channel (where no link says it belongs). Measured on
+// production 2026-12-04: Amazon Ads connected, 138 days of spend in
+// marketing_kpis_daily, two Amazon commerce channels, zero ad_platform links,
+// and no Amazon row in the spend panel.
+//
+// The inference closes that gap without naming a company or a marketplace: the
+// first word of the channel's OWN label proposes a platform key, and evidence
+// decides. Mutations confirmed to fail these tests:
+//   * infer for storefront channels too        -> Online Store proposes a platform
+//   * let an inferred key beat an explicit one -> the company's own link is overridden
+//   * infer a SPEND_SOURCES platform           -> TikTok/Meta spend counted twice
+//   * keep a candidate with no evidence        -> "Faire Ads, not connected" rows
+test('a marketplace channel with no hand-set link still gets its ad spend, by name',()=>{
+  const links=[
+    {source_name:'amazon',display_name:'Amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:null},
+    {source_name:'amazon-us',display_name:'Amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:null},
+    {source_name:'faire',display_name:'Faire (Wholesale)',credit_name:'Faire Wholesale',commerce_channel:true,ad_platform:null},
+    // Storefront traffic: the attribution model already divides the ad
+    // platforms into it, so a spend source here would double-count.
+    {source_name:'web',display_name:'Online Store',commerce_channel:false,ad_platform:null},
+    // Already counted against storefront revenue by SPEND_SOURCES.
+    {source_name:'tiktok',display_name:'TikTok Shop',credit_name:'TikTok Shop',commerce_channel:true,ad_platform:null},
+    {source_name:'2329312',display_name:'Instagram / Facebook',credit_name:'Meta Shop',commerce_channel:true,ad_platform:null},
+    // A Shopify app id and a two-letter label name no platform.
+    {source_name:'3890849',display_name:'3890849',commerce_channel:true,ad_platform:null},
+  ];
+  const proposed=inferChannelSources(links,mapChannelSources(links));
+  assert.deepEqual(proposed.map(s=>s.key),['amazon_ads','faire_ads'],
+    'one per channel name, never a platform already set beside storefront revenue');
+  assert.equal(proposed[0].channel,'Amazon','named by credit_name, so spend meets revenue in one row');
+  assert.ok(proposed.every(s=>s.inferred===true&&s.commerceChannel===true));
+
+  // Evidence, not the guess, is what survives: Amazon has rows, Faire answers
+  // to nothing and is dropped rather than shown as an unconnected channel.
+  const kpi=[{platform:'amazon_ads',day_date:'2026-09-01',spend:100,connection_id:'a'}];
+  const kept=keepEvidenced(proposed,{kpi,adConnections:[{id:'a',platform:'amazon_ads'}],attempted:{}});
+  assert.deepEqual(kept.map(s=>s.key),['amazon_ads']);
+  // A connection or a sync run is evidence too, so a connected account with no
+  // rows yet still shows as "connected, not synced" rather than vanishing.
+  assert.deepEqual(keepEvidenced(proposed,{kpi:[],adConnections:[{id:'a',platform:'amazon_ads'}],attempted:{}}).map(s=>s.key),['amazon_ads']);
+  assert.deepEqual(keepEvidenced(proposed,{kpi:[],adConnections:null,attempted:{amazon_ads_kpis:true}}).map(s=>s.key),['amazon_ads']);
+  assert.deepEqual(keepEvidenced(proposed,{kpi:[],adConnections:null,attempted:{}}),[]);
+
+  // And it adds up on the page, under the channel's own name.
+  const p={start:'2026-09-01',end:'2026-09-02',currency:'USD'};
+  const out=summarizeSpend({
+    kpi:[...kpi,{platform:'amazon_ads',day_date:'2026-09-02',spend:'50.25',connection_id:'a'}],
+    windows:[{job_type:'amazon_ads_kpis',window:{startDate:'2026-09-01',endDate:'2026-09-02'}}],
+    mappedSources:kept,attempted:{amazon_ads_kpis:true},
+    connections:{ads:[{id:'a',platform:'amazon_ads'}],redo:[],klaviyo:[]},
+  },p);
+  assert.equal(out.get('Amazon').cents,15025);
+  assert.equal(out.get('Amazon').status,'complete');
+  assert.equal(spendNote(out.get('Amazon')),'Matched to this sales channel by name',
+    'an inferred link is never silent');
+  // Storefront platforms are untouched by it.
+  assert.equal(out.get('Meta Ads').cents,null);
+  assert.equal(out.get('TikTok Ads').cents,null);
+});
+
+test("a company's own link always beats the guess",()=>{
+  const links=[{source_name:'amazon',display_name:'Amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:'google_ads'}];
+  const mapped=mapChannelSources(links);
+  assert.deepEqual(mapped.map(s=>s.key),[],'google_ads is already a storefront source, so the link adds nothing');
+  assert.deepEqual(inferChannelSources(links,mapped),[],'and a row that HAS a link is never guessed at');
+  const own=[{source_name:'amazon',display_name:'Amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:'amzn_ads'}];
+  assert.deepEqual(mapChannelSources(own).map(s=>s.key),['amzn_ads']);
+  assert.deepEqual(inferChannelSources(own,mapChannelSources(own)).map(s=>s.key),[],'no second Amazon source');
+});
+
+test('the loader proposes, reads and keeps the inferred source end to end',async()=>{
+  const channel={data:[
+    {source_name:'amazon',display_name:'Amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:null},
+    {source_name:'web',display_name:'Online Store',commerce_channel:false,ad_platform:null},
+  ],error:null};
+  const raw=await loadSpend(mockDb({channel}),company,'2026-09-01','2026-09-30');
+  assert.deepEqual(raw.mappedSources.map(s=>[s.channel,s.key]),[['Amazon','amazon_ads']]);
+  // A channel-map read that fails still invents nothing.
+  const broken=await loadSpend(mockDb({channel:{data:null,error:{message:'nope'}}}),company,'2026-09-01','2026-09-30');
+  assert.deepEqual(broken.mappedSources,[]);
 });
