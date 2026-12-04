@@ -323,7 +323,13 @@ jobs:
 
   browser:
     name: Browser (${{ matrix.shard }}/5)
-    needs: scope
+    # No `needs: scope`. These shards are not gated -- they are the broad
+    # regression net and run on every trigger -- so making them wait for the
+    # Scope job only costs them a second trip through the runner queue.
+    # Measured on main 2026-12-04 (run 47289082940): with several merges
+    # landing at once the Scope job itself sat queued for thirteen minutes, and
+    # every job behind it, gated or not, sat with it. A job that reads no scope
+    # output must not declare the dependency; ci-scope-gate.test.mjs holds that.
     runs-on: ubuntu-latest
     # Measured serial on main 2026-12-04 (run 47278906103): the suites reached
     # the last one at 14m52s and the 15-minute cap cancelled a run in which
