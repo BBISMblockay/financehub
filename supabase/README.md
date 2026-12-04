@@ -4874,6 +4874,7 @@ goes with them). Verified by the `shopify_order_level_analytics` check in
 `verify_v2_schema.sql`.
 
 ## 20261204040000_affiliate_link_credit.sql — pay on links
+20261204170000_affiliate_link_credit_speed.sql — pay on links, driven from a partial index over affiliate-touch journeys; fails soft
 
 Credits an affiliate for an order their **link** drove with no code on it. `affiliate_programs` gains
 `credit_link_visits` (false everywhere until a company turns it on), `link_credit_window_days` (30) and
