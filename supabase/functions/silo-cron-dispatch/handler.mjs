@@ -34,6 +34,22 @@ export const JOBS = Object.freeze({
   billing_usage_post: 'billing-usage-post.yml',
 });
 
+// Fixed inputs a job's workflow needs in order to tell "the clock started me"
+// from "a person pressed Run workflow". They are CONSTANTS here, not anything a
+// caller can influence, which is the whole point: a dispatch is only ever the
+// clock speaking, so a workflow may trust this.
+//
+// Why it is needed: GitHub's own `github.event_name` was the signal, and on a
+// dispatched run it reads `workflow_dispatch` whoever started it. The one job
+// that branches on it is the first-sync drainer, which exits nonzero on a
+// per-tenant failure ONLY for a person watching one job -- on the clock's run
+// the failure is already recorded on the row and will be retried, and going red
+// every time one tenant's token expires would make the workflow's colour
+// meaningless.
+export const DISPATCH_INPUTS = Object.freeze({
+  integration_bootstrap: Object.freeze({ started_by: 'silo-cron' }),
+});
+
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'content-type, x-silo-cron-key',
@@ -73,6 +89,9 @@ export function createCronDispatchHandler(deps = {}) {
     const job = typeof body?.job === 'string' ? body.job : '';
     const workflow = Object.prototype.hasOwnProperty.call(JOBS, job) ? JOBS[job] : null;
     if (!workflow) return reply({ error_code: 'unknown_job' }, 400);
+    const inputs = Object.prototype.hasOwnProperty.call(DISPATCH_INPUTS, job)
+      ? DISPATCH_INPUTS[job]
+      : null;
 
     // The repository is configuration, not a constant in the code: SILO runs
     // for other companies now, and a repository name baked in here would be
@@ -99,10 +118,12 @@ export function createCronDispatchHandler(deps = {}) {
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'silo-scheduler',
           },
-          // `ref` is fixed here. A caller cannot ask for another branch, and
-          // every one of these workflows refuses to do its work off main
-          // anyway.
-          body: JSON.stringify({ ref: 'main' }),
+          // `ref` and `inputs` are both fixed here. A caller cannot ask for
+          // another branch, and every one of these workflows refuses to do its
+          // work off main anyway.
+          body: JSON.stringify(
+            inputs ? { ref: 'main', inputs } : { ref: 'main' },
+          ),
           signal: AbortSignal.timeout(10_000),
         },
       );

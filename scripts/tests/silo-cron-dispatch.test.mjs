@@ -28,8 +28,12 @@ const MUTATIONS = {
   anykey: ['if (!sameSecret(req.headers.get(\'x-silo-cron-key\'), secret)) {', 'if (false) {'],
   anyjob: ['const workflow = Object.prototype.hasOwnProperty.call(JOBS, job) ? JOBS[job] : null;',
     'const workflow = Object.prototype.hasOwnProperty.call(JOBS, job) ? JOBS[job] : job;'],
-  anyref: ["body: JSON.stringify({ ref: 'main' }),", "body: JSON.stringify({ ref: body?.ref || 'main' }),"],
+  anyref: ["inputs ? { ref: 'main', inputs } : { ref: 'main' },",
+    "inputs ? { ref: body?.ref || 'main', inputs } : { ref: body?.ref || 'main' },"],
   nolen: ['if (!x || !y || x.length !== y.length) return false;', 'if (!x || !y) return false;'],
+  // Note this shares a source line with `anyref`; each is applied on its own,
+  // and both patterns are checked against the source on every run.
+  callerinputs: ["{ ref: 'main', inputs }", "{ ref: 'main', inputs: { ...inputs, ...body?.inputs } }"],
 };
 assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
@@ -41,7 +45,7 @@ for (const [name, [from]] of Object.entries(MUTATIONS)) {
   assert.ok(src.includes(from), `mutation ${name} no longer matches the source: fix its pattern, or the guard it tests is untested`);
 }
 if (MUTATIONS[MUT]) src = src.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
-const { createCronDispatchHandler, JOBS, sameSecret } =
+const { createCronDispatchHandler, JOBS, DISPATCH_INPUTS, sameSecret } =
   await import(`data:text/javascript,${encodeURIComponent(src)}`);
 const KEY = 'a-long-random-scheduler-key-0000';
 const ENV = {
@@ -80,6 +84,46 @@ test('a correct call starts exactly the allowlisted workflow, on main', async ()
   assert.equal(calls[0].init.headers['User-Agent'], 'silo-scheduler');
 });
 
+test('a job that needs it is told the clock started it, as a constant', async () => {
+  const { calls, handler } = harness();
+  const res = await handler(post({ job: 'integration_bootstrap' }));
+  assert.equal(res.status, 202);
+  // The drainer exits nonzero on a per-tenant failure only when somebody is
+  // watching. Without this input every periodic run would look like a person
+  // pressed Run workflow, and one expired tenant token would turn the
+  // workflow red every 15 minutes.
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    ref: 'main', inputs: { started_by: 'silo-cron' },
+  });
+
+  // A job with no fixed inputs sends none at all: an undeclared input is a
+  // 422 from GitHub, so this is what keeps the other eight dispatchable.
+  const plain = harness();
+  await plain.handler(post({ job: 'affiliate_autopay' }));
+  assert.deepEqual(JSON.parse(plain.calls[0].init.body), { ref: 'main' });
+});
+
+test('every fixed input is declared by the workflow that receives it', async () => {
+  for (const [job, inputs] of Object.entries(DISPATCH_INPUTS)) {
+    const text = await readFile(`.github/workflows/${JOBS[job]}`, 'utf8');
+    for (const name of Object.keys(inputs)) {
+      assert.match(text, new RegExp(`^\\s{6}${name}:`, 'm'),
+        `${JOBS[job]} must declare the ${name} input, or GitHub refuses the dispatch`);
+    }
+  }
+});
+
+test('the one job that branches on who started it reads that input, not the event name', async () => {
+  const src = await readFile('scripts/integration-bootstrap.mjs', 'utf8');
+  const workflow = await readFile('.github/workflows/integration-bootstrap.yml', 'utf8');
+  // The guard: the event name alone is no longer allowed to decide, because
+  // on a dispatched run it says `workflow_dispatch` whoever started it.
+  assert.match(src, /BOOTSTRAP_STARTED_BY/);
+  assert.match(src, /STARTED_BY !== 'silo-cron'/);
+  assert.match(workflow, /BOOTSTRAP_STARTED_BY: \$\{\{ github\.event\.inputs\.started_by/);
+  assert.equal(DISPATCH_INPUTS.integration_bootstrap.started_by, 'silo-cron');
+});
+
 test('nothing the caller sends reaches GitHub', async () => {
   const { calls, handler } = harness();
   const res = await handler(post({
@@ -91,6 +135,18 @@ test('nothing the caller sends reaches GitHub', async () => {
   assert.equal(res.status, 202);
   assert.deepEqual(JSON.parse(calls[0].init.body), { ref: 'main' });
   assert.ok(calls[0].url.endsWith('/affiliate-autopay.yml/dispatches'));
+
+  // Including on the one job that DOES carry inputs: the caller cannot add to
+  // them or override them, so `started_by` cannot be claimed from outside.
+  const withInputs = harness();
+  await withInputs.handler(post({
+    job: 'integration_bootstrap',
+    inputs: { started_by: 'someone-else', max_jobs: '500' },
+    started_by: 'someone-else',
+  }));
+  assert.deepEqual(JSON.parse(withInputs.calls[0].init.body), {
+    ref: 'main', inputs: { started_by: 'silo-cron' },
+  });
 });
 
 test('the key is required and a wrong one dispatches nothing', async () => {

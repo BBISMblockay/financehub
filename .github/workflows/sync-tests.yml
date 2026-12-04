@@ -1074,7 +1074,7 @@ jobs:
       - name: The scheduler guards, removed, must break it
         run: |
           set -u
-          for m in anykey anyjob anyref nolen; do
+          for m in anykey anyjob anyref nolen callerinputs; do
             if CRON_DISPATCH_MUTATION="$m" node --test scripts/tests/silo-cron-dispatch.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
