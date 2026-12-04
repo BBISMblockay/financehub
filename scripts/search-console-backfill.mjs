@@ -22,10 +22,12 @@
 import { createClient } from '@supabase/supabase-js';
 import {
   runSearchConsoleBackfill,
+  backfillChunks,
   searchConsoleWindow,
   DEFAULT_LAG_DAYS,
   SEARCH_CONSOLE_JOB_TYPE,
 } from './lib/search-console-sync-core.mjs';
+import { createProgressReporter } from './lib/sync-progress.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -53,6 +55,10 @@ if ((EXPLICIT_START && !EXPLICIT_END) || (!EXPLICIT_START && EXPLICIT_END)) {
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
+
+// Reports chunk-by-chunk progress to the first-connect queue row, and is a
+// no-op in every other run (no bootstrap env, no reporting).
+const progress = createProgressReporter({ db: supabase });
 
 async function main() {
   let q = supabase.from('ad_platform_connections').select('*')
@@ -86,13 +92,35 @@ async function main() {
     }).select('id').single();
     if (jobErr) throw new Error(`sync_jobs insert failed: ${jobErr.message}`);
 
+    // Progress reporting is a no-op unless this process was spawned as a
+    // first-connect bootstrap stage, so the nightly backfill is unchanged.
+    const chunksPlanned = backfillChunks(range.startDate, range.endDate, CHUNK_DAYS).length;
+    let chunksDone = 0;
+    let pageRows = 0;
+    let queryRows = 0;
+    await progress.report({ done: 0, total: chunksPlanned, unit: 'date ranges' }, { force: true });
+
     const result = await runSearchConsoleBackfill(supabase, GOOGLE_ENV, conn, {
       ...range,
       chunkDays: CHUNK_DAYS,
       batchId: BATCH_ID,
-      onChunk: (r) => console.log(`  [chunk] ${r.window.startDate}..${r.window.endDate}: `
-        + `${r.days_with_data} days, ${r.page_rows_upserted} page rows, ${r.query_rows_upserted} query rows`
-        + (r.truncated.page || r.truncated.query ? ' [TRUNCATED]' : '')),
+      onChunk: (r) => {
+        chunksDone += 1;
+        pageRows += r.page_rows_upserted || 0;
+        queryRows += r.query_rows_upserted || 0;
+        // Chunks are the real unit here: runSearchConsoleBackfill plans them
+        // up front and writes each one fully before the next, so done/total
+        // is a measured fraction and not an estimate.
+        void progress.report({
+          done: chunksDone,
+          total: chunksPlanned,
+          unit: 'date ranges',
+          note: `${(pageRows + queryRows).toLocaleString('en-US')} search rows imported`,
+        });
+        console.log(`  [chunk] ${r.window.startDate}..${r.window.endDate}: `
+          + `${r.days_with_data} days, ${r.page_rows_upserted} page rows, ${r.query_rows_upserted} query rows`
+          + (r.truncated.page || r.truncated.query ? ' [TRUNCATED]' : ''));
+      },
       onTokenRefresh: async (accessToken, expiresAt) => {
         await supabase.from('ad_platform_connections')
           .update({ access_token: accessToken, token_expires_at: expiresAt, updated_at: new Date().toISOString() })

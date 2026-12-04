@@ -19,6 +19,8 @@ import { runConnectionSync, runMetaAdLevelSync, runMetaOrganicSync, fetchMetaJso
 import { archiveCreativeImages, scrubError } from './lib/creative-image-archive.mjs';
 import { runSearchConsoleSync, SEARCH_CONSOLE_JOB_TYPE } from './lib/search-console-sync-core.mjs';
 import { planMetaHistory, metaHistoryComplete, metaAfterHistory, metaAdLevelDaysBack } from './lib/meta-history-backfill.mjs';
+import { createProgressReporter } from './lib/sync-progress.mjs';
+import { STAGE_EXIT_DEFERRED, STAGE_EXIT_NOTHING_TO_DO } from './lib/stage-exit-codes.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -114,6 +116,26 @@ async function startJob(connection) {
 // Throws when the sync_jobs write fails -- see lib/ad-sync-client-errors.mjs.
 const finishJob = makeFinishJob(supabase);
 
+// First-connect progress. A no-op in a scheduled run: without the bootstrap
+// env vars createProgressReporter returns a reporter that writes nothing, so
+// the nightly path is unchanged.
+const progress = createProgressReporter({ db: supabase });
+
+/** The steps this connection's sync will actually perform, in order.
+ *
+ * These are the real steps below -- not a guess and not a fixed number for
+ * every platform: only Meta has an ad-level pass, and only Meta has an
+ * organic pass, which ADS_SKIP_ORGANIC can remove. Reporting four steps for
+ * a platform that performs one is the kind of invented progress this exists
+ * to avoid, so the list is built from the same conditions the code branches
+ * on.
+ */
+function plannedSteps(connection) {
+  if (connection.platform === 'search_console') return ['search performance'];
+  if (connection.platform !== 'meta_ads') return ['daily performance'];
+  return ['campaign performance', 'ad and creative performance', ...(SKIP_ORGANIC ? [] : ['organic posts'])];
+}
+
 async function loadConnections() {
   let q = supabase
     .from('ad_platform_connections')
@@ -160,6 +182,7 @@ async function syncConnection(connection) {
   // knows only the campaign-grain platforms.
   if (connection.platform === 'search_console') {
     try {
+      await progress.report({ done: 0, total: 1, unit: 'steps', note: 'search performance' }, { force: true });
       const result = await runSearchConsoleSync(supabase, GOOGLE_ENV, connection, {
         batchId: BATCH_ID,
         daysBackOverride: DAYS_BACK,
@@ -183,6 +206,10 @@ async function syncConnection(connection) {
         .update({ meta, updated_at: new Date().toISOString() })
         .eq('id', connection.id);
       await finishJob(jobId, 'success', result);
+      await progress.report({
+        done: 1, total: 1, unit: 'steps',
+        note: `${((result.page_rows_upserted || 0) + (result.query_rows_upserted || 0)).toLocaleString('en-US')} search rows imported`,
+      }, { force: true });
       const pct = (v) => (v == null ? 'n/a' : `${(v * 100).toFixed(1)}%`);
       console.log(`[ok] ${label}: ${result.days_with_data} days (${result.window.startDate}..${result.window.endDate}) — `
         + `${result.page_rows_upserted} page rows, ${result.query_rows_upserted} query rows; `
@@ -222,6 +249,13 @@ async function syncConnection(connection) {
   const runDaysBack = history.daysBack;
   if (history.backfill) console.log(`[ok] ${label}: importing ${runDaysBack} days of history (new connection)`);
 
+  const steps = plannedSteps(connection);
+  let stepsDone = 0;
+  const reportStep = (note, opts) => progress.report(
+    { done: stepsDone, total: steps.length, unit: 'steps', note }, opts,
+  );
+  await reportStep(steps[0], { force: true });
+
   try {
     const result = await runConnectionSync(supabase, SYNC_ENV, connection, {
       batchId: BATCH_ID,
@@ -233,6 +267,13 @@ async function syncConnection(connection) {
           .eq('id', connection.id);
       },
     });
+
+    // The campaign-grain step has landed, whatever follows it.
+    stepsDone = 1;
+    await reportStep(
+      `${(result.kpi_rows_upserted || 0).toLocaleString('en-US')} daily rows imported`,
+      { force: true },
+    );
 
     // Meta additionally gets ad-level performance + creative metadata for the
     // creative report. Failures here are logged but never fail the
@@ -272,6 +313,10 @@ async function syncConnection(connection) {
         result.ad_level = { error: String(err?.message || err) };
         console.error(`[warn] ${label}: ad-level sync failed: ${result.ad_level.error}`);
       }
+      // Counted whether it succeeded or not: the step is over, and the
+      // outcome is recorded on the job's own row rather than in a bar.
+      stepsDone = 2;
+      await reportStep(steps[2] || 'ad and creative performance', { force: true });
 
       // Organic Instagram/Facebook — no-ops cleanly until
       // instagram_business_account_id/facebook_page_id are set on the
@@ -301,6 +346,8 @@ async function syncConnection(connection) {
           console.error(`[warn] ${label}: organic sync failed: ${result.organic.error}`);
         }
       }
+      stepsDone = steps.length;
+      await reportStep('every step finished', { force: true });
     }
 
     if (BOOTSTRAP_STRICT && connection.platform === 'meta_ads') {
@@ -424,7 +471,21 @@ async function main() {
   }, label);
 
   // Contention is not a failed provider attempt. The bootstrap runner defers it.
-  if (BOOTSTRAP_STRICT && allResults.some((r) => r?.skipped === 'sync_already_running')) process.exit(75);
+  if (BOOTSTRAP_STRICT && allResults.some((r) => r?.skipped === 'sync_already_running')) process.exit(STAGE_EXIT_DEFERRED);
+
+  // A TARGETED run (one connection, which is how the first-connect drainer
+  // dispatches this script) that skipped that connection imported nothing,
+  // and must not exit 0: the drainer would record the stage done and the
+  // Integrations page would report a completed first sync over an empty
+  // table. That is exactly what happened to Amazon on 2026-12-04, with
+  // AMAZON_ADS_CLIENT_ID/SECRET absent from the workflow environment.
+  // A nightly is untouched -- it has no ONLY_CONNECTION_ID, and a skip of one
+  // connection among many is not the run's outcome.
+  if (ONLY_CONNECTION_ID && allResults.length && allResults.every((r) => r?.skipped)) {
+    const reasons = [...new Set(allResults.map((r) => r.skipped))].join(', ');
+    console.error(`[ad-platforms-sync] nothing imported: every selected connection was skipped (${reasons})`);
+    process.exit(STAGE_EXIT_NOTHING_TO_DO);
+  }
 
   // The keyword-candidate rollup (search_console_query_rollup_mv,
   // 20260926150000) is what /v2/seo-keywords.html reads instead of the

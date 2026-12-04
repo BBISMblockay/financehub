@@ -1183,6 +1183,11 @@ export async function syncTimezone(supabase, connection) {
 export async function syncKlaviyoConnection({
   supabase, connection, daysBack = 60, startDate = '', endDate = '', dryRun = false,
   clientId = '', clientSecret = '', jobParams = null,
+  // Called after each chunk lands, with { index, total, chunk }. Reporting
+  // only: a first-connect import uses it to draw a real progress bar, and
+  // every other caller passes nothing. It is awaited but its failure is not
+  // allowed to fail the sync -- see the call site.
+  onChunk = null,
   now = () => new Date(), fetchImpl = fetch, sleep = defaultSleep, log = () => {},
 }) {
   const co = connection.company_entity_id;
@@ -1228,12 +1233,17 @@ export async function syncKlaviyoConnection({
   const clock = { last: new Map() };
   try {
     const live = await ensureAccessToken({ supabase, connection, clientId, clientSecret, fetchImpl, now, log });
-    for (const chunk of chunkWindow(window)) {
+    const planned = chunkWindow(window);
+    for (const chunk of planned) {
       chunks.push(await syncKlaviyoWindow({
         supabase, connection: live, companyEntityId: co, connectionId: connection.id,
         ...chunk, syncedAt: now().toISOString(), syncBatchId: job.id,
         dryRun, fetchImpl, sleep, log, clock, now,
       }));
+      if (onChunk) {
+        try { await onChunk({ index: chunks.length, total: planned.length, chunk }); }
+        catch (err) { log(`[warn] ${co}: chunk progress callback threw (reporting only, sync continues): ${err?.message || err}`); }
+      }
     }
     const result = { window, time_zone: timeZone, dry_run: dryRun, chunks };
     await finish({ status: 'success', result });

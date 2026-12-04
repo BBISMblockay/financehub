@@ -379,6 +379,9 @@ async function businessTimezone(supabase, companyEntityId) {
  */
 export async function syncRedoMarketingConnection({
   supabase, connection, daysBack = 60, startDate = '', endDate = '', jobParams = null,
+  // See klaviyo-sync-core.mjs: reporting only, { index, total, chunk }, and a
+  // throwing callback never fails the sync.
+  onChunk = null,
   now = () => new Date(), fetchImpl = fetch, sleep = defaultSleep, log = () => {},
 }) {
   const co = connection.company_entity_id;
@@ -411,13 +414,18 @@ export async function syncRedoMarketingConnection({
 
   const chunks = [];
   try {
-    for (const chunk of chunkWindow(window)) {
+    const planned = chunkWindow(window);
+    for (const chunk of planned) {
       // One timestamp per chunk: the sweep retires rows older than it.
       chunks.push(await syncRedoMarketingWindow({
         supabase, companyEntityId: co, connectionId: connection.id,
         token: connection.api_secret, storeId, ...chunk,
         syncedAt: now().toISOString(), fetchImpl, sleep, log,
       }));
+      if (onChunk) {
+        try { await onChunk({ index: chunks.length, total: planned.length, chunk }); }
+        catch (err) { log(`[warn] ${co}: chunk progress callback threw (reporting only, sync continues): ${err?.message || err}`); }
+      }
     }
     const result = { window, time_zone: timeZone, chunks };
     await finish({ status: 'success', result });
