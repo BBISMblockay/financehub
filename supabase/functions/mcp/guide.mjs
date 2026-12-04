@@ -467,7 +467,6 @@ export const WHERE_IN_SILO = {
     { section: 'Product & inventory', page: 'Product Studio', path: '/v3/product-workflow.html', what: 'Where a product concept is confirmed and marked Ready for PO, which is the way a concept becomes a draft purchase order.' },
 
     { section: 'Marketing', page: 'Marketing', path: '/v2/marketing-overview.html', what: 'Marketing: spend, platform claims and sales together, with a Campaigns tab that digs down platform to campaign to ad set to ad. (The Explorer page it replaced, 2026-12-01, redirects here.)' },
-    { section: 'Marketing', page: 'Marketing Report', path: '/v2/wow-report.html', what: 'The Marketing Report: day, week, month-to-date and year-to-date.' },
     { section: 'Marketing', page: 'Silo Attribution', path: '/v2/silo-attribution.html', what: 'SILO\'s own attribution, next to what the platforms claim.' },
     { section: 'Marketing', page: 'Ad Studio', path: '/v2/ad-studio.html', what: 'Past ads as the bar a new one has to beat, and the idea bank where ideas are drafted and moved from idea to live.' },
     { section: 'Marketing', page: 'SEO', path: '/v2/seo-studio.html', what: 'SEO Studio: search performance and keywords.' },

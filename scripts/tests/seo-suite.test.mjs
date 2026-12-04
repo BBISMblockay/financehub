@@ -66,7 +66,7 @@ test('four tabs, Studio first, each on its existing page, the current one identi
 });
 
 test('the strip is inert on a page that is not an SEO tab, and never mounts twice', () => {
-  assert.equal(mountStrip('reports/wow-report').nav, undefined);
+  assert.equal(mountStrip('reports/marketing-overview').nav, undefined);
   assert.equal(mountStrip('settings/team').nav, undefined);
   const s = mountStrip('seo/keywords');
   const first = s.nav;
