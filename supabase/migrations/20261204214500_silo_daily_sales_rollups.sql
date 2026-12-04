@@ -403,7 +403,12 @@ as $$
 begin
   perform set_config('work_mem', '256MB', true);
 
-  delete from public.silo_sales_day;
+  -- `where true` is not decoration: Supabase preloads pg_safeupdate for API
+  -- sessions, which refuses a DELETE with no WHERE even inside a definer
+  -- function -- and the sync calls this through the API (rpc). An unqualified
+  -- delete here applies fine through the Management API and then fails every
+  -- nightly refresh with "DELETE requires a WHERE clause".
+  delete from public.silo_sales_day where true;
   insert into public.silo_sales_day (
     company_entity_id, location_tag, day_date,
     total_gross_sales, total_discounts, total_refunds, total_net_sales,
@@ -430,7 +435,12 @@ begin
               and api.source            = 'shopify_api'))
    group by s.company_entity_id, s.location_tag, s.day_date;
 
-  delete from public.silo_orders_day;
+  -- `where true` is not decoration: Supabase preloads pg_safeupdate for API
+  -- sessions, which refuses a DELETE with no WHERE even inside a definer
+  -- function -- and the sync calls this through the API (rpc). An unqualified
+  -- delete here applies fine through the Management API and then fails every
+  -- nightly refresh with "DELETE requires a WHERE clause".
+  delete from public.silo_orders_day where true;
   insert into public.silo_orders_day (
     company_entity_id, shop_domain, source_name, day_date, is_cancelled,
     orders, units, subtotal_price, total_discounts, total_tax,
@@ -507,7 +517,12 @@ begin
 
   -- The ORDER BY is the point of this table, not decoration: it is what puts
   -- the heap in the order the (company, day) index reads it.
-  delete from public.silo_product_day;
+  -- `where true` is not decoration: Supabase preloads pg_safeupdate for API
+  -- sessions, which refuses a DELETE with no WHERE even inside a definer
+  -- function -- and the sync calls this through the API (rpc). An unqualified
+  -- delete here applies fine through the Management API and then fails every
+  -- nightly refresh with "DELETE requires a WHERE clause".
+  delete from public.silo_product_day where true;
   insert into public.silo_product_day (
     company_entity_id, day_date, location_tag, product_title,
     units_sold, orders, net_sales)
@@ -694,13 +709,24 @@ begin
     with tz as materialized (
       select c.company_entity_id, public.silo_company_timezone(c.company_entity_id) as tz
         from (select distinct o.company_entity_id from public.shopify_orders o) c
-    ), base as (
+    ), windowed as (
+      -- The window is a company-local DATE on both sides, and the timestamp
+      -- predicate is only a prefilter -- deliberately 4 days wider, so the
+      -- (company, processed_at) index still does the reading while no local day
+      -- inside the compared window can be partial.
+      --
+      -- This is the mistake the first production apply of this file caught, and
+      -- it was in the CHECK, not in the rollup: cutting the base side at
+      -- `now() - 60 days` while the rollup side was cut at a date means the
+      -- oldest day in the window holds only the orders placed after that
+      -- instant on the base side, and all of them in the rollup. It reported
+      -- exactly the 4 groups whose day straddled the cut, and refused to apply
+      -- -- correctly, on its own terms, against correct data.
       select o.company_entity_id, o.shop_domain, o.source_name,
              (o.shopify_processed_at at time zone t.tz)::date as day_date,
              (o.cancelled_at is not null)                     as is_cancelled,
-             count(*)::bigint                                 as orders,
-             sum(o.subtotal_price)                            as subtotal,
-             sum(li.units)::bigint                            as units
+             o.subtotal_price,
+             li.units
         from public.shopify_orders o
         join tz t on t.company_entity_id = o.company_entity_id
         left join lateral (
@@ -709,14 +735,19 @@ begin
               where l.company_entity_id = o.company_entity_id
                 and l.shop_domain       = o.shop_domain
                 and l.order_id          = o.order_id) li on true
-       where o.shopify_processed_at >= (now() - interval '60 days')
+       where o.shopify_processed_at >= (now() - interval '64 days')
+    ), base as (
+      select w.company_entity_id, w.shop_domain, w.source_name, w.day_date,
+             w.is_cancelled,
+             count(*)::bigint        as orders,
+             sum(w.subtotal_price)   as subtotal,
+             sum(w.units)::bigint    as units
+        from windowed w
+       where w.day_date >= (current_date - 60)
        group by 1, 2, 3, 4, 5
     ), rolled as (
-      -- Keyed off the base window by DATE rather than by timestamp, so a
-      -- company whose calendar is ahead of UTC is not reported as missing a
-      -- day that simply falls outside the base side's cut.
       select * from public.silo_orders_day r
-       where r.day_date between (current_date - 61) and (current_date + 1)
+       where r.day_date >= (current_date - 60)
     )
     select b.company_entity_id, b.day_date, b.orders, r.orders as rollup_orders,
            b.subtotal, r.subtotal_price, b.units, r.units as rollup_units
@@ -752,8 +783,12 @@ begin
            (o.cancelled_at is not null) as is_cancelled
       from public.shopify_orders o
       join tz t on t.company_entity_id = o.company_entity_id
-     where o.shopify_processed_at >= (now() - interval '60 days')
+     -- Same prefilter-then-window-by-local-date shape as the block above, and
+     -- for the same reason: a day the base side only half covers is not a
+     -- missing group.
+     where o.shopify_processed_at >= (now() - interval '64 days')
      group by 1, 2, 3, 4, 5
+    having (o.shopify_processed_at at time zone t.tz)::date >= (current_date - 60)
   ) b
    where not exists (
      select 1 from public.silo_orders_day r

@@ -427,6 +427,45 @@ await test('applying the migration twice changes nothing', async () => {
     're-applying must not chain the rebuild twice');
 });
 
+await test("the migration's own proof survives a day straddling its 60-day cut", async () => {
+  // The regression this guards is the one that refused the FIRST production
+  // apply of this file (2026-12-04). The orders proof cut the base side at an
+  // INSTANT (now() - 60 days) and the rollup side at a DATE, so the oldest day
+  // in the window was half-covered on one side and whole on the other, and the
+  // block raised against perfectly correct data -- 4 groups on production.
+  //
+  // The fixture's own orders sit in a fixed, long-past window, which is exactly
+  // why the suite could not see it: the 60-day proof window held nothing. So
+  // this seeds the straddle on purpose. Three orders in ONE group, placed so
+  // that whatever local time the cut happens to fall at, at least one lands on
+  // the same local day on either side of it: one a minute before the cut, one a
+  // minute after, and one at local noon of the cut's own day.
+  await db.exec('begin');
+  const offsets = [
+    "(now() - interval '60 days') - interval '1 minute'",
+    "(now() - interval '60 days') + interval '1 minute'",
+    `(date_trunc('day', (now() - interval '60 days') at time zone '${TZ_A}')`
+      + ` + interval '12 hours') at time zone '${TZ_A}'`,
+  ];
+  for (const [i, at] of offsets.entries()) {
+    await q(`insert into shopify_orders(company_entity_id, shop_domain, order_id, source_name,
+        cancelled_at, shopify_processed_at, subtotal_price, total_discounts, total_tax,
+        total_shipping, total_price, line_item_count)
+      values($1,'straddle.myshopify.com',$2,'web',null, ${at}, 40, 0, 0, 0, 40, 1)`,
+      [CO_A, `straddle-${i}`]);
+    await q(`insert into shopify_order_lines(company_entity_id, shop_domain, order_id, sku, quantity)
+             values($1,'straddle.myshopify.com',$2,'sku-1',3)`, [CO_A, `straddle-${i}`]);
+  }
+  // Re-applying runs every proof block in the file against this data. Under the
+  // old windowing this throws; it must not now.
+  await db.exec(ROLLUPS);
+  const [{ n }] = await q(`select sum(orders)::int n from silo_orders_day
+    where shop_domain = 'straddle.myshopify.com'`);
+  assert.equal(n, 3, 'every straddling order must be rolled up, whichever side of the cut it falls');
+  await db.exec('rollback');
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+});
+
 await test('silo_sales_day equals the verification view at its own grain', async () => {
   const rows = await q(`
     with base as (
