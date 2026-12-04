@@ -54,6 +54,10 @@ export const BASIS_LABELS = {
   currency_mismatch: { label: 'Not credited: order in another currency', earns: false },
   refunds_not_measured: { label: 'Held: refunds not measured yet', earns: false },
   order_cancelled: { label: 'Not credited: order cancelled', earns: false },
+  // Pay on links (20261204030000): no code was used, and the journey named
+  // the rep anyway.
+  affiliate_link_visit: { label: 'Earns: credited by link', earns: true },
+  ambiguous_multiple_affiliate_links: { label: 'Not credited: two affiliates’ links', earns: false },
 };
 export const basisLabel = (b) => BASIS_LABELS[b]?.label || b;
 
@@ -172,6 +176,19 @@ export function validateProgram(f) {
   // takes the column default, which is manual.
   if (f.payout_method !== undefined) {
     row.payout_method = f.payout_method === 'paypal_payouts' ? 'paypal_payouts' : 'manual';
+  }
+  // Pay on links (20261204030000). Only sent when the form carries it, so a
+  // caller that does not know the field cannot turn a program's link credit
+  // off, and a database without the columns still saves.
+  if (f.credit_link_visits !== undefined) {
+    row.credit_link_visits = f.credit_link_visits === true || f.credit_link_visits === 'true' || f.credit_link_visits === 'yes';
+    const w = intOr(f.link_credit_window_days, 30);
+    if (!Number.isInteger(w) || w < 1 || w > 365) {
+      errors.push('The link window must be a whole number of days from 1 to 365.');
+    } else {
+      row.link_credit_window_days = w;
+    }
+    row.link_credit_tie = ['last_touch', 'first_touch', 'refuse'].includes(f.link_credit_tie) ? f.link_credit_tie : 'last_touch';
   }
   // Percent off on the code queued when someone joins (blank = off). Only
   // sent when the form carries it, so a database without the column
@@ -583,7 +600,9 @@ export const sourceLabel = (s) => SOURCE_LABELS[s] || s || '';
 //     counted separately and never added in;
 //   * a missing number is unknown, not zero -- which is why a window with no
 //     rows returns zero orders rather than a made-up total.
-export const OV_EARNING_BASES = ['single_affiliate_code', 'first_affiliate_code'];
+// A link-credited order is a sale the same way a coded one is: the resolver
+// paid it, so Overview counts it (20261204030000).
+export const OV_EARNING_BASES = ['single_affiliate_code', 'first_affiliate_code', 'affiliate_link_visit'];
 const EARNING = new Set(OV_EARNING_BASES);
 const CUR = (c) => String(c || 'USD').toUpperCase();
 

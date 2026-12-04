@@ -2635,6 +2635,8 @@ const hasSeeding = () => S.programs.some((x) => Object.prototype.hasOwnProperty.
 // The agreement PDF exists once 20261119010000 is applied.
 const hasTermsFile = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'terms_file_path'));
 const hasContentBonus = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'content_bonus_cents'));
+// Pay on links exists once 20261204030000 is applied.
+const hasLinkCredit = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'credit_link_visits'));
 // Twenty store chips printed in full to set one answer was most of Setup's
 // weight (audit finding 11, 2026-11-25). The chosen stores are always on the
 // page; the rest come in on "+N more", so nothing is hidden from a choice --
@@ -2754,6 +2756,14 @@ function renderProgram(isNew = S.creating) {
     setSub('Advanced'),
     setRow('Grace after a code ends', `<div class="af-set-unit">${setInput('pGrace', `${dis} type="number" min="0" max="365" value="${esc(p.attribution_window_days ?? 0)}"`)}<span>days</span></div>`),
     setRow('Two codes on one order', seg('pPrec', [['first_affiliate_code', 'Credit one'], ['single_code_only', 'Credit none']], p.code_precedence ?? 'first_affiliate_code', dis)),
+    // Pay on links (Blake 2026-12-04: "we feel we may have not gotten the
+    // order without the affiliate link"). Off until a brand turns it on, and
+    // the window and the two-rep rule only matter once it is on.
+    hasLinkCredit() ? setSub('Pay on links') : '',
+    hasLinkCredit() ? `<p class="af-muted">Credit a rep when their link brought the customer and no code was used. SILO reads the order's own journey and only credits a visit that names one of this program's codes or links. Turning this off later stops new credit; orders already credited keep it, and so does a commission already paid out when you change these rules.</p>` : '',
+    hasLinkCredit() ? setRow('Pay on links', seg('pLinkCredit', [['no', 'Off'], ['yes', 'On']], p.credit_link_visits ? 'yes' : 'no', dis)) : '',
+    hasLinkCredit() ? setRow('Credit a link visit within', `<div class="af-set-unit">${setInput('pLinkWindow', `${dis} type="number" min="1" max="365" value="${esc(p.link_credit_window_days ?? 30)}"`)}<span>days</span></div>`) : '',
+    hasLinkCredit() ? setRow('Two reps on one order', seg('pLinkTie', [['last_touch', 'Latest link'], ['first_touch', 'First link'], ['refuse', 'Credit none']], p.link_credit_tie ?? 'last_touch', dis)) : '',
   ].join(''));
   // Who can run Studio and how each part works are on Records (Blake,
   // 2026-11-17: "so many boxes"); Setup is the program's own settings.
@@ -2890,6 +2900,7 @@ function readProgramForm() {
     currency: val('pCur'), default_code_starts_on: val('pStart'), default_code_ends_on: val('pEnd'),
     attribution_window_days: val('pGrace'), code_precedence: val('pPrec'), refund_hold_days: val('pHold'),
     ...($('pPayMethod') ? { payout_method: val('pPayMethod') } : {}),
+    ...($('pLinkCredit') ? { credit_link_visits: val('pLinkCredit'), link_credit_window_days: val('pLinkWindow'), link_credit_tie: val('pLinkTie') } : {}),
     ...(hasAutoCode() ? { default_discount_percent: val('pAutoPct') } : {}),
     ...($('programBody')?.querySelector('.pStore') ? { shop_domains: [...document.querySelectorAll('.pStore')].map((x) => ({ d: x.dataset.store, on: x.classList.contains('is-on') })) } : {}),
     ...($('pBonus') ? { content_bonus: val('pBonus') } : {}),
@@ -4588,6 +4599,7 @@ function orderLookupHtml() {
     ${kv('Why', esc(basisLabel(a.basis)))}
     ${kv('Affiliate', esc(S.d.affById[a.affiliate_id]?.display_name || '—'))}
     ${kv('Code', a.matched_code ? `<span class="af-mono">${esc(a.matched_code)}</span>` : '—')}${a.codes_on_order > 1 ? kv('Codes on the order', num(a.codes_on_order)) : ''}
+    ${a.credit_source === 'link_visit' ? kv('Link visit', `<span class="af-mono">${esc(a.matched_utm_campaign || '')}</span>${a.link_visit_at ? ` · ${fmtDate(a.link_visit_at)}` : ''}`) : ''}
     ${kv('Order subtotal', esc(formatMoney(a.gross_subtotal_cents, cur)))}
     ${kv('Refunded', esc(formatMoney(a.refunded_subtotal_cents, cur)))}
     ${kv('Eligible for commission', esc(formatMoney(a.commissionable_cents, cur)))}
@@ -4629,12 +4641,17 @@ async function orderLookup(q) {
   return null;
 }
 
+// What stands in for the code on an order no code was used on: the campaign
+// the rep's link carried (20261204030000).
+const linkCell = (r) => esc(r.matched_code
+  || (r.credit_source === 'link_visit' ? `link · ${r.matched_utm_campaign || ''}` : '—'));
+
 function commissionsBodyHtml() {
   const d = S.d; const p = prog();
   const attrRow = (r) => {
     const earns = BASIS_LABELS[r.basis]?.earns;
     const base = formatMoney(r.commissionable_cents, r.order_currency);
-    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[r.affiliate_id]?.display_name || '—')} ${earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))}</div><div class="af-muted">${fmtDate(r.order_day)} · <span class="af-mono">${esc(r.order_number || r.order_id)}</span> · <span class="af-mono">${esc(r.matched_code || '—')}</span></div><div class="af-kv-line">Base ${base}${r.codes_on_order > 1 ? ` · ${r.codes_on_order} codes on order` : ''}</div></div>${r.order_number ? `<div class="af-item-foot"><div class="af-actions">${btn('Explain', 'order-explain', { q: r.order_number })}</div></div>` : ''}</article>`;
+    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[r.affiliate_id]?.display_name || '—')} ${earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))}</div><div class="af-muted">${fmtDate(r.order_day)} · <span class="af-mono">${esc(r.order_number || r.order_id)}</span> · <span class="af-mono">${linkCell(r)}</span></div><div class="af-kv-line">Base ${base}${r.codes_on_order > 1 ? ` · ${r.codes_on_order} codes on order` : ''}</div></div>${r.order_number ? `<div class="af-item-foot"><div class="af-actions">${btn('Explain', 'order-explain', { q: r.order_number })}</div></div>` : ''}</article>`;
   };
   const periodRow = (x) => {
     const t = d.periodTotals.filter((r) => r.period_id === x.id);
@@ -4655,7 +4672,7 @@ function commissionsBodyHtml() {
     more('Every order', [card('Orders', `<div class="af-ctl">${rangePicker('ovo')}</div>${table([
       { left: true, h: 'Order', sort: 'order', f: (r) => `<span class="af-mono">${esc(r.order_number || r.order_id)}</span><div class="af-sub">${fmtDate(r.order_day)}</div>` },
       { left: true, h: 'Person', sort: 'who', f: (r) => esc(d.affById[r.affiliate_id]?.display_name || '—') },
-      { left: true, h: 'Code', f: (r) => `<span class="af-mono">${esc(r.matched_code || '—')}</span>` },
+      { left: true, h: 'Code', f: (r) => `<span class="af-mono">${linkCell(r)}</span>` },
       { left: true, h: 'Basis', f: (r) => (BASIS_LABELS[r.basis]?.earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))) },
       { num: true, h: 'Base', sort: 'base', f: (r) => `${formatMoney(r.commissionable_cents, r.order_currency)}${r.codes_on_order > 1 ? `<div class="af-sub">${r.codes_on_order} codes on order</div>` : ''}` },
       { h: '', f: (r) => `<div class="af-rowacts">${r.order_number ? btn('Explain', 'order-explain', { q: r.order_number }) : ''}</div>` },

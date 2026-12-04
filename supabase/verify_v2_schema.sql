@@ -12413,3 +12413,48 @@ select 'Affiliate code stores' as check_name,
       then 'CRITICAL: a browser session can record a code as created'
     else 'ok'
   end as status;
+
+-- Pay on links (20261204030000). An affiliate is credited for an order their
+-- LINK drove with no code on it, when the program turns it on. The risks this
+-- check exists for: the setting missing while the resolver reads it (every
+-- program would resolve as off, silently), the link pass able to overwrite a
+-- coded order (two reps paid for one order, or a refusal turned into a
+-- payment), and the two new bases missing from the CHECK (the whole pass
+-- fails at the insert, and the nightly commissions run goes red).
+select 'Affiliate link credit' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_programs'
+                        and column_name = 'credit_link_visits')
+      then 'MISSING — run 20261204030000_affiliate_link_credit.sql'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_attributions'
+                        and column_name = 'credit_source')
+      then 'MISSING — run 20261204030000_affiliate_link_credit.sql (credit_source)'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.affiliate_attributions'::regclass
+             and conname = 'affiliate_attributions_basis_check'
+             and position('affiliate_link_visit' in pg_get_constraintdef(oid)) > 0) = 0
+      then 'BROKEN — affiliate_link_visit is not an allowed basis, so every link credit fails at the insert'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.affiliate_attributions'::regclass
+             and conname = 'affiliate_attributions_codes_on_order_check'
+             and position('>= 0' in pg_get_constraintdef(oid)) > 0) = 0
+      then 'BROKEN — an order with no discount code cannot be recorded, which is exactly what a link credit is'
+    when position('credit_source' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'BROKEN — the resolver does not know about link credit; a merge has reverted it'
+    when position('credit_link_visits' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'BROKEN — the resolver no longer reads the program''s setting, so link credit is not configurable'
+    when position('affiliate_attributions.credit_source = ''link_visit''' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'CRITICAL: the link pass may write over a coded order''s row — one order could pay twice, or a refusal become a payment'
+    when exists (select 1 from public.affiliate_attributions
+                  where credit_source = 'link_visit' and affiliate_code_id is not null)
+      then 'BROKEN — a link-credited row claims a discount code; its evidence is a visit, not a code'
+    when exists (select 1 from public.affiliate_attributions
+                  where basis = 'affiliate_link_visit' and (affiliate_id is null or link_visit_id is null))
+      then 'BROKEN — a link credit with no rep or no visit to prove it'
+    else 'ok'
+  end as status;
