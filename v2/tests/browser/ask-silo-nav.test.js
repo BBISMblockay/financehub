@@ -35,7 +35,9 @@ async function readNav(page) {
         color: getComputedStyle(feature).color,
         bg: getComputedStyle(feature).backgroundColor,
       },
-      plainColor: getComputedStyle(document.querySelector('#siloSbNav .silo-sb-section-label')).color,
+      // The accordion's section buttons went away on 2026-12-03; the group
+      // headers (Money / Operations / …) are the plain labels now.
+      plainColor: getComputedStyle(document.querySelector('#siloSbNav .silo-sb-group-label')).color,
       home: [...document.querySelectorAll('#finSections a.fin-link')].map((a) => a.getAttribute('href')),
     };
   });
@@ -56,7 +58,7 @@ async function readNav(page) {
           && nav.feature.label === 'Ask SILO', JSON.stringify(nav.feature));
       r.ok(`${name}: visible without expanding anything, and no expand toggle`,
         nav.feature && nav.feature.visible && !nav.feature.hasToggle, JSON.stringify(nav.feature));
-      r.ok(`${name}: styled apart from the plain section labels`,
+      r.ok(`${name}: styled apart from the plain group labels`,
         nav.feature && nav.feature.color !== nav.plainColor && nav.feature.bg !== 'rgba(0, 0, 0, 0)',
         JSON.stringify({ feature: nav.feature, plain: nav.plainColor }));
       if (name === 'standard') {

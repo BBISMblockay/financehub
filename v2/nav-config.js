@@ -657,6 +657,124 @@
   // dashboard/page, but no standalone Sales report is exposed today.
   const STANDARD_SECTION_ORDER = ['Start', 'Ask SILO', 'Insights', 'Finance', 'Marketing', 'Planning', 'Team', 'Purchasing', 'Product & inventory', 'Sales', 'Settings'];
 
+  // ── Sidebar grouping and icons (presentation only) ───────────────────
+  // Blake, 2026-12-03: "i like b flat list grouped with icons, and i think it
+  // should be able to collapse into icons only bar". Two things follow, and
+  // NEITHER changes what a row is or who may see it:
+  //
+  // 1. SIDEBAR_GROUPS maps SECTION names onto the four headers the sidebar
+  //    draws. The headers are dividers, not buttons: every row under one is
+  //    always visible, so nothing is two clicks and 'Finance' stops being the
+  //    bucket everything landed in. A section missing from this list is drawn
+  //    above the groups (Start, Ask SILO) or below them (Settings, Platform),
+  //    which is where the fixed rows belong. Each item's own `section` is
+  //    UNTOUCHED -- MODULES, Home's cards (home-nav.js reads data-section) and
+  //    the module switches all key on it, so regrouping here moves pixels and
+  //    nothing else.
+  // 2. SIDEBAR_ICONS gives each sidebar ROW an icon, which is what makes the
+  //    collapsed 56px rail usable: collapsed, the icon IS the row. Keyed by
+  //    nav id, with a section fallback and a neutral dot last, so a new row
+  //    renders fine before anyone picks it an icon.
+  const SIDEBAR_GROUPS = [
+    { label: 'Money',      sections: ['Finance', 'Requests'] },
+    { label: 'Operations', sections: ['Purchasing', 'Inventory', 'Product & inventory', 'Planning', 'Team'] },
+    { label: 'Growth',     sections: ['Marketing', 'Sales'] },
+    { label: 'Insights',   sections: ['Insights', 'Reports'] },
+  ];
+  // Sections drawn ABOVE every group, in this order. Everything else that is
+  // in no group is drawn below them, in the order the profile gave it.
+  const SIDEBAR_PINNED_TOP = ['Start', 'Ask SILO'];
+
+  const ICON_PATHS = {
+    home:     'M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+    gauge:    'M12 20a8 8 0 1 1 8-8M12 12l4.5-3',
+    ledger:   'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 3v18',
+    users:    'M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 7.5a3 3 0 1 0 0 .01M21 20v-1a4 4 0 0 0-3-3.9',
+    chart:    'M4 20V10M10 20V4M16 20v-7M22 20H2',
+    inbox:    'M3 13h5l1 3h6l1-3h5M3 13 5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+    calendar: 'M3 8h18M7 3v4M17 3v4M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z',
+    team:     'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1',
+    cart:     'M4 5h2l2.5 10h9L20 8H7M9 20h.01M17 20h.01',
+    box:      'M3 8 12 3l9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8',
+    megaphone:'M4 10v4h3l6 4V6L7 10zM18 9a4 4 0 0 1 0 6',
+    star:     'm12 3 2.6 5.6 6 .8-4.4 4.2 1.1 6.1L12 16.8 6.7 19.7l1.1-6.1L3.4 9.4l6-.8z',
+    bars:     'M4 4h16v16H4zM8 15V9M12 15v-3M16 15v-6',
+    build:    'M4 20h16M6 16V9M11 16V5M16 16v-4M3 20h18',
+    gear:     'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4.5 12a7.5 7.5 0 0 0 .1 1.2l-1.8 1.4 1.8 3.1 2.2-.7a7.5 7.5 0 0 0 2 1.2l.3 2.3h3.6l.3-2.3a7.5 7.5 0 0 0 2-1.2l2.2.7 1.8-3.1-1.8-1.4a7.5 7.5 0 0 0 0-2.4l1.8-1.4-1.8-3.1-2.2.7a7.5 7.5 0 0 0-2-1.2L12.8 2.8H9.2l-.3 2.3a7.5 7.5 0 0 0-2 1.2l-2.2-.7-1.8 3.1 1.8 1.4A7.5 7.5 0 0 0 4.5 12z',
+    shield:   'M12 3l8 3v6c0 4.4-3.3 7.9-8 9-4.7-1.1-8-4.6-8-9V6z',
+    dot:      'M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
+  };
+
+  const SIDEBAR_ICONS = {
+    'finance/menu': 'home',
+    'start/on-deck': 'gauge',
+    'finance/accounting': 'ledger',
+    'finance/customers': 'users',
+    'planning/revenue-projections': 'chart',
+    'finance/payment-request': 'inbox',
+    'planning/calendar': 'calendar',
+    'team/reviews': 'team',
+    'purchasing/home': 'cart',
+    'inventory/overview': 'box',
+    'reports/marketing-overview': 'megaphone',
+    'marketing/affiliates': 'star',
+    'reports/dashboards': 'bars',
+    'reports/builder': 'build',
+    'settings/workspace': 'gear',
+    'platform/admin': 'shield',
+  };
+  const SECTION_ICONS = {
+    Finance: 'ledger', Requests: 'inbox', Purchasing: 'cart',
+    Inventory: 'box', 'Product & inventory': 'box', Planning: 'calendar',
+    Team: 'team', Marketing: 'megaphone', Sales: 'chart',
+    Insights: 'gauge', Reports: 'bars', Settings: 'gear', Platform: 'shield',
+  };
+
+  /** @returns {string} an SVG path `d` for a nav row — never empty. */
+  function iconPathFor(item) {
+    const key = (item && SIDEBAR_ICONS[item.id])
+      || (item && SECTION_ICONS[item.section])
+      || 'dot';
+    return ICON_PATHS[key] || ICON_PATHS.dot;
+  }
+
+  /**
+   * Fold rendered sections into the sidebar's group blocks.
+   * Presentation only: every section passed in comes back exactly once, in a
+   * block, with its items untouched. A section in no group keeps its place
+   * above or below the groups rather than being dropped — a new section must
+   * never disappear from the menu just because nobody listed it here.
+   * @param {{section: string, items: any[]}[]} sections
+   * @returns {{label: string|null, sections: {section: string, items: any[]}[]}[]}
+   */
+  function sidebarGroups(sections) {
+    const list = Array.isArray(sections) ? sections.slice() : [];
+    const taken = new Set();
+    const pick = (name) => {
+      const i = list.findIndex((s, idx) => s.section === name && !taken.has(idx));
+      if (i < 0) return null;
+      taken.add(i);
+      return list[i];
+    };
+    const top = [];
+    for (const name of SIDEBAR_PINNED_TOP) {
+      const sec = pick(name);
+      if (sec) top.push(sec);
+    }
+    const blocks = top.length ? [{ label: null, sections: top }] : [];
+    for (const group of SIDEBAR_GROUPS) {
+      const inGroup = [];
+      for (const name of group.sections) {
+        const sec = pick(name);
+        if (sec) inGroup.push(sec);
+      }
+      if (inGroup.length) blocks.push({ label: group.label, sections: inGroup });
+    }
+    const rest = list.filter((_, idx) => !taken.has(idx));
+    if (rest.length) blocks.push({ label: null, sections: rest });
+    return blocks;
+  }
+
   // Menu preferences only. Core destinations and unknown/future sections stay on.
   // Team sidebar (reviews, comp) stays on nav-profile rules until standard is ready.
   // People management lives under Workspace settings → Team, not here.
@@ -843,6 +961,10 @@
     PROJECTIONS_ROW,
     PROJECTIONS_SUITE_PAGES,
     sidebarSections,
+    sidebarGroups,
+    iconPathFor,
+    SIDEBAR_GROUPS,
+    ICON_PATHS,
     resolveNavProfile,
     navSectionsForProfile,
     navSectionsForCompany,
