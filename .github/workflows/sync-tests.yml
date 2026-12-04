@@ -1065,6 +1065,23 @@ jobs:
       - name: Scheduled affiliate auto-pay identity, admission and sending
         run: node --import ./scripts/tests/plaid-oidc/register.mjs --test scripts/tests/affiliate-autopay-edge.test.mjs
 
+      # Supabase Cron is SILO's clock since 20261205021000. These guard the two
+      # things that could go wrong quietly: a job scheduled in two places
+      # (GitHub's `schedule:` put back next to the database's), and a caller
+      # reaching a workflow the allowlist does not name.
+      - name: The database's scheduler and its one starter button
+        run: node --test scripts/tests/silo-cron-dispatch.test.mjs
+      - name: The scheduler guards, removed, must break it
+        run: |
+          set -u
+          for m in anykey anyjob anyref nolen callerinputs; do
+            if CRON_DISPATCH_MUTATION="$m" node --test scripts/tests/silo-cron-dispatch.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
       # Background coding preparation: only the two preparation workflows on
       # main may call it, the caller cannot name a company or rows, and the
       # runner walks imports without spinning on work it cannot do now.
@@ -2245,6 +2262,22 @@ jobs:
           set -u
           for m in anongrant nomanager nocompany restoreall nobackfill; do
             if CUST_REVIEW_DB_MUTATION="$m" node scripts/tests/affiliate-customer-review-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # The scheduler's own migrations on real PostgreSQL: a missing secret
+      # must reach nothing, a job switched off must run nothing, and the
+      # watchdog must be able to tell silence from a job that correctly found
+      # nothing to do.
+      - name: The database scheduler's machinery
+        run: node scripts/tests/silo-cron-database.test.mjs
+      - name: The database scheduler's guards, removed, must break it
+        run: |
+          set -u
+          for m in nosecretcheck noinactive okanystatus skippedisdead nonever noprune opengate; do
+            if SILO_CRON_DB_MUTATION="$m" node scripts/tests/silo-cron-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

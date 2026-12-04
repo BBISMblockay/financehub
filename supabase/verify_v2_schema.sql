@@ -12747,3 +12747,51 @@ select 'Launch archiving' as check_name,
          'lc\.archived_at IS NULL', 'g')) <> 3
    then 'CRITICAL: calendar_events_v does not exclude archived launches on all three of its launch branches'
  else 'ok' end as status;
+
+-- Supabase Cron is SILO's clock since 20261205021000, because GitHub's
+-- scheduler was firing a 15-minute slot 2% of the time and the daily jobs a
+-- median eight hours late. The clock now lives in the database, which brings
+-- one failure GitHub never had: a job lost in a restore, or switched off by
+-- hand, is SILENT -- no red workflow, no missing log, nothing. This row is
+-- that failure's only alarm, so it compares the manifest with cron.job in
+-- both directions and checks that the one seam which speaks HTTP still goes
+-- through the http extension rather than a stub.
+--
+-- Every predicate that reads the new tables goes through query_to_xml: a
+-- direct reference would fail to PARSE on a database where the migration has
+-- not been applied, turning a plain MISSING into an error nobody can read.
+select 'Database-scheduled jobs' as check_name,
+ case
+ when to_regclass('public.silo_cron_jobs') is null
+   then 'MISSING: silo_cron_jobs; migration 20261205020000 is not applied'
+ when to_regprocedure('public.silo_cron_watchdog()') is null
+   then 'MISSING: silo_cron_watchdog; nothing would report a job that stopped'
+ when to_regclass('cron.job') is null
+   then 'CRITICAL: pg_cron is not installed, so no scheduled job runs at all'
+ when has_function_privilege('anon',
+     to_regprocedure('public.silo_cron_call(text, jsonb)'), 'EXECUTE')
+   or has_function_privilege('authenticated',
+     to_regprocedure('public.silo_cron_call(text, jsonb)'), 'EXECUTE')
+   then 'CRITICAL: the scheduler can be driven from a browser session'
+ when pg_get_functiondef(to_regprocedure('public.silo_cron_http(text, jsonb, jsonb)'))
+      not like '%extensions.http(%'
+   then 'CRITICAL: silo_cron_http no longer calls the http extension'
+ else coalesce((xpath('/row/s/text()', query_to_xml($dyn$
+   select coalesce(
+     (select 'CRITICAL: a job in the manifest has no cron entry: ' || string_agg(j.job_key, ', ')
+        from public.silo_cron_jobs j
+       where j.is_active
+         and not exists (select 1 from cron.job c where c.jobname = j.job_key)),
+     (select 'CRITICAL: a job runs on a different schedule than the manifest says: ' || string_agg(j.job_key, ', ')
+        from public.silo_cron_jobs j join cron.job c on c.jobname = j.job_key
+       where j.is_active and c.schedule <> j.schedule),
+     (select 'CRITICAL: a cron job exists that no migration defines: ' || string_agg(c.jobname, ', ')
+        from cron.job c
+       where c.jobname like 'silo\_%'
+         and not exists (select 1 from public.silo_cron_jobs j where j.job_key = c.jobname)),
+     (select 'CRITICAL: a job the manifest expects is switched off in cron: ' || string_agg(j.job_key, ', ')
+        from public.silo_cron_jobs j join cron.job c on c.jobname = j.job_key
+       where j.is_active and not c.active),
+     'ok') as s
+ $dyn$, false, true, '')))[1]::text, 'ok')
+ end as status;

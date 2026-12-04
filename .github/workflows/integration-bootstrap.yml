@@ -46,8 +46,14 @@ on:
       max_attempts:
         description: Attempts before a row is left alone (default 5)
         required: false
-  schedule:
-    - cron: "*/15 * * * *"
+      started_by:
+        description: Left blank by a person. silo-cron-dispatch sets it to silo-cron, which is how a drainer started by the clock is told from somebody watching one job
+        required: false
+  # No `schedule:` here. Supabase Cron is SILO's clock since
+  # 20261205021000 and starts this workflow through silo-cron-dispatch:
+  # GitHub's scheduler was firing a 15-minute slot 2% of the time and the
+  # daily ones a median eight hours late. A schedule added back here would
+  # be a SECOND clock on the same job -- start it by hand instead.
 
 jobs:
   integration-bootstrap:
@@ -81,11 +87,20 @@ jobs:
       BOOTSTRAP_ONLY_JOB_ID: ${{ github.event.inputs.job_id || '' }}
       BOOTSTRAP_MAX_JOBS: ${{ github.event.inputs.max_jobs || '' }}
       BOOTSTRAP_MAX_ATTEMPTS: ${{ github.event.inputs.max_attempts || '' }}
-      # The drainer uses this to decide whether a stage failure should fail
-      # the run: a hand-dispatched run is somebody watching one job and wants
-      # the exit code; a schedule has already recorded the failure on the row
-      # and will retry it.
+      # The drainer uses these two together to decide whether a stage failure
+      # should fail the run: a run somebody started by hand is somebody
+      # watching one job and wants the exit code, while the clock's run has
+      # already recorded the failure on the row and will retry it.
+      #
+      # `github.event_name` alone cannot tell them apart any more. It read
+      # `schedule` while GitHub kept the clock; now every periodic run is a
+      # dispatch, so it reads `workflow_dispatch` whoever started it, and one
+      # expired tenant token would turn every drainer red -- which is exactly
+      # how the colour stops meaning anything. `started_by` is set to
+      # `silo-cron` by silo-cron-dispatch as a CONSTANT in that function, not
+      # from anything its caller sends.
       GITHUB_EVENT_NAME: ${{ github.event_name }}
+      BOOTSTRAP_STARTED_BY: ${{ github.event.inputs.started_by || '' }}
 
     steps:
       - name: Checkout repo

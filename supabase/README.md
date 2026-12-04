@@ -5002,3 +5002,57 @@ it.
 
 Verified by the `Launch archiving` check in `verify_v2_schema.sql` and by
 `v2/tests/browser/launch-calendar-actions.test.js` (117 checks, five mutations).
+
+## 20261205020000 + 20261205021000 — Supabase Cron becomes SILO's clock
+
+GitHub's scheduler stopped keeping time. Measured over the seven days to
+2026-12-04: a `*/15` workflow got **2%** of its slots, an hourly one **9%**, and
+the daily ones ran a median **eight hours** off their hour —
+`report-tieouts-nightly`, whose cron says 13:17 UTC, started at 21:29, 15:53,
+11:48, 03:52, 21:17, 20:55 and 21:58 on successive days. GitHub documents it: a
+scheduled workflow is lowest priority and may be delayed or dropped. The live
+consequences were real — the first-connect sweep was effectively not running,
+Friday auto-pay got one of its four daily attempts, and scheduled reports landed
+hours off the hour a customer chose.
+
+**What moved is only the clock.** `pg_cron` (1.6.4, already installed; there were
+zero jobs on it) now starts nine workflows through the new `silo-cron-dispatch`
+function at the minute each is due. No job's driver, identity or log changed, and
+each of the nine lost its own `schedule:` block in the same commit, so there is
+exactly one clock.
+
+- `silo_cron_jobs` — the manifest: job key, purpose, schedule, `overdue_minutes`,
+  `is_active`. **Rows come from migrations only.** Platform plumbing, so it has no
+  `company_entity_id` and takes neither the stamp triggers nor a tenant policy;
+  RLS is on and only `is_platform_admin()` may read.
+- `silo_cron_runs` — one row per run: outcome (`ok` / `skipped` / `error`), steps,
+  and the status and answer the function gave. Pruned at 30 days by the watchdog.
+- `silo_cron_secret(name)` — reads Vault. Two secrets only:
+  `silo_functions_base_url` and `silo_cron_key`. **Deliberately not in the
+  database:** the service-role key and the GitHub token, because the only thing
+  the database may ask for is "run job X" and X comes from an allowlist inside the
+  function.
+- `silo_cron_http(url, headers, body)` — the one seam that speaks HTTP, through the
+  `http` extension (synchronous, 25s cap) so a job records what actually happened
+  rather than only that it asked. A test replaces this one body with a stub;
+  `verify_v2_schema.sql` asserts production's still goes through the extension.
+- `silo_cron_call` / `silo_cron_call_once` / `silo_cron_run_start` /
+  `silo_cron_run_finish` — the plumbing, all revoked from `anon` and
+  `authenticated`.
+- `silo_cron_watchdog()` — hourly. A job that has not finished `ok` or `skipped`
+  inside its own `overdue_minutes` bells every platform admin in their own active
+  workspace, once per job per day. `skipped` counts as alive: a job that correctly
+  found nothing due is working.
+- `silo_cron_define(...)` — writes the manifest row and the cron entry together,
+  so the two can never disagree. Idempotent.
+
+**Until Vault holds the two secrets, every job records `scheduler_not_configured`
+and starts nothing** — which is what makes merging this safe on its own.
+
+Checked by `verify_v2_schema.sql` ("Database-scheduled jobs") in both directions:
+a manifest job with no cron entry, a cron job no migration defines, a schedule
+that drifted, and a job switched off in cron. Tests:
+`scripts/tests/silo-cron-database.test.mjs` (8 checks, 7 mutations) and
+`scripts/tests/silo-cron-dispatch.test.mjs` (9 checks, 4 mutations), the latter
+including the guard that none of the nine workflows has a `schedule:` of its own.
+

@@ -20,8 +20,12 @@ name: Usage billing, nightly
 # (workspace, day, line) is the primary key of what has been billed, so the
 # second run finds the day already written down and adds no second charge.
 on:
-  schedule:
-    - cron: '40 9 * * *'
+  # No `schedule:` here. Supabase Cron is SILO's clock since
+  # 20261205021000 and starts this workflow through silo-cron-dispatch:
+  # GitHub's scheduler was firing a 15-minute slot 2% of the time and the
+  # daily ones a median eight hours late. A schedule added back here would
+  # be a SECOND clock on the same job -- start it by hand instead. The hour
+  # it asks for, and why, moved with it:
   workflow_dispatch:
 permissions:
   contents: read
