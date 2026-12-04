@@ -180,6 +180,9 @@ const muts = {
   // a store since unticked is never found; and a store that could not be
   // asked is treated as "not there", so the code is made a second time.
   schealticked: ['handler.mjs', "    const others = (caches.conns.get(co) || []).filter((x) => x.shop_domain && x.is_active !== false && !ticked.has(lower(x.shop_domain)));", '    const others = [];'],
+  // The connection is read without its refresh token, so an expired one-hour
+  // token is sent as it is and the store that holds the code refuses it.
+  scnorefreshcols: ['handler.mjs', "access_token, api_version, auth_method, token_expires_at, refresh_token, refresh_token_expires_at, oauth_app')", "access_token, api_version, auth_method, token_expires_at')"],
   schealguess: ['handler.mjs', "    if (silent.length) {\n      return { status: 'unknown'", "    if (false) {\n      return { status: 'unknown'"],
   schealany: ['handler.mjs', "        if (!found || found.shopify_discount_id !== c.shopify_discount_id) continue;", '        if (!found) continue;'],
   scnooffretry: ['handler.mjs', "      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)\n", "      const owedOff = false\n"],
@@ -432,7 +435,15 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
           if (table === 'affiliate_codes' && op === 'update' && f.id?.in && payload?.stores_checked_at) {
             for (const c of codes || []) if (f.id.in.includes(c.id)) c.stores_checked_at = payload.stores_checked_at;
           }
-          if (table === 'shopify_connections') data = op === 'update' ? null : conns;
+          if (table === 'shopify_connections') {
+            data = op === 'update' ? null : conns.map((r) => (f.__cols ? Object.fromEntries(f.__cols.map((k) => [k, r[k]])) : r));
+            // A token refresh writes the new pair back, compare-and-swap.
+            if (op === 'update' && f.id && 'refresh_token' in f) {
+              const row = conns.find((c) => c.id === f.id && c.refresh_token === f.refresh_token);
+              if (row) Object.assign(row, payload);
+              data = row ? [{ id: row.id }] : [];
+            }
+          }
           if (table === 'shopify_client_credentials') data = { client_id: 'id', client_secret: 'sec' };
           if (table === 'affiliate_programs') data = program;
           // The scheduled run reads a PAGE of affiliates (status in (...), a
@@ -1712,6 +1723,37 @@ await test('audit: an older code made in a store the program has since dropped i
   out = await (await mk(w.svc, w.shops, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
   assert.equal(out.results[0].status, 'manual');
   assert.deepEqual(ends(w.shops), []);
+});
+
+await test('audit: the dropped store\'s one-hour token has run out: it is renewed first, and the older code is found and switched off', async () => {
+  const ID = `gid://shopify/DiscountCodeNode/${DISCOUNT[A1]}`;
+  const text = codeOf(A1).code;
+  // Fresh objects: the renewal writes onto the connection it was given.
+  const retail = { ...RETAIL, auth_method: 'oauth', oauth_app: 'legacy', access_token: 'shpat_stale', refresh_token: 'shprt_1',
+    token_expires_at: '2026-12-01T00:00:00Z', refresh_token_expires_at: '2027-03-01T00:00:00Z' };
+  const svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [{ ...CONN }, retail], program: ONE_STORE, backfilled: false });
+  const shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': { existing: { [text]: ID } } });
+  const minted = []; const tokens = [];
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith('/oauth/access_token')) {
+      minted.push(u.host);
+      return Response.json({ access_token: 'shpat_new', expires_in: 3600, refresh_token: 'shprt_2', refresh_token_expires_in: 7776000, scope: 'write_discounts' });
+    }
+    if (u.host === 'retail.myshopify.com') {
+      const t = init.headers?.['X-Shopify-Access-Token'] ?? new Headers(init.headers).get('X-Shopify-Access-Token');
+      tokens.push(t);
+      if (t !== 'shpat_new') return new Response('{"errors":"[API] Invalid API key or access token"}', { status: 401 });
+    }
+    return shops.fetchImpl(url, init);
+  };
+  const h = mk(svc, { fetchImpl }, { now: DUE, env: { SHOPIFY_CLIENT_ID: 'cid', SHOPIFY_CLIENT_SECRET: 'csec' } });
+  const out = await (await h(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.deepEqual(minted, ['retail.myshopify.com'], 'the token is renewed once, with the store that issued it');
+  assert.ok(tokens.length && tokens.every((t) => t === 'shpat_new'), 'the stale token is never sent');
+  assert.equal(out.results[0].status, 'paused');
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'end').map((c) => [c.shop, c.vars.id]), [['retail.myshopify.com', ID]]);
+  assert.equal(retail.refresh_token, 'shprt_2', 'and the rotated pair is kept');
 });
 
 await test('audit: a code still live in a store while its rep is paused is switched off by the sweep; an active rep\'s code is left alone', async () => {

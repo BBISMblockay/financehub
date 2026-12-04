@@ -218,7 +218,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     const { conns, tzs, progs } = caches;
     if (!conns.has(co)) {
       const { data } = await service.from('shopify_connections')
-        .select('id, company_entity_id, shop_domain, is_active, access_token, api_version, auth_method, token_expires_at')
+        // refresh_token and oauth_app are what ensureShopifyAccessToken needs
+        // to renew a one-hour OAuth token: without them it treats the
+        // connection as non-expiring and sends a token the store refuses
+        // (review of #1509, where the older-code lookup asks every store).
+        .select('id, company_entity_id, shop_domain, is_active, access_token, api_version, auth_method, token_expires_at, refresh_token, refresh_token_expires_at, oauth_app')
         .eq('company_entity_id', co);
       conns.set(co, data || []);
       // Only a zone that was actually read is cached. A failure must NOT be
