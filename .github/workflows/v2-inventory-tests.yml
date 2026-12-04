@@ -227,7 +227,14 @@ jobs:
   browser:
     name: Browser
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 25, not 15. Measured on main 2026-12-04 (run 47278906103): the job reached
+    # its last step at 14m52s and was cancelled 13s into it -- every suite had
+    # PASSED, the clock ran out. This job grows by a step each time a page gains
+    # a guard, and the step added by #1508 was simply the one that crossed the
+    # line. A cancelled job reads as a failure nobody can act on, so the limit
+    # sits above the real run time (~15m) with room for the next few steps,
+    # rather than just above today's.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

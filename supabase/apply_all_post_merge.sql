@@ -20222,4 +20222,10 @@ $c$select (select count(*) from v_po_header_summary
 -- place, so it composes with 20261204040000 in either order.
 \i migrations/20261204090000_affiliate_audit_fixes.sql
 
+-- 20261204170000: pay on links, made affordable. The link pass is driven from
+-- a partial index over the journeys that carry an affiliate touch instead of
+-- from every order in the window, and it now fails soft so a break there never
+-- costs code commissions. REQUIRES 20261204040000.
+\i migrations/20261204170000_affiliate_link_credit_speed.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

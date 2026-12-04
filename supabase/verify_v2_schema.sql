@@ -12564,6 +12564,13 @@ select 'Affiliate link credit' as check_name,
     when position('affiliate_own_order' in pg_get_functiondef(
             'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
       then 'CRITICAL: the link pass no longer holds a rep''s own purchase, so a rep can open their own link and pay themselves'
+    when to_regclass('public.shopify_attribution_orders_affiliate_touch_idx') is null
+      then 'MISSING — run 20261204170000_affiliate_link_credit_speed.sql; without the index the link pass reads every order in the window and the nightly resolve times out'
+    when (select indpred from pg_index where indexrelid = 'public.shopify_attribution_orders_affiliate_touch_idx'::regclass) is null
+      then 'BROKEN — the affiliate-touch index is no longer partial, so it no longer selects the journeys that can earn'
+    when position('link_error' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'BROKEN — the link pass no longer fails soft; a break in it would cost every program its code commissions for the night'
     when exists (select 1 from public.affiliate_attributions
                   where basis = 'affiliate_own_order' and commissionable_cents is not null)
       then 'BROKEN — a rep''s own order carries a payable amount'
