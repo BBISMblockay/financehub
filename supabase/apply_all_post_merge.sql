@@ -20228,4 +20228,14 @@ $c$select (select count(*) from v_po_header_summary
 -- costs code commissions. REQUIRES 20261204040000.
 \i migrations/20261204170000_affiliate_link_credit_speed.sql
 
+-- 20261204214500 + 20261204215000: the long-range SILO reports. Three daily
+-- rollups (sales by location/day, orders by store/channel/day, product titles
+-- by day) and the seven reports moved onto them, tie-outs regenerated. The
+-- rollup file POPULATES the tables and proves them against the base rows, so it
+-- takes about a minute on a large tenant. REQUIRES 20260901140000 (the wow
+-- rollup, whose refresh function it chains into) and 20260907120000 (the shared
+-- product-title matview it copies).
+\i migrations/20261204214500_silo_daily_sales_rollups.sql
+\i migrations/20261204215000_silo_reports_on_daily_rollups.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

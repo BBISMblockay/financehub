@@ -423,7 +423,7 @@
         body.innerHTML = `<div class="dw-empty dw-empty--error">
             <strong>${timedOut ? 'This query ran out of time.' : 'Query failed.'}</strong> ${esc(state.error)}
             <span class="dw-empty-hint">${timedOut
-              ? 'The runner stops a statement at 30 seconds. Narrowing the date range, or aggregating in the report itself, is usually the fix.'
+              ? 'A report query is stopped at 8 seconds \u2014 the limit on every signed-in read. Narrowing the date range is the quick fix; a report that needs a long range should read a daily rollup, as the sales reports now do.'
               : "The saved report's SQL may no longer match the schema."}</span>
             <button type="button" class="bcn-btn bcn-btn--ghost dw-retry" data-act="retry">Retry</button>
           </div>`;

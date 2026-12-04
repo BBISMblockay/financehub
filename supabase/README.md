@@ -4903,3 +4903,57 @@ keep correcting for refunds, the same rule as unticking a store.
 rows are to go too, `delete from public.affiliate_attributions where credit_source = 'link_visit';`
 (their ledger entries reverse on the next accrual). Verified by the `Affiliate link credit` check in
 `verify_v2_schema.sql` and by section P of `scripts/tests/affiliate-studio-database.test.mjs`.
+
+## 20261204214500_silo_daily_sales_rollups.sql + 20261204215000_silo_reports_on_daily_rollups.sql — the SILO dashboard stops timing out on long ranges
+
+`/v3/dashboards.html?tab=silo` errored or blanked tiles on wide windows. Measured as Blake on
+production over a 2-year range: **every** sales report timed out against the 8s `authenticated`
+limit — Daily Sales 5.2–11.2s, Sales by Channel cancelled, Top Products 9,881ms / 511,605 buffers.
+An index could not fix it (forcing the `processed_at` index was ~60% SLOWER: 393,591 heap fetches
+against a stale visibility map), so the ROW COUNT had to shrink. Two collapses do it: 85x on the
+sales base and 52x on orders.
+
+Three plain tables, one row per company per day (not matviews — a matview rebuild holds an
+AccessExclusiveLock, the migration applier refuses the word `CONCURRENTLY`, and these must be the
+RLS boundary rather than a 14th definer wrapper):
+
+- `silo_sales_day` — `(company_entity_id, day_date, location_tag)` unique, `nulls not distinct`;
+  gross/discount/refund/net/total sales, taxes, shipping, quantity, orders, sku_rows.
+- `silo_orders_day` — `(company, shop_domain, source_name, day_date, is_cancelled)`; **`is_cancelled`
+  is part of the KEY**, so a report filters it instead of losing it to the aggregate.
+- `silo_product_day` — a NARROW day-ordered copy of `sales_by_product_title_daily_mv`
+  (units, orders, net sales by title). A copy, not a reorder: rebuilding that matview in day order
+  would mean dropping `product_type_forecastable_v` and `reorder_plan_v`.
+
+All three: RLS on, exactly one `select` policy (`company_entity_id = (select active_company_id())`),
+and `revoke all from public, anon, authenticated` first — Supabase's default privileges otherwise
+hand `authenticated` INSERT. Reports read `silo_sales_day_v` / `silo_orders_day_v` /
+`silo_product_day_v`; the first two **union the rolled-up days with a live aggregate of any day newer
+than the rollup watermark** and flag it `is_live`, so nothing is ever stale and nothing is counted
+twice. Orders' live tail is driven off the timestamp so the `(company, processed_at)` index serves it.
+
+`refresh_silo_daily_rollups()` is definer, `statement_timeout 600s`, `work_mem 256MB`, three
+delete+insert rebuilds in one transaction, granted to `service_role` only. **Its call is CHAINED
+inside `refresh_wow_sales_daily_mv()`, not wired into a call site** — same rule as the inventory
+workboard, and `verify_v2_schema.sql` fails BROKEN if the chain is lost. The chaining DO block reads
+`pg_get_functiondef` and raises rather than guessing (retyping that function would put the refused
+word `CONCURRENTLY` in a migration).
+
+Seven system reports were rewritten onto the views with identical grain, columns and types, and all
+their tie-outs regenerated in the same migration with fresh md5 guards. Measured after, on real
+production data: Daily Sales **5.7ms**, Sales by Channel **9.5ms**, Top Products **1,764ms /
+9,552 buffers**. Two documented behaviours kept: AOV stays pooled from its parts, and a
+sum-of-daily-counts IS the count at this grain. One latent fault fixed in passing — Attribution's
+"Online net sales agree with the sales base table" compared a deduped report against raw
+`sales_by_day`; it now reads `sales_by_day_verification_v`.
+
+**Left alone on purpose: SEO Performance** (15.5s page / 11.8s query over 2 years, 5.2s on its 29-day
+default). Different root cause — no cardinality collapse exists, because a 2-year answer there really
+is millions of rows. Separate work.
+
+**No deploy.** Rollback: `drop view silo_sales_day_v, silo_orders_day_v, silo_product_day_v;
+drop table silo_sales_day, silo_orders_day, silo_product_day;` and revert the two report migrations
+(the reports' old SQL is in git). Verified by the `silo daily rollups` check in
+`verify_v2_schema.sql` and by `scripts/tests/silo-daily-rollups-database.test.mjs` (16 checks,
+including old-SQL-vs-new-SQL row equality over three windows and a mutation test that a corrupted
+rollup fails its tie-out).

@@ -12582,3 +12582,87 @@ select 'Affiliate link credit' as check_name,
       then 'BROKEN — a link credit with no rep or no visit to prove it'
     else 'ok'
   end as status;
+
+-- =============================================================================
+-- Daily sales/orders/product rollups (20261204214500) and the SILO reports that
+-- read them (20261204215000).
+--
+-- Three failures are each worse than the slow reports this replaced, so each is
+-- named: a rollup nothing refreshes (a frozen number), a rollup a browser could
+-- write (any number, under a verified report's name), and a report quietly
+-- pointed back at the base tables (the timeout, back again).
+--
+-- Every object is reached through to_regclass / to_regprocedure rather than a
+-- ::regclass cast. A cast of a literal is resolved while this statement is
+-- planned, so on a database where the migration has NOT been applied the whole
+-- check would fail with "relation does not exist" instead of reporting MISSING
+-- -- which is the one case it exists to report.
+-- =============================================================================
+select 'silo daily rollups' as check_name,
+  case
+    when to_regclass('public.silo_sales_day') is null
+      or to_regclass('public.silo_orders_day') is null
+      or to_regclass('public.silo_product_day') is null
+      then 'MISSING — run 20261204214500_silo_daily_sales_rollups.sql'
+    when to_regclass('public.silo_sales_day_v') is null
+      or to_regclass('public.silo_orders_day_v') is null
+      or to_regclass('public.silo_product_day_v') is null
+      then 'MISSING — the reader views are gone; every report that reads them is broken'
+    when (select count(*) from pg_class c
+           where c.oid in (to_regclass('public.silo_sales_day'),
+                           to_regclass('public.silo_orders_day'),
+                           to_regclass('public.silo_product_day'))
+             and c.relrowsecurity) <> 3
+      then 'CRITICAL: a rollup has RLS switched off — one workspace would read another''s sales'
+    when (select count(*) from pg_policy
+           where polrelid in (to_regclass('public.silo_sales_day'),
+                              to_regclass('public.silo_orders_day'),
+                              to_regclass('public.silo_product_day'))
+             and polcmd = 'r') <> 3
+      then 'BROKEN — a rollup has no select policy, so every report reading it returns nothing'
+    when (select count(*) from pg_policy
+           where polrelid in (to_regclass('public.silo_sales_day'),
+                              to_regclass('public.silo_orders_day'),
+                              to_regclass('public.silo_product_day'))
+             and polcmd <> 'r') > 0
+      then 'CRITICAL: a rollup has a write policy — a browser could publish any number under a SILO report'
+    when has_table_privilege('authenticated', 'public.silo_sales_day', 'INSERT')
+      or has_table_privilege('authenticated', 'public.silo_orders_day', 'INSERT')
+      or has_table_privilege('authenticated', 'public.silo_product_day', 'INSERT')
+      then 'BROKEN — authenticated holds INSERT on a rollup; revoke it'
+    when to_regprocedure('public.refresh_silo_daily_rollups()') is null
+      then 'MISSING — the rebuild function is gone, so the rollups can never be refreshed again'
+    when has_function_privilege('authenticated', 'public.refresh_silo_daily_rollups()', 'EXECUTE')
+      then 'BROKEN — authenticated can run the rebuild; revoke it (it rewrites every company''s rows)'
+    when to_regprocedure('public.refresh_wow_sales_daily_mv()') is null
+      then 'MISSING — run 20260901140000; the rollups chain their rebuild inside it'
+    when coalesce(position('refresh_silo_daily_rollups' in
+            pg_get_functiondef(to_regprocedure('public.refresh_wow_sales_daily_mv()'))), 0) = 0
+      then 'BROKEN — refresh_wow_sales_daily_mv() no longer rebuilds the daily rollups, so every SILO sales report is frozen at its last rebuild'
+    when (select count(*) from public.silo_chat_saved_reports
+           where source = 'system' and company_entity_id is null
+             and id in ('5110de50-0000-4000-a000-000000000001',
+                        'c3000000-0000-4000-a000-000000000001',
+                        '5110de50-0000-4000-a000-000000000003',
+                        'c3000000-0000-4000-a000-000000000006',
+                        'c3000000-0000-4000-a000-000000000005',
+                        'c3000000-0000-4000-a000-000000000003',
+                        '5110de50-0000-4000-a000-000000000002')
+             and (array_to_string(queries_run, ' ') like '%silo_sales_day_v%'
+               or array_to_string(queries_run, ' ') like '%silo_orders_day_v%'
+               or array_to_string(queries_run, ' ') like '%silo_product_day_v%')) <> 7
+      then 'BROKEN — a long-range SILO report has been pointed back at the base tables; it will time out at 8s again (20261204215000)'
+    when exists (select 1 from public.silo_chat_saved_reports r
+                  where r.source = 'system' and r.company_entity_id is null
+                    and r.id in ('5110de50-0000-4000-a000-000000000001',
+                                 'c3000000-0000-4000-a000-000000000001',
+                                 '5110de50-0000-4000-a000-000000000003',
+                                 'c3000000-0000-4000-a000-000000000006',
+                                 'c3000000-0000-4000-a000-000000000005',
+                                 'c3000000-0000-4000-a000-000000000003',
+                                 '5110de50-0000-4000-a000-000000000002')
+                    and not exists (select 1 from public.silo_report_tieouts t
+                                     where t.report_id = r.id and t.kind = 'reconciliation'))
+      then 'BROKEN — a rewritten report has no reconciliation; nothing would notice if a rollup drifted'
+    else 'ok'
+  end as status;
