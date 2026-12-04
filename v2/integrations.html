@@ -461,6 +461,23 @@
       border: 1px solid #fde68a;
       color: #92400e;
     }
+    /* The first-connect progress bar. It reuses .int-progress-bar, the same
+       track the Shopify history import already draws, so the two imports look
+       like one feature -- and it is drawn from server facts only: a bar that
+       is not measured does not move, because an animated bar that knows
+       nothing is a lie about a sync nobody can see. */
+    .int-firstsync { margin-top: 6px; }
+    .int-firstsync-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      justify-content: space-between;
+      margin-top: 4px;
+      font-family: var(--bcn-mono);
+      font-size: 10px;
+      letter-spacing: 0.01em;
+      opacity: 0.85;
+    }
     .int-backfill-banner {
       margin-bottom: 12px;
       padding: 10px 14px;
@@ -1144,6 +1161,7 @@
     // that can only fail. Queued once per connection for all time, so
     // re-testing a working store does not re-import it.
     let _bootstrapJobs = [];
+    let _lastBootstrapPoll = 0;
 
     async function refreshBootstrapJobs() {
       if (!window.SiloBootstrap || !_co?.id) return;
@@ -1184,7 +1202,10 @@
         // blocks nothing -- the unique index covers the open states only --
         // so for a caller that asked to requeue it is not a reason to stop.
         && !(requeueTerminal && !priorIsOpen)) {
-        if (integration === 'meta_ads' && prior.status === 'pending') await wakeMetaBootstrap(prior);
+        // Already queued, and still waiting: ask the server to start it now
+        // rather than leaving it for the quarter-hour drain. Every provider,
+        // not just Meta (2026-12-04).
+        if (prior.status === 'pending') await wakeBootstrap(prior, integration);
         return { skipped: 'already_queued', prior };
       }
       // Sync on. A connection nobody syncs is the state this whole feature
@@ -1216,11 +1237,22 @@
       // and if the queue took the job the kick is simply the first stage
       // happening now instead of within the quarter hour. Both are idempotent
       // upserts over the same rows.
-      if (integration === 'meta_ads' && !res.error) {
-        const job = await SiloBootstrap.latest(db, { companyId: _co.id, integration, connectionId });
-        if (job && !job.error) await wakeMetaBootstrap(job);
-        return { queued: true };
+      // Start the queued run NOW, for whichever provider this is. Before
+      // 2026-12-04 only Meta did this and everything else waited for the
+      // */15 cron: measured on production, an Amazon Ads connect waited two
+      // hours and fourteen minutes for its first import. Best effort -- the
+      // queue is still what guarantees the data, and wakeBootstrap says so
+      // on screen when the dispatch could not be made.
+      if (!res.error) {
+        // The row the insert returned, or -- for a job this company already
+        // had open -- the one it is already waiting on.
+        const job = res.job
+          || await SiloBootstrap.latest(db, { companyId: _co.id, integration, connectionId });
+        if (job && !job.error && job.id) await wakeBootstrap(job, integration);
       }
+      // The kick stays, and is complementary: it runs a short recent window
+      // through a deployed function in seconds, while the dispatched run does
+      // the full history. Both are idempotent upserts over the same rows.
       if (kick) {
         try { await kick(); } catch (err) {
           setStatus('Connected. Its first sync is queued; the immediate pull did not run (' + err.message + ')', 'info', 8000);
@@ -1229,7 +1261,18 @@
       return { queued: true };
     }
 
-    async function wakeMetaBootstrap(job) {
+    /** Ask the server to run a queued first import NOW.
+     *
+     * The endpoint authorizes the job through the caller's own RLS and an
+     * admin check, and the database decides what a dispatch is allowed to do
+     * (reserve_bootstrap_dispatch: pending only, once per two minutes, and
+     * only while that integration's own connection is live and sync-enabled).
+     * A refusal is not an error here -- the row stays queued and the cron
+     * remains the recovery path -- so this never throws and never blocks a
+     * connect from reporting success.
+     */
+    async function wakeBootstrap(job, integration) {
+      const name = SiloBootstrap.LABEL[integration] || 'This integration';
       try {
         const res = await fetch(`${FUNCTIONS_URL}/integration-bootstrap-wake`, {
           method: 'POST',
@@ -1238,9 +1281,9 @@
         });
         const out = await res.json();
         if (!res.ok) throw new Error(out.error || 'Worker dispatch unavailable');
-        setStatus(SiloBootstrap.wakeMessage(out), 'info', 15000);
+        setStatus(SiloBootstrap.wakeMessage(out, integration), 'info', 15000);
       } catch (err) {
-        setStatus('Meta connected, but the full import could not start immediately. It remains queued for automatic retry. ' + err.message, 'info', 15000);
+        setStatus(`${name} connected, but its first import could not start immediately. It remains queued and runs automatically. ` + err.message, 'info', 15000);
       }
       await refreshBootstrapJobs();
     }
@@ -1287,7 +1330,44 @@
       return rest.length ? `; ${rest.join(' and ')} is importing in the background.` : '.';
     }
 
-    setInterval(() => { if (!document.hidden && _co?.id) refreshBootstrapJobs(); }, 15000);
+    /** The bar for one queued or running first sync.
+     *
+     * Every number here was written by the server: stages finished out of the
+     * plan, and the running stage's own count of whatever it is actually
+     * walking (date ranges, steps). A stage that cannot say how much is left
+     * reports its count with no total, and then the bar stops at that
+     * stage's boundary and the count is printed instead -- no percentage is
+     * shown for progress nobody measured. `at` is when the server last said
+     * so, which is what tells an operator the run is alive.
+     */
+    function bootstrapProgressHtml(job) {
+      const p = window.SiloBootstrap?.progressOf ? SiloBootstrap.progressOf(job) : null;
+      if (!p || !['pending', 'running'].includes(job.status)) return '';
+      const left = p.stageLabel
+        ? `step ${p.stageIndex} of ${p.stageCount} · ${escHtml(p.stageLabel)}`
+        : `queued · ${p.stageCount} step${p.stageCount === 1 ? '' : 's'}`;
+      const right = [
+        p.counted ? escHtml(p.counted) : null,
+        p.note ? escHtml(p.note) : null,
+        p.exact ? `${p.percent}%` : null,
+      ].filter(Boolean).join(' · ');
+      return `<div class="int-firstsync">
+        <div class="int-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"${p.exact ? ` aria-valuenow="${p.percent}"` : ''} aria-label="First sync progress">
+          <span style="width:${p.percent}%"></span>
+        </div>
+        <div class="int-firstsync-meta"><span>${left}</span><span>${right}</span></div>
+      </div>`;
+    }
+
+    // Three seconds while something is importing, fifteen otherwise. A bar
+    // that redraws every fifteen seconds reads as frozen, and polling that
+    // fast when nothing is running would be one request per tab for nothing.
+    setInterval(() => {
+      if (document.hidden || !_co?.id) return;
+      const open = (_bootstrapJobs || []).some((j) => ['pending', 'running'].includes(j.status));
+      const due = Date.now() - _lastBootstrapPoll >= (open ? 3000 : 15000);
+      if (due) { _lastBootstrapPoll = Date.now(); refreshBootstrapJobs(); }
+    }, 1500);
 
     function renderBootstrapBand() {
       const el = document.getElementById('int-bootstrap-band');
@@ -1297,7 +1377,7 @@
       el.hidden = false;
       el.innerHTML = open.map((j) => {
         const d = SiloBootstrap.describe(j);
-        return `<div class="int-backfill-hint int-backfill-hint--${d.tone === 'neg' ? 'warn' : d.tone === 'pos' ? 'info' : d.tone}">${escHtml(d.text)}</div>`;
+        return `<div class="int-backfill-hint int-backfill-hint--${d.tone === 'neg' ? 'warn' : d.tone === 'pos' ? 'info' : d.tone}">${escHtml(d.text)}${bootstrapProgressHtml(j)}</div>`;
       }).join('');
     }
 
@@ -3710,6 +3790,14 @@
       // first moment this connection CAN sync: queue its first full pull
       // rather than leaving it to tomorrow's nightly.
       await firstConnectBootstrap(row.platform, row.id, {
+        // A previous first import that recorded its stage SKIPPED imported
+        // nothing, and re-choosing the account is when somebody is asking for
+        // it again -- by then the prerequisite it named (the server's
+        // credentials for that platform) may well be in place. Without this
+        // the job stays terminal and the nightly's trailing window is all the
+        // connection ever gets, so the history it could have had is simply
+        // missing. Same flag, same meaning, as Redo's pasted API secret.
+        requeueAfterSkip: true,
         // ad-platform-sync-run is deployed and takes one connection id: the
         // same call the row's Sync now button makes. Search Console is the
         // one platform it does not cover: its own backfill is the only

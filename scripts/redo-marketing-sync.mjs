@@ -20,6 +20,7 @@
 
 import { createClient } from '@supabase/supabase-js';
 import { syncRedoMarketingConnection } from './lib/redo-marketing-sync-core.mjs';
+import { createProgressReporter } from './lib/sync-progress.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -36,6 +37,9 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 
+// First-connect progress; writes nothing in a scheduled run.
+const progress = createProgressReporter({ db: supabase });
+
 async function main() {
   let q = supabase.from('redo_connections').select('id, company_entity_id, api_secret, meta').eq('is_active', true);
   if (ONLY_COMPANY_ID) q = q.eq('company_entity_id', ONLY_COMPANY_ID);
@@ -51,6 +55,10 @@ async function main() {
     try {
       const out = await syncRedoMarketingConnection({
         supabase, connection, daysBack: DAYS_BACK, startDate: START, endDate: END, log: console.log,
+        // Reporting only, and a no-op outside a first-connect bootstrap stage.
+        onChunk: ({ index, total }) => progress.report({
+          done: index, total, unit: 'date ranges',
+        }, { force: index === total }),
       });
       console.log(`[redo-marketing] ${connection.company_entity_id}: ${out.skipped ? `skipped (${out.skipped})` : `${out.window.startDate}..${out.window.endDate} ok`}`);
     } catch (err) {

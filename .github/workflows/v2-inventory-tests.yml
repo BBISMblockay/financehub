@@ -363,6 +363,20 @@ jobs:
             fi
           done
 
+      # A connect starts its first import NOW, for every provider, and the
+      # page draws a real bar for it: server stage counts and the running
+      # stage's own numbers, with NO percentage where nothing was measured.
+      # The dispatch used to be Meta-only, so an Amazon Ads connect waited
+      # 2h14m for the cron (production, 2026-12-04).
+      - name: First-sync progress and dispatch guards (mutations)
+        run: |
+          set -u
+          for m in meta-only no-bar fake-percent slow-poll no-requeue; do
+            if FIRST_SYNC_MUTATION="$m" node v2/tests/browser/integrations-first-sync-progress.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
       # Every ad platform's rows live in ONE table but the page draws them
       # as cards grouped by where the connection comes from, so a row drawn
       # on two cards is editable in two places, and a platform in no card's

@@ -75,6 +75,28 @@ if (MUT === 'grant') migration = migration.replace(
 await db.exec(migration);
 await db.exec(migration);
 
+// 20261204143000 extends the same queue (the `progress` column the page's
+// bars read, and a dispatch reservation that works for every provider rather
+// than Meta alone), and the verify block below covers both -- so the stub
+// tables its function body resolves are created here. Its own behaviour is
+// tested in scripts/tests/bootstrap-dispatch-reservation.test.mjs; what
+// matters here is that the two migrations apply together and still verify.
+await db.exec(`
+create table if not exists shopify_connections (id uuid primary key, company_entity_id uuid, is_active boolean, sync_enabled boolean);
+create table if not exists ad_platform_connections (id uuid primary key, company_entity_id uuid, platform text, is_active boolean, sync_enabled boolean);
+create table if not exists redo_connections (id uuid primary key, company_entity_id uuid, is_active boolean);
+create table if not exists klaviyo_connections (id uuid primary key, company_entity_id uuid, is_active boolean, sync_enabled boolean);
+create table if not exists ad_sync_leases (connection_id uuid, company_entity_id uuid, lease_until timestamptz);
+alter table public.integration_bootstrap_jobs add column if not exists dispatch_requested_at timestamptz;
+alter table public.integration_bootstrap_jobs add column if not exists deferrals integer not null default 0;
+`);
+const progressMigration = await readFile(
+  new URL('../../supabase/migrations/20261204143000_bootstrap_progress_and_any_provider_dispatch.sql', import.meta.url),
+  'utf8',
+);
+await db.exec(progressMigration);
+await db.exec(progressMigration);
+
 // ── The verifier's own block, first ───────────────────────────────────────
 // The daily drift check runs verify_v2_schema.sql against production, so a
 // block that cannot see a degradation is a degradation nobody is told about.
