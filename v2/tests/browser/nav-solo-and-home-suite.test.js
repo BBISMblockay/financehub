@@ -4,8 +4,10 @@
  *    step, no chevron, one click to the page. ("if 'Planning' only has
  *    'planning' sub menu, when they click main header menu for 'Planning'
  *    just go, don't require two clicks of 'planning'.") A section with more
- *    than one row keeps its toggle, so the accordion is not gone -- it just
- *    stops appearing where there is nothing to choose between.
+ *    than one row USED to keep its toggle. On 2026-12-03 Blake picked the
+ *    flat grouped menu, so the accordion is gone entirely: every row is drawn
+ *    under a group header (Money / Operations / Growth / Insights) that is a
+ *    label, not a button, and nothing in the sidebar expands.
  *
  * 2. Home is a suite: /v2/finance.html is its Overview, and Setup, My Profile
  *    and Help are tabs of the strip on it and ONLY there. Blake: "my profile
@@ -51,8 +53,17 @@ async function readNav(page) {
       })),
     }));
     const strip = document.querySelector('[data-suite-nav]');
+    const groups = [...document.querySelectorAll('#siloSbNav .silo-sb-group-label')].map((g) => ({
+      label: g.textContent.trim(),
+      isButton: g.tagName === 'BUTTON' || !!g.closest('button') || !!g.querySelector('[data-silo-action]'),
+    }));
+    const rowsWithoutIcon = [...document.querySelectorAll('#siloSbNav a.silo-sb-link')]
+      .filter((a) => !a.querySelector('.silo-sb-link-icon'))
+      .map((a) => a.getAttribute('data-nav-id'));
     return {
       sections,
+      groups,
+      rowsWithoutIcon,
       strip: strip && {
         key: strip.dataset.suiteNav,
         label: strip.querySelector('.suite-nav-label')?.textContent.trim(),
@@ -83,10 +94,22 @@ async function readNav(page) {
         r.ok(`${name}: ${s.name} is one visible link`, s.links.length === 1 && s.links[0].visible, JSON.stringify(s));
         r.ok(`${name}: ${s.name} has no expand step`, !s.hasToggle && !s.hasChevron, JSON.stringify(s));
       }
-      // Multi-row sections keep the accordion: the change is scoped.
+      // Nothing expands any more (2026-12-03). Every section's rows are
+      // visible on sight, and no section carries a toggle or a chevron.
       const grouped = nav.sections.filter((s) => !s.solo && !s.featured);
-      r.ok(`${name}: multi-row sections still expand`, grouped.length >= 1 && grouped.every((s) => s.hasToggle),
+      r.ok(`${name}: multi-row sections are drawn flat`, grouped.length >= 1 && grouped.every((s) => !s.hasToggle && !s.hasChevron),
         JSON.stringify(grouped.map((s) => [s.name, s.links.length, s.hasToggle])));
+      r.ok(`${name}: every row is visible without expanding anything`,
+        nav.sections.every((s) => s.links.every((l) => l.visible)),
+        JSON.stringify(nav.sections.filter((s) => s.links.some((l) => !l.visible))));
+      // Each row carries an icon: collapsed, the icon IS the row, so a row
+      // without one would be a blank hit area on the rail.
+      r.ok(`${name}: every row has an icon`, nav.rowsWithoutIcon.length === 0,
+        JSON.stringify(nav.rowsWithoutIcon));
+      // The group headers are labels, not controls.
+      r.ok(`${name}: group headers are labels, not buttons`,
+        nav.groups.length >= 2 && nav.groups.every((g) => !g.isButton),
+        JSON.stringify(nav.groups));
       // Start is one row -- Home -- and the pages that used to sit beside it
       // are tabs of its strip, named nowhere else in the menu.
       const start = nav.sections.find((s) => s.name === 'Start');
@@ -122,6 +145,46 @@ async function readNav(page) {
       r.ok(`${name}: and carries the same strip, with Help current`,
         onHelp.strip?.key === 'start' && onHelp.strip.tabs.find((t) => t.current)?.href === '/v2/help.html',
         JSON.stringify(onHelp.strip));
+      await page.close();
+    }
+
+    console.log('\n── collapsed: an icons-only rail ──');
+    {
+      const page = await suite.open('/v2/finance.html',
+        tables({ role: 'owner', department: 'exec', membership: 'owner_admin', entity: 'test-company' }),
+        { cachedCompany: GRANDFATHERED, ready });
+      await page.waitForTimeout(900);
+      await page.click('[data-silo-action="collapse"]');
+      await page.waitForTimeout(350);
+      const rail = await page.evaluate(() => {
+        const app = document.querySelector('.silo-app');
+        const rows = [...document.querySelectorAll('#siloSbNav a.silo-sb-link')];
+        return {
+          collapsed: app?.getAttribute('data-collapsed'),
+          width: document.querySelector('.silo-sidebar')?.getBoundingClientRect().width,
+          rows: rows.length,
+          // Every row still hit-testable on the rail, showing its icon and
+          // not its label. A clipped element still reports a full
+          // boundingClientRect, so ask the document what is actually at the
+          // point (the trap from 2026-11-16).
+          iconsAtPoint: rows.filter((a) => {
+            const b = a.getBoundingClientRect();
+            const el = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return !!el && a.contains(el);
+          }).length,
+          labelsShown: rows.filter((a) => {
+            const l = a.querySelector('.silo-sb-link-label');
+            return l && l.getClientRects().length > 0;
+          }).length,
+          groupLabelText: [...document.querySelectorAll('#siloSbNav .silo-sb-group-label')]
+            .filter((g) => g.getBoundingClientRect().width > 0 && getComputedStyle(g).fontSize !== '0px').length,
+        };
+      });
+      r.ok('collapsed: the sidebar is a narrow rail', rail.collapsed === 'true' && rail.width <= 72, JSON.stringify(rail));
+      r.ok('collapsed: every row is still on the rail and clickable',
+        rail.rows >= 8 && rail.iconsAtPoint === rail.rows, JSON.stringify(rail));
+      r.ok('collapsed: no row shows its label', rail.labelsShown === 0, JSON.stringify(rail));
+      r.ok('collapsed: group headers are hairlines, not text', rail.groupLabelText === 0, JSON.stringify(rail));
       await page.close();
     }
 

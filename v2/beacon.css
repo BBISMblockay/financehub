@@ -219,39 +219,43 @@ table { border-collapse: collapse; }
 .silo-sb-nav::-webkit-scrollbar { width: 5px; }
 .silo-sb-nav::-webkit-scrollbar-thumb { background: var(--bcn-band-hi); }
 
-.silo-sb-section-label {
-  display: flex; align-items: center; justify-content: space-between;
-  width: 100%; padding: 8px 8px 4px;
-  font-family: var(--bcn-mono); font-size: 10.5px;
-  color: var(--bcn-band-ink-2); text-transform: uppercase; letter-spacing: 0.12em;
-  background: none; border: none; cursor: pointer; text-align: left;
-  border-radius: 4px; transition: color .15s;
+/* A GROUP header (Money, Operations, Growth, Insights). It is a label, not a
+   control: nothing in the sidebar expands any more, so there is no chevron
+   and no hit area. The rule to its right is what separates one group from the
+   next without spending a blank line on it. */
+.silo-sb-group-label {
+  display: flex; align-items: center; gap: 7px;
+  padding: 10px 8px 3px;
+  font-family: var(--bcn-mono); font-size: 9.5px;
+  color: var(--bcn-band-ink-3); text-transform: uppercase; letter-spacing: 0.14em;
+  user-select: none;
 }
-.silo-sb-section-label:hover { color: var(--bcn-band-ink); }
-.silo-sb-section-chevron { transition: transform .2s ease; flex-shrink: 0; opacity: .5; }
-.silo-sb-section--open .silo-sb-section-chevron { transform: rotate(180deg); opacity: .8; }
-.silo-app[data-collapsed="true"] .silo-sb-section-label { display: none; }
+.silo-sb-group-label::after {
+  content: ""; flex: 1; height: 1px; background: var(--bcn-band-hi);
+}
+/* Collapsed, the label has nowhere to go: the hairline alone keeps the groups
+   apart on the rail. */
+.silo-app[data-collapsed="true"] .silo-sb-group-label {
+  padding: 7px 8px; font-size: 0; letter-spacing: 0; gap: 0;
+}
 
-.silo-sb-section { margin-bottom: 4px; }
-.silo-sb-links { display: none; flex-direction: column; gap: 2px; }
-.silo-sb-section--open .silo-sb-links { display: flex; }
-/* A section with one visible row is drawn as that row: always shown, no
-   toggle, no chevron, and no second click to reach the page. */
-.silo-sb-section--solo { margin-bottom: 2px; }
-.silo-sb-section--solo > .silo-sb-links { display: flex; }
-/* A solo row has no label, so without this it reads as a member of whichever
-   labelled group sits above it. Space the two kinds of row apart. */
-.silo-sb-section:not(.silo-sb-section--solo) + .silo-sb-section--solo,
-.silo-sb-section--solo + .silo-sb-section:not(.silo-sb-section--solo) { margin-top: 10px; }
-.silo-app[data-collapsed="true"] .silo-sb-links { display: none; }
+.silo-sb-section { margin-bottom: 2px; }
+/* Every section is drawn open. `--solo` (one row) and `--flat` (several) are
+   the two shapes the sidebar renders; the display rule is the same for both
+   and is kept on each class so an older cached silo-chrome.js that still
+   emits only `--solo` keeps working. */
+.silo-sb-links { display: flex; flex-direction: column; gap: 1px; }
+.silo-sb-section--solo > .silo-sb-links,
+.silo-sb-section--flat > .silo-sb-links { display: flex; }
+.silo-sb-group { margin-bottom: 2px; }
 
 .silo-sb-link {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 10px;
-  margin: 1px 0;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 6px 8px;
+  margin: 0;
   border-radius: 3px;
   font-size: 12.5px;
   line-height: 1.25;
@@ -274,11 +278,16 @@ table { border-collapse: collapse; }
   content: "";
   position: absolute;
   left: 0;
-  top: 6px;
-  bottom: 6px;
+  top: 5px;
+  bottom: 5px;
   width: 2px;
   background: var(--bcn-accent);
 }
+/* The icon carries the row when the sidebar is collapsed, so it never shrinks
+   and never wraps. */
+.silo-sb-link-icon { flex: 0 0 14px; opacity: .72; }
+.silo-sb-link:hover .silo-sb-link-icon,
+.silo-sb-link--active .silo-sb-link-icon { opacity: 1; }
 .silo-sb-link-label {
   flex: 1;
   min-width: 0;
@@ -316,10 +325,6 @@ table { border-collapse: collapse; }
   line-height: 16px;
   text-align: center;
 }
-.silo-sb-section-label .silo-sb-badge { margin-left: auto; margin-right: 6px; }
-/* An open section shows the count on the row itself; a closed one on its label. */
-.silo-sb-section--open > .silo-sb-section-label .silo-sb-badge { display: none; }
-.silo-app[data-collapsed="true"] .silo-sb-badge { display: none; }
 
 /* Featured one-row section (Ask SILO): one accented direct link in place of
    an expandable group. Existing tokens only. */
@@ -349,12 +354,25 @@ table { border-collapse: collapse; }
 .silo-app[data-collapsed="true"] .silo-sb-feature-label,
 .silo-app[data-collapsed="true"] .silo-sb-feature-arrow { display: none; }
 
+/* COLLAPSED: an icons-only rail (Blake, 2026-12-03). The rows stay exactly
+   the same elements -- only the label and the EXT tag come off -- so the Home
+   mirror, the palette and every test still read `a.silo-sb-link`. The badge
+   shrinks to a dot in the corner, because a number has nowhere to sit. */
 .silo-app[data-collapsed="true"] .silo-sb-link-label,
 .silo-app[data-collapsed="true"] .silo-sb-link-ext { display: none; }
 .silo-app[data-collapsed="true"] .silo-sb-link {
   justify-content: center;
   padding: 8px 4px;
-  font-size: 10px;
+  gap: 0;
+}
+.silo-app[data-collapsed="true"] .silo-sb-link-icon { opacity: .85; }
+.silo-app[data-collapsed="true"] .silo-sb-badge {
+  display: block;
+  position: absolute;
+  top: 3px; right: 6px;
+  min-width: 7px; width: 7px; height: 7px;
+  padding: 0; margin: 0;
+  font-size: 0; line-height: 0; overflow: hidden;
 }
 
 .silo-nav-backdrop {
