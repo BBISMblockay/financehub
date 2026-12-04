@@ -403,7 +403,12 @@ as $$
 begin
   perform set_config('work_mem', '256MB', true);
 
-  delete from public.silo_sales_day;
+  -- `where true` is not decoration: Supabase preloads pg_safeupdate for API
+  -- sessions, which refuses a DELETE with no WHERE even inside a definer
+  -- function -- and the sync calls this through the API (rpc). An unqualified
+  -- delete here applies fine through the Management API and then fails every
+  -- nightly refresh with "DELETE requires a WHERE clause".
+  delete from public.silo_sales_day where true;
   insert into public.silo_sales_day (
     company_entity_id, location_tag, day_date,
     total_gross_sales, total_discounts, total_refunds, total_net_sales,
@@ -430,7 +435,12 @@ begin
               and api.source            = 'shopify_api'))
    group by s.company_entity_id, s.location_tag, s.day_date;
 
-  delete from public.silo_orders_day;
+  -- `where true` is not decoration: Supabase preloads pg_safeupdate for API
+  -- sessions, which refuses a DELETE with no WHERE even inside a definer
+  -- function -- and the sync calls this through the API (rpc). An unqualified
+  -- delete here applies fine through the Management API and then fails every
+  -- nightly refresh with "DELETE requires a WHERE clause".
+  delete from public.silo_orders_day where true;
   insert into public.silo_orders_day (
     company_entity_id, shop_domain, source_name, day_date, is_cancelled,
     orders, units, subtotal_price, total_discounts, total_tax,
@@ -507,7 +517,12 @@ begin
 
   -- The ORDER BY is the point of this table, not decoration: it is what puts
   -- the heap in the order the (company, day) index reads it.
-  delete from public.silo_product_day;
+  -- `where true` is not decoration: Supabase preloads pg_safeupdate for API
+  -- sessions, which refuses a DELETE with no WHERE even inside a definer
+  -- function -- and the sync calls this through the API (rpc). An unqualified
+  -- delete here applies fine through the Management API and then fails every
+  -- nightly refresh with "DELETE requires a WHERE clause".
+  delete from public.silo_product_day where true;
   insert into public.silo_product_day (
     company_entity_id, day_date, location_tag, product_title,
     units_sold, orders, net_sales)
