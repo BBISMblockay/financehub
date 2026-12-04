@@ -10516,14 +10516,14 @@ select 'Affiliate loop' as check_name,
 select 'Affiliate codes via AI' as check_name,
   case
     when to_regprocedure('public.silo_api_codes_to_create(integer)') is null
-      or to_regprocedure('public.silo_api_mark_code_created(uuid,text)') is null
+      or to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)') is null
       or to_regprocedure('public.affiliate_program_store_url(uuid,uuid)') is null
       or not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'affiliate_codes' and column_name = 'shopify_discount_id')
       then 'MISSING — run 20261110160000_affiliate_codes_via_ai.sql'
     when position('codes:create' in pg_get_functiondef(to_regprocedure('public.silo_api_consent(text,text[])'))) = 0
       then 'BROKEN — the consent screen cannot grant codes:create'
-    when position('pg_advisory_xact_lock' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_code_created(uuid,text)'))) = 0
+    when position('pg_advisory_xact_lock' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)'))) = 0
       then 'BROKEN — two calls may both take a connection''s last free write'
     when not exists (select 1 from pg_trigger where tgrelid = 'public.silo_api_writes'::regclass
                       and tgname = 'silo_api_writes_cap_guard' and tgenabled <> 'D')
@@ -10535,7 +10535,7 @@ select 'Affiliate codes via AI' as check_name,
     when position('count(*) = 1' in pg_get_functiondef(to_regprocedure('public.affiliate_program_store_url(uuid,uuid)'))) = 0
       then 'BROKEN — affiliate links may guess among several Shopify stores'
     when exists (select 1 from unnest(array['anon', 'authenticated']) r(role)
-                  where has_function_privilege(r.role, to_regprocedure('public.silo_api_mark_code_created(uuid,text)'), 'execute')
+                  where has_function_privilege(r.role, to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)'), 'execute')
                      or has_function_privilege(r.role, to_regprocedure('public.silo_api_codes_to_create(integer)'), 'execute')
                      or has_function_privilege(r.role, to_regprocedure('public.affiliate_program_store_url(uuid,uuid)'), 'execute'))
       then 'BROKEN — a browser role can call the codes tools'
@@ -12427,6 +12427,10 @@ select 'Affiliate code stores' as check_name,
     when not exists (select 1 from pg_trigger where tgname = 'affiliate_code_shops_guard_trg'
                       and tgrelid = 'public.affiliate_code_shops'::regclass)
       then 'BROKEN — the guard that takes a row''s company from its code is missing'
+    when not exists (select 1 from pg_constraint
+                      where conrelid = 'public.affiliate_code_shops'::regclass
+                        and contype = 'f' and array_length(conkey, 1) = 2)
+      then 'CRITICAL: affiliate_code_shops has no same-company twin, so a row can name another company''s code — run 20261204030000_affiliate_code_shops_same_company.sql'
     when to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)') is null
       then 'MISSING — run 20261204010000_affiliate_code_shops.sql (per-store marking)'
     when to_regprocedure('public.silo_api_mark_code_created(uuid,text)') is not null

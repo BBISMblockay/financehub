@@ -152,6 +152,14 @@ const muts = {
   scnofill: ['handler.mjs', '      const filled = await fillCodeStores({ company, codeIds, caches, max: pages > 1 ? 50 : 25 });', '      const filled = [];'],
   scadoptcreate: ['handler.mjs', '          if (c.adopted_at) {\n            const found = await lookupCode', '          if (false) {\n            const found = await lookupCode'],
   sclegacyany: ['handler.mjs', '    return single && !shops.size ? c.shopify_discount_id || null : null;', '    return c.shopify_discount_id || null;'],
+  // The store the brand stopped selling through (Blake's review of #1504).
+  scdropskip: ['handler.mjs', "      per.push(...await offDropped(co, c, st, shops, caches));\n      for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });\n      return aggregateActive(per, on);", "      for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });\n      return aggregateActive(per, on);"],
+  scdropnosweep: ['handler.mjs', '      const dropped = droppedStores(st, shops, caches, co);', '      const dropped = [];'],
+  scdropquiet: ['handler.mjs', "        per.push({ shop: d.shop, status: 'failed', reason });\n        continue;\n      }\n      const r = await readyStore", "        per.push({ shop: d.shop, status: 'removed' });\n        continue;\n      }\n      const r = await readyStore"],
+  scdropdone: ['handler.mjs', "        const reason = String(e?.message || 'failed').slice(0, 240);\n        await saveCodeShop(co, c.id, d.shop, { shopify_end_error: reason });\n        per.push({ shop: d.shop, status: 'failed', reason });", "        await saveCodeShop(co, c.id, d.shop, { shopify_ended_at: now().toISOString() });\n        per.push({ shop: d.shop, status: 'removed' });"],
+  scdropagain: ['handler.mjs', '      if (keep.has(shop) || !row.shopify_discount_id || row.shopify_ended_at) continue;', '      if (keep.has(shop) || !row.shopify_discount_id) continue;'],
+  scnoback: ['handler.mjs', '        return Boolean(row?.shopify_discount_id && row.shopify_ended_at);', '        return false;'],
+  scbackpaused: ['handler.mjs', "        if (a?.status === 'paused') {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });\n          results.push({ ...out, status: 'paused' });\n          continue;\n        }", '        if (false) { /* no exception for a paused rep */ }'],
 };
 if (MUT && !muts[MUT]) throw new Error(`unknown mutation ${MUT}`);
 
@@ -1399,6 +1407,100 @@ await test('stores: a ticked store that is not connected is named, and a one-sto
   const r = await (await mk(one, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
   assert.equal(r.results[0].status, 'paused');
   assert.equal(shop.calls.find((c) => c.op === 'end').vars.id, codeOf(A1).shopify_discount_id, 'the id on the code itself');
+});
+
+// ── A store the brand STOPS selling through ────────────────────────────────
+// Unticking a store in Setup used to leave its discount switched on, because
+// every path walks the TICKED stores and an unticked one is in none of them.
+const ONE_STORE = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] };
+const bothRows = (over = {}) => ([
+  { id: 's1', company_entity_id: CO, code_id: CODE, shop_domain: 'brand.myshopify.com', shopify_discount_id: 'gid://shopify/DiscountCodeNode/9' },
+  { id: 's2', company_entity_id: CO, code_id: CODE, shop_domain: 'retail.myshopify.com', shopify_discount_id: 'gid://shopify/DiscountCodeNode/19', ...over },
+]);
+
+await test('untick: a store the program no longer sells through has its discount switched OFF by the next press', async () => {
+  const svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN, RETAIL], program: ONE_STORE, shops: bothRows() });
+  const shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  const out = await (await mk(svc, shops, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'paused', 'off everywhere it was on');
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'end').map((c) => c.shop),
+    ['brand.myshopify.com', 'retail.myshopify.com'], 'the dropped store too, by its own id');
+  const retail = svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com');
+  assert.ok(retail.shopify_ended_at, 'and recorded as done with, not just paused');
+});
+
+await test('untick: the sweep settles a dropped store with nobody pressing anything, and leaves it settled', async () => {
+  let svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN, RETAIL], program: ONE_STORE, shops: bothRows() });
+  let shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  let out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  const r = out.results.find((x) => x.shop === 'retail.myshopify.com');
+  assert.equal(r.status, 'removed');
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'end').map((c) => c.shop), ['retail.myshopify.com'], 'only the dropped store is touched');
+  assert.ok(svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com').shopify_ended_at);
+  // Already settled: the next sweep has nothing to do there.
+  svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN, RETAIL], program: ONE_STORE,
+    shops: bothRows({ shopify_ended_at: '2026-12-03T00:00:00Z' }) });
+  shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.ok(!shops.calls.some((c) => c.op === 'end'), 'nothing is switched twice');
+  assert.ok(!out.results.some((x) => x.shop === 'retail.myshopify.com'), 'and nothing is reported again');
+});
+
+await test('untick: a dropped store SILO can no longer reach is REPORTED, never quietly left live', async () => {
+  // The brand unticked the retail store AND disconnected it: SILO cannot
+  // switch that discount off any more, and says so instead of claiming done.
+  let svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN], program: ONE_STORE, shops: bothRows() });
+  let shops = fakeShops({ 'brand.myshopify.com': {} });
+  let out = await (await mk(svc, shops, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'partial');
+  assert.match(out.results[0].reason, /retail\.myshopify\.com/);
+  assert.match(svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com').shopify_end_error, /still live|not connected/);
+  assert.equal(svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update').payload.shopify_paused_at, undefined,
+    'a code still live in a dropped store is not recorded as paused');
+  // Connected, but Shopify refuses: same answer, and the reason is kept.
+  svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN, RETAIL], program: ONE_STORE, shops: bothRows() });
+  shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': { endErr: { code: 'INVALID', message: 'nope' } } });
+  out = await (await mk(svc, shops, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'partial');
+  assert.ok(!svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com').shopify_ended_at, 'not recorded off when it is not off');
+});
+
+await test('untick: ticking the store back on brings the code back there, unless the rep is paused', async () => {
+  const back = () => bothRows({ shopify_ended_at: '2026-12-03T00:00:00Z', shopify_paused_at: '2026-12-03T00:00:00Z' });
+  let svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN, RETAIL], program: TWO_STORES, shops: back() });
+  let shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  let out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  const r = out.results.find((x) => x.shop === 'retail.myshopify.com');
+  assert.equal(r.status, 'back');
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'activate').map((c) => c.shop), ['retail.myshopify.com'], 'switched back on there, and only there');
+  const row = svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com');
+  assert.deepEqual([row.shopify_ended_at, row.shopify_paused_at], [null, null], 'and the record says it is live again');
+  // A paused rep: the record is corrected, the discount stays OFF.
+  svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN, RETAIL], program: TWO_STORES, shops: back(),
+    affiliates: [aff(A1, { status: 'paused' })], affiliateStatus: 'paused' });
+  shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.equal(out.results.find((x) => x.shop === 'retail.myshopify.com').status, 'paused');
+  assert.ok(!shops.calls.some((c) => c.op === 'activate'), 'a paused rep\'s code is never switched back on');
+  const row2 = svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com');
+  assert.deepEqual([row2.shopify_ended_at, Boolean(row2.shopify_paused_at)], [null, true]);
+});
+
+await test('untick: a code made before per-store records is never handed to a store it was not made in', async () => {
+  // The brand unticked the store the links open and ticked the retail store
+  // instead. The code's own discount id belongs to the OLD store, so it must
+  // not be used to switch anything in the new one.
+  const svc = fakeService({ codes: [codeOf(A1, { id: CODE })], conns: [CONN, RETAIL],
+    program: { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['retail.myshopify.com'] } });
+  const shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  const out = await (await mk(svc, shops, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'no_store', 'the program\'s one store is not the one its links open: nothing is switched on a guess');
+  assert.ok(!shops.calls.some((c) => c.op === 'end'), 'the old store\'s discount id is never sent to the new store');
+  // And the records that make this moot: every code made before per-store
+  // records is given one by 20261204030000, so the code's own id is read as
+  // its own store's and no other.
+  const mig = await readFile(new URL('../../supabase/migrations/20261204030000_affiliate_code_shops_same_company.sql', import.meta.url), 'utf8');
+  assert.match(mig, /insert into public\.affiliate_code_shops/, 'the backfill is part of the migration');
 });
 
 console.log(`\naffiliate-shopify-codes: ${passed} passed`);
