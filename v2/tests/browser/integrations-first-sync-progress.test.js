@@ -27,6 +27,9 @@ const MUTATIONS = {
     "      if (integration === 'meta_ads' && !res.error) {\n        const job = await SiloBootstrap.latest"]],
   'no-bar': [['${escHtml(d.text)}${bootstrapProgressHtml(j)}', '${escHtml(d.text)}']],
   'slow-poll': [['(open ? 3000 : 15000)', '15000']],
+  // The connection whose first import was skipped for a missing server
+  // credential can never ask for that import again.
+  'no-requeue': [['        requeueAfterSkip: true,\n        // ad-platform-sync-run is deployed', '        // ad-platform-sync-run is deployed']],
 };
 const JS_MUTATIONS = {
   // "I cannot say how much is left" turned into a measured zero -- the exact
@@ -238,6 +241,68 @@ const barWidth = () => {
       sent.statuses.some((t) => t.includes('Amazon Ads') && /starting now/.test(t)),
       JSON.stringify(sent.statuses));
     await connect.close();
+
+    // ── The import that was skipped for a missing credential can be asked for
+    // again. Amazon's first run exited having imported nothing because the
+    // workflow had no AMAZON_ADS_CLIENT_ID; once that is set, choosing the
+    // account again is how somebody asks for the full history. Without a
+    // requeue the job stays terminal for ever and the nightly's trailing
+    // window is all that connection ever gets.
+    const skipped = await suite.open('/v2/integrations.html', {
+      ...tables([{
+        id: 'job-old', company_entity_id: CO, integration: 'amazon_ads', connection_id: AD_CONN,
+        status: 'done', attempts: 1, last_error: null, created_at: new Date(Date.now() - 86400000).toISOString(),
+        finished_at: new Date(Date.now() - 86400000).toISOString(),
+        stages: { kpis: { status: 'skipped', detail: 'nothing was imported — this provider is not configured on the server' } },
+        progress: {},
+      }]),
+      ad_platform_connections: [{
+        ...tables([]).ad_platform_connections[0], amazon_profile_id: null, sync_enabled: false,
+      }],
+    }, {
+      ready,
+      rpc: { is_admin_user: true },
+      edge: {
+        'amazon-oauth-start': { status: 200, body: { configured: true } },
+        'test-ad-platform-connection': {
+          status: 200,
+          body: {
+            ok: true,
+            amazon_profiles: [{
+              profile_id: '457706160290163', region: 'NA', country_code: 'US', account_type: 'seller',
+              account_name: 'Amazon seller account',
+            }],
+          },
+        },
+        'integration-bootstrap-wake': {
+          status: 202, body: { requested: true, status: 'dispatch_requested', integration: 'amazon_ads' },
+        },
+      },
+    });
+    await skipped.waitForFunction(
+      () => !!document.querySelector('#amazon_ads-connections-list button'), null, { timeout: 10000 },
+    ).catch(() => {});
+    // The band must not be advertising an import: the old job is terminal.
+    R.not(await skipped.evaluate(band), 'importing', 'a finished job does not claim to be running');
+    await skipped.evaluate(() => {
+      const btn = [...document.querySelectorAll('#amazon_ads-connections-list button')]
+        .find((b) => /Choose|Change/.test(b.textContent));
+      btn.click();
+    });
+    await skipped.waitForFunction(() => !!document.querySelector('.int-picker-opt'), null, { timeout: 10000 });
+    await skipped.evaluate(() => document.querySelector('.int-picker-opt').click());
+    await skipped.waitForFunction(
+      () => (window.__QUERIES__ || []).some((q) => q.table === 'integration_bootstrap_jobs' && q._op === 'insert'),
+      null, { timeout: 10000 },
+    ).catch(() => {});
+    const again = await skipped.evaluate(() => ({
+      queued: (window.__QUERIES__ || [])
+        .filter((q) => q.table === 'integration_bootstrap_jobs' && q._op === 'insert').length,
+      woken: (window.__EDGE_CALLS__ || []).filter((c) => c.url.includes('integration-bootstrap-wake')).length,
+    }));
+    R.eq(again.queued, 1, 'a skipped first import is queued again when the account is chosen again');
+    R.eq(again.woken, 1, 'and it starts now, like any other connect');
+    await skipped.close();
   } finally {
     await suite.close();
     if (R.summary().fail) process.exitCode = 1;

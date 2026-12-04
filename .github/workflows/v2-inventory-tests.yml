@@ -371,7 +371,7 @@ jobs:
       - name: First-sync progress and dispatch guards (mutations)
         run: |
           set -u
-          for m in meta-only no-bar fake-percent slow-poll; do
+          for m in meta-only no-bar fake-percent slow-poll no-requeue; do
             if FIRST_SYNC_MUTATION="$m" node v2/tests/browser/integrations-first-sync-progress.test.js >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

@@ -3790,6 +3790,14 @@
       // first moment this connection CAN sync: queue its first full pull
       // rather than leaving it to tomorrow's nightly.
       await firstConnectBootstrap(row.platform, row.id, {
+        // A previous first import that recorded its stage SKIPPED imported
+        // nothing, and re-choosing the account is when somebody is asking for
+        // it again -- by then the prerequisite it named (the server's
+        // credentials for that platform) may well be in place. Without this
+        // the job stays terminal and the nightly's trailing window is all the
+        // connection ever gets, so the history it could have had is simply
+        // missing. Same flag, same meaning, as Redo's pasted API secret.
+        requeueAfterSkip: true,
         // ad-platform-sync-run is deployed and takes one connection id: the
         // same call the row's Sync now button makes. Search Console is the
         // one platform it does not cover: its own backfill is the only
