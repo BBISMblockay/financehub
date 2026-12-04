@@ -12715,3 +12715,35 @@ select 'silo daily rollups' as check_name,
       then 'BROKEN — a rewritten report has no reconciliation; nothing would notice if a rollup drifted'
     else 'ok'
   end as status;
+
+-- Removing a launch (20261204230000). Archiving is a timestamp on
+-- launch_calendar, and the ONLY delete path is delete_launch_if_empty(), which
+-- is SECURITY DEFINER and counts every child table before it deletes. Six of
+-- those children CASCADE, so a delete that skipped the count would take a
+-- launch's whole working record -- other people's comments included -- with
+-- no undo. The Org Calendar has to exclude an archived launch on all three of
+-- its launch branches, or a launch a member removed is still on their calendar.
+select 'Launch archiving' as check_name,
+ case
+ when to_regclass('public.launch_calendar') is null
+   then 'MISSING: launch_calendar'
+ when not exists(select 1 from information_schema.columns
+   where table_schema='public' and table_name='launch_calendar' and column_name='archived_at')
+   then 'MISSING: launch archiving migration 20261204230000'
+ when not exists(select 1 from pg_indexes
+   where schemaname='public' and indexname='launch_calendar_live_idx'
+     and indexdef like '%archived_at IS NULL%')
+   then 'MISSING: launch_calendar_live_idx; every calendar read scans archived launches'
+ when to_regprocedure('public.delete_launch_if_empty(uuid)') is null
+   then 'MISSING: delete_launch_if_empty'
+ when has_function_privilege('anon',
+     to_regprocedure('public.delete_launch_if_empty(uuid)'), 'EXECUTE')
+   then 'CRITICAL: deleting a launch is callable with the anon key'
+ when not exists(select 1 from pg_trigger
+   where tgrelid='public.launch_calendar'::regclass and tgname='stamp_launch_archived_by')
+   then 'MISSING: stamp_launch_archived_by; archived_by would be whatever the browser sent'
+ when (select count(*) from regexp_matches(
+         pg_get_viewdef('public.calendar_events_v'::regclass, true),
+         'lc\.archived_at IS NULL', 'g')) <> 3
+   then 'CRITICAL: calendar_events_v does not exclude archived launches on all three of its launch branches'
+ else 'ok' end as status;

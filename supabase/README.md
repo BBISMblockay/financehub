@@ -4970,3 +4970,35 @@ drop table silo_sales_day, silo_orders_day, silo_product_day;` and revert the tw
 `verify_v2_schema.sql` and by `scripts/tests/silo-daily-rollups-database.test.mjs` (16 checks,
 including old-SQL-vs-new-SQL row equality over three windows and a mutation test that a corrupted
 rollup fails its tie-out).
+
+### 20261204230000 — removing a launch: archive, and delete only an empty one
+
+`launch_calendar` gains `archived_at` / `archived_by`. Archiving is a **timestamp, not another
+`status` value**: `status` says where a launch is in its lifecycle (planned / assets_needed / ready
+in use today) and archiving is orthogonal to it. `launch_calendar_live_idx` indexes
+`(company_entity_id, launch_date) where archived_at is null`, which is the shape of every calendar
+read. `stamp_launch_archived_by` (BEFORE UPDATE) sets `archived_by` from `auth.uid()`, so the
+browser cannot name someone else.
+
+`delete_launch_if_empty(uuid)` is the **only** delete path the app uses. SECURITY DEFINER with its
+own `company_entity_id = active_company_id()` predicate, because the emptiness count has to see
+every child row — including one whose own `company_entity_id` has drifted, which the caller's RLS
+would hide; a count that reads zero because a row is invisible is how a cascade fires by surprise.
+It counts **all nine tables referencing `launch_calendar`** and refuses with
+`{ok:false, reason:'not_empty', attached:{…}}` if any has a row. Six of those children
+(`launch_product_readiness`, `launch_channel_items`, `launch_tasks`, `launch_assets`,
+`launch_system_links`, `launch_comments`) are ON DELETE CASCADE, `product_tracker` and
+`marketing_tests` are SET NULL, and `product_samples` is NO ACTION — so a launch with samples could
+not be deleted anyway, and 4 of 132 launches were in that state. Execute is revoked from `public`
+and `anon`, granted to `authenticated`.
+
+`calendar_events_v` drops an archived launch from all three of its launch branches (the launch, its
+campaign sends and its open task due dates). It is rewritten from the view's **live** definition
+with targeted replacements, the same technique as `20260924130300` and for the same reason — the
+repo's `20260810120000` text is not the definition production runs — and the migration **fails
+closed**, raising unless it finds exactly three `lc.archived_at IS NULL`. The measurement views
+(`launch_actuals_v` and friends) are deliberately left alone: archiving a launch is not un-selling
+it.
+
+Verified by the `Launch archiving` check in `verify_v2_schema.sql` and by
+`v2/tests/browser/launch-calendar-actions.test.js` (117 checks, five mutations).

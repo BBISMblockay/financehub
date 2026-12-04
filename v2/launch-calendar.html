@@ -698,6 +698,14 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
         </select>
       </div>
       <div class="bcn-filter">
+        <span class="bcn-filter-k">ARCHIVED</span>
+        <select id="archivedFilter">
+          <option value="">Hidden</option>
+          <option value="only">Only archived</option>
+          <option value="all">Shown</option>
+        </select>
+      </div>
+      <div class="bcn-filter">
         <span class="bcn-filter-k">FROM</span>
         <input type="date" id="fromFilter" />
       </div>
@@ -763,6 +771,7 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
     <div class="ed-actions">
       <button class="ed-ghost-btn" type="button" id="editLaunchBtn" style="background:var(--bcn-accent);color:#fff;border-color:var(--bcn-accent);">✏ EDIT LAUNCH</button>
       <button class="ed-ghost-btn" type="button" id="refreshDetailBtn">REFRESH</button>
+      <button class="ed-ghost-btn" type="button" id="removeLaunchBtn" style="margin-left:auto;border-color:var(--bcn-neg);color:var(--bcn-neg);">REMOVE</button>
     </div>
   </div>
 
@@ -1304,7 +1313,7 @@ let activeLaunch = null;
 let view = 'calendar';
 let monthAnchor = startOfMonth(new Date());
 let feedAnchor  = startOfDay(new Date());
-const F = { q:'', status:'', type:'', designer:'', readiness:'', link:'', from:'', to:'' };
+const F = { q:'', status:'', type:'', designer:'', readiness:'', link:'', from:'', to:'', archived:'' };
 let pendingImageFile = null;
 let launchFormExisting = null;   // the stored row the launch form is editing, or null
 
@@ -1402,6 +1411,7 @@ function bind(){
   $('drawerOverlay').onclick    = closeDrawer;
   $('editLaunchBtn').onclick    = () => activeLaunch && openLaunchModal(activeLaunch);
   $('refreshDetailBtn').onclick = async () => { await loadAll(false); if(activeLaunch) openDrawer(activeLaunch.id); };
+  $('removeLaunchBtn').onclick  = () => removeOrRestoreLaunch();
 
   $('prevMonth').onclick  = () => { monthAnchor=addMonths(monthAnchor,-1); render(); };
   $('nextMonth').onclick  = () => { monthAnchor=addMonths(monthAnchor,1);  render(); };
@@ -1411,14 +1421,14 @@ function bind(){
   $('todayFeed').onclick  = () => { feedAnchor=startOfDay(new Date());  render(); };
 
   $('resetBtn').onclick = () => {
-    Object.assign(F,{q:'',status:'',type:'',designer:'',readiness:'',link:'',from:'',to:''});
-    ['q','statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter'].forEach(id=>$(id).value='');
+    Object.assign(F,{q:'',status:'',type:'',designer:'',readiness:'',link:'',from:'',to:'',archived:''});
+    ['q','statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter','archivedFilter'].forEach(id=>$(id).value='');
     applyFilters(); render();
   };
 
   const applyD = debounce(()=>{syncF();applyFilters();render();},180);
   $('q').oninput = applyD;
-  ['statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter']
+  ['statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter','archivedFilter']
     .forEach(id=>$(id).onchange=()=>{syncF();applyFilters();render();});
 
   document.querySelectorAll('[data-tab]').forEach(btn=>btn.addEventListener('click',()=>switchTab(btn.dataset.tab)));
@@ -1513,6 +1523,7 @@ function syncF(){
   F.q=$('q').value; F.status=$('statusFilter').value; F.type=$('typeFilter').value;
   F.designer=$('designerFilter').value; F.readiness=$('readinessFilter').value; F.link=$('linkFilter').value;
   F.from=$('fromFilter').value; F.to=$('toFilter').value;
+  F.archived=$('archivedFilter').value;
 }
 
 function switchTab(name){
@@ -1626,6 +1637,12 @@ function fillFilterOptions(){
 function applyFilters(){
   const q=F.q.toLowerCase().trim();
   filtered=launches.filter(x=>{
+    // An archived launch is removed from the calendar: out of the grid, the
+    // agenda and every KPI, unless the ARCHIVED filter asks for it. It is
+    // still here in `launches`, which is what makes Restore possible.
+    const arch=!!x.archived_at;
+    if(F.archived==='only'){ if(!arch) return false; }
+    else if(F.archived!=='all'&&arch) return false;
     if(F.status&&x.status!==F.status) return false;
     if(F.type&&x.launch_type!==F.type) return false;
     if(F.designer&&x.designer!==F.designer) return false;
@@ -1851,7 +1868,11 @@ function openDrawer(id){
   const tmLink=$('openTaskManagerLink');
   if(tmLink) tmLink.href='/v2/tasks.html?launch='+encodeURIComponent(activeLaunch.id);
   $('drawerTitle').textContent=activeLaunch.title||activeLaunch.product_title||'Launch';
-  $('drawerSub').textContent=`${fmt(activeLaunch.launch_date)} · ${activeLaunch.launch_readiness||'not_reviewed'}`;
+  const archived=!!activeLaunch.archived_at;
+  $('drawerSub').textContent=`${fmt(activeLaunch.launch_date)} · ${activeLaunch.launch_readiness||'not_reviewed'}`
+    +(archived?' · ARCHIVED':'');
+  const rm=$('removeLaunchBtn');
+  if(rm){ rm.textContent=archived?'RESTORE':'REMOVE'; rm.dataset.mode=archived?'restore':'remove'; }
   $('detailDrawer').classList.add('open');
   $('drawerOverlay').classList.add('open');
   $('detailDrawer').setAttribute('aria-hidden','false');
@@ -2891,6 +2912,69 @@ async function saveSystemLink(e){
 async function deleteSystemLink(id){
   if(!confirm('Remove this link?')) return;
   await deleteRow('launch_system_links', id, 'Link', 'dp-links');
+}
+
+/* ---- removing a launch ------------------------------------------------- */
+
+/* What is hanging off this launch, from what the page already loaded. Used
+   only to decide which question to ask: whether the launch is EMPTY enough to
+   delete is decided again in the database, which can also see the sample,
+   test and catalog rows this page never reads. */
+function launchAttachedCounts(id){
+  const n=(arr)=>arr.filter(x=>String(x.launch_id)===String(id)).length;
+  return { products:n(products), initiatives:n(channels), tasks:n(tasks),
+           assets:n(assets), links:n(systemLinks), comments:n(comments),
+           catalog:n(trackerProducts) };
+}
+function attachedSummary(counts){
+  const parts=Object.entries(counts).filter(([,v])=>v>0)
+    .map(([k,v])=>`${v} ${v===1?k.replace(/s$/,''):k}`);
+  return parts.join(', ');
+}
+
+async function setLaunchArchived(launch, archived){
+  const patch=archived?{archived_at:new Date().toISOString()}:{archived_at:null};
+  const {error}=await db.from('launch_calendar').update(patch).eq('id',launch.id);
+  if(error){ setStatus(error.message,'neg',4500); return false; }
+  setStatus(archived?'Launch archived.':'Launch restored.','pos',2200);
+  await loadAll(false);
+  if(archived){ closeDrawer(); } else { openDrawer(launch.id); }
+  render();
+  return true;
+}
+
+async function removeOrRestoreLaunch(){
+  if(!activeLaunch) return;
+  const launch=activeLaunch;
+  const title=launch.title||launch.product_title||'this launch';
+  if(launch.archived_at){
+    if(!confirm(`Restore “${title}” to the calendar?`)) return;
+    await setLaunchArchived(launch,false);
+    return;
+  }
+  const counts=launchAttachedCounts(launch.id);
+  const summary=attachedSummary(counts);
+  if(!summary){
+    // Nothing attached here, so offer the real delete -- the database checks
+    // again, and archives instead if it finds something this page cannot see.
+    if(!confirm(`Delete “${title}”? Nothing is attached to it, so this cannot be undone.`)) return;
+    const {data,error}=await db.rpc('delete_launch_if_empty',{p_launch_id:launch.id});
+    if(error){ setStatus(error.message,'neg',4500); return; }
+    if(data?.ok){
+      setStatus('Launch deleted.','pos',2200);
+      await loadAll(false); closeDrawer(); render();
+      return;
+    }
+    if(data?.reason==='not_empty'){
+      setStatus('Something is attached to this launch, so it was archived instead.','warn',4500);
+      await setLaunchArchived(launch,true);
+      return;
+    }
+    setStatus('Could not delete this launch.','neg',4500);
+    return;
+  }
+  if(!confirm(`Remove “${title}” from the calendar? It keeps its ${summary}, and you can restore it from the ARCHIVED filter.`)) return;
+  await setLaunchArchived(launch,true);
 }
 
 async function deleteComment(id){
