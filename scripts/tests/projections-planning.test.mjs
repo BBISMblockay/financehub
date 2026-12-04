@@ -28,6 +28,58 @@ test('a month range covers every day, including a leap February', () => {
   assert.equal(L.monthRange('nonsense'), null);
 });
 
+test('a period is the same object whether it came from a month or two dates', () => {
+  const m = L.periodFor({ mode: 'month', month: '2026-12' });
+  assert.equal(m.from, '2026-12-01');
+  assert.equal(m.to, '2026-12-31');
+  assert.equal(m.label, 'December 2026');
+  const r = L.periodFor({ mode: 'range', from: '2026-10-01', to: '2026-12-31' });
+  assert.equal(r.from, '2026-10-01');
+  assert.equal(r.to, '2026-12-31');
+  assert.equal(r.clamped, false);
+  // Dates typed the wrong way round are a typo in one of two boxes, not an
+  // empty period: they read in the order the dates fall.
+  const back = L.periodFor({ mode: 'range', from: '2026-12-31', to: '2026-10-01' });
+  assert.equal(back.from, '2026-10-01');
+  assert.equal(back.to, '2026-12-31');
+  assert.equal(L.periodFor({ mode: 'range', from: '2026-10-01', to: '' }), null);
+  assert.equal(L.periodFor({ mode: 'month', month: 'nope' }), null);
+  // A single day is a period of one day, not nothing.
+  const one = L.periodFor({ mode: 'range', from: '2026-12-05', to: '2026-12-05' });
+  assert.equal(L.datesBetween(one.from, one.to).length, 1);
+});
+
+test('a range longer than the cap is cut and says so, never read whole', () => {
+  const p = L.periodFor({ mode: 'range', from: '2026-01-01', to: '2028-01-01' });
+  assert.equal(p.clamped, true);
+  assert.equal(L.datesBetween(p.from, p.to).length, L.MAX_PERIOD_DAYS);
+  assert.equal(p.from, '2026-01-01');
+  // The cap is the reason: the history behind a period is read day by day, so
+  // an unbounded range would page forever and the sheet would stay empty.
+  const edge = L.periodFor({ mode: 'range', from: '2026-01-01', to: L.addDays('2026-01-01', L.MAX_PERIOD_DAYS - 1) });
+  assert.equal(edge.clamped, false, 'exactly the cap is allowed');
+});
+
+test('months group the period they actually cover, part months included', () => {
+  const g = L.groupByMonth(L.datesBetween('2026-11-20', '2027-01-05'));
+  assert.deepEqual(g.map((m) => m.month), ['2026-11', '2026-12', '2027-01']);
+  assert.deepEqual(g.map((m) => m.dates.length), [11, 31, 5]);
+  assert.equal(g[0].label, 'November 2026');
+  assert.equal(g[0].dates[0], '2026-11-20');
+  assert.equal(g[2].dates.at(-1), '2027-01-05');
+  // Every day of the period lands in exactly one month.
+  const all = g.flatMap((m) => m.dates);
+  assert.deepEqual(all, L.datesBetween('2026-11-20', '2027-01-05'));
+  assert.deepEqual(L.groupByMonth([]), []);
+});
+
+test('the sheet opens on days for a month and on months for a long period', () => {
+  assert.equal(L.defaultGrain(L.datesBetween('2026-12-01', '2026-12-31')), 'day');
+  assert.equal(L.defaultGrain(L.datesBetween('2026-10-01', '2026-12-31')), 'month');
+  assert.equal(L.monthOf('2026-12-05'), '2026-12');
+  assert.equal(L.monthOf(''), '');
+});
+
 test('weekday alignment goes back 364 days, so the weekday is kept', () => {
   // 5 Dec 2026 is a Saturday.
   assert.equal(L.dayOfWeek('2026-12-05'), 6);
