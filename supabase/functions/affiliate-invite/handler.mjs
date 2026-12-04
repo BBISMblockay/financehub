@@ -38,6 +38,9 @@
 //                                                   have come due in each company's own timezone, and
 //                                                   switches their codes with them. Service key only
 //                                                   (the two-hourly run); every company in one walk.
+//                                                   Its first page also mails each rep whose code
+//                                                   paused, came back or ended since the last run
+//                                                   (status_notices; affiliate_claim_status_notices).
 //   deliver_code_notices { code_id? }           -> mails "your code is live" for each notice the database
 //                                                   owes; no session needed with a code_id, service key without
 //   list_shopify_codes { program_id, after?, q? } -> the store's EXISTING discount codes, read only, with
@@ -1084,6 +1087,96 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     return results;
   }
 
+  // "December 12, 2026" from a stored calendar day. A day has no timezone.
+  const longDay = (d) => {
+    const x = new Date(`${String(d).slice(0, 10)}T00:00:00Z`);
+    return Number.isNaN(x.getTime()) ? null
+      : x.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' });
+  };
+
+  /**
+   * "Your code is paused / back on / has ended" (Blake 2026-12-04: the few
+   * emails that matter, each pointing back at the portal).
+   *
+   * The audit found a rep was told nothing when their code stopped working,
+   * by a person or by a scheduled day. The database knows what each rep was
+   * last told (affiliates.status_notice_state) and hands over the ones whose
+   * status has moved on, marking them told in the same statement
+   * (affiliate_claim_status_notices), so two runs at once send one email.
+   *
+   * Sent from the two-hourly schedule run rather than at the press: a pause
+   * undone a minute later tells the rep nothing, and a scheduled day needs no
+   * second path. At most once, like "your code is live": a claim whose email
+   * could not go is logged as failed and not tried again -- the portal already
+   * shows the rep where they stand. Never throws for one rep.
+   */
+  async function deliverStatusNotices() {
+    const { data: due, error } = await service.rpc('affiliate_claim_status_notices', { p_limit: 50 });
+    if (error) throw new Error(error.message);
+    const brands = new Map();
+    const results = [];
+    for (const n of due || []) {
+      const company = n.company_entity_id;
+      // What there is to say. Coming back is news only to someone who was told
+      // they were paused; a rep who never had a code has no code to hear about.
+      const what = n.now_state === 'paused' ? 'paused' : n.now_state === 'terminated' ? 'ended'
+        : n.now_state === 'active' && n.was === 'paused' ? 'resumed' : null;
+      if (!what || n.has_code !== true) { results.push({ affiliate_id: n.affiliate_id, email: 'skipped', reason: 'nothing to tell' }); continue; }
+      try {
+        const { data: a } = await service.from('affiliates')
+          .select('id, program_id, display_name, contact_email, status, resume_on')
+          .eq('id', n.affiliate_id).eq('company_entity_id', company).maybeSingle();
+        // Moved again since the claim: they are not mailed where they briefly
+        // were. The mark goes back to what they were last really told, so the
+        // next run compares against that -- left as it is, a pause undone
+        // before this email would be followed by "your code is back on" to
+        // someone never told it was off.
+        if (!a || a.status !== n.now_state) {
+          if (a) {
+            const back = service.from('affiliates').update({ status_notice_state: n.was ?? null })
+              .eq('id', n.affiliate_id).eq('company_entity_id', company).eq('status_notice_state', n.now_state);
+            const { error: backErr } = await back;
+            if (backErr) console.error('[affiliate-invite] could not put a status notice back', backErr.message);
+          }
+          results.push({ affiliate_id: n.affiliate_id, email: 'skipped', reason: 'changed meanwhile' });
+          continue;
+        }
+        if (!brands.has(company)) {
+          const { data: co } = await service.from('entities').select('title').eq('id', company).maybeSingle();
+          brands.set(company, co?.title || 'Affiliate program');
+        }
+        const brand = brands.get(company);
+        const back = what === 'paused' && a.resume_on ? longDay(a.resume_on) : null;
+        const copy = {
+          paused: { heading: 'Your code is paused', subject: 'your code is paused',
+            line: `your ${escapeHtml(brand)} affiliate code is paused${back ? ` until <strong>${escapeHtml(back)}</strong>` : ' for now'}.`,
+            more: back ? 'It comes back on by itself that day.' : 'We will email you when it is back on.' },
+          resumed: { heading: 'Your code is back on', subject: 'your code is back on',
+            line: `your ${escapeHtml(brand)} affiliate code is back on.`, more: 'Share it, or your link, the same as before.' },
+          ended: { heading: 'Your code has ended', subject: 'your code has ended',
+            line: `your ${escapeHtml(brand)} affiliate code has ended.`, more: 'Anything you already earned is still yours.' },
+        }[what];
+        // The portal button goes only to the rep's own address (a mailed,
+        // bound link). An ended rep gets no new way in.
+        let portal = null;
+        if (what !== 'ended' && a.contact_email) {
+          try { portal = await mintMailed({ company, program: a.program_id, affiliateId: a.id, mailedTo: a.contact_email, days: PORTAL_LINK_DAYS }); }
+          catch (e) { console.error('[affiliate-invite] portal link for status mail', e?.message); }
+        }
+        const { html, text } = renderMail({ brand, eyebrow: 'Your code', heading: copy.heading,
+          paragraphs: [`Hi ${escapeHtml(a.display_name)}, ${copy.line}`, copy.more],
+          ctas: portal ? [{ url: portal.url, label: 'Open my portal' }] : [] });
+        const mail = await sendAffiliateMail({ service, resendKey, fetchImpl }, { companyId: company, programId: a.program_id, affiliateId: a.id,
+          kind: 'code_status', to: a.contact_email, subject: `${brand}: ${copy.subject}`, html, text, triggeredBy: null });
+        results.push({ affiliate_id: a.id, what, email: mail?.status ?? 'skipped', reason: mail?.reason ?? null });
+      } catch (e) {
+        console.error('[affiliate-invite] status notice', n.affiliate_id, e?.message);
+        results.push({ affiliate_id: n.affiliate_id, email: 'failed', reason: 'failed' });
+      }
+    }
+    return results;
+  }
+
   async function createSeedCodes({ company = null, claimIds = null, actor = null }) {
     let q = service.from('affiliate_seed_claims')
       .select('id, company_entity_id, program_id, affiliate_id, product_title, product_path, code, discount_percent, multiple, goal_days, feed_item_id')
@@ -1633,7 +1726,17 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         catch { isService = false; }
       }
       if (!isService) return reply({ error: 'Unauthorized' }, 401);
-      try { return reply(await applyCodeSchedules({ after: peek.after })); }
+      try {
+        const out = await applyCodeSchedules({ after: peek.after });
+        // ...and tells each rep whose code just paused, came back or ended,
+        // by a day above or by a person since the last run. Once per run (the
+        // first page), after the days are applied so today's pause is in it.
+        let status_notices = null;
+        if (!peek.after) {
+          try { status_notices = await deliverStatusNotices(); } catch (e) { console.error('[affiliate-invite] status notices', e?.message); }
+        }
+        return reply({ ...out, status_notices });
+      }
       catch (err) { console.error('[affiliate-invite] code schedules', err?.message); return reply({ error: 'Could not apply schedules' }, 500); }
     }
     if (peek?.action === 'deliver_code_notices') {

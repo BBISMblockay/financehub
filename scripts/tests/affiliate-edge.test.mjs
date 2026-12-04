@@ -58,6 +58,13 @@
 //   AFFILIATE_EDGE_MUTATION=offersignup   a signup link (not yet joined) may answer an offer
 //   AFFILIATE_EDGE_MUTATION=previewwrite  a View-as-rep preview link may change the rep's portal
 //   AFFILIATE_EDGE_MUTATION=previewread   a View-as-rep preview link cannot read the rep's portal
+//   AFFILIATE_EDGE_MUTATION=nostatusmail  the two-hourly run never sends the code paused / back on / ended email
+//   AFFILIATE_EDGE_MUTATION=statusanyone  the status emails go out on a staff or stranger's call
+//   AFFILIATE_EDGE_MUTATION=statusnocode  a rep who never had a code is told their code is paused
+//   AFFILIATE_EDGE_MUTATION=statusstale   a rep who moved again since the claim is mailed where they briefly were
+//   AFFILIATE_EDGE_MUTATION=statusrejoin  a rep who was never told they were paused is told their code is back on
+//   AFFILIATE_EDGE_MUTATION=statusnoback  a pause undone before its email leaves the rep marked as told
+//   AFFILIATE_EDGE_MUTATION=endedportal   an ended rep is mailed a fresh portal link
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -130,6 +137,13 @@ async function load(fn, file) {
     photohidden: ['affiliate-portal', "if (error || !a || a.photo_hidden === true) return", 'if (error || !a) return'],
     previewwrite: ['affiliate-portal', "    if (preview && !PREVIEW_READS.has(action)) return reply({ error: 'This is a read-only preview.', code: 'read_only' }, 403);\n", ''],
     previewread: ['affiliate-portal', "    const portalLink = t.purpose === 'portal' || preview;", "    const portalLink = t.purpose === 'portal';"],
+    nostatusmail: ['affiliate-invite', "          try { status_notices = await deliverStatusNotices(); } catch (e) { console.error('[affiliate-invite] status notices', e?.message); }\n", ''],
+    statusanyone: ['affiliate-invite', "      if (!isService) return reply({ error: 'Unauthorized' }, 401);\n      try {\n        const out = await applyCodeSchedules", "      try {\n        const out = await applyCodeSchedules"],
+    statusnocode: ['affiliate-invite', "      if (!what || n.has_code !== true) {", "      if (!what) {"],
+    statusstale: ['affiliate-invite', "        if (!a || a.status !== n.now_state) {", "        if (!a) {"],
+    statusrejoin: ['affiliate-invite', "        : n.now_state === 'active' && n.was === 'paused' ? 'resumed' : null;", "        : n.now_state === 'active' ? 'resumed' : null;"],
+    statusnoback: ['affiliate-invite', "          if (a) {\n            const back = service.from('affiliates').update({ status_notice_state: n.was ?? null })", "          if (false) {\n            const back = service.from('affiliates').update({ status_notice_state: n.was ?? null })"],
+    endedportal: ['affiliate-invite', "        if (what !== 'ended' && a.contact_email) {", "        if (a.contact_email) {"],
     unboundmail: ['affiliate-invite', "            const sent = await mintMailed({ company, program: a.program_id, affiliateId: a.id, mailedTo: a.contact_email, days: PORTAL_LINK_DAYS });", "            const sent = await mint({ company, program: a.program_id, purpose: 'portal', affiliateId: a.id, days: PORTAL_LINK_DAYS, createdBy: actor });"],
   };
   const m = muts[MUT];
@@ -145,7 +159,7 @@ async function load(fn, file) {
   await writeFile(path, code.split(m[1]).join(m[2]));
   return import(pathToFileURL(join(tmp, file)).href);
 }
-if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread', 'nostatusmail', 'statusanyone', 'statusnocode', 'statusstale', 'statusrejoin', 'statusnoback', 'endedportal'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const { createPortalHandler, affiliateLink, PLATFORM_TERMS_VERSION } = await load('affiliate-portal', 'handler.mjs');
 const { createInviteHandler } = await load('affiliate-invite', 'handler.mjs');
@@ -1588,6 +1602,97 @@ await test('portal: the public apply page learns the brand and offer only for an
     assert.deepEqual(r.body, { open: false }, 'closed, paused and missing look the same');
   }
   assert.deepEqual((await ask(prog, { company_id: 'nope' })).body, { open: false });
+});
+
+await test('invite: the two-hourly run tells a rep their code is paused, back on or ended -- once, and only what is true', async () => {
+  const R = (n) => `3f000000-0000-4000-8000-0000000000d${n}`;
+  // What the database handed over (affiliate_claim_status_notices), and
+  // where each rep is by the time the email is written.
+  const claims = [
+    { affiliate_id: R(1), company_entity_id: CO, program_id: PROG, was: null, now_state: 'paused', has_code: true },
+    { affiliate_id: R(2), company_entity_id: CO, program_id: PROG, was: 'paused', now_state: 'active', has_code: true },
+    { affiliate_id: R(3), company_entity_id: CO, program_id: PROG, was: 'active', now_state: 'terminated', has_code: true },
+    { affiliate_id: R(4), company_entity_id: CO, program_id: PROG, was: null, now_state: 'paused', has_code: false },
+    { affiliate_id: R(5), company_entity_id: CO, program_id: PROG, was: null, now_state: 'paused', has_code: true },
+    { affiliate_id: R(6), company_entity_id: CO, program_id: PROG, was: 'terminated', now_state: 'active', has_code: true },
+    { affiliate_id: R(7), company_entity_id: CO, program_id: PROG, was: 'active', now_state: 'paused', has_code: true },
+  ];
+  const reps = {
+    [R(1)]: { status: 'paused', resume_on: '2026-12-12', display_name: 'Pat <b>' },
+    [R(2)]: { status: 'active', resume_on: null, display_name: 'Sam' },
+    [R(3)]: { status: 'terminated', resume_on: null, display_name: 'Kim' },
+    [R(4)]: { status: 'paused', resume_on: null, display_name: 'No Code' },
+    [R(5)]: { status: 'active', resume_on: null, display_name: 'Flipped Back' },   // resumed since the claim
+    [R(6)]: { status: 'active', resume_on: null, display_name: 'Rejoined' },
+    [R(7)]: { status: 'paused', resume_on: null, display_name: 'Open Ended' },
+  };
+  let handed = 0;
+  const svc = fakeService({
+    rpc: { ...noSuppression,
+      affiliate_claim_status_notices: () => { handed += 1; return { data: handed === 1 ? claims : [], error: null }; },
+      affiliate_portal_issue_mailed_token: { data: null, error: null },
+      silo_company_timezone: { data: 'America/Los_Angeles', error: null } },
+    tables: {
+      affiliates: ({ op, filters }) => {
+        if (op !== 'select') return null;
+        if (filters.__or) return [];   // the schedule walk: no days set
+        const r = reps[filters.id];
+        return r ? { id: filters.id, program_id: PROG, contact_email: `${filters.id.slice(-2)}@onfile.invalid`, ...r } : null;
+      },
+      entities: { title: 'Brand A' },
+    },
+  });
+  const mail = fakeResend();
+  const h = createInviteHandler({ service: svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl: mail.fetchImpl });
+  // Not a staff session, not a stranger: every company in one walk needs the service key.
+  const refused = await h(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer staff.jwt' }));
+  assert.equal(refused.status, 401);
+  assert.equal(mail.sent.length, 0);
+  assert.equal(handed, 0, 'nothing was claimed for a caller who may not send');
+
+  const out = await (await h(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.deepEqual(out.status_notices.map((x) => [x.affiliate_id, x.what ?? null, x.email]), [
+    [R(1), 'paused', 'sent'], [R(2), 'resumed', 'sent'], [R(3), 'ended', 'sent'],
+    [R(4), null, 'skipped'], [R(5), null, 'skipped'], [R(6), null, 'skipped'], [R(7), 'paused', 'sent'],
+  ]);
+  assert.equal(mail.sent.length, 4);
+  const [paused, resumed, ended, open] = mail.sent.map((m) => m.body);
+  assert.equal(paused.subject, 'Brand A: your code is paused');
+  assert.match(paused.html, /paused until <strong>December 12, 2026<\/strong>/);
+  assert.match(paused.html, /Hi Pat &lt;b&gt;/, 'the name is escaped');
+  assert.match(paused.html, /portal\.html\?t=/, 'it points back at the portal');
+  assert.deepEqual(paused.to, ['d1@onfile.invalid']);
+  assert.equal(resumed.subject, 'Brand A: your code is back on');
+  assert.match(resumed.html, /portal\.html\?t=/);
+  assert.equal(ended.subject, 'Brand A: your code has ended');
+  assert.ok(!/portal\.html\?t=/.test(ended.html), 'an ended rep is not handed a new way in');
+  assert.match(open.html, /paused for now/);
+  assert.match(open.html, /We will email you when it is back on/);
+  // Logged under its own kind, for the right rep.
+  const logged = svc.log.filter((l) => l.kind === 'table' && l.table === 'affiliate_notifications' && l.op === 'insert').map((l) => [l.payload.kind, l.payload.affiliate_id, l.payload.status]);
+  assert.deepEqual(logged, [['code_status', R(1), 'sent'], ['code_status', R(2), 'sent'], ['code_status', R(3), 'sent'], ['code_status', R(7), 'sent']]);
+  // The portal links are mailed (bound) ones, for the three who get one.
+  const minted = svc.log.filter((l) => l.kind === 'rpc' && l.name === 'affiliate_portal_issue_mailed_token').map((l) => l.args.p_affiliate_id);
+  assert.deepEqual(minted, [R(1), R(2), R(7)]);
+
+  // The rep who moved again is put back to what they were last really told,
+  // so the next run does not announce "back on" to someone never told "paused".
+  const putBack = svc.log.filter((l) => l.kind === 'table' && l.table === 'affiliates' && l.op === 'update');
+  assert.deepEqual(putBack.map((l) => [l.filters.id, l.filters.status_notice_state, l.payload]), [[R(5), 'paused', { status_notice_state: null }]]);
+
+  // A later page of the same run does not claim again; the next run finds nothing.
+  const page2 = await (await h(post({ action: 'apply_code_schedules', after: R(1) }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.equal(page2.status_notices, null);
+  const next = await (await h(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.deepEqual(next.status_notices, []);
+  assert.equal(mail.sent.length, 4);
+
+  // A claim that cannot be read does not fail the schedule run.
+  const broken = fakeService({ rpc: { affiliate_claim_status_notices: { data: null, error: { message: 'boom' } } }, tables: { affiliates: () => [] } });
+  const hb = createInviteHandler({ service: broken, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl: mail.fetchImpl });
+  const res = await hb(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer svc-key' }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { results: [], next: null, status_notices: null });
 });
 
 console.log(`\naffiliate-edge: ${passed} passed`);
