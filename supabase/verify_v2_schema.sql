@@ -8131,6 +8131,33 @@ select 'Integration bootstrap queue' as check_name,
      and i.indisunique
      and c.relname = 'integration_bootstrap_jobs_open_uniq')
   then 'CRITICAL: the one-open-job-per-connection index is gone -- a double-click queues two 60-day imports'
+ -- 20261204143000. Without the column the page silently loses every progress
+ -- bar; without the generalised reservation every provider but Meta is back
+ -- to waiting for the quarter-hour cron, which is what this fixed.
+ when not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'integration_bootstrap_jobs'
+                    and column_name = 'progress')
+  then 'MISSING: run 20261204143000_bootstrap_progress_and_any_provider_dispatch.sql -- first-connect progress bars have no column to read'
+ when to_regprocedure('public.reserve_bootstrap_dispatch(uuid)') is null
+  then 'MISSING: reserve_bootstrap_dispatch(uuid) -- a connect cannot start its own first import'
+ -- Each provider's own connection table has to appear in the body, or that
+ -- provider cannot reserve a dispatch and is back to waiting for the cron.
+ -- (Testing for the Meta literal instead would not work: Meta's own
+ -- ad_sync_leases clause names it, and legitimately.)
+ when pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'shopify_connections'
+   or pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'klaviyo_connections'
+   or pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'redo_connections'
+   or pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'ad_platform_connections'
+  then 'DEGRADED: reserve_bootstrap_dispatch() no longer covers every provider -- the ones it dropped wait for the */15 cron (an Amazon connect waited 2h14m on 2026-12-04)'
+ when pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'interval ''2 minutes'''
+  then 'CRITICAL: the dispatch throttle is gone -- two tabs, or a retried request, each spend a GitHub Actions runner'
+ when pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'sync_enabled = true'
+  then 'CRITICAL: a dispatch no longer requires the connection to be live and sync-enabled -- a runner is spent on a job the drainer cancels on sight'
+ when has_function_privilege('authenticated',
+        to_regprocedure('public.reserve_bootstrap_dispatch(uuid)'), 'EXECUTE')
+   or has_function_privilege('anon',
+        to_regprocedure('public.reserve_bootstrap_dispatch(uuid)'), 'EXECUTE')
+  then 'CRITICAL: reserve_bootstrap_dispatch() is callable from the browser -- anyone signed in could spend GitHub Actions runners'
  else 'ok' end as status;
 
 -- ── Scheduled report CSV email (20261013180000) ───────────────────────

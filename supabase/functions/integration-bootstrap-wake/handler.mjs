@@ -1,6 +1,20 @@
 // Wake the existing durable worker, never run a long import inside an Edge request.
-// Caller RLS + admin gate authorizes one existing Meta job; no caller-selected
-// repository, ref, workflow or credential crosses this boundary.
+// Caller RLS + admin gate authorizes ONE existing queued job of the caller's own
+// company; no caller-selected repository, ref, workflow or credential crosses
+// this boundary.
+//
+// EVERY PROVIDER, NOT JUST META (2026-12-04). This endpoint was written for
+// the Meta immediate import and refused anything else by name, so a company
+// that connected Amazon Ads -- or Shopify, or Klaviyo -- had its queued first
+// sync wait for the */15 schedule, which on this repo arrives late and in
+// bursts. The authorization is identical for every integration (the caller
+// must be able to SEE the job through RLS, and be an admin), and what the
+// dispatch is allowed to do is decided in the database by
+// reserve_bootstrap_dispatch(): it refuses a job that is not pending, one
+// dispatched in the last two minutes, and one whose connection is missing,
+// inactive or has its sync switched off -- per integration, against that
+// integration's own connection table. So the only thing removed here is the
+// integration name check; nothing is widened.
 const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info' };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers });
@@ -23,15 +37,17 @@ export function createHandler({ service, userClientFor, dispatch, log = () => {}
     if (error || !job) return json({ error: 'Job unavailable in this workspace' }, 404);
     const { data: admin, error: adminError } = await user.rpc('is_admin_user');
     if (adminError || admin !== true) return json({ error: 'Admin required' }, 403);
-    if (job.integration !== 'meta_ads') return json({ error: 'Only Meta initial imports are supported' }, 400);
-    if (job.status !== 'pending') return json({ requested: false, status: job.status });
+    if (job.status !== 'pending') return json({ requested: false, status: job.status, integration: job.integration });
     if (!dispatch) return json({ requested: false, fallback: true, error: 'Immediate import worker is not configured; import remains queued' }, 503);
     const { data: reserved, error: reserveError } = await service.rpc('reserve_bootstrap_dispatch', { p_job_id: job.id });
     if (reserveError) return json({ requested: false, fallback: true, error: 'Could not reserve import dispatch; import remains queued' }, 503);
-    if (!reserved) return json({ requested: false, status: 'already_requested_or_inactive' });
+    // Not an error: the reservation refuses a second dispatch inside two
+    // minutes, and a connection that is switched off or gone. The page says
+    // the import stays queued, which is true in every one of those cases.
+    if (!reserved) return json({ requested: false, status: 'already_requested_or_inactive', integration: job.integration });
     try {
       await dispatch(job.id);
-      return json({ requested: true, status: 'dispatch_requested' }, 202);
+      return json({ requested: true, status: 'dispatch_requested', integration: job.integration }, 202);
     } catch (err) {
       log('Bootstrap dispatch failed', String(err?.message || err));
       return json({ requested: false, fallback: true, error: 'Could not start worker immediately; import remains queued for automatic retry' }, 503);

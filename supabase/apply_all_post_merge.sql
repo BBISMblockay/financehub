@@ -20196,6 +20196,15 @@ $c$select (select count(*) from v_po_header_summary
 \i migrations/20261204010000_affiliate_code_shops.sql
 \i migrations/20261204050000_affiliate_code_shops_same_company.sql
 \i migrations/20261204060000_affiliate_codes_stores_checked_at.sql
+-- 20261204143000: a connect starts its first import NOW, for every provider,
+-- and the queue row carries live progress so the page can draw a real bar.
+-- reserve_bootstrap_dispatch() used to name meta_ads in SQL, so every other
+-- integration waited for the */15 cron (measured: an Amazon Ads connect
+-- waited 2h14m); it now checks the job's own integration against that
+-- integration's own connection table, on the same terms Meta always had.
+-- REQUIRES 20261013060000 (the queue) and 20261113220322 (the dispatch
+-- reservation and ad_sync_leases).
+\i migrations/20261204143000_bootstrap_progress_and_any_provider_dispatch.sql
 
 -- 20261204090000: the 2026-12-04 affiliate money audit. An automatic payout
 -- can be recorded as paid; auto-pay settings are held to the money gate; an
