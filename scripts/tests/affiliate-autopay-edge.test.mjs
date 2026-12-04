@@ -15,8 +15,10 @@ import { runAffiliateAutopay } from '../affiliate-autopay.mjs';
 
 const keys = await generateKeyPair('RS256');
 const audience = 'https://synthetic.supabase.co/functions/v1/affiliate-payouts-scheduled';
+// What GitHub actually mints for this job: it names the `sync` environment, so
+// the subject is the environment form, not the ref form.
 const claims = {
-  sub: 'repo:BBISMblockay/financehub:ref:refs/heads/main',
+  sub: 'repo:BBISMblockay/financehub:environment:sync', environment: 'sync',
   repository: 'BBISMblockay/financehub', repository_id: '1110494889', repository_owner_id: '227868936',
   ref: 'refs/heads/main', ref_type: 'branch',
   workflow_ref: 'BBISMblockay/financehub/.github/workflows/affiliate-autopay.yml@refs/heads/main',
@@ -34,10 +36,21 @@ const token = await signed();
 test('only this repository, this branch and this workflow may spend a company\'s PayPal balance', async () => {
   await verifySchedulerIdentity(token, audience, keys.publicKey);
   await verifySchedulerIdentity(await signed({ event_name: 'workflow_dispatch' }), audience, keys.publicKey);
+  // And still accepted if the job ever stops naming an environment.
+  await verifySchedulerIdentity(
+    await signed({ sub: 'repo:BBISMblockay/financehub:ref:refs/heads/main', environment: undefined }),
+    audience, keys.publicKey,
+  );
   assert.deepEqual(WORKFLOWS, ['BBISMblockay/financehub/.github/workflows/affiliate-autopay.yml@refs/heads/main']);
   for (const change of [
     { repository: 'fork/financehub' }, { repository_id: '111' }, { repository_owner_id: '222' },
     { sub: 'repo:BBISMblockay/financehub:pull_request' }, { ref: 'refs/heads/feature' }, { ref_type: 'tag' },
+    // Another environment of this same repository is not this job.
+    { sub: 'repo:BBISMblockay/financehub:environment:other', environment: 'other' },
+    { sub: 'repo:fork/financehub:environment:sync' },
+    // A subject that does not agree with the environment claim beside it.
+    { environment: 'other' },
+    { sub: 'repo:BBISMblockay/financehub:ref:refs/heads/main', environment: 'other' },
     // Any OTHER workflow on main is refused, including the ones that are
     // allowed to touch money elsewhere.
     { workflow_ref: 'BBISMblockay/financehub/.github/workflows/plaid-sync.yml@refs/heads/main' },
