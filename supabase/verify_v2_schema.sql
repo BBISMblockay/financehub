@@ -12152,6 +12152,33 @@ select 'Onboarding pilot storage' as check_name,
   then 'BROKEN: onboarding_sessions is missing the company stamp trigger (attach_stamp_company_entity_id_triggers)'
  else 'ok' end as status;
 
+-- =============================================================================
+-- Guided setup for a NEW workspace (20261204013000)
+-- The conversation at /v2/onboarding.html opens on entities.meta.onboarding_chat.
+-- Nothing wrote that key until this file, which is why the first signup after
+-- the pilot shipped never saw it. These checks are about the STAMP existing, not
+-- about any one company's answer.
+-- =============================================================================
+select 'Guided setup for new workspaces' as check_name,
+  case
+    when to_regclass('public.onboarding_chat_defaults') is null
+      then 'BROKEN - onboarding_chat_defaults is missing; apply 20261204013000'
+    when not exists (select 1 from public.onboarding_chat_defaults where id)
+      then 'BROKEN - the defaults row is missing, so a new workspace is stamped by nothing'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'trg_onboarding_chat_for_new_company'
+                        and tgrelid = to_regclass('public.entities'))
+      then 'BROKEN - a new workspace is created with no onboarding_chat flag, so its owner never gets the guided setup'
+    when not (select prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.proname = 'onboarding_chat_for_new_company')
+      then 'BROKEN - onboarding_chat_for_new_company() is not SECURITY DEFINER, so it cannot read its own defaults row and every new workspace is born off'
+    when pg_get_functiondef(to_regprocedure('public.onboarding_chat_for_new_company()'))
+           !~ 'onboarding_chat'
+      then 'BROKEN - the stamp no longer names onboarding_chat'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'select')
+                     or has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'update'))
+      then 'BROKEN - a browser role can read or write the guided-setup default'
 -- Importing reps a brand already runs, with the codes those reps already use
 -- (20261203030000). The risk this check exists for is a code that is EARNING
 -- TODAY: SILO adopts it by Shopify's own discount id and must never recreate,

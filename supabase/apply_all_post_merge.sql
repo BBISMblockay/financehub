@@ -20122,6 +20122,11 @@ $c$select (select count(*) from v_po_header_summary
 -- which is the developer API's surface (the definer functions that use it do
 -- not need the caller to hold it).
 \i migrations/20261203020000_po_email_clean_cc_not_integration_surface.sql
+-- 20261204013000: a NEW workspace is born with the guided setup conversation
+-- switched on (entities.meta.onboarding_chat, stamped by a BEFORE INSERT
+-- trigger on entities when onboarding_chat_defaults says so). Companies that
+-- already exist are untouched; opting one in stays a one-row update.
+\i migrations/20261204013000_onboarding_chat_for_new_companies.sql
 -- 20261202230000: pausing an affiliate turns their Shopify code off too, and
 -- resuming puts it back with the window SILO holds; these two columns are how
 -- "off because paused" is told apart from "off because ended".

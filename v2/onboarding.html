@@ -1498,6 +1498,15 @@
     .select('role').eq('entity_id', _co.id).eq('user_id', uid).maybeSingle()));
   const gate = S.isEligible({ entity, membershipRole: membership.ok ? (membership.value?.role || '') : '' });
   if (!gate.eligible) {
+    /* A founder sent here straight from signup (?welcome=1) must not land on a
+       card explaining that they were sent to the wrong page. company-onboarding
+       only routes here when the flag reads true, so this is the race: the flag
+       was turned off, or the read failed, between signup and this page. Send
+       them to the checklist, which is what that signup used to open. */
+    if (new URLSearchParams(location.search).get('welcome')) {
+      location.replace('/v2/setup-checklist.html?welcome=1');
+      return;
+    }
     el('gateBody').textContent = {
       flag_off: 'Guided setup is not switched on for this workspace. The Setup page shows what this workspace still needs.',
       flag_unknown: 'SILO could not check whether guided setup is available here, so it is staying off. The Setup page still works.',
