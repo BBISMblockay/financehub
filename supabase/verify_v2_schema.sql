@@ -12179,6 +12179,8 @@ select 'Guided setup for new workspaces' as check_name,
                   where has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'select')
                      or has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'update'))
       then 'BROKEN - a browser role can read or write the guided-setup default'
+ else 'ok' end as status;
+
 -- Importing reps a brand already runs, with the codes those reps already use
 -- (20261203030000). The risk this check exists for is a code that is EARNING
 -- TODAY: SILO adopts it by Shopify's own discount id and must never recreate,
