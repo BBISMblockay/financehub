@@ -404,6 +404,7 @@
       </div>
       <div class="pr-btn-row">
         <button id="markPaidBtn" class="btn btn-soft" type="button">Mark paid</button>
+        <button id="markUnpaidBtn" class="btn btn-danger-outline" type="button" hidden>Mark unpaid</button>
       </div>
       <div class="pr-btn-row">
         <button id="saveDrawerBtn" class="btn btn-primary" type="button">Save changes</button>
@@ -750,6 +751,7 @@
       drawerActivity: document.getElementById("drawerActivity"),
 
       markPaidBtn: document.getElementById("markPaidBtn"),
+      markUnpaidBtn: document.getElementById("markUnpaidBtn"),
       saveDrawerBtn: document.getElementById("saveDrawerBtn"),
 
       notifyRequesterRow: document.getElementById("notifyRequesterRow"),
@@ -865,6 +867,7 @@
     // completed must sit in a terminal status, and a terminal status means completed.
     // Rows saved before 2026-10-30 could be completed while still status "new".
     const TERMINAL_STATUSES = ["paid", "rejected", "cancelled"];
+    const OPEN_STATUSES = ["new", "in_review", "needs_info", "approved", "processing"];
 
     function isTerminalStatus(status) {
       return TERMINAL_STATUSES.includes(status);
@@ -1403,6 +1406,14 @@
       } finally {
         btnEl.disabled = !inputEl.files?.length;
       }
+    }
+
+    // A paid request offers the way back out; an unpaid one offers the way in.
+    // Both run through the same RLS gate, so whoever can mark paid can undo it.
+    function renderPaidActions(row) {
+      const isPaid = row?.workflow_status === "paid";
+      els.markPaidBtn.hidden = isPaid;
+      els.markUnpaidBtn.hidden = !isPaid;
     }
 
     function renderNotifyRequesterRow(row) {
@@ -2580,7 +2591,7 @@
     }
 
     function requestBusy() {
-      return els.saveDrawerBtn.disabled || els.markPaidBtn.disabled || documentOperationCount > 0;
+      return els.saveDrawerBtn.disabled || els.markPaidBtn.disabled || els.markUnpaidBtn.disabled || documentOperationCount > 0;
     }
 
     function canLeaveRequest() {
@@ -2685,6 +2696,7 @@
       renderDrawerSnapshot(row);
       renderDrawerActivity(row);
       renderNotifyRequesterRow(row);
+      renderPaidActions(row);
       renderForwardMelioRow(row);
 
       setActiveTab("requests");
@@ -2720,20 +2732,129 @@
       return true;
     }
 
-    async function updatePaymentRequestOrThrow(id, payload) {
-      const { data, error } = await supabaseClient
+    // `expect` makes the write conditional on the row still looking the way the
+    // drawer last saw it: PostgREST applies the extra filter, so a row another
+    // tab has moved on is not overwritten -- it simply matches nothing, and the
+    // caller is told the row changed rather than being told the write worked.
+    async function updatePaymentRequestOrThrow(id, payload, { expect = null } = {}) {
+      let query = supabaseClient
         .from("payment_requests")
         .update(payload)
-        .eq("id", id)
-        .select("id")
-        .maybeSingle();
+        .eq("id", id);
+
+      Object.entries(expect || {}).forEach(([column, value]) => { query = query.eq(column, value); });
+
+      const { data, error } = await query.select("id").maybeSingle();
 
       if (error) throw error;
       if (!data?.id) {
+        if (expect) {
+          throw new Error("This request changed in another tab or by someone else since you opened it. Nothing was written -- reopen it and look again.");
+        }
         throw new Error("No row was updated. This usually means RLS/auth blocked the update or the request id does not match the base payment_requests row.");
       }
 
       return data;
+    }
+
+    function statusText(status) {
+      return String(status || "").replace(/_/g, " ") || "open";
+    }
+
+    // Where the request stood before it was marked paid, read from its own trail.
+    // A terminal status cannot stand on an open request (the database enforces
+    // that too), so anything else falls back to approved.
+    function priorStatusBeforePaid(requestId) {
+      const entry = (state.activityRows || [])
+        .filter(a => a.payment_request_id === requestId
+          && a.activity_type === "status_changed"
+          && a.field_name === "workflow_status"
+          && a.new_value === "paid")
+        .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))[0];
+      const prior = String(entry?.old_value || "").trim();
+      return OPEN_STATUSES.includes(prior) ? prior : "approved";
+    }
+
+    async function markUnpaid() {
+      if (!state.currentRow) return;
+      if (requestBusy()) { showToast("Wait for the current action to finish."); return; }
+
+      const row = { ...state.currentRow };
+      const priorStatus = priorStatusBeforePaid(row.id);
+      const label = `${row.effective_vendor_name || "this request"} ${formatMoney(row.amount_due)}`;
+      if (!window.confirm(`Mark ${label} as not paid? It goes back to ${statusText(priorStatus)}, the completion date is cleared, and the requester can be notified again when it is really paid.`)) return;
+
+      els.markUnpaidBtn.disabled = true;
+      els.markPaidBtn.disabled = true;
+      els.saveDrawerBtn.disabled = true;
+
+      try {
+        const payload = {
+          workflow_status: priorStatus,
+          completed: false,
+          date_completed: null,
+          // Cleared so the "has been paid" email fires again on a real payment.
+          paid_notification_sent_at: null,
+          paid_notification_sent_by: null,
+          updated_by: state.currentUser?.id || null
+        };
+
+        // Only while the row is STILL the one this drawer read. The status
+        // alone is not enough: a second tab can mark the request unpaid and
+        // paid again, leaving it "paid" while the payment being reversed is a
+        // DIFFERENT one. updated_at is stamped by a trigger on every write, so
+        // it is the row version -- the pair rejects that interleaving too. A
+        // row with no updated_at falls back to the status alone rather than
+        // never matching.
+        const expect = row.updated_at
+          ? { workflow_status: "paid", updated_at: row.updated_at }
+          : { workflow_status: "paid" };
+        await updatePaymentRequestOrThrow(row.id, payload, { expect });
+
+        state.rows = state.rows.map(r => r.id === row.id ? { ...r, ...payload } : r);
+        refreshAll();
+
+        // The row is already reverted, so a failed trail entry must not read as
+        // a failed revert: it is reported for what it is, and the revert stands.
+        let trailWritten = true;
+        try {
+          await logActivity({
+            requestId: row.id,
+            activityType: "status_changed",
+            fieldName: "workflow_status",
+            oldValue: row.workflow_status || "paid",
+            newValue: priorStatus,
+            message: `Marked not paid: status returned to ${statusText(priorStatus)}.`
+          });
+
+          if (row.completed) {
+            await logActivity({
+              requestId: row.id,
+              activityType: "completed_changed",
+              fieldName: "completed",
+              oldValue: "Completed",
+              newValue: "Open",
+              message: "Request marked not paid and reopened."
+            });
+          }
+        } catch (activityErr) {
+          console.error("Failed to log the mark-unpaid activity", activityErr);
+          trailWritten = false;
+        }
+
+        await loadData();
+        await openDrawer(row.id, { force: true });
+        showToast(trailWritten
+          ? "Request marked not paid."
+          : "Request marked not paid, but the activity entry could not be written.", !trailWritten);
+      } catch (err) {
+        console.error(err);
+        showToast(`Mark unpaid failed: ${err.message || "Unknown error"}`, true);
+      } finally {
+        els.markUnpaidBtn.disabled = false;
+        els.markPaidBtn.disabled = false;
+        els.saveDrawerBtn.disabled = false;
+      }
     }
 
     async function saveRow({ markPaid = false } = {}) {
@@ -2742,6 +2863,7 @@
 
       els.saveDrawerBtn.disabled = true;
       els.markPaidBtn.disabled = true;
+      els.markUnpaidBtn.disabled = true;
 
       try {
         const oldRow = { ...state.currentRow };
@@ -2921,6 +3043,7 @@
       } finally {
         els.saveDrawerBtn.disabled = false;
         els.markPaidBtn.disabled = false;
+        els.markUnpaidBtn.disabled = false;
       }
     }
 
@@ -3065,6 +3188,7 @@
 
       els.saveDrawerBtn.addEventListener("click", () => saveRow());
       els.markPaidBtn.addEventListener("click", () => saveRow({ markPaid: true }));
+      els.markUnpaidBtn.addEventListener("click", () => markUnpaid());
       els.openFileBtn.addEventListener("click", async () => {
         if (!state.currentRow?.id) return;
         const { submitted } = splitRequestFiles(filesForRequest(state.currentRow));
