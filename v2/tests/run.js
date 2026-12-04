@@ -6,6 +6,15 @@
  *   node v2/tests/run.js --unit     unit only — needs nothing installed
  *   node v2/tests/run.js --browser  browser only
  *   node v2/tests/run.js slicers    any suite whose filename matches
+ *   node v2/tests/run.js --shard 2/5   every 5th suite, offset 2
+ *
+ * --shard exists because the browser suites run serially and there are now
+ * ninety of them: one runner takes over twenty minutes, which is long enough
+ * that the answer arrives after the next commit. The split is round-robin over
+ * the sorted list rather than contiguous blocks, so the handful of slow suites
+ * (affiliate-studio, onboarding-pilot, transactions-filters) land on different
+ * shards instead of stacking on the first one. Every suite is still run by
+ * exactly one shard: shard N/M takes the suites whose index mod M is N - 1.
  *
  * Each suite is a standalone script that exits non-zero on failure, and the
  * runner spawns them as separate processes. That is deliberate: a browser
@@ -22,7 +31,26 @@ const HERE = __dirname;
 const args = process.argv.slice(2);
 const wantUnit = !args.includes('--browser');
 const wantBrowser = !args.includes('--unit');
-const filters = args.filter((a) => !a.startsWith('--'));
+const shardArg = (() => {
+  const i = args.indexOf('--shard');
+  if (i === -1) return null;
+  const raw = args[i + 1] || '';
+  const m = /^(\d+)\/(\d+)$/.exec(raw);
+  if (!m) {
+    console.error(`--shard wants N/M (for example --shard 2/5), not "${raw}".`);
+    process.exit(2);
+  }
+  const index = Number(m[1]);
+  const total = Number(m[2]);
+  if (total < 1 || index < 1 || index > total) {
+    console.error(`--shard ${raw} is out of range: N must be 1..M and M at least 1.`);
+    process.exit(2);
+  }
+  return { index, total, raw };
+})();
+const filters = args
+  .filter((a) => !a.startsWith('--'))
+  .filter((a) => !(shardArg && a === shardArg.raw));
 
 const list = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
   .filter((f) => f.endsWith('.test.js'))
@@ -40,6 +68,23 @@ const suites = []
 if (!suites.length) {
   console.error('No suites matched.' + (filters.length ? ` Filters: ${filters.join(', ')}` : ''));
   process.exit(1);
+}
+
+if (shardArg) {
+  // Round-robin, applied AFTER the filters so that a shard of a filtered run
+  // is still a share of what was asked for and not of the whole directory.
+  const mine = suites.filter((_, i) => (i % shardArg.total) === (shardArg.index - 1));
+  console.log(`Shard ${shardArg.index} of ${shardArg.total}: ${mine.length} of ${suites.length} suite(s).`);
+  // An empty shard is not a failure -- it means M is larger than the number of
+  // suites, which is a shard count to lower, not a broken run. "No suites
+  // matched" above stays a failure, because that is a filter that found
+  // nothing and would otherwise report green having run nothing.
+  suites.length = 0;
+  suites.push(...mine);
+  if (!suites.length) {
+    console.log('Nothing for this shard.');
+    process.exit(0);
+  }
 }
 
 const playwrightAvailable = (() => {
