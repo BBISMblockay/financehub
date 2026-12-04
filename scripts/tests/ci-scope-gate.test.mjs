@@ -84,6 +84,27 @@ test('every scope-gated job fails safe when the Scope job does not succeed', () 
   }
 });
 
+test('a job that reads no scope output does not wait for the Scope job', () => {
+  // `needs: scope` on an ungated job costs it a second trip through the runner
+  // queue for nothing. Measured on main 2026-12-04 (run 47289082940): the
+  // Scope job sat queued for thirteen minutes behind several merges, and the
+  // five Browser shards -- which read no scope output -- sat behind it.
+  for (const file of FILES) {
+    const source = read(file);
+    for (const [name, text] of jobs(source)) {
+      if (name === 'scope') continue;
+      if (!/^ {4}needs: scope$/m.test(text)) continue;
+      assert.match(
+        gatedIf(text) || '',
+        /needs\.scope\.outputs\./,
+        `${file}: job ${name} declares \`needs: scope\` but its \`if\` reads no `
+        + 'scope output, so the wait buys it nothing. Drop the dependency, or '
+        + 'gate the job on an area.',
+      );
+    }
+  }
+});
+
 test('every scope output a gate reads is declared and written by the Scope job', () => {
   for (const file of FILES) {
     const source = read(file);
