@@ -185,7 +185,7 @@ async function deletionRefusedThenDone(page, { label, tab, click, table, id, sta
     R.eq(await page.textContent('#monthTitle'), monthNow, 'opens on this month');
     R.test('the month line counts this month only', async () => {});
     R.has(await page.textContent('#calMeta'), '2 LAUNCHES', 'two of the three launches are in this month');
-    R.has(await page.textContent('#calMeta'), '1 INITIATIVES', 'and its one initiative');
+    R.has(await page.textContent('#calMeta'), '1 INITIATIVE THIS MONTH', 'and its one initiative, singular');
     R.eq(await page.$eval('[data-kpi="count"]', (e) => e.textContent), '3', 'the KPI counts every launch, filtered');
 
     // ── 2: the grid ──────────────────────────────────────────────────────
