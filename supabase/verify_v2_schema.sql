@@ -12522,6 +12522,43 @@ select 'Affiliate audit fixes' as check_name,
     else 'ok'
   end as status;
 
+-- 20261204190000: the few affiliate notifications that matter -- four manager
+-- bells and the rep's "your code is paused / back on / has ended" email.
+select 'Affiliate key notifications' as check_name,
+  case
+    when to_regprocedure('public.affiliate_bell_users(uuid, uuid)') is null
+      or to_regprocedure('public.affiliate_bell(uuid, uuid, text, text, text, uuid, text, text)') is null
+      or to_regprocedure('public.affiliate_claim_status_notices(integer)') is null
+      or not exists (select 1 from pg_attribute
+           where attrelid = to_regclass('public.affiliates')
+             and attname = 'status_notice_state' and not attisdropped)
+      then 'MISSING — run 20261204190000_affiliate_key_notifications.sql'
+    when (select count(*) from pg_trigger
+           where tgenabled <> 'D' and not tgisinternal
+             and (tgname, tgrelid) in (
+               ('zz_bell_affiliate_joined', to_regclass('public.affiliates')),
+               ('zz_bell_affiliate_own_order', to_regclass('public.affiliate_attributions')),
+               ('zz_bell_affiliate_autopay', to_regclass('public.affiliate_autopay_runs')),
+               ('zz_bell_affiliate_payout_send', to_regclass('public.affiliate_payout_sends')))) <> 4
+      then 'BROKEN — a manager bell trigger is missing or disabled, so program managers are not told'
+    when position('code_status' in coalesce((select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = to_regclass('public.affiliate_notifications')
+             and conname = 'affiliate_notifications_kind_check'), '')) = 0
+      then 'BROKEN — the code_status email cannot be logged, so affiliate-invite records nothing for it'
+    when exists (select 1 from unnest(array[
+             'public.affiliate_bell_users(uuid, uuid)',
+             'public.affiliate_bell(uuid, uuid, text, text, text, uuid, text, text)',
+             'public.affiliate_claim_status_notices(integer)',
+             'public.tg_bell_affiliate_joined()', 'public.tg_bell_affiliate_own_order()',
+             'public.tg_bell_affiliate_autopay()', 'public.tg_bell_affiliate_payout_send()']) f
+           where has_function_privilege('anon', f, 'execute')
+              or has_function_privilege('authenticated', f, 'execute'))
+      then 'CRITICAL: a browser can call an affiliate bell function, or claim the rep status emails so they are never sent'
+    when position('program_id is null or' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_bell_users(uuid, uuid)')), '')) = 0
+      then 'CRITICAL: a manager given one program is told about every program'
+    else 'ok' end as status;
+
 -- Pay on links (20261204040000). An affiliate is credited for an order their
 -- LINK drove with no code on it, when the program turns it on. The risks this
 -- check exists for: the setting missing while the resolver reads it (every

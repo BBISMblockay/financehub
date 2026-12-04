@@ -20228,6 +20228,13 @@ $c$select (select count(*) from v_po_header_summary
 -- costs code commissions. REQUIRES 20261204040000.
 \i migrations/20261204170000_affiliate_link_credit_speed.sql
 
+-- 20261204190000: the few affiliate notifications that matter. Four manager
+-- bells (a rep joined, an order held as the rep's own, the Friday run, a
+-- payment that did not arrive), each to the people who manage that program,
+-- and what affiliate-invite needs for the rep's "your code is paused / back
+-- on / has ended" email. REQUIRES 20261201230000 (the bell).
+\i migrations/20261204190000_affiliate_key_notifications.sql
+
 -- 20261204214500 + 20261204215000: the long-range SILO reports. Three daily
 -- rollups (sales by location/day, orders by store/channel/day, product titles
 -- by day) and the seven reports moved onto them, tie-outs regenerated. The

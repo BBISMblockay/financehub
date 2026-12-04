@@ -47,6 +47,9 @@ async function main() {
       }
       if (r.status === 'failed') trouble.push(`${r.affiliate || r.affiliate_id}: ${r.reason || 'failed'}`);
     }
+    // The first page also mails each rep whose code paused, came back or
+    // ended since the last run (status_notices).
+    for (const n of body.status_notices || []) tally[`mail_${n.email}`] = (tally[`mail_${n.email}`] || 0) + 1;
     if (!body.next) break;
     after = body.next;
   }
