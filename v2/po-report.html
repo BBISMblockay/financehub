@@ -2281,9 +2281,18 @@
     async function boot(){
       // Unconditional -- see po-builder.html's boot for why the flag and the
       // REDIRECT_TO fallback are gone.
-      const { data, error } = await sb.auth.getSession();
-      if(error) throw error;
-      if(!data?.session) return void (window.__SILO_CONFIG__?.gotoLogin?.() ?? (window.location.href='/pages/login.html'));
+      // An error here is NOT a page error: it means the session could not be
+      // read (auth storage blocked, recovery failed), and an unprovable
+      // session is not a signed-in one. Throwing sent it to boot's outer
+      // catch, which only alert()s and leaves the whole empty report standing.
+      try {
+        const { data } = await sb.auth.getSession();
+        if(!data?.session) return void (window.__SILO_CONFIG__?.gotoLogin?.() ?? (window.location.href='/pages/login.html'));
+      } catch (authError) {
+        console.error(authError);
+        window.__SILO_CONFIG__?.gotoLogin?.() ?? (window.location.href='/pages/login.html');
+        return;
+      }
 
       // Deep link: ?arrivalFrom=&arrivalTo= seed the existing arrival
       // date-range inputs (matchesDateRange reads el.arrivalFrom/arrivalTo

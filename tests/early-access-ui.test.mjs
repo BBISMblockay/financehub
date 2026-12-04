@@ -34,7 +34,7 @@ test('home and shared config retain their explicit baselines', () => {
     // Deliberately changed 2026-12-04: loginUrl()/gotoLogin(), so a signed-out
     // visitor is sent to login carrying the page they asked for. 32 pages
     // redirected to a bare /pages/login.html and lost the deep link.
-    'pages/config.js': 'a878b7e2a2806e3cb2bdcc27f12aac692ce23c171d1b9b30d73110221731c8fe',
+    'pages/config.js': 'bb76b663ff427d0a488ec09f158b4ff2460cb9c220d8c9eeb06036ad531171f3',
   };
   for (const [file, hash] of Object.entries(unchanged)) {
     const bytes = readFileSync(new URL('../' + file, import.meta.url));

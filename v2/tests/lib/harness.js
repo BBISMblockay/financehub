@@ -425,13 +425,20 @@ window.__QUERIES__ = [];
           // before the parser reaches that second block, so the page silently
           // never boots -- a race no real client can lose.
           getSession: function () {
-            return new Promise(function (res) {
+            return new Promise(function (res, rej) {
               setTimeout(function () {
                 // opts.signedOut: no session at all, which is what a page's
                 // boot guard is FOR. Without this the fixture always handed
                 // every page a session, so no suite could see a guard run and
                 // three pages built themselves for anonymous visitors for
                 // months with a green board.
+                // signedOut: 'error' -- the session could not be READ at all
+                // (auth storage blocked, recovery failed). A page must treat
+                // that as signed out, not as a page error.
+                // signedOut: 'reject' -- getSession() itself rejects, which a
+                // real client does when auth storage throws.
+                if (window.__FIXTURE_NO_SESSION__ === 'reject') return rej(new Error('fixture: auth storage threw'));
+                if (window.__FIXTURE_NO_SESSION__ === 'error') return res({ data: { session: null }, error: { message: 'fixture: auth storage unavailable' } });
                 if (window.__FIXTURE_NO_SESSION__) return res({ data: { session: null }, error: null });
                 // Carries an access_token and a user id because a real one
                 // does, and pages legitimately depend on both: v2/silo-chat.html
@@ -622,7 +629,7 @@ window.__SILO_CONFIG__ = {
   // tested and still be wrong. auth-deep-links.test.js computes this URL from
   // the REAL file and asserts it matches what runs here.
   loginUrl: function (path) {
-    var target = (typeof path === 'string' && path) ? path : window.location.pathname + window.location.search;
+    var target = (typeof path === 'string' && path) ? path : window.location.pathname + window.location.search + window.location.hash;
     return '/pages/login.html?next=' + encodeURIComponent(target);
   },
   gotoLogin: function (path) { window.location.href = this.loginUrl(path); return false; }
@@ -773,7 +780,7 @@ async function startSuite(options = {}) {
     // Re-runs on every navigation of this page, reload included, so the
     // company fixtures below survive a reload the way real server state does.
     await page.addInitScript(({ t, rpc, broken, missingColumns, cachedCompany, serverCompany, ensureGate, gateTables, edge, signedOut }) => {
-      if (signedOut) window.__FIXTURE_NO_SESSION__ = true;
+      if (signedOut) window.__FIXTURE_NO_SESSION__ = signedOut;
       window.__FIXTURE_TABLE_GATES__ = {};
       window.__TABLE_RELEASERS__ = {};
       gateTables.forEach((name) => {
@@ -838,7 +845,7 @@ async function startSuite(options = {}) {
       serverCompany: (opts && opts.serverCompany) || null,
       ensureGate: !!(opts && opts.ensureGate),
       gateTables: (opts && opts.gateTables) || [],
-      signedOut: !!(opts && opts.signedOut),
+      signedOut: (opts && opts.signedOut) || false,
     });
     await page.goto(`${base}${path}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(ready, { timeout: 20000 });

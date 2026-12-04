@@ -3077,9 +3077,18 @@
   async function boot() {
     // Unconditional -- see po-builder.html's boot for why the flag and the
     // REDIRECT_TO fallback are gone.
-    const {data,error}=await sb.auth.getSession();
-    if(error||!data?.session) return void (cfg.gotoLogin?.() ?? (window.location.href='/pages/login.html'));
-    currentUser=data.session.user;
+    // A session that cannot be read -- an error, or a call that throws because
+    // auth storage is blocked -- is not a signed-in one. Both go to login,
+    // rather than leaving the whole page standing behind an unhandled throw.
+    try {
+      const {data,error}=await sb.auth.getSession();
+      if(error||!data?.session) return void (cfg.gotoLogin?.() ?? (window.location.href='/pages/login.html'));
+      currentUser=data.session.user;
+    } catch(authError) {
+      console.error(authError);
+      cfg.gotoLogin?.() ?? (window.location.href='/pages/login.html');
+      return;
+    }
     // Every select here with more than a handful of options: 141 factories,
     // every PO, every launch, ~130 product types. The short fixed-choice ones
     // (statuses, photo status, has-samples) stay native — a search box over

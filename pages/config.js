@@ -141,9 +141,12 @@ window.__SILO_CONFIG__ = {
   // open redirect, and a page may pass `path` explicitly where the current
   // URL is not the place to come back to.
   loginUrl(path) {
+    // The hash is part of where they were going, not decoration: several
+    // pages pick their open tab or panel out of location.hash, so dropping it
+    // lands the person on the page's default tab after signing in.
     const target = typeof path === 'string' && path
       ? path
-      : window.location.pathname + window.location.search;
+      : window.location.pathname + window.location.search + window.location.hash;
     return '/pages/login.html?next=' + encodeURIComponent(target);
   },
 

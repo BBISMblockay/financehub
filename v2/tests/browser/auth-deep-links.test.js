@@ -56,6 +56,35 @@ const { startSuite } = require('../lib/harness');
       });
     }
 
+    await check('a deep link keeps its hash, which is which tab you were on', async () => {
+      // seo-keywords.html picks its open tab out of location.hash, so dropping
+      // the hash returns the person to the default tab after signing in --
+      // the page, but not the place.
+      const page = await suite.open('/v2/seo-keywords.html?deep=1#competitors', {}, {
+        signedOut: true, ready: () => location.pathname === '/pages/login.html',
+      });
+      assert.equal(new URL(page.url()).searchParams.get('next'), '/v2/seo-keywords.html?deep=1#competitors');
+      await page.close();
+    });
+
+    await check('a session that cannot be READ is signed out, not a page error', async () => {
+      // getSession() returning an error is not a report failure: po-report.html
+      // used to throw it to boot's outer catch, which alert()ed and left the
+      // whole empty page standing for someone who was never signed in.
+      // 'error': the call answers with an error and no session.
+      // 'reject': the call throws, which is what a blocked auth store does.
+      for (const mode of ['error', 'reject']) {
+        for (const path of ['/v2/po-report.html', '/v2/po-builder.html', '/v2/products.html']) {
+          const page = await suite.open(path, {}, {
+            signedOut: mode, ready: () => location.pathname === '/pages/login.html', dialogAction: 'accept',
+          });
+          assert.equal(new URL(page.url()).pathname, '/pages/login.html', `${path} (${mode}) kept the page up on an unprovable session`);
+          assert.deepEqual(page.__dialogs, [], `${path} (${mode}) raised a dialog instead of going to login`);
+          await page.close();
+        }
+      }
+    });
+
     await check('login accepts that next and sends the person back to it', async () => {
       // The other half of the contract: isSafeInternalPath in pages/login.html
       // must still accept a path WITH a query string, or the param is dead
@@ -102,13 +131,13 @@ const { startSuite } = require('../lib/harness');
       // lost this helper would make every check above pass against nothing.
       const fs = require('node:fs'), path = require('node:path');
       const src = fs.readFileSync(path.join(__dirname, '../../../pages/config.js'), 'utf8');
-      const sandbox = { window: { location: { pathname: '/v2/products.html', search: '?deep=1' } } };
+      const sandbox = { window: { location: { pathname: '/v2/products.html', search: '?deep=1', hash: '#tab' } } };
       new Function('window', src)(sandbox.window);
       const real = sandbox.window.__SILO_CONFIG__.loginUrl();
       const page = await suite.open('/v2/products.html?deep=1', {}, {
         signedOut: true, ready: () => location.pathname === '/pages/login.html',
       });
-      const stubbed = await page.evaluate(() => window.__SILO_CONFIG__.loginUrl('/v2/products.html?deep=1'));
+      const stubbed = await page.evaluate(() => window.__SILO_CONFIG__.loginUrl('/v2/products.html?deep=1#tab'));
       assert.equal(stubbed, real, 'the test stub and the shipped config disagree about where login is');
       await page.close();
     });
