@@ -5626,7 +5626,30 @@ const A = {
       S.creating = false; S.programId = created.id;
       return 'Program created.';
     }
+    // Which stores this program sells through decides where every code of
+    // its lives, so a change to the ticks is carried into Shopify now rather
+    // than at the nightly sweep: a store ticked gets the codes, a store
+    // unticked has its discounts switched off (Blake's review of #1504).
+    const before = Array.isArray(prog()?.shop_domains) ? [...prog().shop_domains].sort().join(',') : null;
     await updateRows('affiliate_programs', { ...row, changed_by: me.id }, { id: S.programId });
+    const after = Array.isArray(row.shop_domains) ? [...row.shop_domains].sort().join(',') : null;
+    if (after !== null && after !== before) {
+      await loadAllData();
+      // Bounded: a big program's codes would make this press a long request,
+      // and the sweep settles whatever this run does not reach.
+      const all = (S.d?.codes || []).filter((c) => c.program_id === S.programId && c.status === 'active' && !c.shopify_ended_at).map((c) => c.id);
+      const ids = all.slice(0, 50);
+      if (ids.length) {
+        // Best effort: the ticks are saved either way, and the sweep settles
+        // whatever Shopify would not do now.
+        try {
+          const said = await makeInShopify(ids);
+          const rest = all.length > ids.length ? ` The other ${all.length - ids.length} codes follow on the nightly run.` : '';
+          return `Saved. ${said}${rest}`.trim();
+        }
+        catch (e) { return `Saved. The stores in Shopify were not all settled: ${e?.message || 'Shopify did not answer'}. The nightly run will try again.`; }
+      }
+    }
     return 'Saved.';
   },
   'add-manager': async () => {

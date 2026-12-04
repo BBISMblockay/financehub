@@ -363,8 +363,80 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     if (row) return row.shopify_discount_id || null;
     return single && !shops.size ? c.shopify_discount_id || null : null;
   }
-  /** One store in total, so the code's own id can only be that store's. */
+
+  /**
+   * One store in total, so a code made before per-store records existed can
+   * only be that store's: SILO made a code solely where the program resolved
+   * to one store the links open (pickConnection), and 20261204050000 wrote
+   * every one of those codes its own record, so this is the shape of the
+   * answer rather than a thing to infer from now on.
+   */
   const oneStoreOnly = (st) => st.stores.length === 1 && !st.problems.length;
+
+  /**
+   * The stores a code is still LIVE in that its program no longer sells
+   * through (Blake's review of #1504): unticking a store in Setup used to
+   * leave its discount switched on, because every path walks the ticked
+   * stores and an unticked one is in none of them. The record is what finds
+   * them -- SILO made the discount, so SILO owns turning it off.
+   *
+   * Only when the program names its stores: with `shop_domains` empty the
+   * pick falls back to a single connection, and nothing there says the other
+   * stores were ever meant to be dropped.
+   */
+  function droppedStores(st, shops, caches, co) {
+    if (!st.explicit) return [];
+    const keep = new Set(st.stores.map((c) => String(c.shop_domain || '').toLowerCase()));
+    for (const p of st.problems) keep.add(String(p.shop_domain || '').toLowerCase());
+    const out = [];
+    for (const [shop, row] of shops) {
+      if (keep.has(shop) || !row.shopify_discount_id || row.shopify_ended_at) continue;
+      const conn = (caches.conns.get(co) || []).find((c) => String(c.shop_domain || '').toLowerCase() === shop);
+      out.push(conn ? { conn, id: row.shopify_discount_id, shop }
+        : { conn: null, id: row.shopify_discount_id, shop });
+    }
+    return out;
+  }
+
+  /**
+   * Switch off every discount of this code in a store the program has
+   * dropped, and record it. The result joins the per-store list the caller
+   * aggregates, as 'removed' when the store agreed -- which counts as done,
+   * because the code is off there -- and 'failed' when it did not, which
+   * makes the whole action partial and keeps the reason for the retry.
+   *
+   * A store nobody can reach any more (the connection itself deleted) is
+   * reported, not hidden: its discount is still live and only a person can
+   * turn it off now.
+   */
+  async function offDropped(co, c, st, shops, caches) {
+    const per = [];
+    for (const d of droppedStores(st, shops, caches, co)) {
+      if (!d.conn) {
+        const reason = `${d.shop} is no longer ticked for this program and is not connected to SILO, so its discount is still live there. Turn it off in Shopify yourself.`;
+        await saveCodeShop(co, c.id, d.shop, { shopify_end_error: reason.slice(0, 240) });
+        per.push({ shop: d.shop, status: 'failed', reason });
+        continue;
+      }
+      const r = await readyStore(d.conn, caches.progs.get(c.program_id), caches, true);
+      if (r.status) {
+        await saveCodeShop(co, c.id, d.shop, { shopify_end_error: String(r.reason || r.status).slice(0, 240) });
+        per.push({ shop: d.shop, status: 'failed', reason: r.reason });
+        continue;
+      }
+      try {
+        const out = await endCode(d.conn, d.id, fetchImpl);
+        await saveCodeShop(co, c.id, d.shop, { shopify_ended_at: now().toISOString(), shopify_end_error: null,
+          shopify_paused_at: out === 'gone' ? null : now().toISOString() });
+        per.push({ shop: d.shop, status: 'removed' });
+      } catch (e) {
+        const reason = String(e?.message || 'failed').slice(0, 240);
+        await saveCodeShop(co, c.id, d.shop, { shopify_end_error: reason });
+        per.push({ shop: d.shop, status: 'failed', reason });
+      }
+    }
+    return per;
+  }
 
   /**
    * The program's Shopify store for READING (the rep import). Unlike
@@ -444,10 +516,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           per.push({ shop: conn.shop_domain, status: 'failed', reason });
         }
       }
+      per.push(...await offDropped(co, c, st, shops, caches));
       for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });
       const acted = per.filter((p) => p.status !== 'not_made');
       if (!acted.length) return { status: 'manual', reason: 'SILO did not make this code in this program\'s stores. Turn it off in Shopify yourself.', stores: per };
-      const bad = acted.filter((p) => !['ended', 'gone'].includes(p.status));
+      const bad = acted.filter((p) => !['ended', 'gone', 'removed'].includes(p.status));
       const ok = acted.filter((p) => !bad.includes(p));
       if (!bad.length) return { status: 'ended', reason: null, stores: per };
       if (bad.length === acted.length && per.length === acted.length && bad.length === 1) return { status: bad[0].status, reason: bad[0].reason, stores: per };
@@ -542,6 +615,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (!id) { per.push({ shop: conn.shop_domain, status: 'not_made', reason: `SILO has not made this code in ${conn.shop_domain} yet` }); continue; }
         per.push(await oneStoreActive(co, c, on, conn, id, tz, sched));
       }
+      // A store the program has dropped is switched off whichever way this
+      // press went: it is not a store the code belongs in any more.
+      per.push(...await offDropped(co, c, st, shops, caches));
       for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });
       return aggregateActive(per, on);
     } catch (e) {
@@ -563,11 +639,12 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     if (!acted.length) {
       return { status: 'manual', reason: `SILO has not made this code in ${per.length === 1 ? 'this program\'s store' : 'any of this program\'s stores'} yet. Make it in Shopify first.`, leftOn, stores: per };
     }
-    const bad = acted.filter((p) => p.status !== want && p.status !== 'gone');
+    const bad = acted.filter((p) => p.status !== want && p.status !== 'gone' && p.status !== 'removed');
     if (!bad.length) {
       // Every store agreed. 'gone' everywhere means the discounts are not
       // there at all: off either way, and said rather than hidden.
-      return { status: acted.every((p) => p.status === 'gone') ? 'gone' : want, reason: null, leftOn: false, stores: per };
+      return { status: acted.every((p) => ['gone', 'removed'].includes(p.status)) && acted.some((p) => p.status === 'gone') ? 'gone' : want,
+        reason: null, leftOn: false, stores: per };
     }
     if (bad.length === acted.length && per.length === acted.length && bad.length === 1) {
       // One store, one answer: exactly what this returned before stores.
@@ -652,11 +729,14 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           else per.push({ shop: conn.shop_domain, status: await setCodeWindow(conn, id, codeWindow(c, tz, { ...sched, today }), fetchImpl) });
         } catch (e) { per.push({ shop: conn.shop_domain, status: 'failed', reason: String(e?.message || 'failed').slice(0, 240) }); }
       }
+      per.push(...await offDropped(co, c, st, shops, caches));
       for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });
       const acted = per.filter((p) => p.status !== 'not_made');
       if (!acted.length) return { status: 'manual', reason: 'SILO has not made this code in Shopify yet.', stores: per };
-      const bad = acted.filter((p) => !['armed', 'paused', 'gone'].includes(p.status));
-      if (!bad.length) return { status: acted[0].status, reason: null, stores: per };
+      const bad = acted.filter((p) => !['armed', 'paused', 'gone', 'removed'].includes(p.status));
+      // What the CODE is left saying is what its own stores say: a dropped
+      // store being off is not an answer about the dates.
+      if (!bad.length) return { status: (acted.find((p) => p.status !== 'removed') || acted[0]).status, reason: null, stores: per };
       if (bad.length === acted.length) return { status: bad[0].status, reason: bad[0].reason, stores: per };
       return { status: 'partial', stores: per,
         reason: `the dates were not set in ${bad.map((p) => `${p.shop}${p.reason ? ` (${p.reason})` : ''}`).join('; ')}` };
@@ -956,6 +1036,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
 
   // Live codes looked at per run when filling in the stores they are missing
   // from (below). One read; only the pairs actually missing cost a Shopify call.
+  // The WINDOW, not the whole list: which codes fall in it is
+  // `stores_checked_at` (20261204060000), never-looked-at first and then
+  // longest ago, so a company with more live codes than this has every one of
+  // them reached over successive runs instead of the same newest 300 forever.
   const COVERAGE_CODES = 300;
 
   /**
@@ -980,24 +1064,40 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     let q = service.from('affiliate_codes')
       .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, shopify_discount_id, shopify_paused_at, shopify_ended_at')
       .eq('status', 'active').is('shopify_ended_at', null)
+      .order('stores_checked_at', { ascending: true, nullsFirst: true })
       .order('created_at', { ascending: false }).limit(COVERAGE_CODES);
     if (company) q = q.eq('company_entity_id', company);
     if (codeIds?.length) q = q.in('id', codeIds);
     const { data: codes, error } = await q;
     if (error) throw new Error(error.message);
     let spent = 0;
+    // The codes this run FINISHED looking at, stamped at the end so the next
+    // run starts on the ones it did not reach. A code the budget ran out on
+    // is left unstamped on purpose: it is first in line next time.
+    const examined = [];
     for (const c of codes || []) {
       if (spent >= max) break;
       const co = c.company_entity_id;
       let st; let shops;
       try {
         st = await storesFor(co, c.program_id, caches);
-        if (st.status) continue;
+        if (st.status) { examined.push(c.id); continue; }
         shops = await codeShops(co, c.id);
       } catch (e) { console.error('[affiliate-invite] code stores', c.id, e?.message); continue; }
       const single = oneStoreOnly(st);
       const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn, single));
-      if (!missing.length) continue;
+      // A store the brand UNTICKED: its discount is switched off here, so a
+      // sweep settles it even when nobody presses anything in Studio.
+      const dropped = droppedStores(st, shops, caches, co);
+      // A store ticked AGAIN after being dropped: its discount is off and
+      // its record says so, so neither the make above nor the pause below
+      // would touch it. It is switched back on, unless the rep is paused --
+      // then only the record is corrected, because off is where it belongs.
+      const back = st.stores.filter((conn) => {
+        const row = shops.get(String(conn.shop_domain || '').toLowerCase());
+        return Boolean(row?.shopify_discount_id && row.shopify_ended_at);
+      });
+      if (!missing.length && !dropped.length && !back.length) { examined.push(c.id); continue; }
       // A zone that could NOT be read is null here, never UTC: making the
       // code uses the same fallback the create path has always used, but the
       // arming that follows is guarded on the real answer, because UTC
@@ -1006,6 +1106,27 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const tz = tzRead || 'UTC';
       const { data: a } = await service.from('affiliates').select('display_name, status, pause_on, resume_on').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
       const sched = { pause_on: a?.pause_on, resume_on: a?.resume_on, today: localDay(now(), tz) };
+      if (dropped.length) {
+        spent += dropped.length;
+        for (const r of await offDropped(co, c, st, shops, caches)) {
+          results.push({ code_id: c.id, code: c.code, shop: r.shop, status: r.status === 'removed' ? 'removed' : r.status, reason: r.reason });
+        }
+      }
+      for (const conn of back) {
+        if (spent >= max) break;
+        spent += 1;
+        const row = shops.get(String(conn.shop_domain || '').toLowerCase());
+        const out = { code_id: c.id, code: c.code, shop: conn.shop_domain };
+        if (a?.status === 'paused') {
+          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });
+          results.push({ ...out, status: 'paused' });
+          continue;
+        }
+        if (!tzRead) { results.push({ ...out, status: 'failed', reason: 'This company\'s timezone could not be read, so the code was left off in this store.' }); continue; }
+        const r = await oneStoreActive(co, c, true, conn, row.shopify_discount_id, tzRead, sched);
+        if (r.status === 'resumed' || r.status === 'gone') await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null });
+        results.push({ ...out, status: r.status === 'resumed' ? 'back' : r.status, reason: r.reason });
+      }
       const filled = [];
       for (const conn of missing) {
         if (spent >= max) break;
@@ -1039,20 +1160,29 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           results.push({ ...out, status: kind, reason });
         }
       }
-      if (!filled.length) continue;
-      // A paused affiliate's new store copy goes straight off: a code made
-      // into a store today must not be live at that store's checkout while
-      // SILO says the rep is paused.
-      if (a?.status === 'paused') {
-        for (const f of filled) {
-          const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
-          if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);
+      if (filled.length) {
+        // A paused affiliate's new store copy goes straight off: a code made
+        // into a store today must not be live at that store's checkout while
+        // SILO says the rep is paused.
+        if (a?.status === 'paused') {
+          for (const f of filled) {
+            const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
+            if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);
+          }
+        } else if (a?.pause_on || a?.resume_on) {
+          // A blackout already saved is written into the new store's window too.
+          const r = await alignCode(co, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+          if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a filled code', c.id, r.reason || r.status);
         }
-      } else if (a?.pause_on || a?.resume_on) {
-        // A blackout already saved is written into the new store's window too.
-        const r = await alignCode(co, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
-        if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a filled code', c.id, r.reason || r.status);
       }
+      if (spent < max) examined.push(c.id);
+    }
+    // Fail-soft: the stamp is only an order, so a write that does not land
+    // costs a repeat look, never a missed store.
+    if (examined.length) {
+      const { error: stampErr } = await service.from('affiliate_codes')
+        .update({ stores_checked_at: now().toISOString() }).in('id', examined);
+      if (stampErr) console.error('[affiliate-invite] code stores cursor', stampErr.message);
     }
     return results;
   }
