@@ -989,6 +989,12 @@ jobs:
           npm ci --prefix scripts/tests/plaid-oidc
           node --import ./scripts/tests/plaid-oidc/register.mjs scripts/tests/plaid-scheduled-sync.test.mjs
 
+      # The Friday auto-pay run: only its own workflow on main may spend a
+      # company's PayPal balance, the caller may name no company or payout,
+      # and it sends ONLY what the automation itself approved.
+      - name: Scheduled affiliate auto-pay identity, admission and sending
+        run: node --import ./scripts/tests/plaid-oidc/register.mjs --test scripts/tests/affiliate-autopay-edge.test.mjs
+
       # Background coding preparation: only the two preparation workflows on
       # main may call it, the caller cannot name a company or rows, and the
       # runner walks imports without spinning on work it cannot do now.
@@ -1526,6 +1532,7 @@ jobs:
           node scripts/tests/affiliate-overview.test.mjs
           node scripts/tests/affiliate-payouts.test.mjs
           node scripts/tests/affiliate-commissions.test.mjs
+          node scripts/tests/affiliate-rep-import.test.mjs
       - name: The Affiliate Studio guards, removed, must break it
         run: |
           set -u
@@ -1541,13 +1548,14 @@ jobs:
           run ORDER_CODES_MUTATION scripts/tests/shopify-order-discount-codes.test.mjs nullcodes nullrefund fold taxrefund pair
           run AFFILIATE_DISCOVERY_MUTATION scripts/tests/affiliate-discovery.test.mjs watch reviewed contact suppress cap dryrun ceiling noretry unpinned goto crumbcut blank
           run AFFILIATE_EDGE_MUTATION scripts/tests/affiliate-edge.test.mjs seedsignup seedtitle rawtoken bodyaddress gateorder bodycompany prospectmail invitekind paidtwice paidnoretry paidretryall paidstuck paidlogignored draftnews byprospectonly anylogo nocodelink offsitelink oldplatform anyhostlink pendingcode plainmaillink linkquery utcday signinleak switchany mailedmint handbackmailed unboundmail noticesweep noticepaused probeopen probethrow kickreplay kickgrant photobodyid photosignup photonotjpeg photohidden photoshared photoshared contentpath contentsignup offersignup previewwrite previewread anyprogram scopefailopen
-          run MUT scripts/tests/affiliate-shopify-codes.test.mjs scnoadopt scnoscope scnotpending scguess scsweepopen scanyco scendday scnoremint scfirstpage scnonext scwrongstore scadoptany scnorename scendanyco scendfailok scendcut scendmissing scseednear scseedstate scseedpages scearnagain scearnanon
+          run MUT scripts/tests/affiliate-shopify-codes.test.mjs scnoadopt scnoscope scnotpending scguess scsweepopen scanyco scendday scnoremint scfirstpage scnonext scwrongstore scadoptany scnorename scendanyco scendfailok scendcut scendmissing scseednear scseedstate scseedpages scearnagain scearnanon scpauseanyco scpausefailok scadoptwindow scadoptend scnowindow scpausednewcode scnocompensate scstaleok scleftonpaused scnoerrcol scschedearly scschedutc scschednoclear scschedpastwindow scschedrace scschedopen scschedanyaff scschedtzguess scschedcodeslate scscheddateguard scwindownosched scwindowpastday scwindowextend scwindowresumeearly scarmrevive scarmfailok scarmanyco scarmended scarmscope scarmcut scarmtzguess sctzcacheutc scpausekeepsownday scpausewindowonly scnewcodenosched scnoalignnew scschedreaderr scresumekeepsownday scpausenoarm scresumenosched scpressnosched scschednocarry
           run AFFILIATE_COMMISSIONS_MUTATION scripts/tests/affiliate-commissions.test.mjs noresolve stopfirst nojob nosweep allcompanies nocompanyfilter longchain syncfatal noseed seedsilent norefresh refreshsilent nomatch matchfatal matchchained matchrebuild nosplit oldestfirst
           run AFFILIATE_SEARCH_MUTATION scripts/tests/affiliate-discovery-run-edge.test.mjs gateorder bodycompany cooldown inactive sourcescope
           run AFFILIATE_RESEARCH_MUTATION scripts/tests/affiliate-research-edge.test.mjs gateorder bodycompany unverified minors importminor followers imageseen imagehttps imagehost doublerun oneround partial onesource notopup topupfirst onesearch sitesplit noshare photoredirect photomagic photostored leadevidence nobrief freecharge ytcompany ytavgrate ythiddenzero ytoverwrite ytblank ytstale nocache knownkept knownbrief knownallco photoclobber ytclobber rpcfallback ytthumb ytnoleads ytanyplat leanoff leanalways leadsunmetered researchnocap discoff discnolimit discpress discrotate discpaused discanyone postco postids postthumb postzero
           run AB_MUTATION scripts/tests/affiliate-customer-city-ab.test.mjs nosup noteam
           run AFFILIATE_SCAN_MUTATION scripts/tests/affiliate-customer-scan-edge.test.mjs nullconsent optoutscan aicount aianyurl firstonly nickquery nonick nickword rescan nojoin noresume resumeoptout forcedtool nocarry carryoptout nochain nohandoff nolegcap nobar programscope programjoin programbar teamskip teamdomain suffix popular offplatform namebasis aikeyleak nohandle maskedmail handleloose noresults handlealways noaileg nogoal nocap namefind bigname nicheloose termsreplace noretry termsunsaved countother nocountask pinx legcpu unsubpool searchnometer nolimitcheck creditignored nomonthcap nonightcap nightlyanyone nightlyoff nightcust pressnightly
           run NIGHTLY_FIND_MUTATION scripts/tests/affiliate-nightly-find.test.mjs allcos capred quietfail discoall nofindfallback
+          run REP_IMPORT_MUTATION scripts/tests/affiliate-rep-import.test.mjs impadoptany impstealcode impdupe impterm imppaused impsuppressed impbackdate imptzguess imppreviewwrites impmaxcut impanyco impnostore impsupdb impnowindow imppartialquiet impearnsadoptonly impnocodenone impcreateactive impnomint impsilocodeowner impcreatenopct impmintfirstpage
           run AFFILIATE_CORE_MUTATION scripts/tests/affiliate-studio-ui.test.mjs formula zerodec rounding href unhide nolinkok pindefault runstatus retiredlive imgshrink imganyhost codeclash badgeall consentgate consentblank windowend minfree supdomain supcase custnolink custpin socialzero socialhref socialident basispromote scorepromote deadlock termsreaderr counthidden unsubmail dmsupp noemaildm poolsupp aliasjoin suplist
           run AFFILIATE_OVERVIEW_MUTATION scripts/tests/affiliate-overview.test.mjs curmix weekcur refused orderdupe undated quietnow stucknow codefresh capok pageerr unclaimed
           run AFFILIATE_PAYOUTS_MUTATION scripts/tests/affiliate-payouts.test.mjs gateorder managergate bodycompany noidem noclaim unknownpaid timeoutrefused secretout zerodecimal dupebatch envmix wrongbatch wrongitem stalereplay connver noconnver fpcounter noauthflag
@@ -2732,8 +2740,23 @@ jobs:
       - name: The Shopify install guards, removed, must break it
         run: |
           set -u
-          for m in no-hmac any-claimer stale-ok loose-consume append-park; do
+          for m in no-hmac any-claimer stale-ok loose-consume append-park found-unnamed found-ignores-refusal; do
             if SHOPIFY_INSTALL_MUTATION="$m" node scripts/tests/shopify-install.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # The billing webhooks are shop-specific, registered at install, because
+      # Shopify refuses app-specific subscriptions while the app uses the
+      # legacy install flow (measured 2026-12-03; the deploy failed with it).
+      - name: Shopify billing webhooks are registered per store
+        run: node scripts/tests/shopify-billing-webhooks-install.test.mjs
+      - name: The billing webhook guards, removed, must break it
+        run: |
+          set -u
+          for m in hooks-fatal taken-is-fail one-topic await-hooks hooks-first; do
+            if SHOPIFY_HOOKS_MUTATION="$m" node scripts/tests/shopify-billing-webhooks-install.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1
             fi
@@ -2748,6 +2771,23 @@ jobs:
           set -u
           for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh; do
             if SHOPIFY_INSTALL_DB_MUTATION="$m" node scripts/tests/shopify-install-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # An App Store install by a merchant who has no SILO workspace used to
+      # dead-end. Founding one is now possible, which makes the grant on
+      # shopify_found_company_from_install the boundary: signUp is public and
+      # the anon key is published (20260918120000).
+      - name: Founding a workspace from a Shopify App Store install (database)
+        run: node scripts/tests/shopify-found-company-database.test.mjs
+      - name: The founding guards, removed, must break it
+        run: |
+          set -u
+          for m in exec-granted any-claim stripe-rail disabled-ok global-role; do
+            if SHOPIFY_FOUND_DB_MUTATION="$m" node scripts/tests/shopify-found-company-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1
             fi
@@ -2888,9 +2928,65 @@ jobs:
           set -u
           for m in no-auth no-idempotency record-on-failure charge-held carry-on-error \
                    no-lookup pick-one-of-many trust-the-item window-guessed \
-                   note-after-stripe; do
+                   note-after-stripe shopify-day-timestamp shopify-random-key \
+                   shopify-record-on-failure; do
             echo "--- $m ---"
             out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The rail itself, executed as real roles against the real migration: an
+      # unmoved workspace stays on Stripe, only a CONFIRMED live subscription
+      # entitles or bills, a stale one does neither, and both rails bill the
+      # same cents. (This is the suite that caught min(uuid), which no mocked
+      # test could: the whole mirror write path would have failed at runtime.)
+      - name: Install the embedded Postgres for the App Pricing rail suite
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+
+      - name: Execute the Shopify App Pricing rail database regressions
+        run: node scripts/tests/shopify-app-pricing-database.test.mjs
+
+      - name: Each App Pricing rail guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in stale-active-trusted any-status-entitles rail-defaults-shopify \
+                   trial-billed mirror-client-writable; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_DB_MUTATION="$m" node scripts/tests/shopify-app-pricing-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The Shopify App Pricing rail (20261203050000): what a workspace that
+      # installed from the App Store pays, read from Shopify's Partner API and
+      # mirrored for the pay gate. A failed or malformed read must write
+      # nothing, a Stripe workspace must be refused, and the webhook's HMAC is
+      # its whole authorization.
+      - name: Execute the Shopify App Pricing regressions
+        run: node scripts/tests/shopify-app-pricing-edge.test.mjs
+
+      - name: Each App Pricing guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in write-on-failed-read any-rail webhook-trusts-caller \
+                   uninstall-closes-all trust-any-shape; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_MUTATION="$m" node scripts/tests/shopify-app-pricing-edge.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -2918,6 +3014,25 @@ jobs:
                    no-expiry-on-settle late-invoice-grants topup-amount-unchecked packs-editable; do
             echo "--- $m ---"
             if AI_CREDIT_MUTATION="$m" node scripts/tests/ai-credit-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The credit gate and the usage ceiling follow the billing rail: a
+      # shopify-rail workspace is priced but never gated on a credit balance it
+      # cannot have, and its monthly ceiling is measured against the Shopify
+      # cycle rather than every posting ever made.
+      - name: Execute AI credit billing-rail regressions
+        run: node scripts/tests/ai-credit-rail.test.mjs
+
+      - name: Each billing-rail guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in rail-blind shopify-unpriced lifetime-ceiling; do
+            echo "--- $m ---"
+            if AI_CREDIT_RAIL_MUTATION="$m" node scripts/tests/ai-credit-rail.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
@@ -3128,9 +3243,19 @@ jobs:
       - name: The Affiliate Studio database guards, removed, must break it
         run: |
           set -u
-          for m in rls company gate moneygate uniqueorder crossprogram appendonly evidence suppression tokenread clamp hold manualonly minor overlap staleterms portalgrant periodguard claimonce termsbump normalize cancelreverse cancelretired inactiveneg stalepayout periodinsert periodreopen samecompany applyoverwrite exportconfirm managedco moneylock anyemail mailedonly boundaddress photohttp nolink nomatchindex connread payoutsecret sendinflight sendunknown unclaimedpaid terminalrewrite sendtenant sendgrant voidinflight voidlock sandboxpaid sandboxblock recordlock pausedclaim anylaunch anyorders autoshareflag autosharepast autosharecrossco autoshareagain autoshareproduct autosharefails autosharenofollow autosharefollowany seedgate seedcountsseed seedrefund seedanyproduct seedotheraff seedtwice seedwholeorder seedprorate seedrefunded seedpaystored seednullrefund seedmixedguess addproggate addprogco termsfilebump termsfilegate portalrevoke sendrecheck exportrecheck retryrecheck anyagerate anyageup anyageactive orderhold orderapproved financeopen anyageunknown scopeopen scopewrite scopeexec scopenull scopeprogco scopeonegrant audall audfeed audpush audprog scoperpc scopeattach audrpcgate audrpcprog audrpcnodelete addprogsrc audrpcscopedel audrpcscopenamed ppmirror ppmirrorkey ppmirrorprovider emailfollow emailrevoke emailscope stopblocked joinopen joinemail joinended joinguard joinscope joincast; do
-            if AFFILIATE_DB_MUTATION="$m" node scripts/tests/affiliate-studio-database.test.mjs >/dev/null 2>&1; then
+          for m in rls company gate moneygate uniqueorder crossprogram appendonly evidence suppression tokenread clamp hold manualonly minor overlap staleterms portalgrant periodguard claimonce termsbump normalize cancelreverse cancelretired inactiveneg stalepayout periodinsert periodreopen samecompany applyoverwrite exportconfirm managedco moneylock anyemail mailedonly boundaddress photohttp nolink nomatchindex connread payoutsecret sendinflight sendunknown unclaimedpaid terminalrewrite sendtenant sendgrant voidinflight voidlock sandboxpaid sandboxblock recordlock pausedclaim anylaunch anyorders autoshareflag autosharepast autosharecrossco autoshareagain autoshareproduct autosharefails autosharenofollow autosharefollowany seedgate seedcountsseed seedrefund seedanyproduct seedotheraff seedtwice seedwholeorder seedprorate seedrefunded seedpaystored seednullrefund seedmixedguess addproggate addprogco termsfilebump termsfilegate portalrevoke sendrecheck exportrecheck retryrecheck anyagerate anyageup anyageactive orderhold orderapproved financeopen anyageunknown scopeopen scopewrite scopeexec scopenull scopeprogco scopeonegrant audall audfeed audpush audprog scoperpc scopeattach audrpcgate audrpcprog audrpcnodelete addprogsrc audrpcscopedel audrpcscopenamed ppmirror ppmirrorkey ppmirrorprovider emailfollow emailrevoke emailscope stopblocked joinopen joinemail joinended joinguard joinscope joincast histcancelled histfold histdefiner histcoalesce impidx impnoemailid impadoptinstant impadoptwindowcols impearnscol histanon; do
+            out=$(AFFILIATE_DB_MUTATION="$m" node scripts/tests/affiliate-studio-database.test.mjs 2>&1) && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            # A non-zero exit is NOT enough: a pattern that has drifted out of
+            # the source makes the mutation refuse to apply, which also exits
+            # non-zero, and the guard then reads as tested while nothing is.
+            # Five mutations had been in that state (anyemail, sendgrant,
+            # voidinflight, anyageactive, audrpcnodelete). Fail on it.
+            if printf '%s' "$out" | grep -q 'pattern not found'; then
+              echo "::error::mutation $m no longer matches the source -- fix its pattern, or the guard it tests is untested"
               exit 1
             fi
             echo "$m failed the suite, as it must"
@@ -3188,6 +3313,24 @@ jobs:
           set -u
           for m in anongrant nomoney overtaken paytwice preview stalecents anyhost; do
             if CONTENT_OFFER_DB_MUTATION="$m" node scripts/tests/affiliate-content-offers-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Friday auto-pay. The real migration on real PostgreSQL, because the
+      # first version of it approved payouts with approved_by null and
+      # approved_at set, which affiliate_payouts_approval refuses outright --
+      # every Friday run would have thrown, for every affiliate. Mocks cannot
+      # see a CHECK constraint.
+      - name: Affiliate auto-pay database (real PostgreSQL)
+        run: node scripts/tests/affiliate-autopay-database.test.mjs
+      - name: The auto-pay guards, removed, must break it
+        run: |
+          set -u
+          for m in nocheck noclaim nobound activeonly noceiling classcode nolock nodup opengate; do
+            if AUTOPAY_DB_MUTATION="$m" node scripts/tests/affiliate-autopay-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

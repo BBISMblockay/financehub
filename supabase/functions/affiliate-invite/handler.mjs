@@ -31,11 +31,27 @@
 //                                                   "your code is live". A staff session: its own company.
 //                                                   No session: one code_id only (the portal, right after
 //                                                   signup). Service key, no id: every company (nightly).
+//   set_shopify_codes_active { code_ids, active } -> pauses (false) or resumes (true) LIVE codes in the
+//                                                   brand's Shopify, for a paused or resumed affiliate.
+//                                                   The code stays 'active' in SILO either way.
+//   apply_code_schedules { after? }             -> applies the affiliates.pause_on / resume_on days that
+//                                                   have come due in each company's own timezone, and
+//                                                   switches their codes with them. Service key only
+//                                                   (the two-hourly run); every company in one walk.
 //   deliver_code_notices { code_id? }           -> mails "your code is live" for each notice the database
 //                                                   owes; no session needed with a code_id, service key without
+//   list_shopify_codes { program_id, after?, q? } -> the store's EXISTING discount codes, read only, with
+//                                                   whom SILO already holds each for (rep import picker)
+//   import_reps { program_id, rows, mode }      -> reps a brand already runs, with the codes those reps
+//                                                   already use. mode 'preview' writes nothing; 'commit'
+//                                                   creates the prospect, the affiliate and the code, and
+//                                                   ADOPTS the live Shopify discount by its id -- never
+//                                                   creating, renaming, re-dating or re-rating it. Commission
+//                                                   starts on the import day; nothing is backdated
 import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor } from './affiliate-mail.mjs';
 import { ensureShopifyAccessToken } from './shopify-auth-lib.mjs';
-import { pickConnection, canMakeCodes, makeCode, endCode, storeMatches, productIdForPath } from './shopify-codes.mjs';
+import { pickConnection, pickStores, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath, lookupCode, listCodes } from './shopify-codes.mjs';
+import { IMPORT_MAX, normalizeRows, codesToLookUp, emailsToMatch, buildPlan, codeInsert, affiliateInsert, prospectInsert, nextFreeCode } from './import-reps.mjs';
 
 // Mail that was not sent ON PURPOSE (see affiliate-mail.mjs): never retried.
 const DELIBERATE_SKIPS = new Set(['no address on file', 'address is on the suppression list']);
@@ -43,6 +59,8 @@ const DELIBERATE_SKIPS = new Set(['no address on file', 'address is on the suppr
 const PAID_CLAIM_STALE_MS = 15 * 60 * 1000;
 // Pages of 25 pending codes the nightly sweep walks (createShopifyCodes).
 export const SWEEP_PAGES = 8;
+// Affiliates per page of the scheduled pause/resume walk (applyCodeSchedules).
+export const SCHEDULE_PAGE = 200;
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -53,10 +71,12 @@ export const SIGNUP_LINK_DAYS = 14;
 export const PORTAL_LINK_DAYS = 90;
 // How far back the nightly earnings notice looks (a missed night is still covered).
 export const EARNINGS_LOOKBACK_H = 72;
-// Prospects SILO may email an onboarding invite: added by a manager, or
-// applied themselves. Never 'serp' / 'ai_research' / 'csv_import' -- a
-// creator a search found has not asked to hear from this brand.
-export const INVITE_SOURCES = new Set(['manual', 'applied']);
+// Prospects SILO may email an onboarding invite: added by a manager, applied
+// themselves, or brought in on the brand's own list of reps it ALREADY works
+// with ('imported', 20261203030000). Never 'serp' / 'ai_research' /
+// 'csv_import' -- a creator a search found has not asked to hear from this
+// brand, and that is the distinction, not whether a file was involved.
+export const INVITE_SOURCES = new Set(['manual', 'applied', 'imported']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // A date (YYYY-MM-DD) as the company's own calendar day; UTC when the zone
 // is missing or unknown.
@@ -193,23 +213,39 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   // for the brand's own AI (codes:create), exactly as before.
   // The Shopify store a program's codes are made in, ready to write, or why not.
   const newStoreCaches = () => ({ conns: new Map(), ready: new Map(), tzs: new Map(), progs: new Map() });
-  async function storeFor(co, programId, caches) {
-    const { conns, ready, tzs, progs } = caches;
+  // The company's stores and the program's pick, loaded once per request.
+  async function fillStoreCaches(co, programId, caches) {
+    const { conns, tzs, progs } = caches;
     if (!conns.has(co)) {
       const { data } = await service.from('shopify_connections')
         .select('id, company_entity_id, shop_domain, is_active, access_token, api_version, auth_method, token_expires_at')
         .eq('company_entity_id', co);
       conns.set(co, data || []);
+      // Only a zone that was actually read is cached. A failure must NOT be
+      // remembered as UTC: the guards that refuse to act on a guessed zone
+      // (companyTz) all run after this, and a cached 'UTC' defeated them --
+      // a Pacific company's resumed code would get dates eight hours out.
       const { data: tz } = await service.rpc('silo_company_timezone', { p_company_entity_id: co });
-      tzs.set(co, tz || 'UTC');
+      if (tz) tzs.set(co, tz);
     }
     if (!progs.has(programId)) {
       const { data } = await service.from('affiliate_programs').select('id, store_url, shop_domains')
         .eq('id', programId).eq('company_entity_id', co).maybeSingle();
       progs.set(programId, data);
     }
-    const conn = pickConnection(progs.get(programId), conns.get(co));
-    if (!conn) return { status: 'no_store', reason: 'Pick the program\'s Shopify store in Setup.' };
+  }
+  /**
+   * ONE store, ready to write, or why not. The scope answer is cached per
+   * connection, so a sweep over many codes asks each store once.
+   *
+   * `several` means this program sells through more than one store. With one
+   * store the links MUST open it, or an affiliate's link applies no code, and
+   * that guard is unchanged. With several, only one of them can be the link
+   * store -- a retail store's own Shopify never matches the program's web
+   * address -- so the guard would refuse exactly the stores this exists for.
+   */
+  async function readyStore(conn, program, caches, several) {
+    const { ready } = caches;
     if (!ready.has(conn.id)) {
       let ok = false;
       try {
@@ -229,14 +265,498 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     const r = ready.get(conn.id);
     if (r === false) {
       return { status: 'needs_scope', reason: conn.auth_method === 'client_credentials'
-        ? 'allow write_discounts on your Shopify app in the Dev Dashboard, then release it'
-        : 'reconnect Shopify in Integrations so SILO can make codes' };
+        ? `allow write_discounts on your Shopify app for ${conn.shop_domain} in the Dev Dashboard, then release it`
+        : `reconnect ${conn.shop_domain} in Integrations so SILO can make codes` };
     }
-    if (r !== true) return { status: 'failed', reason: 'Shopify did not answer. Try again.' };
-    if (!storeMatches(progs.get(programId), conn)) {
+    if (r !== true) return { status: 'failed', reason: `Shopify did not answer for ${conn.shop_domain}. Try again.` };
+    if (!several && !storeMatches(program, conn)) {
       return { status: 'no_store', reason: `the program's store address is not ${conn.shop_domain}; fix it in Setup` };
     }
     return { conn };
+  }
+
+  /**
+   * EVERY store a program's codes belong in, ready to write (Blake
+   * 2026-12-03). `stores` are the ones that answered; `problems` are the
+   * ticked stores that could not be used, each named, so a partial run says
+   * which store is owed work instead of reporting the whole code as failed.
+   * A top-level `status` only when NO store can be written to at all, which
+   * is the single-store answer this used to give.
+   */
+  async function storesFor(co, programId, caches) {
+    const { progs, conns } = caches;
+    await fillStoreCaches(co, programId, caches);
+    const program = progs.get(programId);
+    const { stores: wanted, missing, explicit } = pickStores(program, conns.get(co));
+    const problems = missing.map((d) => ({ shop_domain: d, status: 'no_store',
+      reason: `${d} is ticked for this program but is not connected to SILO; connect it in Integrations` }));
+    if (!wanted.length) {
+      return { stores: [], problems, explicit,
+        status: 'no_store',
+        reason: problems.length
+          ? `${problems.map((p) => p.shop_domain).join(', ')} ${problems.length === 1 ? 'is' : 'are'} ticked for this program but not connected to SILO`
+          : 'Pick the program\'s Shopify store in Setup.' };
+    }
+    const stores = [];
+    const several = wanted.length > 1;
+    for (const conn of wanted) {
+      const r = await readyStore(conn, program, caches, several);
+      if (r.status) problems.push({ shop_domain: conn.shop_domain, status: r.status, reason: r.reason });
+      else stores.push(conn);
+    }
+    if (!stores.length) return { stores, problems, explicit, status: problems[0].status, reason: problems[0].reason };
+    return { stores, problems, explicit };
+  }
+
+  /**
+   * The ONE store for a code that can only live in one: a product-seeding
+   * code is usable once in total, and the same code made in two stores can be
+   * used twice. It is the store the program's links open, which pickStores
+   * puts first.
+   */
+  async function storeFor(co, programId, caches) {
+    const st = await storesFor(co, programId, caches);
+    if (st.status) return { status: st.status, reason: st.reason };
+    return { conn: st.stores[0] };
+  }
+
+  /**
+   * Every per-store record of one code (20261204010000), by store domain.
+   * THROWS on a read failure rather than answering "no stores": acting on an
+   * empty answer would make a second discount in a store that already has one
+   * and pause nothing in the stores SILO cannot see.
+   */
+  async function codeShops(co, codeId) {
+    const { data, error } = await service.from('affiliate_code_shops')
+      .select('id, code_id, shop_domain, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, shopify_end_error')
+      .eq('company_entity_id', co).eq('code_id', codeId);
+    if (error) throw new Error(error.message);
+    const by = new Map();
+    for (const r of data || []) by.set(String(r.shop_domain || '').toLowerCase(), r);
+    return by;
+  }
+
+  /**
+   * What one store's record of a code says now. Best effort: the discount in
+   * the store is the fact, and a record that could not be written is read
+   * again on the next run rather than failing the action the brand asked for.
+   */
+  async function saveCodeShop(co, codeId, shop, patch) {
+    try {
+      const { error } = await service.from('affiliate_code_shops')
+        .upsert({ company_entity_id: co, code_id: codeId, shop_domain: String(shop).toLowerCase(), ...patch },
+          { onConflict: 'code_id,shop_domain' });
+      if (error) throw new Error(error.message);
+    } catch (e) { console.error('[affiliate-invite] code store record', codeId, shop, e?.message); }
+  }
+
+  /**
+   * The discount this code has in THIS store.
+   *
+   * A code made before per-store records existed carries its id on the code
+   * itself -- and back then SILO only made a code when the program resolved
+   * to exactly ONE store, so that id belongs to that store and to no other.
+   * `single` is that case, and only then is the code's own id used.
+   */
+  function shopDiscountId(c, shops, conn, single) {
+    const row = shops.get(String(conn.shop_domain || '').toLowerCase());
+    if (row) return row.shopify_discount_id || null;
+    return single && !shops.size ? c.shopify_discount_id || null : null;
+  }
+  /** One store in total, so the code's own id can only be that store's. */
+  const oneStoreOnly = (st) => st.stores.length === 1 && !st.problems.length;
+
+  /**
+   * The program's Shopify store for READING (the rep import). Unlike
+   * storeFor, write_discounts is NOT required: adopting a rep's existing code
+   * is a lookup plus the discount id SILO stores, and a brand migrating its
+   * reps today should not be stopped because pausing from SILO is not
+   * granted yet. Whether it IS granted comes back as `canWrite`, so the
+   * preview can say which codes SILO will be able to switch off later
+   * instead of implying it can switch all of them.
+   */
+  async function storeForRead(co, programId, caches) {
+    const { ready, progs, conns } = caches;
+    await fillStoreCaches(co, programId, caches);
+    // The store the program's LINKS open, which pickStores puts first: a rep
+    // being imported is matched against ONE store's discount list, and that is
+    // the store whose codes their links will apply (the per-store fill then
+    // adopts the same code in the brand's other stores, codeStoreWork).
+    const conn = pickStores(progs.get(programId), conns.get(co)).stores[0] || null;
+    if (!conn) return { status: 'no_store', reason: 'Pick the program\'s Shopify store in Setup.' };
+    try { await ensureShopifyAccessToken(service, conn, { fetchImpl, env }); }
+    catch (e) {
+      console.error('[affiliate-invite] import token', conn.shop_domain, e?.message);
+      return { status: e?.kind === 'needs_scope' ? 'needs_scope' : 'failed', reason: 'reconnect Shopify in Integrations' };
+    }
+    if (!conn.access_token) return { status: 'needs_scope', reason: 'reconnect Shopify in Integrations' };
+    // Cached with the write-scope answer storeFor keeps, which is the same
+    // question; a failure to ask is not cached as "no".
+    let can = ready.get(conn.id);
+    if (can === undefined) {
+      try { can = await canMakeCodes(conn, fetchImpl); }
+      catch (e) { can = e?.kind === 'needs_scope' ? false : null; }
+      if (can !== null) ready.set(conn.id, can);
+    }
+    return { conn, canWrite: can === true, shop_domain: conn.shop_domain };
+  }
+
+  /**
+   * The company's own timezone, cached with the stores -- or null when it
+   * could not be read. NEVER a guess: UTC stood in for an America/Los_Angeles
+   * company would make a Dec 20 pause fire at 16:00 on Dec 19 there, and the
+   * date is cleared as it fires, so nothing would put it back (review cycle 1
+   * of #1481). A failure is not cached either, so the next run asks again.
+   */
+  async function companyTz(co, caches) {
+    if (!caches.tzs.has(co)) {
+      const { data, error } = await service.rpc('silo_company_timezone', { p_company_entity_id: co });
+      if (error || !data) return null;
+      caches.tzs.set(co, data);
+    }
+    return caches.tzs.get(co);
+  }
+
+  /**
+   * Turn a retired code off in EVERY store it is in (audit 2026-11-18,
+   * stores 2026-12-03). Only discounts SILO knows by id, and each is
+   * DEACTIVATED, never deleted, so the merchant keeps its history. Reported
+   * ended only when every store agreed: a code still live in the retail
+   * store is never recorded as off. Never throws.
+   */
+  async function endEverywhere(co, c, caches) {
+    try {
+      const st = await storesFor(co, c.program_id, caches);
+      if (st.status) return { status: st.status, reason: st.reason };
+      const shops = await codeShops(co, c.id);
+      const single = oneStoreOnly(st);
+      const per = [];
+      for (const conn of st.stores) {
+        const id = shopDiscountId(c, shops, conn, single);
+        if (!id) { per.push({ shop: conn.shop_domain, status: 'not_made' }); continue; }
+        try {
+          const r = await endCode(conn, id, fetchImpl);
+          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_discount_id: id, shopify_ended_at: now().toISOString(), shopify_end_error: null });
+          per.push({ shop: conn.shop_domain, status: r });
+        } catch (e) {
+          const reason = String(e?.message || 'failed').slice(0, 240);
+          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_discount_id: id, shopify_end_error: reason });
+          per.push({ shop: conn.shop_domain, status: 'failed', reason });
+        }
+      }
+      for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });
+      const acted = per.filter((p) => p.status !== 'not_made');
+      if (!acted.length) return { status: 'manual', reason: 'SILO did not make this code in this program\'s stores. Turn it off in Shopify yourself.', stores: per };
+      const bad = acted.filter((p) => !['ended', 'gone'].includes(p.status));
+      const ok = acted.filter((p) => !bad.includes(p));
+      if (!bad.length) return { status: 'ended', reason: null, stores: per };
+      if (bad.length === acted.length && per.length === acted.length && bad.length === 1) return { status: bad[0].status, reason: bad[0].reason, stores: per };
+      return { status: 'partial', stores: per,
+        reason: `off in ${ok.length ? ok.map((p) => p.shop).join(', ') : 'no store'}; still on in ${bad.map((p) => `${p.shop} (${p.reason || p.status})`).join('; ')}` };
+    } catch (e) { return { status: 'failed', reason: String(e?.message || 'failed').slice(0, 240) }; }
+  }
+
+  /**
+   * Turn one code off or back on in ONE store, and record what that store
+   * says. The store is the fact; the row follows it.
+   * Never throws: the reason comes back to be stored.
+   */
+  async function oneStoreActive(co, c, on, conn, id, tz, sched) {
+    const shop = conn.shop_domain;
+    try {
+      if (!on) {
+        // DEACTIVATE FIRST, always. Turning a code off is the one thing here
+        // that must not depend on a belief about Shopify: deactivate is the
+        // call #1480 proved switches a code off at checkout, so the pause is
+        // never riding on a window write behaving the way this reads.
+        const off = await pauseCode(conn, id, fetchImpl);
+        // THEN arm the resume day, if one is still ahead: the window gives the
+        // code a future START, so Shopify brings it back at midnight on that
+        // day by itself and the day cannot be late either (codeWindow). This
+        // half is allowed to fail -- the code is already off, and the run on
+        // the resume day puts it back the old way, which is where this
+        // started. So it is never reported as anything but the pause.
+        //
+        // Only the RESUME day goes in: the pause is happening right now, so a
+        // pause day still to come is moot -- passed through, codeWindow would
+        // put the code's end date in the FUTURE, which on an already
+        // deactivated discount would turn it back on.
+        const ahead = off === 'paused' && tz && sched.resume_on && String(sched.resume_on) > localDay(now(), tz);
+        if (ahead) {
+          try { await setCodeWindow(conn, id, codeWindow(c, tz, { resume_on: sched.resume_on, today: localDay(now(), tz) }), fetchImpl); }
+          catch (e) { console.error('[affiliate-invite] arming the resume day', c.id, shop, e?.message); }
+        }
+        await saveCodeShop(co, c.id, shop, { shopify_discount_id: id, ...(off === 'paused'
+          ? { shopify_paused_at: now().toISOString(), shopify_pause_error: null }
+          : { shopify_pause_error: off }) });
+        return { shop, status: off, reason: null, leftOn: false };
+      }
+      // Resuming RESPECTS a blackout still to come: the window it writes back
+      // ends at that pause day, so a resume never wipes out a later schedule.
+      // Only the PAUSE day goes in, for the mirror of the reason above: the
+      // resume is happening now, and a resume day still on the row would have
+      // become the code's start, leaving it off after an explicit Resume.
+      const back = await resumeCode(conn, id, c, tz, fetchImpl, { pause_on: sched.pause_on, today: localDay(now(), tz) });
+      await saveCodeShop(co, c.id, shop, { shopify_discount_id: id, ...(back === 'resumed'
+        ? { shopify_paused_at: null, shopify_pause_error: null }
+        : { shopify_pause_error: back }) });
+      return { shop, status: back, reason: null, leftOn: false };
+    } catch (e) {
+      // 'left_on' is the half-done resume: the discount is ON in Shopify with
+      // no end date, so the record must NOT be left reading as paused.
+      const leftOn = e?.kind === 'left_on';
+      const reason = String(e?.message || 'failed').slice(0, 240);
+      await saveCodeShop(co, c.id, shop, { shopify_discount_id: id, shopify_pause_error: reason, ...(leftOn ? { shopify_paused_at: null } : {}) });
+      return { shop, status: 'failed', reason, leftOn };
+    }
+  }
+
+  /**
+   * Turn ONE live code off or back on IN EVERY STORE the program sells
+   * through (Blake 2026-12-03). The whole Shopify side of a pause, in one
+   * place, because two callers need exactly this: a person pressing Pause
+   * (set_shopify_codes_active) and a date coming due (applyCodeSchedules).
+   *
+   * The code is reported paused (or resumed) only when EVERY store it is in
+   * agreed -- a code still live in the retail store is not paused -- and a
+   * store that refused keeps its own reason on its own row, so the next press
+   * retries that store alone. Never throws: the reason comes back to be stored.
+   */
+  async function setCodeActive(co, c, on, caches, sched = {}) {
+    try {
+      const st = await storesFor(co, c.program_id, caches);
+      if (st.status) return { status: st.status, reason: st.reason, leftOn: false };
+      // Both ways round the code's window is calendar days in the company's
+      // zone: without that zone the dates would be wrong by hours, so it says
+      // so and keeps the retry rather than writing a guess. A pause can still
+      // fall back to the plain deactivate, which needs no dates at all.
+      const tz = await companyTz(co, caches);
+      if (on && !tz) return { status: 'failed', reason: 'This company\'s timezone could not be read, so the code\'s dates were not restored. Press Resume again.', leftOn: false };
+      const shops = await codeShops(co, c.id);
+      const single = oneStoreOnly(st);
+      const per = [];
+      for (const conn of st.stores) {
+        const id = shopDiscountId(c, shops, conn, single);
+        // Not in this store yet: there is nothing to switch there. The
+        // coverage line says so, and the sweep makes it.
+        if (!id) { per.push({ shop: conn.shop_domain, status: 'not_made', reason: `SILO has not made this code in ${conn.shop_domain} yet` }); continue; }
+        per.push(await oneStoreActive(co, c, on, conn, id, tz, sched));
+      }
+      for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });
+      return aggregateActive(per, on);
+    } catch (e) {
+      return { status: 'failed', reason: String(e?.message || 'failed').slice(0, 240), leftOn: false };
+    }
+  }
+
+  /**
+   * What the CODE is left saying after each of its stores answered. 'partial'
+   * is its own outcome on purpose: the brand is told the code is off in one
+   * store and still live in another, rather than being shown a flat success
+   * or a flat failure, and the error stays on the row so the retry is offered.
+   */
+  function aggregateActive(per, on) {
+    const want = on ? 'resumed' : 'paused';
+    const acted = per.filter((p) => p.status !== 'not_made');
+    const leftOn = per.some((p) => p.leftOn);
+    const name = (p) => `${p.shop}${p.reason ? ` (${p.reason})` : p.status === want ? '' : ` (${p.status})`}`;
+    if (!acted.length) {
+      return { status: 'manual', reason: `SILO has not made this code in ${per.length === 1 ? 'this program\'s store' : 'any of this program\'s stores'} yet. Make it in Shopify first.`, leftOn, stores: per };
+    }
+    const bad = acted.filter((p) => p.status !== want && p.status !== 'gone');
+    if (!bad.length) {
+      // Every store agreed. 'gone' everywhere means the discounts are not
+      // there at all: off either way, and said rather than hidden.
+      return { status: acted.every((p) => p.status === 'gone') ? 'gone' : want, reason: null, leftOn: false, stores: per };
+    }
+    if (bad.length === acted.length && per.length === acted.length && bad.length === 1) {
+      // One store, one answer: exactly what this returned before stores.
+      return { status: bad[0].status, reason: bad[0].reason, leftOn, stores: per };
+    }
+    const ok = acted.filter((p) => !bad.includes(p));
+    return { status: 'partial', leftOn, stores: per,
+      reason: `${on ? 'back on' : 'off'} in ${ok.length ? ok.map((p) => p.shop).join(', ') : 'no store'}; not in ${bad.concat(per.filter((p) => p.status === 'not_made')).map(name).join('; ')}` };
+  }
+
+  /**
+   * What the code row is left saying about Shopify. A success clears the last
+   * error; a failure keeps whichever side Shopify is really on, so a pause
+   * that did not land is never recorded as paused.
+   */
+  async function storeCodeActive(co, id, patch) {
+    await service.from('affiliate_codes').update(patch)
+      .eq('id', id).eq('company_entity_id', co).eq('status', 'active');
+  }
+
+  /** What to write on a code after one pause or resume attempt. */
+  function codeActivePatch(on, r) {
+    const done = r.status === (on ? 'resumed' : 'paused');
+    if (done) return { shopify_paused_at: on ? null : now().toISOString(), shopify_pause_error: null };
+    return { ...(r.leftOn ? { shopify_paused_at: null } : {}), shopify_pause_error: r.reason || r.status };
+  }
+
+  /**
+   * The pause_on / resume_on of each of these affiliates, by id.
+   *
+   * THROWS if the read fails, rather than answering "nobody has a schedule"
+   * (review cycle 1 of #1483). An empty answer is indistinguishable from a
+   * real one, and the caller acts on it: a transient failure here would have
+   * let a Resume write the code's own end date back and erase a pause day
+   * already armed in the store, while reporting 'resumed'. Nothing reaches
+   * Shopify unless the schedule behind the decision was actually read.
+   */
+  async function schedFor(co, ids) {
+    const by = new Map();
+    if (!ids.length) return by;
+    const { data, error } = await service.from('affiliates')
+      .select('id, pause_on, resume_on').eq('company_entity_id', co).in('id', ids);
+    if (error) throw new Error(error.message);
+    for (const a of data || []) by.set(a.id, { pause_on: a.pause_on, resume_on: a.resume_on });
+    return by;
+  }
+
+  /**
+   * Put ONE code's dates in the store where its schedule says they belong,
+   * switching nothing by hand (Blake 2026-12-03: "what if the code wasn't
+   * working when scheduled for that day"). Called the moment a schedule is
+   * saved, moved or cancelled, so a pause day falls at midnight exactly
+   * instead of waiting for a run -- see codeWindow for why dates can do that.
+   *
+   * It is the SHOPIFY STATE that decides which of the two to write, never the
+   * affiliate's status, because the store is what checkout reads:
+   *   off with a resume still ahead  -> the window, so it returns by itself
+   *   off with nothing ahead         -> off it stays (a cancelled return)
+   *   on                             -> the window, ending at any pause day
+   * Never throws: the reason comes back to be stored.
+   */
+  async function alignCode(co, c, sched, caches) {
+    try {
+      const st = await storesFor(co, c.program_id, caches);
+      if (st.status) return { status: st.status, reason: st.reason };
+      const tz = await companyTz(co, caches);
+      if (!tz) return { status: 'failed', reason: 'This company\'s timezone could not be read, so the dates were not set in Shopify. Save the schedule again.' };
+      const today = localDay(now(), tz);
+      const ahead = Boolean(sched.resume_on) && String(sched.resume_on) > today;
+      const shops = await codeShops(co, c.id);
+      const single = oneStoreOnly(st);
+      const per = [];
+      for (const conn of st.stores) {
+        const id = shopDiscountId(c, shops, conn, single);
+        if (!id) { per.push({ shop: conn.shop_domain, status: 'not_made' }); continue; }
+        // Whether this STORE's discount is off decides which form to write,
+        // never the affiliate's status: the store is what checkout reads.
+        const row = shops.get(String(conn.shop_domain || '').toLowerCase());
+        const off = row ? Boolean(row.shopify_paused_at) : Boolean(c.shopify_paused_at);
+        try {
+          if (off && !ahead) per.push({ shop: conn.shop_domain, status: await pauseCode(conn, id, fetchImpl) });
+          else per.push({ shop: conn.shop_domain, status: await setCodeWindow(conn, id, codeWindow(c, tz, { ...sched, today }), fetchImpl) });
+        } catch (e) { per.push({ shop: conn.shop_domain, status: 'failed', reason: String(e?.message || 'failed').slice(0, 240) }); }
+      }
+      for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });
+      const acted = per.filter((p) => p.status !== 'not_made');
+      if (!acted.length) return { status: 'manual', reason: 'SILO has not made this code in Shopify yet.', stores: per };
+      const bad = acted.filter((p) => !['armed', 'paused', 'gone'].includes(p.status));
+      if (!bad.length) return { status: acted[0].status, reason: null, stores: per };
+      if (bad.length === acted.length) return { status: bad[0].status, reason: bad[0].reason, stores: per };
+      return { status: 'partial', stores: per,
+        reason: `the dates were not set in ${bad.map((p) => `${p.shop}${p.reason ? ` (${p.reason})` : ''}`).join('; ')}` };
+    } catch (e) {
+      return { status: 'failed', reason: String(e?.message || 'failed').slice(0, 240) };
+    }
+  }
+
+  /**
+   * Scheduled pauses and resumes (20261203000000. Blake 2026-12-02: "will
+   * need scheduled, can't be 'day of' type shit"). A brand sets the days in
+   * Studio; this applies the ones that have come due in the company's OWN
+   * timezone, so a date never fires early wherever the brand is, and a date
+   * already past still fires -- a missed run is caught up, never skipped.
+   *
+   * The affiliate's row is saved FIRST and the store told after, exactly as a
+   * person pressing Pause does: a store that will not answer leaves SILO
+   * right and the reason on the code, where Studio offers the retry.
+   *
+   * Only the two dates decide anything, and each is cleared once applied, so
+   * a row cannot re-fire. A status a person changed in between wins: the
+   * update is conditional on the status that was read, and an unchanged row
+   * is read again on the next run.
+   */
+  async function applyCodeSchedules({ after = null } = {}) {
+    let q = service.from('affiliates')
+      .select('id, company_entity_id, program_id, display_name, status, pause_on, resume_on')
+      .in('status', ['active', 'paused'])
+      .or('pause_on.not.is.null,resume_on.not.is.null')
+      .order('id', { ascending: true })
+      .limit(SCHEDULE_PAGE);
+    if (after && UUID_RE.test(String(after))) q = q.gt('id', String(after));
+    const { data: rows, error } = await q;
+    if (error) throw new Error(error.message);
+    const caches = newStoreCaches();
+    const results = [];
+    for (const a of rows || []) {
+      const tz = await companyTz(a.company_entity_id, caches);
+      // No timezone, no decision: left exactly as it is for the next run.
+      if (!tz) { results.push({ affiliate_id: a.id, affiliate: a.display_name, moved: 'nothing', codes: [], status: 'no_timezone', reason: 'this company\'s timezone could not be read, so its day is unknown' }); continue; }
+      const today = localDay(now(), tz);
+      const pauseDue = Boolean(a.pause_on) && String(a.pause_on) <= today;
+      const resumeDue = Boolean(a.resume_on) && String(a.resume_on) <= today;
+      const clear = {};
+      if (pauseDue) clear.pause_on = null;
+      if (resumeDue) clear.resume_on = null;
+      if (!Object.keys(clear).length) continue;
+      // Where the affiliate goes, if anywhere. A whole window in the past
+      // (both dates due, still active) is NOT switched off and on again for
+      // nothing; a date that matches the status it is already in just clears.
+      const to = a.status === 'active' && pauseDue && !resumeDue ? 'paused'
+        : a.status === 'paused' && resumeDue ? 'active' : null;
+      const out = { affiliate_id: a.id, affiliate: a.display_name, moved: to || 'nothing', codes: [] };
+      const on = to === 'active';
+      // The CODES ARE READ FIRST, before the date is consumed. Clearing the
+      // date and then failing to read them would leave the affiliate paused in
+      // SILO with the discount live in Shopify, and no run would ever come
+      // back to it -- the date it would have come back for is gone (review
+      // cycle 1 of #1481). A read that fails changes nothing at all.
+      let codes = [];
+      if (to) {
+        const { data, error: cErr } = await service.from('affiliate_codes')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');
+        if (cErr) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
+        codes = data || [];
+      }
+      // Conditional on everything this decision was made from: the status AND
+      // both dates as they were read. A manager who moves or cancels a date in
+      // between leaves the status alone, so guarding on status only would have
+      // fired the old date and overwritten their new one (review cycle 1).
+      let upd = service.from('affiliates')
+        .update({ ...clear, ...(to ? { status: to } : {}) })
+        .eq('id', a.id).eq('company_entity_id', a.company_entity_id).eq('status', a.status);
+      upd = a.pause_on ? upd.eq('pause_on', a.pause_on) : upd.is('pause_on', null);
+      upd = a.resume_on ? upd.eq('resume_on', a.resume_on) : upd.is('resume_on', null);
+      const { data: moved, error: uErr } = await upd.select('id');
+      if (uErr) { results.push({ ...out, status: 'failed', reason: String(uErr.message || '').slice(0, 240) }); continue; }
+      // Zero rows is a status or a date someone changed between the read and
+      // the write (an UPDATE that matches nothing does not error). Left alone,
+      // read again on the next run.
+      if (!moved?.length) { results.push({ ...out, status: 'changed_meanwhile' }); continue; }
+      if (!to) { results.push({ ...out, status: 'cleared' }); continue; }
+      for (const c of codes) {
+        // A code SILO did not make, or already turned off for good, is the
+        // brand's own to switch; a code already where it is wanted, with no
+        // error outstanding, is left alone rather than sent to Shopify again.
+        if (!c.shopify_discount_id || c.shopify_ended_at) { out.codes.push({ code: c.code, status: 'manual' }); continue; }
+        if (on !== Boolean(c.shopify_paused_at) && !c.shopify_pause_error) { out.codes.push({ code: c.code, status: on ? 'resumed' : 'paused' }); continue; }
+        // The date NOT consumed by this move goes with it: pausing arms the
+        // resume day in the same write, so the day it comes back is exact too.
+        const r = await setCodeActive(a.company_entity_id, c, on, caches, { pause_on: pauseDue ? null : a.pause_on, resume_on: resumeDue ? null : a.resume_on });
+        await storeCodeActive(a.company_entity_id, c.id, codeActivePatch(on, r));
+        out.codes.push({ code: c.code, status: r.status, reason: r.reason });
+      }
+      results.push({ ...out, status: 'moved' });
+    }
+    // Pages of SCHEDULE_PAGE affiliates: a full page means there may be more.
+    const next = (rows || []).length === SCHEDULE_PAGE ? rows[rows.length - 1].id : null;
+    return { results, next };
   }
 
   // Earnings notices (Blake 2026-11-17): once a night, each active affiliate
@@ -318,7 +838,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const { conn } = st;
         const productId = await productIdForPath(conn, c.product_path, fetchImpl);
         if (!productId) { results.push({ ...out, status: 'no_product', reason: `${c.product_title} is not a product in ${conn.shop_domain}` }); continue; }
-        const tz = caches.tzs.get(co);
+        const tz = caches.tzs.get(co) || 'UTC';
         const { data: a } = await service.from('affiliates').select('id, program_id, display_name, contact_email, status')
           .eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
         const made = await makeCode(conn, { code: c.code, starts_on: localDay(now(), tz), ends_on: null,
@@ -366,6 +886,177 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       kind: 'seed_code', to: a.contact_email, subject: `${brand}: your code for ${claim.product_title}`, html, text, triggeredBy: actor });
   }
 
+  /**
+   * Make one code in EVERY store the program sells through (Blake
+   * 2026-12-03), and record what each store said on its own row.
+   *
+   * A discount belongs to one store, so this is one makeCode a store -- each
+   * adopting SILO's own discount if it is already there, which is what makes
+   * a retry safe per store. A store that refuses does NOT stop the others:
+   * the code goes live as soon as one store has it, because a rep whose code
+   * works in the online store should not wait on a retail store whose token
+   * needs reconnecting, and the refusal is on its row to be retried.
+   *
+   * Returns one entry per store, successes carrying `id`.
+   */
+  async function makeEverywhere(co, c, st, { tz, sched, affiliate }) {
+    const stem = String(c.code);
+    let renames = 0;
+    let per = [];
+    for (let i = 0; i < st.stores.length; i++) {
+      const conn = st.stores[i];
+      try {
+        const made = await makeCode(conn, { ...c, affiliate }, tz, fetchImpl, sched);
+        per.push({ shop: conn.shop_domain, status: made.adopted ? 'adopted' : 'created', id: made.id });
+      } catch (e) {
+        const kind = ['needs_scope', 'taken'].includes(e?.kind) ? e.kind : 'failed';
+        // A code SILO picked by itself on joining (created_by null) has not
+        // been shown to anyone yet: while NO store has it, take the next free
+        // text and start the stores over. A code a person chose is theirs to
+        // change -- and once a store HAS made it, the text is out there, so a
+        // later store that refuses keeps its own reason instead.
+        if (kind === 'taken' && !c.created_by && !per.some((x) => x.id) && renames < 3) {
+          let renamed = false;
+          while (!renamed && renames < 3) {
+            const text = `${stem}${'BCD'[renames]}`;
+            renames += 1;
+            const { data: re, error: rErr } = await service.from('affiliate_codes').update({ code: text })
+              .eq('id', c.id).eq('company_entity_id', co).eq('status', 'pending').select('id');
+            if (!rErr && re?.length) { c.code = text; renamed = true; }
+          }
+          if (renamed) { per = []; i = -1; continue; }
+        }
+        per.push({ shop: conn.shop_domain, status: kind, reason: String(e?.message || 'failed').slice(0, 240) });
+      }
+    }
+    // Every store's answer, kept: an id to pause and end by, or the reason
+    // this store is still owed the code (which is the sweep's work queue).
+    for (const pr of per) {
+      await saveCodeShop(co, c.id, pr.shop, pr.id
+        ? { shopify_discount_id: pr.id, shopify_created_at: now().toISOString(), shopify_created_via_app: 'SILO',
+          shopify_create_error: null, shopify_ended_at: null, shopify_end_error: null }
+        : { shopify_create_error: `${pr.reason || pr.status}`.slice(0, 240) });
+    }
+    for (const pb of st.problems) {
+      await saveCodeShop(co, c.id, pb.shop_domain, { shopify_create_error: `${pb.reason || pb.status}`.slice(0, 240) });
+      per.push({ shop: pb.shop_domain, status: pb.status, reason: pb.reason });
+    }
+    return per;
+  }
+
+  /** How a code's stores read as one outcome, and why. */
+  function aggregateMade(per) {
+    const ok = per.filter((p) => p.id);
+    const bad = per.filter((p) => !p.id);
+    if (!ok.length) return null;
+    if (!bad.length) return { status: ok.every((p) => p.status === 'adopted') ? 'adopted' : 'created', reason: null };
+    return { status: 'partial',
+      reason: `live in ${ok.map((p) => p.shop).join(', ')}; not in ${bad.map((p) => `${p.shop} (${p.reason || p.status})`).join('; ')}` };
+  }
+
+  // Live codes looked at per run when filling in the stores they are missing
+  // from (below). One read; only the pairs actually missing cost a Shopify call.
+  const COVERAGE_CODES = 300;
+
+  /**
+   * The LIVE codes that are not in every store their program sells through,
+   * made in the stores they are missing from (Blake 2026-12-03).
+   *
+   * Two things put a code in this state and neither can be fixed at the
+   * moment it happens: a store that refused when the code was made (a token
+   * to reconnect, Shopify down, a store promo already using the text), and a
+   * store the brand TICKED AFTER the code was made -- the brand opens a new
+   * retail store, and every rep's code has to appear in it.
+   *
+   * A code SILO ADOPTED from the brand (rep import) is looked up and adopted
+   * in the other store, never created: their code is their own, and a store
+   * that does not have it may not be meant to.
+   *
+   * Bounded by `max` Shopify-touching pairs a run, so the nightly sweep
+   * cannot turn into an unbounded walk; the rest are picked up next run.
+   */
+  async function fillCodeStores({ company = null, codeIds = null, max = 25, caches }) {
+    const results = [];
+    let q = service.from('affiliate_codes')
+      .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, shopify_discount_id, shopify_paused_at, shopify_ended_at')
+      .eq('status', 'active').is('shopify_ended_at', null)
+      .order('created_at', { ascending: false }).limit(COVERAGE_CODES);
+    if (company) q = q.eq('company_entity_id', company);
+    if (codeIds?.length) q = q.in('id', codeIds);
+    const { data: codes, error } = await q;
+    if (error) throw new Error(error.message);
+    let spent = 0;
+    for (const c of codes || []) {
+      if (spent >= max) break;
+      const co = c.company_entity_id;
+      let st; let shops;
+      try {
+        st = await storesFor(co, c.program_id, caches);
+        if (st.status) continue;
+        shops = await codeShops(co, c.id);
+      } catch (e) { console.error('[affiliate-invite] code stores', c.id, e?.message); continue; }
+      const single = oneStoreOnly(st);
+      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn, single));
+      if (!missing.length) continue;
+      // A zone that could NOT be read is null here, never UTC: making the
+      // code uses the same fallback the create path has always used, but the
+      // arming that follows is guarded on the real answer, because UTC
+      // standing in for a Pacific brand puts a blackout eight hours out.
+      const tzRead = caches.tzs.get(co) || null;
+      const tz = tzRead || 'UTC';
+      const { data: a } = await service.from('affiliates').select('display_name, status, pause_on, resume_on').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
+      const sched = { pause_on: a?.pause_on, resume_on: a?.resume_on, today: localDay(now(), tz) };
+      const filled = [];
+      for (const conn of missing) {
+        if (spent >= max) break;
+        spent += 1;
+        const out = { code_id: c.id, code: c.code, shop: conn.shop_domain };
+        try {
+          let id = null; let how = null;
+          if (c.adopted_at) {
+            const found = await lookupCode(conn, c.code, fetchImpl);
+            if (found?.shopify_discount_id && found.basic && !found.many_codes) { id = found.shopify_discount_id; how = 'adopted'; }
+            else {
+              const why = found
+                ? `${c.code} in ${conn.shop_domain} is not a single-code percentage discount SILO can switch`
+                : `${c.code} is not in ${conn.shop_domain}; this code was taken over from your own Shopify, so SILO does not create it there`;
+              await saveCodeShop(co, c.id, conn.shop_domain, { shopify_create_error: why.slice(0, 240) });
+              results.push({ ...out, status: 'not_found', reason: why });
+              continue;
+            }
+          } else {
+            const made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tz, fetchImpl, sched);
+            id = made.id; how = made.adopted ? 'adopted' : 'created';
+          }
+          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_discount_id: id, shopify_created_at: now().toISOString(),
+            shopify_created_via_app: 'SILO', shopify_create_error: null, shopify_ended_at: null, shopify_end_error: null });
+          filled.push({ conn, id });
+          results.push({ ...out, status: how, shopify_discount_id: id });
+        } catch (e) {
+          const kind = ['needs_scope', 'taken'].includes(e?.kind) ? e.kind : 'failed';
+          const reason = String(e?.message || 'failed').slice(0, 240);
+          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_create_error: reason });
+          results.push({ ...out, status: kind, reason });
+        }
+      }
+      if (!filled.length) continue;
+      // A paused affiliate's new store copy goes straight off: a code made
+      // into a store today must not be live at that store's checkout while
+      // SILO says the rep is paused.
+      if (a?.status === 'paused') {
+        for (const f of filled) {
+          const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
+          if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);
+        }
+      } else if (a?.pause_on || a?.resume_on) {
+        // A blackout already saved is written into the new store's window too.
+        const r = await alignCode(co, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+        if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a filled code', c.id, r.reason || r.status);
+      }
+    }
+    return results;
+  }
+
   async function createShopifyCodes({ company = null, codeIds = null, actor = null, from = null }) {
     // Keyset pages of 25 by (created_at, id). A code SILO cannot make stays
     // pending, so re-reading the first page would let one company's waiting
@@ -397,40 +1088,67 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const co = c.company_entity_id;
       const out = { code_id: c.id, code: c.code };
       try {
-        const st = await storeFor(co, c.program_id, caches);
+        const st = await storesFor(co, c.program_id, caches);
         if (st.status) { results.push({ ...out, status: st.status, reason: st.reason }); continue; }
-        const { conn } = st;
         const tzs = caches.tzs;
-        const { data: a } = await service.from('affiliates').select('display_name').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
-        let made;
-        try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzs.get(co), fetchImpl); }
-        catch (e) {
-          // A code SILO picked by itself on joining (created_by null) has not
-          // been shown to anyone yet: take the next free text and try again.
-          // A code a person chose is theirs to change.
-          if (e?.kind !== 'taken' || c.created_by) throw e;
-          made = null;
-          const stem = String(c.code);
-          for (const l of 'BCD') {
-            if (made) break;
-            const text = `${stem}${l}`;
-            const { data: re, error: rErr } = await service.from('affiliate_codes').update({ code: text })
-              .eq('id', c.id).eq('company_entity_id', co).eq('status', 'pending').select('id');
-            if (rErr || !re?.length) continue;
-            c.code = text; out.code = text;
-            try { made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tzs.get(co), fetchImpl); }
-            catch (e2) { if (e2?.kind !== 'taken') throw e2; }
-          }
-          if (!made) throw e;
+        const tzOf = (c2) => tzs.get(c2) || 'UTC';
+        // The affiliate's SCHEDULE comes with their name: a code minted after
+        // a blackout was already saved is made with that blackout in its
+        // window, instead of being born live and waiting for the run to
+        // notice (review cycle 1 of #1483).
+        const { data: a } = await service.from('affiliates').select('display_name, status, pause_on, resume_on').eq('id', c.affiliate_id).eq('company_entity_id', co).maybeSingle();
+        const schedOf = (c2) => ({ pause_on: a?.pause_on, resume_on: a?.resume_on, today: localDay(now(), tzOf(c2)) });
+        const per = await makeEverywhere(co, c, st, { tz: tzOf(co), sched: schedOf(co), affiliate: a?.display_name });
+        out.code = c.code;
+        const made = aggregateMade(per);
+        if (!made) {
+          // No store has it. The first store's refusal is the code's, in the
+          // same words a single-store program has always been given.
+          const w = per[0] || { status: 'failed', reason: 'Shopify did not answer. Try again.' };
+          const reason = w.status === 'taken'
+            ? `${w.reason}; give this affiliate a different code, or Cancel it and add it as made by hand if it is theirs`
+            : w.reason || w.status;
+          results.push({ ...out, status: w.status, reason: String(reason).slice(0, 240), stores: per });
+          continue;
         }
+        const first = per.find((p) => p.id);
         // Conditional on still pending: a code cancelled (or made by the AI)
         // meanwhile is left as it is. Activating runs the overlap guard.
+        // The code's own shopify_discount_id is the FIRST store's -- the store
+        // its links open -- and every existing reader of that column means
+        // "SILO made this code", which is still exactly true.
         const { data: upd, error: uErr } = await service.from('affiliate_codes')
-          .update({ status: 'active', shopify_discount_id: made.id, shopify_created_at: now().toISOString(), shopify_created_via_app: 'SILO', changed_by: actor })
+          .update({ status: 'active', shopify_discount_id: first.id, shopify_created_at: now().toISOString(), shopify_created_via_app: 'SILO', changed_by: actor })
           .eq('id', c.id).eq('company_entity_id', co).eq('status', 'pending').select('id');
         if (uErr) { results.push({ ...out, status: 'failed', reason: uErr.message.replace(/^[a-z_]+:\s*/, '') }); continue; }
         if (!upd?.length) { results.push({ ...out, status: 'skipped', reason: 'No longer waiting.' }); continue; }
-        results.push({ ...out, status: made.adopted ? 'adopted' : 'created', shopify_discount_id: made.id, shop: conn.shop_domain });
+        results.push({ ...out, status: made.status, reason: made.reason, shopify_discount_id: first.id,
+          shop: first.shop, stores: per, in_stores: per.filter((p) => p.id).length, of_stores: per.length });
+        // A code that was still waiting when its affiliate was paused is
+        // made and then turned straight off IN EVERY STORE, so pausing
+        // someone means their code is off at checkout wherever it reaches
+        // Shopify. The code row is right either way; a store that refuses
+        // leaves the reason on it, which the row shows with the retry.
+        if (a?.status === 'paused') {
+          const r = await setCodeActive(co, { ...c, status: 'active', shopify_discount_id: first.id, shopify_paused_at: null, shopify_ended_at: null },
+            false, caches, { pause_on: a.pause_on, resume_on: a.resume_on });
+          await storeCodeActive(co, c.id, codeActivePatch(false, r));
+          if (r.status !== 'paused') console.error('[affiliate-invite] pause new code', c.id, r.reason || r.status);
+        }
+        // The stores' windows are then made to AGREE with the schedule this
+        // affiliate already has (review cycle 2 of #1483). Two paths need it
+        // and neither is covered by making the code: a discount ADOPTED from
+        // an earlier attempt keeps whatever window it was first made with,
+        // and a code just deactivated for a paused affiliate has had its
+        // future start replaced by an immediate expiry -- so a blackout saved
+        // before the code existed would have been missing from both, and the
+        // code usable through it until the run noticed. Best effort, like all
+        // the arming: the run on the day is still behind it.
+        if (a?.pause_on || a?.resume_on) {
+          const r = await alignCode(co, { ...c, status: 'active', shopify_discount_id: first.id, shopify_ended_at: null,
+            shopify_paused_at: a.status === 'paused' ? now().toISOString() : null }, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+          if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a new code', c.id, r.reason || r.status);
+        }
         try { await deliverCodeNotices({ code_id: c.id }); } catch (e) { console.error('[affiliate-invite] live notice', c.id, e?.message); }
       } catch (e) {
         console.error('[affiliate-invite] shopify code', c.id, e?.message);
@@ -439,6 +1157,13 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         results.push({ ...out, status: kind, reason: reason.slice(0, 240) });
       }
     }
+    // Then the stores LIVE codes are still missing from: a store that refused
+    // earlier, or one the brand ticked after the code was made. Same walk,
+    // same records; bounded, and never blocking the codes above.
+    try {
+      const filled = await fillCodeStores({ company, codeIds, caches, max: pages > 1 ? 50 : 25 });
+      if (filled.length) results.push(...filled.map((f) => ({ ...f, filled: true })));
+    } catch (e) { console.error('[affiliate-invite] filling code stores', e?.message); }
     results.next = next;
     return results;
   }
@@ -497,6 +1222,18 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         catch (err) { console.error('[affiliate-invite] shopify codes', err?.message); return reply({ error: 'Could not make codes' }, 500); }
       }
       // Otherwise a staff session, below: that person's own company.
+    }
+    // The two-hourly scheduled pause/resume run. Service key only: it acts for
+    // every company, so there is no caller whose authority could stand in.
+    if (peek?.action === 'apply_code_schedules') {
+      let isService = Boolean(serviceKey) && safeEqual(authHeader, `Bearer ${serviceKey}`);
+      if (!isService && isServiceToken) {
+        try { isService = (await isServiceToken(authHeader.replace(/^Bearer\s+/, ''))) === true; }
+        catch { isService = false; }
+      }
+      if (!isService) return reply({ error: 'Unauthorized' }, 401);
+      try { return reply(await applyCodeSchedules({ after: peek.after })); }
+      catch (err) { console.error('[affiliate-invite] code schedules', err?.message); return reply({ error: 'Could not apply schedules' }, 500); }
     }
     if (peek?.action === 'deliver_code_notices') {
       const codeId = UUID_RE.test(String(peek.code_id || '')) ? String(peek.code_id) : null;
@@ -606,12 +1343,8 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           }
           if (c.shopify_ended_at) { results.push({ ...out, status: 'ended' }); continue; }
           if (!c.shopify_discount_id) { results.push({ ...out, status: 'manual', reason: 'SILO did not make this code. Turn it off in Shopify yourself.' }); continue; }
-          let status; let reason = null;
-          try {
-            const st = await storeFor(company, c.program_id, caches);
-            if (st.status) { status = st.status; reason = st.reason; }
-            else status = await endCode(st.conn, c.shopify_discount_id, fetchImpl);
-          } catch (e) { status = 'failed'; reason = String(e?.message || 'failed').slice(0, 240); }
+          const r = await endEverywhere(company, c, caches);
+          const status = r.status; const reason = r.reason;
           const done = status === 'ended' || status === 'gone';
           await service.from('affiliate_codes')
             .update(done ? { shopify_ended_at: now().toISOString(), shopify_end_error: null } : { shopify_end_error: reason || status })
@@ -621,6 +1354,402 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const seen = new Set((codes || []).map((c) => c.id));
         for (const id of ids) if (!seen.has(id)) results.push({ code_id: id, status: 'not_retired', reason: 'not a retired code of this company, so it was left as it is' });
         return reply({ results });
+      }
+
+      // Pause and resume a LIVE code in Shopify (Blake 2026-12-02: pausing an
+      // affiliate has to switch their code off too). Unlike ending, the code
+      // stays 'active' in SILO -- it is the affiliate who is paused, and the
+      // same code comes back -- so the Shopify side is recorded on its own
+      // two columns (20261202230000). Only codes of this company, only the
+      // ones SILO made, and each id gets an outcome.
+      if (action === 'set_shopify_codes_active') {
+        if (typeof body.active !== 'boolean') return reply({ error: 'active must be true or false' }, 400);
+        const on = body.active;
+        const ids = Array.isArray(body.code_ids) ? [...new Set(body.code_ids.filter((x) => UUID_RE.test(String(x))))] : [];
+        if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
+        if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
+        const { data: codes, error: cErr } = await service.from('affiliate_codes')
+          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
+        if (cErr) throw new Error(cErr.message);
+        // Their affiliates' scheduled days, so a press by hand works WITH the
+        // schedule: a pause arms the resume day, and a resume keeps the window
+        // ending at a pause day still to come instead of wiping it out.
+        const scheds = await schedFor(company, [...new Set((codes || []).map((c) => c.affiliate_id).filter(Boolean))]);
+        const caches = newStoreCaches();
+        const results = [];
+        for (const c of codes || []) {
+          const out = { code_id: c.id, code: c.code };
+          if (!await allowProgram(c.program_id)) {
+            results.push({ ...out, status: 'not_yours', reason: 'a program you were not given access to, so it was left as it is' });
+            continue;
+          }
+          if (!c.shopify_discount_id) {
+            results.push({ ...out, status: 'manual', reason: `SILO did not make this code. Turn it ${on ? 'back on' : 'off'} in Shopify yourself.` });
+            continue;
+          }
+          if (c.shopify_ended_at) {
+            results.push({ ...out, status: 'ended', reason: 'already turned off in Shopify when it was retired' });
+            continue;
+          }
+          // Already where it was asked to be: nothing is sent to Shopify. A
+          // row carrying an error is NOT that -- the last try did not finish,
+          // so the store is asked again rather than trusted.
+          const pausedNow = Boolean(c.shopify_paused_at);
+          if (on !== pausedNow && !c.shopify_pause_error) {
+            results.push({ ...out, status: on ? 'resumed' : 'paused' });
+            continue;
+          }
+          // 'gone' is a discount the store no longer has: off either way, and
+          // nothing SILO can turn back on, so it is said rather than hidden. A
+          // half-done resume that left the discount ON is recorded as not
+          // paused, whatever it was before: the row has to agree with the
+          // store, or the next Pause would see a paused row and tell Shopify
+          // nothing, leaving the code live for good (codeActivePatch).
+          const r = await setCodeActive(company, c, on, caches, scheds.get(c.affiliate_id) || {});
+          await storeCodeActive(company, c.id, codeActivePatch(on, r));
+          results.push({ ...out, status: r.status, reason: r.reason });
+        }
+        const seenActive = new Set((codes || []).map((c) => c.id));
+        for (const id of ids) if (!seenActive.has(id)) results.push({ code_id: id, status: 'not_live', reason: 'not a live code of this company, so it was left as it is' });
+        return reply({ results });
+      }
+
+      // ── Rep import (Blake 2026-12-02) ──────────────────────────────────
+      // A brand moving onto SILO already has reps with codes that WORK. Two
+      // actions serve that, and neither writes a thing to Shopify:
+      //   list_shopify_codes  the store's existing discount codes, so a
+      //                       person can tick which rep each belongs to
+      //   import_reps         preview (mode 'preview') and then commit
+      //
+      // Adoption is by stored discount id. SILO never recreates, renames,
+      // re-dates or re-rates a code it adopts: see import-reps.mjs for the
+      // rules and shopify-codes.mjs for why an id is the only handle.
+      if (action === 'list_shopify_codes') {
+        const programId = UUID_RE.test(String(body.program_id || '')) ? String(body.program_id) : null;
+        if (!programId) return reply({ error: 'program_id is required' }, 400);
+        if (!await allowProgram(programId)) return refuseProgram();
+        const caches = newStoreCaches();
+        const st = await storeForRead(company, programId, caches);
+        if (st.status) return reply({ status: st.status, reason: st.reason, codes: [], next: null });
+        let page;
+        try { page = await listCodes(st.conn, { after: body.after || null, q: body.q || null }, fetchImpl); }
+        catch (e) {
+          return reply({ status: e?.kind === 'needs_scope' ? 'needs_scope' : 'failed',
+            reason: String(e?.message || 'Shopify did not answer').slice(0, 240), codes: [], next: null });
+        }
+        // Which of them SILO already holds, and for whom: a picker that
+        // offers a code already earning for somebody is how two reps end up
+        // claiming one code.
+        const texts = [...new Set(page.codes.map((c) => String(c.code || '').toUpperCase()))];
+        let held = [];
+        if (texts.length) {
+          const { data } = await service.from('affiliate_codes').select('code, affiliate_id, status')
+            .eq('company_entity_id', company).in('status', ['active', 'pending']).in('code', texts);
+          held = data || [];
+        }
+        const whoIds = [...new Set(held.map((h) => h.affiliate_id).filter(Boolean))];
+        let who = {};
+        if (whoIds.length) {
+          const { data } = await service.from('affiliates').select('id, display_name')
+            .eq('company_entity_id', company).in('id', whoIds);
+          who = Object.fromEntries((data || []).map((a) => [a.id, a.display_name]));
+        }
+        const takenBy = Object.fromEntries(held.map((h) => [h.code, who[h.affiliate_id] || 'another affiliate']));
+        return reply({
+          status: 'ok',
+          shop_domain: st.shop_domain,
+          can_pause: st.canWrite,
+          codes: page.codes.map((c) => ({ ...c, taken_by: takenBy[String(c.code || '').toUpperCase()] || null })),
+          next: page.next,
+        });
+      }
+
+      if (action === 'import_reps') {
+        const mode = body.mode === 'commit' ? 'commit' : 'preview';
+        const programId = UUID_RE.test(String(body.program_id || '')) ? String(body.program_id) : null;
+        if (!programId) return reply({ error: 'program_id is required' }, 400);
+        if (!await allowProgram(programId)) return refuseProgram();
+        if (!Array.isArray(body.rows) || !body.rows.length) return reply({ error: 'No reps to import' }, 400);
+        // Refused, never silently cut short: a list half imported with no
+        // word about the rest is the worst outcome here.
+        if (body.rows.length > IMPORT_MAX) return reply({ error: `At most ${IMPORT_MAX} reps at a time.` }, 400);
+        const rows = normalizeRows(body.rows);
+
+        const caches = newStoreCaches();
+        // The company's own calendar day. Commission starts TODAY: Blake
+        // 2026-12-02, "all prior commissions to be paid out prior to
+        // migration, then payments can calculate going forward". There is
+        // deliberately no way to backdate it from here -- an earlier start
+        // would pay a rep again for orders the brand has already settled.
+        const tz = await companyTz(company, caches);
+        if (!tz) return reply({ error: 'Could not read your company timezone. Try again.' }, 503);
+        const startsOn = localDay(now(), tz);
+
+        // The brand's own records, by the addresses on the list.
+        const emails = emailsToMatch(rows);
+        let affiliates = []; let prospects = [];
+        if (emails.length) {
+          const { data: aff, error: aErr } = await service.from('affiliates')
+            .select('id, contact_email, status, display_name')
+            .eq('company_entity_id', company).eq('program_id', programId).in('contact_email', emails);
+          if (aErr) throw new Error(aErr.message);
+          affiliates = aff || [];
+          const { data: pro, error: pErr } = await service.from('affiliate_prospects')
+            .select('id, contact_email, status, source, affiliate_id')
+            .eq('company_entity_id', company).eq('program_id', programId).in('contact_email', emails);
+          if (pErr) throw new Error(pErr.message);
+          prospects = pro || [];
+        }
+        // Codes already spoken for, ACROSS the company: one code has one
+        // owner, and a code earning in another program is still earning.
+        const wantCodes = codesToLookUp(rows);
+        let codes = [];
+        if (wantCodes.length) {
+          const { data, error: cErr } = await service.from('affiliate_codes')
+            .select('id, code, affiliate_id, status, starts_on, ends_on')
+            .eq('company_entity_id', company).in('status', ['active', 'pending']).in('code', wantCodes);
+          if (cErr) throw new Error(cErr.message);
+          codes = data || [];
+        }
+
+        // What the store says about each code. Read only -- and read even
+        // when no row carries a code, because a row WITHOUT one needs to know
+        // whether SILO may make it (rule 6 in import-reps.mjs).
+        const lookups = {};
+        let store = { status: null, reason: null, can_pause: false, shop_domain: null };
+        const st = await storeForRead(company, programId, caches);
+        if (st.status) {
+          store = { status: st.status, reason: st.reason, can_pause: false, shop_domain: null };
+          // No store to ask: every code is "not checked", and the preview
+          // says so rather than adopting an id SILO never saw.
+          for (const c of wantCodes) lookups[c] = { error: st.reason || st.status };
+        } else {
+          store = { status: 'ok', reason: null, can_pause: st.canWrite, shop_domain: st.shop_domain };
+          for (const c of wantCodes) {
+            try { lookups[c] = await lookupCode(st.conn, c, fetchImpl); }
+            catch (e) { lookups[c] = { error: String(e?.message || 'Shopify did not answer').slice(0, 200) }; }
+          }
+        }
+        // Making a code needs WRITE access, which is the same question
+        // storeForRead already answered for pausing.
+        const canCreate = store.status === 'ok' && store.can_pause;
+        const { data: prog } = await service.from('affiliate_programs')
+          .select('default_discount_percent').eq('id', programId).eq('company_entity_id', company).maybeSingle();
+        const discountPercent = Number(prog?.default_discount_percent) > 0 ? Number(prog.default_discount_percent) : null;
+
+        // Who this company may not contact -- asked of the database, which
+        // knows about a suppressed DOMAIN as well as an address, and about
+        // entries that have no prospect row at all. In small batches because
+        // fifty one-at-a-time round trips is most of a request's time budget;
+        // a check that errors is treated as "no objection", because the
+        // invite path asks again before anything is ever sent.
+        const suppressed = [];
+        for (let i = 0; i < emails.length; i += 10) {
+          const slice = emails.slice(i, i + 10);
+          const answers = await Promise.all(slice.map(async (email) => {
+            try {
+              const { data } = await service.rpc('affiliate_outreach_can_contact', {
+                p_company_entity_id: company, p_program_id: programId, p_email: email, p_handle: null, p_profile_url: null,
+              });
+              return data === false ? email : null;
+            } catch { return null; }
+          }));
+          for (const hit of answers) if (hit) suppressed.push(hit);
+        }
+
+        const plan = buildPlan({ rows, affiliates, prospects, codes, lookups, suppressed, startsOn, canCreate, discountPercent });
+
+        // The text of a code SILO picks is the DATABASE's own suggestion
+        // (affiliate_suggest_code, 20261117200000), so an imported rep's code
+        // is named exactly like a rep who joined by themselves. Asked per row
+        // because it reads the company's existing codes; de-duplicated
+        // against the rows above, which are not in the table yet.
+        const picked = [...codes.map((c) => c.code), ...plan.map((r) => r.code).filter(Boolean)];
+        for (const r of plan) {
+          if (r.code_plan !== 'create' || r.code_from !== 'silo' || r.code) continue;
+          let base = null;
+          try {
+            const { data } = await service.rpc('affiliate_suggest_code', {
+              p_company: company, p_name: r.handle || r.name, p_percent: discountPercent,
+            });
+            base = data ? String(data) : null;
+          } catch (e) { console.error('[affiliate-invite] suggest code', r.email, e?.message); }
+          if (!base) {
+            // No suggestion: the rep still comes in, with no code, said
+            // plainly -- never a code text invented here.
+            r.code_plan = 'none'; r.code_from = null;
+            r.reason = 'imported with no code; SILO could not pick one, so add it on their row afterwards';
+            continue;
+          }
+          r.code = nextFreeCode(base, picked);
+          picked.push(r.code);
+          r.reason = `no code yet, so SILO makes ${r.code} in your store`;
+        }
+        if (mode === 'preview') return reply({ mode, starts_on: startsOn, store, rows: plan });
+
+        // ── Commit. One row at a time, each reporting its own outcome: a
+        // list of 50 must not fail as a unit, and a row that cannot be
+        // written says which part did not.
+        const done = [];
+        for (const r of plan) {
+          if (r.plan === 'skip') { done.push({ ...r, wrote: 'nothing' }); continue; }
+          // Outside the try, so the catch can say what landed before the
+          // failure: an operator told "nothing" would not look for the
+          // prospect this left behind, and would import the person again.
+          let prospectId = r.prospect_id;
+          let partial = null;
+          try {
+            let affiliateId = r.affiliate_id;
+            if (r.plan === 'add') {
+              // The prospect first, so every step AFTER the import -- invite,
+              // resend, suppression, the status line -- is the path that
+              // already exists for a person added by hand.
+              if (!prospectId) {
+                const { data: ins, error: pErr } = await service.from('affiliate_prospects')
+                  .insert(prospectInsert(r, { company, programId, actor })).select('id').single();
+                if (pErr) {
+                  // The database's own one-per-email guard
+                  // (affiliate_prospects_imported_identity): somebody else
+                  // imported the same list at the same moment. Reuse theirs.
+                  if (!/duplicate|unique/i.test(pErr.message)) throw new Error(pErr.message);
+                  const { data: again } = await service.from('affiliate_prospects').select('id')
+                    .eq('company_entity_id', company).eq('program_id', programId).eq('source', 'imported')
+                    .ilike('contact_email', r.email.replace(/[\\%_]/g, (c) => `\\${c}`)).maybeSingle();
+                  prospectId = again?.id || null;
+                } else { prospectId = ins.id; partial = 'rep list entry'; }
+              } else {
+                // A prospect that was already here keeps its own source and
+                // history; only its state moves on.
+                await service.from('affiliate_prospects')
+                  .update({ status: 'invited', updated_at: now().toISOString(), changed_by: actor })
+                  .eq('id', prospectId).eq('company_entity_id', company).in('status', ['new', 'qualified', 'approved']);
+                partial = 'rep list entry';
+              }
+              const { data: aIns, error: aErr } = await service.from('affiliates')
+                .insert(affiliateInsert(r, { company, programId, actor, now: now().toISOString(), prospectId })).select('id, status').single();
+              if (aErr) {
+                if (!/duplicate|unique/i.test(aErr.message)) throw new Error(aErr.message);
+                // affiliates_identity: this person is already a rep of this
+                // program (a race, or a second tab). Treat the row as a link.
+                const { data: again } = await service.from('affiliates').select('id, status')
+                  .eq('company_entity_id', company).eq('program_id', programId)
+                  .ilike('contact_email', r.email.replace(/[\\%_]/g, (c) => `\\${c}`)).maybeSingle();
+                if (!again?.id) throw new Error(aErr.message);
+                affiliateId = again.id;
+              } else affiliateId = aIns.id;
+              if (prospectId) {
+                await service.from('affiliate_prospects').update({ affiliate_id: affiliateId, updated_at: now().toISOString() })
+                  .eq('id', prospectId).eq('company_entity_id', company);
+              }
+            }
+            let wrote = r.plan === 'add' ? 'rep' : 'nothing';
+            let codeId = null;
+            if (r.code && ['adopt', 'tracked', 'none', 'create'].includes(r.code_plan)) {
+              const { data: cIns, error: cErr } = await service.from('affiliate_codes')
+                .insert(codeInsert(r, { company, programId, affiliateId, actor, now: now().toISOString() }))
+                .select('id').single();
+              if (cErr) {
+                // The overlap guard, or a race on the same code. The REP is
+                // in either way, and the row says the code is not.
+                done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote,
+                  code_wrote: 'failed', reason: `${r.code} was not ${r.code_plan === 'create' ? 'added' : 'taken over'}: ${String(cErr.message).replace(/^affiliate_codes:\s*/, '').slice(0, 200)}` });
+                continue;
+              }
+              codeId = cIns?.id || null;
+              wrote = r.plan === 'add' ? 'rep and code' : 'code';
+            }
+            done.push({ ...r, affiliate_id: affiliateId, prospect_id: prospectId, wrote, code_id: codeId, code_wrote: r.code ? r.code_plan : null });
+          } catch (e) {
+            console.error('[affiliate-invite] import row', r.email, e?.message);
+            done.push({ ...r, plan: 'failed', prospect_id: prospectId || r.prospect_id || null,
+              wrote: partial || 'nothing',
+              reason: `${String(e?.message || 'could not be imported').slice(0, 200)}${partial ? ` (their ${partial} is in SILO; importing them again reuses it)` : ''}` });
+          }
+        }
+        // The codes SILO just wrote as pending are MADE in Shopify now, in
+        // the same request, through the one path that makes every SILO code
+        // (createShopifyCodes): the point of importing a rep with no code is
+        // that they end up with one that works. It takes 25 at a time, so
+        // EVERY code written by this request is walked, in pages -- a code
+        // left pending because the loop stopped early would read as "being
+        // made" with nothing making it until the two-hourly run. A rep whose
+        // code cannot be made is still imported, and the row says why.
+        const toMake = done.filter((r) => r.code_wrote === 'create' && r.code_id).map((r) => r.code_id);
+        const madeById = {};
+        let madeAll = true;
+        for (let i = 0; i < toMake.length; i += 25) {
+          try {
+            const made = await createShopifyCodes({ company, codeIds: toMake.slice(i, i + 25), actor });
+            // Only the answer for the code ITSELF: a 'filled' entry is one
+            // store of another code catching up, not this row's outcome.
+            for (const m of made || []) if (!m.filled) madeById[m.code_id] = m;
+          } catch (e) {
+            console.error('[affiliate-invite] import make codes', e?.message);
+            madeAll = false;
+          }
+        }
+        for (const r of done) {
+          if (!r.code_id || r.code_wrote !== 'create') continue;
+          const m = madeById[r.code_id];
+          // No answer for this code: it is still pending, and the run that
+          // makes pending codes will make it. Never reported as live.
+          if (!m) { r.code_live = madeAll ? null : 'queued'; continue; }
+          // 'partial' is LIVE: the code works in at least one store, and the
+          // stores still owed it are named in the reason and retried.
+          r.code_live = ['created', 'adopted', 'partial'].includes(m.status) ? 'live' : m.status;
+          if (m.code && m.code !== r.code) r.code = m.code;
+          if (r.code_live !== 'live') r.reason = `${r.code} is not live in Shopify yet: ${m.reason || m.status}`;
+          else if (m.status === 'partial') r.reason = `${r.code} is ${m.reason}`;
+        }
+        return reply({ mode, starts_on: startsOn, store, rows: done });
+      }
+
+      // Write a scheduled pause or resume into the store NOW, the moment the
+      // brand saves, moves or cancels it (Blake 2026-12-03: "what if the code
+      // wasn't working when scheduled for that day"). Nothing is switched by
+      // hand: only the code's dates are set, and Shopify does the rest at
+      // midnight on the day, exactly (alignCode, codeWindow).
+      //
+      // Best-effort by design. A store that will not answer leaves the dates
+      // SILO holds untouched and the two-hourly run applying them the old way,
+      // so this can only make the day sharper, never break it.
+      if (action === 'arm_shopify_code_schedules') {
+        const ids = Array.isArray(body.affiliate_ids) ? [...new Set(body.affiliate_ids.filter((x) => UUID_RE.test(String(x))))] : [];
+        if (!ids.length) return reply({ error: 'affiliate_ids are required' }, 400);
+        if (ids.length > 25) return reply({ error: 'At most 25 affiliates at a time.' }, 400);
+        const { data: affs, error: aErr } = await service.from('affiliates')
+          .select('id, program_id, display_name, status, pause_on, resume_on')
+          .eq('company_entity_id', company).in('id', ids);
+        if (aErr) throw new Error(aErr.message);
+        const caches = newStoreCaches();
+        const results = [];
+        for (const a of affs || []) {
+          const out = { affiliate_id: a.id, affiliate: a.display_name, codes: [] };
+          if (!await allowProgram(a.program_id)) {
+            results.push({ ...out, status: 'not_yours', reason: 'a program you were not given access to, so it was left as it is' });
+            continue;
+          }
+          // An ended affiliate's codes are already off for good: a date left
+          // on that row is inert, and nothing should put dates back in a store.
+          if (a.status === 'terminated') { results.push({ ...out, status: 'ended' }); continue; }
+          const { data: codes, error: cErr } = await service.from('affiliate_codes')
+            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+            .eq('company_entity_id', company).eq('affiliate_id', a.id).eq('status', 'active');
+          if (cErr) { results.push({ ...out, status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
+          for (const c of codes || []) {
+            if (!c.shopify_discount_id || c.shopify_ended_at) { out.codes.push({ code: c.code, status: 'manual' }); continue; }
+            const r = await alignCode(company, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+            const ok = r.status === 'armed' || r.status === 'paused';
+            await storeCodeActive(company, c.id, ok ? { shopify_pause_error: null } : { shopify_pause_error: r.reason || r.status });
+            out.codes.push({ code: c.code, status: r.status, reason: r.reason });
+          }
+          results.push({ ...out, status: 'armed' });
+        }
+        const seenAff = new Set((affs || []).map((a) => a.id));
+        for (const id of ids) if (!seenAff.has(id)) results.push({ affiliate_id: id, status: 'not_found', reason: 'not an affiliate of this company' });
+        return reply({ results });
+
       }
 
       if (action === 'signup_link') {

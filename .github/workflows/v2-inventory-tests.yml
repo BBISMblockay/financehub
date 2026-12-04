@@ -146,9 +146,9 @@ jobs:
 
   # Affiliate Studio's mutation sweep runs the whole affiliate suite once per
   # guard (~40s each), which outgrew the Browser job's 15 minutes. It runs
-  # beside it here, split into six shards that each take every 6th guard.
+  # beside it here, split into twenty shards that each take every 20th guard.
   affiliate-guards:
-    name: Affiliate Studio guards (${{ matrix.shard }}/12)
+    name: Affiliate Studio guards (${{ matrix.shard }}/20)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -162,7 +162,10 @@ jobs:
         # going in, so the count goes up again rather than creep back.
         # Twelve from 2026-11-24: two of eight shards hit the 30-minute cap
         # after the People-above-programs guards went in (#1382).
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        # Twenty from 2026-12-03: at 194 guards, three of twelve shards hit the
+        # cap (~1.8 min per guard in CI, 16 guards a shard). Twenty keeps a
+        # shard near 18 minutes, which leaves room for the next few guards.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -186,9 +189,30 @@ jobs:
         run: |
           set -u
           i=0
-          for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany pushalways ordersrestart ordersshut ordersgid checkfromcache qmsgsent qcodesall qpayanycur autopaymoney autopayearly offsetpage seedpush seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain makeall resumenomake endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice loadgen prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid; do
-            i=$((i + 1)); [ $(( (i - 1) % 12 )) = "${{ matrix.shard }}" ] || continue
-            AFFILIATE_UI_MUTATION="$m" node v2/tests/browser/affiliate-studio.test.js >/dev/null 2>&1 && code=0 || code=$?
+          for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany pushalways ordersrestart ordersshut ordersgid checkfromcache qcodesall qpayanycur autopaymoney autopayearly offsetpage seedpush seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain moneyacct moneyview explaindlg makeall resumenomake pausenocode bulkanystatus schednodates schedpastday schedbackwards schedhidden schednoarm schednorollback schednorearm endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr reachapproves dmtapsent undostamps stuckhidden custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice loadgen prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid; do
+            i=$((i + 1)); [ $(( (i - 1) % 20 )) = "${{ matrix.shard }}" ] || continue
+            # A run is given a hard stop twice over: the harness's own watchdog
+            # (SILO_TEST_SUITE_TIMEOUT_MS, exit 4, and it names the last
+            # assertion in the log) and `timeout` under it in case the process
+            # is wedged past answering. A browser that hangs used to run the
+            # whole job into its 30-minute cap, which reports as CANCELLED and
+            # names nothing; a hang is retried once and then reported by name.
+            attempt=1
+            while :; do
+              SILO_TEST_SUITE_TIMEOUT_MS=360000 AFFILIATE_UI_MUTATION="$m" \
+                timeout -k 10 420 node v2/tests/browser/affiliate-studio.test.js >"/tmp/$m.log" 2>&1 && code=0 || code=$?
+              # 4 is the watchdog; 124 is `timeout` having to do it instead;
+              # 137 is the SIGKILL that follows -k. All three mean it hung.
+              case "$code" in
+                4|124|137)
+                  if [ "$attempt" = "1" ]; then
+                    echo "mutation $m hung; one retry"; attempt=2; continue
+                  fi
+                  echo "::error::mutation $m hung twice -- the suite never finished, so the guard is untested"
+                  tail -20 "/tmp/$m.log"; exit 1;;
+              esac
+              break
+            done
             if [ "$code" = "0" ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
@@ -248,10 +272,48 @@ jobs:
       # and must fail OPEN. Both guards are invisible until one exact sequence
       # happens: a workspace switched in another tab, or an entitlement read
       # that fails after a wall was already drawn.
+      # An App Store reviewer left on "your store is connected" has been
+      # stopped, not finished: a Shopify-billed workspace has to pick a plan
+      # next. The rail decides where the page carries on to, and it is read.
+      - name: Shopify install carries on after connecting
+        run: node v2/tests/browser/shopify-install-continue.test.js
+      - name: Those guards, removed, must break it
+        run: |
+          set -u
+          for m in always-integrations always-billing no-redirect no-link; do
+            out="$(SHOPIFY_CONTINUE_MUTATION="$m" node v2/tests/browser/shopify-install-continue.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Coming back from Shopify's plan selection page. The status answer is
+      # cached for five minutes to protect the Partner API's budget, and that
+      # cache is exactly wrong on the one arrival that follows an approval.
+      - name: Shopify plan return
+        run: node v2/tests/browser/shopify-plan-return.test.js
+      - name: Shopify plan return guards (mutations)
+        run: |
+          set -u
+          for m in never-force always-force keep-param stripe-word unread-is-no-plan \
+                   swallow-detail credit-on-shopify; do
+            out="$(SHOPIFY_RETURN_MUTATION="$m" node v2/tests/browser/shopify-plan-return.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
       - name: Pay gate guards (mutations)
         run: |
           set -u
-          for m in shared-inert own-inert-anyway stale-wall; do
+          for m in shared-inert own-inert-anyway stale-wall rail-unknown-is-stripe; do
             out="$(PAY_GATE_MUTATION="$m" node v2/tests/browser/pay-gate-ui.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
@@ -311,7 +373,7 @@ jobs:
         run: |
           set -u
           for m in no-cards cross-card other-hidden other-empty no-source silent-choice no-sync-now sc-sync-now no-organic detail-open \
-                   no-failline no-retry retry-blocked no-error-text no-reload; do
+                   no-failline no-retry retry-blocked no-error-text no-reload no-fallback degraded-edit probe-ignored; do
             if AD_CARDS_MUTATION="$m" node v2/tests/browser/integrations-ad-platform-cards.test.js >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

@@ -65,7 +65,7 @@
 
 **Conversational onboarding pilot:** `migrations/20261201233000_onboarding_sessions.sql` adds `onboarding_sessions` -- one row per workspace owner per workspace (unique on `company_entity_id, user_id`), holding the step they are on, their own confirmations and deferrals, and the id of the first dashboard. It is NOT the source of truth for progress: whether a store is connected, whether its first import landed, whether an invite was accepted and what the plan is are all read from the records that already hold them. RLS scopes every policy to BOTH `active_company_id()` and `auth.uid()`, and there is no DELETE policy. It also adds `onboarding_first_dashboard(text,text,uuid,jsonb,jsonb)`, SECURITY INVOKER (so the caller's own RLS decides the insert and the tenant boundary is untouched), which creates the first dashboard EXACTLY ONCE: it locks the session row, inserts the dashboard and its widgets, then claims the id conditionally -- so a double click, a refresh, a reconnect and two tabs all end with one board, and the FK's `on delete set null` means deleting that board frees the slot rather than leaving a dead link. Applying it switches nothing on: the pilot's entry point is gated OUTSIDE the database by `entities.meta.onboarding_chat`, and the page says "not installed" rather than failing if the migration is absent. Verified by the "Onboarding pilot storage" block in `verify_v2_schema.sql`.
 
-**Guided setup for new workspaces:** `migrations/20261204010000_onboarding_chat_for_new_companies.sql` is what finally WRITES that flag. `onboarding_chat_defaults` is one service-role-only row (`enable_for_new_companies`, default true), and a BEFORE INSERT trigger on `entities` stamps `meta.onboarding_chat = true` on every newly created company unless its meta already names the key. On the table rather than inside `redeem_platform_invite()`, so a second creation path cannot be born without it. Companies that already existed are untouched -- opting one in is still a one-row update -- and turning it off for new signups is an update of the defaults row, not a deploy. Verified by the "Guided setup for new workspaces" block in `verify_v2_schema.sql`.
+**Guided setup for new workspaces:** `migrations/20261204013000_onboarding_chat_for_new_companies.sql` is what finally WRITES that flag. `onboarding_chat_defaults` is one service-role-only row (`enable_for_new_companies`, default true), and a BEFORE INSERT trigger on `entities` stamps `meta.onboarding_chat = true` on every newly created company unless its meta already names the key. On the table rather than inside `redeem_platform_invite()`, so a second creation path cannot be born without it. Companies that already existed are untouched -- opting one in is still a one-row update -- and turning it off for new signups is an update of the defaults row, not a deploy. Verified by the "Guided setup for new workspaces" block in `verify_v2_schema.sql`.
 
 **First-connect auto sync:** `migrations/20261013060000_integration_bootstrap_jobs.sql` adds `integration_bootstrap_jobs`, the queue a newly connected integration's first full sync is claimed from by `scripts/integration-bootstrap.mjs` (the "Integration Bootstrap" workflow). Admin-only insert within the active company, `claim_integration_bootstrap_jobs()` service-role only, and a lease rather than a status flag so two overlapping drainers cannot run the same import. Applying it is what switches the feature on; until then the page's enqueue fails and the connect paths say so.
 
@@ -1640,6 +1640,13 @@ the product cared.
 | `billing_set_company_gate()` | `is_platform_admin()` only — a tenant admin must not lift their own wall. Exempt a workspace, extend a trial, or bring a grandfathered company in. `trial_started_at` is never rewritten. |
 | `billing_trial_end_for_checkout()` | Service role only. The remaining trial end, which `stripe-billing` passes to Checkout as an **absolute** `trial_end`, so subscribing on day 3 of 7 still bills on day 7 and waiting buys no extra free days. Inside 48 hours the handler drops the trial, because Stripe refuses one that close and a refused checkout at the moment someone is paying is the worse failure. |
 | `billing_ungated_companies_v` | Platform admin only: who the gate does not cover, so a trigger miss is visible rather than silent. |
+| `billing_company_gate.billing_source` | Which rail bills the workspace: `stripe` (signed up on the web) or `shopify` (installed from the Shopify App Store, billed by Shopify App Pricing). Set once by the path that CREATED the workspace and never moved automatically — connecting a Shopify store is not a billing event. No row, or no value, reads as `stripe`. 20261203050000. |
+| `shopify_found_company_from_install()` | Founds a workspace for a merchant who installed SILO from the Shopify App Store and belongs to none, and sets `billing_source = 'shopify'` in the same transaction. SECURITY DEFINER, `service_role` ONLY — the one-time install claim held by `shopify-install-claim` is the authorization, and founding must never be something a browser can ask for (20260918120000). Refuses an expired claim, a disabled account, an unsupported timezone, a non-code currency, and leaves the global `profiles.role`/`department` of anyone who already belongs to another company alone. Does NOT connect the store; the caller then calls `shopify_claim_pending_install()`. 20261203220000. |
+| `ai_credit_open()` / `billing_usage_day_plan()` | Both follow the BILLING RAIL since 20261203234500. A shopify-rail company (`billing_source_for_company() = 'shopify'`) is PRICED but never enforced: it has no Stripe subscription, so no included grant, and it cannot top up (a card charge is the off-platform charge Shopify's requirement 1.2.1 refuses), so under `mode = 'enforce'` it would be refused `insufficient_credit` on every AI call. Not enforcing is not free -- `billing_usage_day_micros()` bills an unenforced reservation from `computed_charge_micros`, which is the figure `billing-usage-post` sends to Shopify App Pricing; enforcing credit AS WELL would charge twice. `billing_usage_day_plan()` measures the monthly ceiling against the Shopify billing cycle when there is no Stripe period, which a null period had turned into a lifetime ceiling. 20261203234500. |
+| `billing_source_for_company()` | The one answer to "which rail", defaulting to `stripe`. Every Stripe edge function asks it first and refuses a `shopify` workspace: an App Store app may not charge off platform (1.2.1) or offer a payment path outside Shopify checkout (1.1.2, 1.1.7). |
+| `shopify_app_subscriptions` | Mirror of what Shopify says about a workspace's app subscription: status, plan, trial end, current cycle, shop id. Written only from a Shopify payload or answer, never from what SILO believes happened. Only `ACTIVE` entitles; a mirror nobody could refresh for 26 hours reports `unknown` and locks nobody. |
+| `shopify_app_subscription_upsert()` | Service role only: the one write path for that mirror. Refuses to guess — a shop no live public-app connection claims, or one claimed by two workspaces, comes back unapplied. |
+| `shopify_billing_companies()` | Service role only: the shopify-rail workspaces and their shops, for the nightly reconcile (`scripts/shopify-billing-reconcile.mjs`). |
 
 Two deliberate decisions. **`past_due` does not lock** — Stripe is still
 retrying the renewal and its own dunning handles it better than a wall;
@@ -4257,6 +4264,38 @@ commissions run calls after its 45-day window. It re-reads every earning attribu
 accrued at. It only ever reduces. Service role only. No deploy needed (the nightly script calls it once applied).
 
 `20261119050000_affiliate_codes_shopify_end.sql` adds `affiliate_codes.shopify_ended_at` and `shopify_end_error`.
+
+`20261202230000_affiliate_codes_shopify_pause.sql` adds `affiliate_codes.shopify_paused_at` and `shopify_pause_error`: pausing an affiliate deactivates the Shopify discount SILO made for them, and resuming turns it back on with the window SILO holds.
+
+`20261203030000_affiliate_rep_import.sql` makes room for importing reps a brand ALREADY runs, with the discount
+codes those reps already use. Adds `affiliate_codes.adopted_at` (SILO took this code over rather than making it: it
+is driven only by `shopify_discount_id`, so the brand's own title, dates and rate stand and nothing is recreated or
+renamed), `affiliates.imported_at`, the `imported` prospect source with a one-per-email-per-program unique index
+(`affiliate_prospects_imported_identity`), and `affiliate_code_order_history(text[])` — how many orders each code has
+already taken, when, and for how much. That history is SHOWN and never earns: commission starts at
+`affiliate_codes.starts_on`, which the import sets to the import day (Blake 2026-12-02: prior commission is settled
+before the move). `starts_on` is only a DAY, so the file also adds `affiliate_codes.earns_from` — the exact instant
+from which an imported code may earn, set on every code the import writes (adopted, tracked-only, or not in the store
+yet) — and replaces `affiliate_resolve_attributions()` so its window carries that instant. Without it, importing a
+rep at 3pm would pay that morning's already-settled orders a second time. A code SILO created itself has
+`earns_from` null and keeps the day rule unchanged. `adopted_starts_at` / `adopted_ends_at` hold the window Shopify
+reported at adoption and are what a resume restores, so pausing a brand's discount never re-dates it or erases an
+expiry they set. Apply, then deploy affiliate-invite (`import_reps`, `list_shopify_codes`).
+
+`20261204010000_affiliate_code_shops.sql` adds `affiliate_code_shops` — one row per (affiliate code, Shopify store):
+the discount SILO made or adopted in THAT store, and whether it is paused, ended or still waiting, with the reason the
+last attempt did not land. A discount belongs to one store, so a program that ticks several stores
+(`affiliate_programs.shop_domains` — a brand's online store plus its retail stores, each with its own Shopify and POS)
+needs one discount per store; before this, `affiliate_codes` carried ONE `shopify_discount_id` and SILO refused to make
+a code at all with more than one store ticked (`no_store`), while pausing, resuming and ending each touched a single
+discount. `affiliate_codes.shopify_discount_id` stays the FIRST store's id, so every existing reader is unchanged and a
+one-store program behaves exactly as it did. A row takes its `company_entity_id` from the code (trigger), RLS is on, and
+`anon` is revoked. The same file re-states the two `codes:create` functions: `silo_api_codes_to_create` now reports each
+code's `stores` and `already_in`, and `silo_api_mark_code_created(uuid, text, text)` takes `shop_domain` and is called
+ONCE PER STORE — it replaces the two-argument form (both would make every two-argument call ambiguous) and may be called
+without a store only when the program has exactly one. Apply, then deploy affiliate-invite and mcp.
+
+`20261203000000_affiliates_pause_schedule.sql` adds `affiliates.pause_on` and `resume_on` (dates) plus `affiliates_pause_window_check`: the days a brand schedules a pause and a resume for. The `Affiliate code schedules` workflow runs every two hours and applies the ones whose day has come in the company's own timezone, clearing each date as it is applied, so nothing fires early or twice.
 Retiring a code or ending an affiliate in Studio now calls affiliate-invite's `end_shopify_codes`, which deactivates
 the Shopify discount SILO made (never deletes it) and records the outcome there. Apply, then deploy affiliate-invite.
 
@@ -4702,3 +4741,128 @@ amazon_profile_id, drop column amazon_region;`, and remove `amazon_ads_kpis`
 from the `sync_jobs` job_type list, and remove it from
 `integration_bootstrap_jobs.integration`.
 
+
+### `migrations/20261203080000_affiliate_autopay_and_adjustment_guard.sql` — Friday auto-pay, and the last way to pay somebody twice
+
+Two things that are one question: what may release money to an affiliate with
+no person pressing anything at that moment.
+
+- **`affiliate_programs.payout_mode`** (`approve_each` default / `auto_friday`)
+  and **`auto_pay_ceiling_cents`** (default 100000 = $1,000). `v2/affiliates/studio.js`
+  has read and written `payout_mode` since 2026-11-20 and **neither column had
+  ever existed** — the read is behind `hasOwnProperty`, so the Home switch was
+  simply invisible, and the write would have failed the moment anything showed it.
+- **`affiliate_payouts.approved_automatically`**, and
+  `affiliate_payouts_approval` relaxed from
+  `(approved_at is null) = (approved_by is null)` to
+  `approved_by is null or approved_at is not null`. An unattended approval has
+  no approver, so the old constraint made the Friday run **impossible** — it
+  would have thrown for every affiliate on the first run.
+  `affiliate_payouts_states_in_order` still requires a time for any approved
+  payout, and `affiliate_payouts_auto_has_no_approver` stops a row claiming
+  both a person and the automation.
+- **`affiliate_autopay_runs`** — one row per program per Friday, written whether
+  or not anything was paid (a quiet week and a broken schedule must not look
+  alike). UNIQUE on `(program_id, ran_for_date)` is the CLAIM: a retried or
+  overlapping workflow collides and skips rather than building a second set of
+  payouts. Read by whoever may already read a payout attempt.
+- **`affiliate_build_payout_for()` / `affiliate_approve_payout_for()`** — the
+  live production bodies with the session gate lifted out and the company and
+  actor passed in. Service role only. `affiliate_build_payout(uuid, date)` and
+  `affiliate_approve_payout(uuid)` keep their exact signatures and gates and
+  become thin wrappers, so every existing caller is unaffected.
+- **`affiliate_autopay_run(date)`** — for each `auto_friday` program, the most
+  recent Friday on or before that company's **own** business date, and only
+  while that Friday is at most three days old. That bound is what makes a
+  missed Friday catch up over the weekend while switching the mode on
+  mid-week does not immediately pay last Friday. Active AND paused affiliates
+  (pausing stops earning; it does not cancel what was earned); terminated
+  stays manual. At or under the ceiling it approves; above it the draft is
+  left for a person. **It talks to no provider.**
+- **Failure codes are deliberately not `55000`.** PostgreSQL reads a SQLSTATE
+  ending `000` as its whole class, so a `when sqlstate '55000'` handler also
+  catches `55001` and `55P03`: "below the minimum" and "could not take the
+  lock" would both have been recorded as "nobody was owed anything". Nothing
+  payable is `55002`, below the minimum is `55001`.
+- **`affiliate_ledger_refuse_duplicate_adjustment()`** — BEFORE INSERT on
+  `affiliate_commission_ledger`, refusing a `manual_adjustment` identical to
+  one from the last 7 days (same affiliate, currency, amount and memo,
+  compared case- and whitespace-insensitively). The 2026-11-30 audit found the
+  automated path sound and this the one remaining way to pay somebody twice;
+  29 of the 31 live ledger rows are manual. Accruals are untouched — they are
+  delta-computed and a second order of the same value is real. Changing the
+  memo is the deliberate-repeat escape, and leaves the reason on the record.
+
+Verify block: `affiliate auto-pay`. Deploy `affiliate-payouts-scheduled` (new)
+and `affiliate-payouts` (its send core moved into `createPayoutsCore`, which
+the scheduled function imports) after applying. The run itself stays off until
+`AFFILIATE_AUTOPAY_ENABLED=true` on the function and the
+`AFFILIATE_AUTOPAY_ENABLED` repository variable are both set.
+
+---
+
+### Attribution channels are company data (`20261203081500_shopify_channel_map_attribution.sql`)
+
+`shopify_channel_map` gains `commerce_channel boolean`, `credit_name text` and
+`ad_platform text`, plus a shape CHECK on `ad_platform`
+(`^[a-z][a-z0-9_]{1,40}$`, checked by shape so a new ad platform never needs a
+migration here).
+
+**Why.** `v2/silo-attribution-model.js` carried two hardcoded objects naming
+every sales channel, including one company's own Shopify app ids. That is the
+hardcoding the project rule forbids, and it was wrong for every other tenant:
+another company's marketplace orders match none of those keys, fall through to
+the advertising model, and can be credited to Meta, Google or TikTok. A
+marketplace order arrives already attributed to its channel; inferring ad
+credit for it inflates the ad channels.
+
+- `commerce_channel` TRUE — the sale is credited to the channel itself and no ad
+  credit is inferred (a marketplace, POS, wholesale, a draft order). FALSE —
+  ordinary storefront traffic, run the attribution model. NULL — undecided, and
+  the model falls back to Shopify's own universal source names (`pos`, `amazon`,
+  `sell-on-amazon`, `tiktok`, `faire`, `shopify_draft_order`), which is all a
+  company that has never opened this page can be judged by.
+- `credit_name` — the name the channel is CREDITED under when it differs from
+  `display_name`. `display_name` is already published (`shopify_orders_v.
+  resolved_channel_name`, which Ask SILO answers from), and allocations are
+  stored under the name they were credited with, so without this column a
+  company could not rename a channel for attribution without moving a published
+  number and splitting one channel's stored history into two report rows.
+- `ad_platform` — the `ad_platform_connections.platform` whose spend belongs
+  beside this channel's revenue. Amazon Ads buys placements on the Amazon
+  channel, so its spend is honest next to Amazon-channel sales and dishonest
+  divided into storefront-attributed revenue; naming it here gives that
+  platform its own spend source on the attribution page instead.
+
+**What IS seeded, and why that is not a company fact.** The list this replaces
+lived in SHARED code, so it applied to every tenant, not only the one whose app
+ids it named. Measured on production 2026-12-03, `2329312` (Shopify's Facebook /
+Instagram channel) and `3890849` (the Shop App) carry orders for FOUR companies,
+and both were credited to their own channel by that list. Removing it and
+seeding nothing would push those orders into the advertising model on the day it
+merged -- every one of those companies' ad channels gaining revenue it did not
+earn. So the migration seeds the answer the old code gave, and only where a
+company has not decided for itself (`commerce_channel is null`): every key it
+writes is either one of Shopify's universal source names or one of Shopify's own
+global app ids, the same value in every store. A company's own decision is never
+overwritten, which makes it idempotent, and the one numeric-app-id row a company
+lacks is INSERTED only where that company actually has orders on it. The single
+deliberate correction is `sell-on-amazon`, which the old list had no entry for at
+all: it is now credited to Amazon, and moves nothing measurable today (765 rows
+across production, all 2018-2021).
+
+Which channels a company adds, renames or decides differently afterwards remains
+entirely its own data. Every column is nullable.
+
+**The code fails soft while the migration queues.** The static site deploys
+within seconds of a merge and this migration queues behind a GitHub runner for
+minutes, and Postgres refuses a select that merely NAMES a column it does not
+have -- the exact shape of the 2026-12-01 Integrations outage. `loadCatalog`
+retries with `source_name, display_name` alone, and `loadSpend` treats a failed
+channel read as "no links", so for those minutes attribution runs on its
+universal defaults instead of erroring.
+
+**No deploy.** Rollback: `alter table public.shopify_channel_map drop column
+commerce_channel, drop column credit_name, drop column ad_platform;` (the CHECK
+goes with them). Verified by the `shopify_order_level_analytics` check in
+`verify_v2_schema.sql`.

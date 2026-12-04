@@ -14,8 +14,15 @@ function createReporter(suiteName) {
   let depth = 0;
   const failures = [];
 
+  /* A breadcrumb for the watchdog in harness.js: when a suite hangs, the
+     last thing it got through is the only clue to WHERE, and a hung run
+     prints nothing else. Kept on the global so the two files need no
+     wiring between them. */
+  const breadcrumb = (name) => { globalThis.__V2_LAST_ASSERT__ = name || '(unnamed)'; };
+
   /** Assert a condition. `detail` is printed only on failure. */
   function ok(name, cond, detail) {
+    breadcrumb(name);
     if (cond) {
       pass += 1;
       if (process.env.V2_TEST_VERBOSE) console.log('  ok   ' + name);
@@ -28,6 +35,7 @@ function createReporter(suiteName) {
 
   /** Run `fn`, counting a throw as a failure with its message. */
   function test(name, fn) {
+    breadcrumb(name);
     depth += 1;
     try { fn(); pass += 1; if (process.env.V2_TEST_VERBOSE) console.log('  ok   ' + name); }
     catch (err) {
@@ -49,6 +57,7 @@ function createReporter(suiteName) {
      `depth` keeps a call made INSIDE test() from being counted twice: test()
      already counts its own pass or failure. */
   const count = (ok, name) => {
+    breadcrumb(name);
     if (depth) return;
     if (ok) { pass += 1; if (process.env.V2_TEST_VERBOSE) console.log('  ok   ' + (name || '')); }
     else { fail += 1; failures.push(name || 'assertion'); }

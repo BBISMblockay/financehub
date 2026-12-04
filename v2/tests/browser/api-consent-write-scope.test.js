@@ -67,6 +67,15 @@ async function openScreen(suite, opts) {
       set_active_company: () => null,
       silo_api_consent: (args) => {
         window.__CONSENT_CALLS__ = (window.__CONSENT_CALLS__ || []).concat([args]);
+        /* Approving ends in a redirect, which destroys this context and takes
+         * window with it -- a read that lands in that moment used to fail the
+         * suite with "Execution context was destroyed". sessionStorage is per
+         * tab, so it survives the navigation and is empty in the next screen's
+         * own page. */
+        try {
+          const prior = JSON.parse(sessionStorage.getItem("__CONSENT_CALLS__") || "[]");
+          sessionStorage.setItem("__CONSENT_CALLS__", JSON.stringify(prior.concat([args])));
+        } catch (e) { /* a context without storage still has window */ }
         return null;
       },
     },
@@ -80,7 +89,30 @@ async function openScreen(suite, opts) {
   return page;
 }
 
-const scopesOf = async (page) => page.evaluate(() => (window.__CONSENT_CALLS__ || []).map((c) => c.p_scopes));
+/** The scopes silo_api_consent() was actually called with, read after the
+ *  approval's redirect has settled rather than during it. */
+const consentCalls = () => {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem("__CONSENT_CALLS__") || "[]");
+    if (kept.length) return kept;
+  } catch (e) { /* fall through to this context's own record */ }
+  return window.__CONSENT_CALLS__ || [];
+};
+
+/** The scopes an approval sent, read once its redirect has actually happened.
+ *
+ *  onApprove() records the call and THEN sets window.location.href to the
+ *  local ?done=1 the route above answers with. Waiting for the call to appear
+ *  is not enough -- that write lands BEFORE the navigation, so a read right
+ *  after it can still be destroyed mid-flight, which is the flake this is
+ *  here to remove. Waiting for the new URL is the point at which no
+ *  navigation is pending, and sessionStorage carries the record across it.
+ *  If the approval does not redirect at all, this times out and says so,
+ *  which is the right answer rather than a silent pass. */
+const approvedScopes = async (page) => {
+  await page.waitForURL(/[?&]done=1/, { timeout: 10000 });
+  return page.evaluate(`(${consentCalls.toString()})().map((c) => c.p_scopes)`);
+};
 
 (async () => {
   const suite = await startSuite({ viewport: { width: 1100, height: 900 }, secureContext: true });
@@ -95,9 +127,9 @@ const scopesOf = async (page) => page.evaluate(() => (window.__CONSENT_CALLS__ |
       'and the screen promises nothing can be added');
 
     await page.click('#btnApprove');
-    await page.waitForFunction(() => (window.__CONSENT_CALLS__ || []).length > 0, { timeout: 10000 });
+    const first = (await approvedScopes(page))[0];
     r.test('approving without ticking it grants reads only', async () => {});
-    r.eq((await scopesOf(page))[0], ['reports:read', 'data:read'], 'no work:write anywhere near it');
+    r.eq(first, ['reports:read', 'data:read'], 'no work:write anywhere near it');
     await page.close();
 
     // ── 4: the grant is read back, and a missing permission is an error ──
@@ -128,8 +160,7 @@ const scopesOf = async (page) => page.evaluate(() => (window.__CONSENT_CALLS__ |
       'and what it cannot do narrows to what already exists, instead of claiming nothing can be added');
 
     await page.click('#btnApprove');
-    await page.waitForFunction(() => (window.__CONSENT_CALLS__ || []).length > 0, { timeout: 10000 });
-    const sent = (await scopesOf(page))[0];
+    const sent = (await approvedScopes(page))[0];
     r.test('and it is the one permission added', async () => {});
     r.eq(sent, ['reports:read', 'data:read', 'work:write'], 'the reads are unchanged, writing is appended');
     await page.close();

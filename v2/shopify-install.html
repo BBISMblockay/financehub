@@ -35,6 +35,17 @@
     .si-option-name { font-weight: 600; font-size: 14px; color: var(--bcn-ink, #111827); }
     .si-option-note { font-size: 12px; color: var(--bcn-ink-3, #6b7280); margin-top: 2px; }
     .si-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .si-new { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; text-align: left; }
+    .si-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--bcn-ink-3, #6b7280); }
+    .si-field input, .si-field select { padding: 9px 11px; font-size: 14px; border-radius: 8px;
+      border: 1.5px solid var(--bcn-border, #e2e5ea); background: var(--bcn-surface, #fff); color: var(--bcn-ink, #111827); }
+    .si-or { font-size: 12px; color: var(--bcn-ink-3, #6b7280); margin: 0 0 12px; }
+    /* A flex container needs its own [hidden] rule: the browser's built-in
+       [hidden]{display:none} loses to a class that sets display (beacon.css
+       says so at line 960). Without these the workspace list, the Connect
+       button and the founding form all stay on screen after the store is
+       connected, under the "is connected" message. */
+    .si-list[hidden], .si-actions[hidden], .si-new[hidden], .si-field[hidden], .si-or[hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -46,6 +57,20 @@
       <div class="si-list" id="siList" hidden></div>
       <div class="si-actions" id="siActions" hidden>
         <button class="bcn-btn bcn-btn--primary" id="siConnect" type="button" disabled>Connect store</button>
+      </div>
+      <!-- Founding a workspace, for a merchant who has none. Before this, the
+           App Store path dead-ended here with "you are not an admin of a SILO
+           workspace" and could not produce a customer. -->
+      <div class="si-new" id="siNew" hidden>
+        <label class="si-field"><span>Workspace name</span>
+          <input id="siName" type="text" maxlength="120" autocomplete="organization" /></label>
+        <label class="si-field"><span>Business timezone</span>
+          <select id="siTz"></select></label>
+        <label class="si-field"><span>Currency</span>
+          <input id="siCur" type="text" maxlength="3" autocomplete="off" /></label>
+        <div class="si-actions">
+          <button class="bcn-btn bcn-btn--primary" id="siCreate" type="button">Create workspace &amp; connect</button>
+        </div>
       </div>
       <div class="bcn-status" id="status" hidden></div>
     </div>

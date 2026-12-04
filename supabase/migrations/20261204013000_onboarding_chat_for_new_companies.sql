@@ -1,4 +1,4 @@
--- 20261204010000: a NEW workspace is born with the guided setup conversation
+-- 20261204013000: a NEW workspace is born with the guided setup conversation
 -- switched on.
 --
 --   Blake 2026-12-04: "washingtonparkventures onboarding didn't get the walk
@@ -40,7 +40,7 @@ create table if not exists public.onboarding_chat_defaults (
   updated_at               timestamptz not null default now()
 );
 comment on table public.onboarding_chat_defaults is
-  'Singleton. enable_for_new_companies decides whether a NEWLY created company is stamped with meta.onboarding_chat = true, which is what opens /v2/onboarding.html for its owner. Read by onboarding_chat_for_new_company(); changing it never affects a company that already exists, since the flag is already stored on it. Service role / platform admin only. 20261204010000.';
+  'Singleton. enable_for_new_companies decides whether a NEWLY created company is stamped with meta.onboarding_chat = true, which is what opens /v2/onboarding.html for its owner. Read by onboarding_chat_for_new_company(); changing it never affects a company that already exists, since the flag is already stored on it. Service role / platform admin only. 20261204013000.';
 
 insert into public.onboarding_chat_defaults (id) values (true) on conflict (id) do nothing;
 
@@ -76,7 +76,7 @@ begin
 end;
 $$;
 comment on function public.onboarding_chat_for_new_company() is
-  'BEFORE INSERT on entities: stamps meta.onboarding_chat = true on a new company when onboarding_chat_defaults says new companies get the guided setup conversation. Leaves an explicit onboarding_chat alone, and ignores every entity that is not a company. 20261204010000.';
+  'BEFORE INSERT on entities: stamps meta.onboarding_chat = true on a new company when onboarding_chat_defaults says new companies get the guided setup conversation. Leaves an explicit onboarding_chat alone, and ignores every entity that is not a company. 20261204013000.';
 
 revoke all on function public.onboarding_chat_for_new_company() from anon, authenticated;
 

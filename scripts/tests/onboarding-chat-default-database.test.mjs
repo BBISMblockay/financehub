@@ -1,6 +1,6 @@
 // A NEW workspace is born with the guided setup conversation switched on.
 //
-// 20261204010000 is one trigger and one row, and the whole point of it is a
+// 20261204013000 is one trigger and one row, and the whole point of it is a
 // DEFAULT, so what has to be proven is where the default does NOT reach:
 //
 //   1. A new company is stamped meta.onboarding_chat = true.
@@ -49,7 +49,7 @@ await q(`insert into public.entities(id,module,entity_type,entity_key,source,tit
          values ($1,'finance_hub','company','incumbent','seed','Incumbent')`, [incumbent]);
 
 let sql = await readFile(
-  new URL('supabase/migrations/20261204010000_onboarding_chat_for_new_companies.sql', root), 'utf8');
+  new URL('supabase/migrations/20261204013000_onboarding_chat_for_new_companies.sql', root), 'utf8');
 
 if (mutation === 'stamp-overrides-explicit') {
   sql = sql.replace("if coalesce(new.meta, '{}'::jsonb) ? 'onboarding_chat' then\n    return new;\n  end if;", '');

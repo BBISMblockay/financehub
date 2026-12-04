@@ -675,6 +675,24 @@
   let moduleState = null;
   let moduleLoad = 0;
   let modulePending = null;
+
+  // Which rail bills the active workspace, read on the same pass as the module
+  // preferences so there is one extra call per workspace load and not one per
+  // page. A workspace billed through Shopify App Pricing must not be offered a
+  // Stripe payment surface -- Shopify's review refuses an App Store app that
+  // does (requirements 1.1.2, 1.1.7) -- so these destinations come out of its
+  // menus. Hiding is UX, as ever: the pages and the edge functions refuse on
+  // their own, which is what actually holds.
+  let railState = null;
+  const SHOPIFY_HIDDEN_PAGES = ['finance/invoicing'];
+  function billingRail() {
+    const activeId = global.__SILO_CONFIG__?.getActiveCompany?.()?.id || null;
+    return railState && railState.companyId && railState.companyId === activeId
+      ? railState.rail : null;
+  }
+  function railHides(id) {
+    return billingRail() === 'shopify' && SHOPIFY_HIDDEN_PAGES.includes(id);
+  }
   function loadModuleVisibility(db, company, fresh = false) {
     // A save/reload must not reuse a read started before that write committed.
     if (fresh && modulePending?.companyId === company?.id) {
@@ -690,8 +708,10 @@
   }
   async function readModuleVisibility(db, company) {
     const generation = ++moduleLoad;
-    // Never carry another workspace's preferences across a switch or failure.
+    // Never carry another workspace's preferences or rail across a switch or
+    // failure.
     moduleState = null;
+    railState = null;
     if (!company?.id || company._staleReconcile) return null;
     try {
       const { data, error } = await db.from('workspace_module_visibility')
@@ -707,6 +727,15 @@
       }
       if (generation !== moduleLoad || global.__SILO_CONFIG__?.getActiveCompany?.()?.id !== company.id) return null;
       moduleState = { companyId: company.id, visibility };
+      // The rail, on the same pass. A failure leaves it unknown, which hides
+      // nothing: every workspace that existed before the second rail is on
+      // Stripe, so unknown must behave like Stripe and never like Shopify.
+      try {
+        const { data: rail } = await db.rpc('billing_source_for_company', { p_company: company.id });
+        if (global.__SILO_CONFIG__?.getActiveCompany?.()?.id === company.id) {
+          railState = { companyId: company.id, rail: rail === 'shopify' ? 'shopify' : 'stripe' };
+        }
+      } catch { railState = null; }
       return visibility;
     } catch { return null; }
   }
@@ -798,6 +827,9 @@
     navSectionsForViewer,
     MODULES,
     loadModuleVisibility,
+    billingRail,
+    railHides,
+    SHOPIFY_HIDDEN_PAGES,
     SALES_REPORT_PAGES,
     ACCOUNTING_PAGES,
     WORKSPACE_SETTINGS_PAGES,
