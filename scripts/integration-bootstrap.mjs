@@ -22,6 +22,7 @@
 import { spawn } from 'node:child_process';
 import { createClient } from '@supabase/supabase-js';
 import { createRunner } from './lib/integration-bootstrap-runner.mjs';
+import { STAGE_EXIT_DEFERRED, STAGE_EXIT_NOTHING_TO_DO } from './lib/stage-exit-codes.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -84,8 +85,19 @@ function runStage(stage, extraEnv, signal) {
         resolve({ ok: false, detail: `timed out after ${Math.round(timeoutMs / 60000)}m` });
         return;
       }
-      if (code === 75 && extraEnv.ADS_BOOTSTRAP_STRICT === 'true') {
+      if (code === STAGE_EXIT_DEFERRED && extraEnv.ADS_BOOTSTRAP_STRICT === 'true') {
         resolve({ ok: false, deferred: true, detail: 'Another sync is running; queued to retry' }); return;
+      }
+      // The stage ran and found the server unable to reach this provider. Not
+      // a failure to retry five times, and emphatically not a success: see
+      // lib/stage-exit-codes.mjs.
+      if (code === STAGE_EXIT_NOTHING_TO_DO) {
+        resolve({
+          ok: false,
+          skipped: true,
+          detail: 'nothing was imported — this provider is not configured on the server (see the Actions log)',
+        });
+        return;
       }
       if (code === 0) { resolve({ ok: true, detail: null }); return; }
       resolve({

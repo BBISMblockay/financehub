@@ -44,7 +44,8 @@ async function deliverNotices() {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`deliver_code_notices ${res.status}: ${body?.error || ''}`);
-  return { sent: (body.delivered || []).length };
+  // `paid`: the "you were paid" emails nobody was in Studio to trigger.
+  return { sent: (body.delivered || []).length, paid_emails: (body.paid || []).filter((p) => p.email === 'sent').length };
 }
 
 runCommissions({ supabase, deliverNotices, log: console.log, onlyProgramId: process.env.AFFILIATE_PROGRAM_ID || '' })

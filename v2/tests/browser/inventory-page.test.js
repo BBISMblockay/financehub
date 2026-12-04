@@ -242,9 +242,13 @@ const r = createReporter('inventory-page');
         key: i.getAttribute('data-col-toggle'),
         label: i.parentElement.querySelector('span').textContent.trim(),
       })),
-      headers: [...document.querySelectorAll('#theadRow th')].map((th) => ({
-        key: th.getAttribute('data-col'), text: th.textContent.trim(),
-      })),
+      // The sort indicator is a span of its own, so the label compared here
+      // is the header's own text -- not its text plus an arrow.
+      headers: [...document.querySelectorAll('#theadRow th')].map((th) => {
+        const copy = th.cloneNode(true);
+        copy.querySelectorAll('.th-arrow').forEach((n) => n.remove());
+        return { key: th.getAttribute('data-col'), text: copy.textContent.trim() };
+      }),
     }));
     r.ok('_select is not offered in the picker',
       !picker.entries.some((e) => e.key === '_select'), JSON.stringify(picker.entries.slice(0, 3)));
@@ -306,6 +310,136 @@ const r = createReporter('inventory-page');
     await deep.close();
     await unknown.close();
 
+    /* ----------------------------------------- sorting from the headers --- */
+    console.log('\n── every column header sorts, both ways ──');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('#btnModeSku').click();
+    await page.waitForTimeout(150);
+
+    const colValues = (key) => page.evaluate((k) => [...document.querySelectorAll('#tbody tr')]
+      .map((tr) => tr.querySelector(`[data-col="${k}"]`)?.textContent.trim()), key);
+
+    await page.locator('#theadRow th[data-sortcol="avail_qty"]').click();
+    await page.waitForTimeout(150);
+    // The cells are formatted with thousands separators, so read them back
+    // the way a person does, not with a bare Number().
+    const toNum = (t) => Number(String(t == null ? '' : t).replace(/,/g, ''));
+    const qtyDescRaw = await colValues('avail_qty');
+    const qtyDesc = qtyDescRaw.map(toNum);
+    r.ok('a click on On Hand sorts it, biggest first',
+      qtyDesc.length > 1 && qtyDesc.every((v, i) => i === 0 || qtyDesc[i - 1] >= v),
+      JSON.stringify(qtyDescRaw));
+    r.ok('and the header says so',
+      await page.locator('#theadRow th[data-sortcol="avail_qty"]').getAttribute('aria-sort') === 'descending');
+
+    await page.locator('#theadRow th[data-sortcol="avail_qty"]').click();
+    await page.waitForTimeout(150);
+    const qtyAsc = (await colValues('avail_qty')).map(toNum);
+    r.ok('a second click reverses it',
+      qtyAsc.length > 1 && qtyAsc.every((v, i) => i === 0 || qtyAsc[i - 1] <= v),
+      JSON.stringify(qtyAsc));
+    r.ok('and only one header claims the sort',
+      await page.evaluate(() => document.querySelectorAll('#theadRow th[aria-sort]:not([aria-sort="none"])').length) === 1);
+
+    // A row whose cover cannot be measured is not the lowest cover and not the
+    // highest. It belongs at the END of the sort, whichever way it points.
+    await page.locator('#theadRow th[data-sortcol="days_oos"]').click();
+    await page.waitForTimeout(150);
+    const isUnknown = (t) => /unknown|no sale/i.test(t || '');
+    const coverAsc = await colValues('days_oos');
+    // Guard against passing because there was nothing to place: this fixture
+    // deliberately carries rows whose demand never matched.
+    r.ok('the fixture has rows with no measurable cover to place',
+      coverAsc.some(isUnknown), JSON.stringify(coverAsc));
+    const firstUnknownAsc = coverAsc.findIndex(isUnknown);
+    r.ok('unknown cover sorts last ascending',
+      firstUnknownAsc !== -1 && coverAsc.slice(firstUnknownAsc).every(isUnknown),
+      JSON.stringify(coverAsc));
+    await page.locator('#theadRow th[data-sortcol="days_oos"]').click();
+    await page.waitForTimeout(150);
+    const coverDesc = await colValues('days_oos');
+    const firstUnknownDesc = coverDesc.findIndex(isUnknown);
+    r.ok('and last descending too, not flipped to the front',
+      firstUnknownDesc !== -1 && coverDesc.slice(firstUnknownDesc).every(isUnknown),
+      JSON.stringify(coverDesc));
+
+    /* Days cover has its own comparator (it is the one sort where "unknown"
+     * is a meaning, not a gap). A plain text column with real blanks exercises
+     * the generic one, so turn Last Sold on and sort by it. */
+    await page.locator('#btnColumns').click();
+    await page.waitForSelector('#modal:not(.hidden)');
+    await page.locator('[data-col-toggle="last_sold_date"]').check();
+    await page.locator('#btnCloseModal').click();
+    await page.waitForTimeout(200);
+    const soldAsc = await colValues('last_sold_date');
+    const blank = (t) => !t || t === '\u2014' || t === '-' || /never|no sale/i.test(t);
+    r.ok('the fixture has rows that have never sold', soldAsc.some(blank), JSON.stringify(soldAsc));
+    await page.locator('#theadRow th[data-sortcol="last_sold_date"]').click();
+    await page.waitForTimeout(150);
+    const lastAsc = await colValues('last_sold_date');
+    const firstBlankAsc = lastAsc.findIndex(blank);
+    r.ok('a row that never sold sorts last, not first, ascending',
+      firstBlankAsc !== -1 && lastAsc.slice(firstBlankAsc).every(blank), JSON.stringify(lastAsc));
+    await page.locator('#theadRow th[data-sortcol="last_sold_date"]').click();
+    await page.waitForTimeout(150);
+    const lastDesc = await colValues('last_sold_date');
+    const firstBlankDesc = lastDesc.findIndex(blank);
+    r.ok('and last descending too \u2014 a blank is not the biggest value either',
+      firstBlankDesc !== -1 && lastDesc.slice(firstBlankDesc).every(blank), JSON.stringify(lastDesc));
+
+    r.ok('a structural column offers no sort',
+      await page.evaluate(() => !document.querySelector('#theadRow th[data-col="_select"]')?.hasAttribute('data-sortcol')));
+
+    /* ------------------------------------------- the filters popover ------ */
+    console.log('\n── filters are a popover, not a rail ──');
+    r.ok('there is no filter rail left',
+      await page.evaluate(() => !document.getElementById('filterRail')));
+    r.ok('the popover starts closed',
+      await page.evaluate(() => document.getElementById('filterPanel').hidden));
+    await page.locator('#btnMoreFilters').click();
+    await page.waitForTimeout(150);
+    r.ok('FILTERS opens it',
+      await page.evaluate(() => !document.getElementById('filterPanel').hidden));
+    const tableWidth = await page.evaluate(() => {
+      const el = document.querySelector('.inv-table-card');
+      return el ? Math.round(el.getBoundingClientRect().width) : 0;
+    });
+    await page.locator('#btnMoreFilters').click();
+    await page.waitForTimeout(150);
+    r.ok('FILTERS closes it again rather than reopening it',
+      await page.evaluate(() => document.getElementById('filterPanel').hidden));
+    const closedWidth = await page.evaluate(() => {
+      const el = document.querySelector('.inv-table-card');
+      return el ? Math.round(el.getBoundingClientRect().width) : 0;
+    });
+    // The whole point: the filters float over the table instead of squeezing
+    // it, so the table is the same width open or closed.
+    r.ok('the table keeps its width while the filters are open',
+      Math.abs(tableWidth - closedWidth) <= 1, `open ${tableWidth} vs closed ${closedWidth}`);
+
+    await page.locator('#btnMoreFilters').click();
+    await page.waitForTimeout(100);
+    await page.locator('#btnModeProduct').click();
+    await page.waitForTimeout(200);
+    r.ok('a click outside closes it AND reaches what was clicked',
+      await page.evaluate(() => document.getElementById('filterPanel').hidden
+        && document.getElementById('btnModeProduct').className === 'active'));
+
+    /* ------------------------------------------- the selection bar -------- */
+    console.log('\n── the selection bar earns its row ──');
+    r.ok('it is hidden with nothing selected',
+      await page.evaluate(() => document.getElementById('selBar').hidden));
+    await page.locator('#tbody tr input[type=checkbox]').first().check();
+    await page.waitForTimeout(150);
+    r.ok('selecting a row shows it',
+      await page.evaluate(() => !document.getElementById('selBar').hidden));
+    r.ok('and it says how many',
+      /1 row selected/.test(await page.evaluate(() => document.getElementById('selBarCount').textContent)));
+    await page.locator('#btnClearSelection').click();
+    await page.waitForTimeout(150);
+    r.ok('clearing the selection hides it again',
+      await page.evaluate(() => document.getElementById('selBar').hidden));
+
     console.log('\n── narrow screen ──');
     await page.setViewportSize({ width: 480, height: 900 });
     await page.waitForTimeout(200);
@@ -316,6 +450,238 @@ const r = createReporter('inventory-page');
     }));
     r.ok('the toolbar is still present at 480px', narrow.toolbar && narrow.search, JSON.stringify(narrow));
     r.ok('the page body does not scroll horizontally', !narrow.bodyScroll, JSON.stringify(narrow));
+
+
+    /* ------------------------------- the loader, against the real RPC ----- */
+    /* chat_run_readonly_query wraps the caller's query as `from (<query>) t`
+     * and serialises each row with row_to_json(t). The fixture below
+     * reproduces that faithfully -- INCLUDING the fact that an output column
+     * named "t" shadows the row and comes back as a bare value instead of an
+     * object. That is not hypothetical: it is how this page shipped its first
+     * cut, and it made the fingerprint unreadable, so every load fell back to
+     * the slow serial walk with nothing on screen to say so. Keeping the
+     * engine's behaviour in the fixture is what makes the alias a test. */
+    const ENGINE_FIXTURE = function (args) {
+      var q = String((args && args.query) || '');
+      var rows = (window.__FIXTURE_TABLES__ || {}).inventory_workboard_v || [];
+      window.__ENGINE_CALLS__ = (window.__ENGINE_CALLS__ || 0) + 1;
+      // Positional: whatever the three selected expressions are called.
+      var vals = [rows.length, '2026-12-02T13:23:52.566+00:00',
+        window.__FIXTURE_CO__ || 'co-fixture-1'];
+      var out = {};
+      var re = /\bas\s+([a-z_][a-z0-9_]*)/gi;
+      var m, i = 0;
+      while ((m = re.exec(q)) !== null) { out[m[1]] = vals[i]; i++; }
+      if ('t' in out) return [out.t];
+      return [out];
+    };
+
+    console.log('\n── the fast load path actually engages ──');
+    const invPath = '/v2/inventory.html';
+    /* Every row carries its tenant, as the view does, so the loader can
+     * prove a page belongs to the workspace it sized the fetch for. */
+    const CO_A = 'co-fixture-1';
+    const CO_B = 'co-fixture-2';
+    const rowsFor = (co, prefix) => viewRows().map((row) => Object.assign({}, row, {
+      company_entity_id: co,
+      product_title: (prefix || '') + row.product_title,
+    }));
+    const invTables = { inventory_workboard_v: rowsFor(CO_A), product_tags: [] };
+    const fast = await suite.open(invPath, invTables, { rpc: { chat_run_readonly_query: ENGINE_FIXTURE } });
+    const fastQ = await fast.evaluate(() => ({
+      rpc: window.__QUERIES__.filter((q) => q.table === 'rpc:chat_run_readonly_query').map((q) => q.args && q.args.query),
+      ranges: window.__QUERIES__.filter((q) => q.table === 'inventory_workboard_v').map((q) => q.range),
+      rendered: document.querySelectorAll('#tbody tr').length,
+    }));
+    r.ok('the fingerprint is read and understood',
+      fastQ.rpc.length >= 1 && /count\(\*\)/.test(fastQ.rpc[0] || ''), JSON.stringify(fastQ.rpc));
+    r.ok('no output column of the fingerprint is named "t"',
+      !/\bas\s+t\b/i.test(fastQ.rpc[0] || ''), String(fastQ.rpc[0]));
+    // Two calls: once to size the fetch, once afterwards to prove nothing
+    // moved under it. One call means the first was unusable and the page
+    // fell back to the serial walk.
+    r.ok('the fingerprint is re-read after the pages',
+      fastQ.rpc.length === 2, `${fastQ.rpc.length} engine calls`);
+    r.ok('and the rows are on screen', fastQ.rendered > 0, `${fastQ.rendered} rows`);
+
+    console.log('\n── a settled load is cached ──');
+    await fast.reload({ waitUntil: 'domcontentloaded' });
+    await fast.waitForFunction(() => {
+      const n = document.getElementById('statusLine');
+      return n && /location rows|failed/.test(n.textContent);
+    }, { timeout: 20000 });
+    const cachedQ = await fast.evaluate(() => ({
+      ranges: window.__QUERIES__.filter((q) => q.table === 'inventory_workboard_v').length,
+      rendered: document.querySelectorAll('#tbody tr').length,
+    }));
+    r.ok('a second visit asks for no rows at all',
+      cachedQ.ranges === 0, `${cachedQ.ranges} range requests`);
+    r.ok('and still renders them', cachedQ.rendered > 0, `${cachedQ.rendered} rows`);
+    await fast.close();
+
+    console.log('\n── a switch away and back again is caught by the rows ──');
+    /* The hard case: another tab switches A -> B while the ranges are in
+     * flight and back to A before the second fingerprint, so BOTH
+     * fingerprints say A and the counts are equal. Only the rows themselves
+     * can tell, which is why company_entity_id is fetched. */
+    const flip = await suite.open(invPath, invTables, {
+      rpc: {
+        chat_run_readonly_query: function (args) {
+          var q = String((args && args.query) || '');
+          var tabs = (window.__FIXTURE_TABLES__ || {});
+          window.__FP_CALLS__ = (window.__FP_CALLS__ || 0) + 1;
+          // Call 1 sizes the fetch, then the active company "switches" to B.
+          // Call 2 is the re-check, by which point it is back on A -- and the
+          // rows the ranges returned in between are B's.
+          if (window.__FP_CALLS__ === 1) {
+            window.__A_ROWS__ = tabs.inventory_workboard_v.slice();
+            tabs.inventory_workboard_v = window.__A_ROWS__.map(function (row) {
+              var copy = Object.assign({}, row);
+              copy.company_entity_id = 'co-fixture-2';
+              copy.product_title = 'OTHER ' + copy.product_title;
+              return copy;
+            });
+          } else {
+            tabs.inventory_workboard_v = window.__A_ROWS__;
+          }
+          var rows = window.__A_ROWS__ || tabs.inventory_workboard_v || [];
+          // A snapshot of its own, so the entry cached above cannot answer
+          // this load and the ranges really do run.
+          var vals = [rows.length, '2026-12-02T18:00:00.000+00:00', 'co-fixture-1'];
+          var out = {};
+          var re = /\bas\s+([a-z_][a-z0-9_]*)/gi;
+          var m, i = 0;
+          while ((m = re.exec(q)) !== null) { out[m[1]] = vals[i]; i++; }
+          if ('t' in out) return [out.t];
+          return [out];
+        },
+      },
+    });
+    const flipQ = await flip.evaluate(() => ({
+      rpc: window.__QUERIES__.filter((q) => q.table === 'rpc:chat_run_readonly_query').length,
+      foreign: [...document.querySelectorAll('#tbody tr')]
+        .filter((tr) => /OTHER /.test(tr.textContent)).length,
+      rendered: document.querySelectorAll('#tbody tr').length,
+    }));
+    const flipKey = await flip.evaluate(() => new Promise((resolve) => {
+      const req = indexedDB.open('silo_inventory_cache', 1);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('rows')) { db.close(); return resolve(''); }
+        const g = db.transaction('rows', 'readonly').objectStore('rows').get('current');
+        g.onsuccess = () => { const rec = g.result; db.close(); resolve(JSON.stringify({
+          key: (rec && rec.key) || '',
+          cos: rec && rec.rows ? [...new Set(rec.rows.map((x) => x.company_entity_id))] : [],
+        })); };
+        g.onerror = () => { db.close(); resolve(''); };
+      };
+      req.onerror = () => resolve('');
+    }));
+    r.ok('matching fingerprints are not enough on their own',
+      flipQ.rpc > 2, `${flipQ.rpc} engine calls`);
+    r.ok('the other workspace never reaches the screen',
+      flipQ.foreign === 0 && flipQ.rendered > 0,
+      `${flipQ.foreign} foreign of ${flipQ.rendered} rows`);
+    r.ok('and it is never written into the cache',
+      !/co-fixture-2/.test(flipKey), flipKey || '(no entry)');
+    await flip.close();
+
+    console.log('\n── a short result is never shown as the whole table ──');
+    /* The fingerprint promises a count; the pages come back short. That is a
+     * sync landing mid-load, and a table missing rows it does not know about
+     * is worse than a slow one -- so it must not settle on it. */
+    const short = await suite.open(invPath, invTables, {
+      rpc: {
+        chat_run_readonly_query: function (args) {
+          var q = String((args && args.query) || '');
+          var rows = (window.__FIXTURE_TABLES__ || {}).inventory_workboard_v || [];
+          var vals = [rows.length + 5, '2026-12-02T19:00:00.000+00:00', 'co-fixture-1'];
+          var out = {};
+          var re = /\bas\s+([a-z_][a-z0-9_]*)/gi;
+          var m, i = 0;
+          while ((m = re.exec(q)) !== null) { out[m[1]] = vals[i]; i++; }
+          if ('t' in out) return [out.t];
+          return [out];
+        },
+      },
+    });
+    const shortQ = await short.evaluate(() => ({
+      rpc: window.__QUERIES__.filter((q) => q.table === 'rpc:chat_run_readonly_query').length,
+      ranges: window.__QUERIES__.filter((q) => q.table === 'inventory_workboard_v').length,
+      rendered: document.querySelectorAll('#tbody tr').length,
+    }));
+    const shortKey = await short.evaluate(() => new Promise((resolve) => {
+      const req = indexedDB.open('silo_inventory_cache', 1);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('rows')) { db.close(); return resolve(''); }
+        const g = db.transaction('rows', 'readonly').objectStore('rows').get('current');
+        g.onsuccess = () => { const rec = g.result; db.close(); resolve((rec && rec.key) || ''); };
+        g.onerror = () => { db.close(); resolve(''); };
+      };
+      req.onerror = () => resolve('');
+    }));
+    r.ok('a count mismatch is retried, not accepted',
+      shortQ.rpc > 2, `${shortQ.rpc} engine calls`);
+    r.ok('and it ends on the walk that stops itself',
+      shortQ.ranges > 2, `${shortQ.ranges} range requests`);
+    r.ok('the rows it did get are still shown', shortQ.rendered > 0, `${shortQ.rendered} rows`);
+    r.ok('a short result is never written to the cache',
+      !/19:00:00/.test(shortKey), shortKey || '(no entry)');
+    await short.close();
+
+    console.log('\n── a company switch mid-load is not shown or cached ──');
+    /* Every engine call answers with a DIFFERENT active company, which is
+     * exactly what another tab calling set_active_company() looks like from
+     * here: the fingerprint and the ranges are separate requests, each scoped
+     * server-side at the moment it runs. The load must not settle. */
+    const moving = await suite.open(invPath, invTables, {
+      rpc: {
+        chat_run_readonly_query: function (args) {
+          var q = String((args && args.query) || '');
+          var rows = (window.__FIXTURE_TABLES__ || {}).inventory_workboard_v || [];
+          window.__SWITCHES__ = (window.__SWITCHES__ || 0) + 1;
+          var vals = [rows.length, '2026-12-02T13:23:52.566+00:00',
+            'co-switch-' + window.__SWITCHES__];
+          var out = {};
+          var re = /\bas\s+([a-z_][a-z0-9_]*)/gi;
+          var m, i = 0;
+          while ((m = re.exec(q)) !== null) { out[m[1]] = vals[i]; i++; }
+          if ('t' in out) return [out.t];
+          return [out];
+        },
+      },
+    });
+    const movedQ = await moving.evaluate(() => ({
+      rpc: window.__QUERIES__.filter((q) => q.table === 'rpc:chat_run_readonly_query').length,
+      ranges: window.__QUERIES__.filter((q) => q.table === 'inventory_workboard_v').length,
+      rendered: document.querySelectorAll('#tbody tr').length,
+      status: (document.getElementById('statusLine') || {}).textContent || '',
+    }));
+    const movedKey = await moving.evaluate(() => new Promise((resolve) => {
+      const req = indexedDB.open('silo_inventory_cache', 1);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('rows')) { db.close(); return resolve(''); }
+        const g = db.transaction('rows', 'readonly').objectStore('rows').get('current');
+        g.onsuccess = () => { const rec = g.result; db.close(); resolve((rec && rec.key) || ''); };
+        g.onerror = () => { db.close(); resolve(''); };
+      };
+      req.onerror = () => resolve('');
+    }));
+    r.ok('it retries rather than accepting the first answer',
+      movedQ.rpc > 2, `${movedQ.rpc} engine calls`);
+    r.ok('it does not stop at the pages it already had',
+      movedQ.ranges > 2, `${movedQ.ranges} range requests`);
+    // Nothing here can be shown truthfully: every row belongs to a workspace
+    // that is no longer the active one. Saying so beats drawing a table.
+    r.ok('it says the load failed rather than drawing foreign rows',
+      movedQ.rendered === 0 && /fail/i.test(movedQ.status),
+      `${movedQ.rendered} rows, status ${JSON.stringify(movedQ.status)}`);
+    // The cache must still hold the settled tenant's rows, under its own key.
+    r.ok('one tenant is never cached under another tenant key',
+      !!movedKey && !/co-switch-/.test(movedKey), movedKey || '(no entry)');
+    await moving.close();
 
   } catch (err) {
     r.ok('suite ran without throwing', false, err && err.stack ? err.stack : String(err));

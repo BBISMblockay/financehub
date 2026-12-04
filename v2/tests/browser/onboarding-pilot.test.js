@@ -166,6 +166,20 @@ const READY = () => {
       await page.close();
     }
     {
+      /* A founder sent here straight from signup, into a workspace whose flag
+         is off (turned off between signup and this page, or an unreadable
+         read). They must land on the page that signup used to open, not on a
+         card telling them they are in the wrong place. */
+      const page = await open('/v2/onboarding.html?welcome=1',
+        tables({ entities: [{ id: CO, title: 'Pilot Workspace', meta: {} }] }),
+        { ready: () => /setup-checklist/.test(location.pathname), rpc: rpcs() });
+      await test('a brand-new owner is never stranded on the gate card', async () => {
+        has(page.url(), '/v2/setup-checklist.html');
+        has(page.url(), 'welcome=1');
+      });
+      await page.close();
+    }
+    {
       const page = await open('/v2/onboarding.html', tables(), { ready: READY, rpc: rpcs(), broken: ['entities'] });
       await test('an unreadable flag stays off and says SILO could not check', async () => {
         eq(await page.$eval('#wrap', (n) => n.hidden), true);

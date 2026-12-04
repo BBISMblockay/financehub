@@ -12,14 +12,18 @@ export const SPEND_SOURCES=[
   {channel:'Meta Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'meta_ads',job:'meta_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
   {channel:'Google Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'google_ads',job:'google_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
   {channel:'TikTok Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'tiktok_ads',job:'tiktok_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
-  // Amazon Ads is DELIBERATELY ABSENT, and that is not an oversight to fill in.
-  // This panel sets spend beside SILO's attributed revenue, which is modelled
-  // from the Shopify storefront's own sessions and orders. Amazon ad spend
-  // buys placements on Amazon's storefront, so dividing it into
-  // Shopify-attributed revenue would compute an efficiency figure whose
-  // numerator and denominator are different shops. Amazon spend is reported on
-  // Marketing Overview and in Explorer, where it stands beside what Amazon
-  // itself claims, and that comparison is the honest one.
+  // Amazon Ads is deliberately absent HERE and arrives another way, below.
+  // This list is for platforms whose spend is set beside revenue the
+  // storefront model attributed. Amazon ad spend buys placements on Amazon's
+  // storefront, so dividing it into Shopify-attributed revenue would compute
+  // an efficiency figure whose numerator and denominator are different shops.
+  //
+  // What it CAN be set beside is its own commerce channel: the orders Shopify
+  // itself labels Amazon, which the model credits to that channel and to no
+  // ad. A company says which channel belongs to which platform in its own
+  // shopify_channel_map (ad_platform), and mappedSources turns each such row
+  // into a source. Nothing is named here, so this works for any marketplace
+  // any company sells through.
   {channel:'Redo Email',table:'redo_marketing_daily',rows:'redo',connections:'redo',column:'channel',key:'EMAIL',job:'redo_marketing',kind:'Sending cost',spendColumn:'spend',currencyColumn:'spend_currency'},
   {channel:'Redo SMS',table:'redo_marketing_daily',rows:'redo',connections:'redo',column:'channel',key:'SMS',job:'redo_marketing',kind:'Sending cost',spendColumn:'spend',currencyColumn:'spend_currency'},
   // Klaviyo's SMS sending cost for FLOWS, by day. Klaviyo charges for email by
@@ -56,7 +60,28 @@ async function pages(query){
 
 export async function loadSpend(db,companyId,start,end){
   if(!uuid.test(companyId)||![start,end].every(v=>isoDay.test(v))||start>end)throw Error('Invalid spend filters');
-  const of=table=>SPEND_SOURCES.filter(s=>s.table===table).map(s=>s.key),jobs=[...new Set(SPEND_SOURCES.map(s=>s.job))];
+  // The company's channel -> ad platform links, read first because they decide
+  // which platforms the KPI read below asks for. A platform already in
+  // SPEND_SOURCES is skipped: its spend is counted once, against the
+  // storefront-attributed channel it is already set beside.
+  // ad_platform arrives in a migration that queues minutes behind the static
+  // deploy, and a select that merely NAMES a missing column is refused
+  // outright, so this must not be the thing that empties the spend panel for
+  // the length of that gap. No link read means no extra spend source, which is
+  // exactly today's behaviour.
+  const {data:channelRows,error:channelError}=await db.from('shopify_channel_map')
+    // commerce_channel is what inferChannelSources tests, and PostgREST returns
+    // ONLY the selected fields: leaving it out made every live row read as
+    // "not a commerce channel" and the inference silently dead.
+    .select('source_name,display_name,credit_name,ad_platform,commerce_channel').eq('company_entity_id',companyId);
+  const links=channelError?[]:(Array.isArray(channelRows)?channelRows:[]);
+  const mappedSources=mapChannelSources(links);
+  // Proposed, not yet believed: keepEvidenced below drops the ones nothing
+  // answers to. They are read for alongside the real sources so that costs
+  // nothing but the keys in the filters already being sent.
+  const inferred=inferChannelSources(links,mappedSources);
+  const all=[...SPEND_SOURCES,...mappedSources,...inferred];
+  const of=table=>all.filter(s=>s.table===table).map(s=>s.key),jobs=[...new Set(all.map(s=>s.job))];
   // The connection tables are admin-only under RLS, and RLS hides rows rather
   // than erroring, so an empty list proves nothing for a non-admin. Only a
   // confirmed admin's list counts; otherwise the count is unknown (null).
@@ -76,7 +101,9 @@ export async function loadSpend(db,companyId,start,end){
     readable(db.from('redo_connections').select('id').eq('company_entity_id',companyId)),
     readable(db.from('klaviyo_connections').select('id').eq('company_entity_id',companyId).eq('is_active',true)),
   ]);
-  return {kpi,redo,klaviyo,klaviyoCampaign,windows,attempted:Object.fromEntries(attempted),connections:{ads:adConnections,redo:redoConnections,klaviyo:klaviyoConnections}};
+  const attemptedMap=Object.fromEntries(attempted);
+  const evidenced=keepEvidenced(inferred,{kpi,adConnections,attempted:attemptedMap});
+  return {kpi,redo,klaviyo,klaviyoCampaign,windows,mappedSources:[...mappedSources,...evidenced],attempted:attemptedMap,connections:{ads:adConnections,redo:redoConnections,klaviyo:klaviyoConnections}};
 }
 
 const addDay=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -85,10 +112,96 @@ const addDay=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOStr
 // than one connection, or the connection list is not visible to this viewer:
 // windows are company-level, not per connection) | none (not tracked) |
 // currency (cannot confirm the currency).
-export function summarizeSpend({kpi=[],redo=[],klaviyo=[],klaviyoCampaign=[],windows=[],attempted={},connections={ads:null,redo:null,klaviyo:null}},{start,end,currency}){
+// One spend source per channel a company has linked to an ad platform. The
+// channel NAME is the company's own label, which is also the name the model
+// credits those orders to, so the two meet on the page without a lookup.
+//
+// A platform already in SPEND_SOURCES is skipped and a platform linked to two
+// channels is taken once: either would show the same spend twice, in two rows,
+// and the page adds its rows up.
+export function mapChannelSources(rows=[]){
+  const seen=new Set(SPEND_SOURCES.map(s=>s.key)),out=[];
+  for(const r of rows){
+    const platform=r?.ad_platform;
+    if(!platform||seen.has(platform))continue;
+    seen.add(platform);
+    out.push({
+      // The CREDITED name, not the display name. commerceChannelOf credits
+      // revenue under credit_name when it is set, and the scorecard joins
+      // spend to revenue by exact channel name -- so reading display_name
+      // here would put a company's Amazon revenue and its Amazon Ads spend
+      // in two different rows and make the return uncomputable, which is the
+      // one thing this source exists to produce.
+      channel:r.credit_name||r.display_name||r.source_name||platform,
+      table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:platform,
+      job:`${platform}_kpis`,kind:'Ad spend',spendColumn:'spend',currencyColumn:null,
+      // Set beside the channel's OWN orders, not beside modelled revenue.
+      commerceChannel:true,
+    });
+  }
+  return out;
+}
+
+// The same link, INFERRED, for a company that has never set one by hand.
+//
+// WHY THIS EXISTS. Nothing in SILO writes shopify_channel_map.ad_platform yet,
+// so the mapped source above can only be produced by someone editing the table
+// directly -- which means a company that connects Amazon Ads sees its spend
+// nowhere on this page, which is the thing this file is for. The link it needs
+// is not a judgement call: a commerce channel the company has already labelled
+// "Amazon" is the channel "amazon_ads" buys for. So the first word of the
+// channel's own name proposes a platform key, and EVIDENCE decides whether the
+// source survives -- loadSpend keeps an inferred source only when that platform
+// actually has rows, a connection, or a sync run for this company. A channel
+// named Faire proposes `faire_ads`, nothing answers to it, and it is dropped.
+//
+// An explicit ad_platform always wins (mapChannelSources runs first and its
+// keys are claimed here), so setting the column is still how a company
+// overrides a guess -- and a platform already in SPEND_SOURCES is never
+// inferred, because its spend is already counted against storefront revenue.
+const firstWord=(v)=>String(v??'').toLowerCase().match(/[a-z0-9]+/)?.[0]||'';
+export function inferredPlatformKey(row){
+  // credit_name first, for the same reason mapChannelSources names the source
+  // by it: that is what revenue is credited under.
+  const word=firstWord(row?.credit_name)||firstWord(row?.display_name)||firstWord(row?.source_name);
+  // Two letters or fewer, or a Shopify numeric app id, is not a platform name.
+  return word.length>2&&!/^\d+$/.test(word)?`${word}_ads`:'';
+}
+const INFER_LIMIT=8;
+export function inferChannelSources(rows=[],claimed=[]){
+  const seen=new Set([...SPEND_SOURCES.map(s=>s.key),...claimed.map(s=>s.key)]),out=[];
+  for(const r of rows){
+    // Only a commerce channel: ordinary storefront traffic is what the
+    // attribution model already divides the ad platforms into.
+    if(r?.ad_platform||r?.commerce_channel!==true)continue;
+    const key=inferredPlatformKey(r);
+    if(!key||seen.has(key))continue;
+    seen.add(key);
+    out.push({
+      channel:r.credit_name||r.display_name||r.source_name||key,
+      table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key,
+      job:`${key}_kpis`,kind:'Ad spend',spendColumn:'spend',currencyColumn:null,
+      commerceChannel:true,inferred:true,
+    });
+    // Each candidate costs one small sync_jobs read in loadSpend, so a company
+    // with dozens of channels does not turn this page into dozens of queries.
+    if(out.length>=INFER_LIMIT)break;
+  }
+  return out;
+}
+
+/** Which inferred sources are real: a platform nothing answers to is dropped
+ * rather than shown as an untracked channel nobody connected. */
+export function keepEvidenced(inferred=[],{kpi=[],adConnections=null,attempted={}}={}){
+  return inferred.filter(s=>kpi.some(r=>r.platform===s.key)
+    ||(Array.isArray(adConnections)&&adConnections.some(c=>c.platform===s.key))
+    ||attempted[s.job]===true);
+}
+
+export function summarizeSpend({kpi=[],redo=[],klaviyo=[],klaviyoCampaign=[],windows=[],mappedSources=[],attempted={},connections={ads:null,redo:null,klaviyo:null}},{start,end,currency}){
   const out=new Map(),days=[],rowsByKey={kpi,redo,klaviyo,klaviyoCampaign};
   for(let d=start;d<=end;d=addDay(d,1))days.push(d);
-  for(const s of SPEND_SOURCES){
+  for(const s of [...SPEND_SOURCES,...mappedSources]){
     const rows=(rowsByKey[s.rows]||[]).filter(r=>r[s.column]===s.key);
     const spans=windows.filter(w=>w.job_type===s.job&&isoDay.test(w.window?.startDate)&&isoDay.test(w.window?.endDate)).map(w=>w.window);
     const covered=days.filter(d=>spans.some(w=>w.startDate<=d&&d<=w.endDate)).length;
@@ -136,6 +249,15 @@ export function spendTotal(spend){
   return {cents:known.reduce((t,s)=>t+s.cents,0),complete:tracked.length>0&&tracked.every(s=>s.status==='complete'),anyKnown:known.length>0,gaps:tracked.filter(s=>s.status!=='complete')};
 }
 export function spendNote(s){
+  const note=statusNote(s);
+  // An inferred link is never silent, WHATEVER else the row has to say: a
+  // partial or unsynced inferred row would otherwise disclose only its gap and
+  // let a guessed channel match read as one the company made.
+  if(!s.inferred)return note;
+  const matched='Matched to this sales channel by name';
+  return note?`${note} · ${matched}`:matched;
+}
+function statusNote(s){
   if(s.status==='none')return 'Not connected';
   if(s.status==='unknown')return "Connected, but this period hasn't synced";
   if(s.status==='currency')return "Can't confirm the currency for this store";

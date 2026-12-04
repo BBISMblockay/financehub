@@ -17,6 +17,8 @@
 
   <!-- Two-step login (opt-in; no-op for accounts without it) -->
   <script src="./mfa.js"></script>
+  <!-- The password rules, said once and enforced once (pages/password-policy.js). -->
+  <script src="./password-policy.js"></script>
 
   <!-- Brand fonts (match Beacon design system: Plus Jakarta Sans + IBM Plex Mono) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -282,8 +284,9 @@
                 <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V7.5a4.5 4.5 0 1 0-9 0v3"/><rect x="4.5" y="10.5" width="15" height="9" rx="2"/></svg>
                 <input id="joinPassword" type="password" autocomplete="new-password"
                        class="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-[15px] placeholder:text-slate-400 focus:outline-none"
-                       placeholder="Minimum 6 characters" required />
+                       placeholder="your new password" required />
               </div>
+              <p id="joinPwRules" class="mt-1.5 text-xs text-slate-500 leading-relaxed"></p>
             </div>
 
             <button id="btnJoin" type="submit"
@@ -361,8 +364,9 @@
                     <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V7.5a4.5 4.5 0 1 0-9 0v3"/><rect x="4.5" y="10.5" width="15" height="9" rx="2"/></svg>
                     <input id="password3" type="password" autocomplete="new-password"
                            class="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-[15px] placeholder:text-slate-400 focus:outline-none"
-                           placeholder="Minimum 6 characters" required />
+                           placeholder="your new password" required />
                   </div>
+                  <p id="signupPwRules" class="mt-1.5 text-xs text-slate-500 leading-relaxed"></p>
                 </div>
 
                 <button id="btnSignup" type="submit"
@@ -840,6 +844,19 @@
         }
       }
 
+      /* The password rules, next to the box, BEFORE anything is typed.
+         Painted from the shared module rather than written into the markup, so
+         the sentence a person reads and the check they are about to fail are
+         one and the same thing. */
+      (function paintPasswordRules() {
+        const P = window.SiloPasswordPolicy;
+        if (!P) return;
+        ["joinPwRules", "signupPwRules"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = P.RULES;
+        });
+      })();
+
       tabPassword.addEventListener("click", () => setTab("password"));
       tabMagic.addEventListener("click", () => setTab("magic"));
 
@@ -938,7 +955,10 @@
         const email = document.getElementById("joinEmail").value.trim();
         const name = document.getElementById("joinName").value.trim();
         const password = document.getElementById("joinPassword").value;
-        if (password.length < 6) return showStatus("Password must be at least 6 characters.", "error");
+        const pwVerdict = window.SiloPasswordPolicy
+          ? window.SiloPasswordPolicy.check(password)
+          : { ok: password.length >= 10, message: "Password must be at least 10 characters." };
+        if (!pwVerdict.ok) return showStatus(pwVerdict.message, "error");
 
         setLoading(btnJoin, true, "Set password &amp; join");
         try {
@@ -952,7 +972,13 @@
           showStatus("Welcome! Signing you in…", "success");
           await resolveAndRedirect(data.session.user.id);
         } catch (err) {
-          showStatus(err?.message || "Could not join.", "error");
+          /* A refusal about the PASSWORD is rewritten as the rule it broke --
+             Supabase's own wording ("Password should be at least 10
+             characters", "this password has been leaked") is what sent the
+             first founder off to a magic link. */
+          const said = window.SiloPasswordPolicy
+            ? window.SiloPasswordPolicy.explain(err) : (err?.message || "");
+          showStatus(said || "Could not join.", "error");
         } finally {
           setLoading(btnJoin, false, "Set password &amp; join");
         }
@@ -1125,7 +1151,10 @@
         const password = document.getElementById("password3").value;
 
         if (!email || !password) return showStatus("Email and password are required.", "error");
-        if (password.length < 6) return showStatus("Password must be at least 6 characters.", "error");
+        const pwVerdict = window.SiloPasswordPolicy
+          ? window.SiloPasswordPolicy.check(password)
+          : { ok: password.length >= 10, message: "Password must be at least 10 characters." };
+        if (!pwVerdict.ok) return showStatus(pwVerdict.message, "error");
 
         setLoading(btnSignup, true, "Create account");
         try {
@@ -1193,7 +1222,9 @@
             showStatus("Account created. Sign in once your access is assigned.", "success");
           }
         } catch (err) {
-          showStatus(err?.message || "Signup failed.", "error");
+          const said = window.SiloPasswordPolicy
+            ? window.SiloPasswordPolicy.explain(err) : (err?.message || "");
+          showStatus(said || "Signup failed.", "error");
         } finally {
           setLoading(btnSignup, false, "Create account");
         }

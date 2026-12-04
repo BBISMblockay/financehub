@@ -25,6 +25,8 @@
  *   AFFILIATE_UI_MUTATION=silentswitch a link from the brand's team hides the menu with no way forward
  *   AFFILIATE_UI_MUTATION=codeblame   the banner blames a missing code when the store address is missing
  *   AFFILIATE_UI_MUTATION=membergate  a member is shown the manager buttons
+ *   AFFILIATE_UI_MUTATION=linkuisave  the pay-on-links setting never leaves the form
+ *   AFFILIATE_UI_MUTATION=linkuishown the pay-on-links rows show before the columns exist
  *   AFFILIATE_UI_MUTATION=exportlocal the payout file is built from the page's
  *                                     rows instead of what the database claimed
  *   AFFILIATE_UI_MUTATION=exportctx   the export reads the program after the claim,
@@ -61,7 +63,6 @@
  *   AFFILIATE_UI_MUTATION=ordersrestart Show more asks for the first page again
  *   AFFILIATE_UI_MUTATION=ordersshut   Show more closes an order the rep had opened
  *   AFFILIATE_UI_MUTATION=ordersgid    an order with no shop number shows its raw store id
- *   AFFILIATE_UI_MUTATION=qmsgsent    Approve all also approves messages already sent
  *   AFFILIATE_UI_MUTATION=qcodesall   Make codes gives a second code to an affiliate who has one
  *   AFFILIATE_UI_MUTATION=qpayanycur  Build payouts includes balances in another currency
  *   AFFILIATE_UI_MUTATION=adjdupe     a hand-typed adjustment identical to a recent one is written without a word
@@ -161,8 +162,29 @@ const MUTATIONS = {
     .af-studio .af-ctile img:not(.af-avatar-photo), .af-studio .af-ctile video {
       max-width: 72px; max-height: 54px;
     }`, ''],
-  // A message sent by hand must be markable where the draft is.
-  draftsent: ['/affiliates/studio.js', "${btn('Mark as sent', 'draft-sent-now', { id: x.id }, 'primary')}", ''],
+  // A message sent by hand must be markable from the row it is on.
+  draftsent: ['/affiliates/studio.js',
+    "    return `<div class=\"af-rowacts\">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;",
+    "    return '';"],
+  // Reaching out IS the approval. Without this step the message is written
+  // and then sits in a state nothing sends, which is the queue we removed.
+  reachapproves: ['/affiliates/studio.js',
+    "    const approved = await approveDrafts(id);",
+    '    const approved = 0;'],
+  // One tap on a DM has to actually record the send, or the chore is back.
+  dmtapsent: ['/affiliates/studio.js',
+    "    const n = await markSentByHand([id]);\n    if (!n) return 'Copied, but it could not be marked sent. Mark it from the row.';",
+    '    const n = 1;'],
+  // A tap that was a mistake must be recoverable, and must clear the stamps
+  // rather than leave a send on the record that did not happen.
+  undostamps: ['/affiliates/studio.js',
+    "    await updateRows('affiliate_outreach_drafts', { state: was, sent_marked_by: null, sent_marked_at: null, sent_evidence: null }, { id, state: 'sent' });",
+    "    await updateRows('affiliate_outreach_drafts', { state: was }, { id, state: 'sent' });"],
+  // A row the database refused to queue must stay on the list, or it is
+  // invisible now that the drafts tab is gone.
+  stuckhidden: ['/affiliates/studio.js',
+    "  const waiting = byState(['draft', 'approved', 'exported']);",
+    "  const waiting = byState(['approved', 'exported']);"],
   // Marking it sent without recording the approval leaves the row half-told.
   draftsentappr: ['/affiliates/studio.js', "        approved_by: x.approved_by || me.id,\n        approved_at: x.approved_at || stamp,", ''],
   // A hundred posts to review means a wall of tiles, not a column of rows.
@@ -277,10 +299,9 @@ const MUTATIONS = {
   custnoresume: ['/affiliates/studio.js',
     "          const has = drafted.has(id) || (must(await db.from('affiliate_outreach_drafts').select('id')",
     "          const has = true || (must(await db.from('affiliate_outreach_drafts').select('id')"],
-  chipwipe: ['/affiliates/studio.js', "    if (k === S.commsTab) return null;\n"
-    + "    if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };\n"
+  chipwipe: ['/affiliates/studio.js', "    if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };\n"
     + "    if ($('custTplBody')) S.custTplDraft = { subject: val('custTplSubject'), body: $('custTplBody').value };\n"
-    + "    S.commsTab = k;\n    keepFields('outreachBody', renderOutreach);",
+    + "    S.commsTab = k;\n    if (fromMenu) render(); else keepFields('outreachBody', renderOutreach);",
     '    S.commsTab = k;\n    renderOutreach();'],
   // Drafts and archived products have no public page, so a share of one is a
   // dead link.
@@ -319,6 +340,23 @@ const MUTATIONS = {
   // writes over someone who is already in the state asked for.
   pausenocode: ['/affiliates/studio.js', "  if (s === 'paused') return `${who} paused. ${await setCodesActive(live, false)}`.trim();", "  if (s === 'paused') return `${who} paused.`;"],
   bulkanystatus: ['/affiliates/studio.js', "S.affSel.has(a.id) && a.status === from", 'S.affSel.has(a.id)'],
+  // Scheduling a pause for a later day (20261203000000): the days are not
+  // written; a day already gone is accepted; a window that ends before it
+  // begins is accepted; a schedule nobody can see on the row; and days that
+  // never reach Shopify.
+  schednodates: ['/affiliates/studio.js', "  await updateRows('affiliates', { ...patch, changed_by: me.id }, { id: ids });", "  await updateRows('affiliates', { changed_by: me.id }, { id: ids });"],
+  schedpastday: ['/affiliates/studio.js', "    if (pause && pause < t) throw new Error('Pick today or a later day to pause on.');", ''],
+  schedbackwards: ['/affiliates/studio.js', "    if (pause && resume && resume <= pause) throw new Error('The resume day has to be after the pause day.');", ''],
+  schedhidden: ['/affiliates/studio.js', '  const sched = affSchedLine(a);', "  const sched = '';"],
+  // The days are saved but never written into Shopify, so the day is only as
+  // punctual as the run that applies it -- what Blake asked about on 2026-12-03.
+  schednoarm: ['/affiliates/studio.js', '  const { why, failed } = await armSchedules(ids);', "  const { why, failed } = { why: '', failed: [] };"],
+  // A change the store would not take is reported as done anyway, and the old
+  // schedule -- still armed in Shopify -- is left with nothing pointing at it.
+  // The days go back in SILO but the store is never asked for them again, so
+  // a half-done arming leaves a code disagreeing with the day SILO holds.
+  schednorearm: ['/affiliates/studio.js', '  const again = await armSchedules(back.map((x) => x.id));', "  const again = { why: '', failed: [] };"],
+  schednorollback: ['/affiliates/studio.js', '  const back = prev.filter((x) => failed.includes(x.id) && (x.pause_on || x.resume_on));', '  const back = [];'],
   makeall: ['/affiliates/studio.js', "makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id))", 'makeInShopify(id ? [id] : S.d.codes.map((c) => c.id))'],
   pendingactive: ['/affiliates/studio.js', "...(ai ? { status: 'pending', discount_percent: pct } : {})", '...{}'],
   silentswitch: ['/affiliates/portal.html', '  if (!brands.length) {', '  if (false) {'],
@@ -359,7 +397,7 @@ const MUTATIONS = {
   endmissingok: ['/affiliates/studio.js', "  for (const id of ids) if (!answered.has(id)) results.push(", "  for (const id of []) if (!answered.has(id)) results.push("],
   exportall: ['/affiliates/studio.js', "!isDm(x) && (!only || only.includes(x.id))).slice(0, 200);", "!isDm(x)).slice(0, 200);"],
   // The only way back to a file for messages already marked exported.
-  batchstuck: ['/affiliates/studio.js', "      const waiting = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');", '      const waiting = false;'],
+  batchstuck: ['/affiliates/studio.js', "      const stuck = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');", '      const stuck = false;'],
   exportstale: ['/affiliates/studio.js', "    const m = done.length ? await A['outreach-export']({ only: done }) : 'Nothing was exported.';", "    for (const x of S.d.drafts) if (email.includes(x.id)) x.state = 'approved';\n    const m = await A['outreach-export']({ only: email });"],
   applystale: ['/affiliates/studio.js', "    if (ctl) ctl.innerHTML = applyLinkCtl({ ...fresh, ...row });", ''],
   setupnext: ['/affiliates/studio.js', "${!x.done && i === next ? x.go : ''}", "${!x.done ? x.go : ''}"],
@@ -382,20 +420,28 @@ const MUTATIONS = {
   offsetpage: ['/affiliates/studio.js', "    if (after) q = q.lt('id', after);", '    if (after) q = q.range(rows.length, rows.length + OPEN_PAGE - 1);'],
   sendnoaddress: ['/affiliates/studio.js', "      else if (!st.email) b.push('<span class=\"af-muted\">No PayPal address from them yet</span>');", '      else if (false) b.push(\'\');'],
   // The pinched Home (Blake, 2026-11-13).
-  qmsgsent: ['/affiliates/studio.js', "    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);", '    const ids = S.d.drafts.map((x) => x.id);'],
   qcodesall: ['/affiliates/studio.js', "    const todo = S.d.affiliates.filter((a) => a.status === 'active' && !coded.has(a.id));", "    const todo = S.d.affiliates.filter((a) => a.status === 'active');"],
   // The duplicate warning on a hand-typed adjustment (20261201).
   adjdupe: ['/affiliates/studio.js', '    if (dupe && S.adjDupeOk !== sig) {', '    if (false) {'],
   qpayanycur: ['/affiliates/studio.js', "    const owed = (S.d.balances || []).filter((x) => x.currency === p.currency && Number(x.unclaimed_cents) > 0);", '    const owed = (S.d.balances || []).filter((x) => Number(x.unclaimed_cents) > 0);'],
-  autopaymoney: ['/affiliates/studio.js', "${MONEY ? '' : ' disabled title=", "${true ? '' : ' disabled title="],
+  autopaymoney: ['/affiliates/studio.js', "  const live = MANAGE && MONEY && rail && !dis;", "  const live = MANAGE && rail && !dis;"],
   // Queues and content (20261117050000).
   qpickall: ['/affiliates/studio.js', "    const ids = picked('msgs'); if (!ids.length) return 'Tick at least one.';\n    const rows", "    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);\n    const rows"],
   contentmoney: ['/affiliates/studio.js', '  const canUse = MANAGE && (!bonus || MONEY);', '  const canUse = MANAGE;'],
-  dmexport: ['/affiliates/studio.js', "const ready = readyAll.filter((x) => !isDm(x)); const readyDm = readyAll.filter(isDm);", 'const ready = readyAll; const readyDm = [];'],
+  dmexport: ['/affiliates/studio.js', "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && !isDm(x) && (!only || only.includes(x.id))).slice(0, 200);", "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && (!only || only.includes(x.id))).slice(0, 200);"],
   nocontacted: ['/affiliates/studio.js', "  if (['new', 'qualified', 'approved'].includes(x.status) && !live.has(x.id) && !contacted.has(x.id)) b.push(btn('Mark contacted'", "  if (false) b.push(btn('Mark contacted'"],
   noinbound: ['/affiliates/studio.js', "  const applied = d.prospects.filter((x) => x.source === 'applied' && ['new', 'qualified'].includes(x.status));", '  const applied = [];'],
   showempty: ['/affiliates/studio.js', "const card = (title, body, meta = '', extraClass = '', icon = '') => (EMPTY_ONLY.test(body) ? ''", "const card = (title, body, meta = '', extraClass = '', icon = '') => (false ? ''"],
-  moneyplain: ['/affiliates/studio.js', "  moneyTop(),\n  connChip,", "  connChip,"],
+  moneyplain: ['/affiliates/studio.js', "  moneyTop(),\n  // A payment that needs chasing", "  // A payment that needs chasing"],
+  moneyacct: ['/affiliates/studio.js', "    return `<span class=\"af-acct\" id=\"payAcct\">", "    return `<span class=\"af-ppc\" id=\"payAcctGone\">"],
+  // Pay on links (20261204040000): the setting has to leave the form, or a
+  // brand turns it on and nothing is saved.
+  linkuisave: ['/affiliates/studio-core.js', '  if (f.credit_link_visits !== undefined) {', '  if (false) {'],
+  // And it must stay hidden until the program rows carry the column, or a
+  // workspace whose database is behind saves a column that is not there.
+  linkuishown: ['/affiliates/studio.js', "const hasLinkCredit = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'credit_link_visits'));", 'const hasLinkCredit = () => true;'],
+  moneyview: ['/affiliates/studio.js', "  const view = Object.prototype.hasOwnProperty.call(VIEWS, S.moneyView) ? S.moneyView : 'all';", "  const view = 'owed';"],
+  explaindlg: ['/affiliates/studio.js', "  'order-explain': async ({ q }) => { S.orderLookup = true;", "  'order-explain': async ({ q }) => { S.orderLookup = false;"],
   editnomove: ['/affiliates/studio.js', "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()) {", '    if (false) {'],
   tplsetup: ['/affiliates/studio.js', "    ...($('pBonus') ? { content_bonus: val('pBonus') } : {}),", "    ...($('pBonus') ? { content_bonus: val('pBonus') } : {}), outreach_subject: '', outreach_body: '',"],
   autopayearly: ['/affiliates/studio.js', "  const hasAutoPay = Object.prototype.hasOwnProperty.call(p, 'payout_mode');", '  const hasAutoPay = true;'],
@@ -502,6 +548,14 @@ const commsChip = async (p, k) => {
   await p.click(`#outreachBody [data-act="comms-tab"][data-k="${k}"]`);
   await p.waitForFunction((x) => [...document.querySelectorAll(`#outreachBody [data-act="comms-tab"][data-k="${x}"]`)]
     .some((el) => el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-checked') === 'true'), k, { timeout: 5000 });
+};
+// The template and SILO's own emails have no chip of their own: they open
+// from the overflow menu (Blake 2026-12-02, fewer touchpoints).
+const commsMenu = async (p, k) => {
+  await p.click('#outreachBody [data-act="comms-more"]');
+  await p.waitForFunction((x) => !!document.querySelector(`#afDialogBody [data-act="comms-tab"][data-k="${x}"]`), k, { timeout: 5000 });
+  await p.click(`#afDialogBody [data-act="comms-tab"][data-k="${k}"]`);
+  await p.waitForFunction(() => !document.getElementById('afDialog')?.open, null, { timeout: 5000 });
 };
 const toProgram = async (p) => { await p.click('#tabs [data-tab="overview"]'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
 // People is two sub-tabs now (Blake 2026-11-20): Affiliates and Discovery.
@@ -709,16 +763,32 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.eq(codeRow?.discount_percent, 15);
     await closeDialog(page);
     await page.click('#tabs [data-tab="comms"]');
-    // Outreach is chips, one list at a time, as Records and Share are
-    // (Blake 2026-11-20: the tab scrolled for pages).
-    R.ok('Outreach is one list at a time, picked from chips', (await page.$$('#outreachBody [data-act="comms-tab"]')).length >= 3);
+    // Outreach is ONE list now (Blake 2026-12-02: shortlist vs approval
+    // queue vs outreach vs approved were four touchpoints for two decisions).
+    // Everything still waiting on a send is on To send, whatever state the
+    // row is in; the template and SILO's own emails moved to the menu.
     R.ok('exactly one list is shown', (await page.$$('#outreachBody .af-surface, #outreachBody .bcn-card')).length === 1);
-    await commsChip(page, 'email');
+    R.ok('there is no approval queue to pass through', !(await page.$('#outreachBody [data-act="comms-tab"][data-k="approve"]')));
+    R.ok('and no separate email and DM queues', !(await page.$('#outreachBody [data-act="comms-tab"][data-k="email"], #outreachBody [data-act="comms-tab"][data-k="dm"], #outreachBody [data-act="comms-tab"][data-k="sent"]')));
+    R.ok('the template is one press away, in the overflow menu', !!(await page.$('#outreachBody [data-act="comms-more"]')));
     if (process.env.OUTREACH_SHOT) { await page.setViewportSize({ width: 1280, height: 900 }); await (await page.$('#outreachBody')).screenshot({ path: process.env.OUTREACH_SHOT }); }
     const ob = await text(page, '#outreachBody');
-    R.has(ob, 'Your own MCP client sends approved messages', 'Messages leads with sending through a connected MCP client');
-    R.ok('Connect your AI is the primary action on Messages', !!(await page.$('#outreachBody a.bcn-btn--primary[href="../settings-connect-ai.html"]')));
-    R.has(ob, 'while this company is selected', 'with no connection, Messages says to connect for this company');
+    R.has(ob, 'Let your AI send these from your email', 'the handoff says what it does, in plain words');
+    R.not(ob, 'MCP client', 'and not in the words of the protocol behind it');
+    R.ok('Connect your AI is the primary action', !!(await page.$('#outreachBody a.bcn-btn--primary[href="../settings-connect-ai.html"]')));
+    // The overflow menu holds the CSV and whichever secondary views this
+    // program has; it never offers one that is not there.
+    await page.click('#outreachBody [data-act="comms-more"]');
+    await page.waitForFunction(() => /Export everything waiting as CSV/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
+    const menuKeys = await page.$$eval('#afDialogBody [data-act="comms-tab"]', (n) => n.map((e) => e.dataset.k));
+    R.ok('the menu offers only views this program has', menuKeys.every((k) => ['template', 'notices'].includes(k)));
+    if (menuKeys.includes('notices')) {
+      await page.click('#afDialogBody [data-act="comms-tab"][data-k="notices"]');
+      await page.waitForFunction(() => !document.getElementById('afDialog')?.open, null, { timeout: 5000 });
+      R.ok('a view opened from the menu closes it behind itself', true);
+    }
+    await closeDialog(page);
+    await commsChip(page, 'send');
     await closeDialog(page);
     await toDiscovery(page);
     await toTiles(page);
@@ -1088,9 +1158,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return { id, pills: [...(el?.querySelectorAll('.bcn-pill') || [])].map((b) => b.textContent.trim()), btns: [...(el?.querySelectorAll('button') || [])].map((b) => b.textContent.trim()) };
       }));
       const [apprRow, invRow] = shortRows;
-      R.ok('Shortlisted still says who has already been invited', invRow.pills.includes('invited'));
+      R.ok('an invited person reads as reaching out, like everybody mid-flow', invRow.pills.includes('reaching out'));
       R.ok('and does not repeat the state everybody in the group shares', !apprRow.pills.includes('approved'));
-      R.ok('a shortlisted row offers the next step, not the rejection', !apprRow.btns.includes('Not a fit') && apprRow.btns.some((t) => /invite|Draft message|Signup link/i.test(t)));
+      R.ok('a row mid-flow offers the next step, not the rejection', !apprRow.btns.includes('Not a fit') && apprRow.btns.some((t) => /invite|message|Signup link/i.test(t)));
       await inv.click('#prospectsBody [data-act="prospect-filter"][data-f="new"]');
       await openProspectMore(inv, 'p1');
       R.ok('a creator a search found keeps the link to send yourself', !(await inv.$('[data-act="invite-send"][data-id="p1"]')));
@@ -1233,6 +1303,90 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.eq(moved?.patch?.status, 'paused', 'and the affiliates move first, in one statement');
       R.eq((moved?.filters || []).find((f) => f.op === 'in' && f.col === 'id')?.vals, [AFF], 'only the one who was active: nobody already paused is written over');
       await bs.close();
+    }
+    // Scheduling a pause and a resume for later days (20261203000000. Blake
+    // 2026-12-02: "will need scheduled, can't be 'day of' type shit"). The
+    // dates are written and NOTHING is switched now; they go straight into
+    // Shopify as the code's own window, which is what makes the day exact
+    // (Blake 2026-12-03), and the row says what is coming.
+    {
+      const sc = await suite.open('/v2/affiliates/index.html', loopTables,
+        { ready, rpc: { can_manage_affiliate_programs: true }, edge: { 'affiliate-invite': { status: 200, body: { results: [] } } } });
+      sc.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(sc);
+      await toAffiliates(sc);
+      await sc.click('#affiliatesBody [data-act="aff-select-all"], .af-ctl [data-act="aff-select-all"]');
+      await sc.waitForSelector('[data-act="aff-schedule"]', { timeout: 5000 });
+      await sc.click('[data-act="aff-schedule"]');
+      await sc.waitForSelector('#schedPause', { timeout: 5000 });
+      const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+      // A day already gone is refused before anything is written.
+      await sc.evaluate((v) => { document.getElementById('schedPause').value = v; }, day(-1));
+      await sc.click('[data-act="aff-schedule-save"]');
+      await sc.waitForFunction(() => /today or a later day/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('a pause day already gone is refused', !(await sc.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliates' && q._op === 'update'))));
+      // A window that ends before it begins is refused too.
+      await sc.evaluate(({ p, r }) => { document.getElementById('schedPause').value = p; document.getElementById('schedResume').value = r; }, { p: day(10), r: day(3) });
+      await sc.click('[data-act="aff-schedule-save"]');
+      await sc.waitForFunction(() => /after the pause day/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('a resume day before the pause day is refused', !(await sc.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliates' && q._op === 'update'))));
+      // The real thing: both days written, in one statement, on the ticked rows.
+      await sc.evaluate(({ p, r }) => { document.getElementById('schedPause').value = p; document.getElementById('schedResume').value = r; }, { p: day(3), r: day(10) });
+      await sc.click('[data-act="aff-schedule-save"]');
+      await sc.waitForFunction(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliates' && q._op === 'update'), null, { timeout: 5000 });
+      const set = await sc.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').pop());
+      R.eq([set?.patch?.pause_on, set?.patch?.resume_on], [day(3), day(10)], 'the two days are written as they were picked');
+      R.eq((set?.filters || []).find((f) => f.op === 'in' && f.col === 'id')?.vals, [AFF], 'on the ticked rows');
+      R.ok('and nothing is switched in Shopify yet', !(await sc.evaluate(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'set_shopify_codes_active'))));
+      // The days DO go to Shopify, as dates: that is what stops the pause day
+      // waiting on a run to be on time.
+      await sc.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'arm_shopify_code_schedules'), null, { timeout: 5000 });
+      const armed = await sc.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'arm_shopify_code_schedules').pop());
+      R.ok('the days are written into Shopify as they are saved', Boolean(armed));
+      R.eq(armed?.body?.affiliate_ids, [AFF], 'for the ticked rows');
+      await sc.close();
+    }
+    // A scheduled day is on the row, so a schedule nobody can see cannot happen.
+    {
+      const schedTables = { ...loopTables,
+        affiliates: loopTables.affiliates.map((a) => ({ ...a, pause_on: '2027-01-04', resume_on: null })) };
+      const sr = await suite.open('/v2/affiliates/index.html', schedTables,
+        { ready, rpc: { can_manage_affiliate_programs: true } });
+      sr.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(sr);
+      await toAffiliates(sr);
+      await sr.waitForFunction(() => /pauses/.test(document.getElementById('affiliatesBody')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('the row says a pause is coming', true);
+      await sr.close();
+    }
+    // Cancelling a schedule Shopify will not take: the store still holds the
+    // cutoff it was armed with, and the run only ever visits affiliates with
+    // a date set -- so the days go back as they were rather than leaving a
+    // code to die on a day nobody can see (review cycle 1 of #1483).
+    {
+      const armedTables = { ...loopTables,
+        affiliates: loopTables.affiliates.map((a) => ({ ...a, pause_on: '2027-01-04', resume_on: null })) };
+      const rb = await suite.open('/v2/affiliates/index.html', armedTables,
+        { ready, rpc: { can_manage_affiliate_programs: true },
+          edge: { 'affiliate-invite': { status: 200, body: { results: [{ affiliate_id: AFF, codes: [{ code: 'PAT10', status: 'failed', reason: 'no dates for you' }] }] } } } });
+      rb.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(rb);
+      await toAffiliates(rb);
+      await rb.click('#affiliatesBody [data-act="aff-select-all"], .af-ctl [data-act="aff-select-all"]');
+      await rb.waitForSelector('[data-act="aff-schedule"]', { timeout: 5000 });
+      await rb.click('[data-act="aff-schedule"]');
+      await rb.waitForSelector('[data-act="aff-schedule-clear"]', { timeout: 5000 });
+      await rb.click('[data-act="aff-schedule-clear"]');
+      await rb.waitForFunction(() => /Try again/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      const writes = await rb.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update').map((q) => q.patch));
+      R.eq(writes.length >= 2, true, 'the clear is written, and then put back');
+      R.eq(writes[writes.length - 1]?.pause_on, '2027-01-04', 'the day SILO holds is the day armed in the store again');
+      // And the store is asked AGAIN for those days: arming a selection can
+      // half-succeed, so a code whose cutoff really went must not be left
+      // disagreeing with the day SILO just went back to (review cycle 2).
+      const arms = await rb.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'arm_shopify_code_schedules').length);
+      R.eq(arms >= 2, true, 'the restored days are written back to the store too');
+      await rb.close();
     }
     // Ending an affiliate retires their codes and turns the live one off in Shopify (audit 2026-11-18).
     {
@@ -1388,7 +1542,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.eq([draft?.subject, draft?.body], ['Ride with Brand A', 'Yo Sam Runs! Join us: {signup_link}'], 'a new draft starts from the program\'s own message, filled in');
     await closeDialog(loop);
     await loop.click('#tabs [data-tab="payouts"]');
-    await loop.waitForFunction(() => !!document.querySelector('#payoutsBody .bcn-card'), null, { timeout: 5000 });
+    await loop.waitForFunction(() => !!document.querySelector('#payoutsBody #moneyPayouts'), null, { timeout: 5000 });
     R.ok('the Update button is no longer the way commissions happen', !(await loop.$('#payoutsBody [data-act="commissions-run"]')));
     await closeDialog(loop);
     await loop.click('#tabs [data-tab="program"]');
@@ -1565,7 +1719,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // with two programs each payout names its own.
     await pay.waitForFunction(() => /Pat Trails/.test(document.querySelector('#payoutsBody')?.textContent || ''), null, { timeout: 5000 });
     R.ok('Money has no program picker', await pay.evaluate(() => { const el = document.getElementById('progPick'); return !el || el.hidden || !el.querySelector('[data-act="pick-prog"]'); }));
-    R.ok('each payout names its program', await pay.evaluate(() => [...document.querySelectorAll('#payoutsBody .af-item--compact')].some((el) => /Creators/.test(el.textContent))));
+    // The payouts list is a table since 2026-12-03; the program is named on
+    // the row, under the affiliate, and the assertion follows it there.
+    R.ok('each payout names its program', await pay.evaluate(() => [...document.querySelectorAll('#payoutsBody table.bcn-table tbody tr')].some((el) => /Creators/.test(el.textContent))));
     await openRecords(pay);
     await recTab(pay, 'money');
     R.has(await text(pay, '#recordsBody'), '$1,234.56', 'a period total comes from the database, not the lines on the page');
@@ -1647,10 +1803,17 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const claims = await tp.evaluate(() => (window.__claims || []).map((c) => [c.p_program, c.p_payouts]).sort());
       R.eq(claims, [[PROG2, [P2]], [PROG, [P1]]].sort(), 'one Export claims each program\'s own approved payouts');
       R.eq((await tp.evaluate(() => window.__names)).map((n) => n.split('-')[1]).sort(), ['beta', 'creators'], 'and downloads one file per program');
-      // The search narrows a tick list too, and Select all with it.
+      // The search narrows a tick list too, and Select all with it. The ticks
+      // are on the In flight slice of the one payout list: a mixed list holds
+      // balances that are not payouts, so Select all is not offered over it.
+      await tp.click('#moneyPayouts [data-act="money-view"][data-k="inflight"]');
+      await tp.waitForSelector('#payoutsBody .af-q-pick', { timeout: 5000 });
       await tp.fill('#studioQ', 'beta'); await tp.waitForTimeout(400);
-      R.eq(await tp.evaluate(() => [...document.querySelectorAll('#payoutsBody .af-q-pick')].map((x) => x.dataset.id)), ['pd2'], 'a search narrows the To approve list to the matches');
+      R.eq(await tp.evaluate(() => [...document.querySelectorAll('#payoutsBody .af-q-pick')].map((x) => x.dataset.id)), ['pd2'], 'a search narrows the ticked payouts to the matches');
       await tp.fill('#studioQ', ''); await tp.waitForTimeout(400);
+      R.ok('and the slice a person chose survives the search', await tp.evaluate(() => !!document.querySelector('#moneyPayouts [data-act="money-view"][data-k="inflight"].bcn-tab--active')));
+      await tp.click('#moneyPayouts [data-act="money-view"][data-k="all"]');
+      await tp.waitForTimeout(200);
       // A button on a company tab works in its row's program, and that is the
       // program a one-program tab opens on next.
       await tp.click(`#payoutsBody [data-act="payout-void-open"][data-id="${P2}"]`);
@@ -1672,22 +1835,34 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       lk.on('pageerror', (e) => errors.push(e.message));
       await closeDialog(lk);
       await lk.click('#tabs [data-tab="payouts"]');
+      // Asked now and then, so it is a link at the foot of the payout list
+      // rather than a form parked under the payments (Blake 2026-12-03).
+      await lk.click('#payoutsBody [data-act="order-lookup-open"]');
       await lk.waitForSelector('#olq', { timeout: 5000 });
       await lk.fill('#olq', '#1001');
       await lk.click('[data-act="order-lookup"]');
-      await lk.waitForFunction(() => /Eligible for commission/.test(document.getElementById('payoutsBody')?.textContent || ''), null, { timeout: 5000 });
-      const card1 = await text(lk, '#payoutsBody');
+      await lk.waitForFunction(() => /Eligible for commission/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
+      const card1 = await text(lk, '#afDialogBody');
       R.ok('an order shows its code, why it counted and the eligible amount', card1.includes('PAT10') && card1.includes('Earns: only code on order') && card1.includes('$50.00'));
       R.ok('and every commission line, with where it went', card1.includes('Earned') && card1.includes('in an approved payout') && card1.includes('Taken back (refund or cancellation)') && card1.includes('not in a payout yet'));
       R.has(card1, '$3.00', 'with the net after the refund');
       await lk.fill('#olq', '2002');
       await lk.click('[data-act="order-lookup"]');
-      await lk.waitForFunction(() => /not a code in/.test(document.getElementById('payoutsBody')?.textContent || ''), null, { timeout: 5000 });
-      R.has(await text(lk, '#payoutsBody'), 'SPRING', 'an order that did not count says which code it used');
+      await lk.waitForFunction(() => /not a code in/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
+      R.has(await text(lk, '#afDialogBody'), 'SPRING', 'an order that did not count says which code it used');
       await lk.fill('#olq', '9999');
       await lk.click('[data-act="order-lookup"]');
-      await lk.waitForFunction(() => /SILO has no order 9999 yet/.test(document.getElementById('payoutsBody')?.textContent || ''), null, { timeout: 5000 });
+      await lk.waitForFunction(() => /SILO has no order 9999 yet/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
       R.ok('an order SILO has not read yet says so', true);
+      await closeDialog(lk);
+      R.ok('and Money itself is payments, not a lookup form', !(await lk.$('#payoutsBody #olq')));
+      // Explain, on an order in Records, opens the same dialog on that order.
+      await openRecords(lk);
+      await recTab(lk, 'orders');
+      await lk.click('#recordsBody [data-act="order-explain"]');
+      await lk.waitForFunction(() => /Eligible for commission/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
+      R.has(await text(lk, '#afDialogBody'), 'PAT10', 'Explain on an order in Records opens the lookup on that order');
+      await closeDialog(lk);
       await lk.close();
     }
 
@@ -1784,11 +1959,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     } });
     await closeDialog(ai);
     await ai.click('#tabs [data-tab="comms"]');
-    await commsChip(ai, 'email');
     await ai.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
     const how = await text(ai, '#aiSendHow');
-    R.has(how, 'send approved messages', 'Messages explains send via a connected MCP client');
-    R.has(how, 'send allowed', 'Messages ties copy to SILO connection permission');
+    R.has(how, 'sends these from your own mailbox', 'the handoff says what happens, from the person\u2019s side');
+    R.has(how, 'ticks them off here', 'and that nothing is left for them to mark');
+    R.not(how, 'MCP', 'the copy does not name the protocol');
     R.not(how, 'Claude', 'tab copy does not hardcode an app vendor name');
     R.not(how, 'ChatGPT', 'tab copy does not name other connections');
     R.ok('with an app that can send, the button manages connections instead', !!(await ai.$('#outreachBody a.bcn-btn[href="../settings-connect-ai.html"]:not(.bcn-btn--primary)')) && !(await ai.$('#outreachBody a.bcn-btn--primary[href="../settings-connect-ai.html"]')));
@@ -2232,19 +2407,32 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await ppOff.click('#tabs [data-tab="payouts"]');
     const offText = await text(ppOff, '#payoutsBody');
     R.has(offText, 'Connect PayPal', 'an unconnected program is asked to connect');
-    R.ok('with somewhere to get Payouts access', !!(await ppOff.$('#payoutsBody a[href*="payoutsweb/landing"]')));
     R.ok('no Send button before PayPal is connected', !(await ppOff.$('#payoutsBody [data-act="pp-send"]')));
-    R.ok('setup offers no Sandbox choice (live only)', !(await ppOff.$('#ppEnv')) && !/sandbox/i.test(offText));
+    // The credentials are typed in a dialog since 2026-12-03, so the page
+    // itself carries the state and the button, and the form it opens carries
+    // the fields and the links.
+    R.ok('setup is not a card parked in the middle of Money', !(await ppOff.$('#payoutsBody .af-ppc')) && !!(await ppOff.$('#payAcct')));
     if (process.env.PP_SHOT) { await ppOff.setViewportSize({ width: 1280, height: 1000 }); await (await ppOff.$('#payoutsBody')).screenshot({ path: process.env.PP_SHOT }); }
     const voidOpener = `#payoutsBody [data-act="payout-void-open"][data-id="${PP}"]`;
     R.ok('void starts as one button, no reason box showing', !(await ppOff.isVisible(`#vr-${PP}`)) && await ppOff.isVisible(voidOpener));
-    await ppOff.fill('#ppId', 'typed-before-void');
+    // Something typed elsewhere ON Money, to prove opening Void redraws those
+    // two nodes and not the tab.
+    await ppOff.fill('#ovmFrom', '2026-11-01');
     await ppOff.click(voidOpener);
     R.ok('pressing Void opens the reason box', await ppOff.isVisible(`#vr-${PP}`));
     await ppOff.click(`#payoutsBody [data-act="payout-void-close"][data-id="${PP}"]`);
     R.ok('Cancel closes it and brings the Void button back', !(await ppOff.isVisible(`#vr-${PP}`)) && await ppOff.isVisible(voidOpener));
-    R.ok('opening and cancelling Void keeps what was typed elsewhere on Money', (await ppOff.inputValue('#ppId')) === 'typed-before-void');
+    R.ok('opening and cancelling Void keeps what was typed elsewhere on Money', (await ppOff.inputValue('#ovmFrom')) === '2026-11-01');
     R.has(offText, 'Connect PayPal first', 'and the payout says why it cannot be sent');
+    // The credentials themselves are typed in a dialog since 2026-12-03, so
+    // the page carries the state and the button, and the form it opens
+    // carries the fields and the links.
+    await ppOff.click('#payoutsBody [data-act="pp-connect-open"]');
+    await ppOff.waitForSelector('#ppId', { timeout: 5000 });
+    const ppForm = await text(ppOff, '#afDialogBody');
+    R.ok('with somewhere to get Payouts access', !!(await ppOff.$('#afDialogBody a[href*="payoutsweb/landing"]')));
+    R.ok('setup offers no Sandbox choice (live only)', !(await ppOff.$('#ppEnv')) && !/sandbox/i.test(ppForm) && !/sandbox/i.test(offText));
+    await closeDialog(ppOff);
     await ppOff.close();
 
     // Invited, never signed up, then ended (Quintin, Blake 2026-11-18: "there is
@@ -2390,7 +2578,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await ppNoAddr.click('#tabs [data-tab="payouts"]');
     const noAddr = await text(ppNoAddr, '#payoutsBody');
     R.has(noAddr, 'brand@pay.invalid', 'a connected rail names the account it pays from');
-    R.ok('under the PayPal mark, marked Sandbox', !!(await ppNoAddr.$('#payoutsBody .af-pp-head img[alt="PayPal"]')) && (await text(ppNoAddr, '#payoutsBody .af-pp-head')).includes('Sandbox'));
+    // The account line under the money band since 2026-12-03, in place of the
+    // card that used to sit between two lists of payments.
+    R.ok('under the PayPal mark, marked Sandbox', !!(await ppNoAddr.$('#payAcct img[alt="PayPal"]')) && (await text(ppNoAddr, '#payAcct')).includes('Sandbox'));
     R.ok('the flow ends in PayPal', !!(await ppNoAddr.$('#payoutsBody .af-flow-step:last-child img[alt="PayPal"]')));
     R.has(noAddr, 'No PayPal address from them yet', 'an affiliate who has not given an address cannot be paid');
     R.ok('and there is nothing to click', !(await ppNoAddr.$('#payoutsBody [data-act="pp-send"]')));
@@ -2407,7 +2597,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // A sandbox connection pays nobody, and the page must not let anyone
     // believe otherwise: the card says so and the button says which it is.
     const readyText = await text(ppReady, '#payoutsBody');
-    R.has(readyText, 'Sandbox: test payments only', 'a sandbox rail says it pays nobody');
+    R.ok('a sandbox rail says it pays nobody', (await text(ppReady, '#payAcct')).includes('Sandbox') && readyText.includes('test payments only. Nobody is paid'));
     R.has(readyText, 'Test send (sandbox)', 'and the button says which kind of send it is');
     await ppReady.close();
 
@@ -2499,6 +2689,53 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('Retry names that one payout', retry.length === 1 && retry[0].action === 'refresh' && retry[0].payout_id === '' + PP + '');
     await ppFlight.close();
 
+    // Friday auto-pay, as Money REPORTS it. The automation is only
+    // trustworthy if a person can see what it did, including the weeks it
+    // decided to do nothing -- and the payments that need chasing come above
+    // the next payout to build, because money nobody is watching outranks
+    // work waiting to be done.
+    const autoProg = [{ ...ppProgram[0], payout_mode: 'auto_friday', auto_pay_ceiling_cents: 100000 }];
+    const ppAuto = await suite.open('/v2/affiliates/index.html',
+      { ...tables, affiliate_programs: autoProg, affiliate_payouts: ppPayout, affiliate_payout_connection_status_v: connected,
+        affiliate_payout_accounts: [{ company_entity_id: CO, affiliate_id: AFF, provider: 'paypal', payout_email: 'pat@pay.invalid' }],
+        affiliate_payout_sends: [{ id: 'send-ret', payout_id: PP, attempt: 1, state: 'returned', provider_status: 'RETURNED', provider_item_id: 'i9', error_code: null, error_message: 'Receiver cannot receive funds', environment: 'live', created_at: now, sent_at: now, settled_at: now, fee_cents: 25 }],
+        affiliate_autopay_runs: [{ id: 'run-1', company_entity_id: CO, program_id: ppProgram[0].id, ran_for_date: '2026-11-27', considered: 4, built: 2, approved: 1, over_ceiling: 1, nothing_payable: 2, below_minimum: 0, errored: 0, approved_cents: 4411, currency: 'USD', finished_at: now }] },
+      { ready, rpc: ppRpc, edge: { 'affiliate-payouts': { status: 200, body: { checked: 0, results: [] } } } });
+    ppAuto.on('pageerror', (e) => errors.push(e.message));
+    await closeDialog(ppAuto);
+    await ppAuto.click('#tabs [data-tab="payouts"]');
+    const autoBody = await text(ppAuto, '#payoutsBody');
+    R.has(autoBody, 'Paying on its own', 'Money shows what the Friday run is doing');
+    R.has(autoBody, 'Friday 2026-11-27', 'named by the Friday it ran for, not the day it happened to run');
+    R.has(autoBody, '$44.11 to 1 affiliate', 'what it released');
+    R.has(autoBody, '1 over the limit, waiting for you', 'and what it left for a person');
+    R.has(autoBody, 'Up to $1,000.00 goes out without you', 'with the ceiling said plainly');
+    R.has(autoBody, 'Payments to look at', 'money that came back is surfaced, not buried in a row');
+    R.has(autoBody, 'Came back', 'in the words a person needs');
+    R.has(autoBody, 'Receiver cannot receive funds', "and PayPal's own reason, unparaphrased");
+    // Order matters: a payment nobody is chasing comes before the list of
+    // everything owed and paid.
+    R.ok('payments to look at come above the payout list', await ppAuto.evaluate(() => {
+      const heads = [...document.querySelectorAll('#payoutsBody .af-surface h2')].map((h) => h.textContent.trim());
+      return heads.includes('Payments to look at') && heads.indexOf('Payments to look at') < heads.indexOf('Payouts');
+    }));
+    await ppAuto.close();
+
+    // A quiet Friday is a RECORDED outcome, never a silence: "nobody was owed
+    // anything" and "the schedule is broken" must not look the same.
+    const ppQuiet = await suite.open('/v2/affiliates/index.html',
+      { ...tables, affiliate_programs: autoProg, affiliate_payouts: [], affiliate_payout_connection_status_v: connected,
+        affiliate_payout_sends: [],
+        affiliate_autopay_runs: [{ id: 'run-2', company_entity_id: CO, program_id: ppProgram[0].id, ran_for_date: '2026-11-27', considered: 3, built: 0, approved: 0, over_ceiling: 0, nothing_payable: 3, below_minimum: 0, errored: 0, approved_cents: 0, currency: 'USD', finished_at: now }] },
+      { ready, rpc: ppRpc });
+    ppQuiet.on('pageerror', (e) => errors.push(e.message));
+    await closeDialog(ppQuiet);
+    await ppQuiet.click('#tabs [data-tab="payouts"]');
+    const quiet = await text(ppQuiet, '#payoutsBody');
+    R.has(quiet, 'nobody was owed anything past the refund hold', 'a Friday that paid nobody still says what it decided');
+    R.not(quiet, 'Payments to look at', 'and nothing is flagged when nothing needs chasing');
+    await ppQuiet.close();
+
     // ...once, however many times the tab re-renders: each check is a call to
     // PayPal, and a render loop would be a call loop.
     const ppTwice = await suite.open('/v2/affiliates/index.html',
@@ -2581,7 +2818,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     const deepCalls = () => ppDeep.evaluate((id) => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'refresh' && c.body.payout_id === id).length, OLDOPEN);
     await ppDeep.waitForFunction((id) => (window.__EDGE_CALLS__ || []).some((c) => c.body?.payout_id === id), OLDOPEN, { timeout: 5000 }).catch(() => {});
     R.ok('an open attempt behind 200 newer paid ones is still checked automatically', (await deepCalls()) === 1);
-    await ppDeep.click('#payoutsBody [data-act="pp-refresh"]:not([data-id])');
+    // Check payment status is one of the payout account's controls, behind
+    // Money's one ··· (Blake 2026-12-03).
+    await ppDeep.click('#payoutsBody [data-act="money-more"]');
+    await ppDeep.waitForSelector('#afDialogBody [data-act="pp-refresh"]', { timeout: 5000 });
+    await ppDeep.click('#afDialogBody [data-act="pp-refresh"]');
     await ppDeep.waitForFunction((id) => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.payout_id === id).length > 1, OLDOPEN, { timeout: 5000 }).catch(() => {});
     R.ok('and by Check payment status', (await deepCalls()) === 2);
     await ppDeep.close();
@@ -2703,19 +2944,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await toProgram(home);
     if (process.env.PROGRAM_SHOT) { await home.setViewportSize({ width: 1280, height: 1200 }); await (await home.$('#overviewBody')).screenshot({ path: process.env.PROGRAM_SHOT }); }
     const hv = await text(home, '#overviewBody');
-    R.has(hv, 'Approve all 2', 'two drafts are approved with one press');
+    R.not(hv, 'Approve all', 'nothing asks for a second approval: reaching out already gave it');
+    R.has(hv, '2 messages written but not queued to send', 'a draft the database refused to queue is named, because that one does need a person');
     R.has(hv, 'Make 1 code', 'the codeless affiliate gets a code with one press');
     R.has(hv, 'Build 2 payouts', 'every affiliate owed in the program currency gets a payout with one press');
     R.has(hv, 'Share every launch', 'launch sharing is shown as running');
     R.has(hv, 'Code for each new affiliate · 15% off', 'automatic codes are shown with what they give');
     R.not(hv, 'Pay every Friday', 'no auto-pay switch before its columns exist');
     const lastWrite = (table, op) => home.evaluate(([t, o]) => window.__QUERIES__.filter((q) => q.table === t && q._op === o).pop() || null, [table, op]);
-    await home.click('#overviewBody [data-act="q-msgs"]');
-    await home.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'), null, { timeout: 5000 });
-    const mq = await lastWrite('affiliate_outreach_drafts', 'update');
-    R.eq(mq.patch.state, 'approved', 'the drafts are approved');
-    R.eq((mq.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals, ['d1', 'd2'], 'only the drafts are approved, never a message already sent');
-    R.ok('and only while each is still a draft', mq.filters.some((f) => f.op === 'eq' && f.col === 'state' && f.val === 'draft'));
     await home.click('#overviewBody [data-act="q-codes"]');
     await home.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_codes' && q._op === 'insert'), null, { timeout: 5000 });
     const cq = await lastWrite('affiliate_codes', 'insert');
@@ -2736,20 +2972,76 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
 
     // Friday auto-pay arrives with the payouts work: shown once its columns
     // exist, and a live switch only for someone who may approve payouts.
-    const autoPayTables = { ...qTables, affiliate_programs: [{ ...qTables.affiliate_programs[0], payout_mode: 'approve_each', auto_pay_ceiling_cents: 100000 }] };
+    // The switch is on Setup's Pay card, with the rest of how this program
+    // pays. It used to be only on the Program tab, whose card is not drawn at
+    // all in the company view, so a workspace with more than one program could
+    // not reach it (Blake 2026-12-03: "i dont see toggle").
+    const autoPayTables = { ...qTables, affiliate_programs: [{ ...qTables.affiliate_programs[0], payout_method: 'paypal_payouts', payout_mode: 'approve_each', auto_pay_ceiling_cents: 100000 }] };
+    const toSetup = async (pg) => { await pg.click('#tabs [data-tab="program"]'); await pg.waitForSelector('#rowAutoPay', { timeout: 5000 }); };
     const payMoney = await suite.open('/v2/affiliates/index.html', autoPayTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
     payMoney.on('pageerror', (e) => errors.push(e.message));
-    await toProgram(payMoney);
-    R.has(await text(payMoney, '#overviewBody'), 'Pay every Friday · up to $1,000.00', 'auto-pay shows its ceiling in the program currency');
-    await payMoney.click('#overviewBody [data-act="auto-pay"]');
+    await toSetup(payMoney);
+    R.has(await text(payMoney, '#rowAutoPay'), 'up to $1,000.00 each', 'auto-pay shows its ceiling in the program currency');
+    await payMoney.click('#rowAutoPay [data-act="auto-pay"]');
     await payMoney.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update'), null, { timeout: 5000 });
     R.eq(await payMoney.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_programs' && q._op === 'update').pop().patch.payout_mode), 'auto_friday', 'the switch turns Friday pay on');
+    await toProgram(payMoney);
+    R.ok('and the Program tab reads it rather than offering a second switch',
+      (await text(payMoney, '#overviewBody')).includes('Pay every Friday') && !(await payMoney.$('#overviewBody [data-act="auto-pay"]')));
     await payMoney.close();
     const payNoMoney = await suite.open('/v2/affiliates/index.html', autoPayTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: false } });
     payNoMoney.on('pageerror', (e) => errors.push(e.message));
-    await toProgram(payNoMoney);
-    R.ok('someone who cannot approve payouts cannot turn on auto-pay', await payNoMoney.evaluate(() => document.querySelector('#overviewBody [data-act="auto-pay"]')?.disabled === true));
+    await toSetup(payNoMoney);
+    R.ok('someone who cannot approve payouts cannot turn on auto-pay', await payNoMoney.evaluate(() => document.querySelector('#rowAutoPay [data-act="auto-pay"]')?.disabled === true));
     await payNoMoney.close();
+    // A program paying by hand shows the switch it cannot move, and why,
+    // rather than hiding it.
+    const payByHand = await suite.open('/v2/affiliates/index.html',
+      { ...qTables, affiliate_programs: [{ ...qTables.affiliate_programs[0], payout_method: 'manual', payout_mode: 'approve_each', auto_pay_ceiling_cents: 100000 }] },
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    payByHand.on('pageerror', (e) => errors.push(e.message));
+    await toSetup(payByHand);
+    R.ok('a program paying by hand says what to change first', (await text(payByHand, '#rowAutoPay')).includes('set Pay affiliates to PayPal first')
+      && await payByHand.evaluate(() => document.querySelector('#rowAutoPay [data-act="auto-pay"]')?.disabled === true));
+    await payByHand.close();
+
+    // Pay on links (20261204040000). Shown once the program rows carry the
+    // column, so a workspace whose database is behind sees nothing; the
+    // switch, the window and the two-rep rule save together.
+    const linkTables = { ...qTables,
+      affiliate_programs: [{ ...qTables.affiliate_programs[0], credit_link_visits: false, link_credit_window_days: 30, link_credit_tie: 'last_touch' }],
+      affiliate_attributions: [...qTables.affiliate_attributions,
+        { id: 'aL', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1601', order_number: '#1601', order_day: DAY_A1, order_currency: 'USD',
+          codes_on_order: 0, matched_code: null, basis: 'affiliate_link_visit', credit_source: 'link_visit', matched_utm_campaign: 'pat10',
+          link_visit_id: 'gid://shopify/CustomerVisit/55', link_visit_at: now, gross_subtotal_cents: 4000, refunded_subtotal_cents: 0, commissionable_cents: 4000 }] };
+    const linkBehind = await suite.open('/v2/affiliates/index.html', qTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    linkBehind.on('pageerror', (e) => errors.push(e.message));
+    await linkBehind.click('#tabs [data-tab="program"]');
+    await linkBehind.waitForFunction(() => !!document.getElementById('pGrace'), null, { timeout: 5000 });
+    R.ok('pay on links is not offered before the program rows carry it', !(await linkBehind.$('#pLinkCredit')));
+    await linkBehind.close();
+    const link = await suite.open('/v2/affiliates/index.html', linkTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    link.on('pageerror', (e) => errors.push(e.message));
+    await link.click('#tabs [data-tab="program"]');
+    await link.waitForFunction(() => !!document.getElementById('pLinkCredit'), null, { timeout: 5000 });
+    R.eq(await link.evaluate(() => document.getElementById('pLinkCredit').value), 'no', 'pay on links starts off');
+    await link.click('#programBody [data-seg="pLinkCredit"][data-v="yes"]');
+    await link.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.credit_link_visits === true), null, { timeout: 5000 });
+    const lp = await link.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_programs' && q._op === 'update').pop().patch);
+    R.eq([lp.credit_link_visits, lp.link_credit_window_days, lp.link_credit_tie], [true, 30, 'last_touch'], 'Setup saves the switch, the window and the tie rule');
+    await link.click('#programBody [data-seg="pLinkTie"][data-v="refuse"]');
+    await link.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.link_credit_tie === 'refuse'), null, { timeout: 5000 });
+    R.ok('two reps on one order can be set to credit neither',
+      await link.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.link_credit_tie === 'refuse')));
+    // Records says WHY the order earned, and what the proof is, because an
+    // order with no code on it is the one a person will question.
+    await openRecords(link);
+    await recTab(link, 'orders');
+    await link.waitForFunction(() => /#1601/.test(document.getElementById('recordsBody')?.textContent || ''), null, { timeout: 5000 });
+    const rtext = await text(link, '#recordsBody');
+    R.has(rtext, 'Earns: credited by link', 'Records names a link-credited order as one that earns');
+    R.has(rtext, 'pat10', 'and shows the campaign that named the rep, where a code would be');
+    await link.close();
 
     // ── Product seeding, the brand's side ─────────────────────────────────
     // Requests are approved from Home in one press; Records → Products lists
@@ -2777,6 +3069,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(pb, 'In progress · 1', 'bought products are grouped apart from requests');
     R.has(pb, '$45.00 / $60.00', 'a bought product shows its progress toward 3x what they paid');
     R.has(pb, '50% off · sell 3×', 'the offer is named once');
+    // The search narrows a tick list, and Select all with it. Money's payout
+    // queue moved to a table of its own (2026-12-03), so the requests queue is
+    // where the plain tick list is exercised now.
+    await seed.fill('#studioQ', 'snow'); await seed.waitForTimeout(400);
+    R.eq(await seed.evaluate(() => [...document.querySelectorAll('#recordsBody .af-q-pick[data-q="seeds"]')].map((x) => x.dataset.id)), ['sc1'],
+      'a search narrows a queue to the matching rows');
+    await seed.fill('#studioQ', ''); await seed.waitForTimeout(400);
     await closeDialog(seed);
     await seed.click('#tabs [data-tab="program"]');
     await seed.waitForFunction(() => !!document.getElementById('pSeedPct'), null, { timeout: 5000 });
@@ -3064,10 +3363,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await ct.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="q-pick"][data-q="msgs"]'), null, { timeout: 5000 });
     await ct.click('#outreachBody [data-act="q-pick"][data-q="msgs"][data-id="d1"]');
     if (process.env.OUTREACH_ROWS_SHOT) { await ct.setViewportSize({ width: 1280, height: 700 }); await (await ct.$('#outreachBody')).screenshot({ path: process.env.OUTREACH_ROWS_SHOT }); }
+    // Queue to send is the way back for a draft the database refused to
+    // queue when the person reached out. It is offered only because one is
+    // on this list; there is no approval step to walk through otherwise.
     await ct.click('#outreachBody [data-act="q-msg-ok"]');
     await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'), null, { timeout: 5000 });
     const mu = await ct.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update').pop());
-    R.eq((mu.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals, ['d1'], 'Approve selected approves only the ticked message');
+    R.eq((mu.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals, ['d1'], 'it queues only the ticked message');
     R.ok('and only while it is still a draft', mu.filters.some((f) => f.op === 'eq' && f.col === 'state' && f.val === 'draft'));
     // A message somebody sent by hand is marked from the draft itself, in one
     // press: the ordinary case used to need an approval first, and a draft
@@ -3079,10 +3381,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('marking a draft sent records the approval and the send together, with evidence',
       !!hand.patch.approved_by && !!hand.patch.approved_at && !!hand.patch.sent_marked_by && !!String(hand.patch.sent_evidence || '').trim());
     R.ok('and only moves a row still in the state it was read in',
-      hand.filters.some((f) => f.op === 'eq' && f.col === 'state' && ['draft', 'approved'].includes(f.val)));
-    R.not(await text(ct, '#outreachBody'), 'Emails to affiliates', 'with no affiliate emails yet, that chip is not offered');
+      hand.filters.some((f) => f.op === 'eq' && f.col === 'state' && ['draft', 'approved', 'exported'].includes(f.val)));
+    R.not(await text(ct, '#outreachBody'), 'Emails to affiliates', 'with no affiliate emails yet, that view is not offered');
     R.not(await text(ct, '#outreachBody'), 'Nothing sent yet', 'and no empty box says so');
-    await commsChip(ct, 'template');
+    await commsMenu(ct, 'template');
     await ct.fill('#tplBody', 'Hey {name}: {signup_link}');
     await ct.click('#outreachBody [data-act="tpl-save"]');
     await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update'), null, { timeout: 5000 });
@@ -3091,32 +3393,51 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // editor and the template are rebuilt from the saved row (review 2026-11-20).
     await ct.fill('#tplBody', 'Typed, not saved: {signup_link}');
     await ct.fill('#tplSubject', 'Typed subject');
-    await commsChip(ct, 'approve');
-    await commsChip(ct, 'template');
-    R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'an unsaved template survives leaving its chip and coming back');
+    await commsChip(ct, 'send');
+    await commsMenu(ct, 'template');
+    R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'an unsaved template survives leaving its view and coming back');
     R.eq(await ct.inputValue('#tplSubject'), 'Typed subject', 'and so does its subject');
     await ct.click('#outreachBody [data-act="comms-tab"][data-k="template"]');
     R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'and clicking the chip it is already on changes nothing');
     await ct.click('#outreachBody [data-act="tpl-save"]');
     await ct.waitForFunction(() => /Template saved/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
-    // A creator with no email: the person sends a DM by hand, SILO sends nothing.
-    await commsChip(ct, 'dm');
+    // A creator with no email: the person sends a DM by hand, SILO sends
+    // nothing. One tap copies it, opens their account and records the send
+    // (Blake 2026-12-02: the DM path is manual and marking it sent is a chore).
+    await commsChip(ct, 'send');
     const dmBody = await text(ct, '#outreachBody');
-    R.has(dmBody, 'Send by DM', 'a creator with no email is listed to message on social');
+    R.has(dmBody, 'Message them on', 'a creator with no email says where to message them, on the one list');
     R.has(dmBody, 'Join: http', 'with open applications the DM carries the application link');
-    // The DM queue is a table now (2026-11-25), so the row is the <tr>.
     R.ok('never a placeholder', !(await ct.evaluate(() => {
-      const b = document.querySelector('#outreachBody [data-act="dm-copy"]');
+      const b = document.querySelector('#outreachBody [data-act="dm-send-open"]');
       return (b.closest('tr') || b.closest('article')).textContent;
     })).includes('{signup_link}'));
-    await ct.click('#outreachBody [data-act="dm-sent"][data-id="d4"]');
+    await ct.evaluate(() => {
+      window.__COPIED__ = null; window.__OPENED__ = null;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+      window.open = (u) => { window.__OPENED__ = u; return null; };
+    });
+    await ct.click('#outreachBody [data-act="dm-send-open"][data-id="d4"]');
     await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'), null, { timeout: 5000 });
     const dmu = await ct.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent').pop());
-    R.ok('Mark sent records the DM as where it was sent', /^Sent by DM on /.test(dmu.patch.sent_evidence) && dmu.filters.some((f) => f.col === 'id' && f.val === 'd4'));
+    R.ok('one tap copies the message', /Join: http/.test(await ct.evaluate(() => window.__COPIED__ || '')));
+    R.ok('and records the DM as where it was sent', /^Sent by DM on /.test(dmu.patch.sent_evidence) && dmu.filters.some((f) => f.col === 'id' && f.val === 'd4'));
     R.ok('and only while it was still approved', dmu.filters.some((f) => f.col === 'state' && f.val === 'approved'));
+    // Undo is on the row it was sent from, and clears the stamps rather than
+    // leaving a send on the record that did not happen.
+    await ct.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="draft-sent-undo"][data-id="d4"]'), null, { timeout: 5000 });
+    await ct.click('#outreachBody [data-act="draft-sent-undo"][data-id="d4"]');
+    await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'approved' && q.patch?.sent_marked_at === null), null, { timeout: 5000 });
+    const undone = await ct.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.sent_marked_at === null).pop());
+    R.ok('Undo puts it back and clears who marked it, when, and the evidence',
+      undone.patch.state === 'approved' && undone.patch.sent_marked_by === null && undone.patch.sent_evidence === null
+      && undone.filters.some((f) => f.col === 'state' && f.val === 'sent'));
     // Money: drafts wait in a queue; Approve selected approves the ticked ones.
     await closeDialog(ct);
     await ct.click('#tabs [data-tab="payouts"]');
+    // Drafts wait in the In flight slice of the one payout list, where the
+    // ticks are.
+    await ct.click('#moneyPayouts [data-act="money-view"][data-k="inflight"]');
     await ct.waitForFunction(() => !!document.querySelector('#payoutsBody [data-act="q-all"][data-q="payouts"]'), null, { timeout: 5000 });
     await ct.click('#payoutsBody [data-act="q-pick"][data-q="payouts"][data-id="po2"]');
     await ct.click('#payoutsBody [data-act="q-payout-ok"]');
@@ -3255,7 +3576,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('with a row for each program and its code', allPpl.includes('PAT10') && allPpl.includes('PAT15') && allPpl.includes('Creators') && allPpl.includes('Wholesale'));
     await closeDialog(all);
     await all.click('#tabs [data-tab="payouts"]');
-    await all.waitForFunction(() => /Ready to pay/.test(document.getElementById('payoutsBody')?.textContent || ''), null, { timeout: 5000 });
+    await all.waitForFunction(() => !!document.querySelector('#moneyPayouts table.bcn-table tbody tr'), null, { timeout: 5000 });
     const allMoney = await text(all, '#payoutsBody');
     R.ok('Money is every program at once, with no picker', !/Pick a program/.test(allMoney) && await all.evaluate(() => document.getElementById('progPick')?.hidden === true));
     R.ok('and names the program of each balance', allMoney.includes('Creators') && allMoney.includes('Wholesale'));
@@ -3283,7 +3604,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await typeFind('samruns');
       const disc = await text(fq, '#prospectsBody');
       R.ok('typing filters the list on the tab you are on', disc.includes('Sam Runs') && !disc.includes('Never Bought'));
-      await typeFind('shortlist');
+      await typeFind('reach out');
       R.ok('a button label is not a match', !(await text(fq, '#prospectsBody')).includes('Sam Runs'));
       await fq.click('#tabs [data-tab="share"]');
       await typeFind('pat trails');
@@ -3336,7 +3657,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.eq((await names()).sort(), ['Bo Big', 'Cy Mid'], 'Has email keeps only creators with an email');
       await st.click('#prospectsBody [data-act="d-filter"][data-key="plat"][data-v="tiktok"]');
       R.eq(await names(), ['Cy Mid'], 'and a platform narrows it further');
-      R.has(await text(st, '#prospectsBody .af-ctl'), 'To review 1', 'the status chips count what the filters leave');
+      R.has(await text(st, '#prospectsBody .af-ctl'), 'Found 1', 'the status chips count what the filters leave');
       await st.click('#prospectsBody [data-act="d-filter-clear"]');
       await st.click('#prospectsBody [data-act="d-filter"][data-key="minF"][data-v="10000"]');
       R.eq((await names()).sort(), ['Bo Big', 'Cy Mid'], 'a follower floor drops smaller creators');
@@ -3422,8 +3743,21 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(await text(ex, '#status'), 'no longer drafts', 'and it says one was left out');
       const ups = await ex.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update').map((q) => [q.patch.state, (q.filters.find((f) => f.op === 'in' && f.col === 'id') || {}).vals]));
       R.eq(ups, [['approved', ['d1', 'd2']], ['exported', ['d1']]], 'the ticked messages are approved, and only the one really approved is exported');
-      await commsChip(ex, 'email');
-      R.ok('the Send by email list offers the CSV by name', /Export \d+ as CSV|Nothing approved/.test(await text(ex, '#outreachBody')));
+      // The CSV is in the overflow menu now, not a button on a channel tab.
+      // It exports everything waiting, which is exactly why it has to leave
+      // the DMs out: there is no address to mail, and the queue's own export
+      // no longer stands between this press and the rows.
+      await ex.click('#outreachBody [data-act="comms-more"]');
+      await ex.waitForFunction(() => !!document.querySelector('#afDialogBody [data-act="outreach-export"]'), null, { timeout: 5000 });
+      R.has(await text(ex, '#afDialogBody'), 'Export everything waiting as CSV', 'the CSV is one press away, named for what it does');
+      await ex.evaluate(() => { window.__files = []; window.__names = []; });
+      await ex.click('#afDialogBody [data-act="outreach-export"]');
+      await ex.click('#afDialogBody [data-act="outreach-export"]');
+      await ex.waitForFunction(() => (window.__files || []).length > 0, null, { timeout: 5000 })
+        .catch(async () => { throw new Error('no CSV from the menu: ' + (await ex.evaluate(() => document.getElementById('status')?.textContent))); });
+      const all = await ex.evaluate(() => window.__files.join('\n'));
+      R.has(all, 'other@creator.invalid', 'exporting everything takes the approved email message');
+      R.not(all, 'samruns', 'and never a creator with no email, who is reached by DM');
       await ex.close();
     }
     // ── Access: a grant may name one program, a share may name creators ──
@@ -3639,6 +3973,29 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     const mrow = await mcp.evaluate(() => { const r = window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').pop().rows; return Array.isArray(r) ? r[0] : r; });
     R.ok('Mark contacted records a sent message with who marked it', mrow?.state === 'sent' && !!mrow.sent_marked_by && mrow.sent_evidence === 'Contacted by hand' && mrow.prospect_id === 'p1');
     await mcp.close();
+    // Reaching out IS the approval (Blake 2026-12-02). One press writes the
+    // message AND queues it to send: the old "To approve" queue asked for the
+    // same yes a second time, on another tab. The row is still written as a
+    // draft and then moved, so every database guard runs exactly as it did
+    // when a person pressed Approve.
+    {
+      const ro = await suite.open('/v2/affiliates/index.html', { ...ctTables, affiliate_outreach_drafts: [] }, { ready, rpc: ctRpc });
+      ro.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(ro);
+      await ro.click('#tabs [data-tab="people"]');
+      await ro.waitForFunction(() => !!document.querySelector('#prospectsBody [data-act="prospect-status"][data-id="p1"][data-s="approved"]'), null, { timeout: 5000 });
+      R.has(await text(ro, '#prospectsBody'), 'Reach out', 'the press says what it is for, not that it makes a shortlist');
+      await ro.click('#prospectsBody [data-act="prospect-status"][data-id="p1"][data-s="approved"]');
+      await ro.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert'), null, { timeout: 5000 });
+      const queued = await ro.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'
+        && q.patch?.state === 'approved' && q.filters.some((f) => f.op === 'eq' && f.col === 'state' && f.val === 'draft')
+        && q.filters.some((f) => f.op === 'eq' && f.col === 'prospect_id' && f.val === 'p1')), null, { timeout: 5000 }).then(() => true, () => false);
+      R.ok('one press writes the message and queues it to send, with no second approval', queued);
+      const stamp = await ro.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'approved').pop());
+      R.ok('and the approval is stamped with who pressed it and when', !!stamp.patch.approved_by && !!stamp.patch.approved_at);
+      R.has(await text(ro, '#status'), 'queued to send', 'and it says so, in the words the list uses');
+      await ro.close();
+    }
     // Inbound: someone who found the brand and applied waits on Outreach, not in People.
     const inb = await suite.open('/v2/affiliates/index.html', { ...ctTables, affiliate_prospects: [...ctTables.affiliate_prospects,
       { id: 'pa1', company_entity_id: CO, program_id: PROG, display_name: 'Ava Applies', platform: 'instagram', handle: '@avaapplies', profile_url: 'https://www.instagram.com/avaapplies', contact_email: 'ava@creator.invalid', source: 'applied', status: 'new', collected_at: now, evidence: { note: 'Love the hats' } }] }, { ready, rpc: ctRpc });
@@ -3648,8 +4005,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await inb.click('#tabs [data-tab="comms"]');
     await commsChip(inb, 'inbound');
     await inb.waitForFunction(() => /Ava Applies/.test(document.getElementById('outreachBody').textContent), null, { timeout: 5000 });
-    R.has(await text(inb, '#outreachBody'), 'Inbound', 'applications have their own Inbound list');
-    R.ok('an application can be approved from Inbound', !!(await inb.$('#outreachBody [data-act="prospect-status"][data-id="pa1"][data-s="approved"]')));
+    R.has(await text(inb, '#outreachBody'), 'Applied', 'applications have their own list');
+    R.has(await text(inb, '#outreachBody'), 'Send invite', 'and the button says what it does, which is email them their invite');
+    R.ok('an application can be accepted from that list', !!(await inb.$('#outreachBody [data-act="prospect-status"][data-id="pa1"][data-s="approved"]')));
     await closeDialog(inb);
     await inb.click('#tabs [data-tab="people"]');
     R.not(await text(inb, '#prospectsBody'), 'Ava Applies', 'and is not mixed into People to review');
@@ -3929,7 +4287,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const pg = await openCust(mixed);
         await tab(pg, 'comms');
         await pg.waitForFunction(() => !!document.getElementById('outreachBody')?.innerHTML.trim(), null, { timeout: 5000 });
-        await commsChip(pg, 'template');
+        await commsMenu(pg, 'template');
         await pg.click('[data-act="tpl-redraft"]');
         await pg.click('[data-act="tpl-redraft"]');   // the confirm
         await pg.waitForFunction(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update').length >= 2, null, { timeout: 5000 });

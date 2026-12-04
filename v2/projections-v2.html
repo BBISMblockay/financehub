@@ -106,6 +106,20 @@
       color:var(--bcn-ink-3); border-top:1px solid var(--bcn-border); }
     .pv-sw { display:inline-block; width:11px; height:11px; border-radius:3px; vertical-align:-1px;
       margin-right:4px; border:1px solid var(--bcn-border); }
+    .pv-seg { display:inline-flex; gap:0; }
+    .pv-seg[hidden] { display:none; }   /* [hidden] alone loses to display:inline-flex */
+    .pv-seg .bcn-btn { border-radius:0; }
+    .pv-seg .bcn-btn:first-child { border-top-left-radius:var(--bcn-radius); border-bottom-left-radius:var(--bcn-radius); }
+    .pv-seg .bcn-btn:last-child { border-top-right-radius:var(--bcn-radius); border-bottom-right-radius:var(--bcn-radius);
+      margin-left:-1px; }
+    .pv-seg .bcn-btn[aria-pressed="true"] { background:var(--bcn-accent-soft); border-color:var(--bcn-accent);
+      color:var(--bcn-accent); z-index:1; }
+    .pv-period { display:inline-flex; gap:8px; align-items:center; }
+    .pv-period[hidden] { display:none; }
+    .pv-dash { font-family:var(--bcn-mono); font-size:11px; color:var(--bcn-ink-3); }
+    .pv-mrow { cursor:pointer; }
+    .pv-mrow:hover { background:var(--bcn-accent-soft); }
+    .pv-mname { font-weight:600; }
     #pane-sheet { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; margin-top:12px; }
     #pane-sheet .bcn-card { flex:1; display:flex; flex-direction:column; min-height:0; }
   </style>
@@ -132,7 +146,30 @@
         </div>
       </div>
       <div class="bcn-header-actions">
-        <input type="month" id="pv-month" class="bcn-field bcn-field--mono" style="height:28px;width:150px;" />
+        <!-- One period, said either way: a month, or two dates. The month
+             control is the common case and stays first; the range is for a
+             quarter, a season or a year, and the sheet rolls up by month when
+             the range is longer than a sheet of days. -->
+        <div class="pv-seg" role="group" aria-label="Period">
+          <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-mode-month"
+            aria-pressed="true">MONTH</button>
+          <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-mode-range"
+            aria-pressed="false">DATE RANGE</button>
+        </div>
+        <span class="pv-period" id="pv-month-wrap">
+          <input type="month" id="pv-month" class="bcn-field bcn-field--mono" style="height:28px;width:172px;"
+            aria-label="Month" />
+        </span>
+        <span class="pv-period" id="pv-range-wrap" hidden>
+          <input type="date" id="pv-from" class="bcn-field bcn-field--mono" style="height:28px;width:150px;"
+            aria-label="From date" />
+          <span class="pv-dash">→</span>
+          <input type="date" id="pv-to" class="bcn-field bcn-field--mono" style="height:28px;width:150px;"
+            aria-label="To date" />
+          <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-range-apply">APPLY</button>
+        </span>
+        <!-- Steps a month, or a whole range's length: "the quarter before
+             this one" without doing the arithmetic in two date boxes. -->
         <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-prev">‹ PREV</button>
         <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-next">NEXT ›</button>
         <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-ai">✦ DRAFT WITH AI</button>
@@ -260,6 +297,12 @@
             <div class="pv-sheet-bar">
               <strong id="pv-sheet-title" style="font-size:13px">—</strong>
               <span class="bcn-pill" id="pv-sheet-cov">—</span>
+              <div class="pv-seg" role="group" aria-label="Sheet rows" id="pv-grain" hidden>
+                <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-grain-day"
+                  aria-pressed="true">DAYS</button>
+                <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-grain-month"
+                  aria-pressed="false">MONTHS</button>
+              </div>
               <div style="flex:1"></div>
               <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-undo" hidden>UNDO</button>
               <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="pv-reload">RELOAD</button>
@@ -268,7 +311,7 @@
               <table class="bcn-table" id="pv-table">
                 <thead>
                   <tr>
-                    <th class="bcn-th-left">DAY</th>
+                    <th class="bcn-th-left" id="pv-th-day">DAY</th>
                     <th>LAST YEAR</th>
                     <th>PLAN</th>
                     <th>Δ</th>
@@ -284,6 +327,7 @@
               <span><span class="pv-sw" style="background:var(--bcn-accent-soft)"></span>Plan — type a number, Enter moves down</span>
               <span><span class="pv-sw" style="background:var(--bcn-border)"></span>The mark on the bar is last year's actual for the same weekday</span>
               <span>Clearing a cell deletes that day's projection.</span>
+              <span id="pv-legend-month" hidden>Months are totals of their days — click a month to plan its days.</span>
             </div>
           </div>
         </div>
@@ -497,7 +541,12 @@
   let db = null, company = null, user = null;
 
   const state = {
-    month: '',            // YYYY-MM
+    mode: 'month',        // 'month' | 'range'
+    month: '',            // YYYY-MM, when mode is 'month'
+    from: '', to: '',     // YYYY-MM-DD, when mode is 'range'
+    period: null,         // the resolved {mode, from, to, label} both modes produce
+    grain: 'day',         // 'day' | 'month' — rows of the sheet
+    grainPinned: false,   // true once the person picks a grain themselves
     dates: [],            // every day in the period
     locations: [],
     locationId: null,
@@ -554,15 +603,45 @@
 
     const now = new Date();
     state.month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-    el('pv-month').value = state.month;
+    // A period in the URL makes a plan linkable — the same quarter opens the
+    // same way for the next person. Anything unreadable falls back to this
+    // month rather than an empty sheet.
+    const q = new URLSearchParams(location.search);
+    const qFrom = q.get('from') || '', qTo = q.get('to') || '';
+    if (L.parseISO(qFrom) && L.parseISO(qTo)) {
+      state.mode = 'range'; state.from = qFrom; state.to = qTo;
+    } else if (/^\d{4}-\d{2}$/.test(q.get('month') || '')) {
+      state.month = q.get('month');
+    }
+    if (q.get('grain') === 'month' || q.get('grain') === 'day') {
+      state.grain = q.get('grain'); state.grainPinned = true;
+    }
+    syncPeriodInputs();
     wire();
     await loadAll();
   }
 
   function wire() {
-    el('pv-month').addEventListener('change', () => { state.month = el('pv-month').value; loadAll(); });
+    el('pv-month').addEventListener('change', () => {
+      state.month = el('pv-month').value; state.mode = 'month'; state.grainPinned = false;
+      syncPeriodInputs(); loadAll();
+    });
     el('pv-prev').addEventListener('click', () => shiftMonth(-1));
     el('pv-next').addEventListener('click', () => shiftMonth(1));
+    el('pv-mode-month').addEventListener('click', () => setMode('month'));
+    el('pv-mode-range').addEventListener('click', () => setMode('range'));
+    el('pv-range-apply').addEventListener('click', () => {
+      state.mode = 'range';
+      state.from = el('pv-from').value; state.to = el('pv-to').value;
+      state.grainPinned = false;
+      if (!L.parseISO(state.from) || !L.parseISO(state.to)) { setStatus('Pick both dates.', 'info', 2600); return; }
+      syncPeriodInputs(); loadAll();
+    });
+    [el('pv-from'), el('pv-to')].forEach((inp) => inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); el('pv-range-apply').click(); }
+    }));
+    el('pv-grain-day').addEventListener('click', () => setGrain('day', true));
+    el('pv-grain-month').addEventListener('click', () => setGrain('month', true));
     el('pv-reload').addEventListener('click', () => loadAll());
     el('pv-fill').addEventListener('click', () => {
       el('pv-ai-drawer').hidden = true;
@@ -584,25 +663,105 @@
     el('pv-undo').addEventListener('click', undo);
   }
 
+  /* PREV/NEXT steps a month in month mode, and the same number of days as the
+   * range in range mode — "the quarter before this one" without arithmetic. */
   function shiftMonth(n) {
+    if (state.mode === 'range') {
+      const p = currentPeriod();
+      if (!p) return;
+      const span = L.datesBetween(p.from, p.to).length || 1;
+      state.from = L.addDays(p.from, n * span);
+      state.to = L.addDays(p.to, n * span);
+      syncPeriodInputs();
+      loadAll();
+      return;
+    }
     const r = L.monthRange(state.month);
     if (!r) return;
     const d = L.parseISO(r.from);
     const next = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
     state.month = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`;
-    el('pv-month').value = state.month;
+    syncPeriodInputs();
     loadAll();
+  }
+
+  /** The period as both controls describe it — one object, whichever is open. */
+  function currentPeriod() {
+    return L.periodFor({ mode: state.mode, month: state.month, from: state.from, to: state.to });
+  }
+
+  function setMode(mode) {
+    if (state.mode === mode) return;
+    state.mode = mode;
+    state.grainPinned = false;
+    if (mode === 'range' && (!L.parseISO(state.from) || !L.parseISO(state.to))) {
+      // Opening the range on the month already on screen, so the sheet does
+      // not blank out while two dates are typed.
+      const r = L.monthRange(state.month);
+      if (r) { state.from = r.from; state.to = r.to; }
+    }
+    syncPeriodInputs();
+    loadAll();
+  }
+
+  function setGrain(grain, pinned) {
+    state.grain = grain;
+    if (pinned) state.grainPinned = true;
+    el('pv-grain-day').setAttribute('aria-pressed', String(grain === 'day'));
+    el('pv-grain-month').setAttribute('aria-pressed', String(grain === 'month'));
+    el('pv-th-day').textContent = grain === 'month' ? 'MONTH' : 'DAY';
+    el('pv-legend-month').hidden = grain !== 'month';
+    if (pinned) { pushUrl(); renderSheet(); }
+  }
+
+  function syncPeriodInputs() {
+    el('pv-month').value = state.month;
+    el('pv-from').value = state.from;
+    el('pv-to').value = state.to;
+    const isRange = state.mode === 'range';
+    el('pv-mode-month').setAttribute('aria-pressed', String(!isRange));
+    el('pv-mode-range').setAttribute('aria-pressed', String(isRange));
+    el('pv-month-wrap').hidden = isRange;
+    el('pv-range-wrap').hidden = !isRange;
+    pushUrl();
+  }
+
+  function pushUrl() {
+    try {
+      const q = new URLSearchParams(location.search);
+      ['month', 'from', 'to', 'grain'].forEach((k) => q.delete(k));
+      if (state.mode === 'range') { q.set('from', state.from); q.set('to', state.to); }
+      else q.set('month', state.month);
+      if (state.grainPinned) q.set('grain', state.grain);
+      history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : ''));
+    } catch (e) { /* a page without history access still plans fine */ }
   }
 
   /* ---- loading --------------------------------------------------------- */
 
   async function loadAll() {
-    const range = L.monthRange(state.month);
-    if (!range) { setStatus('Pick a month.', 'info'); return; }
+    const range = currentPeriod();
+    if (!range) { setStatus(state.mode === 'range' ? 'Pick both dates.' : 'Pick a month.', 'info'); return; }
+    state.period = range;
+    // The cap is applied to the dates themselves, so the boxes say what the
+    // sheet is actually showing. It is reported again once the load is done,
+    // because the loading messages would otherwise scroll it away.
+    const clampNote = range.clamped
+      ? `A period is read a day at a time, so it is capped at ${L.MAX_PERIOD_DAYS} days — `
+        + `showing ${range.from} to ${range.to}.`
+      : '';
+    if (range.clamped) { state.to = range.to; syncPeriodInputs(); setStatus(clampNote, 'info', 0); }
     state.dates = L.datesBetween(range.from, range.to);
-    el('pv-period-pill').textContent = new Date(range.from + 'T00:00:00Z')
-      .toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-    setStatus('Loading…', 'info');
+    el('pv-period-pill').textContent = range.label;
+    // Days while a period is a sheet-ful, months once it is a quarter or a
+    // year — unless the person has said which they want.
+    const months = L.groupByMonth(state.dates);
+    el('pv-grain').hidden = months.length < 2;
+    // One month cannot be rolled up into anything: a month view of it is a
+    // single row. So the toggle is both hidden and inert there.
+    if (months.length < 2) setGrain('day', false);
+    else if (!state.grainPinned) setGrain(L.defaultGrain(state.dates), false);
+    if (!clampNote) setStatus('Loading…', 'info');
     try {
       // The plan is what the person came to edit, and it is one quick read, so
       // the sheet is on screen before the history behind it arrives. Last year,
@@ -628,7 +787,8 @@
         loadLaunches(range),
       ]);
       render();
-      setStatus('Ready.', 'pos', 1200);
+      if (clampNote) setStatus(clampNote, 'info', 8000);
+      else setStatus('Ready.', 'pos', 1200);
     } catch (e) {
       console.error(e);
       setStatus('Could not load the sheet: ' + (e?.message || e), 'neg');
@@ -793,10 +953,18 @@
       // One bar per day of the period: last year's shape, with the days that
       // already have a plan picked out. It is the quickest read of where the
       // work is left, and it is why the rail replaces 30 columns of grid.
-      const series = state.dates.map((d) => ({
+      // One bar per day up to a quarter; beyond that the days are grouped so a
+      // year does not try to draw 365 hairlines in a 240px rail.
+      const days = state.dates.map((d) => ({
         ly: lyOf(loc.id, d) || 0,
         planned: state.plan.get(L.actualKey(loc.id, d)) != null,
       }));
+      const group = Math.ceil(days.length / 92) || 1;
+      const series = group === 1 ? days : days.reduce((acc, x, i) => {
+        const b = acc[Math.floor(i / group)] || (acc[Math.floor(i / group)] = { ly: 0, planned: true });
+        b.ly += x.ly; b.planned = b.planned && x.planned;
+        return acc;
+      }, []);
       const peak = Math.max(1, ...series.map((x) => x.ly));
       const spark = series.map((x) =>
         `<i class="${x.planned ? 'pv-hi' : ''}" style="height:${Math.max(8, (x.ly / peak) * 100)}%"></i>`).join('');
@@ -829,6 +997,7 @@
     }
     const { plan, ly, filled } = periodTotals(locId);
     el('pv-sheet-cov').textContent = `${filled}/${state.dates.length} DAYS`;
+    if (state.grain === 'month') { renderMonthRows(locId, plan, ly); return; }
     let max = 1;
     for (const d of state.dates) {
       max = Math.max(max, state.plan.get(L.actualKey(locId, d)) || 0, lyOf(locId, d) || 0);
@@ -860,6 +1029,61 @@
       <td class="bcn-mono">${d == null ? '—' : pctTxt(d)}</td>
       <td colspan="2"></td></tr>`;
     wireCells();
+  }
+
+  /* The same sheet, one row per month: every number is a total of the days
+   * underneath it, which is why the plan column is a figure and not an input —
+   * a month has no row of its own in the database, and inventing one would put
+   * two different ideas of a plan in the same table. Clicking a month opens
+   * its days, which is where a plan is edited. */
+  function renderMonthRows(locId, plan, ly) {
+    const body = el('pv-rows'), foot = el('pv-foot');
+    const months = L.groupByMonth(state.dates);
+    const rows = months.map((m) => {
+      let p = 0, a = 0, filled = 0, launches = 0;
+      for (const d of m.dates) {
+        const v = state.plan.get(L.actualKey(locId, d));
+        if (v != null) { p += v; filled++; }
+        const h = lyOf(locId, d);
+        if (Number.isFinite(h)) a += h;
+        launches += (state.launches.get(d) || []).length;
+      }
+      return { ...m, plan: p, ly: a, filled, launches };
+    });
+    const max = Math.max(1, ...rows.map((r) => Math.max(r.plan, r.ly)));
+    body.innerHTML = rows.map((r) => {
+      const delta = (r.plan > 0 && r.ly > 0) ? ((r.plan / r.ly) - 1) * 100 : null;
+      return `<tr class="pv-mrow" data-month="${r.month}" tabindex="0"
+          title="Open ${esc(r.label)} to plan its days">
+        <td class="bcn-th-left pv-day"><span class="pv-mname">${esc(r.label)}</span>
+          <small> · ${r.filled}/${r.dates.length} days</small></td>
+        <td class="bcn-mono" style="color:var(--bcn-ink-3)">${r.ly > 0 ? money(r.ly) : '—'}</td>
+        <td class="bcn-mono" style="font-weight:700">${r.plan > 0 ? money(r.plan) : '—'}</td>
+        <td class="bcn-mono ${delta == null ? '' : delta >= 0 ? 'pv-pos' : 'pv-neg'}">${delta == null ? '—' : pctTxt(delta)}</td>
+        <td class="bcn-th-left"><span class="pv-barwrap"><i style="width:${(r.plan / max) * 100}%"></i>${
+          r.ly > 0 ? `<u style="left:${(r.ly / max) * 100}%"></u>` : ''}</span></td>
+        <td class="bcn-th-left">${r.launches ? `<span class="pv-tag">${r.launches} LAUNCH${r.launches === 1 ? '' : 'ES'}</span>` : ''}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="bcn-empty">No days in this period.</td></tr>';
+    const d = ly > 0 ? ((plan / ly) - 1) * 100 : null;
+    foot.innerHTML = `<tr>
+      <td class="bcn-th-left">TOTAL</td>
+      <td class="bcn-mono">${money(ly)}</td>
+      <td class="bcn-mono">${money(plan)}</td>
+      <td class="bcn-mono">${d == null ? '—' : pctTxt(d)}</td>
+      <td colspan="2"></td></tr>`;
+    const open = (month) => {
+      state.mode = 'month'; state.month = month; state.grainPinned = false;
+      setGrain('day', false);
+      syncPeriodInputs();
+      loadAll();
+    };
+    body.querySelectorAll('.pv-mrow').forEach((tr) => {
+      tr.addEventListener('click', () => open(tr.dataset.month));
+      tr.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(tr.dataset.month); }
+      });
+    });
   }
 
   function renderKpis() {
@@ -1025,8 +1249,11 @@
       `totalling <b>${money(r.total)}</b>.`];
     if (r.skippedFilled) bits.push(`${r.skippedFilled} day${r.skippedFilled === 1 ? '' : 's'} already planned, left alone.`);
     if (r.noHistory) bits.push(`${r.noHistory} day${r.noHistory === 1 ? '' : 's'} have no history behind them and are skipped.`);
+    // A fill over a long range and every location is tens of thousands of
+    // upserts in one statement. It is refused rather than half-written.
+    if (r.overLimit) bits.push('<b>That is too many days to write at once</b> — narrow the period or fill one location.');
     el('fill-preview').innerHTML = bits.join(' ');
-    el('fill-apply').disabled = r.writes.length === 0;
+    el('fill-apply').disabled = r.writes.length === 0 || r.overLimit;
   }
 
   async function applyFill() {
@@ -1046,7 +1273,7 @@
     }));
     el('pv-undo').hidden = written.length === 0;
     el('pv-fill-drawer').hidden = true;
-    await loadPlan(L.monthRange(state.month));
+    await loadPlan(state.period || currentPeriod());
     render();
     const held = r.writes.length - written.length;
     const total = written.reduce((a, w) => a + w.value, 0);
@@ -1096,7 +1323,7 @@
     }
     const held = rows.length - done;
     state.undo = null; el('pv-undo').hidden = true;
-    await loadPlan(L.monthRange(state.month));
+    await loadPlan(state.period || currentPeriod());
     render();
     const note = held ? ` ${held} day${held === 1 ? '' : 's'} changed since and were left as they are.` : '';
     setStatus(ok ? `Put back as it was.${note}` : 'Undo finished with errors — reload to see the stored plan.',
@@ -1108,7 +1335,7 @@
   async function runDraft() {
     const prompt = String(el('ai-prompt').value || '').trim();
     if (!prompt) { setStatus('Say what the plan should do.', 'info', 2600); return; }
-    const range = L.monthRange(state.month);
+    const range = state.period || currentPeriod();
     const where = el('ai-where').value;
     const locationIds = where === 'all' ? state.locations.map((l) => l.id) : [state.locationId].filter((v) => v != null);
     if (!locationIds.length) { setStatus('Pick a location first.', 'info', 2600); return; }
@@ -1179,7 +1406,7 @@
     }));
     el('pv-undo').hidden = written.length === 0;
     state.draft = null; el('ai-result').hidden = true; el('pv-ai-drawer').hidden = true;
-    await loadPlan(L.monthRange(state.month));
+    await loadPlan(state.period || currentPeriod());
     render();
     const held = rows.length - written.length;
     setStatus(`Saved ${written.length} day${written.length === 1 ? '' : 's'} from the draft.`

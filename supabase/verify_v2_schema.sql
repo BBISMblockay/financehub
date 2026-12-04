@@ -1182,6 +1182,12 @@ select
     when not exists (select 1 from information_schema.tables
                      where table_schema='public' and table_name='shopify_channel_map')
       then 'MISSING — shopify_channel_map'
+    -- 20261203081500. Attribution reads these three: without them the
+    -- catalog load throws and every attribution surface goes blank.
+    when (select count(*) from information_schema.columns
+           where table_schema='public' and table_name='shopify_channel_map'
+             and column_name in ('commerce_channel','credit_name','ad_platform')) <> 3
+      then 'MISSING — run 20261203081500_shopify_channel_map_attribution.sql'
     when not exists (select 1 from pg_policies
                      where schemaname='public' and tablename='shopify_orders'
                        and policyname='shopify_orders_active_select')
@@ -8125,6 +8131,33 @@ select 'Integration bootstrap queue' as check_name,
      and i.indisunique
      and c.relname = 'integration_bootstrap_jobs_open_uniq')
   then 'CRITICAL: the one-open-job-per-connection index is gone -- a double-click queues two 60-day imports'
+ -- 20261204143000. Without the column the page silently loses every progress
+ -- bar; without the generalised reservation every provider but Meta is back
+ -- to waiting for the quarter-hour cron, which is what this fixed.
+ when not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'integration_bootstrap_jobs'
+                    and column_name = 'progress')
+  then 'MISSING: run 20261204143000_bootstrap_progress_and_any_provider_dispatch.sql -- first-connect progress bars have no column to read'
+ when to_regprocedure('public.reserve_bootstrap_dispatch(uuid)') is null
+  then 'MISSING: reserve_bootstrap_dispatch(uuid) -- a connect cannot start its own first import'
+ -- Each provider's own connection table has to appear in the body, or that
+ -- provider cannot reserve a dispatch and is back to waiting for the cron.
+ -- (Testing for the Meta literal instead would not work: Meta's own
+ -- ad_sync_leases clause names it, and legitimately.)
+ when pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'shopify_connections'
+   or pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'klaviyo_connections'
+   or pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'redo_connections'
+   or pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'ad_platform_connections'
+  then 'DEGRADED: reserve_bootstrap_dispatch() no longer covers every provider -- the ones it dropped wait for the */15 cron (an Amazon connect waited 2h14m on 2026-12-04)'
+ when pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'interval ''2 minutes'''
+  then 'CRITICAL: the dispatch throttle is gone -- two tabs, or a retried request, each spend a GitHub Actions runner'
+ when pg_get_functiondef(to_regprocedure('public.reserve_bootstrap_dispatch(uuid)')) !~ 'sync_enabled = true'
+  then 'CRITICAL: a dispatch no longer requires the connection to be live and sync-enabled -- a runner is spent on a job the drainer cancels on sight'
+ when has_function_privilege('authenticated',
+        to_regprocedure('public.reserve_bootstrap_dispatch(uuid)'), 'EXECUTE')
+   or has_function_privilege('anon',
+        to_regprocedure('public.reserve_bootstrap_dispatch(uuid)'), 'EXECUTE')
+  then 'CRITICAL: reserve_bootstrap_dispatch() is callable from the browser -- anyone signed in could spend GitHub Actions runners'
  else 'ok' end as status;
 
 -- ── Scheduled report CSV email (20261013180000) ───────────────────────
@@ -9963,11 +9996,27 @@ select 'Affiliate Studio' as check_name,
                    and (pl.relname = 'affiliates' or pl.relname like 'affiliate\_%')
                    and c.confdeltype = 'n' and t.confdeltype <> 'n')
       then 'CRITICAL — a SET NULL affiliate reference has a NO ACTION same-company twin, so deleting the parent can be refused instead of keeping the row; re-run attach_affiliate_same_company_twins()'
+    -- The money lock may be taken by the entry point itself OR by a '<name>_for'
+    -- core it delegates to: 20261203080000 made build and approve thin gates over
+    -- affiliate_build_payout_for / affiliate_approve_payout_for, which is safe
+    -- because affiliate_lock_program_money() is a pg_advisory_xact_lock held for
+    -- the whole transaction, so a lock taken one call deeper still covers the
+    -- caller. A core only counts when NEITHER authenticated NOR anon can execute
+    -- it, otherwise the gate is bypassable and the lock proves nothing.
     when exists (select 1 from unnest(array['public.affiliate_accrue_commissions(uuid,date,date,uuid)',
                                             'public.affiliate_build_payout(uuid,date)',
                                             'public.affiliate_approve_payout(uuid)']) f(sig)
-                  where pg_get_functiondef(to_regprocedure(f.sig)) not like '%affiliate_lock_program_money(%')
-      then 'CRITICAL — accrual or a payout step no longer takes the program money lock, so overlapping runs can double-count'
+                  cross join lateral (select pg_get_functiondef(to_regprocedure(f.sig)) as own) d
+                  where d.own not like '%affiliate_lock_program_money(%'
+                    and not exists (select 1 from pg_proc p
+                                     join pg_namespace n on n.oid = p.pronamespace
+                                    where n.nspname = 'public'
+                                      and p.proname like 'affiliate\_%\_for'
+                                      and d.own like '%' || p.proname || '(%'
+                                      and pg_get_functiondef(p.oid) like '%affiliate_lock_program_money(%'
+                                      and not has_function_privilege('authenticated', p.oid, 'execute')
+                                      and not has_function_privilege('anon', p.oid, 'execute')))
+      then 'CRITICAL — accrual or a payout step no longer takes the program money lock, directly or through a non-client-callable _for core, so overlapping runs can double-count'
     when pg_get_functiondef('public.affiliate_periods_guard()'::regprocedure) not like '%tg_op = ''INSERT''%'
       then 'CRITICAL — a commission period can be inserted already approved, skipping the money gate'
     when to_regprocedure('public.affiliate_managed_company()') is null
@@ -10494,14 +10543,14 @@ select 'Affiliate loop' as check_name,
 select 'Affiliate codes via AI' as check_name,
   case
     when to_regprocedure('public.silo_api_codes_to_create(integer)') is null
-      or to_regprocedure('public.silo_api_mark_code_created(uuid,text)') is null
+      or to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)') is null
       or to_regprocedure('public.affiliate_program_store_url(uuid,uuid)') is null
       or not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'affiliate_codes' and column_name = 'shopify_discount_id')
       then 'MISSING — run 20261110160000_affiliate_codes_via_ai.sql'
     when position('codes:create' in pg_get_functiondef(to_regprocedure('public.silo_api_consent(text,text[])'))) = 0
       then 'BROKEN — the consent screen cannot grant codes:create'
-    when position('pg_advisory_xact_lock' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_code_created(uuid,text)'))) = 0
+    when position('pg_advisory_xact_lock' in pg_get_functiondef(to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)'))) = 0
       then 'BROKEN — two calls may both take a connection''s last free write'
     when not exists (select 1 from pg_trigger where tgrelid = 'public.silo_api_writes'::regclass
                       and tgname = 'silo_api_writes_cap_guard' and tgenabled <> 'D')
@@ -10513,7 +10562,7 @@ select 'Affiliate codes via AI' as check_name,
     when position('count(*) = 1' in pg_get_functiondef(to_regprocedure('public.affiliate_program_store_url(uuid,uuid)'))) = 0
       then 'BROKEN — affiliate links may guess among several Shopify stores'
     when exists (select 1 from unnest(array['anon', 'authenticated']) r(role)
-                  where has_function_privilege(r.role, to_regprocedure('public.silo_api_mark_code_created(uuid,text)'), 'execute')
+                  where has_function_privilege(r.role, to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)'), 'execute')
                      or has_function_privilege(r.role, to_regprocedure('public.silo_api_codes_to_create(integer)'), 'execute')
                      or has_function_privilege(r.role, to_regprocedure('public.affiliate_program_store_url(uuid,uuid)'), 'execute'))
       then 'BROKEN — a browser role can call the codes tools'
@@ -11106,6 +11155,19 @@ select 'Affiliate codes pause in Shopify' as check_name,
     else 'ok'
   end as status;
 
+-- A pause and a resume scheduled for a later day (20261203000000). Both
+-- columns AND the window check: a resume day before the pause day is a typo,
+-- and without the constraint the two-hourly run would pause and resume on the
+-- same pass.
+select 'Affiliate pause schedule' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliates' and column_name = 'pause_on')
+      or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'affiliates' and column_name = 'resume_on')
+      or not exists (select 1 from pg_constraint where conrelid = 'public.affiliates'::regclass and conname = 'affiliates_pause_window_check')
+      then 'MISSING — run 20261203000000_affiliates_pause_schedule.sql'
+    else 'ok'
+  end as status;
+
 -- Why an affiliate's order earnings are pending, approved or paid
 -- (20261119060000): the portal's order list carries the refund-hold end day
 -- and the amount in an approved payout, and stays service role only.
@@ -11565,7 +11627,7 @@ select 'PO emailed to factory by AI' as check_name,
     -- browser cannot move a claimed row and one-live-per-PO blocks queueing
     -- another, so there has to be a way back, and it has to kill the document
     -- link that claim was given.
-    -- 20261203010000. A PO email is copied to the people in the company who
+    -- 20261203050000. A PO email is copied to the people in the company who
     -- are always on one, the list is DATA (the factory's standing list, the
     -- list on the email), and who it went to is written by the database from
     -- that list -- never by the application, and never by a browser.
@@ -11576,7 +11638,7 @@ select 'PO emailed to factory by AI' as check_name,
       or not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'factories'
                         and column_name = 'cc_emails')
-      then 'MISSING — run 20261203010000_po_email_cc_and_recipients.sql'
+      then 'MISSING — run 20261203050000_po_email_cc_and_recipients.sql'
     when has_column_privilege('authenticated', 'public.po_vendor_emails', 'sent_recipients', 'update')
       then 'CRITICAL: a browser could rewrite who a purchase-order email was sent to'
     when not has_column_privilege('authenticated', 'public.po_vendor_emails', 'cc_emails', 'insert')
@@ -11743,7 +11805,7 @@ select 'Pay gate and trial' as check_name,
       then 'BROKEN — the chrome cannot ask whether this workspace is paid up'
     when has_function_privilege('anon', 'public.billing_entitlement()'::regprocedure, 'execute')
       then 'BROKEN — a signed-out role can ask about a company''s trial'
-    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text)'::regprocedure)
+    when pg_get_functiondef('public.billing_set_company_gate(uuid,boolean,timestamptz,text,text)'::regprocedure)
            not like '%is_platform_admin%'
       then 'CRITICAL: the pay gate setter no longer requires a platform admin -- a tenant admin could lift its own wall'
     when exists (select 1 from unnest(array['anon','authenticated']) r(role)
@@ -11771,6 +11833,79 @@ select 'Pay gate and trial' as check_name,
       then 'CRITICAL: a signed-out role can list every tenant and its pay gate'
     when not has_function_privilege('authenticated', 'public.platform_list_companies()'::regprocedure, 'execute')
       then 'BROKEN — the platform admin page cannot list companies; a drop/create lost the grant'
+    else 'ok'
+  end as status;
+
+-- ── The second billing rail: Shopify App Pricing (20261203050000) ───────────
+-- A workspace that installed SILO from the Shopify App Store is billed by
+-- Shopify, not by Stripe, because an App Store app may not charge for itself
+-- off platform. Three things have to hold: every OTHER workspace still reads as
+-- Stripe (or the eighteen that predate the pay gate would lose Stripe
+-- billing), only ACTIVE entitles, and a tenant cannot move its own rail.
+select 'Shopify App Pricing rail' as check_name,
+  case
+    when to_regclass('public.shopify_app_subscriptions') is null
+      then 'BROKEN — 20261203050000 has not been applied; a Shopify App Store workspace cannot be billed'
+    when not exists (
+      select 1 from information_schema.columns
+       where table_schema = 'public' and table_name = 'billing_company_gate'
+         and column_name = 'billing_source')
+      then 'BROKEN — billing_company_gate has no billing_source; every workspace would be billed by Stripe'
+    when exists (select 1 from public.billing_company_gate
+                  where billing_source not in ('stripe', 'shopify'))
+      then 'CRITICAL: a workspace is on a billing rail that does not exist'
+    when coalesce(public.billing_source_for_company('00000000-0000-0000-0000-000000000000'::uuid), '')
+         <> 'stripe'
+      then 'CRITICAL: an unknown workspace does not default to Stripe -- every pre-existing tenant would stop being billed'
+    when exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public' and c.relname = 'shopify_app_subscriptions'
+                    and not c.relrowsecurity)
+      then 'CRITICAL: row level security is off on the Shopify subscription mirror'
+    when exists (select 1 from pg_policy p join pg_class c on c.oid = p.polrelid
+                  where c.relname = 'shopify_app_subscriptions' and p.polcmd <> 'r')
+      then 'CRITICAL: a client can write the Shopify subscription mirror -- a tenant could grant itself a plan'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'insert')
+                     or has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'update')
+                     or has_table_privilege(r.role, 'public.shopify_app_subscriptions', 'delete'))
+      then 'CRITICAL: a browser role holds a write grant on the Shopify subscription mirror'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_function_privilege(r.role,
+                    'public.shopify_app_subscription_upsert(text,text,text,text,text,timestamptz,timestamptz,timestamptz,numeric,text,boolean,text,jsonb)'::regprocedure,
+                    'execute'))
+      then 'CRITICAL: a browser role can write the Shopify subscription mirror'
+    -- Only ACTIVE entitles. If any other Shopify status reached 'subscribed',
+    -- a declined or frozen charge would leave the workspace open.
+    when pg_get_functiondef('public.billing_entitlement()'::regprocedure) not like '%ACTIVE%'
+      then 'BROKEN — billing_entitlement() does not read the Shopify subscription; a Shopify workspace would never be gated'
+    when pg_get_functiondef('public.billing_usage_companies()'::regprocedure) not like '%shopify%'
+      then 'BROKEN — the nightly usage run does not visit Shopify-billed workspaces, so their usage is never billed'
+    -- A posted day needs the id of whichever rail it went to; the original
+    -- check demanded a Stripe invoice item, which a Shopify day cannot have.
+    when (select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = 'public.billing_usage_postings'::regclass
+             and conname = 'billing_usage_posted_has_item') not like '%external_item_id%'
+      then 'BROKEN — a Shopify-billed day cannot be written down; apply 20261203050000'
+    -- A subscription nobody could confirm must not be acted on in EITHER
+    -- direction: it never locks a merchant out, and it never bills one. Both
+    -- rules read the one staleness definition, so losing it is losing both.
+    when to_regprocedure('public.shopify_billing_staleness()') is null
+      then 'BROKEN — the staleness rule is gone; a stale subscription would be trusted'
+    when pg_get_functiondef('public.billing_entitlement()'::regprocedure)
+         not like '%shopify_billing_staleness%'
+      then 'CRITICAL: the pay gate trusts a Shopify subscription of any age -- a cancelled plan whose webhook was missed stays open for ever'
+    when pg_get_functiondef('public.billing_usage_next_due(uuid,timestamptz)'::regprocedure)
+         not like '%subscription_stale%'
+      then 'CRITICAL: the nightly run bills against a Shopify subscription nobody confirmed'
+    when pg_get_functiondef('public.billing_usage_companies()'::regprocedure)
+         not like '%shopify_billing_staleness%'
+      then 'CRITICAL: the nightly list includes a Shopify workspace whose subscription is stale'
+    -- Postgres has no min(uuid): this resolved the workspace that owns a shop,
+    -- and the whole mirror write path failed at runtime until it was replaced.
+    when pg_get_functiondef(
+           'public.shopify_app_subscription_upsert(text,text,text,text,text,timestamptz,timestamptz,timestamptz,numeric,text,boolean,text,jsonb)'::regprocedure)
+         like '%min(c.company_entity_id)%'
+      then 'BROKEN — the mirror writer calls min(uuid), which does not exist; every Shopify billing write fails'
     else 'ok'
   end as status;
 
@@ -12043,3 +12178,540 @@ select 'Onboarding pilot storage' as check_name,
      and pg_get_triggerdef(t.oid) ~ 'stamp_company_entity_id')
   then 'BROKEN: onboarding_sessions is missing the company stamp trigger (attach_stamp_company_entity_id_triggers)'
  else 'ok' end as status;
+
+-- =============================================================================
+-- Guided setup for a NEW workspace (20261204013000)
+-- The conversation at /v2/onboarding.html opens on entities.meta.onboarding_chat.
+-- Nothing wrote that key until this file, which is why the first signup after
+-- the pilot shipped never saw it. These checks are about the STAMP existing, not
+-- about any one company's answer.
+-- =============================================================================
+select 'Guided setup for new workspaces' as check_name,
+  case
+    when to_regclass('public.onboarding_chat_defaults') is null
+      then 'BROKEN - onboarding_chat_defaults is missing; apply 20261204013000'
+    when not exists (select 1 from public.onboarding_chat_defaults where id)
+      then 'BROKEN - the defaults row is missing, so a new workspace is stamped by nothing'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'trg_onboarding_chat_for_new_company'
+                        and tgrelid = to_regclass('public.entities'))
+      then 'BROKEN - a new workspace is created with no onboarding_chat flag, so its owner never gets the guided setup'
+    when not (select prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.proname = 'onboarding_chat_for_new_company')
+      then 'BROKEN - onboarding_chat_for_new_company() is not SECURITY DEFINER, so it cannot read its own defaults row and every new workspace is born off'
+    when pg_get_functiondef(to_regprocedure('public.onboarding_chat_for_new_company()'))
+           !~ 'onboarding_chat'
+      then 'BROKEN - the stamp no longer names onboarding_chat'
+    when exists (select 1 from unnest(array['anon','authenticated']) r(role)
+                  where has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'select')
+                     or has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'update'))
+      then 'BROKEN - a browser role can read or write the guided-setup default'
+    when has_function_privilege('anon', 'public.onboarding_chat_for_new_company()', 'execute')
+      or has_function_privilege('authenticated', 'public.onboarding_chat_for_new_company()', 'execute')
+      then 'CRITICAL: the SECURITY DEFINER stamp is executable by a browser role - run 20261204220000_onboarding_chat_stamp_not_callable.sql'
+ else 'ok' end as status;
+
+-- Importing reps a brand already runs, with the codes those reps already use
+-- (20261203030000). The risk this check exists for is a code that is EARNING
+-- TODAY: SILO adopts it by Shopify's own discount id and must never recreate,
+-- rename, re-date or re-rate it, so `adopted_at` is what says a code was
+-- taken over rather than made, and the history function is what lets a brand
+-- see the orders a code already took WITHOUT paying commission on them.
+select 'Affiliate rep import' as check_name,
+  case
+    when to_regprocedure('public.affiliate_code_order_history(text[])') is null
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql'
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliate_codes')
+                        and attname = 'adopted_at' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes.adopted_at)'
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliates')
+                        and attname = 'imported_at' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliates.imported_at)'
+    -- The brand's OWN discount window, restored on a resume so a pause never
+    -- re-dates their discount or erases an expiry they set on purpose.
+    when (select count(*) from pg_attribute
+           where attrelid = to_regclass('public.affiliate_codes')
+             and attname in ('adopted_starts_at', 'adopted_ends_at') and not attisdropped) <> 2
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes adopted window)'
+    -- An adopted code earns from the INSTANT it was taken over, not from the
+    -- start of that day: the brand settled the morning's orders by hand.
+    when not exists (select 1 from pg_attribute
+                      where attrelid = to_regclass('public.affiliate_codes')
+                        and attname = 'earns_from' and not attisdropped)
+      then 'MISSING — run 20261203030000_affiliate_rep_import.sql (affiliate_codes.earns_from)'
+    when position('ac.earns_from' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_resolve_attributions(uuid, date, date)')), '')) = 0
+      then 'BROKEN — the attribution window ignores earns_from, so an order settled before migration can be paid twice'
+    -- An imported rep is an ordinary prospect, so every later step (invite,
+    -- resend, suppression) is the path that already exists.
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_prospects')
+                        and conname = 'affiliate_prospects_source_check')
+      then 'BROKEN — affiliate_prospects has no source check'
+    -- An imported rep is identified by their EMAIL: they have no channel yet,
+    -- so a constraint demanding a handle or a profile URL refuses every one.
+    when position('contact_email' in pg_get_constraintdef(
+           (select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_prospects')
+               and conname = 'affiliate_prospects_identifiable'))) = 0
+      then 'BROKEN — affiliate_prospects_identifiable does not accept an email, so a rep with no channel cannot be imported'
+    when position('imported' in pg_get_constraintdef(
+           (select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_prospects')
+               and conname = 'affiliate_prospects_source_check'))) = 0
+      then 'BROKEN — affiliate_prospects does not accept the imported source, so a rep import cannot record where a rep came from'
+    -- One imported rep per email per program. They have no handle or profile
+    -- URL, so affiliate_prospects_identity keys them all as NULL and permits
+    -- unlimited duplicates: two imports of one list would be two signup links
+    -- to one person.
+    when not exists (select 1 from pg_index i
+                      where i.indrelid = to_regclass('public.affiliate_prospects')
+                        and i.indisunique
+                        and i.indexrelid = to_regclass('public.affiliate_prospects_imported_identity'))
+      then 'BROKEN — affiliate_prospects_imported_identity is missing or not unique, so one rep can be imported twice'
+    -- SECURITY INVOKER: shopify_orders RLS is the whole tenant boundary for
+    -- the history, as it is for shopify_order_discount_codes_v.
+    when (select prosecdef from pg_proc where oid = to_regprocedure('public.affiliate_code_order_history(text[])'))
+      then 'CRITICAL: affiliate_code_order_history() is SECURITY DEFINER — it would read every tenant''s orders'
+    when has_function_privilege('anon', to_regprocedure('public.affiliate_code_order_history(text[])'), 'execute')
+      then 'CRITICAL: anon can read order history through affiliate_code_order_history()'
+    -- Cancelled orders are not history anyone should be shown as sales, and
+    -- the index predicate must stay in the function or the planner stops
+    -- using it (the #1258 timeout).
+    when position('cancelled_at is null' in pg_get_functiondef(to_regprocedure('public.affiliate_code_order_history(text[])'))) = 0
+      then 'BROKEN — the code history counts cancelled orders'
+    when position('discount_codes is not null' in pg_get_functiondef(to_regprocedure('public.affiliate_code_order_history(text[])'))) = 0
+      then 'BROKEN — the code history no longer repeats the partial index predicate, so it cannot use shopify_orders_discount_codes_idx'
+    else 'ok'
+  end as status;
+
+-- Friday auto-pay (20261203080000). Everything here is a way for an
+-- automation that MOVES MONEY to go wrong quietly.
+select 'affiliate auto-pay' as check_name,
+  case
+    when to_regclass('public.affiliate_autopay_runs') is null
+      then 'BROKEN — affiliate_autopay_runs is missing, so a Friday run cannot be claimed and a retried workflow would build a second set of payouts'
+    -- The two columns v2/affiliates/studio.js reads and writes. Before this
+    -- migration neither existed and the Home switch's write would have failed.
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_programs'
+                        and column_name in ('payout_mode', 'auto_pay_ceiling_cents')
+                      having count(*) = 2)
+      then 'BROKEN — affiliate_programs is missing payout_mode or auto_pay_ceiling_cents, so the Friday switch cannot be saved'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_payouts'
+                        and column_name = 'approved_automatically')
+      then 'BROKEN — affiliate_payouts.approved_automatically is missing, so an unattended approval cannot be told from a person''s'
+    -- The claim. Without it a retried or overlapping workflow pays the week
+    -- twice, which is the single worst outcome available here.
+    when not exists (select 1 from pg_index i
+                      where i.indrelid = to_regclass('public.affiliate_autopay_runs')
+                        and i.indisunique
+                        and i.indexrelid = to_regclass('public.affiliate_autopay_runs_once'))
+      then 'CRITICAL: affiliate_autopay_runs_once is missing or not unique — a retried Friday run would build a second set of payouts'
+    -- An unattended approval has no approver, so the old
+    -- `(approved_at is null) = (approved_by is null)` would refuse every one.
+    when position('approved_by IS NULL) OR (approved_at IS NOT NULL' in
+           coalesce(pg_get_constraintdef((select oid from pg_constraint
+             where conrelid = to_regclass('public.affiliate_payouts')
+               and conname = 'affiliate_payouts_approval')), '')) = 0
+      then 'BROKEN — affiliate_payouts_approval still demands an approver for every approval, so every Friday auto-pay run fails'
+    -- ...and the other half of that trade: approved still implies a time.
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_payouts')
+                        and conname = 'affiliate_payouts_states_in_order')
+      then 'BROKEN — affiliate_payouts_states_in_order is gone, so a payout can be approved with no approval time at all'
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_payouts')
+                        and conname = 'affiliate_payouts_auto_has_no_approver')
+      then 'BROKEN — nothing stops a row claiming both that a person approved it and that the automation did'
+    -- The money gates. These three functions run as the service role and
+    -- bypass RLS; a client that can execute one can build and approve a
+    -- payout for any affiliate in any company.
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_build_payout_for() — it takes the company as an argument and has no gate of its own'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_approve_payout_for(uuid, uuid, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_approve_payout_for(uuid, uuid, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_approve_payout_for() — approving a payout without the money gate'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_autopay_run(date, uuid)'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_autopay_run(date, uuid)'), 'execute')
+      then 'CRITICAL: a browser session can execute affiliate_autopay_run() — releasing every workspace''s Friday money on demand'
+    -- The browser's own entry points must keep their gates and their names.
+    when position('can_approve_affiliate_commissions' in pg_get_functiondef(to_regprocedure('public.affiliate_approve_payout(uuid)'))) = 0
+      then 'CRITICAL: affiliate_approve_payout() no longer asks can_approve_affiliate_commissions()'
+    when position('can_manage_affiliate_programs' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout(uuid, date)'))) = 0
+      then 'BROKEN — affiliate_build_payout() no longer asks can_manage_affiliate_programs()'
+    -- A SQLSTATE ending 000 is the whole CLASS in PostgreSQL: 55000 as the
+    -- "nothing payable" code would be caught by nothing else, but the run's
+    -- handler for it would then also swallow 55001 (below the minimum) and
+    -- 55P03 (lock not available) and report both as a quiet week.
+    when position('errcode = ''55000''' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'))) > 0
+      then 'BROKEN — affiliate_build_payout_for() raises the 55000 class code, so the Friday run cannot tell "nobody was owed anything" from "below the minimum" or a lock failure'
+    when position('errcode = ''55002''' in pg_get_functiondef(to_regprocedure('public.affiliate_build_payout_for(uuid, uuid, date, uuid)'))) = 0
+      then 'BROKEN — affiliate_build_payout_for() no longer raises a specific code for "nothing payable", so the run cannot count that outcome'
+    when position('sqlstate ''55000''' in pg_get_functiondef(to_regprocedure('public.affiliate_autopay_run(date, uuid)'))) > 0
+      then 'BROKEN — affiliate_autopay_run() handles the 55000 CLASS, so a lock failure would be recorded as a Friday where nobody was owed anything'
+    -- The run log names amounts released without a person. It is for whoever
+    -- is answerable for that money, not for every member of the workspace.
+    when has_table_privilege('anon', 'public.affiliate_autopay_runs', 'select')
+      then 'CRITICAL: anon can read affiliate_autopay_runs'
+    when has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'insert')
+         or has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'update')
+         or has_table_privilege('authenticated', 'public.affiliate_autopay_runs', 'delete')
+      then 'BROKEN — a browser session can write affiliate_autopay_runs, so a Friday claim can be faked or deleted'
+    when not (select relrowsecurity from pg_class where oid = to_regclass('public.affiliate_autopay_runs'))
+      then 'CRITICAL: affiliate_autopay_runs has RLS disabled — one workspace would read another''s payout runs'
+    when not exists (select 1 from pg_policy
+                      where polrelid = to_regclass('public.affiliate_autopay_runs')
+                        and position('can_approve_affiliate_commissions' in pg_get_expr(polqual, polrelid)) > 0)
+      then 'BROKEN — the affiliate_autopay_runs policy no longer narrows to the people who may read a payout attempt'
+    -- The duplicate guard. The 2026-11-30 audit found this the one remaining
+    -- way to pay somebody twice, and 29 of the 31 live ledger rows are manual.
+    when not exists (select 1 from pg_trigger
+                      where tgrelid = to_regclass('public.affiliate_commission_ledger')
+                        and tgname = 'affiliate_ledger_refuse_duplicate_adjustment_trg'
+                        and tgenabled <> 'D')
+      then 'BROKEN — nothing refuses a manual adjustment typed twice, which is the one way left to pay an affiliate twice'
+    when position('pg_advisory_xact_lock' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()')), '')) = 0
+      then 'BROKEN — the duplicate-adjustment check is not serialized, so two concurrent inserts can both pass it'
+    when has_function_privilege('authenticated', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
+         or has_function_privilege('anon', to_regprocedure('public.affiliate_ledger_refuse_duplicate_adjustment()'), 'execute')
+      then 'BROKEN — a browser session can execute the duplicate-adjustment trigger function directly'
+    else 'ok'
+  end as status;
+
+-- ── Founding a workspace from a Shopify App Store install (20261203220000) ──
+-- The App Store path has to be able to produce a customer: a merchant who
+-- installs SILO and has no workspace names one and is set up. The danger is
+-- the one 20260918120000 was written for -- signUp is public and the anon key
+-- is published, so founding must never be something a caller can ask for. The
+-- install's claim is held by an edge function and the function is service-role
+-- only; that grant IS the boundary. And the workspace must land on the Shopify
+-- rail in the same transaction, because a workspace billed by Stripe after an
+-- App Store install is exactly what Shopify paused the app over.
+select 'Shopify App Store install founding' as check_name,
+  case
+    when to_regprocedure('public.shopify_found_company_from_install(text,uuid,text,text,text)') is null
+      then 'MISSING — run 20261203220000_shopify_install_founds_company.sql; an App Store install with no workspace is a dead end'
+    when exists (select 1 from unnest(array['anon', 'authenticated', 'silo_integration']) r(role)
+                  where has_function_privilege(r.role,
+                    'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure,
+                    'execute'))
+      then 'CRITICAL: a browser or integration role can found a workspace directly, bypassing the install claim'
+    when not has_function_privilege('service_role',
+            'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure, 'execute')
+      then 'BROKEN — the install function cannot found a workspace, so an App Store install dead-ends'
+    when position('shopify' in pg_get_functiondef(
+            'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure)) = 0
+      then 'CRITICAL: founding does not set the Shopify billing rail -- an App Store workspace would be charged by Stripe'
+    when position('expires_at <= now()' in pg_get_functiondef(
+            'public.shopify_found_company_from_install(text,uuid,text,text,text)'::regprocedure)) = 0
+      then 'CRITICAL: founding does not refuse a stale install claim'
+    when exists (select 1 from public.entities e
+                  join public.billing_company_gate g on g.company_entity_id = e.id
+                 where e.source = 'shopify_app_store' and g.billing_source <> 'shopify')
+      then 'CRITICAL: a workspace founded from the Shopify App Store is being billed by Stripe'
+    when exists (select 1 from public.entities e
+                 where e.source = 'shopify_app_store'
+                   and not exists (select 1 from public.entity_memberships m
+                                    where m.entity_id = e.id and m.role = 'owner_admin'))
+      then 'BROKEN — a workspace founded from an App Store install has no owner'
+    else 'ok'
+  end as status;
+
+-- The AI credit gate and the usage ceiling follow the billing rail. Both only
+-- bite once ai_billing_settings.mode is 'enforce', which is exactly why they
+-- are checked here rather than noticed by a merchant.
+select 'AI credit and ceiling follow the billing rail' as check_name,
+  case
+    when to_regprocedure('public.ai_credit_open(uuid,uuid,uuid,text,text,bigint,bigint,integer,integer,text)') is null
+      then 'MISSING — ai_credit_open is absent'
+    when position('billing_source_for_company' in pg_get_functiondef(
+            'public.ai_credit_open(uuid,uuid,uuid,text,text,bigint,bigint,integer,integer,text)'::regprocedure)) = 0
+      then 'CRITICAL: the credit gate ignores the billing rail — in enforce mode a paying Shopify merchant is refused AI over a balance their rail cannot have'
+    when position('shopify_app_subscriptions' in pg_get_functiondef(
+            'public.billing_usage_day_plan(uuid,text,timestamptz)'::regprocedure)) = 0
+      then 'BROKEN — the usage ceiling has no Shopify cycle to measure against, so a monthly ceiling acts as a lifetime one'
+    else 'ok'
+  end as status;
+
+-- One affiliate code, every store its program sells through (20261204010000).
+-- A discount belongs to ONE Shopify store, so a program that ticks several
+-- stores needs one discount a store. The risk this check exists for: the
+-- per-store records missing while the edge function pauses by them, which
+-- would leave a rep's code live at a retail store's checkout after a pause.
+select 'Affiliate code stores' as check_name,
+  case
+    when to_regclass('public.affiliate_code_shops') is null
+      then 'MISSING — run 20261204010000_affiliate_code_shops.sql'
+    when not (select relrowsecurity from pg_class where oid = 'public.affiliate_code_shops'::regclass)
+      then 'BROKEN — affiliate_code_shops has RLS off'
+    when (select count(*) from pg_policy where polrelid = 'public.affiliate_code_shops'::regclass) < 2
+      then 'BROKEN — affiliate_code_shops is missing its policies'
+    when not exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'affiliate_code_shops_once')
+      then 'BROKEN — a code could hold two records for one store, and a pause would switch only one of them'
+    when has_table_privilege('anon', 'public.affiliate_code_shops', 'select')
+      then 'CRITICAL: anon can read affiliate_code_shops'
+    when not exists (select 1 from pg_trigger where tgname = 'affiliate_code_shops_guard_trg'
+                      and tgrelid = 'public.affiliate_code_shops'::regclass)
+      then 'BROKEN — the guard that takes a row''s company from its code is missing'
+    when not exists (select 1 from pg_constraint
+                      where conrelid = 'public.affiliate_code_shops'::regclass
+                        and contype = 'f' and array_length(conkey, 1) = 2)
+      then 'CRITICAL: affiliate_code_shops has no same-company twin, so a row can name another company''s code — run 20261204050000_affiliate_code_shops_same_company.sql'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_codes'
+                        and column_name = 'stores_checked_at')
+      then 'BROKEN — the per-store sweep has no cursor, so a company with more live codes than one run reads never has its older ones looked at — run 20261204060000_affiliate_codes_stores_checked_at.sql'
+    when to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)') is null
+      then 'MISSING — run 20261204010000_affiliate_code_shops.sql (per-store marking)'
+    when to_regprocedure('public.silo_api_mark_code_created(uuid,text)') is not null
+      then 'BROKEN — both forms of silo_api_mark_code_created exist, so every two-argument call is ambiguous'
+    when position('affiliate_code_shops' in pg_get_functiondef(
+            'public.silo_api_codes_to_create(integer)'::regprocedure)) = 0
+      then 'BROKEN — codes_to_create does not tell an AI which stores a code is already in, so it would make a second discount'
+    when not has_function_privilege('silo_integration', 'public.silo_api_mark_code_created(uuid,text,text)', 'execute')
+      then 'BROKEN — a connection with codes:create cannot record a created code'
+    when has_function_privilege('authenticated', 'public.silo_api_mark_code_created(uuid,text,text)', 'execute')
+      then 'CRITICAL: a browser session can record a code as created'
+    else 'ok'
+  end as status;
+
+-- 20261204090000: the 2026-12-04 affiliate money audit. Each predicate is one
+-- of its fixes; without it the gap is open again.
+select 'Affiliate audit fixes' as check_name,
+  case
+    when to_regprocedure('public.affiliate_programs_autopay_guard()') is null
+      or (select count(*) from pg_attribute
+           where attrelid = to_regclass('public.affiliates')
+             and attname in ('not_earning_since', 'not_earning_ranges') and not attisdropped) <> 2
+      or not exists (select 1 from pg_attribute
+           where attrelid = to_regclass('public.affiliate_payouts')
+             and attname = 'paid_notice_tried_at' and not attisdropped)
+      then 'MISSING — run 20261204090000_affiliate_audit_fixes.sql'
+    when position('approved_automatically' in coalesce((select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = to_regclass('public.affiliate_payouts')
+             and conname = 'affiliate_payouts_paid_has_evidence'), '')) = 0
+      then 'BROKEN — a payout the Friday run approved cannot be recorded as paid, so a payment PayPal confirmed stays "approved"'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'affiliate_programs_autopay_guard_trg'
+                        and tgrelid = to_regclass('public.affiliate_programs') and tgenabled <> 'D')
+      then 'CRITICAL: any program manager can switch automatic payouts on or raise their ceiling'
+    when position('can_approve_affiliate_commissions' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_programs_autopay_guard()')), '')) = 0
+      then 'CRITICAL: the auto-pay guard does not ask the money gate'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'affiliates_not_earning_trg'
+                        and tgrelid = to_regclass('public.affiliates') and tgenabled <> 'D')
+      then 'BROKEN — nothing records when a rep is paused, so orders placed during a pause are paid once they are resumed'
+    when position('not_earning_ranges' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_accrue_commissions(uuid, date, date, uuid)')), '')) = 0
+      then 'BROKEN — accrual ignores the pause window, so orders placed during a pause are paid once the rep is resumed'
+    when position('v_first.rate_value' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_accrue_commissions(uuid, date, date, uuid)')), '')) = 0
+      then 'BROKEN — accrual re-prices orders already credited whenever a rate is edited'
+    when position('v_first.affiliate_id' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_accrue_commissions(uuid, date, date, uuid)')), '')) = 0
+      or position('v_rate.affiliate_id' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_refresh_credited_orders(uuid)')), '')) = 0
+      then 'BROKEN — a refund on an order whose attribution moved is charged to a rep who never earned on it'
+    when has_function_privilege('authenticated', 'public.affiliate_refresh_credited_orders(uuid)', 'execute')
+      or has_function_privilege('anon', 'public.affiliate_accrue_commissions(uuid, date, date, uuid)', 'execute')
+      then 'CRITICAL: a commission function is callable by a role it was never meant for'
+    else 'ok'
+  end as status;
+
+-- 20261204190000: the few affiliate notifications that matter -- four manager
+-- bells and the rep's "your code is paused / back on / has ended" email.
+select 'Affiliate key notifications' as check_name,
+  case
+    when to_regprocedure('public.affiliate_bell_users(uuid, uuid)') is null
+      or to_regprocedure('public.affiliate_bell(uuid, uuid, text, text, text, uuid, text, text)') is null
+      or to_regprocedure('public.affiliate_claim_status_notices(integer)') is null
+      or not exists (select 1 from pg_attribute
+           where attrelid = to_regclass('public.affiliates')
+             and attname = 'status_notice_state' and not attisdropped)
+      then 'MISSING — run 20261204190000_affiliate_key_notifications.sql'
+    when (select count(*) from pg_trigger
+           where tgenabled <> 'D' and not tgisinternal
+             and (tgname, tgrelid) in (
+               ('zz_bell_affiliate_joined', to_regclass('public.affiliates')),
+               ('zz_bell_affiliate_own_order', to_regclass('public.affiliate_attributions')),
+               ('zz_bell_affiliate_autopay', to_regclass('public.affiliate_autopay_runs')),
+               ('zz_bell_affiliate_payout_send', to_regclass('public.affiliate_payout_sends')))) <> 4
+      then 'BROKEN — a manager bell trigger is missing or disabled, so program managers are not told'
+    when position('code_status' in coalesce((select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = to_regclass('public.affiliate_notifications')
+             and conname = 'affiliate_notifications_kind_check'), '')) = 0
+      then 'BROKEN — the code_status email cannot be logged, so affiliate-invite records nothing for it'
+    when exists (select 1 from unnest(array[
+             'public.affiliate_bell_users(uuid, uuid)',
+             'public.affiliate_bell(uuid, uuid, text, text, text, uuid, text, text)',
+             'public.affiliate_claim_status_notices(integer)',
+             'public.tg_bell_affiliate_joined()', 'public.tg_bell_affiliate_own_order()',
+             'public.tg_bell_affiliate_autopay()', 'public.tg_bell_affiliate_payout_send()']) f
+           where has_function_privilege('anon', f, 'execute')
+              or has_function_privilege('authenticated', f, 'execute'))
+      then 'CRITICAL: a browser can call an affiliate bell function, or claim the rep status emails so they are never sent'
+    when position('program_id is null or' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_bell_users(uuid, uuid)')), '')) = 0
+      then 'CRITICAL: a manager given one program is told about every program'
+    else 'ok' end as status;
+
+-- Pay on links (20261204040000). An affiliate is credited for an order their
+-- LINK drove with no code on it, when the program turns it on. The risks this
+-- check exists for: the setting missing while the resolver reads it (every
+-- program would resolve as off, silently), the link pass able to overwrite a
+-- coded order (two reps paid for one order, or a refusal turned into a
+-- payment), and the two new bases missing from the CHECK (the whole pass
+-- fails at the insert, and the nightly commissions run goes red).
+select 'Affiliate link credit' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_programs'
+                        and column_name = 'credit_link_visits')
+      then 'MISSING — run 20261204040000_affiliate_link_credit.sql'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_attributions'
+                        and column_name = 'credit_source')
+      then 'MISSING — run 20261204040000_affiliate_link_credit.sql (credit_source)'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.affiliate_attributions'::regclass
+             and conname = 'affiliate_attributions_basis_check'
+             and position('affiliate_link_visit' in pg_get_constraintdef(oid)) > 0) = 0
+      then 'BROKEN — affiliate_link_visit is not an allowed basis, so every link credit fails at the insert'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.affiliate_attributions'::regclass
+             and conname = 'affiliate_attributions_codes_on_order_check'
+             and position('>= 0' in pg_get_constraintdef(oid)) > 0) = 0
+      then 'BROKEN — an order with no discount code cannot be recorded, which is exactly what a link credit is'
+    when position('credit_source' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'BROKEN — the resolver does not know about link credit; a merge has reverted it'
+    when position('credit_link_visits' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'BROKEN — the resolver no longer reads the program''s setting, so link credit is not configurable'
+    when position('affiliate_attributions.credit_source = ''link_visit''' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'CRITICAL: the link pass may write over a coded order''s row — one order could pay twice, or a refusal become a payment'
+    when position('v.src = ''affiliate'' and v.med = ''affiliate''' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'CRITICAL: the link pass matches a campaign name alone — a paid campaign named after a rep''s code would pay that rep'
+    when position('affiliate_own_order' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'CRITICAL: the link pass no longer holds a rep''s own purchase, so a rep can open their own link and pay themselves'
+    when to_regclass('public.shopify_attribution_orders_affiliate_touch_idx') is null
+      then 'MISSING — run 20261204170000_affiliate_link_credit_speed.sql; without the index the link pass reads every order in the window and the nightly resolve times out'
+    when (select indpred from pg_index where indexrelid = 'public.shopify_attribution_orders_affiliate_touch_idx'::regclass) is null
+      then 'BROKEN — the affiliate-touch index is no longer partial, so it no longer selects the journeys that can earn'
+    when position('link_error' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'BROKEN — the link pass no longer fails soft; a break in it would cost every program its code commissions for the night'
+    when exists (select 1 from public.affiliate_attributions
+                  where basis = 'affiliate_own_order' and commissionable_cents is not null)
+      then 'BROKEN — a rep''s own order carries a payable amount'
+    when exists (select 1 from public.affiliate_attributions
+                  where credit_source = 'link_visit' and affiliate_code_id is not null)
+      then 'BROKEN — a link-credited row claims a discount code; its evidence is a visit, not a code'
+    when exists (select 1 from public.affiliate_attributions
+                  where basis = 'affiliate_link_visit' and (affiliate_id is null or link_visit_id is null))
+      then 'BROKEN — a link credit with no rep or no visit to prove it'
+    else 'ok'
+  end as status;
+
+-- =============================================================================
+-- Daily sales/orders/product rollups (20261204214500) and the SILO reports that
+-- read them (20261204215000).
+--
+-- Three failures are each worse than the slow reports this replaced, so each is
+-- named: a rollup nothing refreshes (a frozen number), a rollup a browser could
+-- write (any number, under a verified report's name), and a report quietly
+-- pointed back at the base tables (the timeout, back again).
+--
+-- Every object is reached through to_regclass / to_regprocedure rather than a
+-- ::regclass cast. A cast of a literal is resolved while this statement is
+-- planned, so on a database where the migration has NOT been applied the whole
+-- check would fail with "relation does not exist" instead of reporting MISSING
+-- -- which is the one case it exists to report.
+-- =============================================================================
+select 'silo daily rollups' as check_name,
+  case
+    when to_regclass('public.silo_sales_day') is null
+      or to_regclass('public.silo_orders_day') is null
+      or to_regclass('public.silo_product_day') is null
+      then 'MISSING — run 20261204214500_silo_daily_sales_rollups.sql'
+    when to_regclass('public.silo_sales_day_v') is null
+      or to_regclass('public.silo_orders_day_v') is null
+      or to_regclass('public.silo_product_day_v') is null
+      then 'MISSING — the reader views are gone; every report that reads them is broken'
+    when (select count(*) from pg_class c
+           where c.oid in (to_regclass('public.silo_sales_day'),
+                           to_regclass('public.silo_orders_day'),
+                           to_regclass('public.silo_product_day'))
+             and c.relrowsecurity) <> 3
+      then 'CRITICAL: a rollup has RLS switched off — one workspace would read another''s sales'
+    when (select count(*) from pg_policy
+           where polrelid in (to_regclass('public.silo_sales_day'),
+                              to_regclass('public.silo_orders_day'),
+                              to_regclass('public.silo_product_day'))
+             and polcmd = 'r') <> 3
+      then 'BROKEN — a rollup has no select policy, so every report reading it returns nothing'
+    when (select count(*) from pg_policy
+           where polrelid in (to_regclass('public.silo_sales_day'),
+                              to_regclass('public.silo_orders_day'),
+                              to_regclass('public.silo_product_day'))
+             and polcmd <> 'r') > 0
+      then 'CRITICAL: a rollup has a write policy — a browser could publish any number under a SILO report'
+    when has_table_privilege('authenticated', 'public.silo_sales_day', 'INSERT')
+      or has_table_privilege('authenticated', 'public.silo_orders_day', 'INSERT')
+      or has_table_privilege('authenticated', 'public.silo_product_day', 'INSERT')
+      then 'BROKEN — authenticated holds INSERT on a rollup; revoke it'
+    when to_regprocedure('public.refresh_silo_daily_rollups()') is null
+      then 'MISSING — the rebuild function is gone, so the rollups can never be refreshed again'
+    when has_function_privilege('authenticated', 'public.refresh_silo_daily_rollups()', 'EXECUTE')
+      then 'BROKEN — authenticated can run the rebuild; revoke it (it rewrites every company''s rows)'
+    when to_regprocedure('public.refresh_silo_product_day()') is null
+      then 'MISSING — the product copy''s rebuild function is gone, so Top Products can never be refreshed again'
+    when has_function_privilege('authenticated', 'public.refresh_silo_product_day()', 'EXECUTE')
+      then 'BROKEN — authenticated can run the product rebuild; revoke it (it rewrites every company''s rows)'
+    when to_regprocedure('public.refresh_wow_sales_daily_mv()') is null
+      then 'MISSING — run 20260901140000; the sales and orders rollups chain their rebuild inside it'
+    when coalesce(position('refresh_silo_daily_rollups' in
+            pg_get_functiondef(to_regprocedure('public.refresh_wow_sales_daily_mv()'))), 0) = 0
+      then 'BROKEN — refresh_wow_sales_daily_mv() no longer rebuilds the daily rollups, so every SILO sales report is frozen at its last rebuild'
+    when to_regprocedure('public.refresh_sales_by_product_title_mv()') is null
+      then 'MISSING — run 20260907120000; silo_product_day chains its rebuild inside it'
+    when coalesce(position('refresh_silo_product_day' in
+            pg_get_functiondef(to_regprocedure('public.refresh_sales_by_product_title_mv()'))), 0) = 0
+      then 'BROKEN — refresh_sales_by_product_title_mv() no longer rebuilds silo_product_day, so Top Products is frozen at its last rebuild (and chaining it anywhere earlier in the sync leaves it one sync behind)'
+    when (select count(*) from public.silo_chat_saved_reports
+           where source = 'system' and company_entity_id is null
+             and id in ('5110de50-0000-4000-a000-000000000001',
+                        'c3000000-0000-4000-a000-000000000001',
+                        '5110de50-0000-4000-a000-000000000003',
+                        'c3000000-0000-4000-a000-000000000006',
+                        'c3000000-0000-4000-a000-000000000005',
+                        'c3000000-0000-4000-a000-000000000003',
+                        '5110de50-0000-4000-a000-000000000002')
+             and (array_to_string(queries_run, ' ') like '%silo_sales_day_v%'
+               or array_to_string(queries_run, ' ') like '%silo_orders_day_v%'
+               or array_to_string(queries_run, ' ') like '%silo_product_day_v%')) <> 7
+      then 'BROKEN — a long-range SILO report has been pointed back at the base tables; it will time out at 8s again (20261204215000)'
+    when exists (select 1 from public.silo_chat_saved_reports r
+                  where r.source = 'system' and r.company_entity_id is null
+                    and r.id in ('5110de50-0000-4000-a000-000000000001',
+                                 'c3000000-0000-4000-a000-000000000001',
+                                 '5110de50-0000-4000-a000-000000000003',
+                                 'c3000000-0000-4000-a000-000000000006',
+                                 'c3000000-0000-4000-a000-000000000005',
+                                 'c3000000-0000-4000-a000-000000000003',
+                                 '5110de50-0000-4000-a000-000000000002')
+                    and not exists (select 1 from public.silo_report_tieouts t
+                                     where t.report_id = r.id and t.kind = 'reconciliation'))
+      then 'BROKEN — a rewritten report has no reconciliation; nothing would notice if a rollup drifted'
+    else 'ok'
+  end as status;

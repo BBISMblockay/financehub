@@ -71,7 +71,11 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
      // Only the drilldown reads a row of this table now, and it reads one order's whole evidence.
      if(table==='shopify_attribution_orders')data=fixture.records.find(r=>r.order_id===filters.order_id)||null;
      if(window.spendFail&&table==='marketing_kpis_daily')return resolve({data:null,error:{message:'spend read refused'}});
-     if(table==='marketing_kpis_daily')data=[{platform:'meta_ads',day_date:'2026-09-30',spend:300},{platform:'google_ads',day_date:'2026-09-30',spend:50}];
+     if(table==='marketing_kpis_daily')data=[{platform:'meta_ads',day_date:'2026-09-30',spend:300},{platform:'google_ads',day_date:'2026-09-30',spend:50},
+      // A marketplace platform nobody has linked by hand: amazonFixture is the
+      // company that has connected it and never edited shopify_channel_map.
+      ...(window.amazonFixture?[{platform:'amazon_ads',day_date:'2026-09-30',spend:40,connection_id:'a'}]:[])];
+     if(table==='shopify_channel_map')data=window.amazonFixture?[{source_name:'amazon',display_name:'Amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:null},{source_name:'faire',display_name:'Faire (Wholesale)',credit_name:'Faire Wholesale',commerce_channel:true,ad_platform:null},{source_name:'web',display_name:'Online Store',commerce_channel:false,ad_platform:null}]:[];
      if(table==='redo_marketing_daily')data=[{channel:'SMS',day_date:'2026-09-30',spend:12.5,spend_currency:'USD'}];
      // Completed sync windows; partialSpend leaves the ad platforms without one.
      // Completed sync windows, and the "has this ever run" probe, both read
@@ -79,7 +83,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
      // filter. Without it every spend source looks connected in this fixture,
      // including one this synthetic company does not use, and the total reads
      // as incomplete for a reason that does not exist.
-     if(table==='sync_jobs')data=['meta_ads_kpis','google_ads_kpis','tiktok_ads_kpis','redo_marketing'].filter(j=>!window.partialSpend||j==='redo_marketing').filter(j=>!filters.job_type||(Array.isArray(filters.job_type)?filters.job_type.includes(j):j===filters.job_type)).map(job_type=>({job_type,window:{startDate:'2026-09-01',endDate:'2026-10-01'}}));
+     if(table==='sync_jobs')data=['meta_ads_kpis','google_ads_kpis','tiktok_ads_kpis','redo_marketing',...(window.amazonFixture?['amazon_ads_kpis']:[])].filter(j=>!window.partialSpend||j==='redo_marketing').filter(j=>!filters.job_type||(Array.isArray(filters.job_type)?filters.job_type.includes(j):j===filters.job_type)).map(job_type=>({job_type,window:{startDate:'2026-09-01',endDate:'2026-10-01'}}));
      resolve({data,count:Array.isArray(data)?data.length:null});}};return q;}})};` }));
   const url=`http://127.0.0.1:${server.address().port}/v2/silo-attribution.html?start=2026-09-30&end=2026-09-30`;
   await page.goto(url);await page.waitForSelector('.attr-together',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
@@ -185,6 +189,18 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.evaluate(()=>{window.staleFixture=false;window.spendFail=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
   assert.equal(await page.locator('#spend').innerText(),'Unavailable');assert.match(await page.locator('#spendnote').innerText(),/spend read refused/);assert.match(await page.locator('.attr-together').innerText(),/88% of orders/);
   await page.evaluate(()=>{window.spendFail=false;window.emptyFixture=true;});await page.locator('#load').click();await page.waitForSelector('.attr-together');assert.match(await page.locator('.attr-together').innerText(),/No identified channel journeys/);
+  // A marketplace channel's own ad spend, with no hand-set link anywhere: the
+  // platform is matched to the channel by the channel's own name, shows under
+  // that name, and says so. A channel nothing answers to (Faire) never appears.
+  await page.evaluate(()=>{window.emptyFixture=false;window.amazonFixture=true;});
+  await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
+  await page.locator('#trust').evaluate(d=>d.open=true);
+  const trust=await page.locator('#trust').innerText();
+  assert.match(trust,/Amazon/,'the marketplace channel carries its own ad spend');
+  assert.match(trust,/Matched to this sales channel by name/,'and the page says the link was inferred');
+  assert.ok(!/Faire/.test(trust),'a channel no ad platform answers to is not invented as a spend source');
+  assert.equal(await page.locator('#spend').innerText(),'$402.50','Amazon spend joins the marketing total');
+
   assert.deepEqual(errors,[]);console.log('Attribution browser: KPIs+spend, teamwork, scorecard drilldown, role filter, trust section, desktop/mobile, light/dark, stale/spend-failure/empty states passed');
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

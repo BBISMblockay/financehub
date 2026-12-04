@@ -100,3 +100,35 @@ export function claimPlan(existing) {
   if (existing.auth_method === 'oauth' && existing.oauth_app === 'public') return 'refresh';
   return 'refuse';
 }
+
+/** The billing webhook topics SILO subscribes each store to at install.
+ *
+ *  These used to be declared in shopify.app.toml as an app-specific
+ *  subscription. Shopify refuses that outright for this app: "App-specific
+ *  webhook subscriptions are not supported when use_legacy_install_flow is
+ *  enabled" (measured 2026-12-03, the deploy failed with it). SILO is not
+ *  embedded, so the legacy install flow is not optional -- managed
+ *  installation needs App Bridge session tokens, which a non-embedded app
+ *  cannot produce. The remaining route is Shopify's own suggestion:
+ *  shop-specific subscriptions, created per store with the Admin API once the
+ *  token exists. The three MANDATORY compliance topics stay in the TOML,
+ *  which is a different block and is allowed alongside legacy install.
+ *
+ *  Nothing depends on these arriving. The pay gate decides from the live
+ *  subscription (shopify-app-billing's `status` action, and the nightly
+ *  reconcile), because a webhook can describe a plan the merchant has not
+ *  paid for. A delivered webhook only brings a lock or an unlock forward. */
+export const BILLING_WEBHOOK_TOPICS = ['APP_SUBSCRIPTIONS_UPDATE', 'APP_UNINSTALLED'];
+
+/** Where those webhooks are delivered. Derived from the install function's own
+ *  callback URL rather than taken as a secret, so the two can never point at
+ *  different projects -- both are `<project>/functions/v1/<slug>`, and an
+ *  install that reached this code has already proved its own URL works.
+ *  SHOPIFY_BILLING_WEBHOOK_URL overrides it if the function is ever moved. */
+export function billingWebhookUrl(installCallbackUrl, override = '') {
+  if (override) return override;
+  if (typeof installCallbackUrl !== 'string') return null;
+  const i = installCallbackUrl.lastIndexOf('/');
+  if (i <= 0) return null;
+  return `${installCallbackUrl.slice(0, i)}/shopify-billing-webhook`;
+}

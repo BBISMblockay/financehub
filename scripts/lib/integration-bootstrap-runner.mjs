@@ -19,6 +19,47 @@ import {
   bootstrapOutcome,
   withStageResult,
 } from './integration-bootstrap-core.mjs';
+import { progressEnv } from './sync-progress.mjs';
+
+/** Live sub-progress for a stage whose own numbers are ALREADY stored, read
+ * by the runner rather than reported by the child.
+ *
+ * Shopify's history import is the one stage long enough that "stage 1 of 2"
+ * is not an answer -- it can run for hours -- and it already records
+ * `windows_done` / `windows_total` / `orders_total` on
+ * `shopify_connections.meta.history_backfill` after every window it commits.
+ * Reading that is therefore the most honest progress available and costs the
+ * child nothing: no reporting code runs inside the Shopify sync, so its
+ * nightly path is untouched. Every other stage reports for itself through
+ * scripts/lib/sync-progress.mjs.
+ *
+ * Keyed `integration:stage`. A probe returns null when it has nothing to say,
+ * and may never throw -- a probe is display data.
+ */
+export const STAGE_PROBES = {
+  'shopify:sales_history': async (db, job) => {
+    const { data, error } = await db
+      .from('shopify_connections')
+      .select('meta')
+      .eq('id', job.connection_id)
+      .eq('company_entity_id', job.company_entity_id)
+      .maybeSingle();
+    if (error || !data) return null;
+    const state = data.meta?.history_backfill;
+    const total = Number(state?.windows_total);
+    const done = Number(state?.windows_done);
+    if (!Number.isFinite(total) || total <= 0) return null;
+    const orders = Number(state?.orders_total);
+    return {
+      done: Number.isFinite(done) ? done : 0,
+      total,
+      unit: 'date ranges',
+      ...(Number.isFinite(orders) && orders > 0
+        ? { note: `${orders.toLocaleString('en-US')} orders imported` }
+        : {}),
+    };
+  },
+};
 
 // Where each integration's connection row lives, and what the runner has to
 // prove about it before spending anybody's API quota:
@@ -127,6 +168,36 @@ export function createRunner({
     if (error || !data?.length) throw new Error(`Bootstrap lease lost for ${job.id}; no further stages may run`);
   }
 
+  /** A progress write, which is display data and so never an error.
+   *
+   * It goes through the same lease-guarded UPDATE as every other patch, so a
+   * runner that has lost the job cannot keep drawing a bar for it -- but a
+   * failure here is swallowed: the lease renewal is what notices a lost
+   * lease, and a bar is not worth aborting an import for.
+   */
+  async function patchProgress(job, progress) {
+    try { await patchJob(job, { progress }); return true; } catch { return false; }
+  }
+
+  /** Poll a stage's own stored numbers while it runs. Returns a stop function. */
+  function startProbe(job, base, probe) {
+    if (!probe) return () => {};
+    let busy = false;
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const values = await probe(db, job);
+        if (values) await patchProgress(job, { ...base, ...values, at: new Date().toISOString() });
+      } catch { /* display data only */ }
+      finally { busy = false; }
+    };
+    const timer = setInterval(tick, 10_000);
+    timer.unref?.();
+    tick();
+    return () => clearInterval(timer);
+  }
+
   function startLeaseRenewal(job, controller) {
     const everyMs = Math.max(30_000, Math.floor((leaseSeconds * 1000) / 3));
     let renewing = false;
@@ -180,6 +251,7 @@ export function createRunner({
       await patchJob(job, {
         status: 'cancelled',
         lease_until: null,
+        progress: {},
         finished_at: new Date().toISOString(),
         last_error: why,
       });
@@ -213,6 +285,7 @@ export function createRunner({
         await patchJob(job, {
           status: 'cancelled',
           lease_until: null,
+          progress: {},
           finished_at: new Date().toISOString(),
           last_error: 'this connection had already synced before the job was queued; use Sync now for a refresh',
         }, { onlyWhileRunning: true });
@@ -230,6 +303,7 @@ export function createRunner({
       await patchJob(job, {
         status: 'error',
         lease_until: null,
+        progress: {},
         finished_at: new Date().toISOString(),
         last_error: err.message,
       });
@@ -244,6 +318,7 @@ export function createRunner({
       await patchJob(job, {
         status: bootstrapOutcome(stages) === 'error' ? 'error' : 'done',
         lease_until: null,
+        progress: {},
         finished_at: new Date().toISOString(),
       });
       log.log(`[bootstrap] ${label}: nothing owed`);
@@ -268,9 +343,34 @@ export function createRunner({
           continue;
         }
         stages = withStageResult(stages, stage.stage, 'running', null);
-        await patchJob(job, { stages });
+        // The stage's place in the plan, written BEFORE it starts: the page
+        // draws its bar from this, and a bar that only appears once a
+        // provider reports would leave the first minutes of every import
+        // looking like nothing was happening.
+        const stageIndex = planned.findIndex((s) => s.stage === stage.stage) + 1;
+        const startedAt = new Date().toISOString();
+        const progressBase = {
+          stage: stage.stage,
+          stage_index: stageIndex,
+          stage_count: planned.length,
+          started_at: startedAt,
+        };
+        await patchJob(job, { stages, progress: { ...progressBase, at: startedAt } });
         const started = Date.now();
-        const res = await runStage(stage, stage.env, controller.signal);
+        const stopProbe = startProbe(job, progressBase, STAGE_PROBES[`${job.integration}:${stage.stage}`]);
+        let res;
+        try {
+          res = await runStage(
+            stage,
+            // The child reports its own progress against this job and this
+            // stage, or -- without these vars -- not at all, which is what
+            // makes the same scripts safe to run from a nightly.
+            { ...stage.env, ...progressEnv({ job, stage: stage.stage, stageIndex, stageCount: planned.length }) },
+            controller.signal,
+          );
+        } finally {
+          stopProbe();
+        }
         controller.signal.throwIfAborted();
         if (res.deferred) {
           // Forgiving the attempt is only right for a claim that did nothing
@@ -285,6 +385,7 @@ export function createRunner({
           stages = withStageResult(stages, stage.stage, 'pending', res.detail);
           if (!failedThisClaim) {
             await patchJob(job, { stages, status: 'pending', deferrals: (job.deferrals || 0) + 1,
+              progress: {},
               last_error: null, lease_until: new Date(Date.now() + 15 * 60_000).toISOString() });
             return { job, status: 'pending', deferred: true };
           }
@@ -294,6 +395,19 @@ export function createRunner({
           // checkpoint either way, so the retry re-runs only what is owed.
           log.log(`[bootstrap] ${label}: ${stage.stage} deferred after a failed stage -- the failure stands`);
           break;
+        }
+        // A stage that ran and found nothing it could do (the server has no
+        // credentials for this provider) is SKIPPED with its reason, not
+        // done: a first sync that imported nothing must never read as one
+        // that worked. The page already renders a skipped stage as a warning
+        // naming the prerequisite, and bootstrapOutcome() counts it as
+        // finished, so the job settles instead of retrying five times
+        // against a configuration nobody has changed.
+        if (res.skipped) {
+          stages = withStageResult(stages, stage.stage, 'skipped', res.detail);
+          await patchJob(job, { stages });
+          log.log(`[bootstrap] ${label}: ${stage.stage} skipped -- ${res.detail}`);
+          continue;
         }
         const secs = Math.round((Date.now() - started) / 1000);
         stages = withStageResult(
@@ -321,6 +435,9 @@ export function createRunner({
       // goes back to pending (lease cleared) so the next run retries only the
       // stages that failed, since the successful ones are recorded done.
       status: settled ? outcome : 'pending',
+      // Nothing is running any more, and a stale "importing date ranges" line
+      // outliving the import is how a finished job looks stuck.
+      progress: {},
       ...(outcome === 'done' ? { last_error: null } : {}),
       lease_until: settled ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
       ...(settled ? { finished_at: new Date().toISOString() } : {}),

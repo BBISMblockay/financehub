@@ -9362,6 +9362,25 @@ create table if not exists public.shopify_channel_map (
   unique (company_entity_id, source_name)
 );
 
+-- 20261203081500: the channel map answers attribution's questions. Nothing is
+-- seeded -- which channels are marketplaces is each company's own fact.
+alter table public.shopify_channel_map
+  add column if not exists commerce_channel boolean,
+  add column if not exists credit_name text,
+  add column if not exists ad_platform text;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conrelid = 'public.shopify_channel_map'::regclass
+       and conname = 'shopify_channel_map_ad_platform_shape') then
+    alter table public.shopify_channel_map
+      add constraint shopify_channel_map_ad_platform_shape
+      check (ad_platform is null or ad_platform ~ '^[a-z][a-z0-9_]{1,40}$');
+  end if;
+end $$;
+
 alter table public.shopify_channel_map enable row level security;
 
 drop policy if exists shopify_channel_map_select on public.shopify_channel_map;
@@ -20103,8 +20122,132 @@ $c$select (select count(*) from v_po_header_summary
 -- which is the developer API's surface (the definer functions that use it do
 -- not need the caller to hold it).
 \i migrations/20261203020000_po_email_clean_cc_not_integration_surface.sql
+-- 20261204013000: a NEW workspace is born with the guided setup conversation
+-- switched on (entities.meta.onboarding_chat, stamped by a BEFORE INSERT
+-- trigger on entities when onboarding_chat_defaults says so). Companies that
+-- already exist are untouched; opting one in stays a one-row update.
+\i migrations/20261204013000_onboarding_chat_for_new_companies.sql
 -- 20261202230000: pausing an affiliate turns their Shopify code off too, and
 -- resuming puts it back with the window SILO holds; these two columns are how
 -- "off because paused" is told apart from "off because ended".
 \i migrations/20261202230000_affiliate_codes_shopify_pause.sql
+-- 20261203000000: the DAYS a brand schedules a pause and a resume for, applied
+-- in the company's own timezone by the two-hourly Affiliate code schedules run.
+\i migrations/20261203000000_affiliates_pause_schedule.sql
+-- 20261203030000: importing reps a brand already runs, with the codes those
+-- reps already use. Adds affiliate_codes.adopted_at (a code SILO took over
+-- rather than made), affiliates.imported_at, the 'imported' prospect source
+-- with its one-per-email index, and affiliate_code_order_history() -- what a
+-- code already took, shown and never paid.
+\i migrations/20261203030000_affiliate_rep_import.sql
+-- 20261203050000: a SECOND billing rail -- Shopify App Pricing -- beside the
+-- Stripe one, for workspaces that installed SILO from the Shopify App Store,
+-- which may not be charged off platform. billing_company_gate.billing_source
+-- says which rail (default 'stripe', so every existing workspace is untouched),
+-- shopify_app_subscriptions mirrors what Shopify says, and billing_entitlement,
+-- billing_usage_companies, billing_usage_next_due and billing_usage_record each
+-- gain a leading branch while their Stripe bodies stay as they were. REQUIRES
+-- 20261129213000 (the gate), 20261130043000 (usage billing) and 20261130220000
+-- (the admin list).
+\i migrations/20261203050000_shopify_app_pricing_rail.sql
+-- 20261203080000: Friday auto-pay. affiliate_programs.payout_mode and
+-- auto_pay_ceiling_cents (the two columns the Home switch has always written
+-- to and that never existed), the affiliate_autopay_runs log, the _for work
+-- functions the scheduled run executes, affiliate_autopay_run() itself,
+-- affiliate_payouts.approved_automatically with a relaxed approval check (an
+-- unattended approval has no approver), and a trigger refusing a manual
+-- adjustment identical to one from the last 7 days.
+\i migrations/20261203080000_affiliate_autopay_and_adjustment_guard.sql
+
+-- 20261203190000: the same-company twin 20261203080000 left off
+-- affiliate_autopay_runs.program_id, so a Friday claim cannot name another
+-- workspace's program.
+\i migrations/20261203190000_autopay_runs_same_company_twin.sql
+
+-- 20261203200000: the three program-scope triggers 20261203080000 left off
+-- affiliate_autopay_runs, so a manager scoped to one program cannot write a
+-- Friday run against another.
+\i migrations/20261203200000_autopay_runs_program_scope_guard.sql
+-- 20261203220000: the App Store install path can produce a customer.
+-- shopify_found_company_from_install() founds a workspace for a merchant who
+-- installed SILO from the Shopify App Store and belongs to none -- the state
+-- /v2/shopify-install.html used to dead-end on -- and sets
+-- billing_company_gate.billing_source = 'shopify' in the SAME transaction, so
+-- an App Store workspace is never on the Stripe rail for an instant. It is
+-- service_role only: the install claim held by shopify-install-claim is the
+-- authorization, and founding must not be something a browser can ask for
+-- (20260918120000). REQUIRES 20261203050000 (billing_source).
+\i migrations/20261203220000_shopify_install_founds_company.sql
+-- 20261203234500: the AI credit gate and the usage ceiling follow the billing
+-- rail. A shopify-rail workspace is PRICED but never gated on a credit balance
+-- it cannot have (no Stripe grant, no top-up), because Shopify App Pricing
+-- bills its usage -- enforcing credit as well would charge twice. And its
+-- monthly ceiling is measured against the Shopify billing cycle, not against
+-- every posting ever made, which is what a null Stripe period produced.
+-- REQUIRES 20261001120000 (credit), 20261130043000 (usage) and 20261203050000
+-- (billing_source).
+\i migrations/20261203234500_ai_credit_and_ceiling_follow_the_rail.sql
+-- 20261204010000: one affiliate code, every store its program sells through.
+-- affiliate_code_shops holds the discount SILO made or adopted in EACH ticked
+-- store (a discount belongs to one store), and the codes:create pair now name
+-- the stores and record one store at a time -- silo_api_mark_code_created
+-- takes shop_domain, replacing its two-argument form. REQUIRES 20261110160000
+-- (codes:create) and 20261117030000 (affiliate_programs.shop_domains).
+\i migrations/20261204010000_affiliate_code_shops.sql
+-- 20261204040000: pay on links. A per-program setting credits an affiliate
+-- for an order with NO code on it when the Shopify journey carries a visit
+-- whose utm_campaign names one of that program's codes or links, inside
+-- link_credit_window_days. Off by default everywhere. REQUIRES 20261110085000
+-- (attributions), 20261117030000 (program stores) and 20261007014722
+-- (attribution evidence).
+\i migrations/20261204040000_affiliate_link_credit.sql
+\i migrations/20261204050000_affiliate_code_shops_same_company.sql
+\i migrations/20261204060000_affiliate_codes_stores_checked_at.sql
+-- 20261204143000: a connect starts its first import NOW, for every provider,
+-- and the queue row carries live progress so the page can draw a real bar.
+-- reserve_bootstrap_dispatch() used to name meta_ads in SQL, so every other
+-- integration waited for the */15 cron (measured: an Amazon Ads connect
+-- waited 2h14m); it now checks the job's own integration against that
+-- integration's own connection table, on the same terms Meta always had.
+-- REQUIRES 20261013060000 (the queue) and 20261113220322 (the dispatch
+-- reservation and ad_sync_leases).
+\i migrations/20261204143000_bootstrap_progress_and_any_provider_dispatch.sql
+
+-- 20261204090000: the 2026-12-04 affiliate money audit. An automatic payout
+-- can be recorded as paid; auto-pay settings are held to the money gate; an
+-- order keeps the rate and the rep it was credited at; and orders placed
+-- while a rep was paused stay unpaid after a resume. REQUIRES 20261203080000
+-- (auto-pay) and 20261119040000 (refunds of any age). Re-states
+-- affiliate_accrue_commissions; PATCHES affiliate_refresh_credited_orders in
+-- place, so it composes with 20261204040000 in either order.
+\i migrations/20261204090000_affiliate_audit_fixes.sql
+
+-- 20261204170000: pay on links, made affordable. The link pass is driven from
+-- a partial index over the journeys that carry an affiliate touch instead of
+-- from every order in the window, and it now fails soft so a break there never
+-- costs code commissions. REQUIRES 20261204040000.
+\i migrations/20261204170000_affiliate_link_credit_speed.sql
+
+-- 20261204190000: the few affiliate notifications that matter. Four manager
+-- bells (a rep joined, an order held as the rep's own, the Friday run, a
+-- payment that did not arrive), each to the people who manage that program,
+-- and what affiliate-invite needs for the rep's "your code is paused / back
+-- on / has ended" email. REQUIRES 20261201230000 (the bell).
+\i migrations/20261204190000_affiliate_key_notifications.sql
+
+-- 20261204214500 + 20261204215000: the long-range SILO reports. Three daily
+-- rollups (sales by location/day, orders by store/channel/day, product titles
+-- by day) and the seven reports moved onto them, tie-outs regenerated. The
+-- rollup file POPULATES the tables and proves them against the base rows, so it
+-- takes about a minute on a large tenant. REQUIRES 20260901140000 (the wow
+-- rollup, whose refresh function it chains into) and 20260907120000 (the shared
+-- product-title matview it copies).
+\i migrations/20261204214500_silo_daily_sales_rollups.sql
+\i migrations/20261204215000_silo_reports_on_daily_rollups.sql
+
+-- 20261204220000: the guided-setup stamp (20261204013000) is a SECURITY
+-- DEFINER trigger function that kept the default EXECUTE grant to anon and
+-- authenticated. Revoked; the trigger fires regardless.
+\i migrations/20261204220000_onboarding_chat_stamp_not_callable.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

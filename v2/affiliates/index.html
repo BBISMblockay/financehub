@@ -129,6 +129,26 @@
     .af-filter-bar .bcn-btn { font-size: 12px; padding: 5px 10px; }
     .af-kv-line { font-size: 12px; color: var(--bcn-ink-2); margin-top: 4px; line-height: 1.45; }
     .af-scroll { overflow-x: auto; }
+    /* Import reps: a grid you type into, with the code column searching the store. */
+    .af-impgrid table.bcn-table { min-width: 760px; }
+    .af-impgrid td { vertical-align: middle; }
+    .af-impgrid input.bcn-field { width: 100%; min-width: 90px; padding: 5px 7px; }
+    .af-impgrid input.af-imppct { max-width: 72px; text-align: right; }
+    .af-impcell { position: relative; min-width: 190px; }
+    .af-impstate { font-size: 12px; white-space: normal; min-width: 180px; }
+    .af-impsug { position: absolute; z-index: 30; left: 4px; right: 4px; top: calc(100% - 4px);
+      background: var(--bcn-card, #fff); border: 1px solid var(--bcn-line, #e3e6ea); border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(10, 14, 20, .18); overflow: hidden; max-height: 260px; overflow-y: auto; }
+    .af-impsug-item { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left;
+      background: none; border: 0; border-bottom: 1px solid var(--bcn-line, #e3e6ea); padding: 7px 10px;
+      font: inherit; font-size: 12px; color: inherit; cursor: pointer; }
+    .af-impsug-item:last-child { border-bottom: 0; }
+    .af-impsug-item:hover, .af-impsug-item:focus-visible { background: var(--bcn-band, #f7f8fa); }
+    .af-impsug-item--off { opacity: .6; }
+    .af-impsug-item .af-muted { margin-left: auto; }
+    .af-impsug-note { padding: 7px 10px; font-size: 12px; color: var(--bcn-ink-3, #7b8694); }
+    .af-imptools { margin-top: 10px; flex-wrap: wrap; gap: 10px; }
+    .af-impnote { font-size: 12px; margin-top: 6px; }
     .af-scroll table.bcn-table { table-layout: auto; min-width: 720px; }
     table.bcn-table td.af-num, table.bcn-table th.af-num { text-align: right; font-family: var(--bcn-mono); font-variant-numeric: tabular-nums; }
     .af-mono { font-family: var(--bcn-mono); font-size: 12px; }
@@ -550,7 +570,26 @@
     .af-flow-sub { font-size: 12px; color: var(--bcn-ink-3); }
     .af-flow-arrow { display: flex; align-items: center; justify-content: center; }
     .af-flow-arrow svg { width: 18px; height: 18px; fill: none; stroke: var(--bcn-ink-3); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .af-flow-note { margin: 6px 2px 0; font-size: 11.5px; color: var(--bcn-ink-3); }
+    /* Money's one control row: the window, the account the money leaves from,
+       one primary and one ··· (Blake 2026-12-03, "rethink whole page ui"). */
+    .af-money-ctl { align-items: center; gap: 10px; margin: 0 2px 12px; }
+    .af-money-ctl-gap { flex: 1 1 auto; }
+    .af-acct { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 10px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    .af-acct-logo { height: 15px; width: auto; display: block; }
+    .af-acct-note { min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
+    /* The slice chips sit beside the list's name; the one-line summary of what
+       the automation will do next goes to the far right. */
+    #moneyPayouts .af-surface-head { align-items: center; }
+    #moneyPayouts .af-surface-acts { margin-left: 0; order: 2; }
+    #moneyPayouts .af-surface-head > .af-muted { order: 3; margin-left: auto; font-size: 12px; }
+    #moneyPayouts .af-subtabs { border: 0; margin: 0; }
+    /* The questions asked now and then, under the payments. */
+    .af-money-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; padding-top: 12px; }
+    /* Read as links, not as three more buttons under the payments. */
+    .af-money .af-money-foot button.bcn-btn { padding: 0; background: none; border-color: transparent; color: var(--bcn-ink-2); font-weight: 500; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
+    .af-money .af-money-foot button.bcn-btn:hover:not([disabled]) { color: var(--bcn-ink); background: none; }
+    .af-money .af-money-foot button.bcn-btn[disabled] { color: var(--bcn-ink-3); text-decoration: none; }
+    .af-olq { display: block; }
     .af-pp-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
     .af-pp-logo { height: 24px; width: auto; display: block; }
     .af-pp-inline { height: 14px; width: auto; margin-left: 8px; vertical-align: -1px; }

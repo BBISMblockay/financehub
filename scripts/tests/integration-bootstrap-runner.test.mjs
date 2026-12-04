@@ -23,7 +23,7 @@
 // recorded call, which is what the cancellation test asserts on.
 
 import assert from 'node:assert/strict';
-import { createRunner } from '../lib/integration-bootstrap-runner.mjs';
+import { createRunner, STAGE_PROBES } from '../lib/integration-bootstrap-runner.mjs';
 
 let count = 0;
 let failures = 0;
@@ -473,6 +473,92 @@ await test('ordinary failure cooldown uses real attempts minus deferrals', async
     } else assert.equal(patch.lease_until,null);
     assert.equal(patch.deferrals,undefined,'real failure does not become a deferral');
   }
+});
+
+// ── Live progress, and a stage that imported nothing ───────────────────────
+
+await test('a stage announces its place in the plan BEFORE it runs', async () => {
+  const db = fakeDb();
+  const envs = [];
+  const { runJob } = createRunner({
+    db,
+    runStage: async (_s, env) => { envs.push(env); return { ok: true }; },
+    log: silent,
+  });
+  await runJob(job());
+  const envSeen = envs[0];
+  const first = db.writes.find((w) => w.patch.progress?.stage === 'sales_history');
+  assert.ok(first, 'the page must be able to draw a bar before a provider has reported anything');
+  assert.equal(first.patch.progress.stage_index, 1);
+  assert.equal(first.patch.progress.stage_count, 2, 'Shopify has two stages');
+  assert.ok(first.patch.progress.started_at, 'elapsed time needs a start');
+  // And the child is told which job and attempt to report against, or it
+  // reports nothing at all -- which is what keeps the nightly unaffected.
+  assert.equal(envSeen.SILO_BOOTSTRAP_JOB_ID, 'job-1');
+  assert.equal(envSeen.SILO_BOOTSTRAP_ATTEMPT, '1');
+  assert.equal(envSeen.SILO_BOOTSTRAP_STAGE, 'sales_history');
+  assert.equal(envSeen.SILO_BOOTSTRAP_STAGE_INDEX, '1');
+  // Each stage reports as itself, so a bar cannot credit one stage's count to
+  // another.
+  assert.equal(envs[1].SILO_BOOTSTRAP_STAGE, 'storefront');
+  assert.equal(envs[1].SILO_BOOTSTRAP_STAGE_INDEX, '2');
+  // The stage's own env survives alongside it.
+  assert.equal(envSeen.SHOPIFY_ONLY_CONNECTION_ID, 'conn-1');
+});
+
+await test('the Shopify history probe reports the windows the store has actually committed', async () => {
+  const db = fakeDb({
+    connection: {
+      id: 'conn-1', is_active: true, sync_enabled: true, company_entity_id: 'co-1',
+      meta: { history_backfill: { windows_done: 7, windows_total: 25, orders_total: 48210 } },
+    },
+  });
+  const probe = STAGE_PROBES['shopify:sales_history'];
+  assert.ok(probe, 'the long stage must have a probe, or "stage 1 of 2" is all a two-hour import ever says');
+  const out = await probe(db, job());
+  assert.equal(out.done, 7);
+  assert.equal(out.total, 25);
+  assert.match(out.note, /48,210 orders/);
+  const read = db.reads.find((r) => r.table === 'shopify_connections');
+  // The company filter is the tenant boundary on every read of this path.
+  assert.deepEqual(read.filters.company_entity_id, ['co-1']);
+});
+
+await test('a store that has not planned its windows yet reports nothing rather than zero of zero', async () => {
+  const db = fakeDb({ connection: { id: 'conn-1', company_entity_id: 'co-1', meta: {} } });
+  assert.equal(await STAGE_PROBES['shopify:sales_history'](db, job()), null);
+});
+
+await test('a stage that found the provider unconfigured is SKIPPED with its reason, never done', async () => {
+  const db = fakeDb({
+    connection: {
+      id: 'conn-1', platform: 'amazon_ads', is_active: true, sync_enabled: true, company_entity_id: 'co-1',
+    },
+  });
+  const { runJob } = createRunner({
+    db,
+    // What scripts/ad-platforms-sync.mjs exit code 76 becomes: it ran, and
+    // imported nothing, because the server has no credentials for it. On
+    // 2026-12-04 this exited 0 and Amazon's first sync was recorded complete
+    // over an empty table.
+    runStage: async () => ({ ok: false, skipped: true, detail: 'nothing was imported — this provider is not configured on the server' }),
+    log: silent,
+  });
+  const res = await runJob(job({ integration: 'amazon_ads' }));
+  const last = db.writes.at(-1);
+  assert.equal(res.status, 'done', 'a missing credential is a configuration state, not five retries');
+  const stage = last.patch.stages.kpis;
+  assert.equal(stage.status, 'skipped');
+  assert.match(stage.detail, /not configured on the server/);
+  assert.equal(last.patch.last_error, null);
+});
+
+await test('a settled job stops claiming to be importing', async () => {
+  const db = fakeDb();
+  const { runJob } = createRunner({ db, runStage: async () => ({ ok: true }), log: silent });
+  await runJob(job());
+  const last = db.writes.at(-1);
+  assert.deepEqual(last.patch.progress, {}, 'a stale running line outliving its import reads as stuck');
 });
 
 console.log(`\n${count - failures}/${count} passed`);

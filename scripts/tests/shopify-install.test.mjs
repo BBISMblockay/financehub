@@ -14,7 +14,10 @@
  *   5. shopify-install-claim: sign-in required; malformed claims refused;
  *      peek lists only workspaces the person may connect, with what each
  *      would do; a claim for a workspace they do not administer never reaches
- *      the database; a good claim calls the RPC with the hash.
+ *      the database; a good claim calls the RPC with the hash; and `found`
+ *      creates a workspace for a merchant who has none, on the SHOPIFY rail,
+ *      refuses an unnamed one, passes the RPC's own refusal through, and
+ *      never connects a store the founding refused.
  *   6. The page helper reads #claim / #error and refuses a malformed claim.
  *   7. The deploy workflow keeps shopify-app-install public and the claim
  *      function JWT-verified.
@@ -41,7 +44,8 @@ const INTEG_OK = () => ({ ok: true }); // first-party caller; the gate's own ref
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
 const mutation = process.env.SHOPIFY_INSTALL_MUTATION || '';
-assert.ok(['', 'no-hmac', 'any-claimer', 'stale-ok', 'loose-consume', 'append-park'].includes(mutation), `Unknown mutation ${mutation}`);
+assert.ok(['', 'no-hmac', 'any-claimer', 'stale-ok', 'loose-consume', 'append-park', 'found-unnamed', 'found-ignores-refusal']
+  .includes(mutation), `Unknown mutation ${mutation}`);
 
 // Build each function in a temp dir so a mutation never touches the repo.
 const tmp = mkdtempSync(join(tmpdir(), 'shopify-install-'));
@@ -69,8 +73,11 @@ if (mutation === 'loose-consume') installEdits['handler.mjs'] = [[
 if (mutation === 'append-park') installEdits['handler.mjs'] = [
   ["db.from('shopify_pending_installs').upsert({", "db.from('shopify_pending_installs').insert({"],
   ["}, { onConflict: 'shop_domain' });", "});"]];
-const claimEdits = mutation === 'any-claimer'
-  ? { 'handler.mjs': [['if (!mayConnect({ profile, profileError, membership, membershipError, companyId: company })) {', 'if (false) {']] } : {};
+const claimEdits = {};
+if (mutation === 'any-claimer') claimEdits['handler.mjs'] = [['if (!mayConnect({ profile, profileError, membership, membershipError, companyId: company })) {', 'if (false) {']];
+if (mutation === 'found-unnamed') claimEdits['handler.mjs'] = [["if (!name) return json({ error: 'Name your workspace' }, 400);", '']];
+if (mutation === 'found-ignores-refusal') claimEdits['handler.mjs'] = [
+  ["if (foundErr) return json({ error: foundErr.message || 'Could not create the workspace' }, 400);", '']];
 const { createInstallHandler } = await import(stage('shopify-app-install', installEdits));
 const { createClaimHandler } = await import(stage('shopify-install-claim', claimEdits));
 const L = await import(pathToFileURL(join(tmp, 'shopify-app-install', 'shopify-install-lib.mjs')).href);
@@ -348,6 +355,117 @@ await test('claim: a good claim calls the RPC with the hash, never the token', a
   const [, name, args] = db.log.find((e) => e[0] === 'rpc');
   assert.equal(name, 'shopify_claim_pending_install');
   assert.deepEqual(args, { p_claim_hash: createHash('sha256').update(CLAIM).digest('hex'), p_company: coA, p_user: 'u1' });
+});
+
+// ── 5b. `found`: the App Store merchant who has no workspace at all ──────────
+// Before this action, peek returned an empty list and the page said "you are
+// not an admin of a SILO workspace" -- an App Store install could not become a
+// customer. The install claim is the authorization: it exists only because
+// this browser finished an OAuth install of this store.
+function foundDb({ foundErr = null, claimErr = null } = {}) {
+  const db = fakeDb({
+    shopify_pending_installs: [{ claim_hash: createHash('sha256').update(CLAIM).digest('hex'),
+      shop_domain: 'bat-nutz.myshopify.com', shop_name: 'Bat Nutz', shop_currency: 'CAD',
+      expires_at: new Date(Date.now() + 3_600_000).toISOString() }],
+    profiles: [{ id: 'u1', role: 'user', active_company_id: null, is_active: true }],
+    entity_memberships: [],
+    shopify_connections: [],
+  }, {
+    shopify_found_company_from_install: () => (foundErr
+      ? { data: null, error: { message: foundErr } }
+      : { data: { ok: true, entity_id: coA, company: 'Bat Nutz', billing_source: 'shopify' }, error: null }),
+    shopify_claim_pending_install: () => (claimErr
+      ? { data: null, error: { message: claimErr } }
+      : { data: [{ outcome: 'connected', connection_id: 'c1', shop_domain: 'bat-nutz.myshopify.com' }], error: null }),
+  });
+  db.users = { jwt1: { id: 'u1' } };
+  return db;
+}
+
+await test('found: a merchant with no workspace is never a dead end -- peek says so, found fixes it', async () => {
+  const db = foundDb();
+  const h = createClaimHandler({ checkMfa: MFA_OK, checkIntegration: INTEG_OK, admin: db });
+  const peek = await (await h(post({ action: 'peek', claim: CLAIM }))).json();
+  assert.deepEqual(peek.workspaces, [], 'this is the state the page used to dead-end on');
+  assert.equal(peek.shop_currency, 'CAD', 'the page defaults the currency from Shopify, not from a guess');
+
+  const res = await h(post({ action: 'found', claim: CLAIM, company: '  Bat Nutz  ', timezone: 'America/Los_Angeles', currency: 'usd' }));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.outcome, 'connected');
+  assert.equal(body.company_entity_id, coA);
+
+  const calls = db.log.filter((e) => e[0] === 'rpc').map((e) => [e[1], e[2]]);
+  const found = calls.find((c) => c[0] === 'shopify_found_company_from_install');
+  assert.ok(found, 'the founding RPC was not called');
+  assert.equal(found[1].p_claim_hash, createHash('sha256').update(CLAIM).digest('hex'),
+    'the claim token itself must never leave the browser');
+  assert.equal(found[1].p_company, 'Bat Nutz', 'the typed name is trimmed before it becomes a company');
+  assert.equal(found[1].p_user, 'u1', 'the workspace is founded for the signed-in person, not for a body field');
+  // Founding and connecting are two statements; the store is attached to the
+  // company that was just created, never to one named by the caller.
+  const claimed = calls.find((c) => c[0] === 'shopify_claim_pending_install');
+  assert.deepEqual(claimed[1], { p_claim_hash: found[1].p_claim_hash, p_company: coA, p_user: 'u1' });
+});
+
+await test('found: an unnamed or over-long workspace is refused before the database', async () => {
+  const db = foundDb();
+  const h = createClaimHandler({ checkMfa: MFA_OK, checkIntegration: INTEG_OK, admin: db });
+  for (const company of ['', '   ', 42, null, 'x'.repeat(121)]) {
+    const res = await h(post({ action: 'found', claim: CLAIM, company, timezone: 'America/Los_Angeles', currency: 'USD' }));
+    assert.equal(res.status, 400, `${JSON.stringify(company)} was accepted as a workspace name`);
+  }
+  assert.equal(db.log.some((e) => e[0] === 'rpc'), false, 'nothing reached the database');
+});
+
+await test("found: the RPC's own refusal is what the merchant reads, and nothing is connected", async () => {
+  const db = foundDb({ foundErr: 'SILO cannot anchor daily reporting to that timezone' });
+  const h = createClaimHandler({ checkMfa: MFA_OK, checkIntegration: INTEG_OK, admin: db });
+  const res = await h(post({ action: 'found', claim: CLAIM, company: 'Bat Nutz', timezone: 'Mars/Olympus', currency: 'USD' }));
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /anchor daily reporting/);
+  assert.equal(db.log.filter((e) => e[0] === 'rpc' && e[1] === 'shopify_claim_pending_install').length, 0,
+    'a store was connected to a workspace that was never created');
+});
+
+await test('found: a workspace that is created but not connected says so, and keeps the claim usable', async () => {
+  const db = foundDb({ claimErr: 'timeout' });
+  const h = createClaimHandler({ checkMfa: MFA_OK, checkIntegration: INTEG_OK, admin: db });
+  const res = await h(post({ action: 'found', claim: CLAIM, company: 'Bat Nutz', timezone: 'America/Los_Angeles', currency: 'USD' }));
+  // 200, not an error: the workspace exists and the person is in it. Telling
+  // them it failed would send them round to found a second one.
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.outcome, 'founded_not_connected');
+  assert.equal(body.company_entity_id, coA);
+  assert.match(body.error, /connect/i);
+});
+
+await test('found: the page names the workspace after the store, and the form exists to type it in', () => {
+  const ctx = { window: {}, URLSearchParams, encodeURIComponent };
+  vm.runInNewContext(read('v2/shopify-install.js'), ctx);
+  const P = ctx.window.SiloShopifyInstall;
+  assert.equal(P.defaultWorkspaceName('Bat Nutz', 'bat-nutz.myshopify.com'), 'Bat Nutz');
+  // No shop name from Shopify: the subdomain, opened out -- never the raw
+  // myshopify.com domain, which reads as a URL rather than a business.
+  assert.equal(P.defaultWorkspaceName('', 'bat-nutz.myshopify.com'), 'Bat Nutz');
+  assert.equal(P.defaultWorkspaceName(null, 'state_forty_eight.myshopify.com'), 'State Forty Eight');
+  assert.equal(P.defaultWorkspaceName(null, null), '');
+  const html = read('v2/shopify-install.html');
+  for (const id of ['siNew', 'siName', 'siTz', 'siCur', 'siCreate']) {
+    assert.ok(html.includes(`id="${id}"`), `the founding form has no ${id}`);
+  }
+  // Every flex container the page hides with .hidden needs its own [hidden]
+  // rule, or the class's display wins over the browser's built-in one and the
+  // form, the workspace list and the Connect button all stay on screen under
+  // "your store is connected" (beacon.css says so at its own [hidden] rules).
+  for (const sel of ['.si-list[hidden]', '.si-actions[hidden]', '.si-new[hidden]']) {
+    assert.ok(html.includes(sel), `${sel} has no display:none rule, so hiding it does nothing`);
+  }
+  const js = read('v2/shopify-install.js');
+  assert.match(js, /action: 'found'/, 'the page never calls the found action');
+  assert.ok(!/not an admin of a SILO workspace/.test(js) || /openFounding/.test(js),
+    'the page still dead-ends instead of offering to create a workspace');
 });
 
 // ── 6. page helper ───────────────────────────────────────────────────────────

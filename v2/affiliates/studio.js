@@ -7,8 +7,8 @@ import {
   formatMoney, minorUnits, parseMajorToMinor, describeCommission, basisLabel, BASIS_LABELS, validateProgram, slugify,
   toCsv, IMPORT_TEMPLATE, fillTemplate, outreachTemplate, templateRow, prospectEditRow, asWebUrl, liveCodeCount, affiliatePhotoUrl, OUTREACH_HEADER, outreachRows, sha256Hex, PAYOUT_HEADER, payoutRows,
   linkUrl, affiliateLink, storeLinkFor, applyUrl, stageLabels, safeHref, SEARCH_COUNTRIES, SEARCH_LANGUAGES, countryName, languageName, friendlySearchError,
-  parseCsv, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
-  dayShift, dayDiff, ovWindow, ovOtherCurrencyOrders, ovLedgerTotal, ovWeekly, ovUnpaid,
+  parseCsv, parseRepImport, REP_IMPORT_TEMPLATE, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
+  dayShift, dayDiff, lastFriday, nextFriday, ovWindow, ovOtherCurrencyOrders, ovLedgerTotal, ovWeekly, ovUnpaid,
   pagedCollect, OV_PAGE_SIZE,
   ovWeeklySellers, ovPerAffiliate, ovReachOut, ovMessage, OV_REASONS, OV_EARNING_BASES, displayImage, suggestCode, seedView,
   customerQuerySpec, customerConsentView, CUSTOMER_CONSENTS, CUSTOMER_PAGE_SIZE, CUSTOMER_SORTS,
@@ -313,6 +313,78 @@ async function makeInShopify(ids) {
   const out = await invoke('affiliate-invite', { action: 'create_shopify_codes', code_ids: ids });
   return shopifyCodesMessage(out?.results || []);
 }
+// A schedule is written into SHOPIFY the moment it is saved, moved or
+// cancelled (Blake 2026-12-03: "what if the code wasn't working when
+// scheduled for that day"). A discount is live or not by its dates, so SILO
+// sets the dates and the store turns the code off, or back on, at midnight on
+// the day by itself -- exactly, with no run to be late.
+//
+// Best effort on purpose: the days are already saved in SILO and the
+// two-hourly run still applies them, so a store that will not answer costs
+// sharpness, never the schedule. That is said plainly rather than hidden.
+async function armSchedules(ids) {
+  ids = (ids || []).filter(Boolean);
+  if (!ids.length) return { why: '', failed: [] };
+  let results = [];
+  try {
+    for (const part of chunk(ids, 25)) results = results.concat((await invoke('affiliate-invite', { action: 'arm_shopify_code_schedules', affiliate_ids: part }))?.results || []);
+  } catch (e) { return { why: e.message, failed: ids }; }
+  // 'manual' is a code the brand made itself: theirs to date, nothing owed.
+  // 'ended', 'not_yours' and 'not_found' are affiliates with nothing to arm.
+  const failed = [];
+  let why = '';
+  const add = (id, reason) => { if (!failed.includes(id)) failed.push(id); why = why || reason; };
+  for (const r of results) {
+    if (r.status === 'codes_unread') { add(r.affiliate_id, r.reason || r.status); continue; }
+    for (const c of (r.codes || [])) if (!['armed', 'paused', 'manual'].includes(c.status)) add(r.affiliate_id, c.reason || c.status);
+  }
+  // An affiliate the function never answered for is not assumed done.
+  const answered = new Set(results.map((r) => r.affiliate_id));
+  for (const id of ids) if (!answered.has(id)) add(id, 'no answer from Shopify for one of them');
+  return { why, failed };
+}
+
+/**
+ * The days are saved, then written into Shopify. When that write fails, what
+ * happens next depends on what the store was already holding (review cycle 1
+ * of #1483):
+ *
+ * - Nothing armed before, new days saved: the store holds nothing wrong and
+ *   the two-hourly run applies the days on the day. Keep the save.
+ * - Something armed before, and this cancels or MOVES it: the store still
+ *   holds the old cutoff, and the run only ever visits affiliates with a date
+ *   set -- so a cancellation it could not write is a code that still dies on
+ *   a day nobody can see any more. The days go back exactly as they were, so
+ *   SILO and the store agree again, and this is reported as NOT done.
+ */
+async function saveSchedule(ids, patch, prev) {
+  await updateRows('affiliates', { ...patch, changed_by: me.id }, { id: ids });
+  const { why, failed } = await armSchedules(ids);
+  if (!failed.length) return '';
+  const back = prev.filter((x) => failed.includes(x.id) && (x.pause_on || x.resume_on));
+  if (!back.length) return `Shopify was not told the dates (${why}), so the two-hourly run applies the day instead.`;
+  const groups = new Map();
+  for (const x of back) {
+    const k = `${x.pause_on}|${x.resume_on}`;
+    if (!groups.has(k)) groups.set(k, { pause_on: x.pause_on, resume_on: x.resume_on, ids: [] });
+    groups.get(k).ids.push(x.id);
+  }
+  try {
+    for (const g of groups.values()) await updateRows('affiliates', { pause_on: g.pause_on, resume_on: g.resume_on, changed_by: me.id }, { id: g.ids });
+  } catch (e) {
+    return `Shopify would not take the change (${why}), and SILO could not put the old schedule back either (${e.message}). Check the schedule.`;
+  }
+  // The days are back; now the STORE has to agree with them again. Arming a
+  // selection is one call per affiliate and one write per code, so part of it
+  // can have succeeded before another part was refused -- a code whose cutoff
+  // really was removed must not be left disagreeing with the day SILO has just
+  // gone back to (review cycle 2 of #1483).
+  const again = await armSchedules(back.map((x) => x.id));
+  if (again.failed.length) {
+    return `Shopify would not take the change (${why}), and the old days could not be written back to the store either (${again.why}). SILO still holds them, so the two-hourly run applies the day. Try again.`;
+  }
+  return `Shopify would not take the change (${why}), so ${back.length === 1 ? 'that schedule is' : `${num(back.length)} schedules are`} still exactly as before. Try again.`;
+}
 // Pausing an affiliate switches their code off at checkout too, and resuming
 // puts it back with the window SILO holds (Blake 2026-12-02: "would need bulk
 // pausing for affiliate codes"). Reported, never hidden: a code the store
@@ -358,10 +430,19 @@ async function affiliateCodesFollow(ids, s) {
   return `${who} active. ${back} ${waiting.length ? await makeInShopify(waiting) : ''}`.replace(/\s+/g, ' ').trim();
 }
 function shopifyCodesMessage(results) {
+  // A 'filled' result is one STORE of an already live code catching up -- a
+  // store that refused before, or one the brand ticked since. Counted on its
+  // own line, so "live in Shopify" stays a count of codes.
+  const fills = (results || []).filter((r) => r.filled);
+  results = (results || []).filter((r) => !r.filled);
   const n = (k) => results.filter((r) => k.includes(r.status)).length;
   const made = n(['created', 'adopted']);
   const parts = [];
   if (made) parts.push(`${num(made)} code(s) live in Shopify.`);
+  // Live, but not in every store the program sells through. Said plainly:
+  // the rest are retried, and the code's row names the store.
+  const partial = results.find((r) => r.status === 'partial');
+  if (partial) parts.push(`${num(n(['partial']))} live in some of this program's stores: ${partial.reason}.`);
   const scope = results.find((r) => r.status === 'needs_scope');
   if (scope) parts.push(`${num(n(['needs_scope']))} waiting: ${scope.reason || 'reconnect Shopify in Integrations so SILO can make codes'}.`);
   const nostore = results.find((r) => r.status === 'no_store');
@@ -372,7 +453,60 @@ function shopifyCodesMessage(results) {
   if (noprod) parts.push(`${num(n(['no_product']))} waiting: ${noprod.reason}.`);
   const failed = results.filter((r) => r.status === 'failed');
   if (failed.length) parts.push(`${num(failed.length)} not made: ${failed[0].reason || 'Shopify said no'}.`);
+  const fillOk = fills.filter((f) => ['created', 'adopted'].includes(f.status)).length;
+  if (fillOk) parts.push(`${num(fillOk)} code(s) added to another store.`);
+  const fillBad = fills.find((f) => !['created', 'adopted'].includes(f.status));
+  if (fillBad) parts.push(`${esc(fillBad.code || 'One code')} is still not in ${esc(storeName(fillBad.shop || ''))}: ${fillBad.reason || fillBad.status}.`);
   return parts.join(' ') || 'Nothing was waiting.';
+}
+
+// ── A code across the program's stores (20261204010000) ───────────────────
+// A program can sell through several Shopify stores -- a brand's online store
+// and its retail stores, each its own Shopify with its own POS -- and a
+// discount belongs to ONE store. So an affiliate's code is a discount in each
+// of them, and "live" means live in all of them.
+
+/** The stores a program sells through: its ticked list, else its one store. */
+function programStores(programId) {
+  const p = (S.programs || []).find((x) => x.id === programId) || prog();
+  const picked = Array.isArray(p?.shop_domains) ? p.shop_domains.filter(Boolean) : [];
+  if (picked.length) return [...new Set(picked.map((d) => String(d).toLowerCase()))];
+  const st = Array.isArray(S.d?.stores) ? S.d.stores : [];
+  return st.length === 1 ? [String(st[0]).toLowerCase()] : [];
+}
+
+/**
+ * Where one code stands store by store. A code made before the per-store
+ * records existed has its id on the code itself, and back then SILO only made
+ * a code when the program had exactly ONE store -- so that is read as being
+ * in that store, not as missing from it.
+ */
+function codeStores(c) {
+  const want = programStores(c.program_id);
+  // Not read at all (the all-programs view, or before the migration): nothing
+  // is claimed about the stores, rather than "missing from every one of them".
+  if (!Array.isArray(S.d?.codeShops)) return { want: [], byShop: {}, of: 0, missing: [], n: 0, paused: [] };
+  const rows = S.d.codeShops.filter((x) => x.code_id === c.id);
+  const byShop = Object.fromEntries(rows.map((r) => [String(r.shop_domain || '').toLowerCase(), r]));
+  const legacy = want.length <= 1 && !rows.length && Boolean(c.shopify_discount_id);
+  const missing = legacy ? [] : want.filter((d) => !byShop[d]?.shopify_discount_id);
+  return { want, byShop, of: want.length, missing, n: want.length - missing.length,
+    paused: want.filter((d) => byShop[d]?.shopify_paused_at) };
+}
+
+/** "in 3 stores", or which store is still owed the code, with the retry. */
+function codeStoreLine(c) {
+  const s = codeStores(c);
+  if (s.of < 2 || c.status !== 'active') return '';
+  if (!s.missing.length) return `<span class="af-sub">in ${num(s.of)} stores</span>`;
+  const why = s.missing.map((d) => { const r = s.byShop[d]; return `${storeName(d)}${r?.shopify_create_error ? `: ${r.shopify_create_error}` : ''}`; }).join('; ');
+  return `${pill(`in ${num(s.n)} of ${num(s.of)} stores`, 'warn')}<span class="af-muted">${esc(why)}</span>${MANAGE ? btn('Add to the rest', 'code-make', { id: c.id }, 'surface') : ''}`;
+}
+
+/** A short "· 1 of 2 stores" for a code pill, or nothing to say. */
+function codeStoreTag(c) {
+  const s = codeStores(c);
+  return s.of > 1 && s.missing.length ? ` · ${s.n} of ${s.of} stores` : '';
 }
 
 // A preview link: 32 random bytes, URL-safe, the shape the portal accepts.
@@ -393,7 +527,7 @@ async function invoke(fn, body) {
 }
 // Prospects SILO emails an onboarding invite (affiliate-invite INVITE_SOURCES):
 // added by hand, or applied. A creator a search found is sent a link by a person.
-const INVITE_SOURCES = new Set(['manual', 'applied']);
+const INVITE_SOURCES = new Set(['manual', 'applied', 'imported']);
 // Email the signup invite. When it did not go out, the link is shown to send by hand.
 // `where` is the element beside the button that asked, so the link shows on the visible tab.
 const notEmailedCard = (rows) => card('Invite not emailed: send this link', rows.map((x) => `<p>${x.name ? `<strong>${esc(x.name)}</strong>: ` : ''}${esc(x.out.reason || x.out.email || 'not sent')}. Valid until ${fmtTime(x.out.expires_at)}.</p><div class="bcn-field af-mono af-copy">${esc(x.out.signup_url || '')}</div>`).join(''));
@@ -435,7 +569,7 @@ async function bulkProspects(ids, s) {
   S.sel.clear();
   if (unsent.length) S.flash = { el: 'signupOut', html: notEmailedCard(unsent) };
   const word = { approved: 'Approved', rejected: 'Rejected', suppressed: 'Added to do-not-contact:' }[s];
-  return `${word} ${num(done)}.${invited ? ` ${num(invited)} invite(s) emailed.` : ''}${unsent.length ? ` ${num(unsent.length)} invite(s) not emailed: links below.` : ''}${drafted ? ` ${num(drafted)} message(s) drafted.` : ''}${skipped ? ` ${num(skipped)} skipped (already ${s === 'approved' ? 'approved or further' : 'past that step'}).` : ''}${failed ? ` ${num(failed)} could not be finished.` : ''}`;
+  return `${word} ${num(done)}.${invited ? ` ${num(invited)} invite(s) emailed.` : ''}${unsent.length ? ` ${num(unsent.length)} invite(s) not emailed: links below.` : ''}${drafted ? ` ${num(drafted)} message(s) queued to send.` : ''}${skipped ? ` ${num(skipped)} skipped (already ${s === 'approved' ? 'approved or further' : 'past that step'}).` : ''}${failed ? ` ${num(failed)} could not be finished.` : ''}`;
 }
 // Adds a person to another program: their own row there, with who they are
 // and the evidence but none of the first program's decisions. Returns that
@@ -465,6 +599,82 @@ async function assignToProgram(id, programId, status = 'approved') {
     return made.id;
   }
 }
+// The program an import is for: the dialog's picker when there is more than
+// one, otherwise the program in view.
+function impProgram() {
+  const picked = $('impProg')?.value;
+  const id = picked || S.imp?.program || S.programId;
+  if (!id) throw new Error('Pick a program first.');
+  return id;
+}
+// The import grid lives in the DOM while it is being typed into, so that a
+// keystroke never re-renders the dialog under the person's cursor. Every
+// action that DOES re-render reads it back into state first.
+const IMP_BLANK = () => ({ code: '', name: '', email: '', pct: '' });
+function impReadGrid() {
+  if (!S.imp) return [];
+  const rows = (S.imp.grid || []).map((row, i) => ({
+    code: ($(`impCode${i}`)?.value ?? row.code ?? '').trim().toUpperCase(),
+    name: ($(`impName${i}`)?.value ?? row.name ?? '').trim(),
+    email: ($(`impEmail${i}`)?.value ?? row.email ?? '').trim(),
+    pct: ($(`impPct${i}`)?.value ?? row.pct ?? '').trim(),
+    found: row.found || null,
+  }));
+  S.imp = { ...S.imp, grid: rows, program: $('impProg')?.value || S.imp.program };
+  return rows;
+}
+const impFilled = (r) => !!(r && (r.code || r.name || r.email || r.pct));
+// The rows a commit sends: the ones the person just approved, as THEY were
+// read, so the server re-decides from the same list rather than trusting a
+// plan the browser could have edited.
+const impRowsFor = (rows) => rows.map((r) => ({
+  name: r.name, email: r.email, code: r.code, commission_percent: r.commission_percent,
+  platform: r.platform, handle: r.handle, profile_url: r.profile_url, note: r.note,
+}));
+// One import, in batches the server will take. Earlier batches have already
+// happened, so a batch that fails keeps every row above it and says where it
+// stopped -- never a list that reports nothing about the half that landed.
+async function impSend(mode, program, rows) {
+  const out = { rows: [], store: null, startsOn: null, error: null };
+  const batches = chunk(rows, IMP_BATCH);
+  for (const batch of batches) {
+    if (batches.length > 1) {
+      setStatus(`${mode === 'commit' ? 'Importing' : 'Checking'} ${num(out.rows.length + 1)}-${num(out.rows.length + batch.length)} of ${num(rows.length)}...`, 'info');
+    }
+    let res;
+    try {
+      res = await invoke('affiliate-invite', { action: 'import_reps', mode, program_id: program, rows: batch });
+    } catch (e) {
+      if (!out.rows.length) throw e;
+      const at = out.rows.length + 1;
+      out.error = `${friendly(e)} Stopped at rep ${num(at)} of ${num(rows.length)}; everything above it is ${mode === 'commit' ? 'imported' : 'checked'}.`;
+      for (const r of rows.slice(out.rows.length)) {
+        out.rows.push({ ...r, plan: 'skip', wrote: 'nothing', reason: 'not reached: the import stopped above this row' });
+      }
+      break;
+    }
+    out.rows.push(...(res.rows || []));
+    out.store = out.store || res.store || null;
+    out.startsOn = out.startsOn || res.starts_on || null;
+  }
+  return out;
+}
+// What each code in the preview has already taken in this store. Read-only
+// history (20261203030000): it is shown so a brand can see what it is not
+// paying for, and a failure to read it leaves the column empty.
+async function impHistory() {
+  const codes = [...new Set((S.imp?.rows || []).map((r) => r.code).filter(Boolean))];
+  if (!codes.length) return;
+  try {
+    const { data, error } = await db.rpc('affiliate_code_order_history', { p_codes: codes });
+    if (error) throw error;
+    const hist = {};
+    for (const row of data || []) hist[row.code] = { orders: Number(row.orders) || 0, last: row.last_order_at, first: row.first_order_at };
+    if (S.imp) { S.imp = { ...S.imp, hist }; render(); }
+  } catch (e) {
+    console.warn('[studio] code history', e?.message || e);
+  }
+}
 function download(name, text, type = 'text/csv') {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
@@ -477,7 +687,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'approve', profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { moneyMore: false, ppConnect: false, programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'send', sendFilter: 'all', justSent: {}, commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -552,6 +762,11 @@ async function loadProgramData() {
     drafts: by('affiliate_outreach_drafts').order('created_at', { ascending: false }).limit(cap),
     batches: by('affiliate_outreach_batches').order('created_at', { ascending: false }).limit(50),
     codes: by('affiliate_codes').order('starts_on', { ascending: false }),
+    // Each code's Shopify store rows (20261204010000): a program can sell
+    // through several stores, and a discount belongs to one store. Fail-soft
+    // like seeding -- before the migration there is no table, and every code
+    // then reads as the one store it has always been in.
+    codeShops: by('affiliate_code_shops'),
     links: by('affiliate_links').order('starts_on', { ascending: false }),
     attributions: by('affiliate_attributions').order('order_day', { ascending: false }).limit(300),
     performance: by('affiliate_performance_v'),
@@ -574,8 +789,15 @@ async function loadProgramData() {
     payConn: db.from('affiliate_payout_connection_status_v').select('*').eq('provider', 'paypal').maybeSingle(),
     payAccounts: db.from('affiliate_payout_accounts').select('affiliate_id, payout_email, provider')
       .eq('company_entity_id', CO).eq('provider', 'paypal'),
+    // The Friday auto-pay log (20261203080000). Fail-soft: before the
+    // migration there is no table, and Money simply has no auto-pay card.
+    autopayRuns: by('affiliate_autopay_runs').order('ran_for_date', { ascending: false }).limit(60),
     sends: db.from('affiliate_payout_sends')
-      .select('id, payout_id, attempt, state, provider_status, provider_batch_id, provider_item_id, error_code, error_message, environment, created_at')
+      // fee_cents, sent_at and settled_at are what let Money say a payment
+      // LANDED and what it cost, rather than only that it was sent, and
+      // sent_at is how an unclaimed payment approaching PayPal's 30-day
+      // return is spotted before it comes back.
+      .select('id, payout_id, attempt, state, provider_status, provider_batch_id, provider_item_id, error_code, error_message, environment, fee_cents, sent_at, settled_at, created_at')
       .eq('company_entity_id', CO)
       // Newest first, and `attempt` breaks a tie: two attempts stamped in the
       // same instant must not leave the row describing the older one.
@@ -596,6 +818,12 @@ async function loadProgramData() {
     d[keys[i]] = r.data ?? (keys[i] === 'health' ? null : []);
     if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }
     if (r.error && keys[i] === 'content') { d.content = null; return; }
+    // Before 20261204010000 there is no per-store table: no rows is the right
+    // answer, and a code reads as being in its program's one store.
+    if (r.error && keys[i] === 'codeShops') { d.codeShops = []; return; }
+    // Before 20261203080000 there is no auto-pay log. An empty list is the
+    // right answer then, and Money leaves the card out.
+    if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
     if (r.error) failed.push(`${keys[i]}: ${r.error.message}`);
   });
   // Could not read the whole list: nobody is offered to another program
@@ -909,8 +1137,8 @@ const empty = (t, go = '') => `<div class="bcn-empty">${esc(t)}${go ? `<div clas
 // need to be searchable"; he chose filter-in-place plus jump links). Every
 // list the page draws goes through table / itemList / queue / shareList, and
 // each keeps only the rows whose visible text holds every word typed.
-// Button and menu labels are not part of a row's text, so "short" never
-// matches a Shortlist button.
+// Button and menu labels are not part of a row's text, so "reach" never
+// matches a Reach out button.
 const findWords = () => String(S.find || '').toLowerCase().split(/\s+/).filter(Boolean);
 const plainText = (html) => String(html || '')
   .replace(/<(button|select)\b[\s\S]*?<\/\1>/gi, ' ')
@@ -969,11 +1197,14 @@ function queue(k, rows, renderRow, actions, emptyText, opts = {}) {
 // The same queue as a dense table: one row per line, the ticks in the first
 // column and Select all in its header (audit finding 7, 2026-11-25). The
 // selection bookkeeping is `queue`'s, so the bulk actions are unchanged.
-function queueTable(k, rows, cols, actions, emptyText) {
+// `canPick` is for a list where only some rows can be acted on together: a
+// row it refuses is shown without a tick and is not in the selection at all,
+// so Select all and the bulk button can never reach it.
+function queueTable(k, rows, cols, actions, emptyText, canPick = null) {
   const sel = qsel(k);
   const txt = (r) => plainText(cols.map((c) => c.f(r)).join(' '));
   if (findWords().length) rows = rows.filter((r) => textHits(txt(r)));
-  const ids = rows.map((r) => r.id); QROWS[k] = ids;
+  const ids = rows.filter((r) => !canPick || canPick(r)).map((r) => r.id); QROWS[k] = ids;
   for (const id of [...sel]) if (!ids.includes(id)) sel.delete(id);
   if (!rows.length) return findEmpty(emptyText);
   const can = actions.length > 0;
@@ -984,7 +1215,7 @@ function queueTable(k, rows, cols, actions, emptyText) {
     : '';
   const pickCol = can ? [{
     hHtml: `<input type="checkbox" class="af-pick" data-act="q-all" data-q="${k}"${all ? ' checked' : ''} aria-label="Select all ${num(rows.length)}" />`,
-    f: (r) => `<input type="checkbox" class="af-pick af-q-pick" data-act="q-pick" data-q="${k}" data-id="${esc(r.id)}" aria-label="Select"${sel.has(r.id) ? ' checked' : ''} />`,
+    f: (r) => (canPick && !canPick(r) ? '' : `<input type="checkbox" class="af-pick af-q-pick" data-act="q-pick" data-q="${k}" data-id="${esc(r.id)}" aria-label="Select"${sel.has(r.id) ? ' checked' : ''} />`),
   }] : [];
   return `${bar}${table([...pickCol, ...cols], rows, emptyText)}`;
 }
@@ -1069,10 +1300,10 @@ const pill = (t, kind = '') => `<span class="bcn-pill${kind ? ` bcn-pill--${kind
 const info = (text) => `<span class="af-info" tabindex="0" role="note" title="${esc(text)}" aria-label="${esc(text)}">i</span>`;
 const STATUS_TONE = { applied: 'accent', active: 'pos', approved: 'pos', signed_up: 'pos', marked_paid: 'pos', sent: 'accent', exported: 'accent', invited: 'accent', qualified: 'accent', under_review: 'accent', rejected: 'neg', suppressed: 'neg', terminated: 'neg', void: 'neg', bounced: 'neg', declined: 'neg' };
 const statusPill = (s) => pill(s, STATUS_TONE[s] || '');
-// A creator SILO found is not an approved anything yet: shortlisting them
-// only lines them up for a message (Blake 2026-11-20). The stored status is
-// unchanged; this is what it is called on screen.
-const PROSPECT_LABEL = { new: 'to review', qualified: 'to review', approved: 'shortlisted', rejected: 'not a fit', invited: 'invited', signed_up: 'signed up', suppressed: 'do not contact' };
+// Three words a person has to hold: found, reaching out, joined (Blake
+// 2026-12-02). The stored status is unchanged and the full ladder is still on
+// Records; this is only what each one is called on screen.
+const PROSPECT_LABEL = { new: 'found', qualified: 'found', approved: 'reaching out', rejected: 'not a fit', invited: 'reaching out', signed_up: 'joined', suppressed: 'do not contact' };
 const prospectPill = (s) => pill(PROSPECT_LABEL[s] || s, STATUS_TONE[s] || '');
 // Already bought from this company. The badge is the whole feature: no queue,
 // no hold on an outreach draft (Blake 2026-11-23).
@@ -1177,6 +1408,9 @@ function renderWorkflowTabCounts() {
   // Company scope (People) has no one program; its counts are every program's.
   const p = d?.company ? null : prog();
   if ((!p && !d?.company) || !h) return;
+  // One list now, so one badge: everything still waiting on a send. A batch
+  // an AI claimed is not waiting on anybody, but health counts it as exported
+  // either way -- it is the same number the list shows.
   const msgN = Number(h.outreach_approved || 0) + Number(h.outreach_exported || 0) + d.drafts.filter((x) => x.state === 'draft').length;
   const payN = (d.balances || []).filter((b) => (!p || b.currency === p.currency) && Number(b.unclaimed_cents) > 0).length;
   const onboardN = Number(h.codes_never_seen || 0) + d.codes.filter((c) => c.status === 'pending').length;
@@ -1260,7 +1494,17 @@ function renderFindHits() {
 
 function renderProgramPick(company) {
   const el = $('progPick'); if (!el) return;
-  const list = S.programs;
+  // A closed program is not a place to work, so it is not offered here. The
+  // <select> on the header has always put closed ones under their own
+  // optgroup; this picker showed every program flat, so a workspace whose
+  // first program by created_at was closed saw it sitting at the front of
+  // the row -- and a workspace with one live program and one retired one got
+  // a chooser it had no use for. The one exception is a closed program
+  // somebody opened ON PURPOSE (the header, or ?program=): it stays listed
+  // while it is the current one, or the row would not say where they are.
+  const open = openPrograms();
+  const current = S.programs.find((y) => y.id === S.programId) || null;
+  const list = current && current.status === 'closed' ? open.concat([current]) : open;
   el.hidden = company || list.length < 2 || S.creating;
   if (el.hidden) { el.innerHTML = ''; return; }
   const opts = list;
@@ -1689,14 +1933,14 @@ function custBulkBar(c, tier) {
     : `${tier === 'shortlisted' ? custAddButtons('add') : custAddButtons()}${custReview ? btn('Not a fit', 'cust-review', { s: 'not_fit' }) : ''}${btn('Not them', 'cust-bulk-notthem', {}, 'surface', { title: 'The account found is somebody else. They are not searched again.' })}${btn('Do not contact', 'cust-dnc', {}, 'surface', { confirm: true })}`;
   return `<div class="af-row af-bulk"><span class="af-mono">${num(n)} selected</span>${acts}${btn('Clear', 'cust-select-none')}</div>`;
 }
-// Shortlist puts the ticked finds into a program's outreach (a prospect row
-// and a drafted message), as Shortlist does on Discovery. With several open
-// programs it is Shortlist into the first and Add to each of the others.
-// `mode` 'add' (on Shortlisted) offers only the Add to buttons.
+// Reach out puts the ticked finds into a program's outreach (a prospect row
+// and a message, written and queued to send), the same as Reach out does on
+// Discovery. With several open programs it is Reach out into the first and
+// Add to each of the others. `mode` 'add' offers only the Add to buttons.
 function custAddButtons(mode = '') {
   const list = openPrograms();
   if (!list.length) return '';
-  const first = mode === 'add' ? [] : [btn('Shortlist', 'cust-add', { pg: list[0].id }, 'primary', { title: `Adds them to ${list[0].name} and drafts their message` })];
+  const first = mode === 'add' ? [] : [btn('Reach out', 'cust-add', { pg: list[0].id }, 'primary', { title: `Adds them to ${list[0].name}, writes their message and queues it to send` })];
   const rest = (mode === 'add' ? list : list.slice(1)).map((y) => btn(`Add to ${y.name}`, 'cust-add', { pg: y.id }));
   return [...first, ...(list.length > 1 || mode === 'add' ? rest : [])].join('');
 }
@@ -1730,7 +1974,7 @@ function huntBody({ c, spec, filters, running, socialCell, consentCell, pickable
     : '';
   const counts = c.hunt?.counts || {};
   const tierList = [['top', `Likely · ${bar}+`, counts.top], ['check', `Check · ${bar}+`, counts.check], ['more', 'Under the bar', counts.more]];
-  if (custReview) tierList.push(['shortlisted', 'Shortlisted', counts.shortlisted], ['archive', 'Archive', counts.archive]);
+  if (custReview) tierList.push(['shortlisted', 'Reaching out', counts.shortlisted], ['archive', 'Archive', counts.archive]);
   const tiers = subtabs('Finds', tierList, 'cust-hunt-tier', c.huntTier);
   // Sort by a column header, as on Discovery: numbers biggest first, words A to Z.
   const SORT = {
@@ -1764,7 +2008,7 @@ function huntBody({ c, spec, filters, running, socialCell, consentCell, pickable
   ], shown, c.loading ? 'Loading…' : (c.huntTier === 'top'
     ? (running ? 'Nobody over the bar yet. Finds appear here as they come back.' : 'Nobody over the bar yet. Press Find to check more customers.')
     : c.huntTier === 'archive' ? 'Nothing archived. Not a fit, Not them and Do not contact land here.'
-      : c.huntTier === 'shortlisted' ? 'Nobody shortlisted yet. Tick finds and press Shortlist.' : 'Nobody here yet.'), { act: 'cust-hsort', k: hs?.k || '', dir: hs?.dir || -1 });
+      : c.huntTier === 'shortlisted' ? 'Nobody yet. Tick finds and press Reach out.' : 'Nobody here yet.'), { act: 'cust-hsort', k: hs?.k || '', dir: hs?.dir || -1 });
   const bulk = custBulkBar(c, c.huntTier);
   const more = c.total != null && (counts[c.huntTier] ?? counts.top) > c.total
     ? `<p class="af-muted">Showing the top ${num(c.total)}.</p>` : '';
@@ -2068,6 +2312,47 @@ function dialogSpec() {
     const x = (d.content || []).find((y) => y.id === S.contentOpen);
     if (x) return { key: `post:${x.id}:${x.state}:${x.offer_state || ''}:${x.offer_cents || ''}:${x.stats_at || ''}`, title: 'Post', body: contentOpenBody(x) };
   }
+  // Importing reps a brand already runs, with the codes they already use.
+  // Keyed by the step and by the SHAPE of the grid (gridSeq counts a row
+  // added, dropped or filled from a paste), so typing in a cell never redraws
+  // the grid from under the person, and adding a row always does.
+  if (S.imp) {
+    const title = S.imp.step === 'preview' ? 'Check the import' : S.imp.step === 'done' ? 'Imported' : 'Import reps';
+    const key = `imp:${S.imp.step}:${S.imp.seq || 0}:${S.imp.gridSeq || 0}:${(S.imp.grid || []).length}:${Object.keys(S.imp.hist || {}).length}`;
+    return { key, title, body: repImportBody() };
+  }
+  // Scheduling a pause and a resume, for one person or for everyone ticked.
+  if (S.affSched?.ids?.length) {
+    const rows = S.affSched.ids.map((id) => d.affById[id]).filter(Boolean);
+    const title = rows.length === 1 ? `Schedule for ${rows[0].display_name}` : `Schedule for ${num(rows.length)} affiliates`;
+    return { key: `sched:${S.affSched.ids.join(',')}`, title, body: affSchedBody(S.affSched.ids) };
+  }
+  // Money's payout account: the form that connects it, and the handful of
+  // controls that go with it. Neither belongs on the page itself -- one is
+  // typed once in a company's life, the others are asked for by name.
+  if (S.ppConnect) {
+    return { key: 'ppconnect', title: 'Connect PayPal', body: payAcctConnectBody() };
+  }
+  // Why an order did not count. The key carries the answer's shape, so the
+  // dialog redraws when the lookup comes back and holds still while it is
+  // being typed into.
+  if (S.orderLookup) {
+    const L = S.lookup;
+    return { key: `olq:${L?.q || ''}:${L?.loading ? 'l' : ''}:${L?.error ? 'e' : ''}:${L?.attr ? 'a' : ''}:${L?.order ? 'o' : ''}:${L?.lines?.length || 0}`,
+      title: 'Look up an order', body: orderLookupHtml() };
+  }
+  if (S.moneyMore) {
+    const items = payAcctMenu();
+    return { key: `moneymore:${items.length}`, title: 'Payout account',
+      body: `<div class="af-actions" style="flex-direction:column;align-items:stretch;">${items.join('')}</div>${dlgFoot(btn('Close', 'dialog-close'))}` };
+  }
+  // Outreach's ··· : the two views nobody opens weekly, and the CSV.
+  if (S.commsMore) {
+    const items = (S.commsSecondary || []).map(([k, label]) => btn(label, 'comms-tab', { k })).join('');
+    return { key: `commsmore:${(S.commsSecondary || []).map(([k]) => k).join(',')}`, title: 'Outreach',
+      body: `<div class="af-actions" style="flex-direction:column;align-items:stretch;">${items}${
+        btn('Export everything waiting as CSV', 'outreach-export', {}, 'surface', { confirm: true })}</div>${dlgFoot(btn('Close', 'dialog-close'))}` };
+  }
   const a = S.affTool ? d.affById[S.affTool.id] : null;
   if (a) {
     const k = S.affTool.k;
@@ -2080,7 +2365,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.orderLookup = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -2243,13 +2528,18 @@ function todoItems() {
   const toReview = Math.max(0, Number(h.prospects_new || 0) - appliedWaiting);
   add(appliedWaiting, `${esc(plural(appliedWaiting, 'application'))} waiting.`, 'outreach');
   add(toReview, `${esc(plural(toReview, 'creator'))} to look at.`, 'prospects');
-  const drafts = d.drafts.filter((x) => x.state === 'draft').length;
-  add(drafts, `${esc(plural(drafts, 'message'))} to approve.`, 'outreach', MANAGE ? btn(`Approve all ${num(drafts)}`, 'q-msgs', {}, 'primary') : '');
+  // Messages waiting on a send, in one row rather than four. Approving is no
+  // longer a step of its own, so a draft that is still a draft is one the
+  // database refused to queue -- it is named separately, because that one
+  // does need a person.
+  const stuck = d.drafts.filter((x) => x.state === 'draft').length;
   const dmReady = d.drafts.filter((x) => x.state === 'approved' && isDm(x)).length;
   const emailReady = Math.max(0, Number(h.outreach_approved || 0) - dmReady);
-  add(emailReady, `${esc(plural(emailReady, 'message'))} ready to send from your own email.`, 'outreach', MANAGE ? btn('Copy prompt', 'copy-send-prompt', {}, 'surface') : '');
+  const exported = Number(h.outreach_exported || 0);
+  add(emailReady, `${esc(plural(emailReady, 'message'))} to send by email.`, 'outreach', MANAGE ? btn('Copy prompt', 'copy-send-prompt', {}, 'surface') : '');
   add(dmReady, `${esc(plural(dmReady, 'creator'))} with no email, to message on social.`, 'outreach');
-  add(Number(h.outreach_exported || 0), `${esc(plural(Number(h.outreach_exported || 0), 'sent message'))} to mark as sent.`, 'outreach');
+  add(exported, `${esc(plural(exported, 'exported message'))} not marked sent.`, 'outreach');
+  add(stuck, `${esc(plural(stuck, 'message'))} written but not queued to send.`, 'outreach');
   const pending = d.codes.filter((c) => c.status === 'pending').length;
   add(pending, `${esc(plural(pending, 'code'))} waiting to be made in Shopify.`, 'affiliates', MANAGE ? btn('Make in Shopify', 'code-make', {}, 'primary') : '');
   const coded = new Set(d.codes.filter((c) => c.status !== 'retired').map((c) => c.affiliate_id));
@@ -2345,6 +2635,8 @@ const hasSeeding = () => S.programs.some((x) => Object.prototype.hasOwnProperty.
 // The agreement PDF exists once 20261119010000 is applied.
 const hasTermsFile = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'terms_file_path'));
 const hasContentBonus = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'content_bonus_cents'));
+// Pay on links exists once 20261204040000 is applied.
+const hasLinkCredit = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'credit_link_visits'));
 // Twenty store chips printed in full to set one answer was most of Setup's
 // weight (audit finding 11, 2026-11-25). The chosen stores are always on the
 // page; the rest come in on "+N more", so nothing is hidden from a choice --
@@ -2365,7 +2657,10 @@ const storesCard = (p, dis) => {
   const hidden = st.filter((x) => !shown.includes(x));
   // The hidden chips stay in the form, off-screen, so saving reads the same
   // answer whether or not the list was opened.
-  return card('Stores', setRow('Counts orders from', `<div class="af-chips-tog">${shown.map(chip).join('')}${
+  // Every ticked store counts the affiliate's orders AND gets their discount
+  // code: a discount belongs to one store, so SILO makes one in each
+  // (20261204010000).
+  return card('Stores', setRow('Counts orders and makes codes in', `<div class="af-chips-tog">${shown.map(chip).join('')}${
     hidden.length ? `<button type="button" class="af-chip-tog af-chip-more" data-act="stores-all">+${num(hidden.length)} more</button>` : ''}</div>${
     hidden.length ? `<div class="af-chips-off">${hidden.map(chip).join('')}</div>` : ''}`), '', '', shopifyMark('af-head-mark'));
 };
@@ -2420,6 +2715,10 @@ function renderProgram(isNew = S.creating) {
     setRow('Currency', setInput('pCur', `${dis} maxlength="3" value="${esc(p.currency || 'USD')}" style="max-width:6rem"`)),
     setRow('Pay affiliates', seg('pPayMethod', [['manual', 'By hand'], ['paypal_payouts', 'PayPal']], p.payout_method ?? 'manual', dis)),
     setRow('Payout minimum', `<div class="af-set-unit">${setInput('pMin', `${dis} inputmode="decimal" placeholder="0" value="${esc(major(p.payout_minimum_cents))}"`)}<span>${cur}</span></div>`),
+    // Friday auto-pay. Its columns may not exist yet, and then there is no
+    // row at all; on a program that pays by hand the switch is shown but
+    // cannot be moved, because the run only pays over the PayPal rail.
+    autoPayRow(p, dis),
     // Set once and rarely touched again: same page, same type size, quieter
     // heading (audit finding 11 -- weight differs, nothing hides).
     setSub('Advanced'),
@@ -2457,6 +2756,14 @@ function renderProgram(isNew = S.creating) {
     setSub('Advanced'),
     setRow('Grace after a code ends', `<div class="af-set-unit">${setInput('pGrace', `${dis} type="number" min="0" max="365" value="${esc(p.attribution_window_days ?? 0)}"`)}<span>days</span></div>`),
     setRow('Two codes on one order', seg('pPrec', [['first_affiliate_code', 'Credit one'], ['single_code_only', 'Credit none']], p.code_precedence ?? 'first_affiliate_code', dis)),
+    // Pay on links (Blake 2026-12-04: "we feel we may have not gotten the
+    // order without the affiliate link"). Off until a brand turns it on, and
+    // the window and the two-rep rule only matter once it is on.
+    hasLinkCredit() ? setSub('Pay on links') : '',
+    hasLinkCredit() ? `<p class="af-muted">Credit a rep when their link brought the customer and no code was used. SILO reads the order's own journey and only credits a visit that names one of this program's codes or links. Turning this off later stops new credit; orders already credited keep it, and so does a commission already paid out when you change these rules.</p>` : '',
+    hasLinkCredit() ? setRow('Pay on links', seg('pLinkCredit', [['no', 'Off'], ['yes', 'On']], p.credit_link_visits ? 'yes' : 'no', dis)) : '',
+    hasLinkCredit() ? setRow('Credit a link visit within', `<div class="af-set-unit">${setInput('pLinkWindow', `${dis} type="number" min="1" max="365" value="${esc(p.link_credit_window_days ?? 30)}"`)}<span>days</span></div>`) : '',
+    hasLinkCredit() ? setRow('Two reps on one order', seg('pLinkTie', [['last_touch', 'Latest link'], ['first_touch', 'First link'], ['refuse', 'Credit none']], p.link_credit_tie ?? 'last_touch', dis)) : '',
   ].join(''));
   // Who can run Studio and how each part works are on Records (Blake,
   // 2026-11-17: "so many boxes"); Setup is the program's own settings.
@@ -2593,6 +2900,7 @@ function readProgramForm() {
     currency: val('pCur'), default_code_starts_on: val('pStart'), default_code_ends_on: val('pEnd'),
     attribution_window_days: val('pGrace'), code_precedence: val('pPrec'), refund_hold_days: val('pHold'),
     ...($('pPayMethod') ? { payout_method: val('pPayMethod') } : {}),
+    ...($('pLinkCredit') ? { credit_link_visits: val('pLinkCredit'), link_credit_window_days: val('pLinkWindow'), link_credit_tie: val('pLinkTie') } : {}),
     ...(hasAutoCode() ? { default_discount_percent: val('pAutoPct') } : {}),
     ...($('programBody')?.querySelector('.pStore') ? { shop_domains: [...document.querySelectorAll('.pStore')].map((x) => ({ d: x.dataset.store, on: x.classList.contains('is-on') })) } : {}),
     ...($('pBonus') ? { content_bonus: val('pBonus') } : {}),
@@ -2639,8 +2947,8 @@ function prospectActions(x, opts = {}) {
   // The step that moves this person along comes first, because the row shows
   // the first button and More holds the rest: for somebody already
   // shortlisted that is the message or the invite, never "Not a fit".
-  if (['new', 'qualified', 'rejected'].includes(x.status)) b.push(btn('Shortlist', 'prospect-status', { id: x.id, s: 'approved' }, lead));
-  if (x.status === 'approved' && !live.has(x.id)) b.push(btn('Draft message', 'draft-create', { id: x.id }));
+  if (['new', 'qualified', 'rejected'].includes(x.status)) b.push(btn('Reach out', 'prospect-status', { id: x.id, s: 'approved' }, lead));
+  if (x.status === 'approved' && !live.has(x.id)) b.push(btn('Write their message', 'draft-create', { id: x.id }));
   if (['approved', 'invited'].includes(x.status) && x.contact_email) b.push(INVITE_SOURCES.has(x.source) ? btn(x.status === 'invited' ? 'Resend invite' : 'Send invite', 'invite-send', { id: x.id }) : btn('Signup link', 'signup-link', { id: x.id }));
   if (['new', 'qualified', 'approved'].includes(x.status) && !live.has(x.id) && !contacted.has(x.id)) b.push(btn('Mark contacted', 'prospect-contacted', { id: x.id }));
   if (['new', 'qualified', 'approved'].includes(x.status)) b.push(btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' }));
@@ -2780,7 +3088,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
   const researching = phase?.state === 'running' || (!!S.watching && !d.runs.some((r) => r.id === S.watching));
   // "Approved" read as a decision about the person; at this point it only
   // means they are lined up for outreach (Blake 2026-11-20).
-  const filters = [...(newCount ? [[PROSPECT_RECENT, 'Recently found']] : []), ['new', 'To review'], ['approved', 'Shortlisted'], ['archive', 'Archive'], ['all', 'All']];
+  const filters = [...(newCount ? [[PROSPECT_RECENT, 'Recently found']] : []), ['new', 'Found'], ['approved', 'Reaching out'], ['archive', 'Archive'], ['all', 'All']];
   const runs = d.runs.slice(0, 10);
   const prospectCard = (g) => {
     const x = g.x;
@@ -2903,7 +3211,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
     surface('Creators', `${ctlRow}
       ${findLive}${findDone}
       ${MANAGE && S.sel.size ? `<div class="af-row af-bulk">
-        <span class="af-mono">${num(S.sel.size)} selected</span>${btn('Shortlist', 'prospect-bulk', { s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-bulk', { s: 'rejected' })}${openPrograms().length > 1 && !d.supUnknown ? openPrograms().map((y) => btn(`Add to ${y.name}`, 'prospect-bulk-assign', { to: y.id })).join('') : ''}${btn('Do not contact', 'prospect-bulk', { s: 'suppressed' }, 'surface', { confirm: true })}${btn('Clear', 'prospect-select-none')}
+        <span class="af-mono">${num(S.sel.size)} selected</span>${btn('Reach out', 'prospect-bulk', { s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-bulk', { s: 'rejected' })}${openPrograms().length > 1 && !d.supUnknown ? openPrograms().map((y) => btn(`Add to ${y.name}`, 'prospect-bulk-assign', { to: y.id })).join('') : ''}${btn('Do not contact', 'prospect-bulk', { s: 'suppressed' }, 'surface', { confirm: true })}${btn('Clear', 'prospect-select-none')}
       </div>` : ''}
       ${S.view === 'list'
         ? table([
@@ -2936,8 +3244,12 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
 }
 
 // ── Outreach ─────────────────────────────────────────────────────────────
+const JUST_SENT_MS = 60000;
 function renderOutreach() {
   const d = S.d; const p = prog();
+  // Undo is offered for a minute. After that the row belongs to Records, like
+  // every other sent message.
+  for (const [id, v] of Object.entries(S.justSent || {})) if (Date.now() - v.at > JUST_SENT_MS) delete S.justSent[id];
   const byState = (st) => d.drafts.filter((x) => (Array.isArray(st) ? st.includes(x.state) : x.state === st));
   // The person first, their address under it: a raw channel id as the headline
   // reads as noise, and every draft starts from one template, so the whole
@@ -2946,27 +3258,12 @@ function renderOutreach() {
   const who = (x) => `${esc(named(x))}<div class="af-sub">${esc([x.recipient_email || x.recipient_handle, x.channel].filter(Boolean).join(' · ') || '—')}</div>`;
   const editing = S.editDraft ? d.drafts.find((x) => x.id === S.editDraft) : null;
   // "Via <app>": a batch an AI connection claimed (outreach:send) to send from
-  // the approver's own mailbox, and a send it recorded. Null for a person.
+  // the approver's own mailbox. Null for a person's own CSV export, and that
+  // difference is the whole reason 'exported' used to read as a chore -- an
+  // agent's batch owes nobody anything, a downloaded file owes a mark.
   const batchById = Object.fromEntries((d.batches || []).map((b) => [b.id, b]));
-  const viaBatch = (x) => { const b = batchById[x.batch_id]; return b?.created_by_app ? `<div class="af-muted">Via ${esc(b.created_by_app)}</div>` : ''; };
-  // "I already sent this one myself" has to be here, on the draft, not three
-  // states away: a message sent by hand outside SILO is the ordinary case,
-  // and a draft nobody marks sits in this queue for weeks (Blake 2026-11-24).
-  // One line per message, the way Discovery reads (audit finding 7).
-  const whoCol = { left: true, h: 'Person', f: who };
-  const subjCol = { left: true, h: 'Message', f: (x) => `<div class="af-sub">${esc(x.subject || '—')}</div>` };
-  const draftCols = [whoCol, subjCol,
-    { left: true, h: 'Drafted', f: (x) => `<span class="af-sub">${fmtDate(x.created_at)}</span>` },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Mark as sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>` : '') }];
-  const approvedCols = [whoCol, subjCol,
-    { left: true, h: 'Approved', f: (x) => `<span class="af-sub">${fmtTime(x.approved_at)}</span>` },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Mark as sent', 'dm-sent', { id: x.id }, 'primary')}</div>` : '') }];
-  const exportedCols = [whoCol,
-    { left: true, h: 'Exported', f: (x) => `<div class="af-sub">${fmtTime(x.exported_at)}</div>${viaBatch(x)}` },
-    { left: true, h: 'Where you sent it', f: (x) => (MANAGE ? `<input class="bcn-field" id="ev-${x.id}" placeholder="Sent-folder link, DM screenshot ref" />` : '') },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Mark as sent', 'draft-sent', { id: x.id }, 'primary')}</div>` : '') }];
-  const drafts = byState('draft'); const readyAll = byState('approved'); const out = byState('exported');
-  const ready = readyAll.filter((x) => !isDm(x)); const readyDm = readyAll.filter(isDm);
+  const viaApp = (x) => batchById[x.batch_id]?.created_by_app || '';
+  const canSend = (d.aiApps || []).some((a) => a.canSend);
   const dmInfo = (x) => {
     const pr = d.prospectById[x.prospect_id] || {};
     // A customer's account lives in their evidence (never the prospect's own
@@ -2974,17 +3271,56 @@ function renderOutreach() {
     const soc = pr.evidence?.social || null;
     const url = pr.profile_url || soc?.profile_url || '';
     const plat = pr.profile_url ? pr.platform : (soc?.platform || pr.platform);
-    const where = url ? ext(url, `Open ${PLATFORM_NAMES[plat] || plat || 'profile'}`) : '';
-    return { pr, plat, where };
+    return { pr, plat, url, name: PLATFORM_NAMES[plat] || plat || 'social' };
   };
-  const dmCols = [
-    { left: true, h: 'Person', f: (x) => { const { pr, plat } = dmInfo(x); return `${esc(pr.display_name || x.recipient_handle || '—')}<div class="af-sub">${esc(PLATFORM_NAMES[plat] || plat || 'social')}${x.recipient_handle ? ` · ${esc(x.recipient_handle)}` : ''}</div>`; } },
-    { left: true, h: 'Message', f: (x) => `<div class="af-evidence">${esc(dmText(x).slice(0, 160))}${dmText(x).length > 160 ? '…' : ''}</div>` },
-    { h: '', f: (x) => `<div class="af-rowacts">${dmInfo(x).where}${MANAGE ? btn('Copy message', 'dm-copy', { id: x.id }, 'primary') + btn('Mark as sent', 'dm-sent', { id: x.id }) : ''}</div>` },
+  // ONE list, whatever state a message is in (Blake 2026-12-02: shortlist vs
+  // approval queue vs outreach vs approved were four touchpoints for two
+  // decisions). Reaching out approves as it drafts, so a row here is waiting
+  // on a send, not on a second yes. A row still in 'draft' is one whose
+  // approval the database refused -- it stays visible here rather than
+  // vanishing with the tab that used to hold it.
+  const waiting = byState(['draft', 'approved', 'exported']);
+  // A row marked sent in the last minute stays on screen with its Undo, so a
+  // one-tap DM is recoverable from the list it was sent from.
+  const justSent = byState('sent').filter((x) => S.justSent?.[x.id]);
+  const all = [...waiting, ...justSent];
+  const chan = (x) => (isDm(x) ? 'dm' : 'email');
+  const toSend = S.sendFilter && S.sendFilter !== 'all' ? all.filter((x) => chan(x) === S.sendFilter) : all;
+  // What each row is waiting on, said in the person's terms rather than as a
+  // state name. `k` decides the one button the row carries.
+  const stage = (x) => {
+    if (S.justSent?.[x.id]) return { k: 'done', line: 'Sent just now' };
+    if (x.state === 'draft') return { k: 'hand', line: 'Not queued to send yet' };
+    const app = viaApp(x);
+    if (x.state === 'exported' && app) return { k: 'ai', line: `${app} is sending this` };
+    if (x.state === 'exported') return { k: 'hand', line: `Exported ${fmtDate(x.exported_at)}, not marked sent` };
+    if (isDm(x)) return { k: 'dm', line: `Message them on ${dmInfo(x).name}` };
+    if (canSend) return { k: 'ai', line: 'Your AI will send this' };
+    return { k: 'hand', line: 'Ready to send from your own email' };
+  };
+  // One primary button per row (Blake's Studio rule), and none at all on a
+  // row an agent is already handling -- nothing is owed there.
+  const rowActs = (x) => {
+    if (!MANAGE) return '';
+    const st = stage(x);
+    if (st.k === 'ai') return '';
+    if (st.k === 'done') return `<div class="af-rowacts">${btn('Undo', 'draft-sent-undo', { id: x.id }, 'ghost')}</div>`;
+    if (st.k === 'dm') {
+      const { url, name } = dmInfo(x);
+      return `<div class="af-rowacts">${btn('Copy & open', 'dm-send-open', { id: x.id }, 'primary', { title: `Copies the message, opens ${name}, and marks it sent` })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+    }
+    return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+  };
+  const sendCols = [
+    { left: true, h: 'Person', f: who },
+    // A DM has no subject worth showing, and its text is the thing being
+    // sent, so the row shows the message itself with the link already in it.
+    { left: true, h: 'Message', f: (x) => `<div class="af-sub">${esc((isDm(x) ? dmText(x).slice(0, 120) : x.subject) || '—')}</div>` },
+    { left: true, h: 'Waiting on', f: (x) => `<span class="af-sub">${esc(stage(x).line)}</span>` },
+    { h: '', f: rowActs },
   ];
-  const canSend = (d.aiApps || []).some((a) => a.canSend);
   // What the program has saved, unless something is typed and unsaved: the
-  // template form only exists on its own chip, so switching away would
+  // template form only exists on its own view, so switching away would
   // otherwise rebuild it from the saved row and lose the edit.
   const tpl = { ...outreachTemplate(p), ...(S.tplDraft || {}) };
   // The customer template, same buffer stance. Two templates rather than one
@@ -3001,47 +3337,61 @@ function renderOutreach() {
     { left: true, h: 'Status', f: (n) => `${statusPill(n.status)}${n.status !== 'sent' && n.reason ? `<div class="af-sub af-sub--bad">${esc(n.reason)}</div>` : ''}` },
     { left: true, h: 'Sent', f: (n) => `<span class="af-sub">${fmtTime(n.created_at)}</span>` },
   ];
-  // Inbound: people who found the brand and applied (Blake, 2026-11-17).
+  // Applied: people who found the brand and applied (Blake, 2026-11-17). The
+  // button says what it does -- it emails their invite -- rather than
+  // "Approve", which is the word the send queue used to use for something
+  // else entirely.
   const applied = d.prospects.filter((x) => x.source === 'applied' && ['new', 'qualified'].includes(x.status));
   const appCols = [
     { left: true, h: 'Applicant', f: (x) => `${x.profile_url ? ext(x.profile_url, x.display_name || x.handle || 'Applicant') : esc(x.display_name || x.handle || 'Applicant')}<div class="af-sub">${esc([PLATFORM_NAMES[x.platform] || x.platform || '', x.handle, x.contact_email].filter(Boolean).join(' · ') || '—')}</div>` },
     { left: true, h: 'What they said', f: (x) => (x.evidence?.note || x.evidence?.pitch ? `<div class="af-evidence">${esc(String(x.evidence.note || x.evidence.pitch).slice(0, 220))}</div>` : '<span class="af-sub">—</span>') },
     { left: true, h: 'Applied', f: (x) => `<span class="af-sub">${fmtTime(x.collected_at || x.created_at)}</span>` },
-    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn('Approve', 'prospect-status', { id: x.id, s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' })}</div>` : '') },
+    { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn(x.contact_email ? 'Send invite' : 'Reach out', 'prospect-status', { id: x.id, s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' })}</div>` : '') },
   ];
-  // One list at a time, picked from chips, as Records and Share already are
-  // (Blake 2026-11-20: the tab scrolled for pages; 2026-11-25: "let's keep em
-  // separate for now tab wise"). Nothing folds: a chip is a tab, and the list
-  // under it is open.
+  // One control row: the filter chips, how these get sent, and the ways out.
+  const chip = (k, label, n) => `<button type="button" class="bcn-btn af-filter-chip${(S.sendFilter || 'all') === k ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="send-filter" data-k="${k}">${esc(label)} <span class="af-mono">${num(n)}</span></button>`;
+  const emailN = all.filter((x) => chan(x) === 'email').length;
+  const dmN = all.filter((x) => chan(x) === 'dm').length;
+  const filters = emailN && dmN ? `<div class="af-row af-filter-chips">${chip('all', 'All', all.length)}${chip('email', 'Email', emailN)}${chip('dm', 'DM', dmN)}</div>` : '';
+  const sendHead = `<div class="af-queue-head">${aiSendBlock(d.aiApps)}${
+    canSend ? '<a class="bcn-btn" href="../settings-connect-ai.html">Manage AI connections</a>' : '<a class="bcn-btn bcn-btn--primary" href="../settings-connect-ai.html">Connect your AI</a>'}</div>${filters}`;
+  // Queue to send is offered only when something on the list is still a
+  // draft, which now only happens when the database refused to queue it as
+  // part of Reach out. Nobody should see an approval button otherwise.
+  const bulk = MANAGE ? [
+    ...(waiting.some((x) => x.state === 'draft') ? [['Queue to send', 'q-msg-ok', 'surface']] : []),
+    ['Mark as sent', 'q-msg-sent', 'primary', { confirm: true }],
+    ['Export as CSV', 'q-msg-export', 'surface', { confirm: true }],
+    ['Delete selected', 'q-msg-del', 'ghost', { confirm: true }]] : [];
+  // One list at a time, picked from chips. Secondary views (the templates and
+  // SILO's own emails) have no chip of their own: they open from the ··· menu
+  // and show a chip only while they are the one on screen.
   const views = [
-    ['approve', 'To approve', drafts.length, () => surface('To approve', queueTable('msgs', drafts, draftCols, MANAGE ? [['Approve selected', 'q-msg-ok', 'primary'], ['Approve and export CSV', 'q-msg-export', 'surface', { confirm: true }], ['Mark as sent', 'q-msg-sent', 'surface', { confirm: true }], ['Delete selected', 'q-msg-del', 'ghost', { confirm: true }]] : [],
-      { text: 'No drafts. Approving a creator drafts their message here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') }), `${num(drafts.length)} draft(s)`)],
-    // How these get sent stays at the top, as one small line with the Copy
-    // agent prompt beside it -- not a block that pushes the queue down and
-    // not buried under it (Blake 2026-11-25: "keep small instruction and copy
-    // prompt up top").
-    ['email', 'Send by email', ready.length, () => surface('Send by email', `<div class="af-queue-head">${aiSendBlock(d.aiApps)}${
-      canSend ? '<a class="bcn-btn" href="../settings-connect-ai.html">Manage AI connections</a>' : '<a class="bcn-btn bcn-btn--primary" href="../settings-connect-ai.html">Connect your AI</a>'}${
-      MANAGE && ready.length ? btn(`Export ${ready.length} as CSV`, 'outreach-export', {}, 'surface', { confirm: true }) : ''}</div>
-      ${table(approvedCols, ready, { text: 'Nothing approved yet.', go: drafts.length ? btn(`Approve ${num(drafts.length)} waiting`, 'comms-tab', { k: 'approve' }, 'primary') : '' })}`, `${num(ready.length)} approved`)],
-    ['dm', 'Send by DM', readyDm.length, () => surface('Send by DM', table(dmCols, readyDm, 'Nobody is waiting on a DM.'), `${num(readyDm.length)} with no email`), !readyDm.length],
-    ['sent', 'Mark sent', out.length, () => surface('Mark sent', table(exportedCols, out, 'Nothing exported.'), `${num(out.length)} exported`), !out.length],
-    ['inbound', 'Inbound', applied.length, () => surface('Inbound', table(appCols, applied, 'No applications waiting.'), `${num(applied.length)} applied`)],
-    ['template', 'Template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
+    ['send', 'To send', toSend.length, () => surface('To send', `${sendHead}${queueTable('msgs', toSend, sendCols, bulk,
+      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') })}`,
+    `${num(toSend.length)} waiting`)],
+    ['inbound', 'Applied', applied.length, () => surface('Applied', table(appCols, applied, 'No applications waiting.'), `${num(applied.length)} applied`), !applied.length],
+    ['template', 'Message template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
       ${field('Message', `<textarea class="bcn-field" id="tplBody" rows="8" ${MANAGE ? '' : 'disabled'}>${esc(tpl.body)}</textarea>`)}
       <div class="af-set-tags">${TAGS.map((t) => `<span class="af-mono">${t}</span>`).join('')}</div>
-      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save template', 'tpl-save', {}, 'primary')}${drafts.length ? btn(`Redraft ${num(drafts.length)} waiting`, 'tpl-redraft', {}, 'surface', { confirm: true }) : ''}</div>` : ''}`, 'New drafts start from this')
+      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save template', 'tpl-save', {}, 'primary')}${waiting.length ? btn(`Redraft ${num(waiting.filter((x) => x.state === 'draft').length)} waiting`, 'tpl-redraft', {}, 'surface', { confirm: true }) : ''}</div>` : ''}`, 'New drafts start from this')
       + card('Message to your own customers', `<p class="af-muted">Used when you add somebody from People &gt; Your Customers. They already buy from you, so this one does not pitch them like a stranger.</p>
       ${field('Subject', input('custTplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(custTpl.subject)}"`))}
       ${field('Message', `<textarea class="bcn-field" id="custTplBody" rows="8" ${MANAGE ? '' : 'disabled'}>${esc(custTpl.body)}</textarea>`)}
       <div class="af-set-tags">${CUST_TAGS.map((t) => `<span class="af-mono">${t}</span>`).join('')}</div>
-      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save customer template', 'cust-tpl-save', {}, 'primary')}</div>` : ''}`, 'Your Customers drafts start from this'), !hasOutreachMessage()],
-    ['notices', 'Emails SILO sent', (d.notifications || []).length, () => card('Emails to affiliates', table(noteCols, (d.notifications || []).slice(0, 15), 'Nothing sent yet.'), 'Sent by SILO'), !(d.notifications || []).length],
+      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save customer template', 'cust-tpl-save', {}, 'primary')}</div>` : ''}`, 'Your Customers drafts start from this'), !hasOutreachMessage(), true],
+    ['notices', 'Emails SILO sent', (d.notifications || []).length, () => card('Emails to affiliates', table(noteCols, (d.notifications || []).slice(0, 15), 'Nothing sent yet.'), 'Sent by SILO'), !(d.notifications || []).length, true],
   ].filter(([, , , , hide]) => !hide);
   // Open on what is waiting, so the first thing seen is the first thing to do.
-  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n]) => n) || views[0] || [])[0] || 'approve';
+  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n, , , second]) => n && !second) || views[0] || [])[0] || 'send';
   const chosenComms = views.find(([k]) => k === S.commsTab);
-  const commsChips = subtabs('Outreach', views.map(([k, label, n]) => [k, label, n]), 'comms-tab', S.commsTab);
+  const chipViews = views.filter(([k, , , , , second]) => !second || k === S.commsTab);
+  // What the ··· menu offers: the views with no chip of their own. A program
+  // with no message of its own has no template view, and the menu must not
+  // offer a button that leads nowhere.
+  S.commsSecondary = views.filter(([k, , , , , second]) => second && k !== S.commsTab).map(([k, label]) => [k, label]);
+  const commsChips = `<div class="af-row af-subtab-row">${subtabs('Outreach', chipViews.map(([k, label, n]) => [k, label, n]), 'comms-tab', S.commsTab)}${
+    MANAGE ? btn('···', 'comms-more', {}, 'ghost', { title: 'Template, SILO’s own emails and the CSV export', cls: 'af-more-btn' }) : ''}</div>`;
   // Sent, outcomes and export batches live on Records, not here: this
   // registers that Records group and renders nothing on Outreach.
   more('Message history', [
@@ -3049,8 +3399,8 @@ function renderOutreach() {
     card('Export batches', itemList(d.batches, (b) => {
       // No fingerprint means the file was never built: the messages are
       // claimed and nobody has them. Say so, and offer the download.
-      const waiting = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');
-      return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${fmtTime(b.exported_at)} · ${num(b.row_count)} row(s)</div>${b.created_by_app ? `<div class="af-muted">Via ${esc(b.created_by_app)}</div>` : ''}${waiting ? '<div class="af-muted">Not downloaded. The messages are waiting in this batch.</div>' : ''}<div class="af-mono af-copy" style="font-size:11px;margin-top:4px;">${esc(b.fingerprint || '—')}</div></div>${waiting && MANAGE ? `<div class="af-item-foot"><div class="af-actions">${btn('Download it', 'batch-finish', { id: b.id }, 'primary')}</div></div>` : ''}</article>`;
+      const stuck = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');
+      return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${fmtTime(b.exported_at)} · ${num(b.row_count)} row(s)</div>${b.created_by_app ? `<div class="af-muted">Via ${esc(b.created_by_app)}</div>` : ''}${stuck ? '<div class="af-muted">Not downloaded. The messages are waiting in this batch.</div>' : ''}<div class="af-mono af-copy" style="font-size:11px;margin-top:4px;">${esc(b.fingerprint || '—')}</div></div>${stuck && MANAGE ? `<div class="af-item-foot"><div class="af-actions">${btn('Download it', 'batch-finish', { id: b.id }, 'primary')}</div></div>` : ''}</article>`;
     }, 'No exports yet.')),
   ]);
   $('outreachBody').innerHTML = [
@@ -3101,7 +3451,21 @@ function dmText(x) {
   const join = p?.intake_mode === 'open' && p.slug ? applyUrl(location.origin, CO, p.slug) : "reply with your email and I'll send your invite link";
   return String(x.body || '').split('{signup_link}').join(join);
 }
-// Mark messages as sent by hand, from 'draft' or 'approved'. A draft that was
+// Move freshly written drafts to 'approved' with the same stamp the Approve
+// button used to make. Returns how many moved; a refusal is not an error,
+// because the message exists either way and the list shows what happened.
+// Matched on the prospect rather than on the id the insert handed back:
+// draft-create only writes when that person has no live draft, so their one
+// draft is this one, and nothing depends on what the insert returned.
+async function approveDrafts(prospectId) {
+  try {
+    const rows = await updateRows('affiliate_outreach_drafts',
+      { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() },
+      { prospect_id: prospectId, state: 'draft' });
+    return rows.length;
+  } catch { return 0; }
+}
+// Mark messages as sent by hand, from 'draft', 'approved' or 'exported'. A draft that was
 // never approved is approved by the same press: somebody sending a message
 // themselves has made that decision, and the two facts are stamped with the
 // same person and time rather than left half-recorded (Blake 2026-11-24).
@@ -3111,9 +3475,14 @@ async function markSentByHand(ids) {
   const failed = [];
   for (const id of ids) {
     const x = S.d.drafts.find((r) => r.id === id);
-    if (!x || !['draft', 'approved'].includes(x.state)) continue;
+    if (!x || !['draft', 'approved', 'exported'].includes(x.state)) continue;
     const plat = PLATFORM_NAMES[S.d.prospectById[x.prospect_id]?.platform] || 'social';
-    const how = isDm(x) ? `Sent by DM on ${plat}` : 'Sent by email by hand';
+    // The evidence line is written for them. Typing where you sent it was the
+    // chore that kept exported rows open for weeks; a note is still possible
+    // from the row's Edit, it is just no longer the price of marking it sent.
+    const how = isDm(x) ? `Sent by DM on ${plat}`
+      : x.state === 'exported' ? `Sent by email after the CSV export of ${fmtDate(x.exported_at)}`
+        : 'Sent by email by hand';
     try {
       const rows = await updateRows('affiliate_outreach_drafts', {
         state: 'sent',
@@ -3123,6 +3492,9 @@ async function markSentByHand(ids) {
         sent_marked_at: stamp,
         sent_evidence: how,
       }, { id, state: x.state });
+      // Remembered so the row stays on To send with an Undo for a minute.
+      // Keyed by the id this pass asked for, not by what the update returned.
+      if (rows.length) S.justSent[id] = { at: Date.now(), was: x.state };
       n += rows.length;
     } catch (e) {
       failed.push(friendly(e));
@@ -3140,8 +3512,10 @@ function aiCodesBlock(apps) {
 
 function aiSendBlock(apps) {
   const send = (apps || []).filter((a) => a.canSend);
-  if (send.length) return `<div class="af-ai-tab-hint" id="aiSendHow"><span class="af-muted">A connected MCP client with send allowed may send approved messages when it has mail access—SILO only sees what you allowed on the connection.</span>${btn('Copy agent prompt', 'copy-send-prompt', {}, 'surface')}</div>`;
-  return '<p class="af-muted" id="aiSendHow">Your own MCP client sends approved messages from your email. Connect SILO MCP while this company is selected and enable send outreach.</p>';
+  // Plain words (Blake 2026-12-02: the handoff is powerful for email but was
+  // not landing). What it does, from the person's side, in one line.
+  if (send.length) return `<div class="af-ai-tab-hint" id="aiSendHow"><span class="af-muted">Your AI sends these from your own mailbox and ticks them off here.</span>${btn('Copy prompt', 'copy-send-prompt', {}, 'surface')}</div>`;
+  return '<p class="af-muted" id="aiSendHow">Let your AI send these from your email. It sends from your own mailbox and ticks them off here.</p>';
 }
 
 // ── Product seeding ──────────────────────────────────────────────────────
@@ -3487,13 +3861,13 @@ function askPerson(x) {
     const off = p.status === 'suppressed';
     return { name: p.display_name || p.handle || p.contact_email || 'Creator', sub: [p.handle, p.platform, p.followers ? `${compactCount(p.followers)} followers` : ''].filter(Boolean).join(' · '),
       photo: prospectPhotoUrl(p.evidence), email: p.contact_email,
-      tag: pill(off ? 'Do not contact' : p.status === 'approved' || p.status === 'invited' ? 'Shortlisted' : open ? 'To review' : p.status, off ? 'neg' : open ? 'accent' : ''),
-      acts: !MANAGE || off ? '' : `${open ? `${btn('Shortlist', 'prospect-status', { id: p.id, s: 'approved', pg: p.program_id }, 'primary')}${btn('Not a fit', 'prospect-status', { id: p.id, s: 'rejected', pg: p.program_id }, 'ghost')}` : ''}${btn('···', 'prospect-more', { id: p.id }, 'ghost', { title: 'More' })}` };
+      tag: pill(off ? 'Do not contact' : p.status === 'approved' || p.status === 'invited' ? 'Reaching out' : open ? 'Found' : p.status, off ? 'neg' : open ? 'accent' : ''),
+      acts: !MANAGE || off ? '' : `${open ? `${btn('Reach out', 'prospect-status', { id: p.id, s: 'approved', pg: p.program_id }, 'primary')}${btn('Not a fit', 'prospect-status', { id: p.id, s: 'rejected', pg: p.program_id }, 'ghost')}` : ''}${btn('···', 'prospect-more', { id: p.id }, 'ghost', { title: 'More' })}` };
   }
   const c = ASK.customers[x.id]; if (!c || c.status === 'rejected') return null;
   const off = c.review === 'suppressed';
   return { name: c.display_name || c.handle || 'Customer', sub: [c.handle, c.platform, c.followers ? `${compactCount(c.followers)} followers` : '', c.city].filter(Boolean).join(' · '), photo: null, email: null,
-    tag: pill(off ? 'Do not contact' : c.review === 'shortlisted' ? 'Shortlisted' : c.review === 'not_fit' ? 'Not a fit' : 'Customer', off ? 'neg' : 'accent'),
+    tag: pill(off ? 'Do not contact' : c.review === 'shortlisted' ? 'Reaching out' : c.review === 'not_fit' ? 'Not a fit' : 'Customer', off ? 'neg' : 'accent'),
     acts: !MANAGE || off ? '' : `${!c.review ? btn('Not a fit', 'ask-cust-notfit', { k: c.customer_key }, 'ghost') : ''}${btn('Open', 'ask-cust-open', { q: c.display_name || c.handle || '' }, 'ghost')}` };
 }
 // Light formatting for the answer: paragraphs, bullets and **bold**, all
@@ -3608,7 +3982,7 @@ async function withProductImages(rows) {
   // signup line, a code line and a code state stacked four deep. One chip and
   // one mono sub-line now carry the same facts; the buttons that were mixed in
   // there live on the row and in its menu.
-function affStuck(a) {
+function affStuckBase(a) {
   const d = S.d;
   const codesOf = (x) => d.codes.filter((c) => c.affiliate_id === x.id);
   const from = d.prospectById[a.from_prospect_id];
@@ -3672,6 +4046,167 @@ function affRowActions(a) {
   if (!first && !rest) return '';
   return `<div class="af-rowacts">${first}${menu}</div>`;
 }
+// A pause or resume the brand scheduled for a later day (20261203000000.
+// Blake 2026-12-02: "will need scheduled, can't be 'day of' type shit"). The
+// dates are already in Shopify, which switches the code at midnight on the
+// day; the two-hourly run is what catches SILO's own status up. Until then the
+// row says it is coming, because a date nobody can see is a date nobody
+// trusts.
+// The days each of these affiliates has set right now, as the page last read
+// them -- which is what Shopify was armed from.
+const schedNow = (ids) => ids.map((id) => {
+  const a = S.d.affById?.[id] || {};
+  return { id, pause_on: a.pause_on || null, resume_on: a.resume_on || null };
+});
+function affSchedLine(a) {
+  // Ended is the end: a date left on an ended row is inert, and reading
+  // "ended \u00b7 pauses Dec 20" would say otherwise.
+  if (a.status === 'terminated') return '';
+  const parts = [];
+  if (a.pause_on) parts.push(`pauses ${fmtDate(a.pause_on)}`);
+  if (a.resume_on) parts.push(`resumes ${fmtDate(a.resume_on)}`);
+  return parts.join(', ');
+}
+// ── Importing reps a brand already runs ──────────────────────────────────
+// A brand arriving on SILO has reps whose discount codes are LIVE and earning
+// today (Blake 2026-12-02). The whole job is to take those people and those
+// codes over without touching the codes: SILO stores Shopify's discount id
+// and drives the code by that, so pausing, scheduling and ending all work and
+// nothing is recreated, renamed or re-rated. Commission starts on the import
+// day -- the orders a code took before that are SHOWN and never paid, which
+// is Blake's rule ("all prior commissions to be paid out prior to migration").
+//
+// One dialog, three steps: the list, the preview SILO computed, the outcome.
+// The preview is the server's own plan, not a guess drawn here, so what is
+// approved is exactly what runs.
+// How many reps one import can hold, and how many go in one request. Blake
+// 2026-12-03: "limiting to 50 feels small". The server still takes 50 at a
+// time (IMPORT_MAX, which bounds its Shopify lookups and its own run time),
+// so a bigger list is sent as batches of that size, in order, and each
+// batch's own per-row outcomes are kept.
+const IMP_MAX = 500;
+const IMP_BATCH = 50;
+const IMP_PLAN_PILL = { add: ['Add', 'pos'], link: ['Add code', 'accent'], skip: ['Skip', ''], failed: ['Failed', 'neg'] };
+function repImportBody() {
+  const imp = S.imp || {};
+  if (imp.step === 'preview' || imp.step === 'done') return repImportRows(imp);
+  const multiProg = S.programs.length > 1;
+  const grid = imp.grid?.length ? imp.grid : [IMP_BLANK()];
+  return `<p class="af-muted">One row per rep. Type in the code column to search the codes your store already has, or leave it blank and SILO makes one. A live code is taken over exactly as it is -- never recreated, renamed or re-rated. Commission starts today; orders a code took before that are shown and never paid.</p>
+    ${multiProg ? field('Program', `<select class="bcn-field" id="impProg">${S.programs.filter((x) => x.status !== 'closed').map((x) => `<option value="${esc(x.id)}"${x.id === (imp.program || S.programId) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`) : ''}
+    <div class="af-scroll af-impgrid"><table class="bcn-table"><thead><tr>
+      <th>Discount code</th><th>Rep name</th><th>Email</th><th class="af-num">Commission %</th><th>In your store</th><th></th>
+    </tr></thead><tbody id="impGrid">${grid.map((r, i) => impRowHtml(i, r)).join('')}</tbody></table></div>
+    <div class="af-row af-imptools">
+      ${btn('Add a row', 'rep-import-addrow', {}, 'ghost')}
+      <input class="bcn-field" type="file" id="impRepFile" accept=".csv,text/csv,.txt" />
+      ${btn('Download template', 'rep-import-template', {}, 'ghost')}
+    </div>
+    <p class="af-muted af-impnote">Paste a block from a spreadsheet into any cell to fill the rows. Up to ${IMP_MAX} reps at a time; SILO sends them in batches of ${IMP_BATCH}.</p>
+    ${dlgFoot(btn('Preview', 'rep-import-preview', {}, 'primary'), btn('Close', 'dialog-close'))}`;
+}
+// One grid row. Rendered from state and then left alone: the search, the new
+// blank row and the "in your store" cell are all written straight into these
+// nodes, so typing never costs a render.
+function impRowHtml(i, r = {}) {
+  const found = r.found || null;
+  return `<tr class="af-improw" data-i="${i}">
+    <td class="af-impcell"><input class="bcn-field af-mono af-impsearch" id="impCode${i}" data-i="${i}" value="${esc(r.code || '')}" placeholder="Search or leave blank" autocomplete="off" spellcheck="false" /><div class="af-impsug" id="impSug${i}" hidden></div></td>
+    <td><input class="bcn-field" id="impName${i}" value="${esc(r.name || '')}" placeholder="Name" autocomplete="off" /></td>
+    <td><input class="bcn-field" id="impEmail${i}" type="email" value="${esc(r.email || '')}" placeholder="Email" autocomplete="off" /></td>
+    <td class="af-num"><input class="bcn-field af-num af-imppct" id="impPct${i}" value="${esc(r.pct || '')}" placeholder="—" inputmode="decimal" title="Their own commission rate. Blank uses the program's." /></td>
+    <td class="af-impstate" id="impState${i}">${impStateHtml(found, r.code)}</td>
+    <td>${btn('✕', 'rep-import-droprow', { i }, 'ghost', { title: 'Remove this row' })}</td>
+  </tr>`;
+}
+// What the store says about the code in that row: filled when a code is
+// picked out of the search, and the honest "not checked" until then.
+function impStateHtml(found, code) {
+  if (!code) return '<span class="af-muted">SILO makes a code</span>';
+  if (!found) return '<span class="af-muted">checked when you preview</span>';
+  if (found.taken_by) return `${pill('already taken', 'neg')} <span class="af-muted">${esc(found.taken_by)}'s in SILO</span>`;
+  const kind = impKindOf(found);
+  return `${pill(found.basic && !found.many_codes ? 'taken over as is' : 'tracked only', found.basic && !found.many_codes ? 'pos' : 'warn')} <span class="af-muted">${esc(kind)}</span>`;
+}
+function impKindOf(c) {
+  if (c.basic) return c.discount_percent ? `${c.discount_percent}% off` : 'discount code';
+  return ({ DiscountCodeBxgy: 'buy X get Y', DiscountCodeFreeShipping: 'free shipping', DiscountCodeApp: 'from another app' })[c.kind] || 'discount';
+}
+function repImportRows(imp) {
+  const rows = imp.rows || [];
+  const done = imp.step === 'done';
+  const adds = rows.filter((r) => r.plan === 'add').length;
+  const links = rows.filter((r) => r.plan === 'link').length;
+  const skips = rows.filter((r) => r.plan === 'skip').length;
+  const failed = rows.filter((r) => r.plan === 'failed').length;
+  const makes = rows.filter((r) => r.code_plan === 'create').length;
+  const toInvite = done ? rows.filter((r) => r.prospect_id && r.wrote && r.wrote !== 'nothing') : [];
+  const hist = imp.hist || {};
+  // Where this program's affiliate links open, so a rep's code comes with the
+  // link to use it -- the same rule as everywhere else in Studio.
+  const store = storeOf(S.programs.find((x) => x.id === (imp.program || S.programId)) || prog());
+  const codeCell = (r) => {
+    if (!r.code) return '<span class="af-muted">none</span>';
+    const tag = r.code_plan === 'adopt' ? pill('taken over', 'pos')
+      : r.code_plan === 'tracked' ? pill('tracked only', 'warn')
+        : r.code_plan === 'create' ? pill(done ? (r.code_live === 'live' ? 'live in Shopify' : r.code_live === 'queued' ? 'being made' : 'not made yet') : 'SILO makes it', r.code_live && r.code_live !== 'live' ? 'warn' : 'pos')
+          : '';
+    // The link is shown for a code that WORKS at checkout right now: one
+    // adopted or tracked from the store, or one SILO just made. Never for a
+    // code the store does not have.
+    const works = r.code_plan === 'adopt' || r.code_plan === 'tracked' || r.code_live === 'live';
+    const link = done && works && store ? affiliateLink(store, r.code, '/') : null;
+    return `<span class="af-mono">${esc(r.code)}</span> ${tag}${link ? `<div class="af-muted"><a href="${safeHref(link)}" target="_blank" rel="noopener">${esc(link)}</a></div>` : ''}`;
+  };
+  const line = (r) => {
+    const [label, tone] = IMP_PLAN_PILL[r.plan] || ['Skip', ''];
+    const h = r.code ? hist[r.code] : null;
+    return `<tr><td>${esc(r.name || '')}<div class="af-muted">${esc(r.email || '')}</div></td>
+      <td>${codeCell(r)}</td>
+      <td>${done ? esc(r.wrote === 'nothing' ? 'nothing' : r.wrote) : pill(label, tone)}</td>
+      <td class="af-muted">${esc(r.reason || (done ? '' : label === 'Add' ? 'new rep' : ''))}</td>
+      <td class="af-num">${h && h.orders ? `${num(h.orders)}${h.last ? `<div class="af-muted">to ${fmtDate(h.last)}</div>` : ''}` : '<span class="af-muted">—</span>'}</td></tr>`;
+  };
+  const warn = [];
+  if (!done && imp.store?.status && imp.store.status !== 'ok') warn.push(`Shopify could not be read, so no code was taken over: ${imp.store.reason || imp.store.status}.`);
+  if (!done && imp.store?.status === 'ok' && !imp.store.can_pause && rows.some((r) => r.code_plan === 'adopt')) {
+    warn.push('SILO can see these codes but cannot switch them off yet. Reconnect Shopify in Integrations to pause and end codes from SILO.');
+  }
+  return `<p class="af-muted">${done
+    ? `${num(rows.filter((r) => r.wrote && r.wrote !== 'nothing').length)} imported${rows.some((r) => r.code_live === 'live') ? `, ${num(rows.filter((r) => r.code_live === 'live').length)} with a new code live in Shopify` : ''}. No invites sent yet.`
+    : `${num(adds)} to add, ${num(links)} to get a code, ${num(skips)} skipped.${makes ? ` ${num(makes)} code${makes === 1 ? '' : 's'} SILO will make in your store.` : ''} Commission starts ${fmtDate(imp.startsOn)} -- earlier orders are shown below and never paid.`}</p>
+    ${warn.map((w) => `<div class="bcn-status bcn-status--warn">${esc(w)}</div>`).join('')}
+    ${failed ? `<div class="bcn-status bcn-status--neg">${num(failed)} could not be written. Fix the reason and import those again.</div>` : ''}
+    <div class="af-scroll"><table class="bcn-table"><thead><tr><th>Rep</th><th>Code</th><th>${done ? 'Written' : 'What happens'}</th><th>Why</th><th class="af-num">Past orders</th></tr></thead>
+      <tbody>${rows.map(line).join('')}</tbody></table></div>
+    ${dlgFoot(
+      done ? (toInvite.length ? btn(`Send invites to ${num(toInvite.length)}`, 'rep-import-invite', {}, 'primary') : '') : btn(`Import ${num(adds + links)}`, 'rep-import-commit', {}, 'primary', { disabled: !(adds + links) }),
+      done ? '' : btn('Back', 'rep-import-back'),
+      btn('Close', 'dialog-close'))}`;
+}
+
+// Two days, in the company's own calendar. Set here once and written straight
+// into Shopify, so nobody has to be at a keyboard on the day and the day
+// itself is exact (armSchedules). The same dialog
+// serves one row and a whole selection -- one control, as everywhere else in
+// Studio -- and an empty box means "nothing scheduled on that side", which is
+// also how a schedule is cancelled.
+function affSchedBody(ids) {
+  const rows = ids.map((id) => S.d.affById[id]).filter(Boolean);
+  const one = rows.length === 1 ? rows[0] : null;
+  const anySet = rows.some((a) => a.pause_on || a.resume_on);
+  const paused = rows.filter((a) => a.status === 'paused').length;
+  return `<div class="af-row">${field('Pause on', input('schedPause', `type="date" min="${esc(today())}" value="${esc(one?.pause_on || '')}"`))}${field('Resume on', input('schedResume', `type="date" min="${esc(today())}" value="${esc(one?.resume_on || '')}"`))}</div>
+    <div class="af-muted">Their codes go off at midnight on the pause day and back on at midnight on the resume day, in your timezone. SILO sets those dates in Shopify when you save, so the day is exact. An empty box means nothing scheduled on that side.${paused ? ` ${num(paused)} of these ${paused === 1 ? 'is' : 'are'} already paused: a pause day does nothing for ${paused === 1 ? 'them' : 'those'}.` : ''}</div>
+    ${dlgFoot(`${btn('Save', 'aff-schedule-save', {}, 'primary')}${anySet ? btn('Cancel schedule', 'aff-schedule-clear', {}, 'surface') : ''}${btn('Close', 'dialog-close')}`)}`;
+}
+// Where this person is, plus anything scheduled. One wrapper, so every view
+// that draws the line gets the schedule without repeating the test.
+function affStuck(a) {
+  const st = affStuckBase(a);
+  const sched = affSchedLine(a);
+  return sched ? { ...st, sub: `${st.sub} \u00b7 ${sched}` } : st;
+}
 // The one line under the chip: where this person is, in words.
 const affStuckLine = (a) => affStuck(a).sub;
 
@@ -3703,6 +4238,7 @@ function affActions(a, addProgram = true) {
     if (addProgram && ['active', 'paused'].includes(a.status) && S.programs.some((x) => x.id !== a.program_id && x.status === 'active')) b.push(btn('Add to program', 'aff-tool', { id: a.id, k: 'program' }));
     if (a.status === 'active') b.push(btn('Pause', 'affiliate-status', { id: a.id, s: 'paused' }));
     if (a.status === 'paused') b.push(btn('Resume', 'affiliate-status', { id: a.id, s: 'active' }));
+    if (['active', 'paused'].includes(a.status)) b.push(btn(a.pause_on || a.resume_on ? 'Change schedule' : 'Schedule pause', 'aff-schedule', { id: a.id }));
     if (a.status !== 'terminated') b.push(btn('End', 'affiliate-status', { id: a.id, s: 'terminated' }, 'danger', { confirm: true }));
     return `<div class="af-actions">${b.join('')}</div>`;
   }
@@ -3829,18 +4365,20 @@ function renderAffiliates() {
   const affPick = (a) => (MANAGE ? `<input type="checkbox" class="af-pick" data-act="aff-pick" data-id="${esc(a.id)}" aria-label="Select ${esc(a.display_name || 'affiliate')}"${S.affSel.has(a.id) ? ' checked' : ''} />` : '');
   const allPicked = !!affVisible.length && affVisible.every((a) => S.affSel.has(a.id));
   const affBulk = MANAGE && S.affSel.size
-    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${btn('Clear', 'aff-select-none')}`
+    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${canPause || canResume ? btn('Schedule\u2026', 'aff-schedule') : ''}${btn('Clear', 'aff-select-none')}`
     : '';
   const affChips = endedP.length ? [['current', 'Current', currentP.length], ['ended', 'Ended', endedP.length]].map(([f, label, n]) => `<button type="button" class="bcn-btn af-filter-chip${f === (S.affFilter === 'ended' ? 'ended' : 'current') ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="aff-filter" data-f="${f}">${label} <span class="af-mono">${num(n)}</span></button>`).join('') : '';
   const affEmpty = S.affFilter === 'ended' ? 'No ended affiliates.' : endedP.length ? 'No current affiliates. Ended ones are under Ended.' : 'No affiliates yet. They appear here when someone you invite opens their signup link.';
+  // The control row shows even with nobody in the program yet, because an
+  // empty program is exactly when a brand needs to bring its reps in.
   $('affiliatesBody').innerHTML = [
-    surface('Affiliates', `${d.affiliates.length ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${viewToggle()}</div>` : ''}${S.view === 'list'
+    surface('Affiliates', `${d.affiliates.length || MANAGE ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${MANAGE ? btn('Import reps\u2026', 'rep-import-open', {}, 'surface', { title: 'Bring reps you already work with into SILO, with the discount codes they already use' }) : ''}${viewToggle()}</div>` : ''}${S.view === 'list'
       ? table([
         ...(MANAGE ? [{ h: '', f: affPick }] : []),
         { left: true, h: 'Affiliate', f: (a) => `<div class="af-list-who">${listThumb({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}<div>${esc(a.display_name)}<div class="af-muted">${esc(a.contact_email)}</div></div></div>` },
         ...(multiProg ? [{ left: true, h: 'Program', f: (a) => esc(progName(a.program_id)) }] : []),
         { left: true, h: 'Status', f: (a) => affSignal(a) },
-        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}</span>`).join('') || '<span class="af-muted">None</span>' },
+        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</span>`).join('') || '<span class="af-muted">None</span>' },
         { h: 'Links', num: true, f: (a) => num(linksOf(a).length) },
         { h: '', f: (a) => affRowActions(a) },
       ], affShown, affEmpty)
@@ -3858,7 +4396,7 @@ function renderAffiliates() {
         { left: true, h: 'Made by', f: (c) => (c.status === 'pending' ? `${pill('waiting for Shopify', 'warn')} <span class="af-sub">${esc(Number(c.discount_percent))}% off</span>` : c.shopify_created_via_app ? `Shopify via ${esc(c.shopify_created_via_app)}` : 'You made it') },
         { left: true, h: 'Window', f: (c) => `<span class="af-sub">${fmtDate(c.starts_on)} → ${c.ends_on ? fmtDate(c.ends_on) : 'open'}</span>` },
         { left: true, h: 'Seen', f: (c) => (c.verified_at ? `<span class="af-sub">${fmtDate(c.verified_at)}</span>` : '<span class="af-muted">never</span>') },
-        { h: '', f: (c) => `<div class="af-rowacts">${c.status === 'active' && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
+        { h: '', f: (c) => `<div class="af-rowacts">${codeStoreLine(c)}${c.status === 'active' && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
           : c.status === 'pending' ? `${btn('Make in Shopify', 'code-make', { id: c.id }, 'primary')}${btn('Cancel', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.shopify_ended_at ? pill('off in Shopify')
           : c.shopify_discount_id && MANAGE ? `${pill('retired')}${btn('Turn off in Shopify', 'code-end', { id: c.id }, 'surface')}${c.shopify_end_error ? `<span class="af-muted">${esc(c.shopify_end_error)}</span>` : ''}`
@@ -4034,19 +4572,23 @@ async function renderShare() {
 // "Why didn't this order count?" / "why did my balance drop?" answered on the
 // page (Blake 2026-11-18): one order, the code, the eligible amount, every
 // commission line and where each one went.
+// "Why didn't this order count?" is answered on Money and stays there (Blake
+// 2026-11-18), but as a dialog opened from the foot of the payout list rather
+// than a full-width form under the payments (Blake 2026-12-03).
 function orderLookupHtml() {
   const L = S.lookup;
+  const wrap = (body) => `<div class="af-olq">${body}</div>`;
   const form = `<div class="af-row">${field('Order number', input('olq', `placeholder="1001" value="${esc(L?.q || '')}" inputmode="numeric"`))}${btn('Look up', 'order-lookup', {}, 'surface')}${L ? btn('Clear', 'order-lookup-clear', {}, 'ghost') : ''}</div>`;
-  if (!L) return card('Look up an order', form);
-  if (L.loading) return card('Look up an order', `${form}<p class="af-muted">Looking…</p>`);
-  if (L.error) return card('Look up an order', `${form}<p class="af-muted">${esc(L.error)}</p>`);
+  if (!L) return wrap(form);
+  if (L.loading) return wrap(`${form}<p class="af-muted">Looking…</p>`);
+  if (L.error) return wrap(`${form}<p class="af-muted">${esc(L.error)}</p>`);
   const p = prog();
   if (!L.attr) {
     const o = L.order;
     const why = !o ? `SILO has no order ${esc(L.q)} yet. Orders arrive a few times a day; a very new one may not be here yet.`
       : !(o.discount_codes || []).length ? `Order ${esc(o.order_number || L.q)} used no discount code, so no affiliate is credited.`
       : `Order ${esc(o.order_number || L.q)} used ${(o.discount_codes || []).map((c) => `<span class="af-mono">${esc(c)}</span>`).join(', ')}, which is not a code in ${esc(p?.name || 'this program')}.`;
-    return card('Look up an order', `${form}<p>${why}</p>`);
+    return wrap(`${form}<p>${why}</p>`);
   }
   const a = L.attr;
   const cur = a.order_currency || p?.currency;
@@ -4056,11 +4598,12 @@ function orderLookupHtml() {
   const lines = L.lines.length ? `<div class="af-slist" role="list">${L.lines.map((l) => `<div class="af-srow" role="listitem"><div class="af-srow-txt"><strong>${esc(KIND[l.kind] || l.kind)}</strong><div class="af-muted">${fmtDate(l.created_at)}${l.memo ? ` · ${esc(l.memo)}` : ''}</div></div><div class="af-srow-act"><span class="af-mono">${esc(formatMoney(l.amount_cents, l.currency))}</span><div class="af-muted">${esc(L.payoutOf[l.id] ? PAY[L.payoutOf[l.id]] || L.payoutOf[l.id] : 'not in a payout yet')}</div></div></div>`).join('')}</div>`
     : `<p class="af-muted">${BASIS_LABELS[a.basis]?.earns ? 'No commission yet. Commissions update every night.' : 'No commission: this order is not credited.'}</p>`;
   const total = L.lines.reduce((n, l) => n + Number(l.amount_cents || 0), 0);
-  return card('Look up an order', `${form}
+  return wrap(`${form}
     <div class="af-item-head">Order <span class="af-mono">${esc(a.order_number || a.order_id)}</span> · ${fmtDate(a.order_day)} ${BASIS_LABELS[a.basis]?.earns ? pill('counted', 'pos') : pill('not counted')}</div>
     ${kv('Why', esc(basisLabel(a.basis)))}
     ${kv('Affiliate', esc(S.d.affById[a.affiliate_id]?.display_name || '—'))}
     ${kv('Code', a.matched_code ? `<span class="af-mono">${esc(a.matched_code)}</span>` : '—')}${a.codes_on_order > 1 ? kv('Codes on the order', num(a.codes_on_order)) : ''}
+    ${a.credit_source === 'link_visit' ? kv('Link visit', `<span class="af-mono">${esc(a.matched_utm_campaign || '')}</span>${a.link_visit_at ? ` · ${fmtDate(a.link_visit_at)}` : ''}`) : ''}
     ${kv('Order subtotal', esc(formatMoney(a.gross_subtotal_cents, cur)))}
     ${kv('Refunded', esc(formatMoney(a.refunded_subtotal_cents, cur)))}
     ${kv('Eligible for commission', esc(formatMoney(a.commissionable_cents, cur)))}
@@ -4071,7 +4614,7 @@ async function orderLookup(q) {
   const p = prog();
   q = String(q || '').trim().replace(/^#/, '');
   if (!q) return 'Type an order number.';
-  S.lookup = { q, loading: true }; renderPayoutsTab({ quiet: true });
+  S.lookup = { q, loading: true }; renderDialog();
   const variants = [q, `#${q}`];
   try {
     let aq = db.from('affiliate_attributions').select('*').eq('company_entity_id', CO);
@@ -4098,18 +4641,21 @@ async function orderLookup(q) {
       S.lookup = { q, attr, lines: lines || [], payoutOf };
     }
   } catch (e) { S.lookup = { q, error: `Could not look that up: ${e.message}` }; }
-  renderPayoutsTab({ quiet: true });
+  renderDialog();
   return null;
 }
 
+// What stands in for the code on an order no code was used on: the campaign
+// the rep's link carried (20261204040000).
+const linkCell = (r) => esc(r.matched_code
+  || (r.credit_source === 'link_visit' ? `link · ${r.matched_utm_campaign || ''}` : '—'));
+
 function commissionsBodyHtml() {
   const d = S.d; const p = prog();
-  const perf = d.performance.map((r) => ({ ...r, a: d.affById[r.affiliate_id] }));
-  const perfRow = (r) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(r.a?.display_name || '—')}</div><div class="af-kv-line">${num(r.attributed_orders)} credited orders · base ${formatMoney(r.commissionable_cents, r.order_currency)}${r.orders_with_unknown_base ? ` · ${num(r.orders_with_unknown_base)} unknown base` : ''}</div></div></article>`;
   const attrRow = (r) => {
     const earns = BASIS_LABELS[r.basis]?.earns;
     const base = formatMoney(r.commissionable_cents, r.order_currency);
-    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[r.affiliate_id]?.display_name || '—')} ${earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))}</div><div class="af-muted">${fmtDate(r.order_day)} · <span class="af-mono">${esc(r.order_number || r.order_id)}</span> · <span class="af-mono">${esc(r.matched_code || '—')}</span></div><div class="af-kv-line">Base ${base}${r.codes_on_order > 1 ? ` · ${r.codes_on_order} codes on order` : ''}</div></div>${r.order_number ? `<div class="af-item-foot"><div class="af-actions">${btn('Explain', 'order-explain', { q: r.order_number })}</div></div>` : ''}</article>`;
+    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[r.affiliate_id]?.display_name || '—')} ${earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))}</div><div class="af-muted">${fmtDate(r.order_day)} · <span class="af-mono">${esc(r.order_number || r.order_id)}</span> · <span class="af-mono">${linkCell(r)}</span></div><div class="af-kv-line">Base ${base}${r.codes_on_order > 1 ? ` · ${r.codes_on_order} codes on order` : ''}</div></div>${r.order_number ? `<div class="af-item-foot"><div class="af-actions">${btn('Explain', 'order-explain', { q: r.order_number })}</div></div>` : ''}</article>`;
   };
   const periodRow = (x) => {
     const t = d.periodTotals.filter((r) => r.period_id === x.id);
@@ -4118,9 +4664,8 @@ function commissionsBodyHtml() {
   };
   const ledgerRow = (l) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[l.affiliate_id]?.display_name || '—')} · ${formatMoney(l.amount_cents, l.currency)}</div><div class="af-muted">${fmtTime(l.created_at)} · ${esc(l.kind.replaceAll('_', ' '))}${l.order_id ? ` · <span class="af-mono">${esc(l.order_id)}</span>` : ''}</div>${l.memo ? `<div class="af-kv-line">${esc(l.memo)}</div>` : ''}</div></article>`;
   return [
-    orderLookupHtml(),
-    // The same photo leaderboard as Home when the history loaded.
-    Array.isArray(d.ovAttributions) && Array.isArray(d.ovLedger) ? ovLeaderboard(ovList()) : card('By affiliate', itemList(perf, perfRow, 'No credited orders yet.'), 'Commissions update every night'),
+    // Top affiliates is not here: it is the same leaderboard People already
+    // draws, and Money is for money (Blake 2026-12-03).
     // The same window as Home and Money, by two calendar dates (Blake
     // 2026-11-20). These two lists are the latest 300 rows the page holds,
     // not the whole history, so the dates narrow what is here and both the
@@ -4131,7 +4676,7 @@ function commissionsBodyHtml() {
     more('Every order', [card('Orders', `<div class="af-ctl">${rangePicker('ovo')}</div>${table([
       { left: true, h: 'Order', sort: 'order', f: (r) => `<span class="af-mono">${esc(r.order_number || r.order_id)}</span><div class="af-sub">${fmtDate(r.order_day)}</div>` },
       { left: true, h: 'Person', sort: 'who', f: (r) => esc(d.affById[r.affiliate_id]?.display_name || '—') },
-      { left: true, h: 'Code', f: (r) => `<span class="af-mono">${esc(r.matched_code || '—')}</span>` },
+      { left: true, h: 'Code', f: (r) => `<span class="af-mono">${linkCell(r)}</span>` },
       { left: true, h: 'Basis', f: (r) => (BASIS_LABELS[r.basis]?.earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))) },
       { num: true, h: 'Base', sort: 'base', f: (r) => `${formatMoney(r.commissionable_cents, r.order_currency)}${r.codes_on_order > 1 ? `<div class="af-sub">${r.codes_on_order} codes on order</div>` : ''}` },
       { h: '', f: (r) => `<div class="af-rowacts">${r.order_number ? btn('Explain', 'order-explain', { q: r.order_number }) : ''}</div>` },
@@ -4279,6 +4824,152 @@ function sendablePayouts() {
     .filter((x) => sendState(x).sendable);
 }
 
+// An attempt's state as a PILL -- two or three words. The sentence version
+// (SEND_WORDS, inside payoutPayHtml) is for a payout's own line, where there
+// is room to say what to do about it.
+const SEND_STATE_WORDS = {
+  unknown: 'No answer', sent: 'With PayPal', unclaimed: 'Unclaimed',
+  paid: 'Paid', returned: 'Came back', refused: 'Refused',
+};
+
+// ── Auto-pay, as Money reports it ────────────────────────────────────────
+// Two cards, and they exist for the same reason: an automation that moves
+// money is only trustworthy if a person can see what it did, INCLUDING the
+// weeks it decided to do nothing. A silent Friday and a broken schedule look
+// identical otherwise.
+
+// What the Friday run did, per program. Shown whenever a program is set to
+// auto_friday OR has ever run, so turning the switch off does not erase the
+// record of what was paid while it was on.
+function moneyAutopayCard() {
+  const d = S.d; if (!d) return '';
+  const runs = Array.isArray(d.autopayRuns) ? d.autopayRuns : [];
+  const progs = payProgs().filter((x) => x.payout_mode === 'auto_friday' || runs.some((r) => r.program_id === x.id));
+  if (!progs.length) return '';
+  const multi = companyMulti();
+  const friday = lastFriday(today());
+  const row = (x) => {
+    const mine = runs.filter((r) => r.program_id === x.id);
+    const last = mine[0] || null;
+    const on = x.payout_mode === 'auto_friday';
+    // Did THIS program's most recent Friday run at all? A program switched on
+    // mid-week has no run yet and is waiting, which is not the same as a run
+    // that was due and did not happen.
+    const ranLast = mine.some((r) => r.ran_for_date === friday);
+    const state = !on ? pill('Off', '')
+      : ranLast ? pill('Ran', 'pos')
+        : last ? pill('Not run yet this week', 'warn')
+          : pill('Waiting for Friday', 'accent');
+    const what = last
+      ? [
+        last.approved > 0
+          ? `${esc(formatMoney(last.approved_cents, last.currency || x.currency))} to ${esc(plural(last.approved, 'affiliate'))}`
+          : 'nobody was owed anything past the refund hold',
+        last.over_ceiling > 0 ? `${num(last.over_ceiling)} over the limit, waiting for you` : '',
+        last.errored > 0 ? `${num(last.errored)} could not be built` : '',
+      ].filter(Boolean).join(' · ')
+      : 'No Friday has run yet.';
+    const ceiling = Number(x.auto_pay_ceiling_cents);
+    return `<div class="af-auto-row"><span>${multi ? `${esc(x.name)} · ` : ''}`
+      + `${last ? `Friday ${esc(fmtDate(last.ran_for_date))}` : `Next Friday ${esc(fmtDate(nextFriday(today())))}`}`
+      + `<div class="af-muted">${esc(what)}</div></span>${state}</div>`
+      + (on && Number.isFinite(ceiling) && ceiling > 0
+        ? `<div class="af-muted af-pay-meter-cap">Up to ${esc(formatMoney(ceiling, x.currency))} goes out without you; anything more is built as a draft for you to approve.</div>`
+        : '');
+  };
+  return surface('Paying on its own', `<div class="af-auto">${progs.map(row).join('')}</div>`
+    + '<p class="af-muted">Every Friday, in your own timezone: what each affiliate is owed once it is past your refund hold, sent from your PayPal. Anything over the limit waits as a draft for you. A Friday the run misses is caught up over the weekend.</p>',
+  `${num(progs.filter((x) => x.payout_mode === 'auto_friday').length)} on`);
+}
+
+// Attempts that will not sort themselves out. Everything here is a payment
+// whose money is somewhere a person has to look: never answered, came back,
+// or sitting unclaimed long enough that PayPal is about to return it.
+const UNCLAIMED_WARN_DAYS = 25;
+function sendsNeedingAttention() {
+  const d = S.d; if (!d || !Array.isArray(d.sends)) return [];
+  const byPayout = Object.fromEntries((d.payouts || []).map((x) => [x.id, x]));
+  const days = (iso) => (iso ? dayDiff(today(), String(iso).slice(0, 10)) : 0);
+  return (d.sends || []).filter((sn) => {
+    // Only the newest attempt per payout speaks for it: an earlier `unknown`
+    // that was later reconciled into a `paid` attempt is history, not a
+    // problem, and listing it would send somebody hunting a payment that
+    // already landed.
+    if (d.sendByPayout[sn.payout_id]?.id !== sn.id) return false;
+    if (sn.state === 'unknown' || sn.state === 'returned') return true;
+    return sn.state === 'unclaimed' && days(sn.sent_at || sn.created_at) >= UNCLAIMED_WARN_DAYS;
+  }).map((sn) => ({ sn, x: byPayout[sn.payout_id] || null }))
+    .sort((a, b) => (a.sn.state === 'unknown' ? -1 : 0) - (b.sn.state === 'unknown' ? -1 : 0));
+}
+function moneyAttentionCard() {
+  const d = S.d; const rows = sendsNeedingAttention();
+  if (!rows.length) return '';
+  const multi = companyMulti();
+  const WHY = {
+    unknown: 'PayPal never answered. The money may have gone — check it before sending again.',
+    returned: 'The money came back. Nothing is paid, and the balance is owed again.',
+    unclaimed: 'Sent, but never claimed. PayPal returns an unclaimed payment after 30 days.',
+  };
+  const line = ({ sn, x }) => {
+    const a = x ? d.affById[x.affiliate_id] : null;
+    const retry = MONEY && sn.state === 'unknown' && !sn.provider_batch_id && x
+      ? btn('Retry send', 'pp-retry', { id: x.id }, 'surface', { confirm: true }) : '';
+    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body">`
+      + `<div class="af-item-head af-list-who"><span>${esc(a?.display_name || '—')}</span>`
+      + `${pill(SEND_STATE_WORDS[sn.state] || sn.state, sn.state === 'unknown' ? 'warn' : 'neg')}</div>`
+      + `<div class="af-item-stats">${x ? formatMoney(x.amount_cents, x.currency) : ''}</div>`
+      + `<div class="af-muted">${esc(WHY[sn.state] || '')}${sn.sent_at ? ` Sent ${esc(fmtDate(sn.sent_at))}.` : ''}`
+      + `${multi && x ? ` ${esc(progName(x.program_id))}.` : ''}</div>`
+      // The provider's own words, when it gave any. Not paraphrased: the one
+      // thing a person chasing a payment needs is what PayPal actually said.
+      + (sn.error_message || sn.error_code ? `<div class="af-muted">${esc(sn.error_message || sn.error_code)}</div>` : '')
+      + `</div><div class="af-item-foot"><div class="af-actions">${retry}</div></div></article>`;
+  };
+  return surface('Payments to look at', `<div role="list">${rows.map(line).join('')}</div>`
+    + `<div class="af-row" style="margin-top:8px;">${btn('Check payment status', 'pp-refresh')}</div>`,
+  num(rows.length));
+}
+// The payout account's own controls, as a list rather than a row: the bar
+// shows one primary and the ··· holds the rest, and the same list is what
+// the dialog draws. Derived from the database every time it is asked, so a
+// disconnect while the menu is open cannot leave a stale button behind.
+function payAcctMenu() {
+  const conn = S.d?.payConn;
+  const live = payConnLive(conn);
+  const rail = payProgs().some(paysByPaypal);
+  const byHand = payProgs().filter((x) => !paysByPaypal(x));
+  const multi = companyMulti();
+  const out = [];
+  if (rail && live) {
+    // Asking PayPal what happened to the payments already sent is a money
+    // action, so it is the first thing in the menu.
+    out.push(btn('Check payment status', 'pp-refresh'));
+    out.push(btn('Check connection', 'pp-test'));
+    if (MONEY) out.push(btn('Disconnect', 'pp-disconnect', {}, 'surface', { confirm: true }));
+  }
+  if (rail && !live && MONEY) out.push(btn('Connect PayPal', 'pp-connect-open', {}, 'primary'));
+  // Switching a program onto the rail. On the bar the single-program case is
+  // already the primary, so it is only here when there is more than one.
+  if (MANAGE && byHand.length) {
+    out.push(...byHand.map((x) => btn(multi || byHand.length > 1 ? `Pay ${x.name} with PayPal` : 'Pay with PayPal instead', 'pp-use-rail', { pg: x.id }, 'surface', { confirm: true })));
+  }
+  return out;
+}
+// Credentials are typed once, in a dialog. Live only (Blake 2026-11-18): the
+// sandbox choice is gone from setup. A company still on a sandbox app keeps
+// working until it reconnects.
+function payAcctConnectBody() {
+  const ext = (href, label) => `<a class="af-ppc-link" href="${href}" target="_blank" rel="noopener">${label}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>`;
+  return `<section class="af-ppc" aria-label="Connect PayPal">
+      <div class="af-ppc-intro">${paypalMark('af-ppc-logo')}
+        <p class="af-ppc-sub">Pay affiliates straight from your own PayPal balance.</p>
+        <div class="af-ppc-links">${ext('https://www.paypal.com/payoutsweb/landing', 'Get Payouts access')}${ext('https://developer.paypal.com/dashboard/applications', 'Create a Live app')}</div></div>
+      <div class="af-ppc-form">
+        <label class="af-ppc-field"><span>Client ID</span><input class="bcn-field" id="ppId" autocomplete="off" spellcheck="false" placeholder="From your Live app" /></label>
+        <label class="af-ppc-field"><span>Secret</span><input class="bcn-field" id="ppSecret" type="password" autocomplete="off" placeholder="\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" /></label>
+        ${btn('Connect PayPal', 'pp-connect', {}, 'primary')}</div>
+    </section>`;
+}
 function payoutPayHtml() {
   const d = S.d; const multi = companyMulti(); const p = multi ? null : prog();
   // Each row's own program decides its currency and how it is paid.
@@ -4347,41 +5038,34 @@ function payoutPayHtml() {
     return `<div class="af-muted">PayPal${where}: ${esc(SEND_WORDS[sn.state] || sn.state)}${sn.attempt > 1 ? ` · try ${num(sn.attempt)}` : ''}${why ? ` · ${esc(why)}` : ''}</div>`;
   };
 
-  const payConnCard = () => {
-    // The rail used to be reachable only by knowing to set a dropdown on
-    // another tab first, so the thing you came to the Pay tab for was
-    // invisible until then (Blake, first run: "very hidden and bad UI UX").
+  // The account the money leaves from, as a chip in the one control row at
+  // the top of Money (Blake 2026-12-03: "rethink whole page ui here"). It is
+  // state, not a form: connecting is typed once in a dialog, and the handful
+  // of controls that go with it live behind the row's one ···, so setup can
+  // never park itself between two lists of payments again.
+  const payAcctChip = () => {
+    let state; let note = '';
     if (!paypalRail) {
-      return MANAGE
-        ? card('Payout account', `<div class="af-pp-head">${paypalMark('af-pp-logo')}${pill('Not used', '')}</div><p class="af-muted">${multi ? 'Your programs pay by hand.' : 'This program pays by hand.'}</p>
-          <div class="af-row" style="margin-top:8px;">${railBtns('primary')}</div>`)
-        : '';
+      if (!MANAGE) return '';
+      state = pill('Paid by hand', '');
+      note = multi ? 'no PayPal rail' : 'not using PayPal';
+    } else if (!live) {
+      state = pill('Not connected', 'warn');
+      // The control row's primary already says Connect PayPal, so the chip
+      // does not repeat it; someone who cannot connect is told who does.
+      note = MONEY ? '' : 'someone who approves payouts connects it';
+    } else {
+      state = conn.payouts_enabled === false ? pill('Payouts not enabled', 'warn')
+        : conn.environment === 'live' ? pill('Live', 'pos') : pill('Sandbox', 'warn');
+      note = conn.payouts_enabled === false ? 'PayPal has not enabled Payouts yet'
+        : conn.environment !== 'live' ? 'test payments only. Nobody is paid'
+          : (conn.last_test_success === false && conn.last_test_error) || '';
     }
-    if (live) {
-      const warn = conn.payouts_enabled === false
-        ? `<p class="af-muted">PayPal has not enabled Payouts on this account yet. <a href="https://www.paypal.com/payoutsweb/landing" target="_blank" rel="noopener">Request access</a>.</p>`
-        : (conn.last_test_success === false && conn.last_test_error ? `<p class="af-muted">${esc(conn.last_test_error)}</p>` : '');
-      const sandbox = conn.environment !== 'live'
-        ? '<p class="af-muted">Sandbox: test payments only. Nobody is paid and no payout is recorded as paid.</p>'
-        : '';
-      const state = conn.payouts_enabled === false ? pill('Payouts not enabled', 'warn') : conn.environment === 'live' ? pill('Live', 'pos') : pill('Sandbox', 'warn');
-      return card('Payout account', `<div class="af-pp-head">${paypalMark('af-pp-logo')}${state}${conn.account_email ? `<span class="af-mono af-muted">${esc(conn.account_email)}</span>` : ''}</div>${sandbox}${warn}
-        <div class="af-row" style="margin-top:8px;">${btn('Check connection', 'pp-test')}${btn('Check payment status', 'pp-refresh')}${MONEY ? btn('Disconnect', 'pp-disconnect', {}, 'surface', { confirm: true }) : ''}</div>${
-          multi && byHand.length && MANAGE ? `<p class="af-muted">Paid by hand: ${esc(byHand.map((x) => x.name).join(', '))}</p><div class="af-row">${railBtns('surface')}</div>` : ''}`);
-    }
-    if (!MONEY) return card('Payout account', `<div class="af-pp-head">${paypalMark('af-pp-logo')}${pill('Not connected', 'warn')}</div><p class="af-muted">Someone who can approve payouts connects it.</p>`);
-    // Live only (Blake 2026-11-18): the sandbox choice is gone from setup. A
-    // company still on a sandbox app keeps working above until it reconnects.
-    const ext = (href, label) => `<a class="af-ppc-link" href="${href}" target="_blank" rel="noopener">${label}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>`;
-    return `<section class="af-ppc" aria-label="Connect PayPal">
-      <div class="af-ppc-intro">${paypalMark('af-ppc-logo')}<h3 class="af-ppc-title">Connect PayPal</h3>
-        <p class="af-ppc-sub">Pay affiliates straight from your own PayPal balance.</p>
-        <div class="af-ppc-links">${ext('https://www.paypal.com/payoutsweb/landing', 'Get Payouts access')}${ext('https://developer.paypal.com/dashboard/applications', 'Create a Live app')}</div></div>
-      <div class="af-ppc-form">
-        <label class="af-ppc-field"><span>Client ID</span><input class="bcn-field" id="ppId" autocomplete="off" spellcheck="false" placeholder="From your Live app" /></label>
-        <label class="af-ppc-field"><span>Secret</span><input class="bcn-field" id="ppSecret" type="password" autocomplete="off" placeholder="••••••••" /></label>
-        ${btn('Connect PayPal', 'pp-connect', {}, 'primary')}</div>
-    </section>`;
+    // The account it pays FROM is named whenever there is one, sandbox
+    // included: which PayPal the money leaves is the thing a person checks.
+    const mail = live && conn.account_email ? `<span class="af-acct-note af-mono af-muted">${esc(conn.account_email)}</span>` : '';
+    return `<span class="af-acct" id="payAcct">${paypalRail ? paypalMark('af-acct-logo') : ''}${state}${mail}${
+      note ? `<span class="af-acct-note af-muted">${esc(note)}</span>` : ''}</span>`;
   };
   const ppChip = (affId) => {
     const em = d.payEmailByAff[affId];
@@ -4391,58 +5075,95 @@ function payoutPayHtml() {
       : '<span class="af-pp-chip af-pp-chip--none">No PayPal email yet</span>';
   };
   const face = (a) => (a ? listThumb({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence)) : '');
-  // Owed, big; how much of what they earned is already paid, as a meter;
-  // and the PayPal account it goes to (Blake 2026-11-17: visuals, logos).
-  const balanceRow = (r) => {
-    const earned = Number(r.earned_cents) || 0; const paidC = Number(r.paid_cents) || 0;
-    const pct = earned > 0 ? Math.min(100, Math.round(paidC / earned * 100)) : 0;
-    return `<article class="af-item af-item--pay" role="listitem"><div class="af-item-body"><div class="af-item-head af-list-who">${face(r.a)}<span>${esc(r.a?.display_name || '—')}</span></div>${multi ? `<div class="af-muted">${esc(progName(r.program_id))}</div>` : ''}`
-      + `<div class="af-pay-owed"><span class="af-pay-owed-num">${formatMoney(r.unclaimed_cents, r.currency)}</span><span class="af-muted">owed</span></div>`
-      + `<div class="af-pay-meter" role="img" aria-label="${pct}% of earnings paid"><i style="width:${pct}%"></i></div>`
-      + `<div class="af-muted af-pay-meter-cap">${formatMoney(paidC, r.currency)} paid of ${formatMoney(earned, r.currency)} earned</div>${ppChip(r.affiliate_id)}</div>`
-      + `<div class="af-item-foot">${MANAGE && r.currency === curOf(r) && Number(r.unclaimed_cents) > 0 ? btn('Build payout', 'payout-build', { aff: r.affiliate_id }, 'primary') : ''}</div></article>`;
-  };
-  const payoutRow = (x) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head af-list-who">${face(d.affById[x.affiliate_id])}<span>${esc(d.affById[x.affiliate_id]?.display_name || '—')}</span> ${statusPill(x.status)}</div><div class="af-item-stats">${formatMoney(x.amount_cents, x.currency)}${x.method === 'paypal_payouts' ? paypalMark('af-pp-inline') : ''}</div><div class="af-muted">${fmtDate(x.created_at)}${progTag(x)} · ${plural(x.item_count, 'line')}${x.external_reference ? ` · ref ${esc(x.external_reference)}` : ''}${x.void_reason ? ` · ${esc(x.void_reason)}` : ''}</div>${x.note ? `<div class="af-muted">${esc(x.note)}</div>` : ''}${sendLine(x)}</div><div class="af-item-foot">${act(x)}</div></article>`;
-  // Export is a control of the whole list, so it sits in the header and is
-  // always there: greyed with the reason when there is nothing approved
-  // (audit finding 5 -- Blake could not find the payout CSV because it only
-  // existed once a payout was approved, at the foot of a card).
+  // Export is a control of the whole list, so it is always on the page:
+  // greyed with the reason when there is nothing approved (audit finding 5 --
+  // Blake could not find the payout CSV because it only existed once a payout
+  // was approved, at the foot of a card).
   const exportBtn = MANAGE
-    ? btn(approved.length ? `Export CSV · ${num(approved.length)}` : 'Export CSV', 'payout-export', {}, approved.length && !sendable.length ? 'primary' : 'surface',
+    // Quiet in the foot: the one primary on Money is the next thing to DO
+    // with the money, never the download.
+    ? btn(approved.length ? `Export CSV · ${num(approved.length)}` : 'Export CSV', 'payout-export', {}, 'surface',
       { confirm: !!approved.length, disabled: !approved.length, title: approved.length ? `Download ${plural(approved.length, 'approved payout')} as a CSV` : 'Nothing approved to export yet. Build a payout, approve it, and this downloads it as a CSV.' })
     : '';
-  // Money opens with money (audit finding 4): what is owed, who is waiting
-  // and the payouts themselves. Connecting PayPal is a one-time setup step,
-  // so it sits under them -- with a chip up here while it is missing.
-  const connChip = paypalRail && !live && MANAGE
-    ? `<div class="bcn-status bcn-status--warn" id="payConnWanted">PayPal is not connected yet, so payouts cannot be sent. Connect it under Payout account below.</div>`
-    : '';
-  return [
-  moneyTop(),
-  connChip,
-  surface('Ready to pay', table([
-    { left: true, h: 'Affiliate', f: (r) => `<div class="af-list-who">${face(r.a)}<div>${esc(r.a?.display_name || '—')}${multi ? `<div class="af-muted">${esc(progName(r.program_id))}</div>` : ''}${ppChip(r.affiliate_id)}</div></div>` },
-    { num: true, h: 'Owed', f: (r) => `<span class="af-pay-owed-num">${formatMoney(r.unclaimed_cents, r.currency)}</span>` },
+  // ── One payout workflow (Blake 2026-12-03: "rethink whole page ui here").
+  // Money is one control row, the money band, and ONE list a person walks
+  // down: owed -> built -> sent -> paid. Ready to pay and Payouts used to be
+  // two stacked sections, so what you were about to do and the record of what
+  // you already did never lined up, and an empty one of them spent a screen
+  // saying nothing.
+  const owedRows = bal.filter((r) => Number(r.unclaimed_cents) > 0).map((r) => ({ kind: 'owed', id: `bal:${r.affiliate_id}:${r.currency}`, b: r }));
+  const asRow = (x) => ({ kind: 'pay', id: x.id, x });
+  const flightRows = d.payouts.filter((x) => ['draft', 'approved', 'exported'].includes(x.status)).map(asRow);
+  const paidRows = d.payouts.filter((x) => x.status === 'marked_paid').map(asRow);
+  const goneRows = d.payouts.filter((x) => !['draft', 'approved', 'exported', 'marked_paid'].includes(x.status)).map(asRow);
+  const allRows = [...owedRows, ...flightRows, ...paidRows, ...goneRows];
+  const VIEWS = { owed: owedRows, inflight: flightRows, paid: paidRows, all: allRows };
+  // All, not Owed: the list opens on everything there is, so nothing a person
+  // can see today hides behind a filter they did not choose.
+  const view = Object.prototype.hasOwnProperty.call(VIEWS, S.moneyView) ? S.moneyView : 'all';
+  const rows = VIEWS[view];
+  const chips = subtabs('Payouts', [
+    ['owed', 'Owed', owedRows.length], ['inflight', 'In flight', flightRows.length],
+    ['paid', 'Paid', paidRows.length], ['all', 'All', allRows.length],
+  ], 'money-view', view);
+  const whoOf = (r) => (r.kind === 'owed' ? r.b.a : d.affById[r.x.affiliate_id]);
+  const progIdOf = (r) => (r.kind === 'owed' ? r.b.program_id : r.x.program_id);
+  const moneyCols = [
+    { left: true, h: 'Person', f: (r) => `<div class="af-list-who">${face(whoOf(r))}<div>${esc(whoOf(r)?.display_name || '\u2014')}${multi ? `<div class="af-muted">${esc(progName(progIdOf(r)))}</div>` : ''}${r.kind === 'owed' ? ppChip(r.b.affiliate_id) : ''}</div></div>` },
+    { num: true, h: 'Amount', f: (r) => (r.kind === 'owed'
+      ? `<span class="af-pay-owed-num">${formatMoney(r.b.unclaimed_cents, r.b.currency)}</span>`
+      : `${formatMoney(r.x.amount_cents, r.x.currency)}${r.x.method === 'paypal_payouts' ? paypalMark('af-pp-inline') : ''}`) },
     { left: true, h: 'Paid of earned', f: (r) => {
-      const earned = Number(r.earned_cents) || 0; const paidC = Number(r.paid_cents) || 0;
+      if (r.kind !== 'owed') return `<span class="af-sub af-muted">${esc(plural(r.x.item_count, 'line'))}${r.x.external_reference ? ` \u00b7 ref ${esc(r.x.external_reference)}` : ''}</span>`;
+      const earned = Number(r.b.earned_cents) || 0; const paidC = Number(r.b.paid_cents) || 0;
       const pct = earned > 0 ? Math.min(100, Math.round(paidC / earned * 100)) : 0;
-      return `<div class="af-pay-meter" role="img" aria-label="${pct}% of earnings paid"><i style="width:${pct}%"></i></div><div class="af-sub">${formatMoney(paidC, r.currency)} of ${formatMoney(earned, r.currency)}</div>`;
+      return `<div class="af-pay-meter" role="img" aria-label="${pct}% of earnings paid"><i style="width:${pct}%"></i></div><div class="af-sub">${formatMoney(paidC, r.b.currency)} of ${formatMoney(earned, r.b.currency)}</div>`;
     } },
-    { h: '', f: (r) => `<div class="af-rowacts">${MANAGE && r.currency === curOf(r) && Number(r.unclaimed_cents) > 0 ? btn('Build payout', 'payout-build', { aff: r.affiliate_id }, 'primary') : ''}</div>` },
-  ], bal.filter((r) => Number(r.unclaimed_cents) > 0),
-    { text: 'Nothing waiting in a payout yet.', go: btn('See credited orders', 'go-tab', { t: 'records', k: 'orders' }) }), plural(bal.length, 'affiliate')),
-  d.payouts.some((x) => x.status === 'draft') ? surface('To approve', queue('payouts', d.payouts.filter((x) => x.status === 'draft'), payoutRow,
-    MONEY ? [['Approve selected', 'q-payout-ok', 'primary', { confirm: true }]] : [], ''), `${num(d.payouts.filter((x) => x.status === 'draft').length)} draft(s)`) : '',
-  surface('Payouts', `${itemList(d.payouts.filter((x) => x.status !== 'draft'), payoutRow, 'No payouts yet.')}
-    ${MANAGE && MONEY && sendable.length ? `<div class="af-pay-actions">${
-      // Pay day is one button, not one per affiliate. Each payout is still its
-      // own attempt, its own idempotency key and its own row -- the loop is in
-      // the page, not in the payment -- so nothing about sending twice changes.
-      btn(`${sendTest ? 'Test send' : 'Send'} ${plural(sendable.length, 'approved payout')}`, 'pp-send-all', {}, 'primary', { confirm: true })
-    }</div>` : ''}`, '', '', exportBtn),
-  payConnCard(),
-  // Build payout lives on Money (audit finding 10); this is the record, so it
-  // reads rather than repeating the button.
+    { left: true, h: 'Status', f: (r) => (r.kind === 'owed'
+      ? `${pill('Owed', 'warn')}<div class="af-sub af-muted">not in a payout yet</div>`
+      : `${statusPill(r.x.status)}${sendLine(r.x)}${r.x.void_reason ? `<div class="af-sub">${esc(r.x.void_reason)}</div>` : ''}${r.x.note ? `<div class="af-sub">${esc(r.x.note)}</div>` : ''}`) },
+    { left: true, h: 'When', f: (r) => (r.kind === 'owed' ? '<span class="af-sub af-muted">\u2014</span>' : `<span class="af-sub">${fmtDate(r.x.created_at)}</span>`) },
+    { h: '', f: (r) => `<div class="af-rowacts">${r.kind === 'owed'
+      ? (MANAGE && r.b.currency === curOf(r.b) && Number(r.b.unclaimed_cents) > 0 ? btn('Build payout', 'payout-build', { aff: r.b.affiliate_id }, 'primary') : '')
+      : act(r.x)}</div>` },
+  ];
+  const EMPTY = {
+    owed: { text: 'Nobody is waiting on money.', go: btn('See every payout', 'money-view', { k: 'all' }) },
+    inflight: 'No payout is on its way.',
+    paid: 'Nothing has been paid yet.',
+    all: { text: 'Nothing owed and no payouts yet.', go: btn('See credited orders', 'go-tab', { t: 'records', k: 'orders' }) },
+  }[view];
+  // Ticks only where every row is a payout: Select all over a mixed list
+  // would hand Approve a balance that is not a payout at all.
+  const moneyTable = (view === 'inflight' && MONEY && flightRows.some((r) => r.x.status === 'draft'))
+    ? queueTable('payouts', rows, moneyCols, [['Approve selected', 'q-payout-ok', 'primary', { confirm: true }]], EMPTY, (r) => r.x.status === 'draft')
+    : table(moneyCols, rows, EMPTY);
+  const onAuto = payProgs().filter((x) => x.payout_mode === 'auto_friday');
+  const metaLine = onAuto.length
+    ? `Auto-pay on \u00b7 next Friday ${fmtDate(nextFriday(today()))}`
+    : `${plural(owedRows.length, 'person')} waiting${flightRows.length ? ` \u00b7 ${num(flightRows.length)} in flight` : ''}`;
+  // The questions asked now and then, at the foot. The CSV stays visible
+  // (audit finding 5) and the order lookup is a link to a dialog instead of a
+  // full-width form parked under the payments (Blake 2026-12-03).
+  const moneyFoot = `<div class="af-money-foot">${btn('Look up an order', 'order-lookup-open', {}, 'ghost')}${exportBtn}${btn('Orders and ledger', 'go-tab', { t: 'records', k: 'orders' }, 'ghost')}</div>`;
+  const ctlPrimary = MANAGE && MONEY && sendable.length
+    // Pay day is one button, not one per affiliate. Each payout is still its
+    // own attempt, its own idempotency key and its own row -- the loop is in
+    // the page, not in the payment -- so nothing about sending twice changes.
+    ? btn(`${sendTest ? 'Test send' : 'Send'} ${plural(sendable.length, 'approved payout')}`, 'pp-send-all', {}, 'primary', { confirm: true })
+    : (paypalRail && !live && MONEY ? btn('Connect PayPal', 'pp-connect-open', {}, 'primary') : '');
+  return [
+  // One control row: the window these numbers cover, the account the money
+  // leaves from, one primary, and one \u00b7\u00b7\u00b7 .
+  `<div class="af-row af-money-ctl">${rangePicker('ovm')}${payAcctChip()}<span class="af-money-ctl-gap"></span>${ctlPrimary}${
+    payAcctMenu().length ? btn('\u00b7\u00b7\u00b7', 'money-more', {}, 'ghost', { title: 'Payout account', cls: 'af-more-btn' }) : ''}</div>`,
+  moneyTop(),
+  // A payment that needs chasing outranks everything under it.
+  moneyAttentionCard(),
+  surface('Payouts', `${moneyTable}${moneyFoot}`, metaLine, 'moneyPayouts', chips),
+  moneyAutopayCard(),
+  // Build payout lives on the list above; this is the record, so it reads
+  // rather than repeating the button.
   more('Balances', [card('All balances', table([
     { left: true, h: 'Affiliate', f: (r) => `${esc(r.a?.display_name || '—')}${multi ? `<div class="af-muted">${esc(progName(r.program_id))}</div>` : ''}` },
     { left: true, h: 'Currency', f: (r) => `<span class="af-sub">${esc(r.currency)}</span>` },
@@ -4625,6 +5346,26 @@ function ovTodoCard() {
   return card('Needs you', rows ? `<div class="af-ov-ro">${rows}</div>` : '<p class="af-muted">Nothing waiting on you.</p>',
     items.length ? pill(`${items.length} waiting`, 'accent') : pill('clear', 'pos'));
 }
+// Friday auto-pay, on the Pay card in Setup. Turning it on is a money
+// decision, so only someone who may approve payouts gets a live switch, and
+// the run only pays over the PayPal rail -- a program paying by hand shows the
+// switch it cannot move, with the reason, rather than hiding it (Blake
+// 2026-12-03).
+function autoPayRow(p, dis) {
+  if (!Object.prototype.hasOwnProperty.call(p, 'payout_mode')) return '';
+  const on = p.payout_mode === 'auto_friday';
+  const rail = p.payout_method === 'paypal_payouts';
+  const ceiling = Number(p.auto_pay_ceiling_cents);
+  // The ceiling is said whatever the switch is doing: it is what the switch
+  // means, not a detail of it being on.
+  const cap = formatMoney(Number.isFinite(ceiling) && ceiling > 0 ? ceiling : 100000, p.currency);
+  const why = !rail ? 'set Pay affiliates to PayPal first'
+    : !MONEY ? 'only someone who approves payouts can change this'
+      : `up to ${cap} each; more waits for you`;
+  const live = MANAGE && MONEY && rail && !dis;
+  const ctl = `<button type="button" class="af-toggle${on ? ' af-toggle--on' : ''}" role="switch" aria-checked="${on}" aria-label="Pay every Friday" data-act="auto-pay" data-on="${on ? '0' : '1'}"${live ? '' : ` disabled title="${esc(why)}"`}><i></i></button>`;
+  return setRow('Pay every Friday', `<div class="af-set-unit">${ctl}<span>${esc(why)}</span></div>`, 'rowAutoPay');
+}
 // What the program does without a press. Only steps that really run are
 // listed: a switch here is never a promise. Turning one off puts that step
 // back in Needs you.
@@ -4644,9 +5385,9 @@ function ovAutoCard() {
   const payOn = p.payout_mode === 'auto_friday';
   const ceiling = Number(p.auto_pay_ceiling_cents);
   const payLabel = `Pay every Friday${Number.isFinite(ceiling) && ceiling > 0 ? ` · up to ${formatMoney(ceiling, p.currency)}` : ''}`;
-  const payCtl = MANAGE
-    ? `<button type="button" class="af-toggle${payOn ? ' af-toggle--on' : ''}" role="switch" aria-checked="${payOn}" aria-label="Pay every Friday" data-act="auto-pay" data-on="${payOn ? '0' : '1'}"${MONEY ? '' : ' disabled title="Only someone who approves payouts can change this"'}><i></i></button>`
-    : '';
+  // One switch, and it is on Setup's Pay card with the rest of how this
+  // program pays (Blake 2026-12-03). Here it only reads.
+  const payCtl = '';
   return card('Running on its own', '<div class="af-auto">'
     + (hasAutoShare() ? row('Share every launch', shareOn, shareCtl) : '')
     + (hasAutoCode() ? row(codesOn ? `Code for each new affiliate · ${Number(p.default_discount_percent)}% off` : 'Code for each new affiliate', codesOn) : '')
@@ -4736,10 +5477,10 @@ function moneyTop() {
     ${arrow}
     ${stage(icon('<path d="M12 3v18M17 7.5c0-1.9-2.2-3.5-5-3.5s-5 1.6-5 3.5S9.2 11 12 11.5s5 1.6 5 3.5-2.2 3.5-5 3.5-5-1.6-5-3.5"/>'), 'Commission earned', esc(moneyRound(comm)), esc(multi ? `${num(S.programs.length)} programs` : rateShort(p)), 'pos')}
     ${arrow}
-    ${stage(icon('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), 'Owed now', esc(money(owed + 0)), `${esc(ovPlural(toPay, 'affiliate'))}${inFlight.length ? ` · ${esc(money(flightCents))} in ${esc(plural(inFlight.length, 'payout'))}` : ''}`, owed > 0 ? 'warn' : '')}
+    ${stage(icon('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), 'Owed now', esc(money(owed + 0)), `${esc(ovPlural(toPay, 'affiliate'))}${inFlight.length ? ` · ${esc(money(flightCents))} in ${esc(plural(inFlight.length, 'payout'))}` : ''}${info('Sales, commission and paid cover the dates picked. Owed is the whole unpaid balance, whenever it was earned.')}`, owed > 0 ? 'warn' : '')}
     ${arrow}
-    ${stage(viaPaypal ? paypalMark() : icon('<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/>'), viaPaypal ? 'Paid with PayPal' : 'Paid by hand', esc(money(paid)), `${esc(ovPlural(paidRows.length, 'payout'))}`, 'accent')}
-  </section><div class="af-row af-flow-note"><span style="flex:1;">${esc(w.custom ? `${fmtDate(w.from)} to ${fmtDate(w.to)}` : `Last ${num(w.days)} days`)} · owed is everything unpaid today${info('Sales, commission and paid cover the dates picked. Owed is the whole unpaid balance, whenever it was earned.')}</span>${rangePicker('ovm')}</div>`;
+    ${stage(viaPaypal ? paypalMark() : icon('<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/>'), viaPaypal ? 'Paid with PayPal' : 'Paid by hand', esc(money(paid)), `${esc(ovPlural(paidRows.length, 'payout'))} · ${esc(w.custom ? `${fmtDate(w.from)} to ${fmtDate(w.to)}` : `last ${num(w.days)} days`)}`, 'accent')}
+  </section>`;
 }
 function weekBarsCard(title, weekly, aria, emptyText) {
   const units = minorUnits(ovCur());
@@ -4889,7 +5630,30 @@ const A = {
       S.creating = false; S.programId = created.id;
       return 'Program created.';
     }
+    // Which stores this program sells through decides where every code of
+    // its lives, so a change to the ticks is carried into Shopify now rather
+    // than at the nightly sweep: a store ticked gets the codes, a store
+    // unticked has its discounts switched off (Blake's review of #1504).
+    const before = Array.isArray(prog()?.shop_domains) ? [...prog().shop_domains].sort().join(',') : null;
     await updateRows('affiliate_programs', { ...row, changed_by: me.id }, { id: S.programId });
+    const after = Array.isArray(row.shop_domains) ? [...row.shop_domains].sort().join(',') : null;
+    if (after !== null && after !== before) {
+      await loadAllData();
+      // Bounded: a big program's codes would make this press a long request,
+      // and the sweep settles whatever this run does not reach.
+      const all = (S.d?.codes || []).filter((c) => c.program_id === S.programId && c.status === 'active' && !c.shopify_ended_at).map((c) => c.id);
+      const ids = all.slice(0, 50);
+      if (ids.length) {
+        // Best effort: the ticks are saved either way, and the sweep settles
+        // whatever Shopify would not do now.
+        try {
+          const said = await makeInShopify(ids);
+          const rest = all.length > ids.length ? ` The other ${all.length - ids.length} codes follow on the nightly run.` : '';
+          return `Saved. ${said}${rest}`.trim();
+        }
+        catch (e) { return `Saved. The stores in Shopify were not all settled: ${e?.message || 'Shopify did not answer'}. The nightly run will try again.`; }
+      }
+    }
     return 'Saved.';
   },
   'add-manager': async () => {
@@ -4910,11 +5674,14 @@ const A = {
   // A chip swap must not throw away what someone has typed: the editor and
   // the template live in this body and are rebuilt from the saved row.
   'comms-tab': ({ k }) => {
-    if (k === S.commsTab) return null;
+    // Reached from the ··· menu as well as from a chip, so the menu closes
+    // whichever view was picked -- including the one already on screen.
+    const fromMenu = S.commsMore; S.commsMore = false;
+    if (k === S.commsTab) { if (fromMenu) render(); return null; }
     if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };
     if ($('custTplBody')) S.custTplDraft = { subject: val('custTplSubject'), body: $('custTplBody').value };
     S.commsTab = k;
-    keepFields('outreachBody', renderOutreach);
+    if (fromMenu) render(); else keepFields('outreachBody', renderOutreach);
     return null;
   },
   'rec-tab': ({ k }) => { S.recTab = k; S.recAll = false; renderRecords(); return null; },
@@ -4984,15 +5751,17 @@ const A = {
   // Queues: tick one, tick all, then act on the ticked rows.
   'q-pick': ({ q, id }) => { const sel = qsel(q); if (sel.has(id)) sel.delete(id); else sel.add(id); render(); return null; },
   'q-all': ({ q }) => { const sel = qsel(q); const ids = QROWS[q] || []; if (ids.length && ids.every((id) => sel.has(id))) sel.clear(); else ids.forEach((id) => sel.add(id)); render(); return null; },
+  // Still reachable from a message the database refused to queue: those rows
+  // sit on To send as drafts, and this puts the ticked ones through again.
   'q-msg-ok': async () => {
     const ids = picked('msgs'); if (!ids.length) return 'Tick at least one.';
     const rows = ids.map((id) => S.d.drafts.find((r) => r.id === id)).filter(Boolean);
     // One recipient the database will not let you contact must not fail the
-    // whole press: the rest are approved and that one is named.
+    // whole press: the rest are queued and that one is named.
     const { moved, refused } = await moveDrafts(rows, { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, 'draft');
     qsel('msgs').clear();
     const stale = ids.length - moved.length - refused.length;
-    return `${num(moved.length)} message(s) approved.${stale > 0 ? ` ${num(stale)} were no longer drafts.` : ''}${refused.length ? ` ${num(refused.length)} could not be approved: ${refused[0].why}` : ''}`;
+    return `${num(moved.length)} message(s) queued to send.${stale > 0 ? ` ${num(stale)} were no longer drafts.` : ''}${refused.length ? ` ${num(refused.length)} could not be queued: ${refused[0].why}` : ''}`;
   },
   'q-msg-del': async () => {
     const ids = picked('msgs'); if (!ids.length) return 'Tick at least one.';
@@ -5104,12 +5873,6 @@ const A = {
   'ov-reload': async () => { await reload(); return null; },
   // One press for the whole queue row. Each works over the rows on screen
   // and reports what it did; a partial failure says how many did not go.
-  'q-msgs': async () => {
-    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);
-    if (!ids.length) return 'Nothing to approve.';
-    const rows = await updateRows('affiliate_outreach_drafts', { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, { id: ids, state: 'draft' });
-    return `${num(rows.length)} message(s) approved.`;
-  },
   'q-codes': async () => {
     const p = prog();
     const pct = Number(p.default_discount_percent) > 0 ? Number(p.default_discount_percent) : 10;
@@ -5387,7 +6150,7 @@ const A = {
     if (skippedSup) bits.push(`${num(skippedSup)} on your do-not-contact list`);
     if (noWay) bits.push(`${num(noWay)} with no way to reach them`);
     if (failed) bits.push(`${num(failed)} could not be added`);
-    return `${bits.join(' · ')}. Approve them on Outreach.`;
+    return `${bits.join(' · ')}. They are queued to send on Outreach.`;
   },
   // "Not them": a find that is somebody else. The database keeps the row, so
   // that customer is never searched again for this company.
@@ -5441,7 +6204,7 @@ const A = {
     // Approving drafts the message, unless one is already in progress.
     const live = S.d.drafts.some((x) => x.prospect_id === id && ['draft', 'approved', 'exported'].includes(x.state));
     if (!live) { await A['draft-create']({ id }); S.tab = 'people'; }
-    return live ? 'Creator approved.' : 'Creator approved. Their message is drafted below.';
+    return live ? 'Already reaching out to them.' : 'Their message is written and queued to send on Outreach.';
   },
   'prospect-suppress': async ({ id }) => {
     const x = S.d.prospectById[id];
@@ -5498,7 +6261,7 @@ const A = {
     if (S.d?.supUnknown) throw new Error('The do-not-contact list could not be read, so nobody was added. Reload and try again.');
     const p = S.programs.find((x) => x.id === to);
     await assignToProgram(id, to, 'approved');
-    return `Added to ${p?.name || 'the program'} and shortlisted. Draft their message from Shortlisted.`;
+    return `Added to ${p?.name || 'the program'}. Their message is written and queued to send on Outreach.`;
   },
   'prospect-edit': ({ id }) => { S.editProspect = id; render(); scrollWorkflowTo('prospectsBody'); return null; },
   'prospect-edit-close': () => { S.editProspect = null; render(); return null; },
@@ -5615,13 +6378,54 @@ const A = {
       recipient_email: path.email, recipient_handle: path.handle,
       subject: fillTemplate(tpl.subject, vars), body: fillTemplate(tpl.body, vars), created_by: me.id,
     }));
-    return 'Draft created. Approve it on Outreach.';
+    // Reaching out IS the approval (Blake 2026-12-02): the old "To approve"
+    // queue asked for the same yes a second time, on another tab. The row is
+    // still written as a draft and then moved, so every database guard and
+    // trigger runs exactly as it did when a person pressed Approve -- and a
+    // row the database refuses to approve stays a draft, visible on To send
+    // with its own line, rather than disappearing with the queue that held it.
+    const approved = await approveDrafts(id);
+    return approved ? 'Message written and queued to send.' : 'Message written. It could not be queued to send yet; it is on Outreach.';
   },
   'draft-edit': ({ id }) => { S.editDraft = id; render(); },
   'draft-edit-close': () => { S.editDraft = null; render(); },
   'draft-save': async ({ id }) => { await updateRows('affiliate_outreach_drafts', { subject: val('edSubject'), body: $('edBody').value, changed_by: me.id, updated_at: new Date().toISOString() }, { id, state: 'draft' }); S.editDraft = null; return 'Saved.'; },
   'draft-delete': async ({ id }) => { const r = must(await db.from('affiliate_outreach_drafts').delete().eq('id', id).eq('state', 'draft').eq('company_entity_id', CO).select('id')); if (!r.length) throw new Error('Not deleted: only a draft can be deleted, by a manager.'); return 'Deleted.'; },
-  'draft-approve': async ({ id }) => { await updateRows('affiliate_outreach_drafts', { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, { id, state: 'draft' }); return 'Approved.'; },
+  'draft-approve': async ({ id }) => { await updateRows('affiliate_outreach_drafts', { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, { id, state: 'draft' }); return 'Queued to send.'; },
+  // One tap for a DM (Blake 2026-12-02: the DM path is manual and marking it
+  // sent is a chore). It copies the message, opens their account, and records
+  // the send -- the three presses that used to be Copy, Open and Mark as
+  // sent. It only claims what it did: if the clipboard refuses, the text is
+  // shown instead and nothing is marked, and a tap that was a mistake is
+  // undone from the row for a minute afterwards.
+  'dm-send-open': async ({ id }) => {
+    const x = S.d.drafts.find((r) => r.id === id);
+    if (!x) throw new Error('That message is no longer waiting.');
+    const t = dmText(x);
+    try { await navigator.clipboard.writeText(t); } catch { setStatus(t, 'info'); return null; }
+    const pr = S.d.prospectById[x.prospect_id] || {};
+    const url = pr.profile_url || pr.evidence?.social?.profile_url || '';
+    if (url) window.open(url, '_blank', 'noopener');
+    const n = await markSentByHand([id]);
+    if (!n) return 'Copied, but it could not be marked sent. Mark it from the row.';
+    return url ? 'Copied, their account is open, and marked sent. Undo is on the row.' : 'Copied and marked sent. They have no account link on file. Undo is on the row.';
+  },
+  // Puts a row back where it was. The send stamps are cleared, so the record
+  // does not keep a send that did not happen.
+  'draft-sent-undo': async ({ id }) => {
+    const was = S.justSent?.[id]?.was;
+    if (!was) throw new Error('That one can no longer be undone here.');
+    await updateRows('affiliate_outreach_drafts', { state: was, sent_marked_by: null, sent_marked_at: null, sent_evidence: null }, { id, state: 'sent' });
+    delete S.justSent[id];
+    return 'Put back.';
+  },
+  'send-filter': ({ k }) => { S.sendFilter = ['email', 'dm'].includes(k) ? k : 'all'; keepFields('outreachBody', renderOutreach); return null; },
+  'comms-more': () => { S.commsMore = true; render(); return null; },
+  'money-more': () => { S.moneyMore = true; render(); return null; },
+  // Which slice of the one payout list is on: owed, in flight, paid, or all.
+  'money-view': ({ k }) => { S.moneyView = k; renderPayoutsTab({ quiet: true }); return null; },
+  'order-lookup-open': () => { S.orderLookup = true; render(); return null; },
+  'pp-connect-open': () => { S.moneyMore = false; S.ppConnect = true; render(); return null; },
   // "I already sent this one myself." A message sent by hand outside SILO is
   // the ordinary case, so it is marked in one press from wherever the draft
   // sits -- approval and the send recorded together, because they happened
@@ -5634,26 +6438,6 @@ const A = {
     const n = await markSentByHand(ids);
     qsel('msgs').clear();
     return `${num(n)} marked as sent.`;
-  },
-  'draft-sent': async ({ id }) => {
-    const ev = val(`ev-${id}`);
-    if (!ev) throw new Error('Say where it was sent from, such as a sent-folder link.');
-    await updateRows('affiliate_outreach_drafts', { state: 'sent', sent_marked_by: me.id, sent_marked_at: new Date().toISOString(), sent_evidence: ev }, { id, state: 'exported' });
-    return 'Marked sent.';
-  },
-  'dm-copy': async ({ id }) => {
-    const x = S.d.drafts.find((r) => r.id === id); if (!x) return null;
-    const t = dmText(x);
-    try { await navigator.clipboard.writeText(t); } catch { setStatus(t, 'info'); return null; }
-    setStatus('Message copied. Send it from your own account, then press Mark as sent.', 'pos', 5000);
-    return null;
-  },
-  'dm-sent': async ({ id }) => {
-    const x = S.d.drafts.find((r) => r.id === id);
-    const plat = PLATFORM_NAMES[S.d.prospectById[x?.prospect_id]?.platform] || 'social';
-    const how = x && !isDm(x) ? 'Sent by email by hand' : `Sent by DM on ${plat}`;
-    await updateRows('affiliate_outreach_drafts', { state: 'sent', sent_marked_by: me.id, sent_marked_at: new Date().toISOString(), sent_evidence: how }, { id, state: 'approved' });
-    return 'Marked sent.';
   },
   'draft-optout': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);
@@ -5769,6 +6553,125 @@ const A = {
     await updateRows('affiliates', { status: s, changed_by: me.id }, { id: ids });
     S.affSel.clear();
     return affiliateCodesFollow(ids, s);
+  },
+  // ── Rep import ─────────────────────────────────────────────────────────
+  'rep-import-open': () => {
+    S.imp = { step: 'list', program: S.programId, grid: [IMP_BLANK(), IMP_BLANK(), IMP_BLANK()], hist: {} };
+    S.moreAffiliate = null;
+    render();
+    return null;
+  },
+  'rep-import-addrow': () => {
+    const grid = impReadGrid();
+    if (grid.length >= IMP_MAX) throw new Error(`${IMP_MAX} rows is the most in one go.`);
+    S.imp = { ...S.imp, grid: [...grid, IMP_BLANK()], gridSeq: (S.imp.gridSeq || 0) + 1 };
+    render();
+    return null;
+  },
+  'rep-import-droprow': ({ i }) => {
+    const grid = impReadGrid().filter((_, n) => n !== Number(i));
+    S.imp = { ...S.imp, grid: grid.length ? grid : [IMP_BLANK()], gridSeq: (S.imp.gridSeq || 0) + 1 };
+    render();
+    return null;
+  },
+  'rep-import-template': () => {
+    download('affiliate-rep-import-template.csv', toCsv(...REP_IMPORT_TEMPLATE));
+    return null;
+  },
+  'rep-import-back': () => {
+    S.imp = { ...(S.imp || {}), step: 'list', rows: null, store: null };
+    render();
+    return null;
+  },
+  'rep-import-preview': async () => {
+    const imp = S.imp || {};
+    const program = impProgram();
+    const grid = impReadGrid().filter(impFilled);
+    if (!grid.length) throw new Error('Fill in a rep first.');
+    if (grid.length > IMP_MAX) throw new Error(`${num(grid.length)} reps at once is too many. Do up to ${IMP_MAX} at a time.`);
+    const rows = grid.map((r) => ({ name: r.name, email: r.email, code: r.code, commission_percent: r.pct || null }));
+    const out = await impSend('preview', program, rows);
+    S.imp = { ...S.imp, step: 'preview', seq: (imp.seq || 0) + 1, program, rows: out.rows, store: out.store, startsOn: out.startsOn, hist: {} };
+    render();
+    if (out.error) setStatus(out.error, 'neg');
+    // What each code has already taken, so a brand sees the history it is NOT
+    // paying for. Separate from the preview on purpose: it is information,
+    // and a slow or missing answer must not stop the import.
+    await impHistory();
+    return null;
+  },
+  'rep-import-commit': async () => {
+    const imp = S.imp || {};
+    if (!imp.rows?.length) throw new Error('Nothing to import.');
+    const out = await impSend('commit', imp.program || S.programId, impRowsFor(imp.rows));
+    S.imp = { ...imp, step: 'done', seq: (imp.seq || 0) + 1, rows: out.rows, store: out.store, startsOn: out.startsOn };
+    if (out.error) { render(); setStatus(out.error, 'neg'); return null; }
+    const wrote = out.rows.filter((r) => r.wrote && r.wrote !== 'nothing').length;
+    const failed = out.rows.filter((r) => r.plan === 'failed' || r.code_wrote === 'failed').length;
+    const live = out.rows.filter((r) => r.code_live === 'live').length;
+    return `${num(wrote)} imported${live ? `, ${num(live)} new code${live === 1 ? '' : 's'} live in Shopify` : ''}${failed ? `, ${num(failed)} with a problem` : ''}. No invites sent yet.`;
+  },
+  // Their invite, through the one path every other invite takes: the prospect
+  // row the import made, so suppression, the log and the resend button all
+  // behave exactly as they do for a person added by hand.
+  'rep-import-invite': async () => {
+    const rows = (S.imp?.rows || []).filter((r) => r.prospect_id && r.wrote && r.wrote !== 'nothing');
+    if (!rows.length) throw new Error('Nobody to invite.');
+    let sent = 0; const unsent = [];
+    for (const r of rows) {
+      try {
+        const out = await invoke('affiliate-invite', { action: 'signup_link', prospect_id: r.prospect_id, email: true });
+        if (out.emailed) sent += 1; else unsent.push(`${r.email}: ${out.reason || out.email || 'not sent'}`);
+      } catch (e) { unsent.push(`${r.email}: ${friendly(e)}`); }
+    }
+    S.imp = null;
+    return `${num(sent)} invite${sent === 1 ? '' : 's'} sent${unsent.length ? `. Not sent: ${unsent.slice(0, 3).join('; ')}${unsent.length > 3 ? ` and ${num(unsent.length - 3)} more` : ''}` : '.'}`;
+  },
+  // Scheduling, for one row or for the selection. Nothing is switched now:
+  // the two dates are saved, and then written into Shopify as the code's own
+  // window, which is what makes the day exact (armSchedules). Opening it from the More menu replaces that menu.
+  'aff-schedule': ({ id }) => {
+    const ids = id ? [id] : (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && ['active', 'paused'].includes(a.status)).map((a) => a.id);
+    if (!ids.length) throw new Error('Tick somebody who is active or paused.');
+    S.affSched = { ids };
+    S.moreAffiliate = null;
+    render();
+    return null;
+  },
+  'aff-schedule-save': async () => {
+    const ids = S.affSched?.ids || [];
+    if (!ids.length) throw new Error('Nobody is selected.');
+    const pause = val('schedPause') || null;
+    const resume = val('schedResume') || null;
+    const t = today();
+    // A day already gone would fire on the very next run, which is not what
+    // anyone picking a date means. The database refuses a backwards window
+    // too; this says it in words first.
+    if (pause && pause < t) throw new Error('Pick today or a later day to pause on.');
+    if (resume && resume < t) throw new Error('Pick today or a later day to resume on.');
+    if (pause && resume && resume <= pause) throw new Error('The resume day has to be after the pause day.');
+    // What is armed in the store right now, before anything is written: a
+    // change the store will not take has to be able to go back (saveSchedule).
+    const prev = schedNow(ids);
+    S.affSched = null;
+    S.affSel.clear();
+    // The days are saved; now the store, so the day itself is exact. Emptying
+    // both boxes is how a schedule is cancelled, and that has to reach Shopify
+    // too -- a pause already written there would otherwise still happen.
+    const armed = await saveSchedule(ids, { pause_on: pause, resume_on: resume }, prev);
+    const who = ids.length === 1 ? 'Scheduled' : `Scheduled for ${num(ids.length)} affiliates`;
+    if (!pause && !resume) return `${ids.length === 1 ? 'Schedule' : `Schedule for ${num(ids.length)} affiliates`} cancelled.${armed ? ` ${armed}` : ''}`;
+    return `${who}: ${[pause ? `pause ${fmtDate(pause)}` : '', resume ? `resume ${fmtDate(resume)}` : ''].filter(Boolean).join(', ')}.${armed ? ` ${armed}` : ''}`;
+  },
+  'aff-schedule-clear': async () => {
+    const ids = S.affSched?.ids || [];
+    if (!ids.length) throw new Error('Nobody is selected.');
+    const prev = schedNow(ids);
+    S.affSched = null;
+    S.affSel.clear();
+    const armed = await saveSchedule(ids, { pause_on: null, resume_on: null }, prev);
+    const said = ids.length === 1 ? 'Schedule cancelled.' : `Schedule cancelled for ${num(ids.length)} affiliates.`;
+    return armed ? `${said} ${armed}` : said;
   },
   'affiliate-status': async ({ id, s }) => {
     if (s === 'terminated') {
@@ -5974,6 +6877,9 @@ const A = {
     const id = val('ppId'); const secret = $('ppSecret')?.value?.trim();
     if (!id || !secret) throw new Error('Paste the client ID and the secret from your PayPal app.');
     const r = await invoke('affiliate-payouts', { action: 'connect', environment: 'live', client_id: id, client_secret: secret });
+    // The form has done its job. It closes on the way out so the page behind
+    // it shows the connected account, which is the answer to what was asked.
+    S.ppConnect = false;
     return r.warning ? `Connected. ${r.warning}` : 'PayPal connected.';
   },
   'pp-test': async () => {
@@ -6032,8 +6938,11 @@ const A = {
   // The card's manual check runs the same targeted loop as the automatic one,
   // so it cannot be starved by the endpoint's oldest-50 window either.
   'order-lookup': async () => orderLookup(val('olq')),
-  'order-lookup-clear': () => { S.lookup = null; renderPayoutsTab({ quiet: true }); return null; },
-  'order-explain': async ({ q }) => { S.tab = 'payouts'; render(); const r = await orderLookup(q); $('olq')?.scrollIntoView({ block: 'center' }); return r; },
+  'order-lookup-clear': () => { S.lookup = null; renderDialog(); return null; },
+  // Explain, from an order in Records. The lookup draws in a dialog since
+  // 2026-12-03, so the flag that opens it has to be set here too -- without it
+  // the lookup ran and showed nobody anything.
+  'order-explain': async ({ q }) => { S.orderLookup = true; S.tab = 'payouts'; render(); return orderLookup(q); },
   'pp-retry': async ({ id }) => {
     const r = await invoke('affiliate-payouts', { action: 'refresh', payout_id: id, retry: true });
     const x = (r.results || [])[0] || {};
@@ -6193,6 +7102,142 @@ document.addEventListener('change', async (ev) => {
   } finally {
     sel.disabled = false; sel.value = '';
   }
+});
+// ── The import grid's code column IS the picker (Blake 2026-12-03: "pickcode
+// from shopify should just be a row in rep form not some seperate module ...
+// simply search in a column in the imported rep row?"). Typing in it asks
+// Shopify for matching codes; picking one fills that row. Every bit of it is
+// written straight into the DOM: a search must never re-render the dialog
+// under the person's cursor, and a re-render for another reason reads the
+// typed values back first (impReadGrid).
+let impSearchTimer = null;
+const impSearchCache = new Map();
+const impSugCodes = new Map();
+const impSugEl = (i) => $(`impSug${i}`);
+function impCloseSug(i) {
+  const el = impSugEl(i);
+  if (el) { el.hidden = true; el.innerHTML = ''; }
+}
+function impSugItem(i, c) {
+  const taken = c.taken_by ? `already ${c.taken_by}'s in SILO` : impKindOf(c);
+  return `<button type="button" class="af-impsug-item${c.taken_by ? ' af-impsug-item--off' : ''}" data-i="${i}" data-code="${esc(c.code)}">
+    <span class="af-mono">${esc(c.code)}</span><span class="af-muted">${esc(taken)}</span></button>`;
+}
+async function impSearch(i, q) {
+  const box = impSugEl(i);
+  if (!box) return;
+  const program = S.imp?.program || S.programId;
+  const key = `${program}\u0000${q}`;
+  const still = () => (($(`impCode${i}`)?.value || '').trim().toUpperCase() === q);
+  let out = impSearchCache.get(key);
+  if (!out) {
+    box.hidden = false;
+    box.innerHTML = '<div class="af-impsug-note">Looking in your store…</div>';
+    try { out = await invoke('affiliate-invite', { action: 'list_shopify_codes', program_id: program, q }); }
+    catch (e) { out = { status: 'failed', reason: friendly(e), codes: [] }; }
+    impSearchCache.set(key, out);
+  }
+  // Typed on since: that answer belongs to an older query.
+  if (!still() || !impSugEl(i)) return;
+  if (out.status !== 'ok') {
+    box.hidden = false;
+    box.innerHTML = `<div class="af-impsug-note">${esc(out.reason || 'Shopify could not be read.')} Type the code anyway -- the preview says what happens to it.</div>`;
+    return;
+  }
+  const codes = (out.codes || []).slice(0, 8);
+  impSugCodes.set(i, codes);
+  box.hidden = false;
+  box.innerHTML = codes.length
+    ? codes.map((c) => impSugItem(i, c)).join('')
+    : '<div class="af-impsug-note">No code like that in your store, so SILO will make it.</div>';
+}
+// A pasted block fills ROWS, so a brand can bring a spreadsheet over without
+// touching a format: the same reader the CSV upload uses. More than the cap is
+// REFUSED, never cut short -- a list quietly truncated to 50 leaves the reps
+// past it out of SILO with nothing said, which is the worst outcome here.
+function impFillFrom(text, from = 0) {
+  const parsed = parseRepImport(text);
+  if (!parsed.rows.length) return 0;
+  const grid = impReadGrid();
+  const head = grid.slice(0, from).filter(impFilled);
+  const total = head.length + parsed.rows.length;
+  if (total > IMP_MAX) {
+    throw new Error(`That is ${num(total)} reps${head.length ? ` with the ${num(head.length)} already here` : ''}. Do up to ${IMP_MAX} at a time and import the rest after.`);
+  }
+  const rows = parsed.rows.map((r) => ({
+    code: String(r.code || '').toUpperCase(), name: r.name || '', email: r.email || '',
+    pct: r.commission_percent === null || r.commission_percent === undefined ? '' : String(r.commission_percent),
+    found: null,
+  }));
+  const next = [...head, ...rows];
+  S.imp = { ...S.imp, grid: [...next, ...(next.length < IMP_MAX ? [IMP_BLANK()] : [])], gridSeq: (S.imp.gridSeq || 0) + 1 };
+  render();
+  return rows.length;
+}
+document.addEventListener('input', (ev) => {
+  const el = ev.target.closest?.('.af-impsearch');
+  if (!el) return;
+  const i = Number(el.dataset.i);
+  const q = (el.value || '').trim().toUpperCase();
+  const st = $(`impState${i}`);
+  // The row's own state goes back to "not checked" the moment the text
+  // changes: a pill from the code picked before would be a lie about this one.
+  if (S.imp?.grid?.[i]) S.imp.grid[i] = { ...S.imp.grid[i], code: q, found: null };
+  if (st) st.innerHTML = impStateHtml(null, q);
+  clearTimeout(impSearchTimer);
+  if (q.length < 2) { impCloseSug(i); return; }
+  impSearchTimer = setTimeout(() => { impSearch(i, q).catch(() => impCloseSug(i)); }, 350);
+});
+// mousedown, not click: the input's blur must not take the list away first.
+document.addEventListener('mousedown', (ev) => {
+  const item = ev.target.closest?.('.af-impsug-item');
+  if (!item) return;
+  ev.preventDefault();
+  const i = Number(item.dataset.i);
+  const code = item.dataset.code || '';
+  const found = (impSugCodes.get(i) || []).find((c) => String(c.code).toUpperCase() === code.toUpperCase()) || null;
+  const codeEl = $(`impCode${i}`);
+  if (codeEl) codeEl.value = code;
+  // The discount's own title is a name to offer when the row has none; the
+  // code text dressed up as a person never is.
+  const title = String(found?.title || '').replace(/^Affiliate:\s*/i, '').trim();
+  const nameEl = $(`impName${i}`);
+  if (nameEl && !nameEl.value && title && title.toUpperCase() !== code.toUpperCase()) nameEl.value = title;
+  if (S.imp?.grid?.[i]) S.imp.grid[i] = { ...S.imp.grid[i], code: code.toUpperCase(), found };
+  const st = $(`impState${i}`);
+  if (st) st.innerHTML = impStateHtml(found, code);
+  impCloseSug(i);
+  $(`impEmail${i}`)?.focus();
+});
+document.addEventListener('keydown', (ev) => {
+  const el = ev.target.closest?.('.af-impsearch');
+  if (el && ev.key === 'Escape') { impCloseSug(Number(el.dataset.i)); ev.stopPropagation(); }
+});
+document.addEventListener('focusout', (ev) => {
+  const el = ev.target.closest?.('.af-impsearch');
+  if (el) setTimeout(() => impCloseSug(Number(el.dataset.i)), 150);
+});
+document.addEventListener('paste', (ev) => {
+  const cell = ev.target.closest?.('.af-improw input');
+  if (!cell) return;
+  const text = ev.clipboardData?.getData('text') || '';
+  if (!/[\n\t,]/.test(text)) return;
+  ev.preventDefault();
+  const row = Number(ev.target.closest('.af-improw')?.dataset.i || 0);
+  try {
+    const n = impFillFrom(text, row);
+    if (n) setStatus(`${num(n)} row${n === 1 ? '' : 's'} read from what you pasted.`, 'pos', 4000);
+  } catch (e) { setStatus(friendly(e), 'neg'); }
+});
+document.addEventListener('change', async (ev) => {
+  const f = ev.target.closest?.('#impRepFile');
+  if (!f || !f.files?.[0]) return;
+  const file = f.files[0];
+  if (file.size > 2_000_000) { setStatus('That file is too large for a rep list. Split it up.', 'neg'); return; }
+  try {
+    const n = impFillFrom((await file.text()).trim(), 0);
+    setStatus(n ? `${num(n)} rep${n === 1 ? '' : 's'} read from ${file.name}.` : `No reps could be read from ${file.name}.`, n ? 'pos' : 'neg', 5000);
+  } catch (e) { setStatus(friendly(e), 'neg'); }
 });
 // Escape, the backdrop and the browser's own close all mean the same thing:
 // nothing is open any more, so the state that opened it is cleared too.

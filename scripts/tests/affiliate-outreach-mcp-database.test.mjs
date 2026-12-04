@@ -271,6 +271,18 @@ const files = {
   // answers for an invited rep, and accepting terms no longer reads the
   // program's status. Applied after `signin`, which it re-states.
   repsignin: '20261201180000_affiliate_rep_signin_when_intake_closed.sql',
+  // One code, every store the program sells through (20261204010000): the
+  // per-store records, and the two codes:create functions re-stated to name
+  // the stores and to record one store at a time. Applied last, so these are
+  // the live bodies.
+  codeshops: '20261204010000_affiliate_code_shops.sql',
+  // The twin the one above owed, and the records it backfills (20261204050000).
+  codeshopstwin: '20261204050000_affiliate_code_shops_same_company.sql',
+  // The sweep's cursor, which the verify check beside the table reads for.
+  codescursor: '20261204060000_affiliate_codes_stores_checked_at.sql',
+  // The real twin function, which this fixture otherwise stubs out: the
+  // migration above CALLS it, and what it attaches is the thing under test.
+  twinfn: '20261111181000_affiliate_same_company_twins_function.sql',
 };
 const sql = {};
 let CT = null;
@@ -291,6 +303,7 @@ const fixMut = (from, to) => { assert.ok(sql.storesfix.includes(from), `mutation
 const contentMut = (from, to) => { assert.ok(sql.content.includes(from), `mutation ${MUT}: pattern not found`); sql.content = sql.content.split(from).join(to); };
 const creatorMut = (from, to) => { assert.ok(sql.creator.includes(from), `mutation ${MUT}: pattern not found`); sql.creator = sql.creator.split(from).join(to); };
 const storesMut = (from, to) => { assert.ok(sql.stores.includes(from), `mutation ${MUT}: pattern not found`); sql.stores = sql.stores.split(from).join(to); };
+const twinMut = (from, to) => { assert.ok(sql.codeshopstwin.includes(from), `mutation ${MUT}: pattern not found`); sql.codeshopstwin = sql.codeshopstwin.split(from).join(to); };
 switch (MUT) {
   case '': break;
   // The code is named from the display name again, ignoring the handle.
@@ -382,6 +395,31 @@ switch (MUT) {
     mutate("      and c.status in ('active', 'pending')\n      and c.id is distinct from new.id", "      and c.status = 'active'\n      and c.id is distinct from new.id"); break;
   case 'codes-store-oldest':
     mutate("(select case when count(*) = 1 then", "(select case when count(*) >= 1 then"); break;
+  // The per-store records without their same-company twin -- how they
+  // shipped, and what verify_v2_schema reported CRITICAL on.
+  case 'shops-no-twin':
+    twinMut('select public.attach_affiliate_same_company_twins();', ''); break;
+  // A code made before per-store records is left without one, so what store
+  // its own discount id belongs to has to be inferred for ever.
+  case 'shops-no-backfill':
+    twinMut('  execute format($fmt$', '  if false then execute format($fmt$'); break;
+  // The backfill guesses when a program ticks SEVERAL stores, instead of
+  // leaving a code whose store cannot be known alone.
+  case 'shops-backfill-guess':
+    twinMut("(coalesce(array_length(p.shop_domains, 1), 0) = 1\n                  and lower(conn.shop_domain) = lower(p.shop_domains[1]))", '(lower(conn.shop_domain) = any (select lower(x) from unnest(p.shop_domains) x))');
+    twinMut('       and 1 = (select count(*) from (%s) t)', '       and 1 <= (select count(*) from (%s) t)'); break;
+  // The backfill leaves a code made through the brand's own domain without a
+  // record, because nothing ticked and the host names no store of theirs.
+  // The sweep left with no cursor at all -- the shape that read the newest
+  // 300 codes for ever (verify_v2_schema reads BROKEN).
+  case 'shops-no-cursor':
+    assert.ok(sql.codescursor.includes('add column if not exists stores_checked_at'), `mutation ${MUT}: pattern not found`);
+    sql.codescursor = sql.codescursor.split('add column if not exists stores_checked_at timestamptz;').join('add column if not exists stores_looked_at timestamptz;'); break;
+  case 'shops-no-sole':
+    twinMut(`               or (coalesce(array_length(p.shop_domains, 1), 0) = 0
+                  and 1 = (select count(*) from public.shopify_connections c2
+                            where c2.company_entity_id = c.company_entity_id
+                              and coalesce(c2.is_active, true)))`, ''); break;
   // The feed back on its own store SELECT -- what 20261113070000 and
   // 20261113093000 each did by accident.
   case 'feed-store-guessed':
@@ -991,13 +1029,6 @@ await check('K7 feed images: public, written only by an affiliate manager, only 
   assert.ok(!b.allowed_mime_types.some((m) => /svg/.test(m)), 'no SVG, which can carry script');
 });
 
-await check('K8 the verify check for this migration reads ok once it is applied', async () => {
-  const v = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
-  const i = v.indexOf("select 'Affiliate codes via AI'");
-  const q = v.slice(i, v.indexOf('end as status;', i) + 'end as status'.length);
-  assert.equal((await one(q)).status, 'ok');
-});
-
 await check('K9 marking a code created takes the connection\'s write lock before it counts the cap', async () => {
   // PGlite has one session, so the race itself cannot run here; the lock that
   // prevents it is asserted where it must be: before the count.
@@ -1393,13 +1424,17 @@ await check('N1 after every later re-statement the feed still asks the shared ru
   }
 });
 
-await check('N2 the production verify check for the store rule reads ok once this migration is applied', async () => {
+await check('N2 the production verify check for the store rule names the link rule this migration adds', async () => {
   await db.exec('reset role');
   const v = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
   const i = v.indexOf("select 'Affiliate codes via AI' as check_name");
   assert.ok(i > 0, 'verify_v2_schema has the check');
   const q = v.slice(i, v.indexOf('end as status;', i) + 'end as status'.length);
-  assert.equal((await one(q)).status, 'ok');
+  assert.match(q, /affiliate links may guess among several Shopify stores/);
+  // The block itself reads ok only once per-store marking is applied, which
+  // happens further down this file: it names silo_api_mark_code_created's
+  // THREE-argument form, the one that replaced the two (20261204010000).
+  assert.match(q, /silo_api_mark_code_created\(uuid,text,text\)/);
 });
 
 // ── S: which stores a program covers (20261117030000) ───────────────────
@@ -1606,3 +1641,221 @@ await check('RS1 an invite email also counts toward the sign-in cooldown', async
   assert.equal((await all('select * from public.affiliate_portal_signin_subjects($1)', ['bpat@creator.test'])).length, 1, 'after 10 minutes: again');
 });
 
+// ── CS: one code, every store the program sells through (20261204010000) ──
+// A program can tick several Shopify stores, and a discount belongs to ONE
+// store -- so a code is a discount in each of them, recorded per store.
+await db.exec('reset role');
+await db.exec(sql.codeshops);
+await db.exec(sql.codeshops);
+
+await check('CS1 the per-store table is company-scoped, RLS on, one row per code per store, and takes its company from the code', async () => {
+  assert.equal((await one(`select relrowsecurity from pg_class where oid = 'public.affiliate_code_shops'::regclass`)).relrowsecurity, true);
+  const pols = (await all(`select polname from pg_policy where polrelid = 'public.affiliate_code_shops'::regclass order by 1`)).map((r) => r.polname);
+  assert.deepEqual(pols, ['affiliate_code_shops_select', 'affiliate_code_shops_write']);
+  assert.ok((await all(`select indexname from pg_indexes where schemaname='public' and indexname='affiliate_code_shops_once'`)).length, 'one row per code per store');
+  for (const role of ['anon']) {
+    for (const priv of ['select', 'insert', 'update', 'delete']) {
+      assert.equal((await one(`select has_table_privilege('${role}', 'public.affiliate_code_shops', '${priv}') as v`)).v, false, `${role} ${priv}`);
+    }
+  }
+  // The three-argument form replaces the two: both present would make every
+  // existing two-argument call ambiguous.
+  assert.equal(Number((await one(`select count(*) n from pg_proc where proname = 'silo_api_mark_code_created'`)).n), 1);
+  const three = 'silo_api_mark_code_created(uuid, text, text)';
+  for (const role of ['anon', 'authenticated', 'silo_revoked']) {
+    assert.equal((await one(`select has_function_privilege('${role}', 'public.${three}', 'execute') as v`)).v, false, role);
+  }
+  assert.equal((await one(`select has_function_privilege('silo_integration', 'public.${three}', 'execute') as v`)).v, true);
+  // Still VOLATILE, and still takes the connection's write lock BEFORE it
+  // counts the cap (K9, on the live body).
+  assert.equal((await one(`select provolatile from pg_proc where proname = 'silo_api_mark_code_created'`)).provolatile, 'v');
+  const def = (await one("select pg_get_functiondef('public.silo_api_mark_code_created(uuid,text,text)'::regprocedure) d")).d;
+  assert.ok(def.indexOf("pg_advisory_xact_lock(hashtextextended('silo_api_writes:' || v_grant.id::text, 0))") > 0
+    && def.indexOf("pg_advisory_xact_lock(hashtextextended('silo_api_writes:' || v_grant.id::text, 0))") < def.indexOf('from public.silo_api_writes w'),
+    'the write lock is taken before the writes are counted');
+  const cid = await pendingCode(A, progA, kAff2, 'SAM15');
+  // The company is the CODE's, whatever the caller passes: a row filed under
+  // another tenant would hand them a discount id.
+  await db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain, shopify_discount_id)
+    values ($1,$2,'BRAND-A.myshopify.com','gid://shopify/DiscountCodeNode/900')`, [B, cid]);
+  const row = await one('select company_entity_id, shop_domain from affiliate_code_shops where code_id = $1', [cid]);
+  assert.equal(row.company_entity_id, A, 'the code\'s company');
+  assert.equal(row.shop_domain, 'brand-a.myshopify.com', 'folded');
+  await assert.rejects(db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain, shopify_discount_id)
+    values ($1,$2,'brand-a.myshopify.com','gid://shopify/DiscountCodeNode/901')`, [A, cid]), /affiliate_code_shops_once/);
+  await assert.rejects(db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain, shopify_discount_id)
+    values ($1,$2,'other.myshopify.com','PriceRule/9')`, [A, cid]), /affiliate_code_shops_discount_id/);
+  await db.query('delete from affiliate_code_shops where code_id = $1', [cid]);
+  await db.query('delete from affiliate_codes where id = $1', [cid]);
+});
+
+await check('CS2 the AI is told every store a code belongs in, and which it is already in', async () => {
+  // Company A has two connected stores (K6 added the retail one) and the
+  // program ticks both.
+  await db.query(`update affiliate_programs set shop_domains = array['brand-a.myshopify.com','brand-a-retail.myshopify.com'] where id = $1`, [progA]);
+  const id = await pendingCode(A, progA, kAff, 'TWOSTORE');
+  const r = await toCreate({ grant: GK.codes });
+  const c = r.codes.find((x) => x.code === 'TWOSTORE');
+  assert.deepEqual([...c.stores].sort(), ['brand-a-retail.myshopify.com', 'brand-a.myshopify.com']);
+  assert.deepEqual(c.already_in, [], 'nothing made yet');
+  assert.match(r.how_to_create, /EVERY store listed in stores/);
+  assert.match(r.how_to_create, /ONCE PER STORE/);
+  assert.match(r.how_to_create_seed_codes, /ONE store only/, 'a one-use product code stays in one store');
+  return id;
+});
+
+await check('CS3 a two-store program must say WHICH store, and refuses a store it does not sell through', async () => {
+  const id = (await one(`select id from affiliate_codes where code = 'TWOSTORE'`)).id;
+  await assert.rejects(created([id, '11'], { grant: GK.codes }), /store_required/, 'no store named, two to mean');
+  await assert.rejects(created([id, '11', 'somebody-else.myshopify.com'], { grant: GK.codes }), /unknown_store/);
+  assert.equal(Number((await one('select count(*) n from affiliate_code_shops where code_id = $1', [id])).n), 0, 'and nothing recorded');
+  assert.equal((await one('select status from affiliate_codes where id = $1', [id])).status, 'pending', 'still waiting');
+});
+
+await check('CS4 each store is recorded on its own, the first call makes the code live, and a replay spends nothing', async () => {
+  const id = (await one(`select id from affiliate_codes where code = 'TWOSTORE'`)).id;
+  const before = Number((await one(`select count(*) n from silo_api_writes where grant_id = $1`, [GK.codes])).n);
+  const first = await created([id, '11', 'brand-a.myshopify.com'], { grant: GK.codes });
+  assert.equal(first.status, 'active');
+  assert.deepEqual(first.still_to_create_in, ['brand-a-retail.myshopify.com'], 'the store still owed it is named');
+  assert.match(first.note, /not in brand-a-retail/);
+  const code = await one('select status, shopify_discount_id from affiliate_codes where id = $1', [id]);
+  assert.deepEqual([code.status, code.shopify_discount_id], ['active', 'gid://shopify/DiscountCodeNode/11']);
+  // The second store: recorded against an ALREADY ACTIVE code, which is the
+  // whole point of the store parameter.
+  const second = await created([id, '12', 'brand-a-retail.myshopify.com'], { grant: GK.codes });
+  assert.equal(second.replayed, false);
+  assert.deepEqual([...second.created_in].sort(), ['brand-a-retail.myshopify.com', 'brand-a.myshopify.com']);
+  assert.deepEqual(second.still_to_create_in, [], 'nothing owed now');
+  assert.equal(second.note, null);
+  const rows = await all('select shop_domain, shopify_discount_id, shopify_created_via_app from affiliate_code_shops where code_id = $1 order by shop_domain', [id]);
+  assert.deepEqual(rows.map((r) => [r.shop_domain, r.shopify_discount_id, r.shopify_created_via_app]), [
+    ['brand-a-retail.myshopify.com', 'gid://shopify/DiscountCodeNode/12', 'Claude'],
+    ['brand-a.myshopify.com', 'gid://shopify/DiscountCodeNode/11', 'Claude'],
+  ]);
+  assert.equal((await one('select shopify_discount_id from affiliate_codes where id = $1', [id])).shopify_discount_id,
+    'gid://shopify/DiscountCodeNode/11', 'the code keeps the FIRST store\'s id');
+  const again = await created([id, '12', 'brand-a-retail.myshopify.com'], { grant: GK.codes });
+  assert.equal(again.replayed, true);
+  assert.equal(Number((await one(`select count(*) n from silo_api_writes where grant_id = $1`, [GK.codes])).n), before + 2, 'two stores, two writes, and a replay spends nothing');
+  // A retired code is nobody\'s to record against, store or no store.
+  await db.query(`update affiliate_codes set status = 'retired' where id = $1`, [id]);
+  await assert.rejects(created([id, '13', 'brand-a.myshopify.com'], { grant: GK.codes }), /not_pending/);
+  await db.query(`update affiliate_codes set status = 'active' where id = $1`, [id]);
+  await db.query(`update affiliate_programs set shop_domains = null where id = $1`, [progA]);
+});
+
+await check('CS5 one store: the store may still be left out, and the code records that store', async () => {
+  await db.query(`update affiliate_programs set shop_domains = array['brand-a.myshopify.com'] where id = $1`, [progA]);
+  const id = await pendingCode(A, progA, kAff, 'ONESTORE');
+  const r = await created([id, '21'], { grant: GK.codes });
+  assert.equal(r.status, 'active');
+  assert.equal(r.shop_domain, 'brand-a.myshopify.com', 'the one store it can only have meant');
+  assert.deepEqual(r.still_to_create_in, []);
+  assert.equal((await one('select shop_domain from affiliate_code_shops where code_id = $1', [id])).shop_domain, 'brand-a.myshopify.com');
+  await db.query(`update affiliate_programs set shop_domains = null where id = $1`, [progA]);
+});
+
+// The twin the first migration owed, and the records it backfills, applied as
+// production applies them: the real function first (this fixture stubs it out
+// for the earlier migrations), then the migration that calls it, twice.
+await db.exec('reset role');
+await db.exec(sql.twinfn.slice(0, sql.twinfn.indexOf('select public.attach_affiliate_same_company_twins();')));
+await db.exec(sql.codeshopstwin);
+await db.exec(sql.codeshopstwin);
+
+await check('CS7 a per-store record cannot name another company\'s code, and the codes made before records got theirs', async () => {
+  await db.exec('reset role');
+  const twin = await all(`select conname, pg_get_constraintdef(oid) d from pg_constraint
+    where conrelid = 'public.affiliate_code_shops'::regclass and contype = 'f' and array_length(conkey, 1) = 2`);
+  assert.equal(twin.length, 1, 'the composite twin is there');
+  assert.match(twin[0].d, /\(code_id, company_entity_id\) REFERENCES affiliate_codes\(id, company_entity_id\)/i);
+  // Company B's row naming company A's code. The guard corrects the company
+  // from the code, so the row lands under A rather than being refused...
+  const aCode = await pendingCode(A, progA, kAff, 'TWINTEST');
+  await db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain) values ($1, $2, 'brand-b.myshopify.com')`,
+    [B, aCode]);
+  assert.equal((await one(`select company_entity_id from affiliate_code_shops where code_id = $1 and shop_domain = 'brand-b.myshopify.com'`, [aCode])).company_entity_id, A,
+    'the row takes its company from the code');
+  await db.query(`delete from affiliate_code_shops where code_id = $1 and shop_domain = 'brand-b.myshopify.com'`, [aCode]);
+  // ...and with the guard out of the way, the KEY refuses it, which is the
+  // thing being checked: two defences, not one trigger.
+  await db.exec('alter table affiliate_code_shops disable trigger affiliate_code_shops_guard_trg');
+  await db.exec('savepoint twin_try');
+  await assert.rejects(db.query(
+    `insert into affiliate_code_shops(company_entity_id, code_id, shop_domain) values ($1, $2, 'brand-b.myshopify.com')`,
+    [B, aCode]), /foreign key|violates/i, 'another company\'s code is refused');
+  await db.exec('rollback to savepoint twin_try');
+  await db.exec('alter table affiliate_code_shops enable trigger affiliate_code_shops_guard_trg');
+  // Deleting the code still takes its records with it: the cascade was
+  // created first, so it runs before the twin can refuse.
+  await db.query(`insert into affiliate_code_shops(company_entity_id, code_id, shop_domain) values ($1,$2,'brand-a.myshopify.com')
+    on conflict (code_id, shop_domain) do nothing`, [A, aCode]);
+  await db.query('delete from affiliate_codes where id = $1', [aCode]);
+  assert.equal((await all('select 1 from affiliate_code_shops where code_id = $1', [aCode])).length, 0, 'the records went with it');
+});
+
+await check('CS8 a code made before per-store records has one, pointing at the store it was made in', async () => {
+  await db.exec('reset role');
+  // A code with a discount id and NO record, on a program with one store:
+  // exactly the shape every code in production had before 20261204010000.
+  const old = await pendingCode(A, progA, kAff, 'LEGACY1');
+  await db.query(`update affiliate_codes set status = 'active',
+      shopify_discount_id = 'gid://shopify/DiscountCodeNode/4242' where id = $1`, [old]);
+  await db.query('delete from affiliate_code_shops where code_id = $1', [old]);
+  await db.query(`update affiliate_programs set shop_domains = array['brand-a.myshopify.com'] where id = $1`, [progA]);
+  await db.exec(sql.codeshopstwin);
+  const row = await one('select shop_domain, shopify_discount_id from affiliate_code_shops where code_id = $1', [old]);
+  assert.deepEqual([row.shop_domain, row.shopify_discount_id], ['brand-a.myshopify.com', 'gid://shopify/DiscountCodeNode/4242']);
+  // Two stores ticked: which one it was made in is NOT knowable, so nothing
+  // is written rather than a guess.
+  const two = await pendingCode(A, progA, kAff, 'LEGACY2');
+  await db.query(`update affiliate_codes set status = 'active',
+      shopify_discount_id = 'gid://shopify/DiscountCodeNode/4343' where id = $1`, [two]);
+  await db.query('delete from affiliate_code_shops where code_id = $1', [two]);
+  await db.query(`insert into shopify_connections(company_entity_id, shop_domain) values ($1,'retail-a.myshopify.com')`, [A]);
+  await db.query(`update affiliate_programs set shop_domains = array['brand-a.myshopify.com','retail-a.myshopify.com'] where id = $1`, [progA]);
+  await db.exec(sql.codeshopstwin);
+  assert.equal((await all('select 1 from affiliate_code_shops where code_id = $1', [two])).length, 0, 'never guessed');
+  // Nothing ticked and a store address that is the brand's OWN domain, which
+  // names no store of theirs: pickConnection fell back to the company's sole
+  // LIVE connection, so that is where the code was made and the record goes
+  // there too (review cycle 1 of #1507). An inactive store is not one.
+  const own = await pendingCode(A, progA, kAff, 'LEGACY3');
+  await db.query(`update affiliate_codes set status = 'active',
+      shopify_discount_id = 'gid://shopify/DiscountCodeNode/4444' where id = $1`, [own]);
+  await db.query('delete from affiliate_code_shops where code_id = $1', [own]);
+  await db.query(`update affiliate_programs set shop_domains = null, store_url = 'https://shop.brand-a.test' where id = $1`, [progA]);
+  await db.query(`update shopify_connections set is_active = false
+     where company_entity_id = $1 and shop_domain <> 'brand-a.myshopify.com'`, [A]);
+  await db.exec(sql.codeshopstwin);
+  assert.deepEqual(
+    (await all('select shop_domain from affiliate_code_shops where code_id = $1', [own])).map((r) => r.shop_domain),
+    ['brand-a.myshopify.com'], 'the one live store');
+  await db.query(`update shopify_connections set is_active = true where company_entity_id = $1`, [A]);
+  await db.query(`delete from shopify_connections where shop_domain = 'retail-a.myshopify.com'`);
+  await db.query(`update affiliate_programs set shop_domains = null where id = $1`, [progA]);
+  // The sweep's cursor column, which the check CS6 reads looks for.
+  await db.exec(sql.codescursor);
+});
+
+await check('CS6 the verify check for this migration reads ok once it is applied, and the blanket affiliate rules hold', async () => {
+  const v = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const i = v.indexOf("select 'Affiliate code stores' as check_name");
+  assert.ok(i > 0, 'verify_v2_schema has the check');
+  const q = v.slice(i, v.indexOf('end as status;', i) + 'end as status'.length);
+  assert.equal((await one(q)).status, 'ok');
+  // And the codes:create check beside it, which names the SAME function and
+  // so could only read ok once per-store marking replaced the two-argument
+  // form (it reported MISSING on production until it was pointed at it).
+  const k = v.indexOf("select 'Affiliate codes via AI'");
+  assert.equal((await one(v.slice(k, v.indexOf('end as status;', k) + 'end as status'.length))).status, 'ok');
+  // The two blanket rules, for the table this migration adds. (Other tables
+  // in this fixture are cut-down stand-ins, so only this one is asserted.)
+  assert.equal((await one(`select relrowsecurity from pg_class where oid = 'public.affiliate_code_shops'::regclass`)).relrowsecurity, true);
+  assert.equal((await one(`select has_table_privilege('anon', 'public.affiliate_code_shops', 'select') as v`)).v, false);
+  // And the migration is applied by the post-merge script, with 20260922170000 still last.
+  const apply = await readFile(new URL('../../supabase/apply_all_post_merge.sql', import.meta.url), 'utf8');
+  assert.ok(apply.includes('20261204010000_affiliate_code_shops.sql'), 'apply_all_post_merge includes it');
+  assert.ok(apply.indexOf('20261204010000_affiliate_code_shops.sql') < apply.indexOf('20260922170000_record_report_catalog_cleanup.sql'));
+});

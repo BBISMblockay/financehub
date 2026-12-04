@@ -142,7 +142,7 @@ const NEXT = '/v2/company-onboarding.html?invite=abc123';
         await page.evaluate(() => document.getElementById('dlgSignup').open));
       await page.fill('#name3', 'Joel');
       await page.fill('#email3', 'joel@example.com');
-      await page.fill('#password3', 'secret123');
+      await page.fill('#password3', 'a-long-enough-passphrase');
       await page.click('#btnSignup');
       await settle(page);
       const text = await status(page);
@@ -150,6 +150,28 @@ const NEXT = '/v2/company-onboarding.html?invite=abc123';
       R.ok('...and that signing in first is not needed', /no need to sign in first/.test(text), text);
       R.ok('...with Resend ready and the email prefilled',
         (await visible(page, '#btnResend')) && (await page.inputValue('#email1')) === 'joel@example.com');
+      await page.close();
+    }
+
+    // 4. The password rules: visible BEFORE anything is typed, and enforced in
+    //    the page rather than by Supabase in its own wording. A real founder
+    //    hit the server's refusal and went off to a magic link instead.
+    {
+      const page = await open('/pages/login.html?next=' + encodeURIComponent(NEXT));
+      const rules = await page.textContent('#signupPwRules');
+      R.ok('the rules are on screen before the first keystroke', /10 characters/.test(rules || ''), rules);
+      R.ok('...including the one nobody could guess', /breach/i.test(rules || ''), rules);
+      await page.fill('#name3', 'Joel');
+      await page.fill('#email3', 'joel@example.com');
+      await page.fill('#password3', 'secret123');
+      await page.click('#btnSignup');
+      await settle(page);
+      const said = await status(page);
+      R.ok('a too-short password is refused by the PAGE, saying the rule',
+        /at least 10 characters/.test(said), said);
+      R.ok('...and nothing was sent to Supabase', !(await page.evaluate(() =>
+        (window.__AUTH_CALLS__ || []).some((c) => c.name === 'signUp'))),
+        'signUp must not be called with a password the server would refuse');
       await page.close();
     }
   } finally {

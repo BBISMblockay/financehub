@@ -463,7 +463,11 @@ await test('Meta progress distinguishes recent data from full history', () => {
   } };
   const out = SiloBootstrap.describe(j);
   assert.match(out.text, /365-day history/);
-  assert.match(out.text, /1 of 2/);
+  // The step count lives on the bar beneath the line now (progressOf), not in
+  // the line itself: two different counts about one import on two lines is
+  // how a reader starts distrusting both.
+  assert.equal(SiloBootstrap.progressOf(j).stageIndex, 2);
+  assert.equal(SiloBootstrap.progressOf(j).stageCount, 2);
   assert.equal(out.tone, 'info');
   assert.doesNotMatch(out.text, /complete/);
 });
@@ -493,7 +497,11 @@ function fakeDb(answer) {
     is() { return chain; },
     order() { return chain; },
     limit() { return chain; },
-    insert(row) { calls.inserted = row; return Promise.resolve(answer); },
+    // enqueue() asks for the row BACK (.insert().select().single()), so the
+    // caller can start that job now without a second read that may come back
+    // empty. The double has to answer the same shape.
+    insert(row) { calls.inserted = row; return chain; },
+    single() { return Promise.resolve(answer); },
     then(res, rej) { return Promise.resolve(answer).then(res, rej); },
   };
   return { calls, from: () => chain };
@@ -609,11 +617,89 @@ await test('retry progress keeps completed recent data visible', () => {
   assert.doesNotMatch(d.text, /complete$/);
 });
 await test('wake never describes terminal imports as running', () => {
-  assert.match(SiloBootstrap.wakeMessage({requested:true}), /requested/);
+  assert.match(SiloBootstrap.wakeMessage({requested:true}), /starting now/);
   assert.match(SiloBootstrap.wakeMessage({requested:false,status:'done'}), /finished/);
   for (const status of ['error', 'partial', 'cancelled']) {
     assert.match(SiloBootstrap.wakeMessage({requested:false,status}), /not running/);
   }
+});
+await test('wake names the provider it actually started, for every provider', () => {
+  // The message used to say "Meta" in every branch, because the endpoint
+  // accepted Meta alone. It now names the job's own integration, and falls
+  // back to neutral wording rather than guessing.
+  for (const [integration, label] of Object.entries(SiloBootstrap.LABEL)) {
+    assert.match(SiloBootstrap.wakeMessage({requested:true,integration}), new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+  assert.match(SiloBootstrap.wakeMessage({requested:true}, 'amazon_ads'), /Amazon Ads/);
+  assert.match(SiloBootstrap.wakeMessage({requested:true}), /This integration/);
+});
+
+// ── The bar is server facts, or it is nothing ─────────────────────────────
+
+await test('the percentage is finished stages plus the running stage own measured fraction', () => {
+  const p = SiloBootstrap.progressOf({
+    integration: 'shopify', status: 'running',
+    stages: { sales_history: { status: 'running' } },
+    progress: { stage: 'sales_history', stage_index: 1, stage_count: 2, done: 5, total: 10, unit: 'date ranges' },
+  });
+  // Half of the first of two stages.
+  assert.equal(p.percent, 25);
+  assert.equal(p.exact, true);
+  assert.equal(p.stageIndex, 1);
+  assert.equal(p.stageCount, 2);
+  assert.match(p.counted, /5 of 10 date ranges/);
+});
+
+await test('a stage that cannot say how much is left gets NO percentage', () => {
+  const p = SiloBootstrap.progressOf({
+    integration: 'klaviyo', status: 'running',
+    stages: { performance: { status: 'running' } },
+    progress: { stage: 'performance', done: 3, unit: 'date ranges' },
+  });
+  // One stage, nothing measured: the bar sits at its floor and the page is
+  // told not to print a number for it. An animated bar that knows nothing is
+  // the thing this feature replaced.
+  assert.equal(p.exact, false);
+  assert.equal(p.percent, 0);
+  assert.match(p.counted, /^3 date ranges$/);
+});
+
+await test('a queued job with nothing claimed yet still reports its plan', () => {
+  const p = SiloBootstrap.progressOf({ integration: 'meta_ads', status: 'pending', stages: {}, progress: {} });
+  assert.equal(p.percent, 0);
+  assert.equal(p.stageCount, 2);
+  assert.equal(p.stageLabel, null);
+  assert.equal(p.counted, null);
+});
+
+await test('a finished stage counts whether it imported or was skipped', () => {
+  const p = SiloBootstrap.progressOf({
+    integration: 'redo', status: 'running',
+    stages: { returns_backfill: { status: 'skipped' }, marketing: { status: 'running' } },
+    progress: { stage: 'marketing', done: 1, total: 4, unit: 'date ranges' },
+  });
+  // One of two stages behind it, a quarter of this one: 62%.
+  assert.equal(p.percent, 63);
+  assert.equal(p.stageIndex, 2);
+});
+
+await test('a terminal job is a full bar and never a stalled one', () => {
+  for (const status of ['done', 'partial', 'error', 'cancelled']) {
+    const p = SiloBootstrap.progressOf({ integration: 'ga4', status, stages: {}, progress: {} });
+    assert.equal(p.percent, 100, status);
+    assert.equal(p.exact, true);
+  }
+});
+
+await test('progress reported for a DIFFERENT stage is not credited to this one', () => {
+  const p = SiloBootstrap.progressOf({
+    integration: 'shopify', status: 'running',
+    stages: { sales_history: { status: 'done' }, storefront: { status: 'running' } },
+    // Left behind by the stage before it.
+    progress: { stage: 'sales_history', done: 25, total: 25, unit: 'date ranges' },
+  });
+  assert.equal(p.exact, false, 'a stale report must not measure the stage now running');
+  assert.equal(p.percent, 50);
 });
 
 console.log(`\n${count - failures}/${count} passed`);

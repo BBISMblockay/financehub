@@ -68,15 +68,21 @@
     if (!STAGES[integration]) {
       return { queued: false, already: false, error: `unknown integration "${integration}"` };
     }
-    const { error } = await db.from('integration_bootstrap_jobs').insert({
+    // The row comes BACK from the insert rather than being read again
+    // afterwards. The caller's next move is to ask the server to start this
+    // job now, which needs its id -- and a second read is a second thing
+    // that can come back empty (a slow replica, a filter that does not match
+    // what was just written), each of which would leave the import queued
+    // with nobody dispatching it until the quarter-hour cron.
+    const { data, error } = await db.from('integration_bootstrap_jobs').insert({
       company_entity_id: companyId,
       integration,
       connection_id: connectionId,
-    });
-    if (!error) return { queued: true, already: false, error: null };
+    }).select('id, integration, connection_id, status').single();
+    if (!error) return { queued: true, already: false, error: null, job: data || null };
     // 23505 is the unique violation: an open job already covers this.
-    if (error.code === '23505') return { queued: false, already: true, error: null };
-    return { queued: false, already: false, error: error.message };
+    if (error.code === '23505') return { queued: false, already: true, error: null, job: null };
+    return { queued: false, already: false, error: error.message, job: null };
   }
 
   /** The newest job for one connection, or null.
@@ -91,7 +97,7 @@
   async function latest(db, { companyId, integration, connectionId = null }) {
     if (!db || !companyId || !integration) return null;
     let q = db.from('integration_bootstrap_jobs')
-      .select('id, integration, connection_id, status, stages, attempts, last_error, created_at, finished_at')
+      .select('id, integration, connection_id, status, stages, progress, attempts, last_error, created_at, finished_at')
       .eq('company_entity_id', companyId)
       .eq('integration', integration)
       .order('created_at', { ascending: false })
@@ -120,7 +126,7 @@
     if (!db || !companyId) return [];
     const { data, error } = await db
       .from('integration_bootstrap_jobs')
-      .select('id, integration, connection_id, status, stages, attempts, last_error, created_at, finished_at')
+      .select('id, integration, connection_id, status, stages, progress, attempts, last_error, created_at, finished_at')
       .eq('company_entity_id', companyId)
       .order('created_at', { ascending: false })
       .limit(50);
@@ -147,11 +153,73 @@
     });
   }
 
-  function wakeMessage(out) {
-    if (out.requested) return 'Meta connected — full import requested. Recent campaign and ad data load first, then history. You can leave this page.';
-    if (out.status === 'done') return 'Meta import is already finished. Refreshing its recorded status.';
-    if (['error', 'partial', 'cancelled'].includes(out.status)) return 'Meta import is not running. Review its recorded status below.';
-    return 'Meta import is already requested or running. Progress appears below; you can leave this page.';
+  /** What to say after asking the server to start a queued import NOW.
+   *
+   * Generic since 2026-12-04: the endpoint used to accept Meta alone, so
+   * every other integration's first sync waited for the quarter-hour drain --
+   * measured on production, an Amazon Ads connect waited 2h14m. The provider
+   * is named from the response, which carries the job's own integration, and
+   * falls back to neutral wording rather than guessing.
+   */
+  function wakeMessage(out, integration) {
+    const name = LABEL[out?.integration || integration] || 'This integration';
+    if (out.requested) return `${name} connected — its first import is starting now. Progress appears below; you can leave this page.`;
+    if (out.status === 'done') return `${name} import is already finished. Refreshing its recorded status.`;
+    if (['error', 'partial', 'cancelled'].includes(out.status)) return `${name} import is not running. Review its recorded status below.`;
+    return `${name} import is already requested or running. Progress appears below; you can leave this page.`;
+  }
+
+  /** The bar, out of server facts only.
+   *
+   * `percent` is finished stages plus the running stage's OWN measured
+   * fraction, and is null until there is something measured to show. When the
+   * running stage reports a count with no total -- a provider that cannot say
+   * how much is left -- `exact` is false and the bar stops at that stage's
+   * boundary: the count is shown and no percentage is invented, which is the
+   * whole point of reading this from the server rather than animating
+   * something.
+   *
+   * Pure, and the only place the percentage is computed: the server stores
+   * raw numbers (stage, stage_index, done, total) and never a percent, so the
+   * page and the row cannot disagree about the same job.
+   */
+  function progressOf(job) {
+    if (!job) return null;
+    const stages = STAGES[job.integration] || [];
+    if (!stages.length) return null;
+    const recorded = job.stages || {};
+    const finished = stages.filter(([k]) => ['done', 'skipped'].includes(recorded[k]?.status)).length;
+    const live = job.progress && typeof job.progress === 'object' ? job.progress : {};
+    // WHICH stage is running is the stages map's answer, never the progress
+    // column's: progress is display data left behind by whatever last
+    // reported, so a stage that has finished can still be named there while
+    // the next one runs. Crediting its count to the stage now running would
+    // show a full sub-bar over a stage that has not started.
+    const runningKey = stages.find(([k]) => recorded[k]?.status === 'running')?.[0] || null;
+    const running = runningKey ? stages.find(([k]) => k === runningKey) : null;
+    const total = Number(live.total);
+    const done = Number(live.done);
+    const measured = !!running && live.stage === runningKey
+      && Number.isFinite(total) && total > 0 && Number.isFinite(done);
+    const fraction = measured ? Math.min(1, Math.max(0, done / total)) : 0;
+    const open = ['pending', 'running'].includes(job.status);
+    const percent = Math.round(((finished + fraction) / stages.length) * 100);
+    const fresh = !!running && live.stage === runningKey;
+    const counted = fresh && Number.isFinite(done) && live.unit
+      ? `${done.toLocaleString('en-US')}${Number.isFinite(total) && total > 0 ? ` of ${total.toLocaleString('en-US')}` : ''} ${live.unit}`
+      : null;
+    return {
+      // A finished job is a full bar whatever the last stage reported.
+      percent: open ? percent : 100,
+      exact: measured || !open,
+      stageIndex: finished + (running ? 1 : 0),
+      stageCount: stages.length,
+      stageLabel: running ? running[1] : null,
+      counted,
+      note: fresh ? (live.note || null) : null,
+      startedAt: live.started_at || null,
+      at: live.at || null,
+    };
   }
 
   /** One line for the row: what is happening, and what is left.
@@ -203,7 +271,10 @@
       return { tone: 'warn', text: `${name}: automatic retry queued (${of}) — ${errored.map(([, l]) => l).join(', ')} did not finish; completed stages are kept` };
     }
     if (running) {
-      return { tone: 'info', text: `${name}: importing ${running[1]} (${of})` };
+      // No "(1 of 2)" here: the bar underneath carries the step count and the
+      // running stage's own numbers, and two different counts on two lines
+      // about the same import is how a reader starts distrusting both.
+      return { tone: 'info', text: `${name}: importing ${running[1]}` };
     }
     // Queued, and nothing claimed yet. Saying "shortly" rather than a time is
     // deliberate: the drainer is a scheduled runner and this page cannot know
@@ -211,5 +282,5 @@
     return { tone: 'info', text: `${name} first sync queued (${of}) — it runs on the server, you can close this page` };
   }
 
-  window.SiloBootstrap = { STAGES, LABEL, enqueue, latest, wasSkipped, load, forConnection, currentJobs, wakeMessage, describe };
+  window.SiloBootstrap = { STAGES, LABEL, enqueue, latest, wasSkipped, load, forConnection, currentJobs, wakeMessage, progressOf, describe };
 })();
