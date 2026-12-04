@@ -112,11 +112,13 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   const url=`http://127.0.0.1:${server.address().port}/v2/silo-attribution.html?start=2026-09-30&end=2026-09-30`;
   await page.goto(url);await page.waitForSelector('#aisummary .attr-ai',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
 
-  // The card sits with the report's own figures, says what it does, and costs
-  // nothing until it is asked.
+  // The card sits with the report's own figures and costs nothing until it is
+  // asked. It does NOT explain itself: the title and the button are the whole
+  // card until there is an answer in it (Blake 2026-12-04, "don't need to show
+  // a user the sauce or explain so much of what the page is").
   const card=page.locator('#aisummary .attr-ai');
   assert.match(await card.innerText(),/AI summary[\s\S]*Generate AI summary/);
-  assert.match(await card.innerText(),/reads only the figures already on this page/);
+  assert.doesNotMatch(await card.innerText(),/reads only the figures|AI credit|Turn the numbers/);
   assert.equal(await page.locator('#ai-generate').isEnabled(),true);
   assert.deepEqual(await page.evaluate(()=>window.aiCalls),[]);
 

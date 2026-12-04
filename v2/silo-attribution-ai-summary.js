@@ -126,7 +126,7 @@ export function mountAISummary(host, { ask, credit = null } = {}) {
   const emptyState = state => state === 'running'
     ? '<p class="attr-context">Reading the figures above and writing a summary. This usually takes under a minute.</p>'
     : hasSomethingToSummarize(data)
-      ? '<p class="attr-context">Turn the numbers above into a few sentences: which channels carried the period, where last-click and shared credit disagree, and what is worth checking next. It reads only the figures already on this page, and it uses your workspace\'s AI credit.</p>'
+      ? ''
       : '<p class="attr-context">No orders in this period yet, so there is nothing to summarize. Load a period the sync has sales for.</p>';
 
   async function generate() {

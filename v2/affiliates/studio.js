@@ -24,7 +24,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fmtDate = (s) => (s ? String(s).slice(0, 10) : '—');
 const fmtTime = (s) => (s ? new Date(s).toLocaleString() : '—');
 // A link to a stored URL, or the text alone when the URL is not http(s).
-const ext = (u, label) => { const h = safeHref(u); return h ? `<a href="${esc(h)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : esc(label); };
+const ext = (u, label) => { const h = safeHref(u); return h ? `<a class="af-link" href="${esc(h)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : esc(label); };
 const num = (v) => (v === null || v === undefined ? '—' : Number(v).toLocaleString('en-US'));
 // "1 payout", "2 payouts": the Money tab reads as words, not "payout(s)".
 const plural = (n, one, many = `${one}s`) => `${num(n)} ${Number(n) === 1 ? one : many}`;
@@ -1967,7 +1967,7 @@ function affToolBody(a, k) {
     const alsoIn = (inAlready || []).filter((x) => x.program_id !== S.programId)
       .map((x) => x.program_name).filter(Boolean);
     if (inAlready && !canAdd.length) {
-      return `<p class="af-muted">${esc(a.display_name || 'They')} is already in every active program.</p>${dlgFoot(btn('Close', 'dialog-close'))}`;
+      return `<p class="af-muted">${esc(a.display_name || 'They')} is already in every active program.</p>`;
     }
     return `<input type="hidden" id="apAff" value="${esc(a.id)}" /><div class="af-grid--settings">
       ${alsoIn.length ? `<p class="af-muted af-span-full">Also in ${esc(alsoIn.join(', '))}. One person, one payout address: their PayPal is the same in every program.</p>` : ''}
@@ -2025,7 +2025,7 @@ function dialogSpec() {
       const acts = prospectActions(r).join('');
       return { acts, html: `${rows.length > 1 ? `<div class="af-allprog-row"><div class="af-allprog-name">${esc(progName(r.program_id))}</div>${prospectPill(r.status)}</div>` : ''}<div class="af-actions" style="flex-direction:column;align-items:stretch;">${acts}</div>` };
     });
-    return { key: `more:${mp.id}:${blocks.map((x) => x.acts).join('|')}:${add ? 'add' : ''}`, title: mp.display_name || mp.handle || 'Creator', body: `${blocks.map((x) => x.html).join('')}${add ? `<div class="af-row" style="margin-top:10px;">${add}</div>` : ''}${dlgFoot(btn('Close', 'dialog-close'))}` };
+    return { key: `more:${mp.id}:${blocks.map((x) => x.acts).join('|')}:${add ? 'add' : ''}`, title: mp.display_name || mp.handle || 'Creator', body: `${blocks.map((x) => x.html).join('')}${add ? `<div class="af-row" style="margin-top:10px;">${add}</div>` : ''}` };
   }
   // Every button an affiliate row used to carry, in one menu (audit findings
   // 2 and 8). The row keeps the one that moves them along.
@@ -2036,7 +2036,7 @@ function dialogSpec() {
     // same rule the card used.
     const addOn = rows.find((r) => ['active', 'paused'].includes(r.status))?.id;
     const blocks = rows.map((r) => `${rows.length > 1 ? `<div class="af-allprog-row"><div class="af-allprog-name">${esc(progName(r.program_id))}</div>${statusPill(r.status)}</div>` : ''}${affMoreBody(r, r.id === addOn)}`);
-    return { key: `affmore:${ma.id}:${blocks.join('').length}`, title: ma.display_name || ma.contact_email || 'Affiliate', body: `${blocks.join('')}${dlgFoot(btn('Close', 'dialog-close'))}` };
+    return { key: `affmore:${ma.id}:${blocks.join('').length}`, title: ma.display_name || ma.contact_email || 'Affiliate', body: `${blocks.join('')}` };
   }
   // Who a share is for. Nobody ticked means the whole program, which is what
   // every share has meant until now, so the dialog opens on that honestly
@@ -2049,7 +2049,7 @@ function dialogSpec() {
       if (!Array.isArray(d.audience)) {
         return { key: `whono:${f.id}`, title: `Who sees ${f.title}`,
           body: `<p class="af-muted">Who this share is for could not be read, so it cannot be changed here. Everyone in the program sees it, which is what every share meant before this. Reload and try again.</p>
-            ${dlgFoot(btn('Close', 'dialog-close'))}` };
+            ` };
       }
       const picked = new Set(d.audience.filter((x) => x.feed_item_id === f.id).map((x) => x.affiliate_id));
       const live = (d.affiliates || []).filter((x) => x.status !== 'ended');
@@ -2626,16 +2626,20 @@ function pickedProspectRows(s) {
 }
 // Every action a creator row offers, in the order they are used. The row
 // shows the first; More shows them all.
-function prospectActions(x) {
+function prospectActions(x, opts = {}) {
   const d = S.d;
   if (!MANAGE || !d) return [];
+  // On a table row the first action is drawn flat: twelve filled buttons down
+  // one column shout louder than the data (Blake 2026-12-04). In a dialog, where
+  // there is one person and one decision, it stays the primary.
+  const lead = opts.flat ? 'surface' : 'primary';
   const live = new Set(d.drafts.filter((y) => ['draft', 'approved', 'exported'].includes(y.state)).map((y) => y.prospect_id));
   const contacted = new Set(d.drafts.filter((y) => y.state === 'sent').map((y) => y.prospect_id));
   const b = [];
   // The step that moves this person along comes first, because the row shows
   // the first button and More holds the rest: for somebody already
   // shortlisted that is the message or the invite, never "Not a fit".
-  if (['new', 'qualified', 'rejected'].includes(x.status)) b.push(btn('Shortlist', 'prospect-status', { id: x.id, s: 'approved' }, 'primary'));
+  if (['new', 'qualified', 'rejected'].includes(x.status)) b.push(btn('Shortlist', 'prospect-status', { id: x.id, s: 'approved' }, lead));
   if (x.status === 'approved' && !live.has(x.id)) b.push(btn('Draft message', 'draft-create', { id: x.id }));
   if (['approved', 'invited'].includes(x.status) && x.contact_email) b.push(INVITE_SOURCES.has(x.source) ? btn(x.status === 'invited' ? 'Resend invite' : 'Send invite', 'invite-send', { id: x.id }) : btn('Signup link', 'signup-link', { id: x.id }));
   if (['new', 'qualified', 'approved'].includes(x.status) && !live.has(x.id) && !contacted.has(x.id)) b.push(btn('Mark contacted', 'prospect-contacted', { id: x.id }));
@@ -2730,7 +2734,7 @@ function renderProspects() {
   // the other programs they can be added to.
   const rowActions = (x, g) => {
     if (!MANAGE) return '';
-    const b = prospectActions(x);
+    const b = prospectActions(x, { flat: true });
     const many = (g?.rows.length || 1) > 1;
     if (!b.length && !many) return '';
     const shown = b.slice(0, 1);
@@ -2841,7 +2845,7 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
     ? `<div class="af-hunt-live af-find-live" id="dFindLive" role="status" aria-live="polite">
         <div class="af-hunt-head"><strong>Finding creators…</strong><span class="af-mono"><span id="dFindElapsed" data-started="${esc(String(findStarted))}">${esc(fmtElapsed(Date.now() - findStarted))}</span> so far · usually 2–4 minutes</span></div>
         <div class="af-pay-meter af-wait-meter"><i></i></div>
-        <div class="af-muted af-hunt-recent">Searching the web${liveRun?.query ? ` for ${esc(liveRun.query)}` : ''}, then reading each profile to check the creator is real. You can leave this page: the search keeps going, and new creators appear in this list when it is done.</div>
+        <div class="af-muted af-hunt-recent">Searching the web${liveRun?.query ? ` for ${esc(liveRun.query)}` : ''}.</div>
       </div>`
     : '';
   // Not running: the last search still says how it ended, good or bad.
