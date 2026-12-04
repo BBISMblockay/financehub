@@ -276,8 +276,8 @@ const files = {
   // the stores and to record one store at a time. Applied last, so these are
   // the live bodies.
   codeshops: '20261204010000_affiliate_code_shops.sql',
-  // The twin the one above owed, and the records it backfills (20261204030000).
-  codeshopstwin: '20261204030000_affiliate_code_shops_same_company.sql',
+  // The twin the one above owed, and the records it backfills (20261204050000).
+  codeshopstwin: '20261204050000_affiliate_code_shops_same_company.sql',
   // The real twin function, which this fixture otherwise stubs out: the
   // migration above CALLS it, and what it attaches is the thing under test.
   twinfn: '20261111181000_affiliate_same_company_twins_function.sql',

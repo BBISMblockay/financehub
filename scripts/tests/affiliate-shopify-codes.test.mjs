@@ -1497,9 +1497,9 @@ await test('untick: a code made before per-store records is never handed to a st
   assert.equal(out.results[0].status, 'no_store', 'the program\'s one store is not the one its links open: nothing is switched on a guess');
   assert.ok(!shops.calls.some((c) => c.op === 'end'), 'the old store\'s discount id is never sent to the new store');
   // And the records that make this moot: every code made before per-store
-  // records is given one by 20261204030000, so the code's own id is read as
+  // records is given one by 20261204050000, so the code's own id is read as
   // its own store's and no other.
-  const mig = await readFile(new URL('../../supabase/migrations/20261204030000_affiliate_code_shops_same_company.sql', import.meta.url), 'utf8');
+  const mig = await readFile(new URL('../../supabase/migrations/20261204050000_affiliate_code_shops_same_company.sql', import.meta.url), 'utf8');
   assert.match(mig, /insert into public\.affiliate_code_shops/, 'the backfill is part of the migration');
 });
 

@@ -20194,6 +20194,6 @@ $c$select (select count(*) from v_po_header_summary
 -- takes shop_domain, replacing its two-argument form. REQUIRES 20261110160000
 -- (codes:create) and 20261117030000 (affiliate_programs.shop_domains).
 \i migrations/20261204010000_affiliate_code_shops.sql
-\i migrations/20261204030000_affiliate_code_shops_same_company.sql
+\i migrations/20261204050000_affiliate_code_shops_same_company.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

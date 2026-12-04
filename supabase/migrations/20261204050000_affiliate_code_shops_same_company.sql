@@ -1,4 +1,4 @@
--- 20261204030000 -- the per-store code records get their same-company twin,
+-- 20261204050000 -- the per-store code records get their same-company twin,
 -- and the codes:create verifier is pointed at the per-store function.
 --
 -- 20261204010000 added affiliate_code_shops with a single-column reference

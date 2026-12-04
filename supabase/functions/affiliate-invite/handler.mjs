@@ -367,7 +367,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   /**
    * One store in total, so a code made before per-store records existed can
    * only be that store's: SILO made a code solely where the program resolved
-   * to one store the links open (pickConnection), and 20261204030000 wrote
+   * to one store the links open (pickConnection), and 20261204050000 wrote
    * every one of those codes its own record, so this is the shape of the
    * answer rather than a thing to infer from now on.
    */

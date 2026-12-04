@@ -4295,7 +4295,7 @@ code's `stores` and `already_in`, and `silo_api_mark_code_created(uuid, text, te
 ONCE PER STORE — it replaces the two-argument form (both would make every two-argument call ambiguous) and may be called
 without a store only when the program has exactly one. Apply, then deploy affiliate-invite and mcp.
 
-`20261204030000_affiliate_code_shops_same_company.sql` adds the same-company twin key the table above owed (`attach_affiliate_same_company_twins()`) and backfills a per-store record for every code made before it, taken from the program's one store -- a code whose store cannot be known is left alone rather than guessed at.
+`20261204050000_affiliate_code_shops_same_company.sql` adds the same-company twin key the table above owed (`attach_affiliate_same_company_twins()`) and backfills a per-store record for every code made before it, taken from the program's one store -- a code whose store cannot be known is left alone rather than guessed at.
 
 `20261203000000_affiliates_pause_schedule.sql` adds `affiliates.pause_on` and `resume_on` (dates) plus `affiliates_pause_window_check`: the days a brand schedules a pause and a resume for. The `Affiliate code schedules` workflow runs every two hours and applies the ones whose day has come in the company's own timezone, clearing each date as it is applied, so nothing fires early or twice.
 Retiring a code or ending an affiliate in Studio now calls affiliate-invite's `end_shopify_codes`, which deactivates
