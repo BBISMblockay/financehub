@@ -21,6 +21,12 @@
 -- Attribution keeps crediting the last non-direct click (Meta, often) while
 -- the rep is still paid -- two separate questions, two separate numbers.
 --
+-- THE REP CANNOT PAY THEMSELVES. A code has to be typed; a link visit does
+-- not, so the rep who opens their own link and checks out would otherwise earn
+-- on their own purchase. Such an order is HELD as affiliate_own_order, matched
+-- on the buyer's email against the rep's contact address and any payout
+-- address, for a person to look at. (Audit thread, 2026-12-04.)
+--
 -- ONE COMMISSION PER ORDER, STILL. affiliate_attributions is UNIQUE on
 -- (company, shop_domain, order_id) across every program, and that key is what
 -- makes paying twice impossible. This pass adds rows only where no row exists,
@@ -104,13 +110,15 @@ alter table public.affiliate_attributions add constraint affiliate_attributions_
 -- Two new bases, both link-only:
 --   affiliate_link_visit                -- earns: the rep's link drove it
 --   ambiguous_multiple_affiliate_links  -- two reps' links, link_credit_tie = refuse
+--   affiliate_own_order                 -- the buyer IS the rep; held for a person
 alter table public.affiliate_attributions drop constraint if exists affiliate_attributions_basis_check;
 alter table public.affiliate_attributions add constraint affiliate_attributions_basis_check
   check (basis in (
     'single_affiliate_code','first_affiliate_code',
     'ambiguous_multiple_affiliate_codes','multiple_codes_refused',
     'code_outside_window','currency_mismatch','refunds_not_measured',
-    'order_cancelled','affiliate_link_visit','ambiguous_multiple_affiliate_links'));
+    'order_cancelled','affiliate_link_visit','ambiguous_multiple_affiliate_links',
+    'affiliate_own_order'));
 
 alter table public.affiliate_attributions drop constraint if exists affiliate_attributions_basis_shape;
 alter table public.affiliate_attributions add constraint affiliate_attributions_basis_shape
@@ -127,6 +135,8 @@ alter table public.affiliate_attributions add constraint affiliate_attributions_
       when 'code_outside_window'                then affiliate_id is null and commissionable_cents is null
       when 'ambiguous_multiple_affiliate_links' then affiliate_id is null and commissionable_cents is null
                                                      and credit_source = 'link_visit'
+      when 'affiliate_own_order'   then affiliate_id is not null and commissionable_cents is null
+                                          and credit_source = 'link_visit'
       else false
     end
   );
@@ -412,7 +422,8 @@ begin
         (o.shopify_created_at at time zone v_tz)::date as order_day,
         o.shopify_created_at as ord_at,
         coalesce(jsonb_array_length(o.discount_codes), 0) as codes_on_order,
-        (o.cancelled_at is not null) as cancelled
+        (o.cancelled_at is not null) as cancelled,
+        lower(nullif(btrim(o.customer_email), '')) as cust_email
       from public.shopify_orders o
       where o.company_entity_id = v_company
         and (v_prog.shop_domains is null
@@ -474,7 +485,7 @@ begin
     touches as (
       select distinct v.shop_domain, v.order_id, v.order_number, v.currency,
              v.subtotal_price, v.refunded_subtotal, v.order_day, v.ord_at,
-             v.codes_on_order, v.cancelled,
+             v.codes_on_order, v.cancelled, v.cust_email,
              v.visit_id, v.visit_at, v.camp, v.src, v.med,
              x.affiliate_id, x.link_id
       from visits v
@@ -523,7 +534,7 @@ begin
       select
         t.shop_domain, t.order_id, t.order_number, t.currency,
         t.subtotal_price, t.refunded_subtotal, t.order_day,
-        t.codes_on_order, t.cancelled,
+        t.codes_on_order, t.cancelled, t.cust_email,
         count(distinct t.affiliate_id) as affiliates,
         (array_agg(t.affiliate_id order by t.visit_at desc, t.visit_id desc))[1] as last_affiliate,
         (array_agg(t.visit_id     order by t.visit_at desc, t.visit_id desc))[1] as last_visit,
@@ -536,7 +547,7 @@ begin
         (array_agg(t.camp         order by t.visit_at asc, t.visit_id asc))[1] as first_camp,
         (array_agg(t.link_id      order by t.visit_at asc, t.visit_id asc))[1] as first_link
       from touches t
-      group by 1,2,3,4,5,6,7,8,9
+      group by 1,2,3,4,5,6,7,8,9,10
     ),
     picked as (
       select
@@ -559,6 +570,26 @@ begin
         case
           when v_prog.link_credit_tie = 'refuse' and p.affiliates > 1
             then 'ambiguous_multiple_affiliate_links'
+          -- THE REP BUYING THROUGH THEIR OWN LINK. A code has to be typed by
+          -- somebody; a link visit does not, so a rep could open their own
+          -- link and check out and pay themselves a commission, with nothing
+          -- in the order to show for it. Held, not silently dropped, so a
+          -- person can see the order and decide. Matched on the buyer's email
+          -- against the rep's own contact address and any payout address --
+          -- 96% of orders carry an email (measured on production 2026-12-04);
+          -- an order with none cannot be identified and is not held on a
+          -- guess. This is the LINK path only: a rep typing their own code is
+          -- a choice a company already made and is not changed here.
+          when p.cust_email is not null and p.win_affiliate is not null
+           and (exists (select 1 from public.affiliates af
+                         where af.id = p.win_affiliate
+                           and af.company_entity_id = v_company
+                           and lower(btrim(af.contact_email)) = p.cust_email)
+             or exists (select 1 from public.affiliate_payout_accounts pa
+                         where pa.affiliate_id = p.win_affiliate
+                           and pa.company_entity_id = v_company
+                           and lower(btrim(pa.payout_email)) = p.cust_email))
+            then 'affiliate_own_order'
           when p.cancelled then 'order_cancelled'
           when upper(coalesce(p.currency, '')) <> v_prog.currency then 'currency_mismatch'
           when p.subtotal_price is null or p.refunded_subtotal is null then 'refunds_not_measured'

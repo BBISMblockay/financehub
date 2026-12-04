@@ -57,6 +57,7 @@ export const BASIS_LABELS = {
   // Pay on links (20261204040000): no code was used, and the journey named
   // the rep anyway.
   affiliate_link_visit: { label: 'Earns: credited by link', earns: true },
+  affiliate_own_order: { label: 'Held: the rep\'s own order', earns: false },
   ambiguous_multiple_affiliate_links: { label: 'Not credited: two affiliates’ links', earns: false },
 };
 export const basisLabel = (b) => BASIS_LABELS[b]?.label || b;

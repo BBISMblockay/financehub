@@ -115,6 +115,7 @@
 //   AFFILIATE_DB_MUTATION=linknosweep   the refund sweeps never see a link credit
 //   AFFILIATE_DB_MUTATION=linkanyutm    any campaign of that name earns, whatever
 //                                       source or medium carried the visit
+//   AFFILIATE_DB_MUTATION=linkselfpay   a rep earns on their own purchase
 //   AFFILIATE_DB_MUTATION=voidinflight a payout with an attempt in flight may still be voided
 //   AFFILIATE_DB_MUTATION=voidlock    voiding does not serialise against the send claim
 //   AFFILIATE_DB_MUTATION=sandboxpaid a sandbox result marks a real payout paid
@@ -876,6 +877,10 @@ switch (MUT) {
     mutate('linkcredit', "             and v.src = 'affiliate' and v.med = 'affiliate'", '');
     mutate('linkcredit', `             and v.src = lower(coalesce(nullif(btrim(al.utm_source), ''), 'affiliate'))
              and v.med = lower(coalesce(nullif(btrim(al.utm_medium), ''), 'affiliate'))`, ''); break;
+  // Audit thread, 2026-12-04. Without this the rep opens their own link,
+  // checks out with no code, and pays themselves.
+  case 'linkselfpay':
+    mutate('linkcredit', "          when p.cust_email is not null and p.win_affiliate is not null", '          when false'); break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
 
@@ -3648,6 +3653,8 @@ const leeLink = (await one(`insert into affiliate_links(company_entity_id, progr
                             values ($1,$2,$3,'lee-fall','https://c.myshopify.com/collections/fall','affiliate','affiliate','lee-fall','2026-10-01') returning id`, [A, progL, affLee])).id;
 
 await asSuper();
+await db.query(`insert into affiliate_payout_accounts(company_entity_id, affiliate_id, provider, payout_email)
+                values ($1,$2,'paypal','max.pay@paypal.test')`, [A, affMax]);
 const conn = (await one(`insert into shopify_connections(company_entity_id, shop_domain) values ($1,'c.myshopify.com') returning id`, [A])).id;
 // A visit as Shopify records it. The affiliate link SILO hands out carries
 // utm_campaign = the rep's code, in whatever case the browser kept.
@@ -3657,11 +3664,11 @@ const visit = (n, at, campaign, utm = {}) => ({
   referrerUrl: 'https://l.instagram.com/',
   utmParameters: { source: 'affiliate', medium: 'affiliate', campaign, content: '', term: '', ...utm },
 });
-const linkOrder = async (id, created, { codes = null, visits = [], subtotal = 50, refunded = 0, currency = 'USD', cancelled = false } = {}) => {
+const linkOrder = async (id, created, { codes = null, visits = [], subtotal = 50, refunded = 0, currency = 'USD', cancelled = false, email = 'shopper@buyers.test' } = {}) => {
   await db.query(
-    `insert into shopify_orders(company_entity_id, shop_domain, order_id, order_number, currency, subtotal_price, refunded_subtotal, discount_codes, shopify_created_at, cancelled_at)
-     values ($1,'c.myshopify.com',$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [A, id, `#${id}`, currency, subtotal, refunded, codes ? JSON.stringify(codes) : null, created, cancelled ? created : null]);
+    `insert into shopify_orders(company_entity_id, shop_domain, order_id, order_number, currency, subtotal_price, refunded_subtotal, discount_codes, shopify_created_at, cancelled_at, customer_email)
+     values ($1,'c.myshopify.com',$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [A, id, `#${id}`, currency, subtotal, refunded, codes ? JSON.stringify(codes) : null, created, cancelled ? created : null, email]);
   if (visits.length) {
     await db.query(
       `insert into shopify_attribution_orders(company_entity_id, connection_id, order_id, evidence)
@@ -3692,6 +3699,13 @@ await linkOrder('3013', ORD, { visits: [visit(15, '2026-11-09T12:00:00Z', 'LEE10
 await linkOrder('3014', ORD, { visits: [visit(16, '2026-11-09T12:00:00Z', 'LEE-FALL', { source: 'klaviyo', medium: 'email' })] });
 // A journey that records no UTMs at all cannot name anyone either.
 await linkOrder('3015', ORD, { visits: [visit(17, '2026-11-09T12:00:00Z', 'LEE10', { source: null, medium: null })] });
+// Audit thread, 2026-12-04: the rep buying through their OWN link. Nobody
+// typed a code, so nothing in the order stops them paying themselves.
+await linkOrder('3016', ORD, { visits: [visit(18, '2026-11-09T12:00:00Z', 'LEE10')], email: 'Lee@Links.test' });
+// The same, caught on the payout address rather than the contact one.
+await linkOrder('3017', ORD, { visits: [visit(19, '2026-11-09T12:00:00Z', 'MAX20')], email: 'max.pay@paypal.test' });
+// An order with no email at all cannot be identified, and is not held on a guess.
+await linkOrder('3018', ORD, { visits: [visit(20, '2026-11-09T12:00:00Z', 'LEE10')], email: null });
 const linkRows = async () => Object.fromEntries(
   (await all(`select * from affiliate_attributions where company_entity_id = $1 and shop_domain = 'c.myshopify.com'`, [A]))
     .map((r) => [r.order_id, r]));
@@ -3731,6 +3745,12 @@ await check('P2 on: a link visit credits the rep it names, and nothing else', as
   assert.ok(!rows['3013'], 'a paid campaign named after a rep\'s code is not a visit through their link');
   assert.ok(!rows['3014'], 'nor one named after a trackable link but carrying another source');
   assert.ok(!rows['3015'], 'a visit with no utm source or medium names nobody');
+  assert.equal(rows['3016'].basis, 'affiliate_own_order', 'a rep buying through their own link is held, not paid');
+  assert.equal(rows['3016'].affiliate_id, affLee, 'the rep is still named, so a person can see whose order it is');
+  assert.equal(rows['3016'].commissionable_cents, null, 'and nothing is payable on it');
+  assert.equal(rows['3017'].basis, 'affiliate_own_order', 'the payout address counts as the rep too');
+  assert.equal(rows['3017'].affiliate_id, affMax);
+  assert.equal(rows['3018'].basis, 'affiliate_link_visit', 'an order with no email cannot be identified, so it is not held on a guess');
   assert.ok(!rows['3005'], 'a visit older than the link window is not credited');
   assert.equal(rows['3008'].basis, 'affiliate_link_visit', 'a trackable link slug names its rep too');
   assert.equal(rows['3008'].affiliate_link_id, leeLink);

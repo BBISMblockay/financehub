@@ -12490,6 +12490,12 @@ select 'Affiliate link credit' as check_name,
     when position('v.src = ''affiliate'' and v.med = ''affiliate''' in pg_get_functiondef(
             'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
       then 'CRITICAL: the link pass matches a campaign name alone — a paid campaign named after a rep''s code would pay that rep'
+    when position('affiliate_own_order' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'CRITICAL: the link pass no longer holds a rep''s own purchase, so a rep can open their own link and pay themselves'
+    when exists (select 1 from public.affiliate_attributions
+                  where basis = 'affiliate_own_order' and commissionable_cents is not null)
+      then 'BROKEN — a rep''s own order carries a payable amount'
     when exists (select 1 from public.affiliate_attributions
                   where credit_source = 'link_visit' and affiliate_code_id is not null)
       then 'BROKEN — a link-credited row claims a discount code; its evidence is a visit, not a code'
