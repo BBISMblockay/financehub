@@ -15,10 +15,14 @@ name: QuickBooks ledger read-back
 # lock, in one transaction).
 
 on:
-  schedule:
-    # 12:23 UTC, about 4:23 AM Pacific: after the night's bank and card work,
-    # before anyone opens the books.
-    - cron: '23 12 * * *'
+  # No `schedule:` here. Supabase Cron is SILO's clock since
+  # 20261205021000 and starts this workflow through silo-cron-dispatch:
+  # GitHub's scheduler was firing a 15-minute slot 2% of the time and the
+  # daily ones a median eight hours late. A schedule added back here would
+  # be a SECOND clock on the same job -- start it by hand instead. The hour
+  # it asks for, and why, moved with it:
+  # 12:23 UTC, about 4:23 AM Pacific: after the night's bank and card work,
+  # before anyone opens the books.
   workflow_dispatch:
 
 permissions:

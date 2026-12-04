@@ -19,8 +19,11 @@ name: Affiliate code schedules
 # overlapping runs cost nothing, while a dropped run would leave a brand's
 # codes live through a blackout it had scheduled.
 on:
-  schedule:
-    - cron: '25 */2 * * *'
+  # No `schedule:` here. Supabase Cron is SILO's clock since
+  # 20261205021000 and starts this workflow through silo-cron-dispatch:
+  # GitHub's scheduler was firing a 15-minute slot 2% of the time and the
+  # daily ones a median eight hours late. A schedule added back here would
+  # be a SECOND clock on the same job -- start it by hand instead.
   workflow_dispatch:
 permissions:
   contents: read

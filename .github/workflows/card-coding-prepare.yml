@@ -11,11 +11,15 @@ name: Coding preparation catch-up
 # preparation are separate concerns.
 
 on:
-  schedule:
-    # 10:41 UTC: after the Pacific-midnight Shopify sync and before the
-    # 11:53-ish bank feed run, so a morning reviewer finds last night's CSV
-    # imports prepared.
-    - cron: '41 10 * * *'
+  # No `schedule:` here. Supabase Cron is SILO's clock since
+  # 20261205021000 and starts this workflow through silo-cron-dispatch:
+  # GitHub's scheduler was firing a 15-minute slot 2% of the time and the
+  # daily ones a median eight hours late. A schedule added back here would
+  # be a SECOND clock on the same job -- start it by hand instead. The hour
+  # it asks for, and why, moved with it:
+  # 10:41 UTC: after the Pacific-midnight Shopify sync and before the
+  # 11:53-ish bank feed run, so a morning reviewer finds last night's CSV
+  # imports prepared.
   workflow_dispatch:
 
 permissions:

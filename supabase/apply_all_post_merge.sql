@@ -20258,4 +20258,15 @@ $c$select (select count(*) from v_po_header_summary
 -- that definition has drifted.
 \i migrations/20261204230000_launch_archive.sql
 
+-- 20261205020000 / 20261205021000: Supabase Cron becomes SILO's clock. Part 1
+-- is the machinery (the job manifest, the run log, one HTTP seam, the
+-- overdue watchdog); part 2 defines the nine jobs, each of which starts its
+-- OWN existing workflow through silo-cron-dispatch at the minute it is due.
+-- GitHub's `schedule:` blocks were deleted from those nine workflows in the
+-- same commit, so there is exactly one clock. Both files are idempotent and
+-- fail soft: until Vault holds silo_functions_base_url and silo_cron_key,
+-- every job records scheduler_not_configured and starts nothing.
+\i migrations/20261205020000_silo_cron_foundations.sql
+\i migrations/20261205021000_silo_cron_jobs.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
