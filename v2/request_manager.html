@@ -2614,29 +2614,17 @@
      * External (jotform) attachments are untouched: they are not in our bucket,
      * cannot be signed, and stay on Open original exactly as before. */
     const PREVIEW_MAX_BYTES = 25 * 1024 * 1024;   // production's largest attachment is 10MB
-    /* A spreadsheet or Word file is skipped without downloading it -- but the
-     * stored type alone must never be the reason, because nothing validates it
-     * on upload: `file.type` goes into the column as the browser reported it,
-     * so a pdf saved under a .csv name arrives claiming text/csv and would be
-     * refused a preview its own bytes would have earned. Review of #1528
-     * raised exactly that. So the skip needs TWO signals that agree -- the
-     * stored type AND the file name's own extension. Where they disagree, the
-     * bytes are fetched and they decide, as everywhere else here. (On
-     * production today all 35 such files agree, so nothing changes for them.) */
-    const PREVIEW_SKIP_TYPES = {
-      "text/csv": [".csv"],
-      "application/msword": [".doc"],
-      "application/vnd.ms-excel": [".xls"],
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
-    };
-
-    function previewIsSkippable(file) {
-      const extensions = PREVIEW_SKIP_TYPES[String(file?.mime_type || "").toLowerCase()];
-      if (!extensions) return false;
-      const name = String(file?.file_name || "").toLowerCase();
-      return extensions.some(extension => name.endsWith(extension));
-    }
+    /* There is deliberately no skip list here. #1528 shipped one keyed on the
+     * stored mime_type, and review showed the stored type cannot be trusted at
+     * all: `file.type` is written exactly as the browser reported it at upload,
+     * and the browser reads it off the file NAME. So a pdf saved as
+     * invoice.csv arrives claiming text/csv with a .csv name -- a second
+     * "independent" signal that agrees for the same wrong reason -- and any
+     * veto built on either one refuses a preview the bytes would have earned.
+     * The bytes are now the only thing consulted, everywhere, with no
+     * exceptions to reason about. A file we cannot embed costs one wasted
+     * download of at most PREVIEW_MAX_BYTES, and content-length lets us skip
+     * even that when the body is too big to be worth buffering. */
 
     /** The document's real type, from its leading bytes. Null means "not something we embed". */
     function sniffPreviewType(buffer) {
@@ -2699,7 +2687,7 @@
       if (!file) { message("No attachment. Add a document below to keep it with this request."); return; }
       // Only private storage PDFs and raster images are embedded. Legacy/external URLs and
       // active formats (HTML/SVG) stay on the existing explicit Open original path.
-      if (resolveExternalFileUrl(file) || !file.file_path || previewIsSkippable(file)) {
+      if (resolveExternalFileUrl(file) || !file.file_path) {
         message("Preview unavailable for this attachment. Use Open original to view or download it."); return;
       }
       message("Loading document…");
@@ -2710,6 +2698,10 @@
 
         const response = await fetch(url, { cache: "no-store", referrerPolicy: "no-referrer" });
         if (!response.ok) throw new Error(`Document fetch failed (${response.status})`);
+        // Refuse an oversize body before buffering it, where the server says how big it is.
+        if (Number(response.headers.get("content-length")) > PREVIEW_MAX_BYTES) {
+          message("This document is too large to preview here. Use Open original to view or download it."); return;
+        }
         const buffer = await response.arrayBuffer();
         if (generation !== previewGeneration || state.currentRow?.id !== row.id) return;
 
