@@ -118,7 +118,11 @@ export function mountAISummary(host, { ask, credit = null } = {}) {
     const disabled = running || !hasSomethingToSummarize(data);
     host.innerHTML = `<section class="bcn-card attr-ai"><div class="bcn-card-header"><h2>AI summary</h2>
       <button class="bcn-btn bcn-btn--primary" id="ai-generate"${disabled ? ' disabled' : ''}>${running ? 'Writing…' : 'Generate AI summary'}</button></div>
-      <div class="bcn-card-body" id="ai-body">${body || emptyState(state)}</div></section>`;
+      ${(inner => inner
+        // Nothing to say yet: the card is its title and its button. An empty
+        // card body is a grey strip under the header that means nothing.
+        ? `<div class="bcn-card-body" id="ai-body">${inner}</div>`
+        : '')(body || emptyState(state))}</section>`;
     const button = host.querySelector('#ai-generate');
     if (button) button.onclick = generate;
   };
