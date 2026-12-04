@@ -992,8 +992,6 @@
   const cfg          = window.__SILO_CONFIG__ || {};
   const SUPABASE_URL = cfg.SUPABASE_URL || '';
   const SUPABASE_ANON_KEY = cfg.SUPABASE_ANON_KEY || '';
-  const REDIRECT_TO  = cfg.REDIRECT_TO || '';
-  const REQUIRE_AUTH = Boolean(cfg.REQUIRE_AUTH || false);
 
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     document.body.innerHTML = '<div style="padding:40px;font-family:sans-serif;color:#c00;">Missing Supabase config</div>';
@@ -3077,15 +3075,11 @@
 
   // ── boot ──────────────────────────────────────────────────────────────────
   async function boot() {
-    if(REQUIRE_AUTH){
-      const {data,error}=await sb.auth.getSession();
-      if(error||!data?.session){
-        const next=encodeURIComponent(location.pathname+location.search);
-        window.location.href=REDIRECT_TO||('/pages/login.html?next='+next);
-        return;
-      }
-      currentUser=data.session.user;
-    }
+    // Unconditional -- see po-builder.html's boot for why the flag and the
+    // REDIRECT_TO fallback are gone.
+    const {data,error}=await sb.auth.getSession();
+    if(error||!data?.session) return void (cfg.gotoLogin?.() ?? (window.location.href='/pages/login.html'));
+    currentUser=data.session.user;
     // Every select here with more than a handful of options: 141 factories,
     // every PO, every launch, ~130 product types. The short fixed-choice ones
     // (statuses, photo status, has-samples) stay native — a search box over

@@ -241,7 +241,7 @@
     window.SUPABASE_ANON_KEY ||
     window.CONFIG?.SUPABASE_ANON_KEY;
 
-  const LOGIN_PATH = "/pages/login.html";
+  const LOGIN_PATH = window.__SILO_CONFIG__?.loginUrl?.() || "/pages/login.html";
 
   // Create client synchronously so chrome + sign-out work immediately
   const supabaseClient = (SUPABASE_URL && SUPABASE_ANON_KEY)

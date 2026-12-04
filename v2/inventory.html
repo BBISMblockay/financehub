@@ -835,7 +835,7 @@
     const cfg = window.__SILO_CONFIG__ || {};
     const SUPABASE_URL = cfg.SUPABASE_URL || "";
     const SUPABASE_ANON_KEY = cfg.SUPABASE_ANON_KEY || "";
-    const LOGIN_PATH = "/pages/login.html";
+    const LOGIN_PATH = window.__SILO_CONFIG__?.loginUrl?.() || "/pages/login.html";
 
     const INVENTORY_VIEW = "inventory_workboard_v";
 

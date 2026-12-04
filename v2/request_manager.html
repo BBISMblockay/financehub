@@ -3327,7 +3327,7 @@
       try {
         state.currentUser = await getCurrentUser();
         if (!state.currentUser) {
-          window.location.href = "/pages/login.html";
+          window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html');
           return;
         }
         wireEvents();

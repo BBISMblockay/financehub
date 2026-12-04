@@ -2585,7 +2585,7 @@
 
   async function boot(){
     const sess = await sb.auth.getSession();
-    if (!sess.data.session){ location.href = '/pages/login.html'; return; }
+    if (!sess.data.session){ location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
     const user = sess.data.session.user;
     // Resolved ONCE, and before the chrome mounts -- the sidebar's own queries
     // need the active company set. This used to run again right after the

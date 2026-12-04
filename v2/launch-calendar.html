@@ -1394,7 +1394,7 @@ async function boot(){
   if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY){ setStatus('Missing Supabase config.','neg'); return; }
   db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
   const {data,error} = await db.auth.getUser();
-  if(error||!data?.user){ location.href='/pages/login.html'; return; }
+  if(error||!data?.user){ location.href=(window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
   currentUser = data.user;
   updateCommentComposeHint();
 
