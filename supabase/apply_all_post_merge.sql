@@ -20250,4 +20250,12 @@ $c$select (select count(*) from v_po_header_summary
 -- authenticated. Revoked; the trigger fires regardless.
 \i migrations/20261204220000_onboarding_chat_stamp_not_callable.sql
 
+-- 20261204230000: removing a launch. Archiving is a timestamp on
+-- launch_calendar (orthogonal to `status`), delete_launch_if_empty() is the
+-- only delete path and refuses anything with a child row, and the Org
+-- Calendar's three launch branches stop drawing an archived launch. The view
+-- is rewritten from its LIVE definition and verified, so it fails closed if
+-- that definition has drifted.
+\i migrations/20261204230000_launch_archive.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

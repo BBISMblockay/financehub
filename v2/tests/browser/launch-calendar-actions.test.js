@@ -61,6 +61,11 @@ const LAUNCHES = [
     launch_readiness: 'at_risk', launch_type: 'collab', designer: 'Jo', linked_po_id: 'po-2' },
   { id: 'l-c', company_entity_id: CO, title: 'Charlie Drop', launch_date: DNEXT, status: 'planned',
     launch_readiness: 'ready', launch_type: 'seasonal', designer: 'Ida', linked_po_id: 'po-3' },
+  // Already removed from the calendar (20261204230000). Nothing should draw it
+  // or count it until the ARCHIVED filter asks for it.
+  { id: 'l-d', company_entity_id: CO, title: 'Delta Drop', launch_date: D10, status: 'planned',
+    launch_readiness: 'ready', launch_type: 'seasonal', designer: 'Ida', linked_po_id: 'po-4',
+    archived_at: '2026-12-01T00:00:00Z', archived_by: 'test-user' },
 ];
 
 const TABLES = {
@@ -154,7 +159,17 @@ async function deletionRefusedThenDone(page, { label, tab, click, table, id, sta
 (async () => {
   const suite = await startSuite();
   try {
-    const page = await suite.open('/v2/launch-calendar.html', TABLES, { ready: READY });
+    // delete_launch_if_empty answers like the real one: ok for a launch with
+    // nothing attached, and not_empty for l-a, which has a child row in every
+    // table. The page must archive instead when it hears not_empty.
+    const page = await suite.open('/v2/launch-calendar.html', TABLES, {
+      ready: READY,
+      rpc: {
+        delete_launch_if_empty: (args) => (String(args.p_launch_id) === 'l-a'
+          ? { ok: false, reason: 'not_empty', attached: { samples: 1 } }
+          : { ok: true, deleted: args.p_launch_id, title: 'gone' }),
+      },
+    });
 
     // ── 1: boot ──────────────────────────────────────────────────────────
     R.eq(await page.textContent('#page-status'), 'Ready.', 'boot');
@@ -293,7 +308,8 @@ async function deletionRefusedThenDone(page, { label, tab, click, table, id, sta
     // Blake asked for on 2026-12-04. Pinned so that when one is added it is
     // added deliberately, with its own guard, rather than inherited.
     R.eq((await deletes(page)).filter((d) => d.table === 'launch_calendar').length, 0,
-      'no path in the page deletes a launch itself');
+      'nothing deletes a launch row directly \u2014 the only path is the RPC below, '
+      + 'which refuses a launch that is not empty');
 
     // ── 7: the duplicate-product guard ───────────────────────────────────
     await openTab(page, 'l-a', 'dp-products');
@@ -307,6 +323,108 @@ async function deletionRefusedThenDone(page, { label, tab, click, table, id, sta
     R.has((await confirmsSeen(page))[0], 'similar product', 'and the question says what is similar');
     R.eq(await inserts(page, 'launch_product_readiness'), before,
       'declining the duplicate writes no product row');
+
+    // ── 8: removing a launch (20261204230000) ────────────────────────────
+    const rpcCalls = () => page.evaluate(() => (window.__QUERIES__ || [])
+      .filter((q) => q.table === 'rpc:delete_launch_if_empty').map((q) => q.args));
+    const patches = () => page.evaluate(() => (window.__QUERIES__ || [])
+      .filter((q) => q._op === 'update' && q.table === 'launch_calendar')
+      .map((q) => ({ patch: q.patch, filters: (q.filters || []).map((f) => [f.col, f.val]) })));
+
+    // An archived launch is not on the calendar, in the agenda or in a KPI.
+    R.eq(await page.$eval('[data-kpi="count"]', (e) => e.textContent), '3',
+      'the archived launch is not counted');
+    R.eq(await chipIds(), ['l-a', 'l-b'], 'and is not drawn, though its date is this month');
+
+    await page.selectOption('#archivedFilter', 'only');
+    R.eq(await shown(), '1', 'ARCHIVED > Only archived shows it');
+    R.eq(await chipIds(), ['l-d'], 'and only it');
+    await page.selectOption('#archivedFilter', 'all');
+    R.eq(await shown(), '4', 'ARCHIVED > Shown shows everything');
+    await page.selectOption('#archivedFilter', '');
+    R.eq(await shown(), '3', 'and back to hidden');
+
+    // A launch with things attached: archived, never deleted, and the question
+    // says what it keeps and where to find it again.
+    await page.evaluate(() => openDrawer('l-a'));
+    await page.waitForTimeout(80);
+    R.eq(await page.textContent('#removeLaunchBtn'), 'REMOVE', 'a live launch offers REMOVE');
+    await answerConfirm(page, false);
+    let beforePatches = (await patches()).length;
+    await page.click('#removeLaunchBtn');
+    await page.waitForTimeout(150);
+    const asked = (await confirmsSeen(page))[0] || '';
+    R.has(asked, 'Alpha Drop', 'the question names the launch');
+    R.has(asked, 'ARCHIVED', 'and where to restore it from');
+    R.truthy(/1 product|1 task|1 asset/.test(asked), 'and what it keeps');
+    R.not(asked, 'cannot be undone', 'it is not presented as permanent, because it is not');
+    R.eq((await patches()).length, beforePatches, 'Cancel writes nothing');
+    R.eq((await rpcCalls()).length, 0, 'and never reaches the delete');
+
+    await answerConfirm(page, true);
+    await page.click('#removeLaunchBtn');
+    await page.waitForFunction(() => /Launch archived\./.test(document.getElementById('page-status').textContent), null, { timeout: 5000 });
+    let p1 = (await patches()).slice(beforePatches);
+    R.eq(p1.length, 1, 'archiving writes exactly one update');
+    R.truthy(/^\d{4}-\d{2}-\d{2}T/.test(p1[0].patch.archived_at), 'with a timestamp');
+    R.truthy(!('archived_by' in p1[0].patch),
+      'and no client-supplied author \u2014 the trigger stamps it');
+    R.truthy(p1[0].filters.some((f) => f[0] === 'id' && f[1] === 'l-a'), 'scoped to that launch');
+    R.eq((await rpcCalls()).length, 0, 'a launch with children never reaches the delete RPC');
+    R.truthy(!(await page.$eval('#detailDrawer', (e) => e.classList.contains('open'))),
+      'the drawer closes on what is no longer on the calendar');
+
+    // A launch with nothing attached: the real delete, and it says so.
+    await page.evaluate(() => openDrawer('l-b'));
+    await page.waitForTimeout(80);
+    await answerConfirm(page, false);
+    await page.click('#removeLaunchBtn');
+    await page.waitForTimeout(150);
+    const askedB = (await confirmsSeen(page))[0] || '';
+    R.has(askedB, 'Delete', 'an empty launch is offered as a delete');
+    R.has(askedB, 'cannot be undone', 'and says it cannot be undone');
+    R.eq((await rpcCalls()).length, 0, 'Cancel calls nothing');
+
+    await answerConfirm(page, true);
+    await page.click('#removeLaunchBtn');
+    await page.waitForFunction(() => /Launch deleted\./.test(document.getElementById('page-status').textContent), null, { timeout: 5000 });
+    const calls = await rpcCalls();
+    R.eq(calls.length, 1, 'OK calls delete_launch_if_empty once');
+    R.eq(calls[0].p_launch_id, 'l-b', 'with that launch\u2019s own id');
+    R.eq((await patches()).length, beforePatches + 1, 'and writes no update of its own');
+
+    // The database can see sample, test and catalog rows this page never
+    // reads, so its not_empty answer has to archive rather than report
+    // success. l-a is wired to answer that way above; reached by asking for
+    // the delete on a launch the page believes is empty.
+    await page.evaluate(() => {
+      // Hide l-a's children from the page only, so it offers the delete.
+      window.__SAVED__ = { products, channels, tasks, assets, systemLinks, comments, trackerProducts };
+      products.length = 0; channels.length = 0; tasks.length = 0;
+      assets.length = 0; systemLinks.length = 0; comments.length = 0; trackerProducts.length = 0;
+      openDrawer('l-a');
+    });
+    await page.waitForTimeout(80);
+    await answerConfirm(page, true);
+    beforePatches = (await patches()).length;
+    await page.click('#removeLaunchBtn');
+    await page.waitForFunction(() => /archived instead|Launch archived\./.test(document.getElementById('page-status').textContent), null, { timeout: 5000 });
+    const p2 = (await patches()).slice(beforePatches);
+    R.eq(p2.length, 1, 'a not_empty answer falls back to archiving');
+    R.truthy(/^\d{4}-\d{2}-\d{2}T/.test(p2[0].patch.archived_at), 'with the same archive write');
+
+    // Restore.
+    await page.evaluate(() => openDrawer('l-d'));
+    await page.waitForTimeout(80);
+    R.eq(await page.textContent('#removeLaunchBtn'), 'RESTORE', 'an archived launch offers RESTORE');
+    R.has(await page.textContent('#drawerSub'), 'ARCHIVED', 'and says it is archived');
+    await answerConfirm(page, true);
+    beforePatches = (await patches()).length;
+    await page.click('#removeLaunchBtn');
+    await page.waitForFunction(() => /Launch restored\./.test(document.getElementById('page-status').textContent), null, { timeout: 5000 });
+    const p3 = (await patches()).slice(beforePatches);
+    R.eq(p3.length, 1, 'restoring writes exactly one update');
+    R.eq(p3[0].patch.archived_at, null, 'clearing the stamp, not setting a status');
 
     await page.close();
   } catch (err) {
