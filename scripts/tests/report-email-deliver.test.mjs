@@ -424,8 +424,12 @@ await test('the cron workflow installs its dependency before running the script'
   // package installed), so the dependency is real either way: match both
   // forms rather than pinning the one that happens to be in use.
   assert.match(read('scripts/report-email-sync.mjs'), /['(]@supabase\/supabase-js'/);
-  // Slots cover 6:00 and 7:00 company-time under both PDT and PST.
-  assert.match(wf, /cron: '5 13,14,15,18,23 \* \* \*'/);
+  // Slots cover 6:00 and 7:00 company-time under both PDT and PST. They are
+  // the DATABASE's since 20261205021000: GitHub was starting these runs hours
+  // after the hour a customer picked, which is where late is embarrassing.
+  assert.match(read('supabase/migrations/20261205021000_silo_cron_jobs.sql'),
+    /'5 13,14,15,18,23 \* \* \*',\s*\n\s*\$cmd\$[^$]*"job":"report_email_sync"/);
+  assert.ok(!/^\s*- cron:/m.test(wf), 'no second clock in the workflow');
   // A concurrency group with cancel-in-progress:false silently drops a QUEUED
   // scheduled run, and the claim already makes overlap harmless.
   assert.ok(!/^concurrency:/m.test(wf), 'no concurrency group (scripts/CLAUDE.md)');
