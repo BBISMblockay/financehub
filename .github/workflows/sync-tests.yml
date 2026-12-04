@@ -3720,6 +3720,15 @@ jobs:
       # approving person's against the GRANT's company.
       - name: PO step via MCP database (real PostgreSQL)
         run: node scripts/tests/po-status-mcp-database.test.mjs
+      # The three daily rollups the long-range SILO reports read
+      # (20261204214500 / 20261204215000). Proves the rollups equal their base
+      # tables at their own grain, that the rewritten reports return exactly
+      # the pre-rollup rows, that each rebuild is chained behind the refresh of
+      # the thing it derives from (a copy taken too early leaves Top Products a
+      # sync behind), and that the migration's own 60-day proof blocks hold on a
+      # day straddling their cut -- the fault that refused the first apply.
+      - name: SILO daily rollups database (real PostgreSQL)
+        run: node scripts/tests/silo-daily-rollups-database.test.mjs
       # The purchase order itself, as a PDF: what it says, and the two ways in
       # (a hashed single-use link, or the person's own session with RLS
       # deciding). pdf-lib is an esm.sh import, so the renderer runs against a
