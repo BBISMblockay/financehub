@@ -2120,6 +2120,22 @@ jobs:
       - name: Execute company-onboarding regressions
         run: node scripts/tests/company-onboarding-database.test.mjs
 
+      # A NEW workspace is born with the guided setup conversation switched on.
+      # /v2/onboarding.html has been gated on entities.meta.onboarding_chat
+      # since 2026-12-01 and NOTHING wrote that key, so the first real signup
+      # after it shipped never saw it (Blake 2026-12-04). The stamp is a trigger
+      # on entities plus one data row, and what has to be pinned is where the
+      # default does NOT reach: an explicit choice, a non-company entity, the
+      # default switched off, and the eighteen companies that already exist.
+      - name: Execute guided-setup default regressions
+        run: |
+          node scripts/tests/onboarding-chat-default-database.test.mjs
+          for mutation in stamp-overrides-explicit stamp-every-entity stamp-ignores-default stamp-invoker; do
+            if ONBOARDING_CHAT_MUTATION="$mutation" node scripts/tests/onboarding-chat-default-database.test.mjs > /tmp/onboarding-chat.log 2>&1; then
+              cat /tmp/onboarding-chat.log; echo "Survived guided-setup mutation: $mutation"; exit 1
+            fi
+          done
+
       # The Team tab's two verbs, both of which replace something quietly
       # wrong: changing a role used to write the GLOBAL profiles.role (which
       # several gates read with no reference to which company you are in), and

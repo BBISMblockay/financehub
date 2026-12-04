@@ -20103,4 +20103,9 @@ $c$select (select count(*) from v_po_header_summary
 -- which is the developer API's surface (the definer functions that use it do
 -- not need the caller to hold it).
 \i migrations/20261203020000_po_email_clean_cc_not_integration_surface.sql
+-- 20261204010000: a NEW workspace is born with the guided setup conversation
+-- switched on (entities.meta.onboarding_chat, stamped by a BEFORE INSERT
+-- trigger on entities when onboarding_chat_defaults says so). Companies that
+-- already exist are untouched; opting one in stays a one-row update.
+\i migrations/20261204010000_onboarding_chat_for_new_companies.sql
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -169,11 +169,33 @@
     // success paths, because redeem_platform_invite deliberately returns the
     // SAME KEYS on its retry branch and two callers reading one shape should
     // not be two copies of this.
-    function enterCompany(data) {
+    /* Where a founder lands on their first screen.
+     *
+     * The guided setup CONVERSATION when this workspace has it, and the Setup
+     * checklist when it does not. The flag is the workspace's own data
+     * (entities.meta.onboarding_chat, stamped at creation by 20261204010000),
+     * read back from the row rather than assumed here: a workspace created
+     * while the default is off, or a database where that migration has not
+     * applied yet, still lands somewhere that works. A failed read means the
+     * checklist -- a first screen that cannot explain itself is worse than the
+     * page every signup used to get. */
+    const CHECKLIST = '/v2/setup-checklist.html?welcome=1';
+    async function firstScreen(entityId) {
+      try {
+        const { data, error } = await db.from('entities').select('meta').eq('id', entityId).single();
+        if (error || !data) return CHECKLIST;
+        return data.meta && data.meta.onboarding_chat === true
+          ? '/v2/onboarding.html?welcome=1' : CHECKLIST;
+      } catch (_) {
+        return CHECKLIST;
+      }
+    }
+
+    async function enterCompany(data) {
       const co = { id: data.entity_id, title: data.company, entity_key: data.entity_key, meta: {} };
       if (cfg.setActiveCompany) cfg.setActiveCompany(co);
       else sessionStorage.setItem('__SILO_COMPANY__', JSON.stringify(co));
-      window.location.href = '/v2/setup-checklist.html?welcome=1';
+      window.location.href = await firstScreen(data.entity_id);
     }
 
     // ── An already-created company is RECOVERED, never re-created ────────────
@@ -211,7 +233,7 @@
           });
           if (error) throw error;
           if (!data || data.ok !== true) throw new Error('Could not open that company.');
-          enterCompany(data);
+          await enterCompany(data);
         } catch (err) {
           setStatus(err?.message || 'Could not open that company.', 'neg');
           resuming = false;
@@ -315,7 +337,7 @@
         if (error) throw error;
         if (!data || data.ok !== true) throw new Error('Company was not created.');
 
-        enterCompany(data);
+        await enterCompany(data);
       } catch (err) {
         setStatus(err?.message || 'Could not create the company.', 'neg');
         submitting = false;
