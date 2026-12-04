@@ -20235,6 +20235,16 @@ $c$select (select count(*) from v_po_header_summary
 -- on / has ended" email. REQUIRES 20261201230000 (the bell).
 \i migrations/20261204190000_affiliate_key_notifications.sql
 
+-- 20261204214500 + 20261204215000: the long-range SILO reports. Three daily
+-- rollups (sales by location/day, orders by store/channel/day, product titles
+-- by day) and the seven reports moved onto them, tie-outs regenerated. The
+-- rollup file POPULATES the tables and proves them against the base rows, so it
+-- takes about a minute on a large tenant. REQUIRES 20260901140000 (the wow
+-- rollup, whose refresh function it chains into) and 20260907120000 (the shared
+-- product-title matview it copies).
+\i migrations/20261204214500_silo_daily_sales_rollups.sql
+\i migrations/20261204215000_silo_reports_on_daily_rollups.sql
+
 -- 20261204220000: the guided-setup stamp (20261204013000) is a SECURITY
 -- DEFINER trigger function that kept the default EXECUTE grant to anon and
 -- authenticated. Revoked; the trigger fires regardless.
