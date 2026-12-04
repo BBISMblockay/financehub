@@ -41,7 +41,7 @@
     <div class="pr-stack">
 
       <header class="bcn-header rm-page-head">
-        <div><h1 class="bcn-header-title">Request Manager</h1><p class="rm-muted">Review requests with their documents close at hand.</p></div>
+        <div><h1 class="bcn-header-title">Request Manager</h1></div>
         <div class="bcn-header-actions">
           <button id="refreshBtn" class="btn btn-soft" type="button">Refresh</button>
           <a class="btn btn-primary" href="./purchase_request2.html">New request</a>
@@ -215,7 +215,7 @@
             </div>
           </section>
 
-          <div id="reviewEmpty" class="card rm-review-empty"><h2>Select a request</h2><p>Details, documents and processing history appear here.</p><p class="rm-muted">Use checkboxes to select requests for bulk actions.</p></div>
+          <div id="reviewEmpty" class="card rm-review-empty"><h2>Select a request</h2></div>
           <!-- The existing editor and documents live here; no second write path. -->
             <aside id="workbenchDrawer" class="drawer rm-drawer" aria-hidden="true" hidden aria-label="Request details">
     <div class="drawer-head">
@@ -226,7 +226,7 @@
             <h2 tabindex="-1" id="drawerTitle" class="drawer-title">Request</h2>
             <span id="drawerAmountBadge" class="drawer-amount-badge mono">$0.00</span>
           </div>
-          <p id="drawerSub" class="drawer-sub">Review source details, documents, internal processing, and activity history.</p>
+          <p id="drawerSub" class="drawer-sub"></p>
           <div id="drawerStatusRow" class="drawer-status-row"></div>
         </div>
         <button id="closeDrawerBtn" class="btn btn-soft btn-xs" type="button">Close</button>
@@ -249,7 +249,7 @@
             <span class="bcn-pill">SOURCE</span>
             <div>
               <h3 class="rm-drawer-panel-title">Submitted details</h3>
-              <p class="rm-drawer-panel-sub">Invoice references and submission details.</p>
+              
             </div>
           </header>
           <div class="field-grid rm-drawer-readonly">
@@ -311,7 +311,7 @@
             <span class="bcn-pill bcn-pill--dark">AP</span>
             <div>
               <h3 class="rm-drawer-panel-title">Internal processing</h3>
-              <p class="rm-drawer-panel-sub">Assignment, payment method, and completion.</p>
+              
             </div>
           </header>
           <div class="field-grid">
@@ -389,7 +389,7 @@
             <span class="bcn-pill">HISTORY</span>
             <div>
               <h3 class="rm-drawer-panel-title">Activity</h3>
-              <p class="rm-drawer-panel-sub">Workflow changes, notes, and document events.</p>
+              
             </div>
           </header>
           <div id="drawerActivity" class="rm-activity-list"></div>
@@ -415,7 +415,7 @@
             <span class="bcn-pill bcn-pill--accent">DOCS</span>
             <div>
               <h3 class="rm-drawer-panel-title">Documents</h3>
-              <p class="rm-drawer-panel-sub">Invoices, attachments and payment confirmations.</p>
+              
             </div>
           </header>
 
@@ -425,7 +425,7 @@
             <div class="pr-btn-row"><button id="previewOpenBtn" class="btn btn-soft btn-xs" type="button" disabled>Open original</button><button id="previewRetryBtn" class="btn btn-soft btn-xs" type="button">Reload preview</button></div>
           </div>
           <div id="documentPreview" class="rm-document-preview" aria-live="polite"></div>
-          <p class="rm-upload-hint">If your browser cannot display this document, use Open original. Preview links expire after 10 minutes; reload to renew.</p>
+          <p class="rm-upload-hint">If your browser cannot display this document, use Open original.</p>
           <details class="rm-document-tools"><summary>Documents, forwarding &amp; payment proof</summary>
           <div id="legacyDocNote" class="rm-drawer-note" hidden>
             Imported legacy request — original attachments open on jotform.com. You can still add confirmation documents below.
@@ -1621,7 +1621,7 @@
 
         renderAssignedOptions();
         refreshAll();
-        setStatus(`${formatNumber(state.rows.length)} requests available. Select a request to review.`);
+        setStatus("");
       } catch (err) {
         console.error(err);
         setStatus(`Load failed: ${err.message || "Unknown error"}`, true);
@@ -3041,7 +3041,7 @@
       els.endDate.value = "";
       state.queueFilter = "open";
       refreshAll();
-      setStatus(`${formatNumber(state.rows.length)} requests available. Select a request to review.`);
+      setStatus("");
     }
 
     function setActiveTab(tab) {

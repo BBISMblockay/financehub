@@ -154,6 +154,28 @@ const { startSuite, fakeSupabaseScript } = require('../lib/harness');
       assert.equal(await page.locator('#documentPreview iframe').count(), 0);
       assert.equal(await page.evaluate(()=>window.__TRAP__ === undefined), true);
     });
+    /* ── the three panes ──────────────────────────────────────────────────
+     * Blake: "little tough on 3 windows". At 1440 the columns measured
+     * 309 / 348 / 503 and the middle one ran a TWO-column field grid inside
+     * 348px, so each field had 156px and the longer values were ellipsised. */
+    await check('at 1440 the open request reads in one column, not two cramped ones', async () => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.getByRole('button',{name:'Review Northline Supply',exact:true}).click();
+      const grid = page.locator('#workbenchDrawer .field-grid').first();
+      const cols = (await grid.evaluate(el => getComputedStyle(el).gridTemplateColumns)).trim().split(/\s+/);
+      assert.equal(cols.length, 1, 'the field grid must be a single column at this width');
+      assert.ok(parseFloat(cols[0]) > 300, `a field had ${cols[0]}, which is the cramped two-column case`);
+      // The document keeps its room: this is a rebalance, not a takeover.
+      assert.ok(await page.locator('#documentPane').evaluate(el => el.getBoundingClientRect().width) > 420);
+    });
+    await check('the page does not explain itself', async () => {
+      const text = await page.locator('.rm-page-head').textContent();
+      assert.doesNotMatch(text, /close at hand/);
+      assert.doesNotMatch(await page.locator('#statusText').textContent(), /requests available/);
+      // Leave a DIFFERENT request open: openDrawer() returns early for the row
+      // that is already current, so the next check's click would be a no-op.
+      await page.getByRole('button',{name:'Review Harbor Freight',exact:true}).click();
+    });
     await check('signed URL failure is visible and reload recovers', async () => {
       await page.evaluate(()=>{window.__FAIL_PREVIEW__=true;});
       await page.getByRole('button',{name:'Review Northline Supply',exact:true}).click();
