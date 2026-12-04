@@ -374,6 +374,37 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   const oneStoreOnly = (st) => st.stores.length === 1 && !st.problems.length;
 
   /**
+   * A code made BEFORE per-store records, in a program that sells through
+   * several stores (audit 2026-12-04). 20261204050000 gave every older code
+   * its record only where the program had ONE store; with two, the store
+   * could not be known from the database, so those codes were left with none
+   * -- and every path below reads the record, so Pause and End switched
+   * nothing and said "SILO has not made this code", with the discount live.
+   *
+   * The store is asked instead of guessed: the code's own discount id is
+   * looked for, by the code's text, in each store the program sells through,
+   * and the store that answers with THAT id is the one it was made in. The
+   * record is written then, so this runs once per code. A store that does
+   * not answer, or answers with a different discount, is left alone -- an id
+   * is never handed to a store it was not found in (shopDiscountId).
+   */
+  async function healLegacyShops(co, c, st, shops) {
+    if (shops.size || !c.shopify_discount_id || !c.code || oneStoreOnly(st)) return;
+    for (const conn of st.stores) {
+      try {
+        const found = await lookupCode(conn, c.code, fetchImpl);
+        if (!found || found.shopify_discount_id !== c.shopify_discount_id) continue;
+        const shop = String(conn.shop_domain || '').toLowerCase();
+        const paused = c.shopify_paused_at || null;
+        await saveCodeShop(co, c.id, shop, { shopify_discount_id: c.shopify_discount_id, ...(paused ? { shopify_paused_at: paused } : {}) });
+        shops.set(shop, { code_id: c.id, shop_domain: shop, shopify_discount_id: c.shopify_discount_id,
+          shopify_paused_at: paused, shopify_pause_error: null, shopify_ended_at: null, shopify_end_error: null });
+        return;
+      } catch (e) { console.error('[affiliate-invite] finding an older code\'s store', c.id, conn.shop_domain, e?.message); }
+    }
+  }
+
+  /**
    * The stores a code is still LIVE in that its program no longer sells
    * through (Blake's review of #1504): unticking a store in Setup used to
    * leave its discount switched on, because every path walks the ticked
@@ -501,6 +532,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const st = await storesFor(co, c.program_id, caches);
       if (st.status) return { status: st.status, reason: st.reason };
       const shops = await codeShops(co, c.id);
+      await healLegacyShops(co, c, st, shops);
       const single = oneStoreOnly(st);
       const per = [];
       for (const conn of st.stores) {
@@ -606,6 +638,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const tz = await companyTz(co, caches);
       if (on && !tz) return { status: 'failed', reason: 'This company\'s timezone could not be read, so the code\'s dates were not restored. Press Resume again.', leftOn: false };
       const shops = await codeShops(co, c.id);
+      await healLegacyShops(co, c, st, shops);
       const single = oneStoreOnly(st);
       const per = [];
       for (const conn of st.stores) {
@@ -715,6 +748,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const today = localDay(now(), tz);
       const ahead = Boolean(sched.resume_on) && String(sched.resume_on) > today;
       const shops = await codeShops(co, c.id);
+      await healLegacyShops(co, c, st, shops);
       const single = oneStoreOnly(st);
       const per = [];
       for (const conn of st.stores) {
@@ -898,6 +932,127 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   // one product, one use, then mails the code to that affiliate only. Anything
   // short of made leaves the claim approved, so the next run (or the brand's
   // own AI, codes:create) can still make it.
+  /**
+   * Tell one affiliate about one payout: approved, sent for payment, or paid.
+   * The whole of `notify payout_status`, in one place, because two callers
+   * need exactly this -- a person in Studio, and the nightly run that sends
+   * the "you were paid" email nobody was there to trigger (deliverPaidNotices).
+   * Returns { email, reason } or { error, http }. Never sends a paid notice
+   * twice: see the claim below.
+   */
+  async function announcePayout({ company, a, brand, po, actor = null }) {
+    // Only states that are TRUE are announced. "Approved" means a person
+    // signed off the amount; "paid" means a person recorded the payment
+    // with a reference. A draft is not news to send anyone.
+    const words = { approved: 'has been approved and is being prepared', exported: 'has been approved and sent for payment', marked_paid: 'has been paid' };
+    if (!words[po.status]) return { error: `A ${po.status} payout is not announced to the affiliate.`, http: 409 };
+    // A paid payout is announced ONCE, however many paths or tabs ask
+    // (Record as paid, a PayPal send, the Studio's catch-up on load).
+    // Two marks on the payout (20261117040000):
+    //   paid_notice_done_at    -- terminal: sent, or skipped on purpose.
+    //   paid_notice_claimed_at -- a send in flight. One conditional
+    //     update takes it, so of two concurrent asks only one sends. A
+    //     claim older than PAID_CLAIM_STALE_MS was abandoned (a crash, a
+    //     release that failed) and may be taken again; the provider's
+    //     idempotency key keeps a retry of an unknown outcome to one email.
+    // Unreadable state fails closed -- no claim, no email.
+    const paid = po.status === 'marked_paid';
+    if (paid) {
+      const stale = new Date(Date.now() - PAID_CLAIM_STALE_MS).toISOString();
+      const { data: claim, error: claimErr } = await service.from('affiliate_payouts')
+        .update({ paid_notice_claimed_at: new Date().toISOString() })
+        .eq('id', po.id).eq('company_entity_id', company).eq('status', 'marked_paid').is('paid_notice_done_at', null)
+        .or(`paid_notice_claimed_at.is.null,paid_notice_claimed_at.lt.${stale}`)
+        .select('id');
+      if (claimErr) return { email: 'not_sent', reason: 'could not reserve the payout email; it is tried again later' };
+      if (!Array.isArray(claim) || !claim.length) return { email: 'already_sent', reason: null };
+      // A send whose done mark was lost is still on the log: finish it, send nothing.
+      const { data: prior, error: priorErr } = await service.from('affiliate_notifications').select('id')
+        .eq('company_entity_id', company).eq('payout_id', po.id).eq('kind', 'payout_status').eq('status', 'sent').limit(1);
+      if (priorErr) return { email: 'not_sent', reason: 'could not read the email log; it is tried again later' };
+      if (Array.isArray(prior) && prior.length) {
+        await service.from('affiliate_payouts').update({ paid_notice_done_at: new Date().toISOString() }).eq('id', po.id).eq('company_entity_id', company);
+        return { email: 'already_sent', reason: null };
+      }
+    }
+    const amount = formatMoney(po.amount_cents, po.currency);
+    const paras = [`Hi ${escapeHtml(a.display_name)}, your ${escapeHtml(brand)} affiliate payout of <strong>${escapeHtml(amount)}</strong> ${words[po.status]}.`];
+    if (po.status === 'marked_paid' && po.external_reference) paras.push(`Payment reference: ${escapeHtml(po.external_reference)}`);
+    const { html, text } = renderMail({ brand, eyebrow: 'Payout', heading: po.status === 'marked_paid' ? `You were paid ${amount}` : 'Payout update', paragraphs: paras });
+    const mail = await sendAffiliateMail({ service, resendKey, fetchImpl }, { companyId: company, programId: a.program_id, affiliateId: a.id,
+      kind: 'payout_status', to: a.contact_email, subject: `${brand}: payout ${po.status === 'marked_paid' ? 'paid' : 'update'}`, html, text, triggeredBy: actor,
+      ...(paid ? { payoutId: po.id, idempotencyKey: `silo-payout-paid-${po.id}` } : {}) });
+    // A send that did not go out for a reason SILO can fix (the
+    // do-not-contact check or the mail provider failed) gives the
+    // reservation back, so a later load retries. A deliberate skip
+    // keeps it: there is no address, or the person asked not to hear.
+    // Sent, or skipped on purpose (no address, asked not to hear): done.
+    // Anything else gives the claim back so a later load retries; if
+    // either write fails, the claim goes stale and is taken again.
+    if (paid) {
+      const done = mail.status === 'sent' || DELIBERATE_SKIPS.has(mail.reason);
+      const { error: markErr } = await service.from('affiliate_payouts')
+        .update(done ? { paid_notice_done_at: new Date().toISOString() } : { paid_notice_claimed_at: null })
+        .eq('id', po.id).eq('company_entity_id', company);
+      if (markErr) console.error('[affiliate-invite] could not record the payout email outcome', markErr.message);
+    }
+    return { email: mail.status, reason: mail.reason ?? null };
+  }
+
+  // Paid payouts looked at per nightly run, and how far back. The window is
+  // Studio's own (PAID_NOTICE_DAYS): an old payout is never announced late.
+  const PAID_NOTICE_BATCH = 50;
+  const PAID_NOTICE_DAYS = 14;
+
+  /**
+   * "You were paid", without anybody opening Studio (audit 2026-12-04).
+   *
+   * The email used to be sent only by the Studio page catching up when a
+   * manager loaded it, so a payout the Friday run paid -- which is the whole
+   * point of that run -- told nobody until someone happened to look. This is
+   * the same catch-up, run nightly with the service key across every company.
+   * It announces through announcePayout(), so the claim in the database still
+   * makes it one email however many paths ask. Never throws for one payout.
+   */
+  async function deliverPaidNotices() {
+    const since = new Date(now().getTime() - PAID_NOTICE_DAYS * 86400000).toISOString();
+    const { data: rows, error } = await service.from('affiliate_payouts')
+      .select('id, company_entity_id, affiliate_id, status, amount_cents, currency, marked_paid_at, external_reference')
+      .eq('status', 'marked_paid').is('paid_notice_done_at', null).gt('marked_paid_at', since)
+      .order('marked_paid_at', { ascending: true }).limit(PAID_NOTICE_BATCH);
+    if (error) throw new Error(error.message);
+    const brands = new Map();
+    const results = [];
+    for (const po of rows || []) {
+      const company = po.company_entity_id;
+      try {
+        const { data: a } = await service.from('affiliates')
+          .select('id, program_id, display_name, contact_email, status')
+          .eq('id', po.affiliate_id).eq('company_entity_id', company).maybeSingle();
+        // The same people a manager can notify by hand: an ended affiliate is
+        // not mailed.
+        // Settled as skipped, so fifty of them cannot sit in front of the
+        // payouts that can be announced.
+        if (!a || !['active', 'paused'].includes(a.status)) {
+          await service.from('affiliate_payouts').update({ paid_notice_done_at: now().toISOString() })
+            .eq('id', po.id).eq('company_entity_id', company).eq('status', 'marked_paid').is('paid_notice_done_at', null);
+          results.push({ payout_id: po.id, email: 'skipped', reason: a ? `affiliate is ${a.status}` : 'no affiliate' });
+          continue;
+        }
+        if (!brands.has(company)) {
+          const { data: co } = await service.from('entities').select('title').eq('id', company).maybeSingle();
+          brands.set(company, co?.title || 'Affiliate program');
+        }
+        const out = await announcePayout({ company, a, brand: brands.get(company), po });
+        results.push({ payout_id: po.id, email: out.email ?? 'not_sent', reason: out.reason ?? out.error ?? null });
+      } catch (e) {
+        console.error('[affiliate-invite] paid notice', po.id, e?.message);
+        results.push({ payout_id: po.id, email: 'not_sent', reason: 'failed' });
+      }
+    }
+    return results;
+  }
+
   async function createSeedCodes({ company = null, claimIds = null, actor = null }) {
     let q = service.from('affiliate_seed_claims')
       .select('id, company_entity_id, program_id, affiliate_id, product_title, product_path, code, discount_percent, multiple, goal_days, feed_item_id')
@@ -1070,6 +1225,19 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     if (codeIds?.length) q = q.in('id', codeIds);
     const { data: codes, error } = await q;
     if (error) throw new Error(error.message);
+    // Who is paused or ended, read once for the whole window: a code whose
+    // rep is not earning must be OFF in every store, and a switch-off that
+    // failed -- or a code the brand's AI made while the rep was paused --
+    // left it live with nothing coming back for it (audit 2026-12-04). A
+    // read that fails skips that check for this run; it never guesses.
+    const repStatus = new Map();
+    const repIds = [...new Set((codes || []).map((c) => c.affiliate_id).filter(Boolean))];
+    for (let i = 0; i < repIds.length; i += 100) {
+      const { data: reps, error: repErr } = await service.from('affiliates')
+        .select('id, status, resume_on').in('id', repIds.slice(i, i + 100));
+      if (repErr) { console.error('[affiliate-invite] rep status for the store sweep', repErr.message); break; }
+      for (const r of reps || []) repStatus.set(r.id, r);
+    }
     let spent = 0;
     // The codes this run FINISHED looking at, stamped at the end so the next
     // run starts on the ones it did not reach. A code the budget ran out on
@@ -1084,8 +1252,29 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (st.status) { examined.push(c.id); continue; }
         shops = await codeShops(co, c.id);
       } catch (e) { console.error('[affiliate-invite] code stores', c.id, e?.message); continue; }
+      // An older code with no record: find the store it was made in first,
+      // or the fill below would try to make it there a second time.
+      await healLegacyShops(co, c, st, shops);
       const single = oneStoreOnly(st);
       const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn, single));
+      // Still ON, or last switch-off refused, in a store while its rep is
+      // paused or ended.
+      const rep = repStatus.get(c.affiliate_id);
+      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)
+        ? st.stores.filter((conn) => {
+          const row = shops.get(String(conn.shop_domain || '').toLowerCase());
+          if (row) return Boolean(row.shopify_discount_id) && !row.shopify_ended_at && (!row.shopify_paused_at || Boolean(row.shopify_pause_error));
+          return single && Boolean(c.shopify_discount_id) && !c.shopify_paused_at;
+        })
+        : [];
+      if (owedOff.length) {
+        spent += owedOff.length;
+        const r = await setCodeActive(co, c, false, caches, { resume_on: rep.resume_on });
+        await storeCodeActive(co, c.id, codeActivePatch(false, r));
+        results.push({ code_id: c.id, code: c.code, status: r.status, reason: r.reason, switched_off: true });
+        // What the stores say now, for the fill below.
+        try { shops = await codeShops(co, c.id); } catch (e) { console.error('[affiliate-invite] code stores', c.id, e?.message); continue; }
+      }
       // A store the brand UNTICKED: its discount is switched off here, so a
       // sweep settles it even when nobody presses anything in Studio.
       const dropped = droppedStores(st, shops, caches, co);
@@ -1183,6 +1372,44 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const { error: stampErr } = await service.from('affiliate_codes')
         .update({ stores_checked_at: now().toISOString() }).in('id', examined);
       if (stampErr) console.error('[affiliate-invite] code stores cursor', stampErr.message);
+    }
+    return results;
+  }
+
+  // Retired codes looked at per nightly run (below).
+  const RETIRED_SWEEP = 25;
+
+  /**
+   * Retired codes that are still ON in Shopify, switched off (audit
+   * 2026-12-04). Retiring a code asks Shopify once, at the moment a person
+   * presses it; a store that refused then, or a code retired by any path
+   * that is not that button, stayed live at checkout with nothing coming
+   * back for it. This is the same end the button runs (endEverywhere), for
+   * every company, oldest-looked-at first so one code that keeps refusing
+   * cannot sit in front of the rest. Only codes SILO knows by discount id.
+   */
+  async function endRetiredCodes({ caches }) {
+    const { data: codes, error } = await service.from('affiliate_codes')
+      .select('id, company_entity_id, program_id, code, status, shopify_discount_id, shopify_paused_at, shopify_ended_at')
+      .eq('status', 'retired').not('shopify_discount_id', 'is', null).is('shopify_ended_at', null)
+      .order('stores_checked_at', { ascending: true, nullsFirst: true })
+      .order('created_at', { ascending: true }).limit(RETIRED_SWEEP);
+    if (error) throw new Error(error.message);
+    const results = [];
+    for (const c of codes || []) {
+      if (!c.shopify_discount_id || c.shopify_ended_at) continue;
+      const co = c.company_entity_id;
+      const r = await endEverywhere(co, c, caches);
+      const ended = r.status === 'ended' || r.status === 'gone';
+      await service.from('affiliate_codes')
+        .update(ended ? { shopify_ended_at: now().toISOString(), shopify_end_error: null } : { shopify_end_error: r.reason || r.status })
+        .eq('id', c.id).eq('company_entity_id', co).eq('status', 'retired');
+      results.push({ code_id: c.id, code: c.code, status: ended ? 'ended' : r.status, reason: r.reason, retired: true });
+    }
+    if (codes?.length) {
+      const { error: stampErr } = await service.from('affiliate_codes')
+        .update({ stores_checked_at: now().toISOString() }).in('id', codes.map((c) => c.id));
+      if (stampErr) console.error('[affiliate-invite] retired codes cursor', stampErr.message);
     }
     return results;
   }
@@ -1294,6 +1521,12 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const filled = await fillCodeStores({ company, codeIds, caches, max: pages > 1 ? 50 : 25 });
       if (filled.length) results.push(...filled.map((f) => ({ ...f, filled: true })));
     } catch (e) { console.error('[affiliate-invite] filling code stores', e?.message); }
+    // And, on the all-company sweep's first request only, retired codes a
+    // store never switched off.
+    if (!company && !codeIds?.length && !from) {
+      try { results.push(...await endRetiredCodes({ caches })); }
+      catch (e) { console.error('[affiliate-invite] ending retired codes', e?.message); }
+    }
     results.next = next;
     return results;
   }
@@ -1377,10 +1610,13 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const delivered = await deliverCodeNotices({ code_id: codeId });
         // The nightly run (service, no code) also sends the earnings notices.
         let earnings = null;
+        // ...and the "you were paid" emails nobody was in Studio to trigger.
+        let paid = null;
         if (isService && !codeId) {
           try { earnings = await deliverEarningsNotices(); } catch (e) { console.error('[affiliate-invite] earnings notices', e?.message); }
+          try { paid = await deliverPaidNotices(); } catch (e) { console.error('[affiliate-invite] paid notices', e?.message); }
         }
-        return reply({ delivered, earnings });
+        return reply({ delivered, earnings, paid });
       }
       catch (err) { console.error('[affiliate-invite] notices', err?.message); return reply({ error: 'Could not deliver notices' }, 500); }
     }
@@ -2002,62 +2238,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           const { data: po } = await service.from('affiliate_payouts').select('id, status, amount_cents, currency, marked_paid_at, external_reference')
             .eq('id', body.payout_id).eq('company_entity_id', company).eq('affiliate_id', a.id).maybeSingle();
           if (!po) return reply({ error: 'No such payout for this affiliate' }, 404);
-          // Only states that are TRUE are announced. "Approved" means a person
-          // signed off the amount; "paid" means a person recorded the payment
-          // with a reference. A draft is not news to send anyone.
-          const words = { approved: 'has been approved and is being prepared', exported: 'has been approved and sent for payment', marked_paid: 'has been paid' };
-          if (!words[po.status]) return reply({ error: `A ${po.status} payout is not announced to the affiliate.` }, 409);
-          // A paid payout is announced ONCE, however many paths or tabs ask
-          // (Record as paid, a PayPal send, the Studio's catch-up on load).
-          // Two marks on the payout (20261117040000):
-          //   paid_notice_done_at    -- terminal: sent, or skipped on purpose.
-          //   paid_notice_claimed_at -- a send in flight. One conditional
-          //     update takes it, so of two concurrent asks only one sends. A
-          //     claim older than PAID_CLAIM_STALE_MS was abandoned (a crash, a
-          //     release that failed) and may be taken again; the provider's
-          //     idempotency key keeps a retry of an unknown outcome to one email.
-          // Unreadable state fails closed -- no claim, no email.
-          const paid = po.status === 'marked_paid';
-          if (paid) {
-            const stale = new Date(Date.now() - PAID_CLAIM_STALE_MS).toISOString();
-            const { data: claim, error: claimErr } = await service.from('affiliate_payouts')
-              .update({ paid_notice_claimed_at: new Date().toISOString() })
-              .eq('id', po.id).eq('company_entity_id', company).eq('status', 'marked_paid').is('paid_notice_done_at', null)
-              .or(`paid_notice_claimed_at.is.null,paid_notice_claimed_at.lt.${stale}`)
-              .select('id');
-            if (claimErr) return reply({ email: 'not_sent', reason: 'could not reserve the payout email; it is tried again later' });
-            if (!Array.isArray(claim) || !claim.length) return reply({ email: 'already_sent', reason: null });
-            // A send whose done mark was lost is still on the log: finish it, send nothing.
-            const { data: prior, error: priorErr } = await service.from('affiliate_notifications').select('id')
-              .eq('company_entity_id', company).eq('payout_id', po.id).eq('kind', 'payout_status').eq('status', 'sent').limit(1);
-            if (priorErr) return reply({ email: 'not_sent', reason: 'could not read the email log; it is tried again later' });
-            if (Array.isArray(prior) && prior.length) {
-              await service.from('affiliate_payouts').update({ paid_notice_done_at: new Date().toISOString() }).eq('id', po.id).eq('company_entity_id', company);
-              return reply({ email: 'already_sent', reason: null });
-            }
-          }
-          const amount = formatMoney(po.amount_cents, po.currency);
-          const paras = [`Hi ${escapeHtml(a.display_name)}, your ${escapeHtml(brand)} affiliate payout of <strong>${escapeHtml(amount)}</strong> ${words[po.status]}.`];
-          if (po.status === 'marked_paid' && po.external_reference) paras.push(`Payment reference: ${escapeHtml(po.external_reference)}`);
-          const { html, text } = renderMail({ brand, eyebrow: 'Payout', heading: po.status === 'marked_paid' ? `You were paid ${amount}` : 'Payout update', paragraphs: paras });
-          const mail = await sendAffiliateMail({ service, resendKey, fetchImpl }, { companyId: company, programId: a.program_id, affiliateId: a.id,
-            kind, to: a.contact_email, subject: `${brand}: payout ${po.status === 'marked_paid' ? 'paid' : 'update'}`, html, text, triggeredBy: actor,
-            ...(paid ? { payoutId: po.id, idempotencyKey: `silo-payout-paid-${po.id}` } : {}) });
-          // A send that did not go out for a reason SILO can fix (the
-          // do-not-contact check or the mail provider failed) gives the
-          // reservation back, so a later load retries. A deliberate skip
-          // keeps it: there is no address, or the person asked not to hear.
-          // Sent, or skipped on purpose (no address, asked not to hear): done.
-          // Anything else gives the claim back so a later load retries; if
-          // either write fails, the claim goes stale and is taken again.
-          if (paid) {
-            const done = mail.status === 'sent' || DELIBERATE_SKIPS.has(mail.reason);
-            const { error: markErr } = await service.from('affiliate_payouts')
-              .update(done ? { paid_notice_done_at: new Date().toISOString() } : { paid_notice_claimed_at: null })
-              .eq('id', po.id).eq('company_entity_id', company);
-            if (markErr) console.error('[affiliate-invite] could not record the payout email outcome', markErr.message);
-          }
-          return reply({ email: mail.status, reason: mail.reason ?? null });
+          const out = await announcePayout({ company, a, brand, po, actor });
+          if (out.error) return reply({ error: out.error }, out.http);
+          return reply({ email: out.email, reason: out.reason ?? null });
         }
         return reply({ error: 'kind must be codes_and_links or payout_status' }, 400);
       }

@@ -4857,7 +4857,7 @@ function moneyAutopayCard() {
         : '');
   };
   return surface('Paying on its own', `<div class="af-auto">${progs.map(row).join('')}</div>`
-    + '<p class="af-muted">Every Friday, in your own timezone: what each affiliate is owed, reconciled and past your refund hold, sent from your PayPal. A Friday the run misses is caught up over the weekend.</p>',
+    + '<p class="af-muted">Every Friday, in your own timezone: what each affiliate is owed once it is past your refund hold, sent from your PayPal. Anything over the limit waits as a draft for you. A Friday the run misses is caught up over the weekend.</p>',
   `${num(progs.filter((x) => x.payout_mode === 'auto_friday').length)} on`);
 }
 

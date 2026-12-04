@@ -20197,4 +20197,13 @@ $c$select (select count(*) from v_po_header_summary
 \i migrations/20261204050000_affiliate_code_shops_same_company.sql
 \i migrations/20261204060000_affiliate_codes_stores_checked_at.sql
 
+-- 20261204090000: the 2026-12-04 affiliate money audit. An automatic payout
+-- can be recorded as paid; auto-pay settings are held to the money gate; an
+-- order keeps the rate and the rep it was credited at; and orders placed
+-- while a rep was paused stay unpaid after a resume. REQUIRES 20261203080000
+-- (auto-pay) and 20261119040000 (refunds of any age). Re-states
+-- affiliate_accrue_commissions; PATCHES affiliate_refresh_credited_orders in
+-- place, so it composes with 20261204040000 in either order.
+\i migrations/20261204090000_affiliate_audit_fixes.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
