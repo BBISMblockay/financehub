@@ -22,6 +22,8 @@
 //   I  period approval is the money gate, enforced by trigger
 //   J  payouts: refund hold, review gate, single claim per entry, manual-only
 //      payment recording, void releases claims, negative balances
+//   P  pay on links: off by default, the visit names the rep, a code outranks
+//      a link, one commission per order, the tie rule, and turning it off
 //   K  the affiliate portal: unknown/expired tokens, stale terms, idempotent
 //      acceptance, statement contains no order ids, open vs invite-only
 //      intake, suppression on applications, cross-company token minting
@@ -105,6 +107,15 @@
 //   AFFILIATE_DB_MUTATION=terminalrewrite a later poll may rewrite a terminal attempt
 //   AFFILIATE_DB_MUTATION=sendtenant    a payout belonging to another company may be sent
 //   AFFILIATE_DB_MUTATION=sendgrant     authenticated may execute the send functions
+//   AFFILIATE_DB_MUTATION=linkalways    link credit ignores the program's setting
+//   AFFILIATE_DB_MUTATION=linktakescode the link pass overwrites a coded order's row
+//   AFFILIATE_DB_MUTATION=linknowindow  a visit of any age earns on the order
+//   AFFILIATE_DB_MUTATION=linktie       two reps' links are no longer refusable
+//   AFFILIATE_DB_MUTATION=linkanyprogram another program's code earns in this one
+//   AFFILIATE_DB_MUTATION=linknosweep   the refund sweeps never see a link credit
+//   AFFILIATE_DB_MUTATION=linkanyutm    any campaign of that name earns, whatever
+//                                       source or medium carried the visit
+//   AFFILIATE_DB_MUTATION=linkselfpay   a rep earns on their own purchase
 //   AFFILIATE_DB_MUTATION=voidinflight a payout with an attempt in flight may still be voided
 //   AFFILIATE_DB_MUTATION=voidlock    voiding does not serialise against the send claim
 //   AFFILIATE_DB_MUTATION=sandboxpaid a sandbox result marks a real payout paid
@@ -243,6 +254,16 @@ create table shopify_connections (
   created_at timestamptz not null default now()
 );
 alter table shopify_connections enable row level security;
+-- The attribution evidence the Attribution module collects (20261007014722),
+-- only the columns the link-credit pass reads (20261204040000). The journey
+-- itself is Shopify's, stored verbatim.
+create table shopify_attribution_orders (
+  company_entity_id uuid not null, connection_id uuid not null,
+  order_id text not null, evidence jsonb not null,
+  fetched_at timestamptz not null default now(),
+  primary key (connection_id, order_id)
+);
+alter table shopify_attribution_orders enable row level security;
 -- The launch calendar and a launch's products, only the columns the
 -- auto-share triggers read (20261113080000). Any member of the company may
 -- save a launch, which is the point: sharing must not need affiliate rights.
@@ -370,6 +391,10 @@ const files = {
   // affiliate_refresh_credited_orders in place, on top of whatever is there,
   // so a mutation of 20261119040000's body survives it.
   auditfixes: '20261204090000_affiliate_audit_fixes.sql',
+  // Pay on links (20261204040000): the fifth and LAST definition of
+  // affiliate_resolve_attributions, so it goes last in EXEC_ORDER below and
+  // every mutation of the resolver body has to reach it.
+  linkcredit: '20261204040000_affiliate_link_credit.sql',
 };
 const sql = {};
 for (const [k, f] of Object.entries(files)) {
@@ -385,7 +410,7 @@ sql.follow = sql.follow.slice(sql.follow.indexOf('create or replace function pub
 // so a mutation must reach it too or it tests a body production never runs.
 // The order the migrations are APPLIED in below, so `mutate` can reach a
 // later file that re-states the same function.
-const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'autopay', 'auditfixes'];
+const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'autopay', 'linkcredit', 'auditfixes'];
 function mutateLive(keys, from, to) {
   for (const k of keys) mutate(k, from, to);
 }
@@ -827,6 +852,69 @@ switch (MUT) {
     // text matched nothing and this tested NOTHING until 2026-12-03.
     mutate('paypal', 'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid, text) to service_role;',
       'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid, text) to service_role, authenticated;'); break;
+  // ── 20261204040000: pay on links ───────────────────────────────────────
+  // The setting is the whole point: credit nobody asked for is money out the
+  // door for every other company on the platform.
+  case 'linkalways':
+    mutate('linkcredit', "  if coalesce(v_prog.credit_link_visits, false) and coalesce(array_length(v_camps, 1), 0) > 0 then",
+      '  if coalesce(array_length(v_camps, 1), 0) > 0 then'); break;
+  // A coded order -- earning or refused -- is never turned into a link
+  // payment, and another program's row is never taken over.
+  case 'linktakescode':
+    // Two guards hold this, and breaking one leaves the other: the pass does
+    // not even LOOK at an order a code already claimed, and the upsert
+    // refuses to write one. A mutation has to take both.
+    mutate('linkcredit', `        and not exists (
+          select 1 from public.affiliate_attributions pa
+           where pa.company_entity_id = v_company
+             and pa.shop_domain = o.shop_domain
+             and pa.order_id = o.order_id
+             and (pa.credit_source = 'code' or pa.program_id <> p_program))`, '');
+    mutate('linkcredit', `        where affiliate_attributions.program_id = excluded.program_id
+          and affiliate_attributions.credit_source = 'link_visit'`,
+      '        where true'); break;
+  // A click window is a window. Without the lower bound a visit from last
+  // year earns on today's order.
+  case 'linknowindow':
+    mutate('linkcredit', "        and v.visit_at >= v.ord_at - make_interval(days => v_prog.link_credit_window_days)", ''); break;
+  // Refusing an ambiguous order is an answer a company can choose.
+  case 'linktie':
+    mutate('linkcredit', `          when v_prog.link_credit_tie = 'refuse' and p.affiliates > 1
+            then 'ambiguous_multiple_affiliate_links'`,
+      "          when false then 'ambiguous_multiple_affiliate_links'"); break;
+  // The sweeps that read "a credited order" have to know the new basis, or a
+  // refund on a link credit is never taken back.
+  case 'linknosweep':
+    mutate('linkcredit', "  if position('affiliate_link_visit' in d) = 0 then", '  if false then'); break;
+  // A campaign names a rep IN THIS PROGRAM. Matching any program's code
+  // pays this program's money to somebody else's rep.
+  case 'linkanyprogram':
+    // Program scope is enforced twice, as it should be: in the campaign list
+    // the pass filters visits by, and again in the match itself.
+    mutate('linkcredit', `    select lower(ac.code) as c
+      from public.affiliate_codes ac
+     where ac.company_entity_id = v_company and ac.program_id = p_program
+       and ac.status = 'active'`, `    select lower(ac.code) as c
+      from public.affiliate_codes ac
+     where ac.company_entity_id = v_company
+       and ac.status = 'active'`);
+    mutate('linkcredit', `         where ac.company_entity_id = v_company
+             and ac.program_id = p_program
+             and ac.status = 'active'
+             and lower(ac.code) = v.camp`, `         where ac.company_entity_id = v_company
+             and ac.status = 'active'
+             and lower(ac.code) = v.camp`); break;
+  // Review cycle 1, P1. The campaign is just text an ad platform can carry
+  // too; the source and medium are what say the visit came through SILO's own
+  // affiliate link. Dropping either check pays a rep for somebody else's ad.
+  case 'linkanyutm':
+    mutate('linkcredit', "             and v.src = 'affiliate' and v.med = 'affiliate'", '');
+    mutate('linkcredit', `             and v.src = lower(coalesce(nullif(btrim(al.utm_source), ''), 'affiliate'))
+             and v.med = lower(coalesce(nullif(btrim(al.utm_medium), ''), 'affiliate'))`, ''); break;
+  // Audit thread, 2026-12-04. Without this the rep opens their own link,
+  // checks out with no code, and pays themselves.
+  case 'linkselfpay':
+    mutate('linkcredit', "          when p.cust_email is not null and p.win_affiliate is not null", '          when false'); break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
 
@@ -3723,11 +3811,288 @@ await check('AF5 a refund is taken from the rep who was credited, not the rep th
     'the new rep has no entry at all for orders they never earned on');
 });
 
+// ── P: pay on links (20261204040000) ──────────────────────────────────────
+// An order with NO affiliate code on it, whose Shopify journey carries a
+// visit whose utm_campaign names a rep. Its own program, its own store and
+// its own orders, so nothing above is disturbed.
+await as(U.ownerA, A);
+const progL = await seedProgram(U.ownerA, A, 'links', { commission_percent: 10 });
+await db.query(`update affiliate_programs set shop_domains = array['c.myshopify.com'] where id = $1`, [progL]);
+const affLee = (await one(`insert into affiliates(company_entity_id, program_id, display_name, contact_email, status, terms_version_accepted, terms_accepted_at)
+                           values ($1,$2,'Lee','lee@links.test','active',1,now()) returning id`, [A, progL])).id;
+const affMax = (await one(`insert into affiliates(company_entity_id, program_id, display_name, contact_email, status, terms_version_accepted, terms_accepted_at)
+                           values ($1,$2,'Max','max@links.test','active',1,now()) returning id`, [A, progL])).id;
+await db.query(`insert into affiliate_codes(company_entity_id, program_id, affiliate_id, code, starts_on) values ($1,$2,$3,'LEE10','2026-10-01')`, [A, progL, affLee]);
+await db.query(`insert into affiliate_codes(company_entity_id, program_id, affiliate_id, code, starts_on) values ($1,$2,$3,'MAX20','2026-10-01')`, [A, progL, affMax]);
+const leeLink = (await one(`insert into affiliate_links(company_entity_id, program_id, affiliate_id, slug, destination_url, utm_source, utm_medium, utm_campaign, starts_on)
+                            values ($1,$2,$3,'lee-fall','https://c.myshopify.com/collections/fall','affiliate','affiliate','lee-fall','2026-10-01') returning id`, [A, progL, affLee])).id;
+
+await asSuper();
+await db.query(`insert into affiliate_payout_accounts(company_entity_id, affiliate_id, provider, payout_email)
+                values ($1,$2,'paypal','max.pay@paypal.test')`, [A, affMax]);
+const conn = (await one(`insert into shopify_connections(company_entity_id, shop_domain) values ($1,'c.myshopify.com') returning id`, [A])).id;
+// A visit as Shopify records it. The affiliate link SILO hands out carries
+// utm_campaign = the rep's code, in whatever case the browser kept.
+const visit = (n, at, campaign, utm = {}) => ({
+  id: `gid://shopify/CustomerVisit/${n}`, __typename: 'CustomerVisit', occurredAt: at,
+  source: 'instagram', sourceType: null, landingPage: 'https://c.myshopify.com/',
+  referrerUrl: 'https://l.instagram.com/',
+  utmParameters: { source: 'affiliate', medium: 'affiliate', campaign, content: '', term: '', ...utm },
+});
+const linkOrder = async (id, created, { codes = null, visits = [], subtotal = 50, refunded = 0, currency = 'USD', cancelled = false, email = 'shopper@buyers.test' } = {}) => {
+  await db.query(
+    `insert into shopify_orders(company_entity_id, shop_domain, order_id, order_number, currency, subtotal_price, refunded_subtotal, discount_codes, shopify_created_at, cancelled_at, customer_email)
+     values ($1,'c.myshopify.com',$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [A, id, `#${id}`, currency, subtotal, refunded, codes ? JSON.stringify(codes) : null, created, cancelled ? created : null, email]);
+  if (visits.length) {
+    await db.query(
+      `insert into shopify_attribution_orders(company_entity_id, connection_id, order_id, evidence)
+       values ($1,$2,$3,$4)`,
+      [A, conn, id, JSON.stringify({ order: { id: `gid://shopify/Order/${id}`, createdAt: created, customerJourneySummary: { ready: true, moments: { nodes: visits } } } })]);
+  }
+};
+const ORD = '2026-11-10T18:00:00Z';
+await linkOrder('3001', ORD, { visits: [visit(1, '2026-11-08T12:00:00Z', 'LEE10')] });
+await linkOrder('3002', ORD, { codes: ['WELCOME'], visits: [visit(2, '2026-11-09T12:00:00Z', 'lee10')] });
+await linkOrder('3003', ORD, { visits: [visit(3, '2026-11-09T12:00:00Z', 'google-brand')] });
+await linkOrder('3004', ORD, { codes: ['LEE10'], visits: [visit(4, '2026-11-09T12:00:00Z', 'LEE10')] });
+await linkOrder('3005', ORD, { visits: [visit(5, '2026-09-25T12:00:00Z', 'LEE10')] });
+await linkOrder('3006', ORD, { visits: [visit(6, '2026-11-05T12:00:00Z', 'LEE10'), visit(7, '2026-11-09T12:00:00Z', 'MAX20')] });
+await linkOrder('3007', ORD, { visits: [visit(8, '2026-11-09T12:00:00Z', 'LEE10')], cancelled: true });
+await linkOrder('3008', ORD, { visits: [visit(9, '2026-11-09T12:00:00Z', 'LEE-FALL')] });
+await linkOrder('3009', ORD, { visits: [visit(10, '2026-11-09T12:00:00Z', 'LEE10')], currency: 'CAD' });
+await linkOrder('3010', ORD, { visits: [visit(11, '2026-11-09T12:00:00Z', 'LEE10')], refunded: null });
+// PAT10 is a rep of the OTHER program in this company (progA). This program's
+// money is not theirs to earn.
+await linkOrder('3012', ORD, { visits: [visit(14, '2026-11-09T12:00:00Z', 'PAT10')] });
+// Review cycle 1, P1: the campaign text is not proof on its own. A paid Meta
+// campaign the marketing team happened to name after a rep's code must not buy
+// that rep a commission -- SILO's own link also carries source and medium
+// 'affiliate', and this visit carries neither.
+await linkOrder('3013', ORD, { visits: [visit(15, '2026-11-09T12:00:00Z', 'LEE10', { source: 'facebook', medium: 'paid' })] });
+// The same collision against a trackable link's own configured tuple.
+await linkOrder('3014', ORD, { visits: [visit(16, '2026-11-09T12:00:00Z', 'LEE-FALL', { source: 'klaviyo', medium: 'email' })] });
+// A journey that records no UTMs at all cannot name anyone either.
+await linkOrder('3015', ORD, { visits: [visit(17, '2026-11-09T12:00:00Z', 'LEE10', { source: null, medium: null })] });
+// Audit thread, 2026-12-04: the rep buying through their OWN link. Nobody
+// typed a code, so nothing in the order stops them paying themselves.
+await linkOrder('3016', ORD, { visits: [visit(18, '2026-11-09T12:00:00Z', 'LEE10')], email: 'Lee@Links.test' });
+// The same, caught on the payout address rather than the contact one.
+await linkOrder('3017', ORD, { visits: [visit(19, '2026-11-09T12:00:00Z', 'MAX20')], email: 'max.pay@paypal.test' });
+// An order with no email at all cannot be identified, and is not held on a guess.
+await linkOrder('3018', ORD, { visits: [visit(20, '2026-11-09T12:00:00Z', 'LEE10')], email: null });
+const linkRows = async () => Object.fromEntries(
+  (await all(`select * from affiliate_attributions where company_entity_id = $1 and shop_domain = 'c.myshopify.com'`, [A]))
+    .map((r) => [r.order_id, r]));
+const resolveL = async () => (await one(`select public.affiliate_resolve_attributions($1,'2026-11-10','2026-11-10') as r`, [progL])).r;
+
+await check('P1 off by default: not one link row until a company turns it on', async () => {
+  await as(U.mgrA, A);
+  const r = await resolveL();
+  assert.equal(r.credit_link_visits, false, 'the run says the setting is off');
+  assert.equal(r.link_rows_written, 0);
+  const rows = await linkRows();
+  assert.ok(!rows['3001'], 'an order with no code earns nothing while the setting is off');
+  assert.equal(rows['3004'].basis, 'single_affiliate_code', 'coded orders resolve exactly as before');
+  assert.equal(rows['3004'].credit_source, 'code');
+});
+
+await check('P2 on: a link visit credits the rep it names, and nothing else', async () => {
+  await as(U.ownerA, A);
+  await db.query(`update affiliate_programs set credit_link_visits = true where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  const r = await resolveL();
+  assert.equal(r.credit_link_visits, true);
+  assert.ok(r.link_rows_written >= 1);
+  const rows = await linkRows();
+  assert.equal(rows['3001'].basis, 'affiliate_link_visit');
+  assert.equal(rows['3001'].credit_source, 'link_visit');
+  assert.equal(rows['3001'].affiliate_id, affLee, 'the rep is the one the utm_campaign names');
+  assert.equal(Number(rows['3001'].commissionable_cents), 5000);
+  assert.equal(rows['3001'].matched_utm_campaign, 'lee10', 'the campaign is recorded as proof, case folded');
+  assert.equal(rows['3001'].link_visit_id, 'gid://shopify/CustomerVisit/1', 'the visit is the proof a person can open');
+  assert.equal(rows['3001'].matched_code, null, 'no code was typed, so none is claimed');
+  assert.equal(Number(rows['3001'].codes_on_order), 0);
+  assert.equal(rows['3002'].basis, 'affiliate_link_visit', 'a non-affiliate code on the order does not block link credit');
+  assert.equal(rows['3002'].affiliate_id, affLee);
+  assert.ok(!rows['3003'], 'a visit that names nobody is not credited to anybody');
+  assert.ok(!rows['3012'], 'a visit naming another program\'s rep earns nothing here');
+  assert.ok(!rows['3013'], 'a paid campaign named after a rep\'s code is not a visit through their link');
+  assert.ok(!rows['3014'], 'nor one named after a trackable link but carrying another source');
+  assert.ok(!rows['3015'], 'a visit with no utm source or medium names nobody');
+  assert.equal(rows['3016'].basis, 'affiliate_own_order', 'a rep buying through their own link is held, not paid');
+  assert.equal(rows['3016'].affiliate_id, affLee, 'the rep is still named, so a person can see whose order it is');
+  assert.equal(rows['3016'].commissionable_cents, null, 'and nothing is payable on it');
+  assert.equal(rows['3017'].basis, 'affiliate_own_order', 'the payout address counts as the rep too');
+  assert.equal(rows['3017'].affiliate_id, affMax);
+  assert.equal(rows['3018'].basis, 'affiliate_link_visit', 'an order with no email cannot be identified, so it is not held on a guess');
+  assert.ok(!rows['3005'], 'a visit older than the link window is not credited');
+  assert.equal(rows['3008'].basis, 'affiliate_link_visit', 'a trackable link slug names its rep too');
+  assert.equal(rows['3008'].affiliate_link_id, leeLink);
+  assert.equal(rows['3009'].basis, 'currency_mismatch', 'a link order in another currency is held, not converted');
+  assert.equal(rows['3009'].commissionable_cents, null);
+  assert.equal(rows['3010'].basis, 'refunds_not_measured');
+  assert.equal(rows['3010'].commissionable_cents, null);
+  assert.equal(rows['3007'].basis, 'order_cancelled', 'a cancelled link order is a known zero');
+  assert.equal(Number(rows['3007'].commissionable_cents), 0);
+  assert.equal(rows['3007'].affiliate_id, affLee);
+});
+
+await check('P3 a code outranks a link: one commission per order, and the code is the one', async () => {
+  const rows = await linkRows();
+  assert.equal(rows['3004'].basis, 'single_affiliate_code', 'the same order carried the code AND the visit');
+  assert.equal(rows['3004'].credit_source, 'code');
+  assert.equal(rows['3004'].link_visit_id, null, 'no stale link proof is left on a coded row');
+  const dupes = await all(`select order_id, count(*) from affiliate_attributions where shop_domain = 'c.myshopify.com' group by 1 having count(*) > 1`);
+  assert.equal(dupes.length, 0, 'never two rows for one order');
+});
+
+await check('P4 the link pass never turns a refused coded order into a payment', async () => {
+  await asSuper();
+  // 3004's row, as a REFUSAL: a code was used, outside its dates. The link
+  // pass must leave it alone, not pay the visit instead.
+  await db.query(`update affiliate_attributions set basis = 'code_outside_window', affiliate_id = null,
+                    affiliate_code_id = null, matched_code = null, commissionable_cents = null
+                  where company_entity_id = $1 and order_id = '3004'`, [A]);
+  await db.query(`update affiliate_codes set status = 'retired' where company_entity_id = $1 and code = 'LEE10'
+                    and program_id = $2`, [A, progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+  const r = (await linkRows())['3004'];
+  assert.equal(r.basis, 'code_outside_window', 'a refusal stands; a person decides, not the resolver');
+  assert.equal(r.affiliate_id, null);
+  assert.equal(r.credit_source, 'code');
+  await asSuper();
+  await db.query(`update affiliate_codes set status = 'active' where company_entity_id = $1 and code = 'LEE10' and program_id = $2`, [A, progL]);
+  await db.query(`delete from affiliate_attributions where company_entity_id = $1 and order_id = '3004'`, [A]);
+  await as(U.mgrA, A);
+  await resolveL();
+  assert.equal((await linkRows())['3004'].basis, 'single_affiliate_code');
+});
+
+await check('P5 two reps on one order: last touch by default, first or neither on request', async () => {
+  assert.equal((await linkRows())['3006'].affiliate_id, affMax, 'the most recent link wins by default');
+  await as(U.ownerA, A);
+  await db.query(`update affiliate_programs set link_credit_tie = 'first_touch' where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+  assert.equal((await linkRows())['3006'].affiliate_id, affLee, 'first touch credits the rep who introduced them');
+  await as(U.ownerA, A);
+  await db.query(`update affiliate_programs set link_credit_tie = 'refuse' where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+  const r = (await linkRows())['3006'];
+  assert.equal(r.basis, 'ambiguous_multiple_affiliate_links');
+  assert.equal(r.affiliate_id, null);
+  assert.equal(r.commissionable_cents, null, 'nobody is paid, and the order is recorded so it can be explained');
+  assert.equal((await linkRows())['3001'].affiliate_id, affLee, 'a single-rep order is untouched by the tie rule');
+  await as(U.ownerA, A);
+  await db.query(`update affiliate_programs set link_credit_tie = 'last_touch' where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+});
+
+await check('P6 re-resolving is idempotent, and a refund still corrects a link row', async () => {
+  await as(U.mgrA, A);
+  const before = Number((await one(`select count(*) as n from affiliate_attributions where shop_domain = 'c.myshopify.com'`)).n);
+  await resolveL();
+  await resolveL();
+  assert.equal(Number((await one(`select count(*) as n from affiliate_attributions where shop_domain = 'c.myshopify.com'`)).n), before);
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = 20 where company_entity_id = $1 and order_id = '3001'`, [A]);
+  await as(U.mgrA, A);
+  await resolveL();
+  assert.equal(Number((await linkRows())['3001'].commissionable_cents), 3000, 'the base follows the refund');
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = 0 where company_entity_id = $1 and order_id = '3001'`, [A]);
+  await as(U.mgrA, A);
+  await resolveL();
+});
+
+await check('P7 accrual pays a link-credited order with no change of its own', async () => {
+  await as(U.mgrA, A);
+  await db.query(`select public.affiliate_accrue_commissions($1,'2026-11-10','2026-11-10')`, [progL]);
+  const paid = Number((await one(`select coalesce(sum(amount_cents),0) as s from affiliate_commission_ledger
+                                  where company_entity_id = $1 and program_id = $2 and order_id = '3001'`, [A, progL])).s);
+  assert.equal(paid, 500, '10% of a $50 order the rep\'s link drove');
+  const refused = Number((await one(`select coalesce(sum(amount_cents),0) as s from affiliate_commission_ledger
+                                     where company_entity_id = $1 and program_id = $2 and order_id = '3003'`, [A, progL])).s);
+  assert.equal(refused, 0, 'an order that names nobody pays nobody');
+});
+
+await check('P8 turning it back off stops new credit and keeps the credit already given', async () => {
+  await asSuper();
+  await linkOrder('3011', ORD, { visits: [visit(12, '2026-11-09T13:00:00Z', 'LEE10')] });
+  await as(U.ownerA, A);
+  await db.query(`update affiliate_programs set credit_link_visits = false where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+  const rows = await linkRows();
+  assert.ok(!rows['3011'], 'nothing new is credited once it is off');
+  assert.equal(rows['3001'].basis, 'affiliate_link_visit', 'an order already credited keeps its credit');
+  await asSuper();
+  await db.query(`update shopify_orders set cancelled_at = $2 where company_entity_id = $1 and order_id = '3001'`, [A, ORD]);
+  await as(U.mgrA, A);
+  await resolveL();
+  assert.equal((await linkRows())['3001'].basis, 'order_cancelled',
+    'and a cancellation on it is still taken back, which is why the row is not frozen');
+  await asSuper();
+  await db.query(`update shopify_orders set cancelled_at = null where company_entity_id = $1 and order_id = '3001'`, [A]);
+  await as(U.ownerA, A);
+  await db.query(`update affiliate_programs set credit_link_visits = true where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+});
+
+await check('P12 the any-age refund sweep takes back a link-credited commission too', async () => {
+  // The sweep is what catches a refund after the resolver's window. A link
+  // credit left out of it would be the one kind of credited order whose money
+  // never comes back.
+  await as(U.mgrA, A);
+  const ledger = async () => Number((await one(`select coalesce(sum(amount_cents),0) as s from affiliate_commission_ledger
+                                                where company_entity_id = $1 and program_id = $2 and order_id = '3001'`, [A, progL])).s);
+  assert.equal(await ledger(), 500, 'it was accrued');
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = 25 where company_entity_id = $1 and order_id = '3001'`, [A]);
+  await db.exec(`set role service_role`);
+  await db.query(`select public.affiliate_refresh_credited_orders($1)`, [progL]);
+  await asSuper();
+  assert.equal(await ledger(), 250, 'half the order came back, so half the commission did');
+  assert.equal((await linkRows())['3001'].basis, 'affiliate_link_visit', 'and it is still a link credit');
+});
+
+await check('P9 a store the program does not cover is never credited by link', async () => {
+  await asSuper();
+  await db.query(`insert into shopify_connections(company_entity_id, shop_domain) values ($1,'d.myshopify.com')`, [A]);
+  const other = (await one(`select id from shopify_connections where shop_domain = 'd.myshopify.com'`)).id;
+  await db.query(`insert into shopify_orders(company_entity_id, shop_domain, order_id, currency, subtotal_price, refunded_subtotal, shopify_created_at)
+                  values ($1,'d.myshopify.com','4001','USD',90,0,$2)`, [A, ORD]);
+  await db.query(`insert into shopify_attribution_orders(company_entity_id, connection_id, order_id, evidence) values ($1,$2,'4001',$3)`,
+    [A, other, JSON.stringify({ order: { createdAt: ORD, customerJourneySummary: { ready: true, moments: { nodes: [visit(13, '2026-11-09T12:00:00Z', 'LEE10')] } } } })]);
+  await as(U.mgrA, A);
+  await resolveL();
+  assert.equal(Number((await one(`select count(*) as n from affiliate_attributions where order_id = '4001'`)).n), 0,
+    'the program covers c.myshopify.com only');
+});
+
+await check('P10 company B cannot read company A\'s link evidence or its link rows', async () => {
+  await as(U.ownerB, B);
+  assert.equal(Number((await one(`select count(*) as n from shopify_attribution_orders`)).n), 0);
+  assert.equal(Number((await one(`select count(*) as n from affiliate_attributions where shop_domain = 'c.myshopify.com'`)).n), 0);
+});
+
+await check('P11 nothing about link credit is client-writable', async () => {
+  await as(U.mgrA, A);
+  await assert.rejects(db.query(`update affiliate_attributions set credit_source = 'link_visit', affiliate_id = $1 where order_id = '3003'`, [affLee]));
+  await assert.rejects(db.query(`insert into affiliate_attributions(company_entity_id, program_id, affiliate_id, shop_domain, order_id, order_day, codes_on_order, basis, credit_source, commissionable_cents)
+                                 values ($1,$2,$3,'c.myshopify.com','9999','2026-11-10',0,'affiliate_link_visit','link_visit',99999)`, [A, progL, affLee]));
+});
+
 await check('N1 verify_v2_schema.sql reads ok for order codes and Affiliate Studio', async () => {
   await asSuper();
   const verify = await readVerify();
   for (const name of ['Shopify order discount codes', 'Affiliate Studio', 'Affiliate rep photo and outreach message',
-    'Affiliate PayPal payouts', 'Affiliate launch claims', 'Affiliate auto-share launches', 'Affiliate product seeding', 'Affiliate add to program', 'Affiliate agreement file', 'Affiliate portal links', 'Affiliate payout refund recheck', 'Affiliate refunds any age', 'Affiliate codes end in Shopify', 'Affiliate portal order state', 'Affiliate finance reads', 'Affiliate program scope', 'Affiliate one person', 'Affiliate outreach closes on joining', 'Affiliate rep import', 'Affiliate audit fixes']) {
+    'Affiliate PayPal payouts', 'Affiliate launch claims', 'Affiliate auto-share launches', 'Affiliate product seeding', 'Affiliate add to program', 'Affiliate agreement file', 'Affiliate portal links', 'Affiliate payout refund recheck', 'Affiliate refunds any age', 'Affiliate codes end in Shopify', 'Affiliate portal order state', 'Affiliate finance reads', 'Affiliate program scope', 'Affiliate one person', 'Affiliate outreach closes on joining', 'Affiliate rep import', 'Affiliate link credit', 'Affiliate audit fixes']) {
     const start = verify.indexOf(`select '${name}' as check_name`);
     assert.ok(start > 0, `the ${name} check exists`);
     const end = verify.indexOf(';', verify.indexOf('end as status', start));
