@@ -117,7 +117,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.getByText('Try other ways to split credit',{exact:true}).click();assert.match(await page.locator('.attr-tip').innerText(),/How to use[\s\S]*Half-life \(days\)[\s\S]*Start \/ Middle \/ End[\s\S]*Recalculate/);await page.locator('#decay-days').fill('0');await page.locator('#compare-models').click();assert.match(await page.locator('#model-error').innerText(),/Half-life/);await page.locator('#decay-days').fill('7');await page.locator('#compare-models').click();assert.equal(await page.locator('#model-error').innerText(),'');
   await page.locator('#trust > summary').click();
   for(const theme of ['light','dark']){
-   await page.evaluate(t=>{document.documentElement.setAttribute('data-theme',t);document.querySelector('.bcn-header-sub').textContent='SYNTHETIC FIXTURE PREVIEW — no production data';document.querySelector('.silo-main').scrollTop=0;window.scrollTo(0,0);},theme);
+   await page.evaluate(t=>{document.documentElement.setAttribute('data-theme',t);(document.querySelector('#fixturebanner')||document.querySelector('.bcn-header-title').appendChild(Object.assign(document.createElement('span'),{id:'fixturebanner',className:'attr-coverage bcn-mono'}))).textContent='SYNTHETIC FIXTURE PREVIEW — no production data';document.querySelector('.silo-main').scrollTop=0;window.scrollTo(0,0);},theme);
    assert.equal(await page.locator('#ordersection').isVisible(),false);
    const output=process.env.SILO_SCREENSHOT_DIR;if(output){fs.mkdirSync(output,{recursive:true});await page.screenshot({path:path.join(output,`attribution-desktop-${theme}.png`),fullPage:true});}
   }

@@ -118,7 +118,11 @@ export function mountAISummary(host, { ask, credit = null } = {}) {
     const disabled = running || !hasSomethingToSummarize(data);
     host.innerHTML = `<section class="bcn-card attr-ai"><div class="bcn-card-header"><h2>AI summary</h2>
       <button class="bcn-btn bcn-btn--primary" id="ai-generate"${disabled ? ' disabled' : ''}>${running ? 'Writing…' : 'Generate AI summary'}</button></div>
-      <div class="bcn-card-body" id="ai-body">${body || emptyState(state)}</div></section>`;
+      ${(inner => inner
+        // Nothing to say yet: the card is its title and its button. An empty
+        // card body is a grey strip under the header that means nothing.
+        ? `<div class="bcn-card-body" id="ai-body">${inner}</div>`
+        : '')(body || emptyState(state))}</section>`;
     const button = host.querySelector('#ai-generate');
     if (button) button.onclick = generate;
   };
@@ -126,7 +130,7 @@ export function mountAISummary(host, { ask, credit = null } = {}) {
   const emptyState = state => state === 'running'
     ? '<p class="attr-context">Reading the figures above and writing a summary. This usually takes under a minute.</p>'
     : hasSomethingToSummarize(data)
-      ? '<p class="attr-context">Turn the numbers above into a few sentences: which channels carried the period, where last-click and shared credit disagree, and what is worth checking next. It reads only the figures already on this page, and it uses your workspace\'s AI credit.</p>'
+      ? ''
       : '<p class="attr-context">No orders in this period yet, so there is nothing to summarize. Load a period the sync has sales for.</p>';
 
   async function generate() {

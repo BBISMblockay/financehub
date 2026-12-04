@@ -71,6 +71,15 @@
        carries three columns instead of six. */
     .af-signal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .af-sub { font-family: var(--bcn-mono); font-size: 11.5px; color: var(--bcn-ink-3); }
+    /* A link in a list is a name first: the browser's underlined blue is what
+       made these tables read as a web page instead of a tool. Underline on
+       hover keeps it discoverable as a link. */
+    .af-link { color: var(--bcn-ink); text-decoration: none; font-weight: 600; }
+    /* It still has to read as a link without being underlined blue: the arrow
+       says "this opens their profile" at rest (Blake 2026-12-04). */
+    .af-link::after { content: "\2197"; margin-left: 3px; font-size: .85em; font-weight: 500; color: var(--bcn-accent); }
+    .af-link:hover, .af-link:focus-visible { color: var(--bcn-accent); text-decoration: underline; }
+
     .af-sub--bad { color: var(--bcn-neg); }
     /* One button that does the next thing, and a menu holding the rest. */
     .af-rowacts { display: flex; gap: 4px; align-items: center; justify-content: flex-end; flex-wrap: nowrap; }
