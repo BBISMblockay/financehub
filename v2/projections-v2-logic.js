@@ -53,6 +53,81 @@
     return { from: isoDate(first), to: isoDate(last) };
   }
 
+  /** The month a `YYYY-MM-DD` date falls in, as `YYYY-MM`. */
+  function monthOf(iso) {
+    const m = /^(\d{4})-(\d{2})/.exec(String(iso || ''));
+    return m ? `${m[1]}-${m[2]}` : '';
+  }
+
+  /* --- the period ---------------------------------------------------------
+   * One page, two ways of saying which days are being planned: a month, or a
+   * pair of dates. Both end up as the same {from, to, mode, label}, so
+   * everything downstream (the sheet, the fill, the draft, the history read)
+   * keeps working on a list of days and never asks which control produced it.
+   *
+   * A range is clamped to MAX_PERIOD_DAYS because the history behind a period
+   * is read day by day: a three-year range is more rows than a paged read can
+   * return, and the page would sit empty rather than show a long plan. The
+   * clamp is reported (`clamped: true`) rather than applied silently.
+   */
+  const MAX_PERIOD_DAYS = 366;
+
+  function periodFor(input) {
+    const mode = (input && input.mode) === 'range' ? 'range' : 'month';
+    if (mode === 'month') {
+      const r = monthRange(input && input.month);
+      if (!r) return null;
+      return { mode: 'month', from: r.from, to: r.to, clamped: false, label: monthLabel(r.from) };
+    }
+    const a = parseISO(input && input.from);
+    const b = parseISO(input && input.to);
+    if (!a || !b) return null;
+    // A backwards pair is a typo in one of two date boxes, not an empty
+    // period: read it in the order the dates actually fall.
+    const from = +a <= +b ? isoDate(a) : isoDate(b);
+    let to = +a <= +b ? isoDate(b) : isoDate(a);
+    let clamped = false;
+    const span = Math.round((+parseISO(to) - +parseISO(from)) / DAY_MS) + 1;
+    if (span > MAX_PERIOD_DAYS) { to = addDays(from, MAX_PERIOD_DAYS - 1); clamped = true; }
+    return { mode: 'range', from, to, clamped, label: rangeLabel(from, to) };
+  }
+
+  function monthLabel(iso) {
+    const d = parseISO(iso);
+    if (!d) return '';
+    return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  }
+
+  function rangeLabel(from, to) {
+    const a = parseISO(from), b = parseISO(to);
+    if (!a || !b) return '';
+    const sameYear = a.getUTCFullYear() === b.getUTCFullYear();
+    const opts = { month: 'short', day: 'numeric', timeZone: 'UTC' };
+    const left = a.toLocaleDateString('en-US', sameYear ? opts : { ...opts, year: 'numeric' });
+    const right = b.toLocaleDateString('en-US', { ...opts, year: 'numeric' });
+    return `${left} – ${right}`;
+  }
+
+  /** The months a list of days touches, each with just the days it holds. */
+  function groupByMonth(dates = []) {
+    const out = [];
+    let cur = null;
+    for (const d of dates) {
+      const key = monthOf(d);
+      if (!key) continue;
+      if (!cur || cur.month !== key) { cur = { month: key, label: monthLabel(d), dates: [] }; out.push(cur); }
+      cur.dates.push(d);
+    }
+    return out;
+  }
+
+  /* Days or months: a month of days is a readable sheet, a year of days is
+   * 365 rows nobody scrolls. Over `dayLimit` the page opens on months and the
+   * person drills into one; under it, days, which is the editable view. */
+  function defaultGrain(dates = [], dayLimit = 62) {
+    return dates.length > dayLimit ? 'month' : 'day';
+  }
+
   /* --- which historical day stands behind a planned day -------------------
    * Weekday-aligned is 364 days (52 weeks) back, so a Saturday is compared
    * with a Saturday: in retail the day of the week moves sales far more than
@@ -243,8 +318,9 @@
   }
 
   return {
-    DAY_MS, PAGE_ROWS,
+    DAY_MS, PAGE_ROWS, MAX_PERIOD_DAYS,
     isoDate, parseISO, addDays, dayOfWeek, datesBetween, monthRange,
+    monthOf, periodFor, monthLabel, rangeLabel, groupByMonth, defaultGrain,
     basisDate, actualKey, indexActuals, sameWeekdayBefore,
     buildFill, validateDraftRows, sumValues, historyDates, historyRanges,
   };
