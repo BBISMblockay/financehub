@@ -2572,7 +2572,57 @@
       return runDocumentOperation(action);
     };
     let previewGeneration = 0;
+    let previewObjectUrl = null;
     let savedFormState = "";
+
+    /* ── why the preview is fetched rather than pointed at ──────────────────
+     * Blake, 2026-12-04: "preview not loading on all requests". It was not
+     * loading for ANY pdf: the preview iframe carried a `sandbox` attribute,
+     * and Chromium refuses to run its own PDF viewer inside a sandboxed frame,
+     * so all 707 pdfs on production -- 511 of the requests -- rendered as the
+     * browser's broken-plugin icon. Images have no plugin and so kept working,
+     * which is what made it look intermittent.
+     *
+     * The fix is not simply to drop `sandbox`. The bytes are fetched, the type
+     * is read FROM THE BYTES, and a Blob is built with that type: a blob whose
+     * type is application/pdf always goes to the browser's pdf viewer and is
+     * never parsed as html, whatever the file turns out to contain. That is a
+     * stronger guarantee than the sandbox was giving, because it no longer
+     * trusts `mime_type` -- a column nothing validates on upload -- to decide
+     * what a document is.
+     *
+     * Fetching also ends the other half of the complaint. A signed link lasts
+     * ten minutes; a request left open past that failed on its next render and
+     * the page asked the person to press Reload preview. The link is now spent
+     * the moment it is made.
+     *
+     * External (jotform) attachments are untouched: they are not in our bucket,
+     * cannot be signed, and stay on Open original exactly as before. */
+    const PREVIEW_MAX_BYTES = 25 * 1024 * 1024;   // production's largest attachment is 10MB
+    // Known-not-previewable types are skipped without downloading them.
+    const PREVIEW_SKIP_TYPES = new Set([
+      "text/csv", "application/msword", "application/vnd.ms-excel",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ]);
+
+    /** The document's real type, from its leading bytes. Null means "not something we embed". */
+    function sniffPreviewType(buffer) {
+      const head = new Uint8Array(buffer, 0, Math.min(16, buffer.byteLength));
+      const hex = [...head].map(b => b.toString(16).padStart(2, "0")).join("");
+      if (hex.startsWith("25504446")) return "application/pdf";             // %PDF
+      if (hex.startsWith("89504e470d0a1a0a")) return "image/png";
+      if (hex.startsWith("ffd8ff")) return "image/jpeg";
+      if (hex.startsWith("47494638")) return "image/gif";                   // GIF8
+      if (hex.startsWith("52494646") && hex.slice(16, 24) === "57454250") return "image/webp";
+      return null;
+    }
+
+    function releasePreviewObjectUrl() {
+      if (!previewObjectUrl) return;
+      URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = null;
+    }
 
     function requestFormState() {
       return JSON.stringify([...document.querySelectorAll("#workbenchDrawer input:not(:disabled), #workbenchDrawer select, #workbenchDrawer textarea:not(:disabled), #documentPane input[type=file]")].map(el =>
@@ -2610,6 +2660,7 @@
       const file = row && filesForRequest(row)[Number(document.getElementById("previewFileSelect").value)];
       const host = document.getElementById("documentPreview");
       host.replaceChildren();
+      releasePreviewObjectUrl();
       const message = text => {
         const el = document.createElement("p"); el.className = "rm-preview-message"; el.textContent = text; host.replaceChildren(el);
       };
@@ -2617,9 +2668,7 @@
       // Only private storage PDFs and raster images are embedded. Legacy/external URLs and
       // active formats (HTML/SVG) stay on the existing explicit Open original path.
       const mime = String(file.mime_type || "").toLowerCase();
-      const pdf = mime === "application/pdf";
-      const image = ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime);
-      if (resolveExternalFileUrl(file) || !file.file_path || (!pdf && !image)) {
+      if (resolveExternalFileUrl(file) || !file.file_path || PREVIEW_SKIP_TYPES.has(mime)) {
         message("Preview unavailable for this attachment. Use Open original to view or download it."); return;
       }
       message("Loading document…");
@@ -2627,14 +2676,32 @@
         const url = await createSignedUrl(file.file_path);
         if (generation !== previewGeneration || state.currentRow?.id !== row.id) return;
         if (!url || new URL(url).protocol !== "https:") throw new Error("No secure document URL returned");
+
+        const response = await fetch(url, { cache: "no-store", referrerPolicy: "no-referrer" });
+        if (!response.ok) throw new Error(`Document fetch failed (${response.status})`);
+        const buffer = await response.arrayBuffer();
+        if (generation !== previewGeneration || state.currentRow?.id !== row.id) return;
+
+        if (buffer.byteLength > PREVIEW_MAX_BYTES) {
+          message("This document is too large to preview here. Use Open original to view or download it."); return;
+        }
+        // The stored mime_type is not consulted: nothing validates it on upload,
+        // and the bytes are the only honest answer.
+        const type = sniffPreviewType(buffer);
+        if (!type) {
+          message("Preview unavailable for this attachment. Use Open original to view or download it."); return;
+        }
+
+        previewObjectUrl = URL.createObjectURL(new Blob([buffer], { type }));
+        const pdf = type === "application/pdf";
         const media = document.createElement(pdf ? "iframe" : "img");
-        if (pdf) { media.title = `Document preview: ${file.file_name || "Invoice"}`; media.setAttribute("sandbox", "allow-scripts allow-same-origin"); }
+        if (pdf) media.title = `Document preview: ${file.file_name || "Invoice"}`;
         else media.alt = file.file_name || "Request attachment";
         media.referrerPolicy = "no-referrer";
         media.addEventListener("error", () => {
           if (generation === previewGeneration) message("Could not display this file. Reload preview or use Open original.");
         });
-        media.src = url;
+        media.src = previewObjectUrl;
         host.replaceChildren(media);
       } catch (error) {
         if (generation === previewGeneration) message("Preview could not load. Reload preview or use Open original.");
@@ -2706,6 +2773,7 @@
       if (!force && !canLeaveRequest()) return false;
       const previousId = state.currentRow?.id;
       previewGeneration++;
+      releasePreviewObjectUrl();
       document.getElementById("documentPreview").replaceChildren();
       document.getElementById("documentPane").hidden = true;
       document.getElementById("reviewEmpty").hidden = false;
