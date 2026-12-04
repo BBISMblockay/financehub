@@ -91,7 +91,7 @@ test('standard workspaces surface Insights and the proven Marketing pages only',
   // Keywords is where a client switches weekly rank tracking on for THEIR
   // company; the row carries the exec soft-launch gate OR a seo_approvers
   // grant, and every write is approver-gated by RLS.
-  // Marketing Report stays grandfathered-only (2026-10-07). Silo Attribution
+  // The Marketing Report is in NO menu since 2026-12-04. Silo Attribution
   // is open to every workspace since 2026-11-13 -- it was a pilot gated on one
   // company's entity id, and the page was always company-scoped.
   assert.deepEqual(marketing.items.map((item) => item.id), [
@@ -121,17 +121,21 @@ test('standard workspaces surface Insights and the proven Marketing pages only',
   assert.ok(!ids.includes('reports/marketing-ops'));
 });
 
-test('Marketing Report stays grandfathered-only; Attribution is open to everyone', () => {
+// Blake, 2026-12-04: "remove wow report from menu, i don't think its being
+// used". It was grandfathered-only and unopened. The PAGE is untouched and
+// still answers at /v2/wow-report.html behind its own auth and RLS -- nav is
+// UX only -- it is simply offered in no menu, on no profile, to no role.
+test('the Marketing Report is offered nowhere; Attribution is open to everyone', () => {
   const grandfathered = { id: '3bd934c9-4cdd-429b-9076-f8f6b45d4eb7', meta: { nav_profile: 'grandfathered' } };
   const bbIds = globalStub.SiloNav.navSectionsForCompany(grandfathered, 'marketing', 'owner_admin', new Set())
     .flatMap((s) => s.items.map((i) => i.id));
-  assert.ok(bbIds.includes('reports/wow-report'), 'the grandfathered menu keeps Marketing Report');
+  assert.ok(!bbIds.includes('reports/wow-report'), 'the grandfathered menu still offers Marketing Report');
   assert.ok(bbIds.includes('reports/silo-attribution'), 'and keeps Silo Attribution');
   for (const role of ['owner', 'owner_admin', 'executive', 'admin', 'member', 'viewer', 'user']) {
     for (const dept of ['marketing', 'exec', 'finance']) {
       const ids = navSectionsForProfile('standard', dept, role, new Set(['seo_approvers', 'silo_chat_managers', 'platform_admins']))
         .flatMap((s) => s.items.map((i) => i.id));
-      assert.ok(!ids.includes('reports/wow-report'), `${role}/${dept} standard sees Marketing Report`);
+      assert.ok(!ids.includes('reports/wow-report'), `${role}/${dept} sees Marketing Report`);
       // Attribution has no role or department gate of its own, so every one of
       // these combinations gets it -- that is the unlock.
       assert.ok(ids.includes('reports/silo-attribution'), `${role}/${dept} standard lost Silo Attribution`);

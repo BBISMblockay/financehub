@@ -123,14 +123,17 @@
   // own numbers, and the fourth element says which revenue figure that page is
   // built on, because the four do not agree and must not be added together.
   // Unlike the other strips, every tab here is ALSO a NAV_ITEMS row (marked
-  // `tabOf`), so each tab's visibility is its row's own, unchanged gate --
-  // Report stays grandfathered-only -- and "Jump to" still finds every page by
-  // name. The sidebar simply does not draw a `tabOf` row (sidebarSections
-  // below).
+  // `tabOf`), so each tab's visibility is its row's own, unchanged gate, and
+  // "Jump to" still finds every page by name. The sidebar simply does not draw
+  // a `tabOf` row (sidebarSections below).
+  //
+  // The Marketing Report (wow-report.html) left this strip and the sidebar on
+  // 2026-12-04 (Blake: "remove wow report from menu, i don't think its being
+  // used"). The PAGE is untouched and still answers at /v2/wow-report.html --
+  // nav is UX only, RLS is the boundary -- it is simply no longer offered.
   const PERFORMANCE_ROW = 'reports/marketing-overview';
   const PERFORMANCE_SUITE_PAGES = [
     ['reports/marketing-overview','Overview','marketing-overview.html','Shopify net sales'],
-    ['reports/wow-report','Report','wow-report.html','Shopify sales + notes'],
     ['reports/silo-attribution','Attribution','silo-attribution.html','Last click'],
     // One Marketing destination (2026-11-13, Blake: "marketing sub
     // performance, all tabbed"). Ad Studio and SEO join the strip as tabs of
@@ -517,26 +520,21 @@
     { id: 'inventory/products', section: 'Inventory', sectionStandard: 'Product & inventory', label: 'Products', href: '/v2/products.html', profiles: ['grandfathered', 'standard'] , tabOf: 'inventory/overview' },
     { id: 'purchasing/product-studio', section: 'Product & inventory', label: 'Product Studio', href: '/v3/product-workflow.html', profiles: ['standard'] , tabOf: 'inventory/overview' },
 
-    // Three Marketing entries, ordered by how they are used rather than
-    // alphabetically: the report you produce, the dashboard you watch, the
-    // tool you dig with.
+    // The Marketing entries, ordered by how they are used rather than
+    // alphabetically: the dashboard you watch, the tool you dig with.
     //
-    // 'Week over Week' was renamed to 'Marketing Report' because the page
-    // stopped being weekly -- it reads day / week / month-to-date / year-to-
-    // date -- and its own <h1> already said Marketing Report. A nav label that
-    // disagrees with the page heading makes people think they clicked wrong.
-    //
-    // The other two drop their 'Marketing' prefix: the section header above
-    // them already says MARKETING, so repeating it three times crowded out the
-    // word that actually distinguishes each one.
+    // They drop their 'Marketing' prefix: the section header above them
+    // already says MARKETING, so repeating it crowded out the word that
+    // actually distinguishes each one.
     // Performance and Explorer are the customer-ready marketing surface: an
     // executive performance view and the drill-down explorer. Their queries
     // are company-scoped and their empty states explain what to connect, so
     // standard workspaces can discover them without inheriting Baseballism's
     // standalone Sales pages or the report-building tools.
-    // Marketing Report stays grandfathered-only: standard workspaces do not
-    // see it (Blake, 2026-10-07), and it reads a notes table only Baseballism
-    // writes to.
+    // The Marketing Report row was REMOVED 2026-12-04 (Blake: "remove wow
+    // report from menu, i don't think its being used"). It was grandfathered-
+    // only and nobody was opening it. /v2/wow-report.html still loads, with
+    // its own auth and RLS, for anyone holding the URL or a saved link.
     // Silo Attribution is open to EVERY workspace (Blake, 2026-11-13: "lets
     // unlock attribution page if we are syncing well"). It was gated on
     // Baseballism's entity id as a pilot; the attribution sync has since run
@@ -557,7 +555,6 @@
     // It used to say Performance, which is the name of the page it opens --
     // the same mistake the Planning row made. Overview keeps that page's own
     // name inside the strip.
-    { id: 'reports/wow-report', section: 'Marketing', label: 'Marketing Report', href: '/v2/wow-report.html', profiles: ['grandfathered'], tabOf: PERFORMANCE_ROW },
     { id: 'reports/silo-attribution', section: 'Marketing', label: 'Silo Attribution', href: '/v2/silo-attribution.html', profiles: ['grandfathered', 'standard'], tabOf: PERFORMANCE_ROW },
     { id: 'reports/marketing-overview', section: 'Marketing', label: 'Marketing', href: '/v2/marketing-overview.html', profiles: ['grandfathered', 'standard'] },
     // Past Meta ads as baselines and an idea bank measured against them

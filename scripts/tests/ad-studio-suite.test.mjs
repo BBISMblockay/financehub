@@ -93,7 +93,7 @@ test('two tabs, Ad Studio first, each on its existing page, the current one iden
 
 test('the strip is inert off the suite, and never mounts twice', () => {
   const off = harness(BASEBALLISM);
-  off.mount('reports/wow-report');
+  off.mount('reports/marketing-overview');
   assert.equal(off.nav, undefined);
   off.mount('seo/studio');
   assert.equal(off.nav, undefined);
@@ -174,7 +174,7 @@ test('refresh redraws the strip when the company resolves, and not otherwise', (
   assert.equal(mounted.replacedWith, null);
 
   // And it is inert off the suite, like mount().
-  assert.doesNotThrow(() => window.SiloAdStudioSuite.refresh(main, 'reports/wow-report'));
+  assert.doesNotThrow(() => window.SiloAdStudioSuite.refresh(main, 'reports/marketing-overview'));
   assert.equal(mounted.replacedWith, null);
 });
 
