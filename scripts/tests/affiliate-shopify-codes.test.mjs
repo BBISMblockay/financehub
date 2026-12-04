@@ -159,6 +159,13 @@ const muts = {
   scdropdone: ['handler.mjs', "        const reason = String(e?.message || 'failed').slice(0, 240);\n        await saveCodeShop(co, c.id, d.shop, { shopify_end_error: reason });\n        per.push({ shop: d.shop, status: 'failed', reason });", "        await saveCodeShop(co, c.id, d.shop, { shopify_ended_at: now().toISOString() });\n        per.push({ shop: d.shop, status: 'removed' });"],
   scdropagain: ['handler.mjs', '      if (keep.has(shop) || !row.shopify_discount_id || row.shopify_ended_at) continue;', '      if (keep.has(shop) || !row.shopify_discount_id) continue;'],
   scnoback: ['handler.mjs', '        return Boolean(row?.shopify_discount_id && row.shopify_ended_at);', '        return false;'],
+  // The sweep back to reading the NEWEST codes only: a company with more
+  // live codes than one run reads never has its older ones looked at.
+  scsweepnewest: ['handler.mjs', "      .order('stores_checked_at', { ascending: true, nullsFirst: true })\n      .order('created_at', { ascending: false })", "      .order('created_at', { ascending: false })"],
+  // The cursor never written, so every run reads the same window.
+  scnostamp: ['handler.mjs', "      const { error: stampErr } = await service.from('affiliate_codes')\n        .update({ stores_checked_at: now().toISOString() }).in('id', examined);\n      if (stampErr) console.error('[affiliate-invite] code stores cursor', stampErr.message);", '      void examined;'],
+  // A code the run did not finish stamped as though it had been looked at.
+  scstampunfinished: ['handler.mjs', '      if (spent < max) examined.push(c.id);', '      examined.push(c.id);'],
   scbackpaused: ['handler.mjs', "        if (a?.status === 'paused') {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });\n          results.push({ ...out, status: 'paused' });\n          continue;\n        }", '        if (false) { /* no exception for a paused rep */ }'],
 };
 if (MUT && !muts[MUT]) throw new Error(`unknown mutation ${MUT}`);
@@ -327,6 +334,23 @@ const PROG = '3f000000-0000-4000-8000-000000000002';
 const CODE = '3f000000-0000-4000-8000-000000000009';
 // A program that sells through BOTH stores: the online store its links open,
 // and the retail store with its own Shopify and its own POS.
+// PostgREST's ORDER BY: every key the query asked for, in order, with its
+// own direction and NULL placement, then the id so a tie is deterministic.
+function orderBy(keys) {
+  const ks = (keys || []).length ? keys : [{ k: 'created_at', asc: true, nullsFirst: false }];
+  return (x, y) => {
+    for (const { k, asc, nullsFirst } of ks) {
+      const a = x[k] ?? null; const b2 = y[k] ?? null;
+      if (a === null && b2 === null) continue;
+      if (a === null) return nullsFirst ? -1 : 1;
+      if (b2 === null) return nullsFirst ? 1 : -1;
+      if (a === b2) continue;
+      return (a < b2 ? -1 : 1) * (asc ? 1 : -1);
+    }
+    return x.id < y.id ? -1 : x.id > y.id ? 1 : 0;
+  };
+}
+
 const TWO_STORES = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com', 'retail.myshopify.com'] };
 function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false, affiliates = null, affSched = {}, schedError = false, shops = [], shopsError = false } = {}) {
   const log = [];
@@ -341,7 +365,10 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
         // too, so a guard reading a column its SELECT forgot sees undefined
         // here exactly as it would in production (review cycle 2 of #1480).
         select(cols) { f.__cols = typeof cols === 'string' && cols !== '*' ? cols.split(',').map((x) => x.trim()) : null; return b; },
-        order(k) { (f.__order ||= []).push(k); return b; }, limit(n) { f.__limit = n; return b; }, maybeSingle() { b.one = true; return b; },
+        // Direction and NULL placement are kept, because the coverage sweep's
+        // fairness IS its order (newest-first read only the newest 300 for ever).
+        order(k, o) { (f.__order ||= []).push({ k, asc: o?.ascending !== false, nullsFirst: o?.nullsFirst ?? (o?.ascending === false) }); return b; },
+        limit(n) { f.__limit = n; return b; }, maybeSingle() { b.one = true; return b; },
         or(x) { f.__or = x; return b; },
         eq(k, v) { f[k] = v; return b; }, in(k, v) { f[k] = { in: v }; return b; },
         is(k, v) { f[`${k}__is`] = v; return b; }, gt(k, v) { f[`${k}__gt`] = v; return b; }, not(k, o, v) { f[`${k}__not`] = [o, v]; return b; },
@@ -360,11 +387,16 @@ function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns 
               && (!f.affiliate_id || c.affiliate_id === f.affiliate_id)
               && (!f.status || (f.status.in ? f.status.in.includes(c.status) : c.status === f.status))
               && (!m || c.created_at > m[1] || (c.created_at === m[2] && c.id > m[3])))
-              .sort((x, y) => (x.created_at < y.created_at ? -1 : x.created_at > y.created_at ? 1 : x.id < y.id ? -1 : 1))
+              .sort(orderBy(f.__order))
               .slice(0, f.__limit ?? Infinity);
             if (f.__cols) data = data.map((r) => Object.fromEntries(f.__cols.map((k) => [k, r[k]])));
           }
           if (table === 'affiliate_codes' && op === 'update') data = stillPending && f.status === 'pending' ? [{ id: f.id }] : [];
+          // The coverage sweep's cursor: kept, so a second run really does
+          // start on the codes the first one did not reach.
+          if (table === 'affiliate_codes' && op === 'update' && f.id?.in && payload?.stores_checked_at) {
+            for (const c of codes || []) if (f.id.in.includes(c.id)) c.stores_checked_at = payload.stores_checked_at;
+          }
           if (table === 'shopify_connections') data = op === 'update' ? null : conns;
           if (table === 'shopify_client_credentials') data = { client_id: 'id', client_secret: 'sec' };
           if (table === 'affiliate_programs') data = program;
@@ -1484,6 +1516,55 @@ await test('untick: ticking the store back on brings the code back there, unless
   assert.ok(!shops.calls.some((c) => c.op === 'activate'), 'a paused rep\'s code is never switched back on');
   const row2 = svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com');
   assert.deepEqual([row2.shopify_ended_at, Boolean(row2.shopify_paused_at)], [null, true]);
+});
+
+await test('untick: the sweep reaches a dropped store on a code past the window of codes it reads in one run', async () => {
+  // More live codes than one run reads (COVERAGE_CODES): newest-first, the
+  // oldest code's dropped store would have been left live for ever, because
+  // the same newest page came back every night. `stores_checked_at` is what
+  // makes the window walk (20261204060000).
+  const filler = Array.from({ length: 300 }, (_, i) => codeOf(A1, {
+    id: `7f000000-0000-4000-8000-${String(100000000 + i).padStart(12, '0')}`,
+    created_at: '2026-11-18T00:00:00Z',
+  }));
+  const old = codeOf(A1, { id: CODE, created_at: '2026-11-01T00:00:00Z' });
+  const svc = fakeService({ codes: [...filler, old], conns: [CONN, RETAIL], program: ONE_STORE, shops: bothRows() });
+  let shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  let out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes' }, 'Bearer svc-key'))).json();
+  assert.ok(!shops.calls.some((c) => c.op === 'end'), 'the oldest code is outside the first run\'s window');
+  assert.ok(!out.results.some((x) => x.code_id === CODE), 'and is not reported as looked at');
+  const stamped = svc.log.filter((x) => x.table === 'affiliate_codes' && x.op === 'update' && x.payload?.stores_checked_at);
+  assert.equal(stamped.length, 1, 'one write records the whole run');
+  assert.ok(!stamped[0].f.id.in.includes(CODE), 'the code never looked at is not stamped as looked at');
+  // The next run starts where that one stopped, and settles it.
+  shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes' }, 'Bearer svc-key'))).json();
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'end').map((c) => c.shop), ['retail.myshopify.com'],
+    'the store the program no longer sells through, switched off at last');
+  assert.equal(out.results.find((x) => x.code_id === CODE && x.shop === 'retail.myshopify.com').status, 'removed');
+  assert.ok(svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com').shopify_ended_at);
+});
+
+await test('untick: a code the run could not finish is NOT stamped as looked at, and the next run finishes it', async () => {
+  // A run spends a bounded number of Shopify calls. A code whose stores were
+  // not all reached must stay first in line, or the budget would silently
+  // retire the work it could not get to.
+  const doms = Array.from({ length: 27 }, (_, i) => `s${String(i).padStart(2, '0')}.myshopify.com`);
+  const conns = doms.map((d, i) => ({ ...CONN, id: `cn${i}`, shop_domain: d }));
+  const prog = { id: PROG, store_url: `https://${doms[0]}`, shop_domains: doms };
+  const code = codeOf(A1, { id: CODE });
+  const svc = fakeService({ codes: [code], conns, program: prog, shops: [] });
+  const cfg = Object.fromEntries(doms.map((d) => [d, {}]));
+  let shops = fakeShops(cfg);
+  await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.equal(shops.calls.filter((c) => c.op === 'create').length, 25, 'the run spends its budget and stops');
+  assert.ok(!svc.log.some((x) => x.table === 'affiliate_codes' && x.op === 'update' && x.payload?.stores_checked_at),
+    'a code with stores still to reach is not recorded as looked at');
+  // The next run picks up the two stores left.
+  shops = fakeShops(cfg);
+  await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'create').map((c) => c.shop), doms.slice(25), 'exactly the stores left');
+  assert.equal(svc.shops.length, 27, 'every ticked store has its record');
 });
 
 await test('untick: a code made before per-store records is never handed to a store it was not made in', async () => {

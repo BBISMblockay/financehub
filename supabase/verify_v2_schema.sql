@@ -12431,6 +12431,10 @@ select 'Affiliate code stores' as check_name,
                       where conrelid = 'public.affiliate_code_shops'::regclass
                         and contype = 'f' and array_length(conkey, 1) = 2)
       then 'CRITICAL: affiliate_code_shops has no same-company twin, so a row can name another company''s code — run 20261204050000_affiliate_code_shops_same_company.sql'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'affiliate_codes'
+                        and column_name = 'stores_checked_at')
+      then 'BROKEN — the per-store sweep has no cursor, so a company with more live codes than one run reads never has its older ones looked at — run 20261204060000_affiliate_codes_stores_checked_at.sql'
     when to_regprocedure('public.silo_api_mark_code_created(uuid,text,text)') is null
       then 'MISSING — run 20261204010000_affiliate_code_shops.sql (per-store marking)'
     when to_regprocedure('public.silo_api_mark_code_created(uuid,text)') is not null

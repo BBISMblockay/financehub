@@ -278,6 +278,8 @@ const files = {
   codeshops: '20261204010000_affiliate_code_shops.sql',
   // The twin the one above owed, and the records it backfills (20261204050000).
   codeshopstwin: '20261204050000_affiliate_code_shops_same_company.sql',
+  // The sweep's cursor, which the verify check beside the table reads for.
+  codescursor: '20261204060000_affiliate_codes_stores_checked_at.sql',
   // The real twin function, which this fixture otherwise stubs out: the
   // migration above CALLS it, and what it attaches is the thing under test.
   twinfn: '20261111181000_affiliate_same_company_twins_function.sql',
@@ -406,6 +408,18 @@ switch (MUT) {
   case 'shops-backfill-guess':
     twinMut("(coalesce(array_length(p.shop_domains, 1), 0) = 1\n                  and lower(conn.shop_domain) = lower(p.shop_domains[1]))", '(lower(conn.shop_domain) = any (select lower(x) from unnest(p.shop_domains) x))');
     twinMut('       and 1 = (select count(*) from (%s) t)', '       and 1 <= (select count(*) from (%s) t)'); break;
+  // The backfill leaves a code made through the brand's own domain without a
+  // record, because nothing ticked and the host names no store of theirs.
+  // The sweep left with no cursor at all -- the shape that read the newest
+  // 300 codes for ever (verify_v2_schema reads BROKEN).
+  case 'shops-no-cursor':
+    assert.ok(sql.codescursor.includes('add column if not exists stores_checked_at'), `mutation ${MUT}: pattern not found`);
+    sql.codescursor = sql.codescursor.split('add column if not exists stores_checked_at timestamptz;').join('add column if not exists stores_looked_at timestamptz;'); break;
+  case 'shops-no-sole':
+    twinMut(`               or (coalesce(array_length(p.shop_domains, 1), 0) = 0
+                  and 1 = (select count(*) from public.shopify_connections c2
+                            where c2.company_entity_id = c.company_entity_id
+                              and coalesce(c2.is_active, true)))`, ''); break;
   // The feed back on its own store SELECT -- what 20261113070000 and
   // 20261113093000 each did by accident.
   case 'feed-store-guessed':
@@ -1803,8 +1817,26 @@ await check('CS8 a code made before per-store records has one, pointing at the s
   await db.query(`update affiliate_programs set shop_domains = array['brand-a.myshopify.com','retail-a.myshopify.com'] where id = $1`, [progA]);
   await db.exec(sql.codeshopstwin);
   assert.equal((await all('select 1 from affiliate_code_shops where code_id = $1', [two])).length, 0, 'never guessed');
+  // Nothing ticked and a store address that is the brand's OWN domain, which
+  // names no store of theirs: pickConnection fell back to the company's sole
+  // LIVE connection, so that is where the code was made and the record goes
+  // there too (review cycle 1 of #1507). An inactive store is not one.
+  const own = await pendingCode(A, progA, kAff, 'LEGACY3');
+  await db.query(`update affiliate_codes set status = 'active',
+      shopify_discount_id = 'gid://shopify/DiscountCodeNode/4444' where id = $1`, [own]);
+  await db.query('delete from affiliate_code_shops where code_id = $1', [own]);
+  await db.query(`update affiliate_programs set shop_domains = null, store_url = 'https://shop.brand-a.test' where id = $1`, [progA]);
+  await db.query(`update shopify_connections set is_active = false
+     where company_entity_id = $1 and shop_domain <> 'brand-a.myshopify.com'`, [A]);
+  await db.exec(sql.codeshopstwin);
+  assert.deepEqual(
+    (await all('select shop_domain from affiliate_code_shops where code_id = $1', [own])).map((r) => r.shop_domain),
+    ['brand-a.myshopify.com'], 'the one live store');
+  await db.query(`update shopify_connections set is_active = true where company_entity_id = $1`, [A]);
   await db.query(`delete from shopify_connections where shop_domain = 'retail-a.myshopify.com'`);
   await db.query(`update affiliate_programs set shop_domains = null where id = $1`, [progA]);
+  // The sweep's cursor column, which the check CS6 reads looks for.
+  await db.exec(sql.codescursor);
 });
 
 await check('CS6 the verify check for this migration reads ok once it is applied, and the blanket affiliate rules hold', async () => {

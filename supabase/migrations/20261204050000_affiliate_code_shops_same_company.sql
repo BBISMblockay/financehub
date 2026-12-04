@@ -66,6 +66,15 @@ declare
                or (coalesce(array_length(p.shop_domains, 1), 0) = 0
                   and p.store_url is not null
                   and lower(conn.shop_domain) = lower(split_part(regexp_replace(p.store_url, '^https?://', ''), '/', 1)))
+               -- or, nothing ticked and a store address that names no store
+               -- of theirs -- a brand's own domain, which is the common case
+               -- -- the company's SOLE live connection, which is the last
+               -- thing pickConnection falls back to and so is where the code
+               -- was made.
+               or (coalesce(array_length(p.shop_domains, 1), 0) = 0
+                  and 1 = (select count(*) from public.shopify_connections c2
+                            where c2.company_entity_id = c.company_entity_id
+                              and coalesce(c2.is_active, true)))
              ) $sql$;
 begin
   execute format($fmt$

@@ -1036,6 +1036,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
 
   // Live codes looked at per run when filling in the stores they are missing
   // from (below). One read; only the pairs actually missing cost a Shopify call.
+  // The WINDOW, not the whole list: which codes fall in it is
+  // `stores_checked_at` (20261204060000), never-looked-at first and then
+  // longest ago, so a company with more live codes than this has every one of
+  // them reached over successive runs instead of the same newest 300 forever.
   const COVERAGE_CODES = 300;
 
   /**
@@ -1060,19 +1064,24 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     let q = service.from('affiliate_codes')
       .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, shopify_discount_id, shopify_paused_at, shopify_ended_at')
       .eq('status', 'active').is('shopify_ended_at', null)
+      .order('stores_checked_at', { ascending: true, nullsFirst: true })
       .order('created_at', { ascending: false }).limit(COVERAGE_CODES);
     if (company) q = q.eq('company_entity_id', company);
     if (codeIds?.length) q = q.in('id', codeIds);
     const { data: codes, error } = await q;
     if (error) throw new Error(error.message);
     let spent = 0;
+    // The codes this run FINISHED looking at, stamped at the end so the next
+    // run starts on the ones it did not reach. A code the budget ran out on
+    // is left unstamped on purpose: it is first in line next time.
+    const examined = [];
     for (const c of codes || []) {
       if (spent >= max) break;
       const co = c.company_entity_id;
       let st; let shops;
       try {
         st = await storesFor(co, c.program_id, caches);
-        if (st.status) continue;
+        if (st.status) { examined.push(c.id); continue; }
         shops = await codeShops(co, c.id);
       } catch (e) { console.error('[affiliate-invite] code stores', c.id, e?.message); continue; }
       const single = oneStoreOnly(st);
@@ -1088,7 +1097,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const row = shops.get(String(conn.shop_domain || '').toLowerCase());
         return Boolean(row?.shopify_discount_id && row.shopify_ended_at);
       });
-      if (!missing.length && !dropped.length && !back.length) continue;
+      if (!missing.length && !dropped.length && !back.length) { examined.push(c.id); continue; }
       // A zone that could NOT be read is null here, never UTC: making the
       // code uses the same fallback the create path has always used, but the
       // arming that follows is guarded on the real answer, because UTC
@@ -1151,20 +1160,29 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           results.push({ ...out, status: kind, reason });
         }
       }
-      if (!filled.length) continue;
-      // A paused affiliate's new store copy goes straight off: a code made
-      // into a store today must not be live at that store's checkout while
-      // SILO says the rep is paused.
-      if (a?.status === 'paused') {
-        for (const f of filled) {
-          const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
-          if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);
+      if (filled.length) {
+        // A paused affiliate's new store copy goes straight off: a code made
+        // into a store today must not be live at that store's checkout while
+        // SILO says the rep is paused.
+        if (a?.status === 'paused') {
+          for (const f of filled) {
+            const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
+            if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);
+          }
+        } else if (a?.pause_on || a?.resume_on) {
+          // A blackout already saved is written into the new store's window too.
+          const r = await alignCode(co, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
+          if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a filled code', c.id, r.reason || r.status);
         }
-      } else if (a?.pause_on || a?.resume_on) {
-        // A blackout already saved is written into the new store's window too.
-        const r = await alignCode(co, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
-        if (!['armed', 'paused', 'gone'].includes(r.status)) console.error('[affiliate-invite] arming a filled code', c.id, r.reason || r.status);
       }
+      if (spent < max) examined.push(c.id);
+    }
+    // Fail-soft: the stamp is only an order, so a write that does not land
+    // costs a repeat look, never a missed store.
+    if (examined.length) {
+      const { error: stampErr } = await service.from('affiliate_codes')
+        .update({ stores_checked_at: now().toISOString() }).in('id', examined);
+      if (stampErr) console.error('[affiliate-invite] code stores cursor', stampErr.message);
     }
     return results;
   }
