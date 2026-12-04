@@ -116,6 +116,10 @@
 //   AFFILIATE_DB_MUTATION=linkanyutm    any campaign of that name earns, whatever
 //                                       source or medium carried the visit
 //   AFFILIATE_DB_MUTATION=linkselfpay   a rep earns on their own purchase
+//   AFFILIATE_DB_MUTATION=linkindexdrift the index no longer matches the filter,
+//                                       so the pass reads every order again
+//   AFFILIATE_DB_MUTATION=linkhardfail  a broken link pass takes code
+//                                       commissions down with it
 //   AFFILIATE_DB_MUTATION=voidinflight a payout with an attempt in flight may still be voided
 //   AFFILIATE_DB_MUTATION=voidlock    voiding does not serialise against the send claim
 //   AFFILIATE_DB_MUTATION=sandboxpaid a sandbox result marks a real payout paid
@@ -377,6 +381,7 @@ const files = {
   // affiliate_resolve_attributions, so it goes last in EXEC_ORDER below and
   // every mutation of the resolver body has to reach it.
   linkcredit: '20261204040000_affiliate_link_credit.sql',
+  linkspeed: '20261204170000_affiliate_link_credit_speed.sql',
 };
 const sql = {};
 for (const [k, f] of Object.entries(files)) {
@@ -387,7 +392,7 @@ sql.follow = sql.follow.slice(sql.follow.indexOf('create or replace function pub
 // so a mutation must reach it too or it tests a body production never runs.
 // The order the migrations are APPLIED in below, so `mutate` can reach a
 // later file that re-states the same function.
-const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'linkcredit'];
+const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'linkcredit', 'linkspeed'];
 function mutateLive(keys, from, to) {
   for (const k of keys) mutate(k, from, to);
 }
@@ -881,6 +886,19 @@ switch (MUT) {
   // checks out with no code, and pays themselves.
   case 'linkselfpay':
     mutate('linkcredit', "          when p.cust_email is not null and p.win_affiliate is not null", '          when false'); break;
+  // The index predicate and the resolver's filter must stay identical; drift
+  // means the planner stops using it and the pass reads every order again.
+  case 'linkindexdrift':
+    mutate('linkspeed', `or evidence @> '{"order":{"customerJourneySummary":{"firstVisit":{"utmParameters":{"medium":"affiliate"}}}}}'::jsonb)`,
+      `or evidence @> '{"order":{"customerJourneySummary":{"firstVisit":{"utmParameters":{"medium":"partner"}}}}}'::jsonb)`); break;
+  // Link credit is an addition to commissions, never a condition of them.
+  case 'linkhardfail':
+    mutate('linkspeed', `   exception
+     when query_canceled then raise;
+     when others then
+       v_link_error := left(sqlerrm, 300);
+       v_links := 0;
+   end;`, '   end;'); break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
 
@@ -3761,6 +3779,49 @@ await check('P2 on: a link visit credits the rep it names, and nothing else', as
   assert.equal(rows['3007'].basis, 'order_cancelled', 'a cancelled link order is a known zero');
   assert.equal(Number(rows['3007'].commissionable_cents), 0);
   assert.equal(rows['3007'].affiliate_id, affLee);
+});
+
+await check('P2b the pass reads only journeys that can earn, by an index built for it', async () => {
+  // The regression this guards: 20261204040000 drove the pass from ORDERS and
+  // blew the 30s statement timeout on production's 45-day window, taking that
+  // program's CODE commissions down with it.
+  const idx = await one(`select pg_get_expr(i.indpred, i.indrelid) as pred
+                           from pg_index i
+                          where i.indexrelid = 'public.shopify_attribution_orders_affiliate_touch_idx'::regclass`);
+  assert.ok(idx && idx.pred, 'the index is partial; a full one would defeat the point');
+  const src = (await one(`select pg_get_functiondef('public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure) as d`)).d;
+  for (const path of ['moments', 'lastVisit', 'firstVisit']) {
+    assert.ok(idx.pred.includes(path), `the index covers ${path}`);
+    assert.ok(src.includes(path), `the resolver filters on ${path}`);
+  }
+  // The two predicates must stay word for word identical or the planner stops
+  // using the index and the pass quietly goes back to reading every order.
+  const norm = (t) => t.replace(/\s+/g, '').replace(/::jsonb/g, '').replace(/[()]/g, '');
+  for (const m of idx.pred.match(/\{"order".*?\}\}\}\}/g) || []) {
+    assert.ok(norm(src).includes(norm(m)), 'the resolver carries the same containment test as the index');
+  }
+  // And it still earns: the orders resolved above came through this path.
+  assert.equal((await linkRows())['3001'].basis, 'affiliate_link_visit');
+});
+
+await check('P2c a broken link pass never costs the code pass its commissions', async () => {
+  await asSuper();
+  // Break the link pass from the outside: the evidence column goes away, so
+  // every statement in it errors. Code credit must still resolve.
+  await db.query(`alter table shopify_attribution_orders rename column evidence to evidence_hidden`);
+  await as(U.mgrA, A);
+  let r;
+  try {
+    r = await resolveL();
+  } finally {
+    await asSuper();
+    await db.query(`alter table shopify_attribution_orders rename column evidence_hidden to evidence`);
+    await as(U.mgrA, A);
+  }
+  assert.ok(r.link_error, 'the failure is reported, not swallowed silently');
+  assert.equal(r.link_rows_written, 0);
+  assert.equal((await linkRows())['3004'].basis, 'single_affiliate_code', 'code credit stands');
+  await resolveL();
 });
 
 await check('P3 a code outranks a link: one commission per order, and the code is the one', async () => {
