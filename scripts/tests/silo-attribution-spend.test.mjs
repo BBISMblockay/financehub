@@ -80,7 +80,7 @@ test('invalid or out-of-period rows fail instead of skewing spend',()=>{
 function mockDb({fail=false,cap=400,redoTotal=1500,windows=fullWindows,isAdmin=true,channel=null}={}){
   const calls=[];
   const db={calls,rpc:async name=>(calls.push({rpc:name}),name==='is_admin_user'?(isAdmin==='error'?{data:null,error:{message:'rpc failed'}}:{data:isAdmin,error:null}):{data:null,error:{message:'unexpected rpc'}}),from(table){const q={table,eq:{},filters:[],range:null};const rows=()=>table==='redo_marketing_daily'?Array.from({length:redoTotal},()=>({channel:'SMS',day_date:'2026-09-02',spend:1,spend_currency:'USD',connection_id:'r'})):table==='sync_jobs'?windows:[];
-    const chain={select(){return chain;},eq(k,v){q.eq[k]=v;return chain;},in(){return chain;},gte(k,v){q.filters.push(['gte',k,v]);return chain;},lte(k,v){q.filters.push(['lte',k,v]);return chain;},order(){return chain;},
+    const chain={select(cols){q.cols=cols;return chain;},eq(k,v){q.eq[k]=v;return chain;},in(){return chain;},gte(k,v){q.filters.push(['gte',k,v]);return chain;},lte(k,v){q.filters.push(['lte',k,v]);return chain;},order(){return chain;},
       limit(){calls.push(q);return Promise.resolve({data:table==='sync_jobs'?[{id:1}]:[],error:null});},
       range(a,b){q.range=[a,b];calls.push(q);if(fail&&table==='redo_marketing_daily')return Promise.resolve({data:null,error:Error('denied')});
         // The server caps pages below the 1,000 asked for.
@@ -355,6 +355,37 @@ test("a company's own link always beats the guess",()=>{
   const own=[{source_name:'amazon',display_name:'Amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:'amzn_ads'}];
   assert.deepEqual(mapChannelSources(own).map(s=>s.key),['amzn_ads']);
   assert.deepEqual(inferChannelSources(own,mapChannelSources(own)).map(s=>s.key),[],'no second Amazon source');
+});
+
+test('the loader asks for the flag the inference depends on',async()=>{
+  // PostgREST returns ONLY the selected fields. The first version of this
+  // feature left commerce_channel out of the select, so every live row read as
+  // "not a commerce channel" and the inference was dead on production while
+  // every mocked test passed -- the mock hands over whatever the fixture holds.
+  const db=mockDb();await loadSpend(db,company,'2026-09-01','2026-09-30');
+  const cols=db.calls.find(c=>c.table==='shopify_channel_map').cols.split(',');
+  for(const col of ['source_name','display_name','credit_name','ad_platform','commerce_channel']){
+    assert.ok(cols.includes(col),`the channel map read must select ${col}`);
+  }
+});
+
+test('an inferred link is disclosed even when the row has a gap to report',()=>{
+  const p={start:'2026-09-01',end:'2026-09-10',currency:'USD'};
+  const src=inferChannelSources([{source_name:'amazon',credit_name:'Amazon',commerce_channel:true,ad_platform:null}],[]);
+  // Partly synced.
+  const partial=summarizeSpend({kpi:[{platform:'amazon_ads',day_date:'2026-09-01',spend:10,connection_id:'a'}],
+    windows:[{job_type:'amazon_ads_kpis',window:{startDate:'2026-09-01',endDate:'2026-09-05'}}],
+    mappedSources:src,attempted:{amazon_ads_kpis:true},connections:{ads:[{id:'a',platform:'amazon_ads'}],redo:[],klaviyo:[]}},p).get('Amazon');
+  assert.equal(partial.status,'partial');
+  assert.match(spendNote(partial),/Synced 5 of 10 days/);
+  assert.match(spendNote(partial),/Matched to this sales channel by name/,'a gap must not hide that the link was guessed');
+  // Connected, nothing synced for the period.
+  const unknown=summarizeSpend({kpi:[],windows:[],mappedSources:src,attempted:{amazon_ads_kpis:true},
+    connections:{ads:[{id:'a',platform:'amazon_ads'}],redo:[],klaviyo:[]}},p).get('Amazon');
+  assert.equal(unknown.status,'unknown');
+  assert.match(spendNote(unknown),/this period hasn't synced · Matched to this sales channel by name/);
+  // A source nobody guessed at still reads exactly as it did before.
+  assert.equal(spendNote({status:'unknown'}),"Connected, but this period hasn't synced");
 });
 
 test('the loader proposes, reads and keeps the inferred source end to end',async()=>{

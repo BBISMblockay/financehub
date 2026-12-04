@@ -70,7 +70,10 @@ export async function loadSpend(db,companyId,start,end){
   // the length of that gap. No link read means no extra spend source, which is
   // exactly today's behaviour.
   const {data:channelRows,error:channelError}=await db.from('shopify_channel_map')
-    .select('source_name,display_name,credit_name,ad_platform').eq('company_entity_id',companyId);
+    // commerce_channel is what inferChannelSources tests, and PostgREST returns
+    // ONLY the selected fields: leaving it out made every live row read as
+    // "not a commerce channel" and the inference silently dead.
+    .select('source_name,display_name,credit_name,ad_platform,commerce_channel').eq('company_entity_id',companyId);
   const links=channelError?[]:(Array.isArray(channelRows)?channelRows:[]);
   const mappedSources=mapChannelSources(links);
   // Proposed, not yet believed: keepEvidenced below drops the ones nothing
@@ -246,6 +249,15 @@ export function spendTotal(spend){
   return {cents:known.reduce((t,s)=>t+s.cents,0),complete:tracked.length>0&&tracked.every(s=>s.status==='complete'),anyKnown:known.length>0,gaps:tracked.filter(s=>s.status!=='complete')};
 }
 export function spendNote(s){
+  const note=statusNote(s);
+  // An inferred link is never silent, WHATEVER else the row has to say: a
+  // partial or unsynced inferred row would otherwise disclose only its gap and
+  // let a guessed channel match read as one the company made.
+  if(!s.inferred)return note;
+  const matched='Matched to this sales channel by name';
+  return note?`${note} · ${matched}`:matched;
+}
+function statusNote(s){
   if(s.status==='none')return 'Not connected';
   if(s.status==='unknown')return "Connected, but this period hasn't synced";
   if(s.status==='currency')return "Can't confirm the currency for this store";
@@ -257,9 +269,6 @@ export function spendNote(s){
   if(s.status==='incomplete')return `Part of this cost is not counted: ${gaps.join('; ')}`+(s.assumed?` · assumed ${s.assumed}`:'');
   if(s.status==='partial')return `Synced ${s.covered} of ${s.days} days; the rest is missing`+(gaps.length?` · ${gaps.join('; ')}`:'')+(s.assumed?` · assumed ${s.assumed}`:'');
   if(s.excluded)return `${s.excluded} rows in another currency left out`;
-  // An inferred link is never silent: the company did not set it, SILO matched
-  // the platform to this channel by name, and the page says so.
-  if(s.inferred)return 'Matched to this sales channel by name';
   // An assumed currency is never silent: the vendor does not report one.
   return s.assumed?`Assumed ${s.assumed} — this vendor does not report a currency`:'';
 }
