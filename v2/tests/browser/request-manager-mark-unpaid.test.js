@@ -19,6 +19,7 @@ const { startSuite } = require('../lib/harness');
     submitted_at: '2026-09-25T12:00:00Z', due_date: '2026-10-07', invoice_number: 'INV-2239',
     internal_po_number: 'PO-1', requester_email: 'requester@example.test', assigned_to: null,
     paid_notification_sent_at: '2026-12-04T18:26:33Z',
+    updated_at: '2026-12-04T18:26:34.033115+00:00',
   };
   const openRow = {
     id: 'request-open', effective_vendor_name: 'Harbor Freight',
@@ -91,8 +92,11 @@ const { startSuite } = require('../lib/harness');
       const filters = await page.evaluate(() =>
         window.__QUERIES__.find(q => q._op === 'update' && q.table === 'payment_requests').filters
           .map(f => [f.op, f.col, f.val]));
-      assert.deepEqual(filters, [['eq', 'id', 'request-paid'], ['eq', 'workflow_status', 'paid']],
-        'a row another tab has moved on must match nothing rather than be overwritten');
+      assert.deepEqual(filters, [
+        ['eq', 'id', 'request-paid'],
+        ['eq', 'workflow_status', 'paid'],
+        ['eq', 'updated_at', '2026-12-04T18:26:34.033115+00:00'],
+      ], 'a row another tab has written since must match nothing rather than be overwritten');
     });
 
     await check('the revert is written to the activity trail', async () => {
@@ -109,11 +113,36 @@ const { startSuite } = require('../lib/harness');
       assert.equal(status.new_value, 'processing');
     });
 
+    await check('a failed activity write leaves the reversal standing, and says so', async () => {
+      // The request is already reverted when the trail entry is attempted, so
+      // reporting "failed" would invite a retry of a write that succeeded.
+      await page.evaluate(() => {
+        window.__QUERIES__.length = 0;
+        window.__FAIL_WRITES__ = [{ table: 'payment_request_activity', code: '42501', times: 2 }];
+        // Toasts remove themselves after 3.2s, so collect them as they appear.
+        window.__TOASTS__ = [];
+        new MutationObserver(records => records.forEach(rec => rec.addedNodes.forEach(n => {
+          if (n.textContent) window.__TOASTS__.push(n.textContent);
+        }))).observe(document.querySelector('.toast-wrap') || document.body, { childList: true, subtree: true });
+      });
+      page.once('dialog', d => d.accept());
+      await page.locator('#markUnpaidBtn').click();
+      await page.waitForFunction(() => window.__QUERIES__.some(q => q._op === 'update' && q.table === 'payment_requests'));
+      await page.waitForFunction(() => (window.__TOASTS__ || []).some(t => /marked not paid/i.test(t)));
+      const text = await page.evaluate(() => window.__TOASTS__.join(' | '));
+      assert.match(text, /marked not paid/i, 'the reversal itself stood');
+      assert.match(text, /activity entry could not be written/i, 'and the lost trail entry is named');
+      const patch = await page.evaluate(() =>
+        window.__QUERIES__.find(q => q._op === 'update' && q.table === 'payment_requests').patch);
+      assert.equal(patch.completed, false, 'the row was still reverted');
+      await page.evaluate(() => { window.__FAIL_WRITES__ = []; });
+    });
+
     await check('no page errors', async () => {
       assert.deepEqual(errors, []);
     });
 
-    console.log(`  request-manager-mark-unpaid: ${passed}/7 passed`);
+    console.log(`  request-manager-mark-unpaid: ${passed}/8 passed`);
   } finally {
     await suite.close();
   }

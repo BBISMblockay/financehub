@@ -105,8 +105,11 @@ r.test('the write clears completion and the paid notification stamps', () => {
     'a cleared stamp is what lets the real payment notify the requester again');
   r.has(src, 'paid_notification_sent_by: null');
   r.has(src, 'workflow_status: priorStatus');
-  r.has(src, 'updatePaymentRequestOrThrow(row.id, payload, { expect: { workflow_status: "paid" } })',
-    'the same RLS-gated write path as mark paid, and only while still paid');
+  r.has(src, 'updatePaymentRequestOrThrow(row.id, payload, { expect })',
+    'the same RLS-gated write path as mark paid, and only on the row it read');
+  r.has(src, '{ workflow_status: "paid", updated_at: row.updated_at }',
+    'the row version is what rejects a paid -> unpaid -> paid interleaving');
+  r.has(src, 'row.updated_at\n          ? ', 'a row with no updated_at must still be reversible');
   r.has(src, 'window.confirm(', 'reverting a payment must be confirmed');
   r.has(src, 'activityType: "status_changed"');
   r.has(src, 'activityType: "completed_changed"');

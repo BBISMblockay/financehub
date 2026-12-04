@@ -2799,10 +2799,17 @@
           updated_by: state.currentUser?.id || null
         };
 
-        // Only while the request is STILL paid: a second tab that has already
-        // moved it on, or marked it paid again, must not be overwritten by a
-        // drawer holding the older view of the row.
-        await updatePaymentRequestOrThrow(row.id, payload, { expect: { workflow_status: "paid" } });
+        // Only while the row is STILL the one this drawer read. The status
+        // alone is not enough: a second tab can mark the request unpaid and
+        // paid again, leaving it "paid" while the payment being reversed is a
+        // DIFFERENT one. updated_at is stamped by a trigger on every write, so
+        // it is the row version -- the pair rejects that interleaving too. A
+        // row with no updated_at falls back to the status alone rather than
+        // never matching.
+        const expect = row.updated_at
+          ? { workflow_status: "paid", updated_at: row.updated_at }
+          : { workflow_status: "paid" };
+        await updatePaymentRequestOrThrow(row.id, payload, { expect });
 
         state.rows = state.rows.map(r => r.id === row.id ? { ...r, ...payload } : r);
         refreshAll();
