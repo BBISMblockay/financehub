@@ -24,6 +24,14 @@ const { startSuite, fakeSupabaseScript } = require('../lib/harness');
     { id: 'file-mislabelled', payment_request_id: 'request-5', file_path: 'request-5/submitted/mislabelled.bin', file_name: 'Scan.pdf', mime_type: 'image/png' },
     // And this one claims to be a pdf while its bytes are html: it must not be embedded.
     { id: 'file-html', payment_request_id: 'request-4', file_path: 'request-4/submitted/trap.pdf', file_name: 'Trap.pdf', mime_type: 'application/pdf' },
+    // A pdf whose stored type says spreadsheet while its name says .pdf.
+    { id: 'file-skipclash', payment_request_id: 'request-6', file_path: 'request-6/submitted/claimed.xlsx', file_name: 'Statement.pdf',
+      mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    // And the case that killed #1528's skip list: a pdf saved as invoice.csv.
+    // The browser reads mime_type off the NAME, so type and extension agree --
+    // for the same wrong reason. Neither may veto the preview. (Review of #1529.)
+    { id: 'file-csvname', payment_request_id: 'request-7', file_path: 'request-7/submitted/wrongname.csv', file_name: 'Invoice.csv',
+      mime_type: 'text/csv' },
   ];
   const fixture = {
     profiles: [{ id: 'test-user', name: 'Test Owner', email: 'owner@example.test', role: 'owner', department: 'exec', is_active: true }],
@@ -37,6 +45,8 @@ const { startSuite, fakeSupabaseScript } = require('../lib/harness');
     // fixture let the catch-all serve an empty body and still counted an
     // iframe, which is exactly how 707 unrenderable pdfs went unnoticed.
     await suite.context.route('https://files.example.test/**/invoice.pdf', route => route.fulfill({contentType:'application/pdf',path:fixturePath('request-invoice.pdf')}));
+    await suite.context.route('https://files.example.test/**/claimed.xlsx', route => route.fulfill({contentType:'application/octet-stream',path:fixturePath('request-invoice.pdf')}));
+    await suite.context.route('https://files.example.test/**/wrongname.csv', route => route.fulfill({contentType:'text/csv',path:fixturePath('request-invoice.pdf')}));
     await suite.context.route('https://files.example.test/**/mislabelled.bin', route => route.fulfill({contentType:'application/octet-stream',path:fixturePath('request-invoice.pdf')}));
     await suite.context.route('https://files.example.test/**/trap.pdf', route => route.fulfill({contentType:'application/pdf',body:'<html><script>window.__TRAP__=1<\/script></html>'}));
     // Signed URLs are fixture-only. A controllable promise exercises the actual
@@ -119,8 +129,10 @@ const { startSuite, fakeSupabaseScript } = require('../lib/harness');
     await check('unsupported and external files stay explicit Open original, never embedded', async () => {
       await page.getByRole('button',{name:'Review Northline Supply',exact:true}).click();
       await page.locator('#previewFileSelect').selectOption('1');
-      assert.match(await page.locator('#documentPreview').textContent(), /Preview unavailable/);
+      // A spreadsheet is fetched like anything else; its bytes are what refuse it.
+      await page.waitForFunction(()=>/Preview unavailable/.test(document.getElementById('documentPreview').textContent));
       assert.equal(await page.locator('#documentPreview iframe').count(),0);
+      // An external (jotform) url is never fetched or signed at all.
       await page.getByRole('button',{name:'Review Supplier 3',exact:true}).click();
       assert.match(await page.locator('#documentPreview').textContent(), /Preview unavailable/);
     });
@@ -153,6 +165,42 @@ const { startSuite, fakeSupabaseScript } = require('../lib/harness');
       await page.waitForFunction(()=>/Preview unavailable/.test(document.getElementById('documentPreview').textContent));
       assert.equal(await page.locator('#documentPreview iframe').count(), 0);
       assert.equal(await page.evaluate(()=>window.__TRAP__ === undefined), true);
+    });
+    /* ── the three panes ──────────────────────────────────────────────────
+     * Blake: "little tough on 3 windows". At 1440 the columns measured
+     * 309 / 348 / 503 and the middle one ran a TWO-column field grid inside
+     * 348px, so each field had 156px and the longer values were ellipsised. */
+    await check('at 1440 the open request reads in one column, not two cramped ones', async () => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.getByRole('button',{name:'Review Northline Supply',exact:true}).click();
+      const grid = page.locator('#workbenchDrawer .field-grid').first();
+      const cols = (await grid.evaluate(el => getComputedStyle(el).gridTemplateColumns)).trim().split(/\s+/);
+      assert.equal(cols.length, 1, 'the field grid must be a single column at this width');
+      assert.ok(parseFloat(cols[0]) > 300, `a field had ${cols[0]}, which is the cramped two-column case`);
+      // The document keeps its room: this is a rebalance, not a takeover.
+      assert.ok(await page.locator('#documentPane').evaluate(el => el.getBoundingClientRect().width) > 420);
+    });
+    await check('the stored type never vetoes a preview -- only the bytes decide', async () => {
+      // Stored type says spreadsheet, name says .pdf: the bytes are a pdf.
+      await page.getByRole('button',{name:'Review Supplier 6',exact:true}).click();
+      await page.locator('#documentPreview iframe').waitFor();
+      // Type AND name both say csv, and both are wrong: still a pdf.
+      await page.getByRole('button',{name:'Review Supplier 7',exact:true}).click();
+      await page.locator('#documentPreview iframe').waitFor();
+      assert.match(await page.locator('#documentPreview iframe').getAttribute('src'), /^blob:/);
+      // A real spreadsheet is fetched like everything else and refused on its bytes.
+      await page.getByRole('button',{name:'Review Northline Supply',exact:true}).click();
+      await page.locator('#previewFileSelect').selectOption({label:'Costs.xlsx'});
+      await page.waitForFunction(()=>/Preview unavailable/.test(document.getElementById('documentPreview').textContent));
+      assert.ok(await page.evaluate(()=>(window.__SIGNED__||[]).some(s=>/sheet\.xlsx$/.test(s.path))));
+    });
+    await check('the page does not explain itself', async () => {
+      const text = await page.locator('.rm-page-head').textContent();
+      assert.doesNotMatch(text, /close at hand/);
+      assert.doesNotMatch(await page.locator('#statusText').textContent(), /requests available/);
+      // Leave a DIFFERENT request open: openDrawer() returns early for the row
+      // that is already current, so the next check's click would be a no-op.
+      await page.getByRole('button',{name:'Review Harbor Freight',exact:true}).click();
     });
     await check('signed URL failure is visible and reload recovers', async () => {
       await page.evaluate(()=>{window.__FAIL_PREVIEW__=true;});

@@ -41,7 +41,7 @@
     <div class="pr-stack">
 
       <header class="bcn-header rm-page-head">
-        <div><h1 class="bcn-header-title">Request Manager</h1><p class="rm-muted">Review requests with their documents close at hand.</p></div>
+        <div><h1 class="bcn-header-title">Request Manager</h1></div>
         <div class="bcn-header-actions">
           <button id="refreshBtn" class="btn btn-soft" type="button">Refresh</button>
           <a class="btn btn-primary" href="./purchase_request2.html">New request</a>
@@ -215,8 +215,11 @@
             </div>
           </section>
 
-          <div id="reviewEmpty" class="card rm-review-empty"><h2>Select a request</h2><p>Details, documents and processing history appear here.</p><p class="rm-muted">Use checkboxes to select requests for bulk actions.</p></div>
-          <!-- The existing editor and documents live here; no second write path. -->
+          <div id="reviewEmpty" class="card rm-review-empty"><h2>Select a request</h2></div>
+          <!-- The existing editor and documents live here; no second write path.
+               They share one wrapper so the document sits beside the fields as
+               one request rather than two panels that happen to be adjacent. -->
+          <div class="rm-request-pane">
             <aside id="workbenchDrawer" class="drawer rm-drawer" aria-hidden="true" hidden aria-label="Request details">
     <div class="drawer-head">
       <div class="drawer-head-toolbar">
@@ -226,7 +229,7 @@
             <h2 tabindex="-1" id="drawerTitle" class="drawer-title">Request</h2>
             <span id="drawerAmountBadge" class="drawer-amount-badge mono">$0.00</span>
           </div>
-          <p id="drawerSub" class="drawer-sub">Review source details, documents, internal processing, and activity history.</p>
+          <p id="drawerSub" class="drawer-sub"></p>
           <div id="drawerStatusRow" class="drawer-status-row"></div>
         </div>
         <button id="closeDrawerBtn" class="btn btn-soft btn-xs" type="button">Close</button>
@@ -249,7 +252,7 @@
             <span class="bcn-pill">SOURCE</span>
             <div>
               <h3 class="rm-drawer-panel-title">Submitted details</h3>
-              <p class="rm-drawer-panel-sub">Invoice references and submission details.</p>
+              
             </div>
           </header>
           <div class="field-grid rm-drawer-readonly">
@@ -311,7 +314,7 @@
             <span class="bcn-pill bcn-pill--dark">AP</span>
             <div>
               <h3 class="rm-drawer-panel-title">Internal processing</h3>
-              <p class="rm-drawer-panel-sub">Assignment, payment method, and completion.</p>
+              
             </div>
           </header>
           <div class="field-grid">
@@ -389,7 +392,7 @@
             <span class="bcn-pill">HISTORY</span>
             <div>
               <h3 class="rm-drawer-panel-title">Activity</h3>
-              <p class="rm-drawer-panel-sub">Workflow changes, notes, and document events.</p>
+              
             </div>
           </header>
           <div id="drawerActivity" class="rm-activity-list"></div>
@@ -416,7 +419,7 @@
             <span class="bcn-pill bcn-pill--accent">DOCS</span>
             <div>
               <h3 class="rm-drawer-panel-title">Documents</h3>
-              <p class="rm-drawer-panel-sub">Invoices, attachments and payment confirmations.</p>
+              
             </div>
           </header>
 
@@ -426,7 +429,7 @@
             <div class="pr-btn-row"><button id="previewOpenBtn" class="btn btn-soft btn-xs" type="button" disabled>Open original</button><button id="previewRetryBtn" class="btn btn-soft btn-xs" type="button">Reload preview</button></div>
           </div>
           <div id="documentPreview" class="rm-document-preview" aria-live="polite"></div>
-          <p class="rm-upload-hint">If your browser cannot display this document, use Open original. Preview links expire after 10 minutes; reload to renew.</p>
+          <p class="rm-upload-hint">If your browser cannot display this document, use Open original.</p>
           <details class="rm-document-tools"><summary>Documents, forwarding &amp; payment proof</summary>
           <div id="legacyDocNote" class="rm-drawer-note" hidden>
             Imported legacy request — original attachments open on jotform.com. You can still add confirmation documents below.
@@ -487,6 +490,7 @@
           </div>
                   </details>
         </aside>
+          </div>
           <div id="recentRequests" hidden></div>
         </div>
       </div>
@@ -1632,7 +1636,7 @@
 
         renderAssignedOptions();
         refreshAll();
-        setStatus(`${formatNumber(state.rows.length)} requests available. Select a request to review.`);
+        setStatus("");
       } catch (err) {
         console.error(err);
         setStatus(`Load failed: ${err.message || "Unknown error"}`, true);
@@ -2610,12 +2614,17 @@
      * External (jotform) attachments are untouched: they are not in our bucket,
      * cannot be signed, and stay on Open original exactly as before. */
     const PREVIEW_MAX_BYTES = 25 * 1024 * 1024;   // production's largest attachment is 10MB
-    // Known-not-previewable types are skipped without downloading them.
-    const PREVIEW_SKIP_TYPES = new Set([
-      "text/csv", "application/msword", "application/vnd.ms-excel",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ]);
+    /* There is deliberately no skip list here. #1528 shipped one keyed on the
+     * stored mime_type, and review showed the stored type cannot be trusted at
+     * all: `file.type` is written exactly as the browser reported it at upload,
+     * and the browser reads it off the file NAME. So a pdf saved as
+     * invoice.csv arrives claiming text/csv with a .csv name -- a second
+     * "independent" signal that agrees for the same wrong reason -- and any
+     * veto built on either one refuses a preview the bytes would have earned.
+     * The bytes are now the only thing consulted, everywhere, with no
+     * exceptions to reason about. A file we cannot embed costs one wasted
+     * download of at most PREVIEW_MAX_BYTES, and content-length lets us skip
+     * even that when the body is too big to be worth buffering. */
 
     /** The document's real type, from its leading bytes. Null means "not something we embed". */
     function sniffPreviewType(buffer) {
@@ -2678,8 +2687,7 @@
       if (!file) { message("No attachment. Add a document below to keep it with this request."); return; }
       // Only private storage PDFs and raster images are embedded. Legacy/external URLs and
       // active formats (HTML/SVG) stay on the existing explicit Open original path.
-      const mime = String(file.mime_type || "").toLowerCase();
-      if (resolveExternalFileUrl(file) || !file.file_path || PREVIEW_SKIP_TYPES.has(mime)) {
+      if (resolveExternalFileUrl(file) || !file.file_path) {
         message("Preview unavailable for this attachment. Use Open original to view or download it."); return;
       }
       message("Loading document…");
@@ -2690,6 +2698,10 @@
 
         const response = await fetch(url, { cache: "no-store", referrerPolicy: "no-referrer" });
         if (!response.ok) throw new Error(`Document fetch failed (${response.status})`);
+        // Refuse an oversize body before buffering it, where the server says how big it is.
+        if (Number(response.headers.get("content-length")) > PREVIEW_MAX_BYTES) {
+          message("This document is too large to preview here. Use Open original to view or download it."); return;
+        }
         const buffer = await response.arrayBuffer();
         if (generation !== previewGeneration || state.currentRow?.id !== row.id) return;
 
@@ -3164,7 +3176,7 @@
       els.endDate.value = "";
       state.queueFilter = "open";
       refreshAll();
-      setStatus(`${formatNumber(state.rows.length)} requests available. Select a request to review.`);
+      setStatus("");
     }
 
     function setActiveTab(tab) {
