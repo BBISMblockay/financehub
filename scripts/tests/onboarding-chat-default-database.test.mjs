@@ -20,6 +20,7 @@
 //   ONBOARDING_CHAT_MUTATION=stamp-every-entity        (the entity_type guard removed)
 //   ONBOARDING_CHAT_MUTATION=stamp-ignores-default     (the defaults row not consulted)
 //   ONBOARDING_CHAT_MUTATION=stamp-invoker             (the function made SECURITY INVOKER)
+//   ONBOARDING_CHAT_MUTATION=stamp-callable            (20261204220000's revoke not applied)
 process.on('uncaughtException', (e) => { console.error('\nFAILED:', e.message); process.exit(1); });
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e && e.message || e); process.exit(1); });
 import assert from 'node:assert/strict';
@@ -30,7 +31,7 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 
 const mutation = process.env.ONBOARDING_CHAT_MUTATION || '';
 assert.ok(['', 'stamp-overrides-explicit', 'stamp-every-entity', 'stamp-ignores-default',
-  'stamp-invoker'].includes(mutation), `Unknown mutation: ${mutation}`);
+  'stamp-invoker', 'stamp-callable'].includes(mutation), `Unknown mutation: ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -65,6 +66,11 @@ if (mutation === 'stamp-invoker') {
   sql = sql.replace('security definer\nset search_path', 'security invoker\nset search_path');
 }
 await db.exec(sql);
+// 20261204220000: the stamp is not callable by a browser role. Twice, the way
+// apply_all_post_merge.sql re-runs it.
+const revoke = await readFile(
+  new URL('supabase/migrations/20261204220000_onboarding_chat_stamp_not_callable.sql', root), 'utf8');
+if (mutation !== 'stamp-callable') { await db.exec(revoke); await db.exec(revoke); }
 
 const metaOf = async (id) => (await one(`select meta from public.entities where id=$1`, [id])).meta;
 const newCompany = async (key, meta = null, type = 'company') => {
@@ -131,6 +137,27 @@ await test('the default row is service-role only, and the stamp is definer', asy
                  where n.nspname='public' and p.proname='onboarding_chat_for_new_company'`)).prosecdef,
     true,
     'the stamp must be SECURITY DEFINER: the insert runs as the founder, who cannot read the default');
+});
+
+await test('no browser role may call the stamp, and it still fires for a role that cannot', async () => {
+  for (const role of ['anon', 'authenticated']) {
+    assert.equal(
+      (await one(`select has_function_privilege($1,'public.onboarding_chat_for_new_company()','execute') as ok`, [role])).ok,
+      false, `${role} must not hold EXECUTE on a SECURITY DEFINER function`);
+  }
+  // A trigger's function is not privilege-checked when it fires. Insert as a
+  // role with INSERT on the table and no EXECUTE on the stamp.
+  await db.exec(`do $$ begin if not exists (select 1 from pg_roles where rolname = 'stamp_probe') then create role stamp_probe bypassrls; end if; end $$;
+                 grant usage on schema public to stamp_probe;
+                 grant insert, select on public.entities to stamp_probe;`);
+  assert.equal((await one(`select has_function_privilege('stamp_probe','public.onboarding_chat_for_new_company()','execute') as ok`)).ok, false);
+  const id = randomUUID();
+  await db.exec('set role stamp_probe;');
+  try {
+    await q(`insert into public.entities(id,module,entity_type,entity_key,source,title,meta)
+             values ($1,'finance_hub','company','probe-signup','platform_invite','Probe','{}'::jsonb)`, [id]);
+  } finally { await db.exec('reset role;'); }
+  assert.equal((await metaOf(id)).onboarding_chat, true, 'the stamp fired for a role with no EXECUTE on it');
 });
 
 await test('the trigger is BEFORE INSERT on entities', async () => {

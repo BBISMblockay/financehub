@@ -20235,4 +20235,9 @@ $c$select (select count(*) from v_po_header_summary
 -- on / has ended" email. REQUIRES 20261201230000 (the bell).
 \i migrations/20261204190000_affiliate_key_notifications.sql
 
+-- 20261204220000: the guided-setup stamp (20261204013000) is a SECURITY
+-- DEFINER trigger function that kept the default EXECUTE grant to anon and
+-- authenticated. Revoked; the trigger fires regardless.
+\i migrations/20261204220000_onboarding_chat_stamp_not_callable.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

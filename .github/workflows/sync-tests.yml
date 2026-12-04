@@ -2465,7 +2465,7 @@ jobs:
       - name: Execute guided-setup default regressions
         run: |
           node scripts/tests/onboarding-chat-default-database.test.mjs
-          for mutation in stamp-overrides-explicit stamp-every-entity stamp-ignores-default stamp-invoker; do
+          for mutation in stamp-overrides-explicit stamp-every-entity stamp-ignores-default stamp-invoker stamp-callable; do
             if ONBOARDING_CHAT_MUTATION="$mutation" node scripts/tests/onboarding-chat-default-database.test.mjs > /tmp/onboarding-chat.log 2>&1; then
               cat /tmp/onboarding-chat.log; echo "Survived guided-setup mutation: $mutation"; exit 1
             fi

@@ -1,0 +1,18 @@
+-- 20261204220000 -- the guided-setup stamp is a trigger function, and nothing
+-- else may call it.
+--
+-- 20261204013000 created public.onboarding_chat_for_new_company() as
+-- SECURITY DEFINER and left Supabase's default grant in place, so `anon` and
+-- `authenticated` held EXECUTE on it. It returns `trigger`, so a direct call
+-- is refused by Postgres anyway -- but verify_v2_schema.sql's "Definer
+-- functions reachable by anon" row is an allowlist on purpose and has been
+-- CRITICAL on production since that migration applied, which hides the next
+-- real one behind an already-red check.
+--
+-- A trigger fires whatever the inserting role may EXECUTE: the privilege is
+-- checked when the trigger is created, not when it runs. So the stamp keeps
+-- working for every founder; scripts/tests/onboarding-chat-default-database
+-- proves it by inserting as a role that holds no EXECUTE.
+--
+-- Idempotent. No own BEGIN/COMMIT.
+revoke execute on function public.onboarding_chat_for_new_company() from public, anon, authenticated;
