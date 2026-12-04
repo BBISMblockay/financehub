@@ -10,9 +10,30 @@ function setup({visible=job, admin=true, reserved=true, reserveError=null, dispa
   const dispatch=configured?async(jobId)=>{calls.push(jobId);if(dispatchError)throw Error('bad');}:null;
   return {handle:createHandler({service,userClientFor,dispatch}),calls};
 }
-for (const [options,status] of [[{auth:false},401],[{visible:null},404],[{admin:false},403],[{visible:{...job,integration:'shopify'}},400],[{configured:false},503],[{reserveError:{message:'missing'}},503],[{dispatchError:true},503]]) {
+for (const [options,status] of [[{auth:false},401],[{visible:null},404],[{admin:false},403],[{configured:false},503],[{reserveError:{message:'missing'}},503],[{dispatchError:true},503]]) {
   const x=setup(options); assert.equal((await x.handle(request())).status,status);
-  if(status===401||status===404||status===403||status===400)assert.equal(x.calls.length,0);
+  if(status===401||status===404||status===403)assert.equal(x.calls.length,0);
+}
+// EVERY PROVIDER, not just Meta (2026-12-04). This endpoint used to refuse
+// anything but meta_ads by name, so an Amazon Ads connect waited 2h14m on
+// production for the */15 cron. What a dispatch may do is decided in the
+// database by reserve_bootstrap_dispatch(), which checks the job's own
+// integration against that integration's own connection table -- so the
+// handler authorizes (RLS + admin) and reserves, for each of them.
+for (const integration of ['shopify','amazon_ads','google_ads','ga4','tiktok_ads','search_console','klaviyo','redo','meta_ads']) {
+  const x=setup({visible:{...job,integration}});
+  const res=await x.handle(request());
+  assert.equal(res.status,202,`${integration} must be able to start its queued import now`);
+  assert.equal((await res.json()).integration,integration);
+  assert.deepEqual(x.calls,['reserve_bootstrap_dispatch',id]);
+}
+// A refusal by the database is reported as "not requested", not as an error:
+// the row stays queued and the cron is still the recovery path.
+{
+  const x=setup({visible:{...job,integration:'klaviyo'},reserved:false});
+  const body=await (await x.handle(request())).json();
+  assert.equal(body.requested,false);
+  assert.equal(body.integration,'klaviyo');
 }
 let x=setup(); let r=await x.handle(request());assert.equal(r.status,202);assert.deepEqual(x.calls,['reserve_bootstrap_dispatch',id]);
 x=setup({reserved:false});r=await x.handle(request());assert.equal((await r.json()).requested,false);assert.equal(x.calls.length,1);

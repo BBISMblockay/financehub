@@ -774,6 +774,13 @@ jobs:
       - name: Integration bootstrap job runner
         run: node scripts/tests/integration-bootstrap-runner.test.mjs
 
+      # A connect starts its first import NOW, for every provider, and the
+      # queue row carries progress the page can draw a real bar from. The
+      # reservation is what stands between a browser and a GitHub Actions
+      # runner, so every mutation of its guards must fail the suite.
+      - name: First-connect live progress channel
+        run: node scripts/tests/sync-progress.test.mjs
+
 
       - name: Finance V1 approval and QBO recovery controls
         run: node scripts/tests/finance-v1-controls.test.mjs
@@ -3136,6 +3143,25 @@ jobs:
           set -u
           for m in rls admin lease attempts uniq grant anongrant skiplocked; do
             if INTEGRATION_BOOTSTRAP_DB_MUTATION="$m" node scripts/tests/integration-bootstrap-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # What a connect is allowed to START (20261204143000). The reservation
+      # is the only thing between a browser asking for a first import and a
+      # GitHub Actions runner being spent, and it used to name meta_ads in
+      # SQL -- so every other provider waited for the */15 cron (measured: an
+      # Amazon Ads connect waited 2h14m). Generalising it must not have
+      # widened it, which is what the mutations below check.
+      - name: First-connect dispatch reservation (real PostgreSQL)
+        run: node scripts/tests/bootstrap-dispatch-reservation.test.mjs
+      - name: The dispatch reservation's guards, removed, must break it
+        run: |
+          set -u
+          for m in anyjob throttle syncoff grant; do
+            if BOOTSTRAP_DISPATCH_MUTATION="$m" node scripts/tests/bootstrap-dispatch-reservation.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
