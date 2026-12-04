@@ -131,6 +131,14 @@
 //   AFFILIATE_DB_MUTATION=joinguard   closing a draft is treated as a decision to contact them
 //   AFFILIATE_DB_MUTATION=joinscope   the close reaches a program the caller was never given
 //   AFFILIATE_DB_MUTATION=joincast    the drift check throws instead of naming the migration to run
+//   The 2026-12-04 audit fixes (20261204090000):
+//   AFFILIATE_DB_MUTATION=autopaid     a payout the Friday run approved cannot be recorded as paid
+//   AFFILIATE_DB_MUTATION=autopaygate  a program manager may switch automatic payouts on
+//   AFFILIATE_DB_MUTATION=ratelock     editing a rate re-prices orders already credited
+//   AFFILIATE_DB_MUTATION=pausewindow  orders placed during a pause are paid after the resume
+//   AFFILIATE_DB_MUTATION=pausewrite   the pause record can be written by hand
+//   AFFILIATE_DB_MUTATION=ledgerowner  a refund is charged to the rep the order moved to (accrual)
+//   AFFILIATE_DB_MUTATION=ledgerownerrefresh  the same, on the nightly re-read of older orders
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -377,6 +385,16 @@ const files = {
   loop: '20261110180000_affiliate_loop.sql',
   progstores: '20261117030000_affiliate_program_stores.sql',
   refundnotice: '20261117040000_affiliate_store_refunds_paid_notice.sql',
+  // Friday auto-pay (20261203080000): approved_automatically and the two
+  // program columns the audit fixes below are about. Its own suite is
+  // affiliate-autopay-database.test.mjs; here it is the schema underneath.
+  autopay: '20261203080000_affiliate_autopay_and_adjustment_guard.sql',
+  // The 2026-12-04 audit fixes (20261204090000). It re-states
+  // affiliate_accrue_commissions, so it is that function's LIVE body and a
+  // mutation of accrual has to reach this file. It PATCHES
+  // affiliate_refresh_credited_orders in place, on top of whatever is there,
+  // so a mutation of 20261119040000's body survives it.
+  auditfixes: '20261204090000_affiliate_audit_fixes.sql',
   // Pay on links (20261204040000): the fifth and LAST definition of
   // affiliate_resolve_attributions, so it goes last in EXEC_ORDER below and
   // every mutation of the resolver body has to reach it.
@@ -387,12 +405,17 @@ const sql = {};
 for (const [k, f] of Object.entries(files)) {
   sql[k] = await readFile(new URL(`../../supabase/migrations/${f}`, import.meta.url), 'utf8');
 }
+// Production's affiliate_autopay_runs carries the three program-scope
+// triggers and its same-company twins (read live 2026-12-04; 20261204050000
+// and a later sweep attached them). Here both
+// sweeps run straight after the file, so the schema matches.
+sql.autopay += '\nselect public.attach_affiliate_program_scope_triggers();\nselect public.attach_affiliate_same_company_twins();\n';
 sql.follow = sql.follow.slice(sql.follow.indexOf('create or replace function public.affiliate_autoshare_launch_trg()'));
 // A later migration that redefines the same function carries the live body,
 // so a mutation must reach it too or it tests a body production never runs.
 // The order the migrations are APPLIED in below, so `mutate` can reach a
 // later file that re-states the same function.
-const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'linkcredit', 'linkspeed'];
+const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'autopay', 'linkcredit', 'linkspeed', 'auditfixes'];
 function mutateLive(keys, from, to) {
   for (const k of keys) mutate(k, from, to);
 }
@@ -422,6 +445,14 @@ function mutate(key, from, to) {
 }
 switch (MUT) {
   case '': break;
+  // ── 20261204090000: the 2026-12-04 audit fixes ──
+  case 'autopaid': mutate('auditfixes', '    or ((marked_paid_by is not null or approved_automatically)', '    or ((marked_paid_by is not null)'); break;
+  case 'autopaygate': mutate('auditfixes', '  if v_changed and auth.uid() is not null\n', '  if false and auth.uid() is not null\n'); break;
+  case 'ratelock': mutate('auditfixes', '        v_kind := v_first.rate_kind;\n        v_rate := v_first.rate_value;\n', ''); break;
+  case 'pausewindow': mutate('auditfixes', '      if v_placed is not null and v_owner.not_earning_ranges @> v_placed then', '      if false then'); break;
+  case 'pausewrite': mutate('auditfixes', '  new.not_earning_ranges := old.not_earning_ranges;\n  new.not_earning_since := old.not_earning_since;\n', ''); break;
+  case 'ledgerowner': mutate('auditfixes', '      v_aff := v_first.affiliate_id;\n', ''); break;
+  case 'ledgerownerrefresh': mutate('auditfixes', 'coalesce(v_rate.affiliate_id, r.affiliate_id), v_period, r.id,', 'r.affiliate_id, v_period, r.id,'); break;
   // ── 20261121210000: staff scoped to one program, a share named for some ──
   // Scope is the whole point: a visible-program answer of "yes, always" is
   // the gap this migration closes.
@@ -701,7 +732,10 @@ switch (MUT) {
   case 'cancelretired':
     mutate('ledger', '     and o.cancelled_at is not null;', '     and false;'); break;
   case 'inactiveneg':
-    mutate('ledger', "    if r.affiliate_status <> 'active' and v_delta > 0 then", "    if r.affiliate_status <> 'active' then"); break;
+    mutate('ledger', "    if r.affiliate_status <> 'active' and v_delta > 0 then", "    if r.affiliate_status <> 'active' then");
+    // 20261204090000 re-states accrual and judges the rep who HOLDS the
+    // credit, so the live line reads differently and is mutated by name.
+    mutate('auditfixes', "    if coalesce(v_owner.status, 'terminated') <> 'active' and v_delta > 0 then", "    if coalesce(v_owner.status, 'terminated') <> 'active' then"); break;
   case 'stalepayout':
     mutate('ledger', '  if v_newer < 0 then', '  if false then'); break;
   case 'periodinsert':
@@ -3654,6 +3688,147 @@ await check('S4 an imported code earns from the INSTANT of the import, not from 
   await db.query(`delete from affiliates where id = $1`, [aff]);
 });
 
+// ── AF: the 2026-12-04 audit fixes (20261204090000) ───────────────────────
+// Each check is a gap the audit found in money that was already live.
+
+await check('AF1 a payout the Friday run approved is recorded as paid, with nobody named', async () => {
+  // The exact rows the Friday run leaves: approved, no approver, the flag set.
+  await asSuper();
+  const ap = (await one(`insert into affiliate_payouts
+      (company_entity_id, program_id, affiliate_id, currency, amount_cents, method, status, approved_at, approved_automatically)
+    values ($1, $2, $3, 'USD', 900, 'paypal_payouts', 'approved', now(), true) returning id`, [A, payProg, payAff])).id;
+  await db.exec('set role service_role');
+  // No actor anywhere, which is what affiliate-payouts-scheduled sends.
+  const c = (await one('select affiliate_payout_send_claim($1, $2, $3, $4) as r', [ap, A, 'live', null])).r;
+  await db.query('select affiliate_payout_send_record($1, $2, $3, $4, $5)', [c.send_id, 'paid', 'BATCHAUTO', 'ITEMAUTO', 'SUCCESS']);
+  await asSuper();
+  const row = await one('select status, marked_paid_by, marked_paid_at, external_reference, paid_evidence from affiliate_payouts where id = $1', [ap]);
+  assert.equal(row.status, 'marked_paid', 'PayPal confirmed it, so it is paid');
+  assert.equal(row.marked_paid_by, null, 'and nobody is named for a payment nobody made');
+  assert.ok(row.marked_paid_at && row.external_reference === 'ITEMAUTO' && /BATCHAUTO/.test(row.paid_evidence), 'the evidence is the provider\'s own');
+  // The rule is not gone: a payout a PERSON approved still needs a person.
+  const hp = (await one(`insert into affiliate_payouts
+      (company_entity_id, program_id, affiliate_id, currency, amount_cents, method, status, approved_by, approved_at)
+    values ($1, $2, $3, 'USD', 800, 'manual', 'approved', $4, now()) returning id`, [A, payProg, payAff, U.finA])).id;
+  await assert.rejects(db.query(`update affiliate_payouts set status = 'marked_paid', marked_paid_at = now(),
+      external_reference = 'x', paid_evidence = 'y' where id = $1`, [hp]), /affiliate_payouts_paid_has_evidence/);
+  await db.query('delete from affiliate_payouts where id = $1', [hp]);
+});
+
+await check('AF2 automatic payouts, their ceiling and a shorter hold are the money gate\'s, in the database', async () => {
+  const prog = await seedProgram(U.ownerA, A, 'autopay-gate', { refund_hold_days: 14 });
+  await as(U.mgrA, A);
+  await assert.rejects(db.query(`update affiliate_programs set payout_mode = 'auto_friday' where id = $1`, [prog]),
+    /Only someone who can approve payouts/, 'a manager cannot switch it on through the API');
+  await assert.rejects(db.query(`update affiliate_programs set auto_pay_ceiling_cents = 99999999 where id = $1`, [prog]),
+    /Only someone who can approve payouts/, 'nor raise the ceiling');
+  await assert.rejects(db.query(`insert into affiliate_programs(company_entity_id, name, slug, status, commission_percent, payout_mode)
+      values ($1, 'born auto', 'born-auto', 'active', 10, 'auto_friday')`, [A]),
+    /Only someone who can approve payouts/, 'nor create a program that is already automatic');
+  // Everything else on the row is still the manager's.
+  await db.query(`update affiliate_programs set name = 'renamed', refund_hold_days = 7 where id = $1`, [prog]);
+  // The owner holds both gates: the row policy (manager) and the money gate.
+  await as(U.ownerA, A);
+  const on = await db.query(`update affiliate_programs set payout_mode = 'auto_friday', auto_pay_ceiling_cents = 50000 where id = $1 returning id`, [prog]);
+  assert.equal(on.rows.length, 1, 'someone with the money gate can');
+  await as(U.mgrA, A);
+  await assert.rejects(db.query(`update affiliate_programs set refund_hold_days = 0 where id = $1`, [prog]),
+    /Only someone who can approve payouts/, 'with auto-pay on, a shorter hold pays sooner with nobody approving');
+  await db.query(`update affiliate_programs set refund_hold_days = 30, name = 'still editable' where id = $1`, [prog]);
+  const row = await one('select payout_mode, auto_pay_ceiling_cents, refund_hold_days from affiliate_programs where id = $1', [prog]);
+  assert.deepEqual([row.payout_mode, Number(row.auto_pay_ceiling_cents), row.refund_hold_days], ['auto_friday', 50000, 30]);
+  // No person (a migration, a maintenance script) is not a browser.
+  await asSuper();
+  await db.query(`update affiliate_programs set auto_pay_ceiling_cents = 60000 where id = $1`, [prog]);
+  await db.query('delete from affiliate_programs where id = $1', [prog]);
+});
+
+await check('AF3 editing a rate does not re-price an order already credited', async () => {
+  const uma = await newActive('Uma', 'UMA');
+  await orderA('1201', '2026-11-02', 'UMA', 40);
+  await settle();
+  assert.equal(await ledgerSum('1201'), 400, '10% when it was credited');
+  await as(U.mgrA, A);
+  await db.query(`update affiliates set commission_kind = 'percent_of_net', commission_percent = 20 where id = $1`, [uma]);
+  await orderA('1202', '2026-11-03', 'UMA', 40);
+  await settle();
+  assert.equal(await ledgerSum('1201'), 400, 'the credited order keeps its rate');
+  assert.equal(await ledgerSum('1202'), 800, 'a new order takes the new one');
+  // And a refund on the old order is measured at the rate it was credited at.
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = 20 where order_id = '1201'`);
+  await settle();
+  assert.equal(await ledgerSum('1201'), 200, 'half the order back is half of 10%, not a re-price to 20%');
+});
+
+await check('AF4 orders placed while a rep was paused stay unpaid after the resume', async () => {
+  const pia = await newActive('Pia', 'PIA');
+  await orderA('1211', '2026-11-02', 'PIA', 50);   // before the pause, not yet credited
+  await as(U.mgrA, A);
+  await db.query(`update affiliates set status = 'paused' where id = $1`, [pia]);
+  let row = await one('select not_earning_since, not_earning_ranges::text as ranges from affiliates where id = $1', [pia]);
+  assert.ok(row.not_earning_since, 'the pause is stamped');
+  assert.equal(row.ranges, '{}');
+  // The stamp is the database's: a hand-written one is dropped.
+  await db.query(`update affiliates set not_earning_since = null, not_earning_ranges = '{[2020-01-01,2020-01-02)}', note = 'tried' where id = $1`, [pia]);
+  row = await one('select not_earning_since, not_earning_ranges::text as ranges, note from affiliates where id = $1', [pia]);
+  assert.ok(row.not_earning_since && row.ranges === '{}' && row.note === 'tried', 'the edit lands; the pause record does not move');
+  // The fixtures' orders are in November, so the pause is moved back to the
+  // 3rd -- with the trigger off, which only a superuser can do.
+  await asSuper();
+  await db.exec('alter table affiliates disable trigger affiliates_not_earning_trg');
+  await db.query(`update affiliates set not_earning_since = '2026-11-03T00:00:00Z' where id = $1`, [pia]);
+  await db.exec('alter table affiliates enable trigger affiliates_not_earning_trg');
+  await orderA('1212', '2026-11-04', 'PIA', 70);   // during the pause
+  await settle();
+  assert.equal(await ledgerSum('1211') + await ledgerSum('1212'), 0, 'paused: nothing new');
+  await as(U.mgrA, A);
+  await db.query(`update affiliates set status = 'active' where id = $1`, [pia]);
+  row = await one(`select not_earning_since, not_earning_ranges @> '2026-11-04T18:00:00Z'::timestamptz as covers from affiliates where id = $1`, [pia]);
+  assert.ok(row.not_earning_since === null && row.covers === true, 'the finished pause is kept');
+  const r = await settle();
+  assert.equal(await ledgerSum('1211'), 500, 'what they earned before the pause is still theirs');
+  assert.equal(await ledgerSum('1212'), 0, 'an order from the pause is not paid after it');
+  assert.ok(r.skipped_paused_window >= 1, 'and the run says why');
+  // A second pause is a second stretch, not a replacement for the first.
+  await db.query(`update affiliates set status = 'terminated' where id = $1`, [pia]);
+  await db.query(`update affiliates set status = 'paused' where id = $1`, [pia]);
+  await db.query(`update affiliates set status = 'active' where id = $1`, [pia]);
+  row = await one(`select not_earning_ranges @> '2026-11-04T18:00:00Z'::timestamptz as covers, not_earning_since from affiliates where id = $1`, [pia]);
+  assert.ok(row.covers === true && row.not_earning_since === null);
+});
+
+await check('AF5 a refund is taken from the rep who was credited, not the rep the order moved to', async () => {
+  const ona = await newActive('Ona', 'MOVED');
+  await orderA('1221', '2026-11-02', 'MOVED', 40);
+  await orderA('1222', '2026-11-02', 'MOVED', 80);
+  await settle();
+  assert.equal(await ledgerSum('1221') + await ledgerSum('1222'), 1200);
+  // The code is re-issued to somebody else, and the orders follow it.
+  await as(U.mgrA, A);
+  await db.query(`update affiliate_codes set status = 'retired' where code = 'MOVED' and company_entity_id = $1`, [A]);
+  const zed = await newActive('Zed', 'MOVED');
+  await settle();
+  const moved = await all(`select affiliate_id from affiliate_attributions where order_id in ('1221','1222')`);
+  assert.ok(moved.every((m) => m.affiliate_id === zed), 'both attributions now name the new rep');
+  const by = async (aff, order) => Number((await one(`select coalesce(sum(amount_cents),0) as s from affiliate_commission_ledger
+    where affiliate_id = $1 and order_id = $2`, [aff, order])).s);
+  assert.equal(await by(zed, '1221') + await by(zed, '1222'), 0, 'moving an order moves no money');
+  // The nightly re-read of older orders.
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = 80 where order_id = '1222'`);
+  await as(null);
+  await db.query('select public.affiliate_refresh_credited_orders($1)', [progA]);
+  assert.deepEqual([await by(ona, '1222'), await by(zed, '1222')], [0, 0], 'Ona was credited, so Ona gives it back');
+  // And the ordinary accrual.
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = 40 where order_id = '1221'`);
+  await settle();
+  assert.deepEqual([await by(ona, '1221'), await by(zed, '1221')], [0, 0]);
+  assert.equal((await one(`select count(*)::int as n from affiliate_commission_ledger where affiliate_id = $1`, [zed])).n, 0,
+    'the new rep has no entry at all for orders they never earned on');
+});
+
 // ── P: pay on links (20261204040000) ──────────────────────────────────────
 // An order with NO affiliate code on it, whose Shopify journey carries a
 // visit whose utm_campaign names a rep. Its own program, its own store and
@@ -3978,7 +4153,7 @@ await check('N1 verify_v2_schema.sql reads ok for order codes and Affiliate Stud
   await asSuper();
   const verify = await readVerify();
   for (const name of ['Shopify order discount codes', 'Affiliate Studio', 'Affiliate rep photo and outreach message',
-    'Affiliate PayPal payouts', 'Affiliate launch claims', 'Affiliate auto-share launches', 'Affiliate product seeding', 'Affiliate add to program', 'Affiliate agreement file', 'Affiliate portal links', 'Affiliate payout refund recheck', 'Affiliate refunds any age', 'Affiliate codes end in Shopify', 'Affiliate portal order state', 'Affiliate finance reads', 'Affiliate program scope', 'Affiliate one person', 'Affiliate outreach closes on joining', 'Affiliate rep import', 'Affiliate link credit']) {
+    'Affiliate PayPal payouts', 'Affiliate launch claims', 'Affiliate auto-share launches', 'Affiliate product seeding', 'Affiliate add to program', 'Affiliate agreement file', 'Affiliate portal links', 'Affiliate payout refund recheck', 'Affiliate refunds any age', 'Affiliate codes end in Shopify', 'Affiliate portal order state', 'Affiliate finance reads', 'Affiliate program scope', 'Affiliate one person', 'Affiliate outreach closes on joining', 'Affiliate rep import', 'Affiliate link credit', 'Affiliate audit fixes']) {
     const start = verify.indexOf(`select '${name}' as check_name`);
     assert.ok(start > 0, `the ${name} check exists`);
     const end = verify.indexOf(';', verify.indexOf('end as status', start));

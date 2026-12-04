@@ -20213,6 +20213,15 @@ $c$select (select count(*) from v_po_header_summary
 -- reservation and ad_sync_leases).
 \i migrations/20261204143000_bootstrap_progress_and_any_provider_dispatch.sql
 
+-- 20261204090000: the 2026-12-04 affiliate money audit. An automatic payout
+-- can be recorded as paid; auto-pay settings are held to the money gate; an
+-- order keeps the rate and the rep it was credited at; and orders placed
+-- while a rep was paused stay unpaid after a resume. REQUIRES 20261203080000
+-- (auto-pay) and 20261119040000 (refunds of any age). Re-states
+-- affiliate_accrue_commissions; PATCHES affiliate_refresh_credited_orders in
+-- place, so it composes with 20261204040000 in either order.
+\i migrations/20261204090000_affiliate_audit_fixes.sql
+
 -- 20261204170000: pay on links, made affordable. The link pass is driven from
 -- a partial index over the journeys that carry an affiliate touch instead of
 -- from every order in the window, and it now fails soft so a break there never

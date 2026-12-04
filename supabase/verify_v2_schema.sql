@@ -12478,6 +12478,50 @@ select 'Affiliate code stores' as check_name,
     else 'ok'
   end as status;
 
+-- 20261204090000: the 2026-12-04 affiliate money audit. Each predicate is one
+-- of its fixes; without it the gap is open again.
+select 'Affiliate audit fixes' as check_name,
+  case
+    when to_regprocedure('public.affiliate_programs_autopay_guard()') is null
+      or (select count(*) from pg_attribute
+           where attrelid = to_regclass('public.affiliates')
+             and attname in ('not_earning_since', 'not_earning_ranges') and not attisdropped) <> 2
+      or not exists (select 1 from pg_attribute
+           where attrelid = to_regclass('public.affiliate_payouts')
+             and attname = 'paid_notice_tried_at' and not attisdropped)
+      then 'MISSING — run 20261204090000_affiliate_audit_fixes.sql'
+    when position('approved_automatically' in coalesce((select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = to_regclass('public.affiliate_payouts')
+             and conname = 'affiliate_payouts_paid_has_evidence'), '')) = 0
+      then 'BROKEN — a payout the Friday run approved cannot be recorded as paid, so a payment PayPal confirmed stays "approved"'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'affiliate_programs_autopay_guard_trg'
+                        and tgrelid = to_regclass('public.affiliate_programs') and tgenabled <> 'D')
+      then 'CRITICAL: any program manager can switch automatic payouts on or raise their ceiling'
+    when position('can_approve_affiliate_commissions' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_programs_autopay_guard()')), '')) = 0
+      then 'CRITICAL: the auto-pay guard does not ask the money gate'
+    when not exists (select 1 from pg_trigger
+                      where tgname = 'affiliates_not_earning_trg'
+                        and tgrelid = to_regclass('public.affiliates') and tgenabled <> 'D')
+      then 'BROKEN — nothing records when a rep is paused, so orders placed during a pause are paid once they are resumed'
+    when position('not_earning_ranges' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_accrue_commissions(uuid, date, date, uuid)')), '')) = 0
+      then 'BROKEN — accrual ignores the pause window, so orders placed during a pause are paid once the rep is resumed'
+    when position('v_first.rate_value' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_accrue_commissions(uuid, date, date, uuid)')), '')) = 0
+      then 'BROKEN — accrual re-prices orders already credited whenever a rate is edited'
+    when position('v_first.affiliate_id' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_accrue_commissions(uuid, date, date, uuid)')), '')) = 0
+      or position('v_rate.affiliate_id' in coalesce(pg_get_functiondef(
+           to_regprocedure('public.affiliate_refresh_credited_orders(uuid)')), '')) = 0
+      then 'BROKEN — a refund on an order whose attribution moved is charged to a rep who never earned on it'
+    when has_function_privilege('authenticated', 'public.affiliate_refresh_credited_orders(uuid)', 'execute')
+      or has_function_privilege('anon', 'public.affiliate_accrue_commissions(uuid, date, date, uuid)', 'execute')
+      then 'CRITICAL: a commission function is callable by a role it was never meant for'
+    else 'ok'
+  end as status;
+
 -- Pay on links (20261204040000). An affiliate is credited for an order their
 -- LINK drove with no code on it, when the program turns it on. The risks this
 -- check exists for: the setting missing while the resolver reads it (every

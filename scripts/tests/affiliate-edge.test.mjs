@@ -86,11 +86,22 @@ async function load(fn, file) {
     anyprogram: ['affiliate-invite', "      if (!programId) return true;", '      return true;\n      // eslint-disable-next-line no-unreachable\n      if (!programId) return true;'],
     scopefailopen: ['affiliate-invite', "      if (error) return error.code === '42883' || /could not find the function|does not exist/i.test(String(error.message || ''));", '      if (error) return true;'],
     prospectmail: ['affiliate-invite', "        if (!INVITE_SOURCES.has(p.source)) {", "        if (false) {"],
-    paidtwice: ['affiliate-invite', "            if (!Array.isArray(claim) || !claim.length) return reply({ email: 'already_sent', reason: null });", ''],
-    paidnoretry: ['affiliate-invite', "              .update(done ? { paid_notice_done_at: new Date().toISOString() } : { paid_notice_claimed_at: null })", "              .update(done ? { paid_notice_done_at: new Date().toISOString() } : { paid_notice_done_at: new Date().toISOString() })"],
-    paidretryall: ['affiliate-invite', "            const done = mail.status === 'sent' || DELIBERATE_SKIPS.has(mail.reason);", "            const done = mail.status === 'sent';"],
-    paidstuck: ['affiliate-invite', "              .or(`paid_notice_claimed_at.is.null,paid_notice_claimed_at.lt.${stale}`)", "              .is('paid_notice_claimed_at', null)"],
-    paidlogignored: ['affiliate-invite', "            if (Array.isArray(prior) && prior.length) {", "            if (false) {"],
+    paidtwice: ['affiliate-invite', "      if (!Array.isArray(claim) || !claim.length) return { email: 'already_sent', reason: null };", ''],
+    paidnoretry: ['affiliate-invite', "        .update(done ? { paid_notice_done_at: new Date().toISOString() } : { paid_notice_claimed_at: null })", "        .update(done ? { paid_notice_done_at: new Date().toISOString() } : { paid_notice_done_at: new Date().toISOString() })"],
+    paidretryall: ['affiliate-invite', "      const done = mail.status === 'sent' || DELIBERATE_SKIPS.has(mail.reason);", "      const done = mail.status === 'sent';"],
+    paidstuck: ['affiliate-invite', "        .or(`paid_notice_claimed_at.is.null,paid_notice_claimed_at.lt.${stale}`)", "        .is('paid_notice_claimed_at', null)"],
+    // The nightly "you were paid" sweep (audit 2026-12-04): never run, so an
+    // automatic payout tells nobody until someone opens Studio; mailing a
+    // payout of any age; and mailing an affiliate who has been ended.
+    nopaidsweep: ['affiliate-invite', "          try { paid = await deliverPaidNotices(); } catch (e) { console.error('[affiliate-invite] paid notices', e?.message); }\n", ''],
+    paidsweepold: ['affiliate-invite', ".eq('status', 'marked_paid').is('paid_notice_done_at', null).gt('marked_paid_at', since)", ".eq('status', 'marked_paid').is('paid_notice_done_at', null)"],
+    paidsweepended: ['affiliate-invite', "        if (!a || !['active', 'paused'].includes(a.status)) {\n          await service.from('affiliate_payouts')", "        if (!a) {\n          await service.from('affiliate_payouts')"],
+    // Review of #1509: the sweep reads the same oldest fifty every night, so
+    // fifty emails that keep failing starve the fifty-first until it is too
+    // old to send; and the place in line is never written.
+    paidsweepsameorder: ['affiliate-invite', "      .order('paid_notice_tried_at', { ascending: true, nullsFirst: true })\n", ''],
+    paidsweepnostamp: ['affiliate-invite', "    if (ids.length) {\n      const { error: triedErr }", "    if (false) {\n      const { error: triedErr }"],
+    paidlogignored: ['affiliate-invite', "      if (Array.isArray(prior) && prior.length) {", "      if (false) {"],
     invitekind: ['affiliate-invite', "          kind: 'signup_invite', to: email,", "          kind: 'portal_link', to: email,"],
     nocodelink: ['affiliate-portal', "return `${store}/discount/${encodeURIComponent(code)}?redirect=${encodeURIComponent(`${p}?${q}${h}`)}`;", "return `${store}${p}?${q}`;", 'affiliate-mail.mjs'],
     linkquery: ['affiliate-portal', "  return affiliateLink(store, code, u.pathname || '/', u.search, u.hash);", "  return affiliateLink(store, code, u.pathname || '/');", 'affiliate-mail.mjs'],
@@ -134,7 +145,7 @@ async function load(fn, file) {
   await writeFile(path, code.split(m[1]).join(m[2]));
   return import(pathToFileURL(join(tmp, file)).href);
 }
-if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const { createPortalHandler, affiliateLink, PLATFORM_TERMS_VERSION } = await load('affiliate-portal', 'handler.mjs');
 const { createInviteHandler } = await load('affiliate-invite', 'handler.mjs');
@@ -169,7 +180,7 @@ function fakeService({ rpc = {}, tables = {} } = {}) {
       const filters = {};
       let op = 'select'; let payload = null;
       const b = {
-        select() { return b; }, limit() { return b; }, is(k, v) { filters[k] = { is: v }; return b; }, or(x) { filters.__or = x; return b; }, eq(k, v) { filters[k] = v; return b; }, ilike(k, v) { filters[k] = { ilike: v }; return b; }, in() { return b; },
+        select() { return b; }, limit(n) { filters.__limit = n; return b; }, order(k, o) { (filters.__order ||= []).push([k, o || {}]); return b; }, gt(k, v) { filters[`${k}__gt`] = v; return b; }, is(k, v) { filters[k] = { is: v }; return b; }, or(x) { filters.__or = x; return b; }, eq(k, v) { filters[k] = v; return b; }, ilike(k, v) { filters[k] = { ilike: v }; return b; }, in(k, v) { filters[`${k}__in`] = v; return b; },
         insert(p) { op = 'insert'; payload = p; return b; }, upsert(p) { op = 'upsert'; payload = p; return b; }, update(p) { op = 'update'; payload = p; return b; },
         maybeSingle() { return b; }, single() { return b; },
         then(res) {
@@ -1057,6 +1068,132 @@ await test('invite: a paid payout is announced once, even when two ask at the sa
   const lmail = fakeResend();
   assert.equal((await ask(l.svc, lmail)).email, 'already_sent');
   assert.equal(lmail.sent.length, 0, 'the log says it went; nothing is sent again');
+});
+
+await test('nightly: fifty paid emails that keep failing do not stand in front of the fifty-first', async () => {
+  const NOW = new Date('2026-12-05T14:00:00Z');
+  const idOf = (i) => `3f000000-0000-4000-8000-${String(700000000000 + i)}`;
+  // Sixty owed, oldest first. The provider refuses the oldest fifty, always.
+  const payouts = Array.from({ length: 60 }, (_, i) => ({ id: idOf(i), company_entity_id: CO, affiliate_id: AFF, status: 'marked_paid', amount_cents: 4200, currency: 'USD',
+    marked_paid_at: new Date(Date.parse('2026-12-01T00:00:00Z') + i * 60000).toISOString(), external_reference: `ITEM-${i}` }));
+  const st = Object.fromEntries(payouts.map((x) => [x.id, { claimed: null, done: null, tried: null }]));
+  const svc = fakeService({ rpc: { affiliate_outreach_can_contact: { data: true, error: null }, affiliate_claim_code_notices: { data: [], error: null } }, tables: {
+    affiliates: { id: AFF, program_id: PROG, display_name: 'Pat', contact_email: 'pat@onfile.invalid', status: 'active' },
+    entities: { title: 'Brand A' },
+    affiliate_notifications: ({ op }) => (op === 'select' ? [] : null),
+    affiliate_commission_ledger: [],
+    affiliate_payouts: ({ op, filters, payload }) => {
+      if (op === 'select') {
+        // Filtered, ordered and cut as PostgREST would.
+        const rows = payouts.filter((x) => x.status === filters.status && st[x.id].done === null
+          && (!filters.marked_paid_at__gt || x.marked_paid_at > filters.marked_paid_at__gt));
+        const key = (x, k) => (k === 'paid_notice_tried_at' ? st[x.id].tried : x[k]);
+        rows.sort((a, b) => {
+          for (const [k, o] of filters.__order || []) {
+            const [va, vb] = [key(a, k), key(b, k)];
+            if (va === vb) continue;
+            if (va === null) return o.nullsFirst ? -1 : 1;
+            if (vb === null) return o.nullsFirst ? 1 : -1;
+            return (va < vb ? -1 : 1) * (o.ascending === false ? -1 : 1);
+          }
+          return 0;
+        });
+        return rows.slice(0, filters.__limit ?? rows.length);
+      }
+      if (filters.id__in) { for (const id of filters.id__in) st[id].tried = payload.paid_notice_tried_at; return null; }
+      const s1 = st[filters.id];
+      if (filters.__or) {
+        if (!s1 || s1.done !== null || s1.claimed !== null) return [];
+        s1.claimed = payload.paid_notice_claimed_at; return [{ id: filters.id }];
+      }
+      if ('paid_notice_done_at' in payload) s1.done = payload.paid_notice_done_at;
+      if ('paid_notice_claimed_at' in payload) s1.claimed = payload.paid_notice_claimed_at;
+      return null;
+    },
+  } });
+  const stuck = new Set(payouts.slice(0, 50).map((x) => `silo-payout-paid-${x.id}`));
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    const key = init.headers?.['Idempotency-Key'];
+    if (stuck.has(key)) return new Response(JSON.stringify({ message: 'down' }), { status: 500 });
+    sent.push(key);
+    return new Response(JSON.stringify({ id: 'msg_1' }), { status: 200 });
+  };
+  let clock = NOW;
+  const h = createInviteHandler({ service: svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl, now: () => clock });
+  // Night one: the oldest fifty, none of which can be sent.
+  let out = await (await h(post({ action: 'deliver_code_notices' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.equal(out.paid.length, 50);
+  assert.equal(sent.length, 0);
+  assert.ok(payouts.slice(0, 50).every((x) => st[x.id].done === null && st[x.id].claimed === null), 'a failed send stays owed and unclaimed');
+  // Night two: the ten never looked at come first, and are sent.
+  clock = new Date(NOW.getTime() + 86400000);
+  out = await (await h(post({ action: 'deliver_code_notices' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.deepEqual(sent.slice().sort(), payouts.slice(50).map((x) => `silo-payout-paid-${x.id}`).sort(), 'payouts 51 to 60 are announced, once each');
+  assert.ok(payouts.slice(50).every((x) => st[x.id].done), 'and settled');
+  // Night three: only the stuck ones are left, still retried, nothing resent.
+  clock = new Date(NOW.getTime() + 2 * 86400000);
+  out = await (await h(post({ action: 'deliver_code_notices' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.equal(out.paid.length, 50);
+  assert.equal(sent.length, 10);
+});
+
+await test('nightly: a paid payout nobody announced is emailed by the service run, once, and only a recent one to a current affiliate', async () => {
+  const NOW = new Date('2026-12-05T14:00:00Z');
+  const AFF_ENDED = '3f000000-0000-4000-8000-0000000000e1';
+  const mkWorld = (payouts) => {
+    const st = Object.fromEntries(payouts.map((x) => [x.id, { claimed: null, done: null }]));
+    const svc = fakeService({ rpc: { affiliate_outreach_can_contact: { data: true, error: null }, affiliate_claim_code_notices: { data: [], error: null } }, tables: {
+      affiliates: ({ filters }) => (filters.id === AFF_ENDED
+        ? { id: AFF_ENDED, program_id: PROG, display_name: 'Gone', contact_email: 'gone@onfile.invalid', status: 'terminated' }
+        : { id: AFF, program_id: PROG, display_name: 'Pat', contact_email: 'pat@onfile.invalid', status: 'active' }),
+      entities: { title: 'Brand A' },
+      affiliate_notifications: ({ op }) => (op === 'select' ? [] : null),
+      affiliate_commission_ledger: [],
+      affiliate_payouts: ({ op, filters, payload }) => {
+        if (op === 'select') {
+          // The sweep's own read, filtered as PostgREST would.
+          return payouts.filter((x) => x.status === filters.status && st[x.id].done === null
+            && (!filters.marked_paid_at__gt || x.marked_paid_at > filters.marked_paid_at__gt));
+        }
+        const s1 = st[filters.id];
+        if (filters.__or) {
+          if (!s1 || s1.done !== null || s1.claimed !== null) return [];
+          s1.claimed = payload.paid_notice_claimed_at; return [{ id: filters.id }];
+        }
+        if ('paid_notice_done_at' in payload) s1.done = payload.paid_notice_done_at;
+        if ('paid_notice_claimed_at' in payload) s1.claimed = payload.paid_notice_claimed_at;
+        return null;
+      },
+    } });
+    return { svc, st };
+  };
+  const po = (id, over = {}) => ({ id, company_entity_id: CO, affiliate_id: AFF, status: 'marked_paid', amount_cents: 4200, currency: 'USD',
+    marked_paid_at: '2026-12-04T20:00:00Z', external_reference: 'ITEM-1', ...over });
+  const RECENT = '3f000000-0000-4000-8000-0000000000a1';
+  const OLD = '3f000000-0000-4000-8000-0000000000a2';
+  const ENDED = '3f000000-0000-4000-8000-0000000000a3';
+  const w = mkWorld([po(RECENT), po(OLD, { marked_paid_at: '2026-11-01T20:00:00Z' }), po(ENDED, { affiliate_id: AFF_ENDED })]);
+  const mail = fakeResend();
+  const h = createInviteHandler({ service: w.svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl: mail.fetchImpl, now: () => NOW });
+  let out = await (await h(post({ action: 'deliver_code_notices' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.deepEqual(out.paid.map((x) => [x.payout_id, x.email]), [[RECENT, 'sent'], [ENDED, 'skipped']], 'the recent one is sent; the ended affiliate is skipped; the old one is never read');
+  assert.equal(mail.sent.length, 1, 'one email');
+  assert.match(mail.sent[0].body.html, /You were paid \$42\.00/);
+  assert.deepEqual(mail.sent[0].body.to, ['pat@onfile.invalid']);
+  assert.equal(mail.sent[0].headers?.['Idempotency-Key'], `silo-payout-paid-${RECENT}`);
+  assert.ok(w.st[RECENT].done && w.st[ENDED].done, 'both are settled, so neither is read again');
+  assert.equal(w.st[OLD].done, null, 'a payout older than the window is left exactly as it is');
+  // The next night: nothing is owed, nothing is sent.
+  out = await (await h(post({ action: 'deliver_code_notices' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.deepEqual(out.paid, []);
+  assert.equal(mail.sent.length, 1);
+  // One code by id (no service key) never runs the sweep.
+  const w2 = mkWorld([po(RECENT)]);
+  const h2 = createInviteHandler({ service: w2.svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl: mail.fetchImpl, now: () => NOW });
+  out = await (await h2(post({ action: 'deliver_code_notices', code_id: '3f000000-0000-4000-8000-0000000000c1' }, { Authorization: 'Bearer anon.key' }))).json();
+  assert.equal(out.paid, null, 'a stranger cannot make the paid emails go out');
+  assert.equal(w2.st[RECENT].done, null);
 });
 
 await test('invite: the codes email shows the code and buttons that apply it, on the store the brand named', async () => {
