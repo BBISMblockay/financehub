@@ -112,7 +112,7 @@ const CONFIG = `window.__SILO_CONFIG__ = {
       const page = await open('/pages/login.html?next=' + encodeURIComponent(NEXT));
       await page.fill('#name3', 'Erik');
       await page.fill('#email3', 'Erik@MiseFootwear.com');
-      await page.fill('#password3', 'secret123');
+      await page.fill('#password3', 'a-long-enough-passphrase');
       await page.click('#btnSignup');
       await page.waitForTimeout(250);
       const saved = JSON.parse((await stored(page)) || 'null');
