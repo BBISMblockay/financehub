@@ -25,7 +25,17 @@
    the least of the three: it carries a vendor, an amount and a line of meta.
    So the queue gives width back to the request, and the fields drop to ONE
    column until there is room for two. Nothing moves panes or markup. */
-.rm-review-page .rm-review-layout { display:grid; grid-template-columns:minmax(230px,.7fr) minmax(360px,1.15fr) minmax(380px,1.35fr); gap:12px; align-items:start; }
+.rm-review-page .rm-review-layout { display:grid; grid-template-columns:minmax(230px,.7fr) minmax(0,2.5fr); gap:12px; align-items:start; }
+/* The queue, then ONE request: the document beside its fields, under a single
+   frame, which is the shape Blake signed off. The document leads because
+   checking it against the figure is the job. */
+.rm-review-page .rm-request-pane { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); min-width:0; align-items:stretch;
+  border:1px solid var(--bcn-border-strong); border-radius:var(--bcn-radius); background:var(--bcn-surface); overflow:hidden; }
+.rm-review-page .rm-request-pane:not(:has(#workbenchDrawer:not([hidden]))) { display:none; }
+.rm-review-page .rm-request-pane > #documentPane { order:-1; border:0; border-right:1px solid var(--bcn-border); border-radius:0; }
+.rm-review-page .rm-request-pane > #workbenchDrawer { border:0; border-radius:0; }
+.rm-review-page .rm-review-empty { grid-column:2; }
+/* 391px of field beats two columns of 156px, which is what 348px was giving. */
 .rm-review-page .drawer .field-grid { grid-template-columns:minmax(0,1fr); }
 @media (min-width:1700px) { .rm-review-page .drawer .field-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .rm-review-page .rm-review-layout > * { min-width:0; }
@@ -112,7 +122,9 @@
 .rm-review-page button:focus-visible, .rm-review-page input:focus-visible, .rm-review-page summary:focus-visible { outline:2px solid var(--bcn-accent); outline-offset:2px; }
 @media (min-width:901px) and (max-width:1250px) {
   .rm-review-page .rm-review-layout { grid-template-columns:minmax(240px,.8fr) minmax(330px,1.2fr); }
-  .rm-review-page .rm-document-pane { grid-column:2; max-height:none; }
+  /* Not enough width for the document beside the fields: it goes back under them. */
+  .rm-review-page .rm-request-pane { grid-template-columns:minmax(0,1fr); }
+  .rm-review-page .rm-request-pane > #documentPane { order:0; border-right:0; border-top:1px solid var(--bcn-border); max-height:none; }
   .rm-review-page .rm-queue-pane { grid-row:1 / span 2; }
   .rm-review-page .rm-review-empty { grid-column:2; }
 }
@@ -120,6 +132,9 @@
   .rm-review-page .pr-page--workbench { padding:10px; }
   .rm-review-page .rm-review-layout { display:flex; flex-direction:column; }
   .rm-review-page .rm-review-layout > * { width:100%; }
+  .rm-review-page .rm-request-pane { display:block; border:0; background:transparent; overflow:visible; }
+  .rm-review-page .rm-request-pane > #documentPane { border:1px solid var(--bcn-border); border-radius:var(--bcn-radius); margin-top:12px; }
+  .rm-review-page .rm-request-pane > #workbenchDrawer { border:1px solid var(--bcn-border); border-radius:var(--bcn-radius); }
   .rm-review-page .rm-queue-pane .rm-table-scroll { min-height:0; max-height:340px; }
   .rm-review-page #workbenchDrawer { height:auto; min-height:0; max-height:none; }
   .rm-review-page #workbenchDrawer .drawer-body { overflow:visible; }

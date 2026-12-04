@@ -216,7 +216,10 @@
           </section>
 
           <div id="reviewEmpty" class="card rm-review-empty"><h2>Select a request</h2></div>
-          <!-- The existing editor and documents live here; no second write path. -->
+          <!-- The existing editor and documents live here; no second write path.
+               They share one wrapper so the document sits beside the fields as
+               one request rather than two panels that happen to be adjacent. -->
+          <div class="rm-request-pane">
             <aside id="workbenchDrawer" class="drawer rm-drawer" aria-hidden="true" hidden aria-label="Request details">
     <div class="drawer-head">
       <div class="drawer-head-toolbar">
@@ -487,6 +490,7 @@
           </div>
                   </details>
         </aside>
+          </div>
           <div id="recentRequests" hidden></div>
         </div>
       </div>
