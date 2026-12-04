@@ -2635,7 +2635,7 @@ const hasSeeding = () => S.programs.some((x) => Object.prototype.hasOwnProperty.
 // The agreement PDF exists once 20261119010000 is applied.
 const hasTermsFile = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'terms_file_path'));
 const hasContentBonus = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'content_bonus_cents'));
-// Pay on links exists once 20261204030000 is applied.
+// Pay on links exists once 20261204040000 is applied.
 const hasLinkCredit = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'credit_link_visits'));
 // Twenty store chips printed in full to set one answer was most of Setup's
 // weight (audit finding 11, 2026-11-25). The chosen stores are always on the
@@ -4642,7 +4642,7 @@ async function orderLookup(q) {
 }
 
 // What stands in for the code on an order no code was used on: the campaign
-// the rep's link carried (20261204030000).
+// the rep's link carried (20261204040000).
 const linkCell = (r) => esc(r.matched_code
   || (r.credit_source === 'link_visit' ? `link · ${r.matched_utm_campaign || ''}` : '—'));
 

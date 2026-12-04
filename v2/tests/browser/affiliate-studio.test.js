@@ -434,7 +434,7 @@ const MUTATIONS = {
   showempty: ['/affiliates/studio.js', "const card = (title, body, meta = '', extraClass = '', icon = '') => (EMPTY_ONLY.test(body) ? ''", "const card = (title, body, meta = '', extraClass = '', icon = '') => (false ? ''"],
   moneyplain: ['/affiliates/studio.js', "  moneyTop(),\n  // A payment that needs chasing", "  // A payment that needs chasing"],
   moneyacct: ['/affiliates/studio.js', "    return `<span class=\"af-acct\" id=\"payAcct\">", "    return `<span class=\"af-ppc\" id=\"payAcctGone\">"],
-  // Pay on links (20261204030000): the setting has to leave the form, or a
+  // Pay on links (20261204040000): the setting has to leave the form, or a
   // brand turns it on and nothing is saved.
   linkuisave: ['/affiliates/studio-core.js', '  if (f.credit_link_visits !== undefined) {', '  if (false) {'],
   // And it must stay hidden until the program rows carry the column, or a
@@ -3005,7 +3005,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       && await payByHand.evaluate(() => document.querySelector('#rowAutoPay [data-act="auto-pay"]')?.disabled === true));
     await payByHand.close();
 
-    // Pay on links (20261204030000). Shown once the program rows carry the
+    // Pay on links (20261204040000). Shown once the program rows carry the
     // column, so a workspace whose database is behind sees nothing; the
     // switch, the window and the two-rep rule save together.
     const linkTables = { ...qTables,

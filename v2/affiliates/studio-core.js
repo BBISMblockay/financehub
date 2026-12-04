@@ -54,7 +54,7 @@ export const BASIS_LABELS = {
   currency_mismatch: { label: 'Not credited: order in another currency', earns: false },
   refunds_not_measured: { label: 'Held: refunds not measured yet', earns: false },
   order_cancelled: { label: 'Not credited: order cancelled', earns: false },
-  // Pay on links (20261204030000): no code was used, and the journey named
+  // Pay on links (20261204040000): no code was used, and the journey named
   // the rep anyway.
   affiliate_link_visit: { label: 'Earns: credited by link', earns: true },
   ambiguous_multiple_affiliate_links: { label: 'Not credited: two affiliates’ links', earns: false },
@@ -177,7 +177,7 @@ export function validateProgram(f) {
   if (f.payout_method !== undefined) {
     row.payout_method = f.payout_method === 'paypal_payouts' ? 'paypal_payouts' : 'manual';
   }
-  // Pay on links (20261204030000). Only sent when the form carries it, so a
+  // Pay on links (20261204040000). Only sent when the form carries it, so a
   // caller that does not know the field cannot turn a program's link credit
   // off, and a database without the columns still saves.
   if (f.credit_link_visits !== undefined) {
@@ -601,7 +601,7 @@ export const sourceLabel = (s) => SOURCE_LABELS[s] || s || '';
 //   * a missing number is unknown, not zero -- which is why a window with no
 //     rows returns zero orders rather than a made-up total.
 // A link-credited order is a sale the same way a coded one is: the resolver
-// paid it, so Overview counts it (20261204030000).
+// paid it, so Overview counts it (20261204040000).
 export const OV_EARNING_BASES = ['single_affiliate_code', 'first_affiliate_code', 'affiliate_link_visit'];
 const EARNING = new Set(OV_EARNING_BASES);
 const CUR = (c) => String(c || 'USD').toUpperCase();

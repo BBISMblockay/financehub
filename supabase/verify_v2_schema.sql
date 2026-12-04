@@ -12444,7 +12444,7 @@ select 'Affiliate code stores' as check_name,
     else 'ok'
   end as status;
 
--- Pay on links (20261204030000). An affiliate is credited for an order their
+-- Pay on links (20261204040000). An affiliate is credited for an order their
 -- LINK drove with no code on it, when the program turns it on. The risks this
 -- check exists for: the setting missing while the resolver reads it (every
 -- program would resolve as off, silently), the link pass able to overwrite a
@@ -12456,11 +12456,11 @@ select 'Affiliate link credit' as check_name,
     when not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'affiliate_programs'
                         and column_name = 'credit_link_visits')
-      then 'MISSING — run 20261204030000_affiliate_link_credit.sql'
+      then 'MISSING — run 20261204040000_affiliate_link_credit.sql'
     when not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'affiliate_attributions'
                         and column_name = 'credit_source')
-      then 'MISSING — run 20261204030000_affiliate_link_credit.sql (credit_source)'
+      then 'MISSING — run 20261204040000_affiliate_link_credit.sql (credit_source)'
     when (select count(*) from pg_constraint
            where conrelid = 'public.affiliate_attributions'::regclass
              and conname = 'affiliate_attributions_basis_check'

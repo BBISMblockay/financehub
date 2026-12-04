@@ -246,7 +246,7 @@ create table shopify_connections (
 );
 alter table shopify_connections enable row level security;
 -- The attribution evidence the Attribution module collects (20261007014722),
--- only the columns the link-credit pass reads (20261204030000). The journey
+-- only the columns the link-credit pass reads (20261204040000). The journey
 -- itself is Shopify's, stored verbatim.
 create table shopify_attribution_orders (
   company_entity_id uuid not null, connection_id uuid not null,
@@ -372,10 +372,10 @@ const files = {
   loop: '20261110180000_affiliate_loop.sql',
   progstores: '20261117030000_affiliate_program_stores.sql',
   refundnotice: '20261117040000_affiliate_store_refunds_paid_notice.sql',
-  // Pay on links (20261204030000): the fifth and LAST definition of
+  // Pay on links (20261204040000): the fifth and LAST definition of
   // affiliate_resolve_attributions, so it goes last in EXEC_ORDER below and
   // every mutation of the resolver body has to reach it.
-  linkcredit: '20261204030000_affiliate_link_credit.sql',
+  linkcredit: '20261204040000_affiliate_link_credit.sql',
 };
 const sql = {};
 for (const [k, f] of Object.entries(files)) {
@@ -817,7 +817,7 @@ switch (MUT) {
     // text matched nothing and this tested NOTHING until 2026-12-03.
     mutate('paypal', 'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid, text) to service_role;',
       'grant execute on function public.affiliate_payout_send_claim(uuid, uuid, text, uuid, text) to service_role, authenticated;'); break;
-  // ── 20261204030000: pay on links ───────────────────────────────────────
+  // ── 20261204040000: pay on links ───────────────────────────────────────
   // The setting is the whole point: credit nobody asked for is money out the
   // door for every other company on the platform.
   case 'linkalways':
@@ -3631,7 +3631,7 @@ await check('S4 an imported code earns from the INSTANT of the import, not from 
   await db.query(`delete from affiliates where id = $1`, [aff]);
 });
 
-// ── P: pay on links (20261204030000) ──────────────────────────────────────
+// ── P: pay on links (20261204040000) ──────────────────────────────────────
 // An order with NO affiliate code on it, whose Shopify journey carries a
 // visit whose utm_campaign names a rep. Its own program, its own store and
 // its own orders, so nothing above is disturbed.
