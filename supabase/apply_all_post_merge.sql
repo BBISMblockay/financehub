@@ -20245,4 +20245,9 @@ $c$select (select count(*) from v_po_header_summary
 \i migrations/20261204214500_silo_daily_sales_rollups.sql
 \i migrations/20261204215000_silo_reports_on_daily_rollups.sql
 
+-- 20261204220000: the guided-setup stamp (20261204013000) is a SECURITY
+-- DEFINER trigger function that kept the default EXECUTE grant to anon and
+-- authenticated. Revoked; the trigger fires regardless.
+\i migrations/20261204220000_onboarding_chat_stamp_not_callable.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

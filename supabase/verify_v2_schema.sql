@@ -12206,6 +12206,9 @@ select 'Guided setup for new workspaces' as check_name,
                   where has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'select')
                      or has_table_privilege(r.role, 'public.onboarding_chat_defaults', 'update'))
       then 'BROKEN - a browser role can read or write the guided-setup default'
+    when has_function_privilege('anon', 'public.onboarding_chat_for_new_company()', 'execute')
+      or has_function_privilege('authenticated', 'public.onboarding_chat_for_new_company()', 'execute')
+      then 'CRITICAL: the SECURITY DEFINER stamp is executable by a browser role - run 20261204220000_onboarding_chat_stamp_not_callable.sql'
  else 'ok' end as status;
 
 -- Importing reps a brand already runs, with the codes those reps already use
