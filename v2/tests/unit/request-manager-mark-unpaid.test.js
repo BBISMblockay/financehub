@@ -105,8 +105,8 @@ r.test('the write clears completion and the paid notification stamps', () => {
     'a cleared stamp is what lets the real payment notify the requester again');
   r.has(src, 'paid_notification_sent_by: null');
   r.has(src, 'workflow_status: priorStatus');
-  r.has(src, 'updatePaymentRequestOrThrow(row.id, payload)',
-    'the same RLS-gated write path as mark paid');
+  r.has(src, 'updatePaymentRequestOrThrow(row.id, payload, { expect: { workflow_status: "paid" } })',
+    'the same RLS-gated write path as mark paid, and only while still paid');
   r.has(src, 'window.confirm(', 'reverting a payment must be confirmed');
   r.has(src, 'activityType: "status_changed"');
   r.has(src, 'activityType: "completed_changed"');
@@ -124,5 +124,56 @@ r.test('the drawer shows mark unpaid only while the request is paid', () => {
   r.has(html, 'id="markUnpaidBtn"');
 });
 
-const out = r.summary();
-if (out.fail) process.exitCode = 1;
+// ── 5. The write refuses a row another tab has already moved on ───────────
+// The reversal is sent as "update this row WHILE it is still paid", so a
+// second tab that has already changed the request matches nothing and is not
+// overwritten. Run against a stub client that records what PostgREST is sent.
+const writeCtx = { module: {}, supabaseClient: null };
+vm.createContext(writeCtx);
+vm.runInContext(
+  grab('    async function updatePaymentRequestOrThrow(id, payload', '    function statusText(') +
+  '\nmodule.exports = { updatePaymentRequestOrThrow };',
+  writeCtx
+);
+const { updatePaymentRequestOrThrow } = writeCtx.module.exports;
+
+const stubClient = (matched) => {
+  const seen = { filters: [], patch: null, table: null };
+  const chain = {
+    eq: (col, val) => { seen.filters.push([col, val]); return chain; },
+    select: () => chain,
+    maybeSingle: async () => ({ data: matched ? { id: 'request-paid' } : null, error: null }),
+  };
+  writeCtx.supabaseClient = {
+    from: (table) => ({ update: (patch) => { seen.table = table; seen.patch = patch; return chain; } }),
+  };
+  return seen;
+};
+
+(async () => {
+  const sent = stubClient(true);
+  await updatePaymentRequestOrThrow('request-paid', { completed: false }, { expect: { workflow_status: 'paid' } });
+  r.ok('the reversal filters on the id AND the status it expects',
+    JSON.stringify(sent.filters) === JSON.stringify([['id', 'request-paid'], ['workflow_status', 'paid']]),
+    `sent ${JSON.stringify(sent.filters)}`);
+
+  stubClient(false);
+  let message = '';
+  try {
+    await updatePaymentRequestOrThrow('request-paid', { completed: false }, { expect: { workflow_status: 'paid' } });
+  } catch (err) { message = err.message; }
+  r.ok('a row that no longer matches is reported as a conflict, not as a write',
+    /changed in another tab/i.test(message) && /Nothing was written/i.test(message), `got "${message}"`);
+
+  const plain = stubClient(false);
+  message = '';
+  try { await updatePaymentRequestOrThrow('request-paid', { completed: false }); } catch (err) { message = err.message; }
+  r.ok('without an expectation the existing RLS message is unchanged',
+    /RLS\/auth blocked/.test(message), `got "${message}"`);
+  r.ok('an unconditional write still filters on the id alone',
+    JSON.stringify(plain.filters) === JSON.stringify([['id', 'request-paid']]),
+    `sent ${JSON.stringify(plain.filters)}`);
+
+  const out = r.summary();
+  if (out.fail) process.exitCode = 1;
+})();

@@ -2732,16 +2732,25 @@
       return true;
     }
 
-    async function updatePaymentRequestOrThrow(id, payload) {
-      const { data, error } = await supabaseClient
+    // `expect` makes the write conditional on the row still looking the way the
+    // drawer last saw it: PostgREST applies the extra filter, so a row another
+    // tab has moved on is not overwritten -- it simply matches nothing, and the
+    // caller is told the row changed rather than being told the write worked.
+    async function updatePaymentRequestOrThrow(id, payload, { expect = null } = {}) {
+      let query = supabaseClient
         .from("payment_requests")
         .update(payload)
-        .eq("id", id)
-        .select("id")
-        .maybeSingle();
+        .eq("id", id);
+
+      Object.entries(expect || {}).forEach(([column, value]) => { query = query.eq(column, value); });
+
+      const { data, error } = await query.select("id").maybeSingle();
 
       if (error) throw error;
       if (!data?.id) {
+        if (expect) {
+          throw new Error("This request changed in another tab or by someone else since you opened it. Nothing was written -- reopen it and look again.");
+        }
         throw new Error("No row was updated. This usually means RLS/auth blocked the update or the request id does not match the base payment_requests row.");
       }
 
@@ -2790,34 +2799,47 @@
           updated_by: state.currentUser?.id || null
         };
 
-        await updatePaymentRequestOrThrow(row.id, payload);
+        // Only while the request is STILL paid: a second tab that has already
+        // moved it on, or marked it paid again, must not be overwritten by a
+        // drawer holding the older view of the row.
+        await updatePaymentRequestOrThrow(row.id, payload, { expect: { workflow_status: "paid" } });
 
         state.rows = state.rows.map(r => r.id === row.id ? { ...r, ...payload } : r);
         refreshAll();
 
-        await logActivity({
-          requestId: row.id,
-          activityType: "status_changed",
-          fieldName: "workflow_status",
-          oldValue: row.workflow_status || "paid",
-          newValue: priorStatus,
-          message: `Marked not paid: status returned to ${statusText(priorStatus)}.`
-        });
-
-        if (row.completed) {
+        // The row is already reverted, so a failed trail entry must not read as
+        // a failed revert: it is reported for what it is, and the revert stands.
+        let trailWritten = true;
+        try {
           await logActivity({
             requestId: row.id,
-            activityType: "completed_changed",
-            fieldName: "completed",
-            oldValue: "Completed",
-            newValue: "Open",
-            message: "Request marked not paid and reopened."
+            activityType: "status_changed",
+            fieldName: "workflow_status",
+            oldValue: row.workflow_status || "paid",
+            newValue: priorStatus,
+            message: `Marked not paid: status returned to ${statusText(priorStatus)}.`
           });
+
+          if (row.completed) {
+            await logActivity({
+              requestId: row.id,
+              activityType: "completed_changed",
+              fieldName: "completed",
+              oldValue: "Completed",
+              newValue: "Open",
+              message: "Request marked not paid and reopened."
+            });
+          }
+        } catch (activityErr) {
+          console.error("Failed to log the mark-unpaid activity", activityErr);
+          trailWritten = false;
         }
 
         await loadData();
         await openDrawer(row.id, { force: true });
-        showToast("Request marked not paid.");
+        showToast(trailWritten
+          ? "Request marked not paid."
+          : "Request marked not paid, but the activity entry could not be written.", !trailWritten);
       } catch (err) {
         console.error(err);
         showToast(`Mark unpaid failed: ${err.message || "Unknown error"}`, true);

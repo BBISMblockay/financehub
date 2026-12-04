@@ -87,6 +87,14 @@ const { startSuite } = require('../lib/harness');
       assert.equal(patch.paid_notification_sent_by, null);
     });
 
+    await check('the write is conditional on the request still being paid', async () => {
+      const filters = await page.evaluate(() =>
+        window.__QUERIES__.find(q => q._op === 'update' && q.table === 'payment_requests').filters
+          .map(f => [f.op, f.col, f.val]));
+      assert.deepEqual(filters, [['eq', 'id', 'request-paid'], ['eq', 'workflow_status', 'paid']],
+        'a row another tab has moved on must match nothing rather than be overwritten');
+    });
+
     await check('the revert is written to the activity trail', async () => {
       await page.waitForFunction(() => window.__QUERIES__.some(q =>
         q._op === 'insert' && q.table === 'payment_request_activity'));
@@ -105,7 +113,7 @@ const { startSuite } = require('../lib/harness');
       assert.deepEqual(errors, []);
     });
 
-    console.log(`  request-manager-mark-unpaid: ${passed}/6 passed`);
+    console.log(`  request-manager-mark-unpaid: ${passed}/7 passed`);
   } finally {
     await suite.close();
   }
