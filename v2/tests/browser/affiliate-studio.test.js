@@ -25,6 +25,8 @@
  *   AFFILIATE_UI_MUTATION=silentswitch a link from the brand's team hides the menu with no way forward
  *   AFFILIATE_UI_MUTATION=codeblame   the banner blames a missing code when the store address is missing
  *   AFFILIATE_UI_MUTATION=membergate  a member is shown the manager buttons
+ *   AFFILIATE_UI_MUTATION=linkuisave  the pay-on-links setting never leaves the form
+ *   AFFILIATE_UI_MUTATION=linkuishown the pay-on-links rows show before the columns exist
  *   AFFILIATE_UI_MUTATION=exportlocal the payout file is built from the page's
  *                                     rows instead of what the database claimed
  *   AFFILIATE_UI_MUTATION=exportctx   the export reads the program after the claim,
@@ -432,6 +434,12 @@ const MUTATIONS = {
   showempty: ['/affiliates/studio.js', "const card = (title, body, meta = '', extraClass = '', icon = '') => (EMPTY_ONLY.test(body) ? ''", "const card = (title, body, meta = '', extraClass = '', icon = '') => (false ? ''"],
   moneyplain: ['/affiliates/studio.js', "  moneyTop(),\n  // A payment that needs chasing", "  // A payment that needs chasing"],
   moneyacct: ['/affiliates/studio.js', "    return `<span class=\"af-acct\" id=\"payAcct\">", "    return `<span class=\"af-ppc\" id=\"payAcctGone\">"],
+  // Pay on links (20261204040000): the setting has to leave the form, or a
+  // brand turns it on and nothing is saved.
+  linkuisave: ['/affiliates/studio-core.js', '  if (f.credit_link_visits !== undefined) {', '  if (false) {'],
+  // And it must stay hidden until the program rows carry the column, or a
+  // workspace whose database is behind saves a column that is not there.
+  linkuishown: ['/affiliates/studio.js', "const hasLinkCredit = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'credit_link_visits'));", 'const hasLinkCredit = () => true;'],
   moneyview: ['/affiliates/studio.js', "  const view = Object.prototype.hasOwnProperty.call(VIEWS, S.moneyView) ? S.moneyView : 'all';", "  const view = 'owed';"],
   explaindlg: ['/affiliates/studio.js', "  'order-explain': async ({ q }) => { S.orderLookup = true;", "  'order-explain': async ({ q }) => { S.orderLookup = false;"],
   editnomove: ['/affiliates/studio.js', "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()) {", '    if (false) {'],
@@ -2996,6 +3004,44 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('a program paying by hand says what to change first', (await text(payByHand, '#rowAutoPay')).includes('set Pay affiliates to PayPal first')
       && await payByHand.evaluate(() => document.querySelector('#rowAutoPay [data-act="auto-pay"]')?.disabled === true));
     await payByHand.close();
+
+    // Pay on links (20261204040000). Shown once the program rows carry the
+    // column, so a workspace whose database is behind sees nothing; the
+    // switch, the window and the two-rep rule save together.
+    const linkTables = { ...qTables,
+      affiliate_programs: [{ ...qTables.affiliate_programs[0], credit_link_visits: false, link_credit_window_days: 30, link_credit_tie: 'last_touch' }],
+      affiliate_attributions: [...qTables.affiliate_attributions,
+        { id: 'aL', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1601', order_number: '#1601', order_day: DAY_A1, order_currency: 'USD',
+          codes_on_order: 0, matched_code: null, basis: 'affiliate_link_visit', credit_source: 'link_visit', matched_utm_campaign: 'pat10',
+          link_visit_id: 'gid://shopify/CustomerVisit/55', link_visit_at: now, gross_subtotal_cents: 4000, refunded_subtotal_cents: 0, commissionable_cents: 4000 }] };
+    const linkBehind = await suite.open('/v2/affiliates/index.html', qTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    linkBehind.on('pageerror', (e) => errors.push(e.message));
+    await linkBehind.click('#tabs [data-tab="program"]');
+    await linkBehind.waitForFunction(() => !!document.getElementById('pGrace'), null, { timeout: 5000 });
+    R.ok('pay on links is not offered before the program rows carry it', !(await linkBehind.$('#pLinkCredit')));
+    await linkBehind.close();
+    const link = await suite.open('/v2/affiliates/index.html', linkTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    link.on('pageerror', (e) => errors.push(e.message));
+    await link.click('#tabs [data-tab="program"]');
+    await link.waitForFunction(() => !!document.getElementById('pLinkCredit'), null, { timeout: 5000 });
+    R.eq(await link.evaluate(() => document.getElementById('pLinkCredit').value), 'no', 'pay on links starts off');
+    await link.click('#programBody [data-seg="pLinkCredit"][data-v="yes"]');
+    await link.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.credit_link_visits === true), null, { timeout: 5000 });
+    const lp = await link.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_programs' && q._op === 'update').pop().patch);
+    R.eq([lp.credit_link_visits, lp.link_credit_window_days, lp.link_credit_tie], [true, 30, 'last_touch'], 'Setup saves the switch, the window and the tie rule');
+    await link.click('#programBody [data-seg="pLinkTie"][data-v="refuse"]');
+    await link.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.link_credit_tie === 'refuse'), null, { timeout: 5000 });
+    R.ok('two reps on one order can be set to credit neither',
+      await link.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.link_credit_tie === 'refuse')));
+    // Records says WHY the order earned, and what the proof is, because an
+    // order with no code on it is the one a person will question.
+    await openRecords(link);
+    await recTab(link, 'orders');
+    await link.waitForFunction(() => /#1601/.test(document.getElementById('recordsBody')?.textContent || ''), null, { timeout: 5000 });
+    const rtext = await text(link, '#recordsBody');
+    R.has(rtext, 'Earns: credited by link', 'Records names a link-credited order as one that earns');
+    R.has(rtext, 'pat10', 'and shows the campaign that named the rep, where a code would be');
+    await link.close();
 
     // ── Product seeding, the brand's side ─────────────────────────────────
     // Requests are approved from Home in one press; Records → Products lists

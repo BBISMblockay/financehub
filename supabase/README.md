@@ -4872,3 +4872,31 @@ universal defaults instead of erroring.
 commerce_channel, drop column credit_name, drop column ad_platform;` (the CHECK
 goes with them). Verified by the `shopify_order_level_analytics` check in
 `verify_v2_schema.sql`.
+
+## 20261204040000_affiliate_link_credit.sql — pay on links
+
+Credits an affiliate for an order their **link** drove with no code on it. `affiliate_programs` gains
+`credit_link_visits` (false everywhere until a company turns it on), `link_credit_window_days` (30) and
+`link_credit_tie` (`last_touch` / `first_touch` / `refuse`). `affiliate_attributions` gains
+`credit_source` (`code` / `link_visit`), `matched_utm_campaign`, `link_visit_id`, `link_visit_at` and
+`affiliate_link_id`, two bases (`affiliate_link_visit`, `ambiguous_multiple_affiliate_links`), and its
+`codes_on_order` check relaxes to `>= 0` — a link-credited order may carry no discount code at all.
+
+`affiliate_resolve_attributions()` runs a second pass after the coded one, only when the program has the
+setting on: an order with no affiliate code whose Shopify journey (`shopify_attribution_orders`, which
+Attribution already collects) carries a visit whose `utm_campaign` matches, case-insensitively, one of
+that program's active codes or link slugs inside the link window. The affiliate link SILO hands a rep
+already carries `utm_campaign = CODE`, so the visit **names** the rep; a visit tagged `medium=affiliate`
+that matches nothing is never credited, because there is nobody to pay. The pass never reads the channel
+model, so Attribution keeps crediting the last non-direct click while the rep is still paid.
+
+One commission per order is unchanged: the unique key is still `(company, shop_domain, order_id)`, the pass
+skips orders a code or another program already claimed, and its upsert may only correct rows with
+`credit_source = 'link_visit'`. Accrual needed no change — it pays any attribution carrying an affiliate
+and a known base. Turning the setting off stops new credit; rows already credited keep their credit and
+keep correcting for refunds, the same rule as unticking a store.
+
+**No deploy.** Rollback: `update public.affiliate_programs set credit_link_visits = false;` then, if the
+rows are to go too, `delete from public.affiliate_attributions where credit_source = 'link_visit';`
+(their ledger entries reverse on the next accrual). Verified by the `Affiliate link credit` check in
+`verify_v2_schema.sql` and by section P of `scripts/tests/affiliate-studio-database.test.mjs`.

@@ -20194,6 +20194,13 @@ $c$select (select count(*) from v_po_header_summary
 -- takes shop_domain, replacing its two-argument form. REQUIRES 20261110160000
 -- (codes:create) and 20261117030000 (affiliate_programs.shop_domains).
 \i migrations/20261204010000_affiliate_code_shops.sql
+-- 20261204040000: pay on links. A per-program setting credits an affiliate
+-- for an order with NO code on it when the Shopify journey carries a visit
+-- whose utm_campaign names one of that program's codes or links, inside
+-- link_credit_window_days. Off by default everywhere. REQUIRES 20261110085000
+-- (attributions), 20261117030000 (program stores) and 20261007014722
+-- (attribution evidence).
+\i migrations/20261204040000_affiliate_link_credit.sql
 \i migrations/20261204050000_affiliate_code_shops_same_company.sql
 \i migrations/20261204060000_affiliate_codes_stores_checked_at.sql
 -- 20261204143000: a connect starts its first import NOW, for every provider,
