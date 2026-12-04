@@ -12459,6 +12459,9 @@ select 'Affiliate audit fixes' as check_name,
       or (select count(*) from pg_attribute
            where attrelid = to_regclass('public.affiliates')
              and attname in ('not_earning_since', 'not_earning_ranges') and not attisdropped) <> 2
+      or not exists (select 1 from pg_attribute
+           where attrelid = to_regclass('public.affiliate_payouts')
+             and attname = 'paid_notice_tried_at' and not attisdropped)
       then 'MISSING — run 20261204090000_affiliate_audit_fixes.sql'
     when position('approved_automatically' in coalesce((select pg_get_constraintdef(oid) from pg_constraint
            where conrelid = to_regclass('public.affiliate_payouts')

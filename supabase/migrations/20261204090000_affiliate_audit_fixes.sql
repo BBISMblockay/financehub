@@ -53,6 +53,15 @@ alter table public.affiliate_payouts
 comment on constraint affiliate_payouts_paid_has_evidence on public.affiliate_payouts is
   'A paid payout names who recorded it, an external reference and written evidence. "Who" is a person, or -- for a payout the Friday run approved (approved_automatically) -- nobody, because nobody did: the provider''s confirmation is the evidence (20261204090000).';
 
+-- The nightly "you were paid" sweep takes fifty payouts a run. This is its
+-- place in line: the ones never tried, then the ones tried longest ago, so
+-- fifty emails that keep failing cannot stand in front of the fifty-first
+-- until it is too old to announce.
+alter table public.affiliate_payouts
+  add column if not exists paid_notice_tried_at timestamptz;
+comment on column public.affiliate_payouts.paid_notice_tried_at is
+  'When the nightly paid-email sweep last looked at this payout (affiliate-invite, deliverPaidNotices). Ordering only: it decides nothing about whether the email is owed -- paid_notice_done_at and paid_notice_claimed_at do.';
+
 -- ---------------------------------------------------------------------------
 -- 2. Auto-pay settings are held to the money gate
 -- ---------------------------------------------------------------------------

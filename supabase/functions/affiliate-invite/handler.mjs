@@ -351,57 +351,71 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   }
 
   /**
-   * The discount this code has in THIS store.
-   *
-   * A code made before per-store records existed carries its id on the code
-   * itself -- and back then SILO only made a code when the program resolved
-   * to exactly ONE store, so that id belongs to that store and to no other.
-   * `single` is that case, and only then is the code's own id used.
+   * The discount this code has in THIS store: what the store's own record
+   * says, and nothing else. The code's top-level id is NEVER handed to a
+   * store on the strength of the program having one store today (review of
+   * #1509): a program that sold through two stores and had one unticked
+   * looks exactly like a one-store program, and the id may be the other
+   * store's. healLegacyShops() asks the stores and writes the record first.
    */
-  function shopDiscountId(c, shops, conn, single) {
+  function shopDiscountId(c, shops, conn) {
     const row = shops.get(String(conn.shop_domain || '').toLowerCase());
-    if (row) return row.shopify_discount_id || null;
-    return single && !shops.size ? c.shopify_discount_id || null : null;
+    return row ? row.shopify_discount_id || null : null;
   }
 
   /**
-   * One store in total, so a code made before per-store records existed can
-   * only be that store's: SILO made a code solely where the program resolved
-   * to one store the links open (pickConnection), and 20261204050000 wrote
-   * every one of those codes its own record, so this is the shape of the
-   * answer rather than a thing to infer from now on.
-   */
-  const oneStoreOnly = (st) => st.stores.length === 1 && !st.problems.length;
-
-  /**
-   * A code made BEFORE per-store records, in a program that sells through
-   * several stores (audit 2026-12-04). 20261204050000 gave every older code
-   * its record only where the program had ONE store; with two, the store
-   * could not be known from the database, so those codes were left with none
-   * -- and every path below reads the record, so Pause and End switched
-   * nothing and said "SILO has not made this code", with the discount live.
+   * A code made BEFORE per-store records that still has none (audit
+   * 2026-12-04). 20261204050000 gave older codes their record only where the
+   * program had ONE store; the rest were left with none -- and every path
+   * below reads the record, so Pause and End switched nothing and said "SILO
+   * has not made this code", with the discount live.
    *
    * The store is asked instead of guessed: the code's own discount id is
-   * looked for, by the code's text, in each store the program sells through,
-   * and the store that answers with THAT id is the one it was made in. The
-   * record is written then, so this runs once per code. A store that does
-   * not answer, or answers with a different discount, is left alone -- an id
-   * is never handed to a store it was not found in (shopDiscountId).
+   * looked for, by the code's text, in the stores the program sells through
+   * and then in EVERY other store this company has connected -- the one it
+   * was made in may since have been unticked, and then it is the dropped
+   * store offDropped() switches off. The store that answers with THAT id is
+   * the one it was made in, and the record is written then, so this runs
+   * once per code. A store that answers with a different discount is left
+   * alone.
+   *
+   * Returns null when there is nothing to settle or it was settled, and
+   * otherwise why not: `unknown` when a store could not be asked (so the
+   * owner may be that one, and nothing is acted on or made), `absent` when
+   * every store answered and none holds it.
    */
-  async function healLegacyShops(co, c, st, shops) {
-    if (shops.size || !c.shopify_discount_id || !c.code || oneStoreOnly(st)) return;
-    for (const conn of st.stores) {
+  async function healLegacyShops(co, c, st, shops, caches) {
+    if (shops.size || !c.shopify_discount_id || !c.code) return null;
+    const lower = (d) => String(d || '').toLowerCase();
+    const ticked = new Set(st.stores.map((x) => lower(x.shop_domain)));
+    const others = (caches.conns.get(co) || []).filter((x) => x.shop_domain && x.is_active !== false && !ticked.has(lower(x.shop_domain)));
+    const silent = [];
+    for (const conn of [...st.stores, ...others]) {
+      const shop = lower(conn.shop_domain);
       try {
+        // A ticked store's token was refreshed by storesFor; another store's
+        // has not been looked at in this request.
+        if (!ticked.has(shop)) await ensureShopifyAccessToken(service, conn, { fetchImpl, env });
+        if (!conn.access_token) throw new Error('no access');
         const found = await lookupCode(conn, c.code, fetchImpl);
         if (!found || found.shopify_discount_id !== c.shopify_discount_id) continue;
-        const shop = String(conn.shop_domain || '').toLowerCase();
         const paused = c.shopify_paused_at || null;
         await saveCodeShop(co, c.id, shop, { shopify_discount_id: c.shopify_discount_id, ...(paused ? { shopify_paused_at: paused } : {}) });
         shops.set(shop, { code_id: c.id, shop_domain: shop, shopify_discount_id: c.shopify_discount_id,
           shopify_paused_at: paused, shopify_pause_error: null, shopify_ended_at: null, shopify_end_error: null });
-        return;
-      } catch (e) { console.error('[affiliate-invite] finding an older code\'s store', c.id, conn.shop_domain, e?.message); }
+        return null;
+      } catch (e) {
+        console.error('[affiliate-invite] finding an older code\'s store', c.id, conn.shop_domain, e?.message);
+        silent.push(conn.shop_domain);
+      }
     }
+    // A ticked store that is not connected or not ready was never asked.
+    for (const p of st.problems) silent.push(p.shop_domain);
+    if (silent.length) {
+      return { status: 'unknown', stores: silent,
+        reason: `SILO could not check which store this older code was made in (${silent.join(', ')} did not answer), so nothing was changed. Try again.` };
+    }
+    return { status: 'absent' };
   }
 
   /**
@@ -532,11 +546,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const st = await storesFor(co, c.program_id, caches);
       if (st.status) return { status: st.status, reason: st.reason };
       const shops = await codeShops(co, c.id);
-      await healLegacyShops(co, c, st, shops);
-      const single = oneStoreOnly(st);
+      const legacy = await healLegacyShops(co, c, st, shops, caches);
+      if (legacy?.status === 'unknown') return { status: 'failed', reason: legacy.reason };
       const per = [];
       for (const conn of st.stores) {
-        const id = shopDiscountId(c, shops, conn, single);
+        const id = shopDiscountId(c, shops, conn);
         if (!id) { per.push({ shop: conn.shop_domain, status: 'not_made' }); continue; }
         try {
           const r = await endCode(conn, id, fetchImpl);
@@ -638,11 +652,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const tz = await companyTz(co, caches);
       if (on && !tz) return { status: 'failed', reason: 'This company\'s timezone could not be read, so the code\'s dates were not restored. Press Resume again.', leftOn: false };
       const shops = await codeShops(co, c.id);
-      await healLegacyShops(co, c, st, shops);
-      const single = oneStoreOnly(st);
+      const legacy = await healLegacyShops(co, c, st, shops, caches);
+      if (legacy?.status === 'unknown') return { status: 'failed', reason: legacy.reason, leftOn: false };
       const per = [];
       for (const conn of st.stores) {
-        const id = shopDiscountId(c, shops, conn, single);
+        const id = shopDiscountId(c, shops, conn);
         // Not in this store yet: there is nothing to switch there. The
         // coverage line says so, and the sweep makes it.
         if (!id) { per.push({ shop: conn.shop_domain, status: 'not_made', reason: `SILO has not made this code in ${conn.shop_domain} yet` }); continue; }
@@ -748,11 +762,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       const today = localDay(now(), tz);
       const ahead = Boolean(sched.resume_on) && String(sched.resume_on) > today;
       const shops = await codeShops(co, c.id);
-      await healLegacyShops(co, c, st, shops);
-      const single = oneStoreOnly(st);
+      const legacy = await healLegacyShops(co, c, st, shops, caches);
+      if (legacy?.status === 'unknown') return { status: 'failed', reason: legacy.reason };
       const per = [];
       for (const conn of st.stores) {
-        const id = shopDiscountId(c, shops, conn, single);
+        const id = shopDiscountId(c, shops, conn);
         if (!id) { per.push({ shop: conn.shop_domain, status: 'not_made' }); continue; }
         // Whether this STORE's discount is off decides which form to write,
         // never the affiliate's status: the store is what checkout reads.
@@ -1001,6 +1015,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
 
   // Paid payouts looked at per nightly run, and how far back. The window is
   // Studio's own (PAID_NOTICE_DAYS): an old payout is never announced late.
+  // The ones not tried yet, or tried longest ago, come first.
   const PAID_NOTICE_BATCH = 50;
   const PAID_NOTICE_DAYS = 14;
 
@@ -1019,8 +1034,20 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     const { data: rows, error } = await service.from('affiliate_payouts')
       .select('id, company_entity_id, affiliate_id, status, amount_cents, currency, marked_paid_at, external_reference')
       .eq('status', 'marked_paid').is('paid_notice_done_at', null).gt('marked_paid_at', since)
+      .order('paid_notice_tried_at', { ascending: true, nullsFirst: true })
       .order('marked_paid_at', { ascending: true }).limit(PAID_NOTICE_BATCH);
     if (error) throw new Error(error.message);
+    // Every payout this run looks at goes to the BACK of the line before it is
+    // tried (review of #1509). Read oldest-first with no cursor, fifty whose
+    // email keeps failing were the same fifty every night, and the fifty-first
+    // was never read until it fell out of the window unannounced. A failure
+    // to stamp is logged and the run goes on: the emails matter more.
+    const ids = (rows || []).map((r) => r.id);
+    if (ids.length) {
+      const { error: triedErr } = await service.from('affiliate_payouts')
+        .update({ paid_notice_tried_at: now().toISOString() }).in('id', ids);
+      if (triedErr) console.error('[affiliate-invite] could not stamp the paid notices tried', triedErr.message);
+    }
     const brands = new Map();
     const results = [];
     for (const po of rows || []) {
@@ -1254,17 +1281,24 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       } catch (e) { console.error('[affiliate-invite] code stores', c.id, e?.message); continue; }
       // An older code with no record: find the store it was made in first,
       // or the fill below would try to make it there a second time.
-      await healLegacyShops(co, c, st, shops);
-      const single = oneStoreOnly(st);
-      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn, single));
+      // A store that could not be asked may be the one that holds it: the
+      // code is left for a later run with nothing made.
+      const legacy = await healLegacyShops(co, c, st, shops, caches);
+      if (legacy?.status === 'unknown') {
+        results.push({ code_id: c.id, code: c.code, status: 'failed', reason: legacy.reason });
+        // Stamped all the same: a store that never answers must not hold
+        // this code at the front of every run, ahead of the rest.
+        examined.push(c.id);
+        continue;
+      }
+      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn));
       // Still ON, or last switch-off refused, in a store while its rep is
       // paused or ended.
       const rep = repStatus.get(c.affiliate_id);
       const owedOff = rep && ['paused', 'terminated'].includes(rep.status)
         ? st.stores.filter((conn) => {
           const row = shops.get(String(conn.shop_domain || '').toLowerCase());
-          if (row) return Boolean(row.shopify_discount_id) && !row.shopify_ended_at && (!row.shopify_paused_at || Boolean(row.shopify_pause_error));
-          return single && Boolean(c.shopify_discount_id) && !c.shopify_paused_at;
+          return Boolean(row?.shopify_discount_id) && !row.shopify_ended_at && (!row.shopify_paused_at || Boolean(row.shopify_pause_error));
         })
         : [];
       if (owedOff.length) {

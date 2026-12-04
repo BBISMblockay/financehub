@@ -153,7 +153,7 @@ const muts = {
   scshopsguess: ['handler.mjs', "eq('code_id', codeId);\n    if (error) throw new Error(error.message);", "eq('code_id', codeId);"],
   scnofill: ['handler.mjs', '      const filled = await fillCodeStores({ company, codeIds, caches, max: pages > 1 ? 50 : 25 });', '      const filled = [];'],
   scadoptcreate: ['handler.mjs', '          if (c.adopted_at) {\n            const found = await lookupCode', '          if (false) {\n            const found = await lookupCode'],
-  sclegacyany: ['handler.mjs', '    return single && !shops.size ? c.shopify_discount_id || null : null;', '    return c.shopify_discount_id || null;'],
+  sclegacyany: ['handler.mjs', '    return row ? row.shopify_discount_id || null : null;', '    return row ? row.shopify_discount_id || null : c.shopify_discount_id || null;'],
   // The store the brand stopped selling through (Blake's review of #1504).
   scdropskip: ['handler.mjs', "      per.push(...await offDropped(co, c, st, shops, caches));\n      for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });\n      return aggregateActive(per, on);", "      for (const p of st.problems) per.push({ shop: p.shop_domain, status: p.status, reason: p.reason });\n      return aggregateActive(per, on);"],
   scdropnosweep: ['handler.mjs', '      const dropped = droppedStores(st, shops, caches, co);', '      const dropped = [];'],
@@ -175,7 +175,12 @@ const muts = {
   // id is sent to the wrong store; a switch-off that failed is never tried
   // again; the retry switches off a rep who is NOT paused; and a retired
   // code a store never switched off is left live for good.
-  scnoheal: ['handler.mjs', "    if (shops.size || !c.shopify_discount_id || !c.code || oneStoreOnly(st)) return;", '    if (true) return;'],
+  scnoheal: ['handler.mjs', "    if (shops.size || !c.shopify_discount_id || !c.code) return null;", '    if (true) return null;'],
+  // Review of #1509: only today's ticked stores are asked, so a code made in
+  // a store since unticked is never found; and a store that could not be
+  // asked is treated as "not there", so the code is made a second time.
+  schealticked: ['handler.mjs', "    const others = (caches.conns.get(co) || []).filter((x) => x.shop_domain && x.is_active !== false && !ticked.has(lower(x.shop_domain)));", '    const others = [];'],
+  schealguess: ['handler.mjs', "    if (silent.length) {\n      return { status: 'unknown'", "    if (false) {\n      return { status: 'unknown'"],
   schealany: ['handler.mjs', "        if (!found || found.shopify_discount_id !== c.shopify_discount_id) continue;", '        if (!found) continue;'],
   scnooffretry: ['handler.mjs', "      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)\n", "      const owedOff = false\n"],
   scoffactive: ['handler.mjs', "      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)\n", "      const owedOff = rep\n"],
@@ -366,8 +371,22 @@ function orderBy(keys) {
 }
 
 const TWO_STORES = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com', 'retail.myshopify.com'] };
-function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false, affiliates = null, affSched = {}, schedError = false, shops = [], shopsError = false } = {}) {
+function fakeService({ codes, seeds = [], ledger = [], sentEarnings = [], conns = [CONN], program = { id: PROG, store_url: 'https://brand.myshopify.com', shop_domains: ['brand.myshopify.com'] }, stillPending = true, affiliateStatus = 'active', schedule = null, raceOn = null, editOn = null, tzError = false, codesError = false, affiliates = null, affSched = {}, schedError = false, shops = null, shopsError = false, backfilled = true } = {}) {
   const log = [];
+  // 20261204050000 gave every older code in a ONE-store program its own
+  // per-store record, and the handler now reads nothing else (review of
+  // #1509), so a fixture that names no records gets the ones production has.
+  // `backfilled: false` is a code that migration left without one.
+  if (!shops) {
+    shops = [];
+    if (backfilled && program?.shop_domains?.length === 1) {
+      for (const c of codes || []) {
+        if (!c.shopify_discount_id) continue;
+        shops.push({ id: `s${shops.length + 1}`, company_entity_id: c.company_entity_id, code_id: c.id, shop_domain: program.shop_domains[0],
+          shopify_discount_id: c.shopify_discount_id, shopify_paused_at: c.shopify_paused_at ?? null, shopify_pause_error: null, shopify_ended_at: null, shopify_end_error: null });
+      }
+    }
+  }
   return {
     log,
     shops,
@@ -1544,7 +1563,9 @@ await test('untick: the sweep reaches a dropped store on a code past the window 
     created_at: '2026-11-18T00:00:00Z',
   }));
   const old = codeOf(A1, { id: CODE, created_at: '2026-11-01T00:00:00Z' });
-  const svc = fakeService({ codes: [...filler, old], conns: [CONN, RETAIL], program: ONE_STORE, shops: bothRows() });
+  // Each filler code has its one record, as every code in production does.
+  const fillerRows = filler.map((c, i) => ({ id: `f${i}`, company_entity_id: CO, code_id: c.id, shop_domain: 'brand.myshopify.com', shopify_discount_id: c.shopify_discount_id, shopify_paused_at: null, shopify_ended_at: null }));
+  const svc = fakeService({ codes: [...filler, old], conns: [CONN, RETAIL], program: ONE_STORE, shops: [...bothRows(), ...fillerRows] });
   let shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
   let out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes' }, 'Bearer svc-key'))).json();
   assert.ok(!shops.calls.some((c) => c.op === 'end'), 'the oldest code is outside the first run\'s window');
@@ -1640,6 +1661,57 @@ await test('audit: an older code in a two-store program is matched to the store 
   out = await (await mk(svc, shops, { now: DUE })(post({ action: 'end_shopify_codes', code_ids: [CODE] }))).json();
   assert.equal(out.results[0].status, 'ended');
   assert.deepEqual(shops.calls.filter((c) => c.op === 'end').map((c) => c.shop), ['brand.myshopify.com']);
+});
+
+await test('audit: an older code made in a store the program has since dropped is found THERE; today\'s only store is never handed its id', async () => {
+  // Two stores when the code was made (in the retail one); retail was then
+  // unticked, so the program shows one store and the code has no record.
+  // The old shortcut gave that one store the code's id (review of #1509).
+  const ID = `gid://shopify/DiscountCodeNode/${DISCOUNT[A1]}`;
+  const text = codeOf(A1).code;
+  const world = (cfg, over = {}, conns = [CONN, RETAIL]) => ({
+    svc: fakeService({ codes: [codeOf(A1, { id: CODE, ...over })], conns, program: ONE_STORE, backfilled: false }),
+    shops: fakeShops(cfg) });
+  const held = { 'brand.myshopify.com': {}, 'retail.myshopify.com': { existing: { [text]: ID } } };
+  const ends = (shops) => shops.calls.filter((c) => c.op === 'end').map((c) => [c.shop, c.vars.id]);
+
+  // Pause: off in the store that holds it, and nothing sent to the other.
+  let w = world(held);
+  let out = await (await mk(w.svc, w.shops, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'paused');
+  assert.deepEqual(ends(w.shops), [['retail.myshopify.com', ID]], 'the dropped store, by its own id');
+  assert.ok(!w.shops.shops['brand.myshopify.com'].calls.some((c) => ['end', 'pause', 'activate', 'window'].includes(c.op)), 'today\'s store is not written to');
+  assert.ok(w.svc.shops.find((x) => x.shop_domain === 'retail.myshopify.com')?.shopify_ended_at, 'and the record says where it was');
+  assert.ok(!w.svc.shops.some((x) => x.shop_domain === 'brand.myshopify.com' && x.shopify_discount_id), 'no record is invented for the other');
+
+  // End a retired one: the same.
+  w = world(held, { status: 'retired' });
+  out = await (await mk(w.svc, w.shops, { now: DUE })(post({ action: 'end_shopify_codes', code_ids: [CODE] }))).json();
+  assert.equal(out.results[0].status, 'ended');
+  assert.deepEqual(ends(w.shops), [['retail.myshopify.com', ID]]);
+
+  // The dropped store does not answer: it may be the one, so nothing is
+  // switched anywhere and the reason says which store to wait for.
+  for (const action of [{ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }, { action: 'end_shopify_codes', code_ids: [CODE] }]) {
+    w = world({ 'brand.myshopify.com': {}, 'retail.myshopify.com': { status: 500 } }, action.action === 'end_shopify_codes' ? { status: 'retired' } : {});
+    out = await (await mk(w.svc, w.shops, { now: DUE })(post(action))).json();
+    assert.equal(out.results[0].status, 'failed', action.action);
+    assert.match(out.results[0].reason, /could not check which store.*retail\.myshopify\.com/);
+    assert.deepEqual(ends(w.shops), []);
+    assert.equal(w.svc.shops.length, 0);
+  }
+  // ...and the nightly fill does not make the code a second time meanwhile.
+  w = world({ 'brand.myshopify.com': {}, 'retail.myshopify.com': { status: 500 } });
+  out = await (await mk(w.svc, w.shops, { now: DUE })(post({ action: 'create_shopify_codes' }, 'Bearer svc-key'))).json();
+  assert.ok(!w.shops.calls.some((c) => c.op === 'create'), 'nothing is made while the owner is unknown');
+  assert.equal(out.results.find((x) => x.code_id === CODE)?.status, 'failed');
+
+  // The dropped store is no longer connected at all, and today's store has
+  // no such discount: nothing to act on, said as such, id sent nowhere.
+  w = world({ 'brand.myshopify.com': {} }, {}, [CONN]);
+  out = await (await mk(w.svc, w.shops, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }))).json();
+  assert.equal(out.results[0].status, 'manual');
+  assert.deepEqual(ends(w.shops), []);
 });
 
 await test('audit: a code still live in a store while its rep is paused is switched off by the sweep; an active rep\'s code is left alone', async () => {
