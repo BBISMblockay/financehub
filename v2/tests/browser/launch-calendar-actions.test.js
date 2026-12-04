@@ -98,6 +98,14 @@ const TABLES = {
       user_id: 'test-user', created_by: 'test-user', created_at: '2026-11-01T00:00:00Z' },
   ],
   product_tracker: [],
+  // What the PO quick-add searches. `po_name` is deliberately null so the
+  // payload carries no PO number, which is the branch of
+  // launchHasSimilarProduct that compares titles alone -- so this row is a
+  // duplicate of pr-1 above, and the quick-add has to ask before inserting.
+  v_launch_po_product_lookup: [
+    { product_title: 'Pinstripe Tee', po_name: null, product_type: 'tee', factory_name: 'Incotexco',
+      total_units: 240, effective_arrival_date: D20 },
+  ],
   profiles: [{ id: 'test-user', name: 'Test User', email: 'test@baseballism.com', is_active: true }],
   affiliate_launch_claims: [],
   affiliates: [],
@@ -323,6 +331,36 @@ async function deletionRefusedThenDone(page, { label, tab, click, table, id, sta
     R.has((await confirmsSeen(page))[0], 'similar product', 'and the question says what is similar');
     R.eq(await inserts(page, 'launch_product_readiness'), before,
       'declining the duplicate writes no product row');
+
+    // ── 7b: the EIGHTH confirm, on the quick-add path ────────────────────
+    // quickAddProduct() has a duplicate guard of its own, reached from the PO
+    // and catalog ADD buttons rather than the form's Save. An async-dialog
+    // replacement that let Cancel fall through here would insert a duplicate
+    // product while every assertion above still passed.
+    await page.fill('#prodLookupInput', 'Pinstripe');
+    await page.click('#prodLookupBtn');
+    await page.waitForSelector('[data-quick-po]', { timeout: 5000 });
+    await answerConfirm(page, false);
+    const beforeQuick = await inserts(page, 'launch_product_readiness');
+    await page.click('[data-quick-po]');
+    await page.waitForTimeout(200);
+    R.eq((await confirmsSeen(page)).length, 1, 'the quick-add asks about a duplicate too');
+    R.has((await confirmsSeen(page))[0], 'similar product', 'with the same question');
+    R.eq(await inserts(page, 'launch_product_readiness'), beforeQuick,
+      'declining the quick-add inserts nothing');
+
+    await answerConfirm(page, true);
+    await page.click('[data-quick-po]');
+    await page.waitForFunction(() => /Added ·/.test(document.getElementById('page-status').textContent), null, { timeout: 5000 });
+    R.eq(await inserts(page, 'launch_product_readiness'), beforeQuick + 1,
+      'accepting it inserts exactly one product line');
+    const quickRow = await page.evaluate(() => {
+      const q = (window.__QUERIES__ || []).filter((x) => x._op === 'insert' && x.table === 'launch_product_readiness');
+      const rows = q[q.length - 1].rows;
+      return Array.isArray(rows) ? rows[0] : rows;
+    });
+    R.eq(quickRow.product_title, 'Pinstripe Tee', 'carrying the product it was asked about');
+    R.eq(quickRow.launch_id, 'l-a', 'onto the open launch');
 
     // ── 8: removing a launch (20261204230000) ────────────────────────────
     const rpcCalls = () => page.evaluate(() => (window.__QUERIES__ || [])
