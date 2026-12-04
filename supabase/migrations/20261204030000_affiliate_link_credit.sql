@@ -13,7 +13,11 @@
 -- row carries its own slug. So a visit whose utm_campaign matches one of this
 -- program's active codes or links NAMES the rep -- it is not inferred from the
 -- channel. A visit tagged medium=affiliate that matches nothing is NOT
--- credited: there is nobody to pay. Nothing here reads the channel model, so
+-- credited: there is nobody to pay. And the CAMPAIGN TEXT ALONE IS NOT PROOF
+-- (review cycle 1): any ad platform can carry a campaign named after a rep's
+-- code, so the visit must also carry the source and medium SILO's own link
+-- writes (affiliate/affiliate), or the trackable link row's own configured
+-- tuple. A journey that records no utm source or medium names nobody. Nothing here reads the channel model, so
 -- Attribution keeps crediting the last non-direct click (Meta, often) while
 -- the rep is still paid -- two separate questions, two separate numbers.
 --
@@ -443,7 +447,9 @@ begin
         w.*,
         m.x->>'id' as visit_id,
         (m.x->>'occurredAt')::timestamptz as visit_at,
-        lower(btrim(m.x->'utmParameters'->>'campaign')) as camp
+        lower(btrim(m.x->'utmParameters'->>'campaign')) as camp,
+        lower(btrim(m.x->'utmParameters'->>'source')) as src,
+        lower(btrim(m.x->'utmParameters'->>'medium')) as med
       from windowed w
       join public.shopify_connections sc
         on sc.company_entity_id = v_company
@@ -469,7 +475,7 @@ begin
       select distinct v.shop_domain, v.order_id, v.order_number, v.currency,
              v.subtotal_price, v.refunded_subtotal, v.order_day, v.ord_at,
              v.codes_on_order, v.cancelled,
-             v.visit_id, v.visit_at, v.camp,
+             v.visit_id, v.visit_at, v.camp, v.src, v.med,
              x.affiliate_id, x.link_id
       from visits v
       join lateral (
@@ -481,6 +487,13 @@ begin
              and ac.program_id = p_program
              and ac.status = 'active'
              and lower(ac.code) = v.camp
+             -- The campaign alone is just text: a paid or email campaign named
+             -- after a rep's code would otherwise buy that rep a commission.
+             -- SILO's own affiliate link always carries source and medium
+             -- 'affiliate' (affiliateLink() in v2/affiliates/studio-core.js and
+             -- the identical builder in affiliate-mail.mjs), so a visit that
+             -- does not is not a visit through the rep's link.
+             and v.src = 'affiliate' and v.med = 'affiliate'
              and (ac.earns_from is null or v.ord_at >= ac.earns_from)
              and v.order_day >= ac.starts_on
              and v.order_day <= coalesce(ac.ends_on + v_prog.attribution_window_days,
@@ -492,6 +505,10 @@ begin
              and al.program_id = p_program
              and al.status = 'active'
              and v.camp in (lower(al.slug), lower(coalesce(al.utm_campaign, '')))
+             -- Same rule for a trackable link, against ITS configured tuple;
+             -- a link that configures neither is the builder's default pair.
+             and v.src = lower(coalesce(nullif(btrim(al.utm_source), ''), 'affiliate'))
+             and v.med = lower(coalesce(nullif(btrim(al.utm_medium), ''), 'affiliate'))
              and v.order_day >= al.starts_on
              and v.order_day <= coalesce(al.ends_on + v_prog.attribution_window_days,
                                          'infinity'::date)

@@ -113,6 +113,8 @@
 //   AFFILIATE_DB_MUTATION=linktie       two reps' links are no longer refusable
 //   AFFILIATE_DB_MUTATION=linkanyprogram another program's code earns in this one
 //   AFFILIATE_DB_MUTATION=linknosweep   the refund sweeps never see a link credit
+//   AFFILIATE_DB_MUTATION=linkanyutm    any campaign of that name earns, whatever
+//                                       source or medium carried the visit
 //   AFFILIATE_DB_MUTATION=voidinflight a payout with an attempt in flight may still be voided
 //   AFFILIATE_DB_MUTATION=voidlock    voiding does not serialise against the send claim
 //   AFFILIATE_DB_MUTATION=sandboxpaid a sandbox result marks a real payout paid
@@ -867,6 +869,13 @@ switch (MUT) {
              and lower(ac.code) = v.camp`, `         where ac.company_entity_id = v_company
              and ac.status = 'active'
              and lower(ac.code) = v.camp`); break;
+  // Review cycle 1, P1. The campaign is just text an ad platform can carry
+  // too; the source and medium are what say the visit came through SILO's own
+  // affiliate link. Dropping either check pays a rep for somebody else's ad.
+  case 'linkanyutm':
+    mutate('linkcredit', "             and v.src = 'affiliate' and v.med = 'affiliate'", '');
+    mutate('linkcredit', `             and v.src = lower(coalesce(nullif(btrim(al.utm_source), ''), 'affiliate'))
+             and v.med = lower(coalesce(nullif(btrim(al.utm_medium), ''), 'affiliate'))`, ''); break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
 
@@ -3642,10 +3651,11 @@ await asSuper();
 const conn = (await one(`insert into shopify_connections(company_entity_id, shop_domain) values ($1,'c.myshopify.com') returning id`, [A])).id;
 // A visit as Shopify records it. The affiliate link SILO hands out carries
 // utm_campaign = the rep's code, in whatever case the browser kept.
-const visit = (n, at, campaign) => ({
+const visit = (n, at, campaign, utm = {}) => ({
   id: `gid://shopify/CustomerVisit/${n}`, __typename: 'CustomerVisit', occurredAt: at,
   source: 'instagram', sourceType: null, landingPage: 'https://c.myshopify.com/',
-  referrerUrl: 'https://l.instagram.com/', utmParameters: { source: 'affiliate', medium: 'affiliate', campaign, content: '', term: '' },
+  referrerUrl: 'https://l.instagram.com/',
+  utmParameters: { source: 'affiliate', medium: 'affiliate', campaign, content: '', term: '', ...utm },
 });
 const linkOrder = async (id, created, { codes = null, visits = [], subtotal = 50, refunded = 0, currency = 'USD', cancelled = false } = {}) => {
   await db.query(
@@ -3673,6 +3683,15 @@ await linkOrder('3010', ORD, { visits: [visit(11, '2026-11-09T12:00:00Z', 'LEE10
 // PAT10 is a rep of the OTHER program in this company (progA). This program's
 // money is not theirs to earn.
 await linkOrder('3012', ORD, { visits: [visit(14, '2026-11-09T12:00:00Z', 'PAT10')] });
+// Review cycle 1, P1: the campaign text is not proof on its own. A paid Meta
+// campaign the marketing team happened to name after a rep's code must not buy
+// that rep a commission -- SILO's own link also carries source and medium
+// 'affiliate', and this visit carries neither.
+await linkOrder('3013', ORD, { visits: [visit(15, '2026-11-09T12:00:00Z', 'LEE10', { source: 'facebook', medium: 'paid' })] });
+// The same collision against a trackable link's own configured tuple.
+await linkOrder('3014', ORD, { visits: [visit(16, '2026-11-09T12:00:00Z', 'LEE-FALL', { source: 'klaviyo', medium: 'email' })] });
+// A journey that records no UTMs at all cannot name anyone either.
+await linkOrder('3015', ORD, { visits: [visit(17, '2026-11-09T12:00:00Z', 'LEE10', { source: null, medium: null })] });
 const linkRows = async () => Object.fromEntries(
   (await all(`select * from affiliate_attributions where company_entity_id = $1 and shop_domain = 'c.myshopify.com'`, [A]))
     .map((r) => [r.order_id, r]));
@@ -3709,6 +3728,9 @@ await check('P2 on: a link visit credits the rep it names, and nothing else', as
   assert.equal(rows['3002'].affiliate_id, affLee);
   assert.ok(!rows['3003'], 'a visit that names nobody is not credited to anybody');
   assert.ok(!rows['3012'], 'a visit naming another program\'s rep earns nothing here');
+  assert.ok(!rows['3013'], 'a paid campaign named after a rep\'s code is not a visit through their link');
+  assert.ok(!rows['3014'], 'nor one named after a trackable link but carrying another source');
+  assert.ok(!rows['3015'], 'a visit with no utm source or medium names nobody');
   assert.ok(!rows['3005'], 'a visit older than the link window is not credited');
   assert.equal(rows['3008'].basis, 'affiliate_link_visit', 'a trackable link slug names its rep too');
   assert.equal(rows['3008'].affiliate_link_id, leeLink);

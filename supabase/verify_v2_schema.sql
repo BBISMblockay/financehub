@@ -12477,6 +12477,9 @@ select 'Affiliate link credit' as check_name,
     when position('affiliate_attributions.credit_source = ''link_visit''' in pg_get_functiondef(
             'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
       then 'CRITICAL: the link pass may write over a coded order''s row — one order could pay twice, or a refusal become a payment'
+    when position('v.src = ''affiliate'' and v.med = ''affiliate''' in pg_get_functiondef(
+            'public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure)) = 0
+      then 'CRITICAL: the link pass matches a campaign name alone — a paid campaign named after a rep''s code would pay that rep'
     when exists (select 1 from public.affiliate_attributions
                   where credit_source = 'link_visit' and affiliate_code_id is not null)
       then 'BROKEN — a link-credited row claims a discount code; its evidence is a visit, not a code'
