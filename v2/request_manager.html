@@ -2614,12 +2614,29 @@
      * External (jotform) attachments are untouched: they are not in our bucket,
      * cannot be signed, and stay on Open original exactly as before. */
     const PREVIEW_MAX_BYTES = 25 * 1024 * 1024;   // production's largest attachment is 10MB
-    // Known-not-previewable types are skipped without downloading them.
-    const PREVIEW_SKIP_TYPES = new Set([
-      "text/csv", "application/msword", "application/vnd.ms-excel",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ]);
+    /* A spreadsheet or Word file is skipped without downloading it -- but the
+     * stored type alone must never be the reason, because nothing validates it
+     * on upload: `file.type` goes into the column as the browser reported it,
+     * so a pdf saved under a .csv name arrives claiming text/csv and would be
+     * refused a preview its own bytes would have earned. Review of #1528
+     * raised exactly that. So the skip needs TWO signals that agree -- the
+     * stored type AND the file name's own extension. Where they disagree, the
+     * bytes are fetched and they decide, as everywhere else here. (On
+     * production today all 35 such files agree, so nothing changes for them.) */
+    const PREVIEW_SKIP_TYPES = {
+      "text/csv": [".csv"],
+      "application/msword": [".doc"],
+      "application/vnd.ms-excel": [".xls"],
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+    };
+
+    function previewIsSkippable(file) {
+      const extensions = PREVIEW_SKIP_TYPES[String(file?.mime_type || "").toLowerCase()];
+      if (!extensions) return false;
+      const name = String(file?.file_name || "").toLowerCase();
+      return extensions.some(extension => name.endsWith(extension));
+    }
 
     /** The document's real type, from its leading bytes. Null means "not something we embed". */
     function sniffPreviewType(buffer) {
@@ -2682,8 +2699,7 @@
       if (!file) { message("No attachment. Add a document below to keep it with this request."); return; }
       // Only private storage PDFs and raster images are embedded. Legacy/external URLs and
       // active formats (HTML/SVG) stay on the existing explicit Open original path.
-      const mime = String(file.mime_type || "").toLowerCase();
-      if (resolveExternalFileUrl(file) || !file.file_path || PREVIEW_SKIP_TYPES.has(mime)) {
+      if (resolveExternalFileUrl(file) || !file.file_path || previewIsSkippable(file)) {
         message("Preview unavailable for this attachment. Use Open original to view or download it."); return;
       }
       message("Loading document…");
