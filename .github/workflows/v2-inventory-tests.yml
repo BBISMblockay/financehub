@@ -101,6 +101,95 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which areas this change can possibly have broken.
+  #
+  # The trigger paths above decide whether this workflow runs at all; they
+  # cannot say WHICH of its jobs a change needs, so until now a one-line fix to
+  # one page re-proved every mutation guard on every other page -- twenty
+  # Affiliate Studio shards included, around six runner-hours for a change that
+  # could not reach the affiliate pages. On a free-tier runner pool that is not
+  # just waste: the shards fill the pool, so the jobs that WOULD have caught
+  # something queue behind them.
+  #
+  # This job reads the diff once and publishes a boolean per area. Two rules
+  # make it safe:
+  #
+  #   1. `shared` forces every gated job. It covers the Beacon shell every page
+  #      mounts, the stylesheets, pages/config.js, the browser-test harness,
+  #      the package manifests and this workflow -- anything whose blast radius
+  #      is "all of v2".
+  #   2. No diff means every area is in scope. A push to main, a manual
+  #      dispatch, a missing base commit or a git failure all run everything.
+  #      A skip is only ever decided from a diff we actually have.
+  #
+  # The suites themselves (the Browser matrix) are NOT gated -- they are the
+  # broad regression net and stay on every run. What is gated is the mutation
+  # sweeps, which re-run a whole suite once per guard and are what the time
+  # actually goes into.
+  scope:
+    name: Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shared: ${{ steps.areas.outputs.shared }}
+      affiliates: ${{ steps.areas.outputs.affiliates }}
+      billing: ${{ steps.areas.outputs.billing }}
+      integrations: ${{ steps.areas.outputs.integrations }}
+      marketing: ${{ steps.areas.outputs.marketing }}
+      bell: ${{ steps.areas.outputs.bell }}
+      underwriting: ${{ steps.areas.outputs.underwriting }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The base commit has to be in the clone for the diff to be possible,
+          # and a shallow fetch does not carry it.
+          fetch-depth: 0
+      - name: Work out which areas the diff can reach
+        id: areas
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -u
+          AREAS='shared affiliates billing integrations marketing bell underwriting'
+
+          all_in_scope() {
+            echo "$1"
+            for a in $AREAS; do
+              echo "$a=true" >> "$GITHUB_OUTPUT"
+              echo "  $a: in scope"
+            done
+            exit 0
+          }
+
+          [ -n "$BASE_SHA" ] || all_in_scope 'Not a pull request -- every area is in scope.'
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+            || all_in_scope "Base commit $BASE_SHA is not in the clone -- every area is in scope."
+          git diff --name-only "$BASE_SHA" HEAD > /tmp/changed.txt \
+            || all_in_scope 'Could not read the diff -- every area is in scope.'
+
+          echo "Changed files:"; sed 's/^/  /' /tmp/changed.txt
+          echo
+
+          area() {
+            if grep -qE "$2" /tmp/changed.txt; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"; echo "  $1: in scope"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"; echo "  $1: nothing it is built from changed"
+            fi
+          }
+
+          # Everything every v2 page mounts or every browser suite drives. Note
+          # that ALL of v2's CSS counts: a stylesheet-only change is exactly
+          # what the dialog and layout guards exist to catch.
+          area shared '^(v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|v2/[A-Za-z0-9_-]+\.css|pages/(config|mfa)\.js|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml)'
+
+          area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
+          area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return)\.)'
+          area integrations '^(v2/integrations\.html|v2/tests/browser/integrations-)'
+          area marketing    '^(v2/(marketing-|ad-studio|launch-calendar)|v2/tests/browser/(marketing-email-sms-vendors|performance-context|drill-launch-links)\.)'
+          area bell         '^(v2/(tasks|on-deck|comp-requests|request_manager)\.html|v2/tests/browser/notification-bell\.)'
+          area underwriting '^v2/underwriting/'
+
   unit:
     name: Unit
     runs-on: ubuntu-latest
@@ -149,6 +238,14 @@ jobs:
   # beside it here, split into twenty shards that each take every 20th guard.
   affiliate-guards:
     name: Affiliate Studio guards (${{ matrix.shard }}/20)
+    needs: scope
+    # Twenty runners for seventeen minutes each. A change that cannot reach the
+    # affiliate pages does not need any of them; a change to the shell they
+    # mount needs all twenty.
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped. A gate that goes quiet when
+    # the gate itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.affiliates == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -225,16 +322,28 @@ jobs:
           done
 
   browser:
-    name: Browser
+    name: Browser (${{ matrix.shard }}/5)
+    needs: scope
     runs-on: ubuntu-latest
-    # 25, not 15. Measured on main 2026-12-04 (run 47278906103): the job reached
-    # its last step at 14m52s and was cancelled 13s into it -- every suite had
-    # PASSED, the clock ran out. This job grows by a step each time a page gains
-    # a guard, and the step added by #1508 was simply the one that crossed the
-    # line. A cancelled job reads as a failure nobody can act on, so the limit
-    # sits above the real run time (~15m) with room for the next few steps,
-    # rather than just above today's.
-    timeout-minutes: 25
+    # Measured serial on main 2026-12-04 (run 47278906103): the suites reached
+    # the last one at 14m52s and the 15-minute cap cancelled a run in which
+    # every suite had PASSED. #1512 answered that by raising the cap to 25; the
+    # shards below answer it by not needing one that high. Twenty leaves room
+    # for a slow runner without a cancelled job reading as a failure nobody
+    # can act on.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ninety browser suites, run one process at a time, had grown past the
+        # job's fifteen minutes -- so the cap went up twice and the answer still
+        # arrived after the next commit. Five shards instead: run.js --shard
+        # takes every fifth suite off the sorted list, so each runner does
+        # eighteen of them and the whole set finishes in about the time the
+        # slowest fifth takes. Coverage is unchanged -- every suite is run by
+        # exactly one shard, and an empty shard would pass loudly rather than
+        # silently (see --shard in v2/tests/run.js).
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -257,28 +366,53 @@ jobs:
       - name: Run browser suites
         env:
           ACCOUNTING_UI_SCREENSHOTS: /tmp/accounting-suite-qa
-        run: node v2/tests/run.js --browser
+        run: node v2/tests/run.js --browser --shard ${{ matrix.shard }}/5
 
       - name: Upload synthetic accounting screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: accounting-workspace-synthetic-screenshots
+          name: accounting-workspace-synthetic-screenshots-${{ matrix.shard }}
           path: |
             /tmp/accounting-qa/*.png
             /tmp/accounting-suite-ui/*.png
             /tmp/accounting-suite-qa/*.png
-          if-no-files-found: warn
+          if-no-files-found: ignore
 
+  # The mutation sweeps below used to be appended to the Browser job, which
+  # meant every one of them ran on every change to any file under v2/ -- a
+  # stylesheet tweak on the inventory page re-proved the Klaviyo card's eleven
+  # guards. They are now one job per feature, gated on the files that feature
+  # is actually built from, and they run beside each other rather than in a
+  # queue. A change to the Beacon shell, the test harness, this workflow or the
+  # package manifests sets `shared`, which runs all of them: the gate narrows
+  # what a NARROW change runs, and nothing else.
 
-      # The Email & SMS tab serves two vendors whose numbers look alike, so its
-      # suite serves a deliberately broken copy of the real page to the browser
-      # and must fail on each break. A mutation that leaves it green means the
-      # guard it removes is untested.
-      # The pay gate shares `inert` with the chrome's workspace-changed notice
-      # and must fail OPEN. Both guards are invisible until one exact sequence
-      # happens: a workspace switched in another tab, or an entitlement read
-      # that fails after a wall was already drawn.
+  guards-billing:
+    name: Billing and Shopify install guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped. A gate that goes quiet when
+    # the gate itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.billing == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+
       # An App Store reviewer left on "your store is connected" has been
       # stopped, not finished: a Shopify-billed workspace has to pick a plan
       # next. The rail decides where the page carries on to, and it is read.
@@ -317,6 +451,10 @@ jobs:
             fi
           done
 
+      # The pay gate shares `inert` with the chrome's workspace-changed notice
+      # and must fail OPEN. Both guards are invisible until one exact sequence
+      # happens: a workspace switched in another tab, or an entitlement read
+      # that fails after a wall was already drawn.
       - name: Pay gate guards (mutations)
         run: |
           set -u
@@ -330,32 +468,30 @@ jobs:
             fi
           done
 
-      # The bell runs on EVERY page, so its two guards are the ones that would
-      # be felt everywhere: a badge that counts the department's queue reads
-      # "99+" forever and is ignored, and a feed error that is allowed to
-      # throw takes the chrome down on a workspace whose migration has not
-      # applied yet.
-      - name: Notification bell guards (mutations)
-        run: |
-          set -u
-          for m in countall failclosed; do
-            out="$(BELL_UI_MUTATION="$m" node v2/tests/browser/notification-bell.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+  guards-integrations:
+    name: Integrations card guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped. A gate that goes quiet when
+    # the gate itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.integrations == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
 
-      - name: Email & SMS vendor guards (mutations)
-        run: |
-          set -u
-          for m in sum-windows no-vendor redo-wording not-linkable link-per-row no-audience hard-context hide-unmeasured unmeasured-zero unmeasured-all never-sent; do
-            if EMAIL_SMS_MUTATION="$m" node v2/tests/browser/marketing-email-sms-vendors.test.js >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
-            fi
-          done
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
 
       # The Klaviyo card says what the sync stored, so an account with no
       # sends yet does not read as a sync that did nothing. Remove withdraws
@@ -400,6 +536,44 @@ jobs:
             fi
           done
 
+  guards-marketing:
+    name: Marketing and performance guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped. A gate that goes quiet when
+    # the gate itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.marketing == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+
+      # The Email & SMS tab serves two vendors whose numbers look alike, so its
+      # suite serves a deliberately broken copy of the real page to the browser
+      # and must fail on each break. A mutation that leaves it green means the
+      # guard it removes is untested.
+      - name: Email & SMS vendor guards (mutations)
+        run: |
+          set -u
+          for m in sum-windows no-vendor redo-wording not-linkable link-per-row no-audience hard-context hide-unmeasured unmeasured-zero unmeasured-all never-sent; do
+            if EMAIL_SMS_MUTATION="$m" node v2/tests/browser/marketing-email-sms-vendors.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
       # Overview and Explorer are two tabs of one Performance destination.
       # That is only an improvement while the selection (window, platform,
       # campaign) survives a refresh, Back and a tab switch, and a row has a
@@ -425,6 +599,74 @@ jobs:
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
           done
+
+  guards-bell:
+    name: Notification bell guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped. A gate that goes quiet when
+    # the gate itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.bell == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+
+      # The bell runs on EVERY page, so its two guards are the ones that would
+      # be felt everywhere: a badge that counts the department's queue reads
+      # "99+" forever and is ignored, and a feed error that is allowed to
+      # throw takes the chrome down on a workspace whose migration has not
+      # applied yet.
+      - name: Notification bell guards (mutations)
+        run: |
+          set -u
+          for m in countall failclosed; do
+            out="$(BELL_UI_MUTATION="$m" node v2/tests/browser/notification-bell.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
+  underwriting-browser:
+    name: Underwriting synthetic browser flow
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped. A gate that goes quiet when
+    # the gate itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.underwriting == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
 
       - name: Underwriting synthetic browser flow
         env:

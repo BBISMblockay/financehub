@@ -169,6 +169,16 @@
     return n > 0 ? `<span class="silo-sb-badge" aria-label="${n} ${escHtml(label)}">${n > 99 ? '99+' : n}</span>` : '';
   }
 
+  // One icon per sidebar row. It is decoration while the sidebar is open and
+  // the ONLY thing left when it is collapsed to the 56px rail, which is why
+  // every row gets one: nav-config falls back to a neutral dot rather than
+  // rendering a row with nothing in it.
+  function navIconHtml(item) {
+    const d = (Nav.iconPathFor || (() => ''))(item);
+    if (!d) return '';
+    return `<svg class="silo-sb-link-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${escHtml(d)}"/></svg>`;
+  }
+
   // Sidebar user avatar — same session-cache-then-resolve pattern as
   // department above, so the first paint (initials) never blocks on a
   // network round trip and only re-renders once the real photo is known.
@@ -241,10 +251,10 @@
       const root = parentOf(id);
       badges[root] = (badges[root] || 0) + n;
     }
-    // Determine which section contains the active item
-    const activeSection = NAV_SECTIONS.find(s => s.items.some(i => i.id === active))?.section || null;
-
-    return NAV_SECTIONS.map(sec => {
+    // Every section is drawn open (2026-12-03). Nothing in the sidebar
+    // expands any more, so no section needs to know whether it holds the
+    // active row.
+    const renderSection = (sec) => {
       // A featured one-row section (Ask SILO) is drawn as a single accented
       // link: one click opens it, no expand step. Presentation only -- the
       // row already passed the same visibility filter as every other row.
@@ -282,7 +292,8 @@
         return `
         <div class="silo-sb-section silo-sb-section--solo" data-section="${escHtml(sec.section)}">
           <div class="silo-sb-links">
-            <a class="silo-sb-link silo-sb-link--solo${isActive ? ' silo-sb-link--active' : ''}" href="${escHtml(item.href)}" data-nav-id="${escHtml(item.id)}"${ext}${isActive ? ' aria-current="page"' : ''}>
+            <a class="silo-sb-link silo-sb-link--solo${isActive ? ' silo-sb-link--active' : ''}" href="${escHtml(item.href)}" data-nav-id="${escHtml(item.id)}"${ext}${isActive ? ' aria-current="page"' : ''} title="${escHtml(item.label)}">
+              ${navIconHtml(item)}
               <span class="silo-sb-link-label">${escHtml(item.label)}</span>
               ${item.external ? '<span class="silo-sb-link-ext" aria-hidden="true">EXT</span>' : ''}
               ${badgeHtml(badges[item.id], 'waiting')}
@@ -291,26 +302,42 @@
         </div>
       `;
       }
-      const isOpen = sec.section === activeSection;
+      // A section with several rows is drawn FLAT: its rows are listed under
+      // the group header above it, with no header of its own, no chevron and
+      // nothing to expand. Blake picked this over the accordion on
+      // 2026-12-03. `data-section` stays on the wrapper because home-nav.js
+      // titles Home's cards from it.
       const links = sec.items.map(item => {
         const isActive = item.id === active;
         const ext = item.external ? ' target="_blank" rel="noopener noreferrer"' : '';
-        return `<a class="silo-sb-link${isActive ? ' silo-sb-link--active' : ''}" href="${escHtml(item.href)}" data-nav-id="${escHtml(item.id)}"${ext}>
+        return `<a class="silo-sb-link${isActive ? ' silo-sb-link--active' : ''}" href="${escHtml(item.href)}" data-nav-id="${escHtml(item.id)}"${ext}${isActive ? ' aria-current="page"' : ''} title="${escHtml(item.label)}">
+            ${navIconHtml(item)}
             <span class="silo-sb-link-label">${escHtml(item.label)}</span>
             ${item.external ? '<span class="silo-sb-link-ext" aria-hidden="true">EXT</span>' : ''}
             ${badgeHtml(badges[item.id], 'waiting')}
           </a>`;
       }).join('');
-      // A closed section still says something inside it is waiting.
-      const sectionCount = sec.items.reduce((n, i) => n + (badges[i.id] || 0), 0);
       return `
-        <div class="silo-sb-section${isOpen ? ' silo-sb-section--open' : ''}" data-section="${escHtml(sec.section)}">
-          <button class="silo-sb-section-label" type="button" data-silo-action="section-toggle" data-section="${escHtml(sec.section)}" aria-expanded="${isOpen}">
-            <span>${escHtml(sec.section)}</span>
-            ${badgeHtml(sectionCount, 'waiting')}
-            <svg class="silo-sb-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="11" height="11"><polyline points="6 9 12 15 18 9"/></svg>
-          </button>
+        <div class="silo-sb-section silo-sb-section--flat" data-section="${escHtml(sec.section)}">
           <div class="silo-sb-links">${links}</div>
+        </div>
+      `;
+    };
+
+    // Group the sections under their headers. sidebarGroups is presentation
+    // only and returns every section it was given, so a section nobody listed
+    // still renders -- tolerate a cached nav-config from before it existed.
+    const blocks = (Nav.sidebarGroups || ((list) => [{ label: null, sections: list }]))(NAV_SECTIONS);
+    return blocks.map((block) => {
+      const body = block.sections.map(renderSection).join('');
+      if (!block.label) return `<div class="silo-sb-group">${body}</div>`;
+      // The header is a label, not a control: there is nothing to toggle.
+      // Collapsed, it becomes a hairline (beacon.css) so the rail still shows
+      // where one group ends and the next begins.
+      return `
+        <div class="silo-sb-group" data-group="${escHtml(block.label)}">
+          <div class="silo-sb-group-label" role="presentation">${escHtml(block.label)}</div>
+          ${body}
         </div>
       `;
     }).join('');
@@ -1179,25 +1206,7 @@
         toggleCollapse(appEl);
         return;
       }
-      const sectionBtn = e.target.closest('[data-silo-action="section-toggle"]');
-      if (sectionBtn) {
-        e.preventDefault();
-        const name = sectionBtn.getAttribute('data-section');
-        const sectionEl = sidebar.querySelector(`.silo-sb-section[data-section="${name}"]`);
-        const wasOpen = sectionEl && sectionEl.classList.contains('silo-sb-section--open');
-        // Accordion: close every section, then open the clicked one (unless
-        // it was already open — then it just closes).
-        sidebar.querySelectorAll('.silo-sb-section').forEach(el => {
-          el.classList.remove('silo-sb-section--open');
-          const btn = el.querySelector('[data-silo-action="section-toggle"]');
-          if (btn) btn.setAttribute('aria-expanded', 'false');
-        });
-        if (sectionEl && !wasOpen) {
-          sectionEl.classList.add('silo-sb-section--open');
-          sectionBtn.setAttribute('aria-expanded', 'true');
-        }
-        return;
-      }
+      // There is no section toggle any more: every row is drawn, always.
       if (e.target.closest('.silo-sb-link, .silo-sb-feature')) {
         setNavOpen(false);
       }

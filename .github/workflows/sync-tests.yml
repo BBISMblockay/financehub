@@ -566,6 +566,63 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether this change can reach the database regressions at all.
+  #
+  # The trigger paths for this workflow include the WHOLE of
+  # .github/workflows/**, because workflow-env-contract holds a rule over every
+  # workflow file and no single path could express that. The side effect was
+  # that editing any workflow -- a cron schedule, a timeout, this file's own
+  # comments -- ran nearly an hour of PostgreSQL regressions that the change
+  # could not possibly have broken. The contract check itself lives in the Unit
+  # job, which is three minutes and stays ungated, so that rule still runs.
+  #
+  # The gate is deliberately coarse and errs towards running: anything under
+  # scripts/, supabase/, v2/, v3/, pages/, the package manifests or this
+  # workflow puts the regressions in scope. Only a diff confined to OTHER
+  # workflow files and documentation skips them. As in every scope job here, no
+  # diff at all -- a push to main, a manual dispatch, a base commit missing
+  # from the clone, a git failure -- means in scope.
+  scope:
+    name: Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      finance_db: ${{ steps.areas.outputs.finance_db }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A shallow fetch does not carry the base commit, and without it
+          # there is no diff to read.
+          fetch-depth: 0
+      - name: Work out whether the database regressions are in scope
+        id: areas
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -u
+
+          in_scope() {
+            echo "$1"
+            echo 'finance_db=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          [ -n "$BASE_SHA" ] || in_scope 'Not a pull request -- in scope.'
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+            || in_scope "Base commit $BASE_SHA is not in the clone -- in scope."
+          git diff --name-only "$BASE_SHA" HEAD > /tmp/changed.txt \
+            || in_scope 'Could not read the diff -- in scope.'
+
+          echo "Changed files:"; sed 's/^/  /' /tmp/changed.txt
+          echo
+
+          if grep -qE '^(scripts/|supabase/|v2/|v3/|pages/|package(-lock)?\.json|\.github/workflows/sync-tests\.yml)' /tmp/changed.txt; then
+            in_scope 'Code the regressions cover changed -- in scope.'
+          fi
+
+          echo 'finance_db=false' >> "$GITHUB_OUTPUT"
+          echo 'Nothing the database regressions cover changed -- skipping them.'
+
   unit:
     name: Unit
     runs-on: ubuntu-latest
@@ -987,6 +1044,12 @@ jobs:
       # Generic contract, not a list of names, so new scripts are covered too.
       - name: Workflows supply the env their scripts require
         run: node --test scripts/tests/workflow-env-contract.test.mjs
+
+      # The CI scope gates, which decide whether the heavy jobs run at all. In
+      # the Unit job on purpose: it is ungated and three minutes, so a gate
+      # that has gone wrong is caught by a check the gate cannot skip.
+      - name: CI scope gates still cover what they gate
+        run: node --test scripts/tests/ci-scope-gate.test.mjs
 
       - name: Plaid scheduled sync failure handling
         run: node scripts/tests/plaid-sync.test.mjs
@@ -1765,9 +1828,34 @@ jobs:
           fi
           echo "owner-count-unlocked failed the suite, as it must"
 
-  finance-database:
-    name: Finance database regressions
+  # One hundred and eighty-nine PostgreSQL regression steps, run one after
+  # another, had reached fifty-six minutes -- long enough that the answer on a
+  # pull request arrived after the next commit was already pushed. Four shards
+  # instead, round-robin over the step list so the slow ones (the Affiliate
+  # Studio guards at six minutes, the daily ledger at four) land on different
+  # runners rather than stacking on the first. Each shard is a fresh checkout
+  # and installs its own PGlite, and every step here is self-contained: it
+  # builds its own database, and the two that mutate a source file (the PO
+  # document's and the MCP handler's) back it up and restore it within the
+  # step. So the split changes the wall clock and nothing else -- every step
+  # still runs, exactly once.
+  #
+  # Round-robin, not contiguous blocks: a contiguous quarter of a list this
+  # long is as likely to be all the slow steps as an even share of them.
+  #
+  # These are four hand-written jobs rather than a matrix because a matrix
+  # cannot select STEPS -- it can only pass a value into them, and the steps
+  # here are the test list. Adding a step: append it to the shard with the
+  # fewest, and keep the four within a step or two of each other.
+  finance-database-1:
+    name: Finance database regressions (1/4)
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
+    # runs these rather than skipping them. A gate that goes quiet when the gate
+    # itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -1784,44 +1872,11 @@ jobs:
               exit 1
             fi
           done
-      - name: Vendor suggestion tenancy and the nav profile flag
-        run: |
-          node scripts/tests/vendor-suggestions-nav-profile-database.test.mjs
-          for mutation in cross-tenant-read member-write anon-read no-unique case-dupes meta-clobber all-companies; do
-            if VENDOR_MUTATION="$mutation" node scripts/tests/vendor-suggestions-nav-profile-database.test.mjs; then
-              echo "::error::$mutation did not fail the vendor suggestion suite"
-              exit 1
-            fi
-          done
-      - name: Execute product workflow draft and handoff regressions
-        run: node scripts/tests/product-workflow-database.test.mjs
-      - name: Execute product-level SKU spread and legacy compatibility regressions
-        run: |
-          node scripts/tests/product-workflow-spread-database.test.mjs
-          WITH_SPREAD=1 node scripts/tests/product-workflow-database.test.mjs
       - name: Prove product spread membership, evidence and identity safeguards
         run: |
           for mutation in membership evidence identity; do
             if MUTATE="$mutation" node scripts/tests/product-workflow-spread-database.test.mjs; then
               echo "::error::$mutation did not fail the product spread suite"
-              exit 1
-            fi
-          done
-      - name: Prove product workflow tests reject broken safeguards
-        run: |
-          for mutation in source-scope gate retry freeze read-scope catalog-drift restock-review restock-evidence restock-note; do
-            if MUTATE="$mutation" node scripts/tests/product-workflow-database.test.mjs; then
-              echo "::error::$mutation did not fail the suite"
-              exit 1
-            fi
-          done
-      - name: Execute Product Studio Ready for PO gate regressions
-        run: node scripts/tests/product-studio-ready-for-po-database.test.mjs
-      - name: Prove the Ready for PO tests reject each removed guard
-        run: |
-          for mutation in save-readiness handoff-ready fingerprint confirmation totals guard one-size existing-po claim-mutable link-deletable lookup-links-only launch-first; do
-            if MUTATE="$mutation" node scripts/tests/product-studio-ready-for-po-database.test.mjs; then
-              echo "::error::$mutation did not fail the Ready for PO suite"
               exit 1
             fi
           done
@@ -1834,25 +1889,6 @@ jobs:
               exit 1
             fi
           done
-      - name: Execute canned report accuracy and drift regressions
-        run: node scripts/tests/canned-reports-database.test.mjs
-      - name: Execute finance migration, approval and void regressions
-        run: node scripts/tests/finance-v1-database.test.mjs
-      # The completion trio on payment_requests, and the ordering trap in its
-      # backfill: the trigger is installed first, so a statement that moves the
-      # status without also filling a missing date_completed has today's date
-      # stamped by its own trigger, moving a September completion to migration
-      # day. Each mutation must turn the suite red.
-      - name: Execute payment request completion sync regressions
-        run: |
-          node scripts/tests/payment-request-completion-database.test.mjs
-          for mutation in date-after-status no-trigger overwrite-terminal; do
-            if PAYMENT_COMPLETION_MUTATION="$mutation" node scripts/tests/payment-request-completion-database.test.mjs; then
-              echo "::error::$mutation did not fail the payment request completion suite"
-              exit 1
-            fi
-            echo "$mutation failed the suite, as it must"
-          done
       # The same class of bug on product samples: the pipeline pill and its
       # date input were written independently, so 169 of 171 warehouse_ready
       # samples had no date. The guards that matter are stamping only on
@@ -1864,48 +1900,6 @@ jobs:
           for mutation in no-trigger always-stamp overwrite-date backfill-today backfill-min backfill-any-status backfill-every-apply; do
             if SAMPLE_STAGE_MUTATION="$mutation" node scripts/tests/product-sample-stage-dates-database.test.mjs; then
               echo "::error::$mutation did not fail the product sample stage-date suite"
-              exit 1
-            fi
-            echo "$mutation failed the suite, as it must"
-          done
-      # launch_product_readiness.live_status has no writer at all, so it reads
-      # 'not_live' for products that are published and selling. The derived
-      # view must separate 'unknown' (title does not resolve) from 'not_live',
-      # must not resolve a title across tenants, and must not drop unresolved
-      # rows out of the view.
-      - name: Execute launch readiness live-status regressions
-        run: |
-          node scripts/tests/launch-product-readiness-live-database.test.mjs
-          for mutation in unknown-as-not-live published-only no-company-scope inner-join; do
-            if LAUNCH_LIVE_MUTATION="$mutation" node scripts/tests/launch-product-readiness-live-database.test.mjs; then
-              echo "::error::$mutation did not fail the launch readiness live-status suite"
-              exit 1
-            fi
-            echo "$mutation failed the suite, as it must"
-          done
-      # The same audit's four findings that are documented rather than fixed.
-      # The migration only writes catalog text, so the risk is an append that
-      # fires twice or replaces an existing description.
-      - name: Execute catalog status-trap regressions
-        run: |
-          node scripts/tests/catalog-status-traps-database.test.mjs
-          for mutation in no-append-guard clobber-description no-reportable; do
-            if CATALOG_TRAPS_MUTATION="$mutation" node scripts/tests/catalog-status-traps-database.test.mjs; then
-              echo "::error::$mutation did not fail the catalog status-trap suite"
-              exit 1
-            fi
-            echo "$mutation failed the suite, as it must"
-          done
-      # The catalog told bots that shopify_order_lines.title was reliable, which
-      # invited the one query that still splits a product after the canonical
-      # title fix. Text only, so the risks are the bad sentence surviving, an
-      # append firing twice, and a clobbered description.
-      - name: Execute order-line title catalog regressions
-        run: |
-          node scripts/tests/order-line-title-catalog-database.test.mjs
-          for mutation in keep-reliable-sentence no-replacement-advice no-append-guard clobber-description wrong-relation; do
-            if ORDER_LINE_TITLE_MUTATION="$mutation" node scripts/tests/order-line-title-catalog-database.test.mjs; then
-              echo "::error::$mutation did not fail the order-line title catalog suite"
               exit 1
             fi
             echo "$mutation failed the suite, as it must"
@@ -1924,42 +1918,9 @@ jobs:
             fi
             echo "$mutation failed the suite, as it must"
           done
-      - name: Execute integration feed health regressions
-        run: |
-          node scripts/tests/integration-feed-health-database.test.mjs
-          for mutation in no-refresh keep-dates ledger-books open-policy one-tieout owner-view; do
-            if FEED_HEALTH_MUTATION="$mutation" node scripts/tests/integration-feed-health-database.test.mjs; then
-              echo "::error::$mutation did not fail the feed health suite"
-              exit 1
-            fi
-            echo "$mutation failed the suite, as it must"
-          done
-      - name: Execute Plaid authority, lifecycle and audit regressions
-        run: node scripts/tests/plaid-bank-feed-database.test.mjs
-
-      - name: Execute QBO-seeded accounting foundation regressions
-        run: node scripts/tests/accounting-foundation-database.test.mjs
 
       - name: Execute retained QBO ledger and reconciliation regressions
         run: node scripts/tests/qbo-history-database.test.mjs
-
-      # One transaction across several accounts (a loan payment's principal and
-      # interest): the lines must total the transaction, the posted entry must
-      # carry one line per split line and stay balanced, and a learned rule must
-      # remember the accounts without ever remembering an amount.
-      - name: Execute card transaction split regressions
-        run: node scripts/tests/card-splits-database.test.mjs
-
-      # Prepared coding suggestions: stored apart from coding, never recorded
-      # against unread facts, dismissals persist, and acceptance re-checks the
-      # row, the facts and the account before writing through apply_card_coding.
-      - name: Execute prepared coding suggestion regressions
-        run: node scripts/tests/card-coding-suggestions-database.test.mjs
-
-      # Background preparation: work derived from stored facts, backoff and a
-      # retry limit, exclusive claims, one import per scheduler call.
-      - name: Execute background coding preparation regressions
-        run: node scripts/tests/card-coding-background-database.test.mjs
 
       # Evidence retrieval and saved rules: history matched per merchant before
       # any cap, never later than the line, this company and realm only; the
@@ -1967,59 +1928,6 @@ jobs:
       # categorizer suites use checked row-for-row against the real function.
       - name: Execute coding evidence and saved-rule regressions
         run: node scripts/tests/card-coding-evidence-database.test.mjs
-
-      # Saved rules without a page (20261125130000): the SQL type reading is the
-      # page's own, a rule categorizes only rows no person has saved on
-      # switched-on accounts, and an entry marked as entered in QuickBooks by
-      # hand cannot be claimed for sending. Every mutation must fail.
-      - name: Execute saved-rule auto-apply and entered-by-hand regressions
-        run: |
-          node scripts/tests/card-rules-auto-apply-database.test.mjs
-          for m in touched-rows auto-off unknown-type any-chart limit-on-seen browser-callable guard-off stale-mark-blocks unknown-content-sends mark-keeps-old fingerprint-no-coding fingerprint-no-text fingerprint-no-uncoded list-any-role mark-after-send mark-any-role infer-drift; do
-            if CARD_RULES_AUTO_MUTATION=$m node scripts/tests/card-rules-auto-apply-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m survived"; exit 1
-            fi
-          done
-
-      # QuickBooks ledger mirror (20261125150000): a month is replaced only by
-      # a report that ties out and balances, a refusal keeps the last good
-      # read, and the books view takes a read month from the mirror and labels
-      # where each line came from. Every mutation must fail.
-      - name: Execute QuickBooks ledger mirror regressions
-        run: |
-          node scripts/tests/quickbooks-ledger-mirror-database.test.mjs
-          for m in accept-untied-section accept-unbalanced accept-unknown-type append-not-replace no-sign-flip stale-chart-first accept-wrong-start accept-wrong-end refusal-forgets-error any-connection view-double-count view-match-by-number view-ignore-edits due-no-backoff failure-clears-read browser-can-fail browser-can-store; do
-            if LEDGER_MIRROR_MUTATION=$m node scripts/tests/quickbooks-ledger-mirror-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m survived"; exit 1
-            fi
-          done
-          # Settle and Mirror now (20261125235000), on the same books.
-          for m in patch-skipped no-retry-reset due-any-user due-any-company due-ignores-since due-stale-since check-ignores-amount check-ignores-day check-judges-unread check-counts-unposted check-any-type check-any-connection accept-any-user accept-any-company accept-unchanged accept-unseen-version detail-shows-unchanged detail-swaps-sides stale-acceptance-stands browser-writes-settlements anon-can-accept anon-can-start-a-read chart-per-row; do
-            if SETTLE_MUTATION=$m node scripts/tests/quickbooks-ledger-mirror-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m survived"; exit 1
-            fi
-          done
-          # SILO against QuickBooks account by account (20261127213000).
-          for m in stale-balances-trusted computed-called-match cent-ignored one-sided-dropped error-keeps-rows open-to-browser never-due other-day-taken stale-read-writes token-not-rotated empty-month-unchecked; do
-            if BALANCE_MUTATION=$m node scripts/tests/quickbooks-ledger-mirror-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m survived"; exit 1
-            fi
-          done
-
-      # SILO books (v2/silo-books.html): the page's own SQL run the way the
-      # report engine wraps it, and the statements built from the rows, against
-      # books whose answers are known; and the imported-history read policy the
-      # page runs under (20261125160000). Every mutation breaks one rule and must
-      # fail the suite.
-      - name: SILO books statements (real PostgreSQL)
-        run: |
-          node scripts/tests/silo-books.test.mjs
-          for m in opening-any-import opening-oldest-copy opening-before-start opening-ignored activity-any-company positions-any-company income-sign prior-earnings-dropped fiscal-all-time positions-ignore-date date-unchecked account-unchecked gross-ignores-cogs fiscal-january unplaced-ignores-from unplaced-any-company policy-drops-finance-gate policy-drops-company policy-not-hoisted; do
-            if SILO_BOOKS_MUTATION=$m node scripts/tests/silo-books.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m survived"; exit 1
-            fi
-            echo "$m rejected"
-          done
 
       # The SILO daily ledger: a categorized, settled transaction is recorded at
       # once, changes are reversal + new entry, locked periods are never written
@@ -2030,47 +1938,6 @@ jobs:
           for mutation in no-start-check edit-in-place ignore-lock read-ungated cosmetic-rerecord no-validation posted-not-frozen no-books-start-sync lock-unshared connection-not-stored approved-not-frozen held-reverses no-chart-resync no-source-resync snapshot-ignored no-active-correction-resync no-connection-resync zero-net-uses-today connection-token-resyncs no-freeze-note; do
             if SILO_LEDGER_MUTATION="$mutation" node scripts/tests/silo-ledger-database.test.mjs > /tmp/ledger-mutation.log 2>&1; then
               cat /tmp/ledger-mutation.log; echo "Survived ledger mutation: $mutation"; exit 1
-            fi
-          done
-
-      # Reclassifying a transaction in a POSTED period: a reviewed two-line
-      # adjustment whose lines, date and connection cannot drift from its record,
-      # one open reclass per transaction, ordered unposting, no reopen underneath.
-      - name: Execute posted-transaction reclass regressions
-        run: |
-          node scripts/tests/card-reclass-database.test.mjs
-          for mutation in no-line-check no-posted-check no-open-check no-reopen-guard no-void-order no-lock-check source-mutable from-row-location no-treatment-check; do
-            if CARD_RECLASS_MUTATION="$mutation" node scripts/tests/card-reclass-database.test.mjs > /tmp/reclass-mutation.log 2>&1; then
-              cat /tmp/reclass-mutation.log; echo "Survived reclass mutation: $mutation"; exit 1
-            fi
-          done
-
-      # Posted journal adjustments mirrored into the SILO ledger: posted only, on
-      # the QuickBooks date, reversal on unpost, books-start rule, reclass tied
-      # to its transaction, idempotent backfill.
-      - name: Execute SILO ledger adjustment-mirror regressions
-        run: |
-          node scripts/tests/silo-ledger-adjustments-database.test.mjs
-          for mutation in lock-shifted no-start-check no-void-reversal record-unposted no-books-start; do
-            if LEDGER_ADJ_MUTATION="$mutation" node scripts/tests/silo-ledger-adjustments-database.test.mjs > /tmp/ledger-adj-mutation.log 2>&1; then
-              cat /tmp/ledger-adj-mutation.log; echo "Survived ledger adjustment mutation: $mutation"; exit 1
-            fi
-          done
-
-      # When SILO starts posting an account (card_sources.posting_start_on):
-      # approval refused for an earlier period, those periods out of On Deck,
-      # their ledger entries reversed rather than deleted, and the resync gated
-      # to finance and to one company.
-      - name: Execute card posting cut-over regressions
-        run: |
-          node scripts/tests/card-posting-start-database.test.mjs
-          for mutation in no-approve-guard guard-refuses-undated guard-ignores-contents no-ledger-gate no-on-deck-filter resync-deletes resync-reverses-only resync-ungated resync-crosses-companies no-view-column guard-blocks-void guard-update-only resync-counts-held no-claim-guard preview-still-posts window-ignored; do
-            if CARD_POSTING_START_MUTATION="$mutation" node scripts/tests/card-posting-start-database.test.mjs > /tmp/posting-start-mutation.log 2>&1; then
-              cat /tmp/posting-start-mutation.log; echo "Survived posting cut-over mutation: $mutation"; exit 1
-            fi
-            # A mutation whose target text is gone exits non-zero too, and would pass as killed.
-            if grep -q "is stale" /tmp/posting-start-mutation.log; then
-              cat /tmp/posting-start-mutation.log; echo "Stale posting cut-over mutation (target text gone): $mutation"; exit 1
             fi
           done
 
@@ -2087,6 +1954,474 @@ jobs:
             # A mutation whose target text is gone exits non-zero too, and would pass as killed.
             if grep -q "is stale" /tmp/bookkeeping-mode-mutation.log; then
               cat /tmp/bookkeeping-mode-mutation.log; echo "Stale bookkeeping mode mutation (target text gone): $mutation"; exit 1
+            fi
+          done
+
+      # Founding a NEW tenant. The gate is handle_new_user, not login.html:
+      # signUp is a public endpoint and the anon key is published, so the test
+      # signs a user up WITH org_name in the metadata and asserts no company
+      # appears. Also pins the idempotent retry (a lost response must not found
+      # a second company), the non-Pacific refusal, and the isolation of the
+      # new owner in both directions. Mutations: ONBOARDING_MUTATION=
+      # signup-founds-org | retry-creates-new | tz-anything-goes | invite-any-admin
+      - name: Execute company-onboarding regressions
+        run: node scripts/tests/company-onboarding-database.test.mjs
+
+      # admin_update_profile mapped p_role='owner' onto membership 'owner_admin'
+      # and upserted it with `do update set role = excluded.role`, gated only on
+      # is_admin() -- which passes for a plain 'admin'. So an admin calling it
+      # with their OWN id became an owner, and could demote a real one. The
+      # fixture installs 20261009120000 and proves both holes before applying
+      # the fix.
+      - name: Execute admin_update_profile owner-escalation regressions
+        run: node scripts/tests/admin-profile-owner-escalation-database.test.mjs
+
+      # 20260922130000: the PO Builder's document identity columns. Proves the
+      # migration applies twice, seeds Baseballism with what its PDF printed
+      # before, and never overwrites a value the settings page wrote.
+      - name: Execute company document identity migration regressions
+        run: node scripts/tests/company-document-identity-database.test.mjs
+
+      # 20261012180000: hoists silo_channel_location_tags() out of the seven row
+      # filters 20260920180000 left it bare in. Proves the rewrite hoists every
+      # site it claims, returns the same rows, counts one resolver call per
+      # statement instead of one per row, keeps an unconfigured channel empty,
+      # is idempotent, and raises rather than guessing on a drifted body.
+      - name: Execute channel resolver hoist regressions
+        run: node scripts/tests/wow-channel-hoist-database.test.mjs
+
+      # 20261104193000: one canonical product title per (company, SKU). The
+      # titles are the point, not the totals -- the defect moved units between
+      # rows rather than losing them, so the production case (430 units read as
+      # 151 + 279) is the first assertion. Also runs the drop-and-recreate of
+      # the two views that read the matview, and the verify_v2_schema arm.
+      # Mutation-tested: five ways of breaking the rule, each caught.
+      - name: Execute canonical product title regressions
+        run: node scripts/tests/product-title-canonical-database.test.mjs
+
+      # 20261109210000: the three Klaviyo SILO reports. Klaviyo stores a
+      # campaign only as a TOTAL over a measurement window and several windows
+      # for the same campaign, so the whole suite is about holding each message
+      # ONCE (summing windows double counts the same sends), SMS having no
+      # opens, a zero denominator staying blank, and the daily trend being
+      # flows only because Klaviyo has no campaign series endpoint. It runs the
+      # deployed report SQL through the REAL views lifted from the connector
+      # migration. Mutation-tested.
+      - name: Execute Klaviyo report regressions
+        run: |
+          set -u
+          node scripts/tests/klaviyo-silo-reports-database.test.mjs
+          for m in sum-windows narrowest-window sms-opens zero-not-blank \
+                   trend-unbounded split-sums-windows no-guard \
+                   metric-mixed trend-mixes-metrics perf-no-recon \
+                   kpi-all-metrics tile-overlap tile-wrong-query; do
+            if KLAVIYO_REPORTS_MUTATION="$m" node scripts/tests/klaviyo-silo-reports-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
+      # 20261030090000: the API / MCP catalog and runner reach a company's own
+      # saved reports. Proves the rows are exactly what RLS shows the person
+      # (shared, own private, system; never another's private or another
+      # company's), the catalog never returns SQL, and every report runs READ
+      # ONLY. Mutation-tested.
+      - name: Execute developer API company report regressions
+        run: node scripts/tests/developer-api-company-reports-database.test.mjs
+
+      # 20261104020000: up to silo_api_app_connection_limit() (3) live
+      # connections per person per APPLICATION, in numbered slots. One per
+      # application meant one Claude connection in total -- web, desktop and
+      # phone all key to claude|claude.ai -- so each connect ended the others.
+      # Proves the three coexist, that a fourth evicts the LEAST RECENTLY USED
+      # one, that an authorization which never received a token is cleared
+      # first while one whose token was issued but which has not run a tool is
+      # not, that the cap is in the index and not only in the function, and
+      # that two-factor approval and the 90-day ceiling are unchanged.
+      # Mutation-tested.
+      - name: Execute developer API app connection slot regressions
+        run: node scripts/tests/developer-api-app-connection-slots-database.test.mjs
+
+      # 20260923160000: who created / last changed a PO Report shipment. Proves
+      # both columns come from the session and never the client, created_by
+      # never moves, a write with no session records no person, and
+      # (20260923170000) an unknown profile is refused and the catalog refreshed.
+      - name: Execute incoming shipment audit migration regressions
+        run: node scripts/tests/incoming-shipment-audit-database.test.mjs
+
+      - name: Each sender guarantee, removed one at a time, must break it
+        run: |
+          set -u
+          for m in fallback-to-silo no-purpose no-sanitize write-open; do
+            echo "--- $m ---"
+            if SENDER_MUTATION="$m" node scripts/tests/notification-sender.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guarantee it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Each entities layer, removed one at a time, must break it
+        run: |
+          set -u
+          for m in policies-kept grant-kept; do
+            echo "--- $m ---"
+            if ENTITIES_MUTATION="$m" node scripts/tests/entities-update-lockdown.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the layer it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # SECURITY DEFINER functions bypass RLS entirely, so their EXECUTE grant
+      # is the whole tenant boundary -- and Supabase grants EXECUTE to anon by
+      # DEFAULT on every new function, so the insecure state arrives without
+      # anyone writing SQL to cause it. Pins both the working guard and the
+      # inert one: `current_user` is the function OWNER inside a definer
+      # function, so the obvious guard never fires while looking correct.
+      - name: Execute SECURITY DEFINER tenant-boundary regressions
+        run: node scripts/tests/tenant-boundary.test.mjs
+
+      - name: Execute cashflow override, liquidity and audit regressions
+        run: node scripts/tests/cashflow-database.test.mjs
+
+      # The SEO competitor / SERP schema: keyword set, approver-only competitor
+      # registry, append-only observations no client can write, the manual
+      # import as the one client-side writer, newest-run-wins across runs, and
+      # the landscape/share views' NULL-vs-0 distinction.
+      # Mutations: SERP_DB_MUTATION=stale-write-allowed | observations-writable | import-unscoped | ledger-writable
+      - name: Execute SEO competitor / SERP observation regressions
+        run: node scripts/tests/seo-serp-database.test.mjs
+
+      # Ad Studio (20260927190000 + the 'testing' stage, 20261029180000, +
+      # testing_element, 20261029210000): the private image bucket's parent-row
+      # policy, ad_studio_ads' sums and window, the idea bank's frozen bar and
+      # approval stamp, and the trimmed element an idea in Testing carries.
+      # Mutations: AD_STUDIO_DB_MUTATION=policy-bucket-only | snapshot-thaws | stale-image-shown | approval-from-client | testing-keeps-approval | element-untrimmed
+      - name: Execute Ad Studio database regressions
+        run: node scripts/tests/ad-studio-database.test.mjs
+
+      # Ask SILO deferred replies (20260928140000, 20260928150000): readable and
+      # writable by the asker only, in their active company only.
+      # Mutations: SILO_RESPONSES_DB_MUTATION=exec-reads | insert-anyone | no-company
+      - name: Execute Ask SILO deferred-reply database regressions
+        run: node scripts/tests/silo-chat-responses-database.test.mjs
+
+      # Shopify-initiated install of the public app (20261007120000): both
+      # handlers executed with fakes, then the claim function against Postgres.
+      - name: Shopify install from the App Store (handlers)
+        run: node scripts/tests/shopify-install.test.mjs
+      - name: Meta Ads OAuth state migration (database; the earlier run skipped it)
+        run: node scripts/tests/meta-oauth.test.mjs | tee /dev/stderr | grep -q '(db) the migration admits meta_ads'
+      - name: The founding guards, removed, must break it
+        run: |
+          set -u
+          for m in exec-granted any-claim stripe-rail disabled-ok global-role; do
+            if SHOPIFY_FOUND_DB_MUTATION="$m" node scripts/tests/shopify-found-company-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Stripe, twice: SILO's subscription revenue and the clients' own
+      # invoicing. What earns the job is not that the tables exist -- it is
+      # that no client can write a mirror of an external money system, that
+      # the two Stripe surfaces cannot be crossed, that an out-of-order webhook
+      # cannot un-pay an invoice, and that a retried request does not invoice a
+      # real customer twice.
+      - name: Execute Stripe billing, Connect and tenancy regressions
+        run: node scripts/tests/stripe-billing-database.test.mjs
+
+      # Usage billed monthly on the card. The arithmetic is small; what earns
+      # the job is that a day cannot be billed twice however often the night is
+      # retried, that no micro is lost between micros metered and cents billed,
+      # and that the recorder works every figure out itself rather than
+      # believing its caller -- the three ways this becomes a wrong charge.
+      - name: Execute usage invoicing regressions
+        run: node scripts/tests/billing-usage-database.test.mjs
+
+      # The rail itself, executed as real roles against the real migration: an
+      # unmoved workspace stays on Stripe, only a CONFIRMED live subscription
+      # entitles or bills, a stale one does neither, and both rails bill the
+      # same cents. (This is the suite that caught min(uuid), which no mocked
+      # test could: the whole mirror write path would have failed at runtime.)
+      - name: Install the embedded Postgres for the App Pricing rail suite
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+
+      - name: Each App Pricing guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in write-on-failed-read any-rail webhook-trusts-caller \
+                   uninstall-closes-all trust-any-shape; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_MUTATION="$m" node scripts/tests/shopify-app-pricing-edge.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Each billing-rail guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in rail-blind shopify-unpriced lifetime-ceiling; do
+            echo "--- $m ---"
+            if AI_CREDIT_RAIL_MUTATION="$m" node scripts/tests/ai-credit-rail.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Shopify order payment terms (20260930150000): the migration applied
+      # to real Postgres, shopify_orders_v's column order kept, and overdue
+      # derived only when terms were returned (NULL, never false, otherwise).
+      - name: Shopify order payment terms -- view and overdue
+        run: node scripts/tests/shopify-order-terms-database.test.mjs
+
+      # Shopify order paid date (20261005130000): paid_at from payment
+      # transactions, the lookup scoped to draft / terms orders, no mixed
+      # upsert batch (which would blank stored paid dates), and the migration
+      # applied to real Postgres with shopify_orders_v's columns kept in place.
+      - name: Shopify order paid date -- transactions and view
+        run: node scripts/tests/shopify-order-paid-at.test.mjs
+
+      # What a connect is allowed to START (20261204143000). The reservation
+      # is the only thing between a browser asking for a first import and a
+      # GitHub Actions runner being spent, and it used to name meta_ads in
+      # SQL -- so every other provider waited for the */15 cron (measured: an
+      # Amazon Ads connect waited 2h14m). Generalising it must not have
+      # widened it, which is what the mutations below check.
+      - name: First-connect dispatch reservation (real PostgreSQL)
+        run: node scripts/tests/bootstrap-dispatch-reservation.test.mjs
+
+      # Klaviyo audiences and account currency (20261110010000), run after the
+      # native migration it extends, then twice: lists and segments stay in
+      # their company, no client authors one, the same audience is one row,
+      # and the account's currency column exists with NULL kept as NULL.
+      - name: Klaviyo audiences and account currency (real PostgreSQL)
+        run: node scripts/tests/klaviyo-audiences-database.test.mjs
+
+      # Windsor sync's database half (20261103060000): Klaviyo rows readable
+      # only within the active company, never client-writable, sync_jobs
+      # accepts windsor_sync.
+      - name: Windsor live MCP tenant authorization and external response validation
+        run: |
+          node --test scripts/tests/windsor-generic.test.mjs
+          node scripts/tests/windsor-live-mcp-database.test.mjs
+          for m in identity tail reauthorize scope rls published default client-execute idle-touch idle-predicate resolver-publication verify-activity rollup-cap rollup-nonadditive rollup-blank range-limit; do
+            if WINDSOR_LIVE_MUTATION="$m" node scripts/tests/windsor-live-mcp-database.test.mjs > /tmp/windsor-live-mutation.log 2>&1; then
+              echo "::error::mutation $m survived"; exit 1
+            fi
+            echo "$m rejected"
+          done
+      - name: The Windsor sync tables' guards, removed, must break it
+        run: |
+          set -u
+          for m in rls company writes anyrls anycompany anywrites mapcompany mapadmin rewind mapgen consentdefault consentbackfill consentreplay; do
+            if WINDSOR_SYNC_DB_MUTATION="$m" node scripts/tests/windsor-sync-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The past-customer badge guards, removed, must break it
+        run: |
+          set -u
+          for m in rls company funcgrant surname brand namesake stale shorthist crossco confirmed cancelled window idxpred nopred anonread clientwrite wholescan handle handleshare handlebrand handlefirst; do
+            if PASTCUST_MUTATION="$m" node scripts/tests/affiliate-past-customer-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The customer find decision guards, removed, must break it
+        run: |
+          set -u
+          for m in anongrant nomanager nocompany restoreall nobackfill; do
+            if CUST_REVIEW_DB_MUTATION="$m" node scripts/tests/affiliate-customer-review-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The auto-pay guards, removed, must break it
+        run: |
+          set -u
+          for m in nocheck noclaim nobound activeonly noceiling classcode nolock nodup opengate; do
+            if AUTOPAY_DB_MUTATION="$m" node scripts/tests/affiliate-autopay-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The notification bell's guards, removed, must break it
+        run: |
+          set -u
+          for m in noidem selfnotify leakexec hardfail lifetimeuq noassignee grantexec; do
+            if BELL_DB_MUTATION="$m" node scripts/tests/notification-bell-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The customer consent guards, removed, must break it
+        run: |
+          set -u
+          for m in rls company funcgrant clientwrite coalesce noclear boolean; do
+            if CONSENT_MUTATION="$m" node scripts/tests/shopify-customers-consent-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The outreach:send guards, removed, must break it
+        run: |
+          set -u
+          for m in creator-no-handle session-company no-manager-gate drafts-too no-cap no-claim-once mark-any ignore-pause no-path not-offered plain-token authenticated active-program html-unescaped html-no-button followup-by-prospect-only followup-reopen-joined html-no-text-link logo-not-passed logo-any-folder logo-upload-any-folder logo-upload-any-member feed-any-member feed-other-program feed-signup-link feed-other-program-items feed-expired-codes feed-offsite-path codes-not-offered codes-no-path codes-any-status codes-no-cap codes-no-cap-lock cap-no-trigger codes-pending-earns codes-pending-no-reserve codes-store-oldest feed-store-guessed codes-no-scope feed-images-any-folder feed-images-any-member signin-no-limit signin-no-reserve signin-any-status signin-invited-portal signup-needs-active-program signin-anon sales-ledger-basis sales-other-affiliate loop-no-service loop-service-for-all loop-requeue loop-join-fails loop-claim-twice loop-claim-public loop-no-stamp seed-any-state seed-other-company stores-any stores-link stores-freeze content-no-money content-twice content-any-company content-unfinished content-read-any shops-no-twin shops-no-backfill shops-backfill-guess shops-no-sole shops-no-cursor; do
+            if OUTREACH_MCP_MUTATION="$m" node scripts/tests/affiliate-outreach-mcp-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The po_status:write guards, removed, must break it
+        run: |
+          set -u
+          for m in not-offered no-path no-scope ignore-pause session-company any-step receipt-step unknown-step no-authority no-cap no-idem no-history-stamp trigger-keeps-creator no-odd-seed no-lazy-seed person-reads-all no-revoke; do
+            if PO_STATUS_MUTATION="$m" node scripts/tests/po-status-mcp-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # It is THE purchase order document now -- the PDF button in
+      # po-builder.html downloads these same bytes -- so the parts a factory
+      # acts on must stay proved: a SKU wrapped rather than cut in half, the
+      # lines of a style in size order, one headed page per product.
+      - name: The document's own guards, removed, must break it
+        run: |
+          set -eu
+          R=supabase/functions/po-document/render.mjs
+          cp "$R" /tmp/render.bak
+          mutate() {
+            cp /tmp/render.bak "$R"
+            python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s, sys.argv[2]; open(p,"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' "$R" "$1" "$2"
+            if node scripts/tests/po-document.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation '$3' did not fail the suite -- that guard is untested"
+              cp /tmp/render.bak "$R"; exit 1
+            fi
+            echo "$3 failed the suite, as it must"
+          }
+          mutate "const A4 = { w: 841.89, h: 595.28 };" "const A4 = { w: 595.28, h: 841.89 };" "the document goes back to portrait"
+          mutate "lines.push(head);" "rest='';" "a long SKU is cut off instead of wrapped"
+          mutate "if (as !== null && bs !== null && as !== bs) return as - bs;" "" "a style's lines lose their size order"
+          mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"
+          mutate "p.drawImage(logo.img, { x: M, y: M - 30, width: logo.w, height: logo.h });" "" "the company logo stops printing in the footer"
+          cp /tmp/render.bak "$R"
+      # The Data API authorizes from the (apikey, bearer) PAIR: the public key
+      # beside a service-role bearer is a 401 before anything reaches Postgres,
+      # which is why every po-document link answered 502 on 2026-12-01. This
+      # reads every function's header objects and proves its own teeth on
+      # fixtures.
+      - name: Edge functions pair apikey with bearer
+        run: node scripts/tests/edge-apikey-pairing.test.mjs
+
+  finance-database-2:
+    name: Finance database regressions (2/4)
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
+    # runs these rather than skipping them. A gate that goes quiet when the gate
+    # itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL test dependency
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      - name: Vendor suggestion tenancy and the nav profile flag
+        run: |
+          node scripts/tests/vendor-suggestions-nav-profile-database.test.mjs
+          for mutation in cross-tenant-read member-write anon-read no-unique case-dupes meta-clobber all-companies; do
+            if VENDOR_MUTATION="$mutation" node scripts/tests/vendor-suggestions-nav-profile-database.test.mjs; then
+              echo "::error::$mutation did not fail the vendor suggestion suite"
+              exit 1
+            fi
+          done
+      - name: Prove product workflow tests reject broken safeguards
+        run: |
+          for mutation in source-scope gate retry freeze read-scope catalog-drift restock-review restock-evidence restock-note; do
+            if MUTATE="$mutation" node scripts/tests/product-workflow-database.test.mjs; then
+              echo "::error::$mutation did not fail the suite"
+              exit 1
+            fi
+          done
+      - name: Execute canned report accuracy and drift regressions
+        run: node scripts/tests/canned-reports-database.test.mjs
+      # launch_product_readiness.live_status has no writer at all, so it reads
+      # 'not_live' for products that are published and selling. The derived
+      # view must separate 'unknown' (title does not resolve) from 'not_live',
+      # must not resolve a title across tenants, and must not drop unresolved
+      # rows out of the view.
+      - name: Execute launch readiness live-status regressions
+        run: |
+          node scripts/tests/launch-product-readiness-live-database.test.mjs
+          for mutation in unknown-as-not-live published-only no-company-scope inner-join; do
+            if LAUNCH_LIVE_MUTATION="$mutation" node scripts/tests/launch-product-readiness-live-database.test.mjs; then
+              echo "::error::$mutation did not fail the launch readiness live-status suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+      - name: Execute integration feed health regressions
+        run: |
+          node scripts/tests/integration-feed-health-database.test.mjs
+          for mutation in no-refresh keep-dates ledger-books open-policy one-tieout owner-view; do
+            if FEED_HEALTH_MUTATION="$mutation" node scripts/tests/integration-feed-health-database.test.mjs; then
+              echo "::error::$mutation did not fail the feed health suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+
+      # One transaction across several accounts (a loan payment's principal and
+      # interest): the lines must total the transaction, the posted entry must
+      # carry one line per split line and stay balanced, and a learned rule must
+      # remember the accounts without ever remembering an amount.
+      - name: Execute card transaction split regressions
+        run: node scripts/tests/card-splits-database.test.mjs
+
+      # Saved rules without a page (20261125130000): the SQL type reading is the
+      # page's own, a rule categorizes only rows no person has saved on
+      # switched-on accounts, and an entry marked as entered in QuickBooks by
+      # hand cannot be claimed for sending. Every mutation must fail.
+      - name: Execute saved-rule auto-apply and entered-by-hand regressions
+        run: |
+          node scripts/tests/card-rules-auto-apply-database.test.mjs
+          for m in touched-rows auto-off unknown-type any-chart limit-on-seen browser-callable guard-off stale-mark-blocks unknown-content-sends mark-keeps-old fingerprint-no-coding fingerprint-no-text fingerprint-no-uncoded list-any-role mark-after-send mark-any-role infer-drift; do
+            if CARD_RULES_AUTO_MUTATION=$m node scripts/tests/card-rules-auto-apply-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m survived"; exit 1
+            fi
+          done
+
+      # Reclassifying a transaction in a POSTED period: a reviewed two-line
+      # adjustment whose lines, date and connection cannot drift from its record,
+      # one open reclass per transaction, ordered unposting, no reopen underneath.
+      - name: Execute posted-transaction reclass regressions
+        run: |
+          node scripts/tests/card-reclass-database.test.mjs
+          for mutation in no-line-check no-posted-check no-open-check no-reopen-guard no-void-order no-lock-check source-mutable from-row-location no-treatment-check; do
+            if CARD_RECLASS_MUTATION="$mutation" node scripts/tests/card-reclass-database.test.mjs > /tmp/reclass-mutation.log 2>&1; then
+              cat /tmp/reclass-mutation.log; echo "Survived reclass mutation: $mutation"; exit 1
             fi
           done
 
@@ -2110,31 +2445,6 @@ jobs:
             fi
           done
 
-      - name: Execute checked bookkeeping transition regressions
-        run: |
-          node scripts/tests/bookkeeping-transition-database.test.mjs
-          for mutation in claim-check-removed stale-version-bypass company-boundary-bypass date-bypass window-not-configurable pending-claims-ignored claim-judged-by-date setup-imports-block update-guard-removed sibling-guards-insert-only missing-guard-aborts; do
-            if BOOKKEEPING_TRANSITION_MUTATION="$mutation" node scripts/tests/bookkeeping-transition-database.test.mjs > /tmp/bookkeeping-transition.log 2>&1; then
-              cat /tmp/bookkeeping-transition.log; echo "Survived transition mutation: $mutation"; exit 1
-            fi
-            if grep -q "is stale" /tmp/bookkeeping-transition.log; then
-              cat /tmp/bookkeeping-transition.log; exit 1
-            fi
-          done
-
-      - name: Execute profiles tenant-isolation regressions
-        run: node --test scripts/tests/profiles-tenant-scope.test.mjs
-
-      # Founding a NEW tenant. The gate is handle_new_user, not login.html:
-      # signUp is a public endpoint and the anon key is published, so the test
-      # signs a user up WITH org_name in the metadata and asserts no company
-      # appears. Also pins the idempotent retry (a lost response must not found
-      # a second company), the non-Pacific refusal, and the isolation of the
-      # new owner in both directions. Mutations: ONBOARDING_MUTATION=
-      # signup-founds-org | retry-creates-new | tz-anything-goes | invite-any-admin
-      - name: Execute company-onboarding regressions
-        run: node scripts/tests/company-onboarding-database.test.mjs
-
       # A NEW workspace is born with the guided setup conversation switched on.
       # /v2/onboarding.html has been gated on entities.meta.onboarding_chat
       # since 2026-12-01 and NOTHING wrote that key, so the first real signup
@@ -2151,30 +2461,6 @@ jobs:
             fi
           done
 
-      # The Team tab's two verbs, both of which replace something quietly
-      # wrong: changing a role used to write the GLOBAL profiles.role (which
-      # several gates read with no reference to which company you are in), and
-      # removing somebody from ONE workspace had no implementation at all --
-      # the nearest thing set a global is_active flag.
-      - name: Execute workspace membership administration regressions
-        run: node scripts/tests/workspace-settings-database.test.mjs
-
-      # The Backend hub's Users panel listed, in every tenant, every account
-      # that belonged to no company, and any company's admin could claim one.
-      # The fixture installs production's old definitions and proves the hole
-      # first.
-      - name: Execute backend admin member-scope regressions
-        run: node scripts/tests/workspace-admin-scope-database.test.mjs
-
-      # admin_update_profile mapped p_role='owner' onto membership 'owner_admin'
-      # and upserted it with `do update set role = excluded.role`, gated only on
-      # is_admin() -- which passes for a plain 'admin'. So an admin calling it
-      # with their OWN id became an owner, and could demote a real one. The
-      # fixture installs 20261009120000 and proves both holes before applying
-      # the fix.
-      - name: Execute admin_update_profile owner-escalation regressions
-        run: node scripts/tests/admin-profile-owner-escalation-database.test.mjs
-
       # entities took client UPDATE from any member of a company, a viewer
       # included -- title, entity_key, meta.nav_profile and entity_type, which
       # is what decides whose menu a company is served. The fixture BUILDS the
@@ -2183,29 +2469,6 @@ jobs:
       - name: Execute entities client-write lockdown regressions
         run: node scripts/tests/entities-update-lockdown.test.mjs
 
-      # The stamp helper is a per-migration checklist step now, so "re-running
-      # it is free" has to be true rather than asserted. Proven by trigger OID
-      # stability -- an oid cannot survive a drop-and-recreate. Also pins that
-      # check 6 goes red for ONE missing table: the count-vs-count version it
-      # replaced needed six.
-      - name: Execute stamp trigger helper and verifier regressions
-        run: node scripts/tests/stamp-trigger-helper.test.mjs
-
-      # The seven shared Slack triggers, their functions and the daily cron
-      # must stay gone while the integration is paused, and the checked-in
-      # notify-slack endpoint must be unable to reach Slack. This suite landed
-      # on PR #750 without a step invoking it, so the workflow triggered and
-      # passed having executed none of it (cycle-1 review finding). It needs
-      # the PGlite install above.
-      - name: Execute legacy Slack pause regressions
-        run: node scripts/tests/legacy-slack-pause.test.mjs
-
-      # 20260922130000: the PO Builder's document identity columns. Proves the
-      # migration applies twice, seeds Baseballism with what its PDF printed
-      # before, and never overwrites a value the settings page wrote.
-      - name: Execute company document identity migration regressions
-        run: node scripts/tests/company-document-identity-database.test.mjs
-
       # 20260922170000: the report catalog cleanup was applied to production
       # directly, and the seed migrations UPSERT the catalog. Executes the real
       # seeds, proves they re-create the retired reports, then proves the
@@ -2213,60 +2476,12 @@ jobs:
       - name: Execute report catalog cleanup regressions
         run: node scripts/tests/report-catalog-cleanup-database.test.mjs
 
-      - name: Execute creator-only report archive regressions
-        run: node scripts/tests/saved-report-archive-database.test.mjs
-
-      # 20260925120000: SILO dashboards. One global board every company reads
-      # and NO client can change -- an exec/owner included -- plus any
-      # member's "save a copy". Mutation-tested: SILO_DASH_MUTATION.
-      - name: Execute SILO dashboards regressions
-        run: node scripts/tests/silo-dashboards-database.test.mjs
-
-      # 20261012180000: hoists silo_channel_location_tags() out of the seven row
-      # filters 20260920180000 left it bare in. Proves the rewrite hoists every
-      # site it claims, returns the same rows, counts one resolver call per
-      # statement instead of one per row, keeps an unconfigured channel empty,
-      # is idempotent, and raises rather than guessing on a drifted body.
-      - name: Execute channel resolver hoist regressions
-        run: node scripts/tests/wow-channel-hoist-database.test.mjs
-
       # 20261111053000: the same hoist in Attribution vs Sales' stored SQL and
       # its tie-outs. Proves every site is hoisted, the report and checks return
       # what they did, the checks are re-pinned (not STALE), one resolver call
       # per statement, idempotent, and refuses a drifted body.
       - name: Execute Attribution vs Sales hoist regressions
         run: node scripts/tests/attribution-channel-hoist-database.test.mjs
-
-      # 20261111190000: the campaign audience on the Klaviyo performance report.
-      # The case that earns its keep is the lateral-join mutation: resolved by a
-      # join the view fans out, the report's DISTINCT ON collapses it back, and
-      # the two original tie-outs still pass while the campaign is labelled with
-      # one of its three lists -- only the third check catches it. Also proves
-      # the grain holds, an unnamed id shows as the id, no audience stays NULL,
-      # the tile gains the column while a tenant's clone does not, and the
-      # migration is idempotent. The second finding has its own mutation:
-      # two tie-outs owned by OTHER reports embed this report's fingerprint, so
-      # refreshing only the ones it owns turns the nightly STALE -- judged by
-      # the nightly runner's own CATALOG_SQL, imported not restated.
-      - name: Execute Klaviyo report audience regressions
-        run: node scripts/tests/klaviyo-report-audience-database.test.mjs
-
-      # Materializing inventory_workboard_v. The equivalence case is the point:
-      # the change is speed-only, so the matview has to return the pre-migration
-      # view byte for byte. The cross-tenant cases are why the join keys carry
-      # company_entity_id -- one of them shows a wrong-number build that a
-      # row-count check would pass.
-      - name: Execute inventory workboard matview regressions
-        run: node scripts/tests/inventory-workboard-matview-database.test.mjs
-
-      # 20261104193000: one canonical product title per (company, SKU). The
-      # titles are the point, not the totals -- the defect moved units between
-      # rows rather than losing them, so the production case (430 units read as
-      # 151 + 279) is the first assertion. Also runs the drop-and-recreate of
-      # the two views that read the matview, and the verify_v2_schema arm.
-      # Mutation-tested: five ways of breaking the rule, each caught.
-      - name: Execute canonical product title regressions
-        run: node scripts/tests/product-title-canonical-database.test.mjs
 
       # 20261105080000: the same canonical title, this time in
       # products_master.product_title itself -- the column the Catalog tab, PO
@@ -2278,39 +2493,6 @@ jobs:
       - name: Execute canonical products_master title regressions
         run: node scripts/tests/products-master-canonical-title-database.test.mjs
 
-      # 20260925150000: marketing and inventory SILO reports. Runs the deployed
-      # report SQL over fixtures (grain, totals, missing days, expired Meta
-      # thumbnails, image fallbacks) and every tie-out the migration writes.
-      - name: Execute marketing and inventory report regressions
-        run: node scripts/tests/marketing-inventory-reports-database.test.mjs
-
-      # 20260925160000: SEO Performance SILO report. Search Console rules --
-      # not-returned is blank, position pooled by impressions, incomplete
-      # periods blank the comparison -- plus every tie-out. Mutation-tested.
-      - name: Execute SEO report regressions
-        run: node scripts/tests/seo-silo-report-database.test.mjs
-
-      # 20261109210000: the three Klaviyo SILO reports. Klaviyo stores a
-      # campaign only as a TOTAL over a measurement window and several windows
-      # for the same campaign, so the whole suite is about holding each message
-      # ONCE (summing windows double counts the same sends), SMS having no
-      # opens, a zero denominator staying blank, and the daily trend being
-      # flows only because Klaviyo has no campaign series endpoint. It runs the
-      # deployed report SQL through the REAL views lifted from the connector
-      # migration. Mutation-tested.
-      - name: Execute Klaviyo report regressions
-        run: |
-          set -u
-          node scripts/tests/klaviyo-silo-reports-database.test.mjs
-          for m in sum-windows narrowest-window sms-opens zero-not-blank \
-                   trend-unbounded split-sums-windows no-guard \
-                   metric-mixed trend-mixes-metrics perf-no-recon \
-                   kpi-all-metrics tile-overlap tile-wrong-query; do
-            if KLAVIYO_REPORTS_MUTATION="$m" node scripts/tests/klaviyo-silo-reports-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
-            fi
-          done
-
       # 20261030060000 + 20261030080000: work-queue SILO reports (Open work,
       # now with On Deck drafts, Launches next 30 days, Accounting close status). Runs the deployed SQL as a non-owner
       # role over two companies behind RLS, checks whose work is "mine", the
@@ -2319,68 +2501,12 @@ jobs:
       - name: Execute work-queue report regressions
         run: node scripts/tests/work-queue-reports-database.test.mjs
 
-      # 20261113200000: journal -> source drill-down. Runs the deployed SQL
-      # over fixtures with known answers: every line of both kinds of entry
-      # (adjustment lines, a batch's frozen approval snapshot, and an older
-      # batch's posting payload), a draft batch contributing nothing, the
-      # period derivation (including the UUID-shaped ref that must not parse
-      # as one), each source branch, and both tie-outs shown to fail when the
-      # thing they guard breaks. Also 20261125140000: a day of QuickBooks
-      # history imported more than once is counted once, from its newest import.
-      - name: Execute journal drill-down regressions
-        run: node scripts/tests/journal-drilldown-database.test.mjs
-
-      # 20261030070000: MCP report speed. Proves the policy rewrite changes how
-      # a policy is evaluated (once per query, not per row) and never what it
-      # admits, leaves a VOLATILE gate bare, is a no-op on re-run, and that the
-      # connection touch uses SKIP LOCKED. Mutation-tested.
-      - name: Execute MCP report speed regressions
-        run: node scripts/tests/mcp-report-speed-database.test.mjs
-
-      # 20261030090000: the API / MCP catalog and runner reach a company's own
-      # saved reports. Proves the rows are exactly what RLS shows the person
-      # (shared, own private, system; never another's private or another
-      # company's), the catalog never returns SQL, and every report runs READ
-      # ONLY. Mutation-tested.
-      - name: Execute developer API company report regressions
-        run: node scripts/tests/developer-api-company-reports-database.test.mjs
-
       # 20261030110000: the MCP query tool (data:read). describe_tables shows
       # Ask SILO's catalog and the company's notes, never rows; query runs one
       # read-only SELECT as the person under RLS and refuses hidden relations,
       # other schemas, definer functions and set_config by name. Mutation-tested.
       - name: Execute developer API query tool regressions
         run: node scripts/tests/developer-api-query-tool-database.test.mjs
-
-      # 20261030190000: Connect AI names other people's connections. Proves the
-      # lookup is scoped exactly like silo_api_grants_select (own, or the
-      # owner_admin's company), absent rather than refused outside it, and
-      # refused to a connection. Mutation-tested.
-      - name: Execute developer API connection label regressions
-        run: node scripts/tests/developer-api-connection-labels-database.test.mjs
-
-      # 20261102180000: one live connection per person per APPLICATION. Every
-      # MCP client registers itself afresh on each connect, so the old
-      # (client_id, user_id) rule never fired. Proves the replace is keyed on
-      # the application and on the USER, never on the company, that an
-      # unreadable registration dedupes nothing, and that the duplicates that
-      # already existed collapse to the one most recently used.
-      # Mutation-tested.
-      - name: Execute developer API one-connection-per-app regressions
-        run: node scripts/tests/developer-api-one-connection-per-app-database.test.mjs
-
-      # 20261104020000: up to silo_api_app_connection_limit() (3) live
-      # connections per person per APPLICATION, in numbered slots. One per
-      # application meant one Claude connection in total -- web, desktop and
-      # phone all key to claude|claude.ai -- so each connect ended the others.
-      # Proves the three coexist, that a fourth evicts the LEAST RECENTLY USED
-      # one, that an authorization which never received a token is cleared
-      # first while one whose token was issued but which has not run a tool is
-      # not, that the cap is in the index and not only in the function, and
-      # that two-factor approval and the 90-day ceiling are unchanged.
-      # Mutation-tested.
-      - name: Execute developer API app connection slot regressions
-        run: node scripts/tests/developer-api-app-connection-slots-database.test.mjs
 
       # 20261103240000: one row per AUTHORIZED connection call, recorded inside
       # the one function every tool begins with, so a tool added later is
@@ -2402,41 +2528,6 @@ jobs:
             echo "$mutation failed the suite, as it must"
           done
 
-      # 20261104230000: work:write -- a connection opening a task, the first
-      # write any connection has had. Proves the company and the person come
-      # from the GRANT row and never from the session, that an assignee or a
-      # launch outside that company is refused (and an assignee is matched
-      # exactly, never by prefix), that a retry with the same idempotency key
-      # returns the FIRST task rather than a second one, that the rolling-day
-      # cap stops a loop and counts only the last day, that a paused or revoked
-      # connection and a connection without the scope cannot write, that no
-      # client role can write the ledger that meters it, and that a task that
-      # is really a request for a report comes back with the reports the
-      # connection may already see. Mutation-tested.
-      - name: Execute work:write task tool regressions
-        run: |
-          node scripts/tests/api-work-write-database.test.mjs
-          for mutation in session-company no-member-check loose-assignee any-assignee no-cap no-idempotency authenticated-execute ignore-pause no-path no-hint hint-ignores-privacy hint-no-stopwords lax-scopes no-scope-path; do
-            if WORK_WRITE_MUTATION="$mutation" node scripts/tests/api-work-write-database.test.mjs; then
-              echo "::error::$mutation did not fail the work:write suite"
-              exit 1
-            fi
-            echo "$mutation failed the suite, as it must"
-          done
-
-      # 20260922150000: the launch form's "products not known yet" flag. Proves
-      # the author is stamped from auth.uid() (never the client), survives a
-      # later edit, and a cleared flag carries no stale author or note.
-      - name: Execute launch products-unknown migration regressions
-        run: node scripts/tests/launch-products-unknown-database.test.mjs
-
-      # 20260923160000: who created / last changed a PO Report shipment. Proves
-      # both columns come from the session and never the client, created_by
-      # never moves, a write with no session records no person, and
-      # (20260923170000) an unknown profile is refused and the catalog refreshed.
-      - name: Execute incoming shipment audit migration regressions
-        run: node scripts/tests/incoming-shipment-audit-database.test.mjs
-
       # 20261028220000: the booking above the shipment, and the single arrival
       # date (plan, current ETA, variance) every PO surface reads. Proves the
       # booking's dates win, actual arrival beats the estimate, a shipment
@@ -2445,76 +2536,8 @@ jobs:
       - name: Execute shipment booking and arrival migration regressions
         run: node scripts/tests/shipment-booking-arrival-database.test.mjs
 
-      # 20261029190000: the moderator working a TikTok Live slot beside the
-      # host, paid the hourly rate and no commission. Proves a pay route and a
-      # filed payout cannot exist without someone to pay, that the route is one
-      # of the two AP request types, that deleting the AP request does not take
-      # the slot with it, and that live_sessions_v gained the moderator columns
-      # without losing one the board reads.
-      - name: Execute live schedule moderator migration regressions
-        run: node scripts/tests/live-schedule-moderator-database.test.mjs
-
-      # The entity admin gate answered about the wrong company: is_owner_admin()
-      # asked "am I an admin ANYWHERE" and then said yes for every tenant. The
-      # fixture reproduces the wide gate AND the four policies built on it, and
-      # deletes a YOUNG tenant -- Baseballism is shielded by NO ACTION child FKs,
-      # so asserting against it would pass with or without the fix.
-      # Reply-To is the property that matters: an unconfigured tenant must
-      # never make SILO the reply desk for its own invoices.
-      - name: Execute notification sender resolution regressions
-        run: node scripts/tests/notification-sender.test.mjs
-
-      - name: Each sender guarantee, removed one at a time, must break it
-        run: |
-          set -u
-          for m in fallback-to-silo no-purpose no-sanitize write-open; do
-            echo "--- $m ---"
-            if SENDER_MUTATION="$m" node scripts/tests/notification-sender.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guarantee it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
       - name: Execute entity admin gate scoping regressions
         run: node scripts/tests/entity-admin-gate-scope.test.mjs
-
-      - name: Each entity-gate guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in gate-unscoped gate-inlined vocabulary-kept grant-kept \
-                   policy-kept policy-and-gate-kept; do
-            echo "--- $m ---"
-            if GATE_MUTATION="$m" node scripts/tests/entity-admin-gate-scope.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      - name: Each stamp-helper guarantee, removed, must break it
-        run: |
-          set -u
-          for m in helper-drops-everything verify-counts predicate-loose; do
-            echo "--- $m ---"
-            if STAMP_MUTATION="$m" node scripts/tests/stamp-trigger-helper.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guarantee it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      - name: Each entities layer, removed one at a time, must break it
-        run: |
-          set -u
-          for m in policies-kept grant-kept; do
-            echo "--- $m ---"
-            if ENTITIES_MUTATION="$m" node scripts/tests/entities-update-lockdown.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the layer it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       - name: Each workspace membership guard, removed one at a time, must break it
         run: |
@@ -2531,45 +2554,6 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
-      - name: Each backend member-scope guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in list-keeps-unclaimed counts-keeps-unclaimed update-claims-unclaimed \
-                   accounts-any-admin accounts-anon; do
-            echo "--- $m ---"
-            if SCOPE_MUTATION="$m" node scripts/tests/workspace-admin-scope-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      - name: Each owner-escalation guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in no-grant-guard no-demote-guard no-last-owner \
-                   guard-on-supplied no-advisory-lock helper-authority \
-                   no-finance-guard no-executive-guard \
-                   finance-guard-on-supplied finance-helper-authority \
-                   finance-stepping-stone no-activity-guard activity-guard-on-supplied \
-                   no-activity-lock activity-write; do
-            echo "--- $m ---"
-            if ESC_MUTATION="$m" node scripts/tests/admin-profile-owner-escalation-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # SECURITY DEFINER functions bypass RLS entirely, so their EXECUTE grant
-      # is the whole tenant boundary -- and Supabase grants EXECUTE to anon by
-      # DEFAULT on every new function, so the insecure state arrives without
-      # anyone writing SQL to cause it. Pins both the working guard and the
-      # inert one: `current_user` is the function OWNER inside a definer
-      # function, so the obvious guard never fires while looking correct.
-      - name: Execute SECURITY DEFINER tenant-boundary regressions
-        run: node scripts/tests/tenant-boundary.test.mjs
-
       # Ask SILO's shared query engine. Its guard is a check on the SHAPE of the
       # statement text, and a SELECT is not a read: `select
       # set_active_company(...)` is one semicolon-free SELECT that repoints the
@@ -2581,29 +2565,6 @@ jobs:
       - name: Execute Ask SILO read-only query boundary regressions
         run: node scripts/tests/chat-readonly-query-database.test.mjs
 
-      # set_config inside a read-only query switches auth.uid(), so RLS would
-      # judge the query as another user. Refused by name, along with every
-      # function that runs SQL text (which could build the name at run time).
-      - name: Execute read-only query identity guard regressions
-        run: node scripts/tests/readonly-query-identity-database.test.mjs
-
-      # The same guard's other half: net.http_post and extensions.http_get are
-      # SELECTs, so every shape check passed them, and `authenticated` holds
-      # EXECUTE plus schema USAGE for both. Also the ar_sync_status_v column
-      # allowlist, the integration-credential column grants and one role-less
-      # policy. Mutation-tested: SEC_MUTATION=bare-http is the near-miss that
-      # would refuse any report building a URL, and column-revoke-only is the
-      # no-op column revoke this migration was first written as.
-      # Its page-side half, connection-credentials-not-selected.test.js, runs
-      # in "v2 page tests" instead -- that workflow triggers on every v2 page,
-      # which is where a bad select would appear; this one triggers on
-      # migrations, where it could not.
-      - name: Execute security review regressions (egress guard, credentials, view allowlist)
-        run: node scripts/tests/security-review-fixes-database.test.mjs
-
-      - name: Execute cashflow override, liquidity and audit regressions
-        run: node scripts/tests/cashflow-database.test.mjs
-
       # The destination columns, run twice to prove the migration is
       # re-appliable (apply_all_post_merge.sql promises that, and the first
       # version of this migration broke it: the view depends on the generated
@@ -2612,28 +2573,6 @@ jobs:
       # future rebuild of wow_creatives cannot silently delete them again.
       - name: Execute Meta creative destination regressions
         run: node scripts/tests/meta-creative-links-database.test.mjs
-
-      # Redo marketing tables: re-appliable migration, the newest run winning
-      # over an overlapping older one, tenant-scoped reads through the
-      # security_invoker view, no client writes, and the job_type appended to
-      # the LIVE list rather than retyped.
-      - name: Execute Redo marketing table regressions
-        run: node scripts/tests/redo-marketing-database.test.mjs
-
-      # The SEO workflow's approval RLS, publication guard, window ordering and
-      # the deterministic capture, executed as authenticated users against the
-      # committed migrations. Until 2026-09-14 the only behavioural check was a
-      # manual service-role script that no workflow ran.
-      - name: Execute SEO workflow approval, publication and measurement regressions
-        run: node scripts/tests/seo-workflow-database.test.mjs
-
-      # The SEO competitor / SERP schema: keyword set, approver-only competitor
-      # registry, append-only observations no client can write, the manual
-      # import as the one client-side writer, newest-run-wins across runs, and
-      # the landscape/share views' NULL-vs-0 distinction.
-      # Mutations: SERP_DB_MUTATION=stale-write-allowed | observations-writable | import-unscoped | ledger-writable
-      - name: Execute SEO competitor / SERP observation regressions
-        run: node scripts/tests/seo-serp-database.test.mjs
       - name: The SERP guards, removed, must break it
         run: |
           set -u
@@ -2645,36 +2584,6 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-
-      # seo_recommendations_v: one evidenced, ranked opportunity list over the
-      # SERP/Search Console/competitor-capture data above. Mutations remove the
-      # single-run score discount, collapse an absent position to 0, swap
-      # evidence_strength for a numeric confidence, (20260927120000) drop
-      # defend's decline requirement, and (20260927140000) collapse a
-      # never-queried SC figure or a never-observed PAA block back to a
-      # fabricated 0 -- each must break the suite.
-      # Mutations: RECS_DB_MUTATION=score-not-halved | absence-as-zero | numeric-confidence | defend-not-filtered | content-brief-sc-zero | content-brief-paa-zero | rollup-unscoped | landscape-read-twice
-      - name: Execute SEO recommendations view regressions
-        run: node scripts/tests/seo-recommendations-database.test.mjs
-      - name: The recommendations guards, removed, must break it
-        run: |
-          set -u
-          for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice; do
-            echo "--- $m ---"
-            if RECS_DB_MUTATION="$m" node scripts/tests/seo-recommendations-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Ad Studio (20260927190000 + the 'testing' stage, 20261029180000, +
-      # testing_element, 20261029210000): the private image bucket's parent-row
-      # policy, ad_studio_ads' sums and window, the idea bank's frozen bar and
-      # approval stamp, and the trimmed element an idea in Testing carries.
-      # Mutations: AD_STUDIO_DB_MUTATION=policy-bucket-only | snapshot-thaws | stale-image-shown | approval-from-client | testing-keeps-approval | element-untrimmed
-      - name: Execute Ad Studio database regressions
-        run: node scripts/tests/ad-studio-database.test.mjs
       - name: The Ad Studio guards, removed, must break it
         run: |
           set -u
@@ -2686,32 +2595,6 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-
-      # Marketing tests (20261013120000): a test's design is frozen once it has
-      # started (so a conclusion still describes what ran), a concluded test
-      # carries both an outcome and what was learned, and the link to the
-      # existing launch schedule is company-scoped by its own composite foreign
-      # key -- deleting a test unlinks its scheduled items, it never deletes them.
-      # Mutations: MARKETING_TESTS_MUTATION=design-thaws | freeze-reads-status | conclude-unanswered | conclusion-from-client | link-any-company | link-cascades
-      - name: Execute marketing-tests database regressions
-        run: node scripts/tests/marketing-tests-database.test.mjs
-      - name: The marketing-test guards, removed, must break it
-        run: |
-          set -u
-          for m in design-thaws freeze-reads-status conclude-unanswered conclusion-from-client link-any-company link-cascades; do
-            echo "--- $m ---"
-            if MARKETING_TESTS_MUTATION="$m" node scripts/tests/marketing-tests-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Ask SILO deferred replies (20260928140000, 20260928150000): readable and
-      # writable by the asker only, in their active company only.
-      # Mutations: SILO_RESPONSES_DB_MUTATION=exec-reads | insert-anyone | no-company
-      - name: Execute Ask SILO deferred-reply database regressions
-        run: node scripts/tests/silo-chat-responses-database.test.mjs
       - name: The deferred-reply policies, widened, must break it
         run: |
           set -u
@@ -2723,27 +2606,6 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-
-      # Shopify client secrets and tokens (20260928120000): service role only,
-      # even with Supabase's default grants. Mutations:
-      # SHOPIFY_CRED_DB_MUTATION=grant-back | token-readable | exec-granted
-      - name: Execute Shopify credential-store database regressions
-        run: node scripts/tests/shopify-credentials-database.test.mjs
-      - name: The credential-store revokes, removed, must break it
-        run: |
-          set -u
-          for m in grant-back token-readable exec-granted; do
-            if SHOPIFY_CRED_DB_MUTATION="$m" node scripts/tests/shopify-credentials-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Shopify-initiated install of the public app (20261007120000): both
-      # handlers executed with fakes, then the claim function against Postgres.
-      - name: Shopify install from the App Store (handlers)
-        run: node scripts/tests/shopify-install.test.mjs
       - name: The Shopify install guards, removed, must break it
         run: |
           set -u
@@ -2754,52 +2616,8 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-      # The billing webhooks are shop-specific, registered at install, because
-      # Shopify refuses app-specific subscriptions while the app uses the
-      # legacy install flow (measured 2026-12-03; the deploy failed with it).
-      - name: Shopify billing webhooks are registered per store
-        run: node scripts/tests/shopify-billing-webhooks-install.test.mjs
-      - name: The billing webhook guards, removed, must break it
-        run: |
-          set -u
-          for m in hooks-fatal taken-is-fail one-topic await-hooks hooks-first; do
-            if SHOPIFY_HOOKS_MUTATION="$m" node scripts/tests/shopify-billing-webhooks-install.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-      - name: Meta Ads OAuth state migration (database; the earlier run skipped it)
-        run: node scripts/tests/meta-oauth.test.mjs | tee /dev/stderr | grep -q '(db) the migration admits meta_ads'
       - name: Shopify install claim (database)
         run: node scripts/tests/shopify-install-database.test.mjs
-      - name: The Shopify install claim guards, removed, must break it
-        run: |
-          set -u
-          for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh; do
-            if SHOPIFY_INSTALL_DB_MUTATION="$m" node scripts/tests/shopify-install-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # An App Store install by a merchant who has no SILO workspace used to
-      # dead-end. Founding one is now possible, which makes the grant on
-      # shopify_found_company_from_install the boundary: signUp is public and
-      # the anon key is published (20260918120000).
-      - name: Founding a workspace from a Shopify App Store install (database)
-        run: node scripts/tests/shopify-found-company-database.test.mjs
-      - name: The founding guards, removed, must break it
-        run: |
-          set -u
-          for m in exec-granted any-claim stripe-rail disabled-ok global-role; do
-            if SHOPIFY_FOUND_DB_MUTATION="$m" node scripts/tests/shopify-found-company-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       # The business-timezone sweep's reporting half: the store comp summary
       # anchors on each company's OWN last completed day, and Org Calendar
@@ -2808,41 +2626,6 @@ jobs:
       # Mutations: TZ_REPORTING_MUTATION=comp-pacific | calendar-pacific
       - name: Execute business-timezone reporting regressions
         run: node scripts/tests/business-timezone-reporting-database.test.mjs
-
-      # The prospective forecast ledger. Two assertions earn the job on their
-      # own: the frozen run reproduced from Baseballism's REAL Youth series
-      # (115,699 / 59,124 / 4,297 -> 7,735), and the retrospective 20.2% WAPE /
-      # -13.9% bias reproduced by executing the shipped backtest SQL over that
-      # same series -- next to the 49.6% the identical rule scores over the long
-      # window, which is why the candidate is being evaluated prospectively
-      # rather than adopted. The rest are properties no diff shows: a frozen
-      # row cannot be edited even by the service role, a re-run does not
-      # recompute, a month landing after a cutoff cannot change the forecast
-      # made at it, and three cycles out of order are not three consecutive
-      # cycles.
-      - name: Execute demand candidate ledger, tenancy and promotion-gate regressions
-        run: node scripts/tests/forecast-candidate-database.test.mjs
-
-      # The competition: several methods frozen side by side, and the SELECTION
-      # between them recorded before the cutoff it governs. The assertion that
-      # earns the job is that the table refuses a selection whose evidence
-      # reaches its own cutoff -- a pick that could have been made after seeing
-      # the result it justifies is indistinguishable from no pick at all, and
-      # the job writes with the service role, so only a CHECK can stop it. Also
-      # runs the whole Category Buy Forecast report as a signed-in user, which
-      # is what proves its forward columns read NULL rather than 0 before
-      # anything has matured.
-      - name: Execute forecast competition, selection and buy-report regressions
-        run: node scripts/tests/forecast-method-competition.test.mjs
-
-      # Stripe, twice: SILO's subscription revenue and the clients' own
-      # invoicing. What earns the job is not that the tables exist -- it is
-      # that no client can write a mirror of an external money system, that
-      # the two Stripe surfaces cannot be crossed, that an out-of-order webhook
-      # cannot un-pay an invoice, and that a retried request does not invoice a
-      # real customer twice.
-      - name: Execute Stripe billing, Connect and tenancy regressions
-        run: node scripts/tests/stripe-billing-database.test.mjs
 
       # Each guard, removed one at a time, must turn the suite red. A guard
       # whose removal changes nothing is not a guard, and the four that matter
@@ -2870,38 +2653,6 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
-      # The pay gate: a seven-day trial, then the workspace is locked to
-      # Billing. What earns the job is not the table -- it is that a NEW
-      # workspace is gated without anyone remembering to gate it, that an
-      # existing one is not, that the lock reaches a member who cannot read
-      # billing_subscriptions at all, and that no tenant can lift its own wall.
-      - name: Execute pay gate and trial regressions
-        run: node scripts/tests/pay-gate-database.test.mjs
-
-      - name: Each pay gate guard, removed one at a time, must break it
-        run: |
-          set -u
-          # Keep this list in step with the PAY_GATE_MUTATION allowlist at the
-          # top of the suite.
-          for m in no-trigger entitlement-invoker setter-is-admin gate-client-writable \
-                   past-due-locks days-left-floor checkout-trial-unbounded \
-                   ungated-defaults-required; do
-            echo "--- $m ---"
-            if PAY_GATE_MUTATION="$m" node scripts/tests/pay-gate-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Usage billed monthly on the card. The arithmetic is small; what earns
-      # the job is that a day cannot be billed twice however often the night is
-      # retried, that no micro is lost between micros metered and cents billed,
-      # and that the recorder works every figure out itself rather than
-      # believing its caller -- the three ways this becomes a wrong charge.
-      - name: Execute usage invoicing regressions
-        run: node scripts/tests/billing-usage-database.test.mjs
-
       - name: Each usage invoicing guard, removed one at a time, must break it
         run: |
           set -u
@@ -2925,85 +2676,8 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
-      # The night that puts a day on the invoice: the seam between Stripe and
-      # the database, where a charge can go missing or happen twice.
-      - name: Execute the nightly usage posting regressions
-        run: node scripts/tests/billing-usage-post-edge.test.mjs
-
-      - name: Each usage posting guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in no-auth no-idempotency record-on-failure charge-held carry-on-error \
-                   no-lookup pick-one-of-many trust-the-item window-guessed \
-                   note-after-stripe shopify-day-timestamp shopify-random-key \
-                   shopify-record-on-failure; do
-            echo "--- $m ---"
-            out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # The rail itself, executed as real roles against the real migration: an
-      # unmoved workspace stays on Stripe, only a CONFIRMED live subscription
-      # entitles or bills, a stale one does neither, and both rails bill the
-      # same cents. (This is the suite that caught min(uuid), which no mocked
-      # test could: the whole mirror write path would have failed at runtime.)
-      - name: Install the embedded Postgres for the App Pricing rail suite
-        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
-
       - name: Execute the Shopify App Pricing rail database regressions
         run: node scripts/tests/shopify-app-pricing-database.test.mjs
-
-      - name: Each App Pricing rail guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in stale-active-trusted any-status-entitles rail-defaults-shopify \
-                   trial-billed mirror-client-writable; do
-            echo "--- $m ---"
-            out="$(APP_PRICING_DB_MUTATION="$m" node scripts/tests/shopify-app-pricing-database.test.mjs 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # The Shopify App Pricing rail (20261203050000): what a workspace that
-      # installed from the App Store pays, read from Shopify's Partner API and
-      # mirrored for the pay gate. A failed or malformed read must write
-      # nothing, a Stripe workspace must be refused, and the webhook's HMAC is
-      # its whole authorization.
-      - name: Execute the Shopify App Pricing regressions
-        run: node scripts/tests/shopify-app-pricing-edge.test.mjs
-
-      - name: Each App Pricing guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in write-on-failed-read any-rail webhook-trusts-caller \
-                   uninstall-closes-all trust-any-shape; do
-            echo "--- $m ---"
-            out="$(APP_PRICING_MUTATION="$m" node scripts/tests/shopify-app-pricing-edge.test.mjs 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       # AI credit: the ledger a customer's balance is charged against. Clients
       # cannot read it or call a metering RPC; nothing is charged that was not
@@ -3012,39 +2686,6 @@ jobs:
       # step.
       - name: Execute AI credit ledger, grant and tenancy regressions
         run: node scripts/tests/ai-credit-database.test.mjs
-
-      - name: Each AI credit guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in no-hold-check failure-charges settle-twice grant-any-invoice \
-                   charge-uncapped summary-open included-rolls-over expiry-ignores-holds \
-                   no-expiry-on-settle late-invoice-grants topup-amount-unchecked packs-editable; do
-            echo "--- $m ---"
-            if AI_CREDIT_MUTATION="$m" node scripts/tests/ai-credit-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # The credit gate and the usage ceiling follow the billing rail: a
-      # shopify-rail workspace is priced but never gated on a credit balance it
-      # cannot have, and its monthly ceiling is measured against the Shopify
-      # cycle rather than every posting ever made.
-      - name: Execute AI credit billing-rail regressions
-        run: node scripts/tests/ai-credit-rail.test.mjs
-
-      - name: Each billing-rail guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in rail-blind shopify-unpriced lifetime-ceiling; do
-            echo "--- $m ---"
-            if AI_CREDIT_RAIL_MUTATION="$m" node scripts/tests/ai-credit-rail.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       # The onboarding schema as real roles: the tax profile must be NARROWER
       # than the customer directory (an EIN is not a ship-to address), the token
@@ -3055,108 +2696,16 @@ jobs:
       - name: Customer account onboarding schema
         run: node scripts/tests/customer-onboarding-database.test.mjs
 
-      - name: Each customer onboarding schema guard, removed one at a time, must break it
-        run: |
-          set -u
-          for m in tax-open invites-readable submit-takes-terms submit-after-approval \
-                   token-not-consumed claim-unguarded claim-steals-session release-no-bump \
-                   webhook-any-company webhook-any-customer rebind-allowed \
-                   storage-bucket-only public-rpc-granted table-writable owner-any-company \
-                   activity-every-call \
-                   open-default-on open-ignores-switch open-allows-duplicate \
-                   open-trusts-type helper-client-callable \
-                   toggle-ungated toggle-needs-settings-row toggle-guesses-currency \
-                   archive-ungated archive-blocks-reapply archive-keeps-links-live; do
-            echo "--- $m ---"
-            if CUSTOMER_DB_MUTATION="$m" node scripts/tests/customer-onboarding-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Generate PO from a concept: the duplicate-PO race guard
-      # (20260930000000_generate_po_from_concept_uniq.sql). Applies that
-      # migration's actual committed SQL against a minimal stand-in schema
-      # and proves the partial unique index rejects a second claim for one
-      # concept while leaving every other PO-creation path (null claim)
-      # unaffected. See the migration and the test file's own header for
-      # what this does and does not prove.
-      - name: Generate PO from a concept -- duplicate race guard
-        run: node scripts/tests/generate-po-from-concept-database.test.mjs
-
-      # Shopify order payment terms (20260930150000): the migration applied
-      # to real Postgres, shopify_orders_v's column order kept, and overdue
-      # derived only when terms were returned (NULL, never false, otherwise).
-      - name: Shopify order payment terms -- view and overdue
-        run: node scripts/tests/shopify-order-terms-database.test.mjs
-
       # Shopify order facts per company (20261013220000) on real Postgres:
       # two companies keep one copy each, the old onConflict fails with the
       # message the fallback reads, and the guard's signal tracks the keys.
       - name: Shopify order facts per company -- migration
         run: node scripts/tests/shopify-order-facts-per-company-database.test.mjs
 
-      # Scheduled report email, outside recipients (20261014060000) on real
-      # Postgres: the 'email' kind resolves, a malformed address is skipped
-      # without taking the rest of the list with it, the three existing kinds
-      # and the authorization check are untouched, and verify reads MISSING
-      # before the migration and ok after it.
-      - name: Report email outside recipients -- migration
-        run: |
-          set -u
-          node scripts/tests/report-email-recipients-database.test.mjs
-          for m in no-email-branch no-validation no-auth-check; do
-            if REPORT_EMAIL_DB_MUTATION="$m" node scripts/tests/report-email-recipients-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite"; exit 1
-            fi
-          done
-
-      # Two-step login enforced by the server (20261014000000) on real Postgres:
-      # the Data API hook refuses only an enrolled user's aal1 session, Storage
-      # does the same, and the verify check notices either being switched off.
-      - name: Two-step login enforced -- migration
-        run: |
-          set -u
-          node scripts/tests/mfa-enforcement-database.test.mjs
-          for m in any-factor ignore-aal no-storage-check no-headers; do
-            if MFA_DB_MUTATION="$m" node scripts/tests/mfa-enforcement-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite"; exit 1
-            fi
-          done
-
-      # Shopify order paid date (20261005130000): paid_at from payment
-      # transactions, the lookup scoped to draft / terms orders, no mixed
-      # upsert batch (which would blank stored paid dates), and the migration
-      # applied to real Postgres with shopify_orders_v's columns kept in place.
-      - name: Shopify order paid date -- transactions and view
-        run: node scripts/tests/shopify-order-paid-at.test.mjs
-
       # First-connect auto sync's database half. In THIS job, not the unit one:
       # it needs the PGlite dependency installed above.
       - name: Meta import coordination (real PostgreSQL)
         run: node scripts/tests/meta-import-leases-sql.test.mjs
-      - name: Integration bootstrap queue (real PostgreSQL)
-        run: node scripts/tests/integration-bootstrap-database.test.mjs
-      - name: The bootstrap queue's guards, removed, must break it
-        run: |
-          set -u
-          for m in rls admin lease attempts uniq grant anongrant skiplocked; do
-            if INTEGRATION_BOOTSTRAP_DB_MUTATION="$m" node scripts/tests/integration-bootstrap-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # What a connect is allowed to START (20261204143000). The reservation
-      # is the only thing between a browser asking for a first import and a
-      # GitHub Actions runner being spent, and it used to name meta_ads in
-      # SQL -- so every other provider waited for the */15 cron (measured: an
-      # Amazon Ads connect waited 2h14m). Generalising it must not have
-      # widened it, which is what the mutations below check.
-      - name: First-connect dispatch reservation (real PostgreSQL)
-        run: node scripts/tests/bootstrap-dispatch-reservation.test.mjs
       - name: The dispatch reservation's guards, removed, must break it
         run: |
           set -u
@@ -3167,32 +2716,6 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-
-      # Klaviyo's database half (20261109040000), with the migration EXECUTED
-      # twice: tenant isolation through both views, a connection row no
-      # non-admin can even read (it carries a live credential), a PKCE verifier
-      # no client role can read, data tables no client may author, a
-      # performance grain that holds BECAUSE channel is NOT NULL, and both
-      # queues learning 'klaviyo' idempotently.
-      - name: Klaviyo native integration (real PostgreSQL)
-        run: node scripts/tests/klaviyo-native-database.test.mjs
-      - name: The Klaviyo tables' guards, removed, must break it
-        run: |
-          set -u
-          for m in rls company credential writes verifier invoker grain nullchannel jobtype bootstrap; do
-            if KLAVIYO_DB_MUTATION="$m" node scripts/tests/klaviyo-native-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Klaviyo audiences and account currency (20261110010000), run after the
-      # native migration it extends, then twice: lists and segments stay in
-      # their company, no client authors one, the same audience is one row,
-      # and the account's currency column exists with NULL kept as NULL.
-      - name: Klaviyo audiences and account currency (real PostgreSQL)
-        run: node scripts/tests/klaviyo-audiences-database.test.mjs
       - name: The Klaviyo audience guards, removed, must break it
         run: |
           set -u
@@ -3204,61 +2727,8 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
-      # Windsor tenant broker's database half (20261102220000): company A's
-      # admin never sees company B's accounts, no client reads a link token or
-      # writes a mapping, one account belongs to one company.
-      - name: Windsor connections (real PostgreSQL)
-        run: node scripts/tests/windsor-connections-database.test.mjs
-      - name: The Windsor tables' guards, removed, must break it
-        run: |
-          set -u
-          for m in rls company tokens writes uniq linkfk; do
-            if WINDSOR_DB_MUTATION="$m" node scripts/tests/windsor-connections-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Windsor sync's database half (20261103060000): Klaviyo rows readable
-      # only within the active company, never client-writable, sync_jobs
-      # accepts windsor_sync.
-      - name: Windsor live MCP tenant authorization and external response validation
-        run: |
-          node --test scripts/tests/windsor-generic.test.mjs
-          node scripts/tests/windsor-live-mcp-database.test.mjs
-          for m in identity tail reauthorize scope rls published default client-execute idle-touch idle-predicate resolver-publication verify-activity rollup-cap rollup-nonadditive rollup-blank range-limit; do
-            if WINDSOR_LIVE_MUTATION="$m" node scripts/tests/windsor-live-mcp-database.test.mjs > /tmp/windsor-live-mutation.log 2>&1; then
-              echo "::error::mutation $m survived"; exit 1
-            fi
-            echo "$m rejected"
-          done
-
       - name: Ad metric adjustments (real PostgreSQL)
         run: node scripts/tests/ad-metric-adjustments-database.test.mjs
-      - name: The ad metric adjustment guards, removed, must break it
-        run: |
-          set -u
-          for m in rls company admin funcgrant rawkeep resync failsoft scope overlap nullkeep nullexclude providerraw dropmark stamporder lock; do
-            if AD_ADJ_MUTATION="$m" node scripts/tests/ad-metric-adjustments-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      - name: Windsor sync tables (real PostgreSQL)
-        run: node scripts/tests/windsor-sync-database.test.mjs
-      - name: The Windsor sync tables' guards, removed, must break it
-        run: |
-          set -u
-          for m in rls company writes anyrls anycompany anywrites mapcompany mapadmin rewind mapgen consentdefault consentbackfill consentreplay; do
-            if WINDSOR_SYNC_DB_MUTATION="$m" node scripts/tests/windsor-sync-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       # Affiliate Studio's migrations, applied twice, against real
       # PostgreSQL: tenant isolation, both gates, one credit per order across
@@ -3266,188 +2736,24 @@ jobs:
       # tokens and terms versions.
       - name: Affiliate Studio database (real PostgreSQL)
         run: node scripts/tests/affiliate-studio-database.test.mjs
-      - name: The Affiliate Studio database guards, removed, must break it
-        run: |
-          set -u
-          for m in rls company gate moneygate uniqueorder crossprogram appendonly evidence suppression tokenread clamp hold manualonly minor overlap staleterms portalgrant periodguard claimonce termsbump normalize cancelreverse cancelretired inactiveneg stalepayout periodinsert periodreopen samecompany applyoverwrite exportconfirm managedco moneylock anyemail mailedonly boundaddress photohttp nolink nomatchindex connread payoutsecret sendinflight sendunknown unclaimedpaid terminalrewrite sendtenant sendgrant voidinflight voidlock sandboxpaid sandboxblock recordlock pausedclaim anylaunch anyorders autoshareflag autosharepast autosharecrossco autoshareagain autoshareproduct autosharefails autosharenofollow autosharefollowany seedgate seedcountsseed seedrefund seedanyproduct seedotheraff seedtwice seedwholeorder seedprorate seedrefunded seedpaystored seednullrefund seedmixedguess addproggate addprogco termsfilebump termsfilegate portalrevoke sendrecheck exportrecheck retryrecheck anyagerate anyageup anyageactive orderhold orderapproved financeopen anyageunknown scopeopen scopewrite scopeexec scopenull scopeprogco scopeonegrant audall audfeed audpush audprog scoperpc scopeattach audrpcgate audrpcprog audrpcnodelete addprogsrc audrpcscopedel audrpcscopenamed ppmirror ppmirrorkey ppmirrorprovider emailfollow emailrevoke emailscope stopblocked joinopen joinemail joinended joinguard joinscope joincast histcancelled histfold histdefiner histcoalesce impidx impnoemailid impadoptinstant impadoptwindowcols impearnscol histanon linkalways linktakescode linknowindow linktie linkanyprogram linknosweep linkanyutm linkselfpay linkindexdrift linkhardfail autopaid autopaygate ratelock pausewindow pausewrite ledgerowner ledgerownerrefresh; do
-            out=$(AFFILIATE_DB_MUTATION="$m" node scripts/tests/affiliate-studio-database.test.mjs 2>&1) && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            # A non-zero exit is NOT enough: a pattern that has drifted out of
-            # the source makes the mutation refuse to apply, which also exits
-            # non-zero, and the guard then reads as tested while nothing is.
-            # Five mutations had been in that state (anyemail, sendgrant,
-            # voidinflight, anyageactive, audrpcnodelete). Fail on it.
-            if printf '%s' "$out" | grep -q 'pattern not found'; then
-              echo "::error::mutation $m no longer matches the source -- fix its pattern, or the guard it tests is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # The past-customer badge (20261123210000) on real PostgreSQL: the
-      # customer lookup's totals, Blake's own scores, a short order history
-      # capping them, tenant isolation, and the production verify block.
-      - name: Affiliate past-customer badge database (real PostgreSQL)
-        run: node scripts/tests/affiliate-past-customer-database.test.mjs
-      - name: The past-customer badge guards, removed, must break it
-        run: |
-          set -u
-          for m in rls company funcgrant surname brand namesake stale shorthist crossco confirmed cancelled window idxpred nopred anonread clientwrite wholescan handle handleshare handlebrand handlefirst; do
-            if PASTCUST_MUTATION="$m" node scripts/tests/affiliate-past-customer-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       # View as rep (20261125030000) on real PostgreSQL: a one-hour 'preview'
       # portal link only a program manager of the active company can mint, for
       # a signed-up affiliate; the portal reads accept it, the writes refuse it.
       - name: Affiliate Studio spend database (real PostgreSQL)
         run: node scripts/tests/affiliate-studio-spend-database.test.mjs
-      - name: The Affiliate Studio spend guards, removed, must break it
-        run: |
-          set -u
-          for m in anongrant noowner allfeature provider authspend norls heldcount heldmonth heldall discclobber; do
-            if STUDIO_SPEND_DB_MUTATION="$m" node scripts/tests/affiliate-studio-spend-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      - name: Affiliate customer find decisions database (real PostgreSQL)
-        run: node scripts/tests/affiliate-customer-review-database.test.mjs
-      - name: The customer find decision guards, removed, must break it
-        run: |
-          set -u
-          for m in anongrant nomanager nocompany restoreall nobackfill; do
-            if CUST_REVIEW_DB_MUTATION="$m" node scripts/tests/affiliate-customer-review-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       - name: Affiliate content offers database (real PostgreSQL)
         run: node scripts/tests/affiliate-content-offers-database.test.mjs
-      - name: The content offer guards, removed, must break it
-        run: |
-          set -u
-          for m in anongrant nomoney overtaken paytwice preview stalecents anyhost; do
-            if CONTENT_OFFER_DB_MUTATION="$m" node scripts/tests/affiliate-content-offers-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Friday auto-pay. The real migration on real PostgreSQL, because the
-      # first version of it approved payouts with approved_by null and
-      # approved_at set, which affiliate_payouts_approval refuses outright --
-      # every Friday run would have thrown, for every affiliate. Mocks cannot
-      # see a CHECK constraint.
-      - name: Affiliate auto-pay database (real PostgreSQL)
-        run: node scripts/tests/affiliate-autopay-database.test.mjs
-      - name: The auto-pay guards, removed, must break it
-        run: |
-          set -u
-          for m in nocheck noclaim nobound activeonly noceiling classcode nolock nodup opengate; do
-            if AUTOPAY_DB_MUTATION="$m" node scripts/tests/affiliate-autopay-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       - name: Affiliate customer-find guards database (real PostgreSQL)
         run: node scripts/tests/affiliate-customer-guards-database.test.mjs
-      - name: The customer-find guards, removed, must break it
-        run: |
-          set -u
-          for m in notwins scoped nodrop anonmirror; do
-            if CUST_GUARDS_DB_MUTATION="$m" node scripts/tests/affiliate-customer-guards-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      - name: Notification bell database (real PostgreSQL)
-        run: node scripts/tests/notification-bell-database.test.mjs
-      - name: The notification bell's guards, removed, must break it
-        run: |
-          set -u
-          for m in noidem selfnotify leakexec hardfail lifetimeuq noassignee grantexec; do
-            if BELL_DB_MUTATION="$m" node scripts/tests/notification-bell-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       - name: Affiliate view as rep database (real PostgreSQL)
         run: node scripts/tests/affiliate-view-as-rep-database.test.mjs
-      - name: The view-as-rep guards, removed, must break it
-        run: |
-          set -u
-          for m in anongrant nomanage anyco unsigned noread; do
-            if PREVIEW_DB_MUTATION="$m" node scripts/tests/affiliate-view-as-rep-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Shopify customer marketing consent (20261124020000) on real
-      # PostgreSQL: a consent STATE kept verbatim with derived booleans and
-      # NULL meaning not measured, a cross-store view that picks one real
-      # consent EVENT, the rollup onto the past-customer lookup, consent
-      # cleared when its email no longer has a source, and tenancy/grants.
-      - name: Shopify customer consent database (real PostgreSQL)
-        run: node scripts/tests/shopify-customers-consent-database.test.mjs
-      - name: The customer consent guards, removed, must break it
-        run: |
-          set -u
-          for m in rls company funcgrant clientwrite coalesce noclear boolean; do
-            if CONSENT_MUTATION="$m" node scripts/tests/shopify-customers-consent-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
       # The consent rollup in resumable batches (20261125010000).
       - name: Customer consent rollup in batches (real PostgreSQL)
         run: node scripts/tests/customer-consent-step-database.test.mjs
-      - name: The batched rollup guards, removed, must break it
-        run: |
-          set -u
-          for m in nocursor noclear grant nocompany; do
-            if STEP_MUTATION="$m" node scripts/tests/customer-consent-step-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # The opt-in outreach:send scope: a user's own AI claims approved
-      # drafts (one active program, capped, idempotent) and marks only the
-      # drafts its own connection claimed as sent.
-      - name: Affiliate outreach via MCP database (real PostgreSQL)
-        run: node scripts/tests/affiliate-outreach-mcp-database.test.mjs
-      - name: The outreach:send guards, removed, must break it
-        run: |
-          set -u
-          for m in creator-no-handle session-company no-manager-gate drafts-too no-cap no-claim-once mark-any ignore-pause no-path not-offered plain-token authenticated active-program html-unescaped html-no-button followup-by-prospect-only followup-reopen-joined html-no-text-link logo-not-passed logo-any-folder logo-upload-any-folder logo-upload-any-member feed-any-member feed-other-program feed-signup-link feed-other-program-items feed-expired-codes feed-offsite-path codes-not-offered codes-no-path codes-any-status codes-no-cap codes-no-cap-lock cap-no-trigger codes-pending-earns codes-pending-no-reserve codes-store-oldest feed-store-guessed codes-no-scope feed-images-any-folder feed-images-any-member signin-no-limit signin-no-reserve signin-any-status signin-invited-portal signup-needs-active-program signin-anon sales-ledger-basis sales-other-affiliate loop-no-service loop-service-for-all loop-requeue loop-join-fails loop-claim-twice loop-claim-public loop-no-stamp seed-any-state seed-other-company stores-any stores-link stores-freeze content-no-money content-twice content-any-company content-unfinished content-read-any shops-no-twin shops-no-backfill shops-backfill-guess shops-no-sole shops-no-cursor; do
-            if OUTREACH_MCP_MUTATION="$m" node scripts/tests/affiliate-outreach-mcp-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
       # The opt-in receiving:write scope (20261117220000): a user's own AI
       # drafts a delivery against a purchase order, and a person confirms it
@@ -3455,34 +2761,6 @@ jobs:
       # and that confirming is the confirming person's own write.
       - name: Receiving via MCP database (real PostgreSQL)
         run: node scripts/tests/receiving-mcp-database.test.mjs
-      - name: The receiving:write guards, removed, must break it
-        run: |
-          set -u
-          for m in not-offered no-path no-scope session-company any-po-line no-cap no-idem ignore-pause confirm-definer po-status-silent confirm-twice any-po-status no-match-flag no-grants po-shrinks; do
-            if RECEIVING_MUTATION="$m" node scripts/tests/receiving-mcp-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # The opt-in po_status:write scope (20261125234500): the person approves
-      # a step in their own AI client and SILO applies it immediately, so every
-      # fence is in the database. Proves the steps are company data, that
-      # arrival still needs a confirmed delivery, and that the authority is the
-      # approving person's against the GRANT's company.
-      - name: PO step via MCP database (real PostgreSQL)
-        run: node scripts/tests/po-status-mcp-database.test.mjs
-      - name: The po_status:write guards, removed, must break it
-        run: |
-          set -u
-          for m in not-offered no-path no-scope ignore-pause session-company any-step receipt-step unknown-step no-authority no-cap no-idem no-history-stamp trigger-keeps-creator no-odd-seed no-lazy-seed person-reads-all no-revoke; do
-            if PO_STATUS_MUTATION="$m" node scripts/tests/po-status-mcp-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
       # The PO email a PERSON queues in SILO, which their OWN AI sends from
       # their OWN mailbox. SILO sends nothing: the migration is the whole
       # fence, so this runs it on real PostgreSQL. Proves the drafted copy is
@@ -3491,46 +2769,6 @@ jobs:
       # the send, and that a claim costs exactly one write.
       - name: PO email via MCP database (real PostgreSQL)
         run: node scripts/tests/po-email-mcp-database.test.mjs
-      - name: The po_email:send guards, removed, must break it
-        run: |
-          set -u
-          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any no-cc-claim no-recipients app-says-who cap-recipients cc-unclean browser-recipients integration-cleaner; do
-            if PO_EMAIL_MUTATION="$m" node scripts/tests/po-email-mcp-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-      # The purchase order itself, as a PDF: what it says, and the two ways in
-      # (a hashed single-use link, or the person's own session with RLS
-      # deciding). pdf-lib is an esm.sh import, so the renderer runs against a
-      # recording stand-in; Deno's type check covers the import.
-      - name: PO document edge function
-        run: node scripts/tests/po-document.test.mjs
-      # It is THE purchase order document now -- the PDF button in
-      # po-builder.html downloads these same bytes -- so the parts a factory
-      # acts on must stay proved: a SKU wrapped rather than cut in half, the
-      # lines of a style in size order, one headed page per product.
-      - name: The document's own guards, removed, must break it
-        run: |
-          set -eu
-          R=supabase/functions/po-document/render.mjs
-          cp "$R" /tmp/render.bak
-          mutate() {
-            cp /tmp/render.bak "$R"
-            python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); assert sys.argv[2] in s, sys.argv[2]; open(p,"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' "$R" "$1" "$2"
-            if node scripts/tests/po-document.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation '$3' did not fail the suite -- that guard is untested"
-              cp /tmp/render.bak "$R"; exit 1
-            fi
-            echo "$3 failed the suite, as it must"
-          }
-          mutate "const A4 = { w: 841.89, h: 595.28 };" "const A4 = { w: 595.28, h: 841.89 };" "the document goes back to portrait"
-          mutate "lines.push(head);" "rest='';" "a long SKU is cut off instead of wrapped"
-          mutate "if (as !== null && bs !== null && as !== bs) return as - bs;" "" "a style's lines lose their size order"
-          mutate "if (y - rowH < M + 34) { newPage(); tableHead(); }" "if (y - rowH < M + 34) { newPage(); }" "a continued page has no table header"
-          mutate "p.drawImage(logo.img, { x: M, y: M - 30, width: logo.w, height: logo.h });" "" "the company logo stops printing in the footer"
-          cp /tmp/render.bak "$R"
       # The handoff itself: the PDF travels WITH the email, because a link is
       # no use to an application whose sandbox cannot reach SILO's host (a real
       # send failed that way on 2026-12-02). Bounded, and never fatal -- the
@@ -3554,6 +2792,478 @@ jobs:
           mutate "if (bytes.length > room) return tooBig(bytes.length);" "" "a PDF larger than the cap is carried anyway"
           mutate "att.inline_error = got.error + ' Download it from the link instead.';" "return rpcResult(id, toolErr(got.error));" "a PDF that cannot be carried loses the email too"
           cp /tmp/handler.bak "$H"
+
+  finance-database-3:
+    name: Finance database regressions (3/4)
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
+    # runs these rather than skipping them. A gate that goes quiet when the gate
+    # itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL test dependency
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      - name: Execute product workflow draft and handoff regressions
+        run: node scripts/tests/product-workflow-database.test.mjs
+      - name: Execute Product Studio Ready for PO gate regressions
+        run: node scripts/tests/product-studio-ready-for-po-database.test.mjs
+      - name: Execute finance migration, approval and void regressions
+        run: node scripts/tests/finance-v1-database.test.mjs
+      # The same audit's four findings that are documented rather than fixed.
+      # The migration only writes catalog text, so the risk is an append that
+      # fires twice or replaces an existing description.
+      - name: Execute catalog status-trap regressions
+        run: |
+          node scripts/tests/catalog-status-traps-database.test.mjs
+          for mutation in no-append-guard clobber-description no-reportable; do
+            if CATALOG_TRAPS_MUTATION="$mutation" node scripts/tests/catalog-status-traps-database.test.mjs; then
+              echo "::error::$mutation did not fail the catalog status-trap suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+      - name: Execute Plaid authority, lifecycle and audit regressions
+        run: node scripts/tests/plaid-bank-feed-database.test.mjs
+
+      # Prepared coding suggestions: stored apart from coding, never recorded
+      # against unread facts, dismissals persist, and acceptance re-checks the
+      # row, the facts and the account before writing through apply_card_coding.
+      - name: Execute prepared coding suggestion regressions
+        run: node scripts/tests/card-coding-suggestions-database.test.mjs
+
+      # QuickBooks ledger mirror (20261125150000): a month is replaced only by
+      # a report that ties out and balances, a refusal keeps the last good
+      # read, and the books view takes a read month from the mirror and labels
+      # where each line came from. Every mutation must fail.
+      - name: Execute QuickBooks ledger mirror regressions
+        run: |
+          node scripts/tests/quickbooks-ledger-mirror-database.test.mjs
+          for m in accept-untied-section accept-unbalanced accept-unknown-type append-not-replace no-sign-flip stale-chart-first accept-wrong-start accept-wrong-end refusal-forgets-error any-connection view-double-count view-match-by-number view-ignore-edits due-no-backoff failure-clears-read browser-can-fail browser-can-store; do
+            if LEDGER_MIRROR_MUTATION=$m node scripts/tests/quickbooks-ledger-mirror-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m survived"; exit 1
+            fi
+          done
+          # Settle and Mirror now (20261125235000), on the same books.
+          for m in patch-skipped no-retry-reset due-any-user due-any-company due-ignores-since due-stale-since check-ignores-amount check-ignores-day check-judges-unread check-counts-unposted check-any-type check-any-connection accept-any-user accept-any-company accept-unchanged accept-unseen-version detail-shows-unchanged detail-swaps-sides stale-acceptance-stands browser-writes-settlements anon-can-accept anon-can-start-a-read chart-per-row; do
+            if SETTLE_MUTATION=$m node scripts/tests/quickbooks-ledger-mirror-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m survived"; exit 1
+            fi
+          done
+          # SILO against QuickBooks account by account (20261127213000).
+          for m in stale-balances-trusted computed-called-match cent-ignored one-sided-dropped error-keeps-rows open-to-browser never-due other-day-taken stale-read-writes token-not-rotated empty-month-unchecked; do
+            if BALANCE_MUTATION=$m node scripts/tests/quickbooks-ledger-mirror-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m survived"; exit 1
+            fi
+          done
+
+      # Posted journal adjustments mirrored into the SILO ledger: posted only, on
+      # the QuickBooks date, reversal on unpost, books-start rule, reclass tied
+      # to its transaction, idempotent backfill.
+      - name: Execute SILO ledger adjustment-mirror regressions
+        run: |
+          node scripts/tests/silo-ledger-adjustments-database.test.mjs
+          for mutation in lock-shifted no-start-check no-void-reversal record-unposted no-books-start; do
+            if LEDGER_ADJ_MUTATION="$mutation" node scripts/tests/silo-ledger-adjustments-database.test.mjs > /tmp/ledger-adj-mutation.log 2>&1; then
+              cat /tmp/ledger-adj-mutation.log; echo "Survived ledger adjustment mutation: $mutation"; exit 1
+            fi
+          done
+
+      - name: Execute checked bookkeeping transition regressions
+        run: |
+          node scripts/tests/bookkeeping-transition-database.test.mjs
+          for mutation in claim-check-removed stale-version-bypass company-boundary-bypass date-bypass window-not-configurable pending-claims-ignored claim-judged-by-date setup-imports-block update-guard-removed sibling-guards-insert-only missing-guard-aborts; do
+            if BOOKKEEPING_TRANSITION_MUTATION="$mutation" node scripts/tests/bookkeeping-transition-database.test.mjs > /tmp/bookkeeping-transition.log 2>&1; then
+              cat /tmp/bookkeeping-transition.log; echo "Survived transition mutation: $mutation"; exit 1
+            fi
+            if grep -q "is stale" /tmp/bookkeeping-transition.log; then
+              cat /tmp/bookkeeping-transition.log; exit 1
+            fi
+          done
+
+      # The Team tab's two verbs, both of which replace something quietly
+      # wrong: changing a role used to write the GLOBAL profiles.role (which
+      # several gates read with no reference to which company you are in), and
+      # removing somebody from ONE workspace had no implementation at all --
+      # the nearest thing set a global is_active flag.
+      - name: Execute workspace membership administration regressions
+        run: node scripts/tests/workspace-settings-database.test.mjs
+
+      # The stamp helper is a per-migration checklist step now, so "re-running
+      # it is free" has to be true rather than asserted. Proven by trigger OID
+      # stability -- an oid cannot survive a drop-and-recreate. Also pins that
+      # check 6 goes red for ONE missing table: the count-vs-count version it
+      # replaced needed six.
+      - name: Execute stamp trigger helper and verifier regressions
+        run: node scripts/tests/stamp-trigger-helper.test.mjs
+
+      - name: Execute creator-only report archive regressions
+        run: node scripts/tests/saved-report-archive-database.test.mjs
+
+      # 20261111190000: the campaign audience on the Klaviyo performance report.
+      # The case that earns its keep is the lateral-join mutation: resolved by a
+      # join the view fans out, the report's DISTINCT ON collapses it back, and
+      # the two original tie-outs still pass while the campaign is labelled with
+      # one of its three lists -- only the third check catches it. Also proves
+      # the grain holds, an unnamed id shows as the id, no audience stays NULL,
+      # the tile gains the column while a tenant's clone does not, and the
+      # migration is idempotent. The second finding has its own mutation:
+      # two tie-outs owned by OTHER reports embed this report's fingerprint, so
+      # refreshing only the ones it owns turns the nightly STALE -- judged by
+      # the nightly runner's own CATALOG_SQL, imported not restated.
+      - name: Execute Klaviyo report audience regressions
+        run: node scripts/tests/klaviyo-report-audience-database.test.mjs
+
+      # 20260925150000: marketing and inventory SILO reports. Runs the deployed
+      # report SQL over fixtures (grain, totals, missing days, expired Meta
+      # thumbnails, image fallbacks) and every tie-out the migration writes.
+      - name: Execute marketing and inventory report regressions
+        run: node scripts/tests/marketing-inventory-reports-database.test.mjs
+
+      # 20261113200000: journal -> source drill-down. Runs the deployed SQL
+      # over fixtures with known answers: every line of both kinds of entry
+      # (adjustment lines, a batch's frozen approval snapshot, and an older
+      # batch's posting payload), a draft batch contributing nothing, the
+      # period derivation (including the UUID-shaped ref that must not parse
+      # as one), each source branch, and both tie-outs shown to fail when the
+      # thing they guard breaks. Also 20261125140000: a day of QuickBooks
+      # history imported more than once is counted once, from its newest import.
+      - name: Execute journal drill-down regressions
+        run: node scripts/tests/journal-drilldown-database.test.mjs
+
+      # 20261030190000: Connect AI names other people's connections. Proves the
+      # lookup is scoped exactly like silo_api_grants_select (own, or the
+      # owner_admin's company), absent rather than refused outside it, and
+      # refused to a connection. Mutation-tested.
+      - name: Execute developer API connection label regressions
+        run: node scripts/tests/developer-api-connection-labels-database.test.mjs
+
+      # 20261104230000: work:write -- a connection opening a task, the first
+      # write any connection has had. Proves the company and the person come
+      # from the GRANT row and never from the session, that an assignee or a
+      # launch outside that company is refused (and an assignee is matched
+      # exactly, never by prefix), that a retry with the same idempotency key
+      # returns the FIRST task rather than a second one, that the rolling-day
+      # cap stops a loop and counts only the last day, that a paused or revoked
+      # connection and a connection without the scope cannot write, that no
+      # client role can write the ledger that meters it, and that a task that
+      # is really a request for a report comes back with the reports the
+      # connection may already see. Mutation-tested.
+      - name: Execute work:write task tool regressions
+        run: |
+          node scripts/tests/api-work-write-database.test.mjs
+          for mutation in session-company no-member-check loose-assignee any-assignee no-cap no-idempotency authenticated-execute ignore-pause no-path no-hint hint-ignores-privacy hint-no-stopwords lax-scopes no-scope-path; do
+            if WORK_WRITE_MUTATION="$mutation" node scripts/tests/api-work-write-database.test.mjs; then
+              echo "::error::$mutation did not fail the work:write suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+
+      # 20261029190000: the moderator working a TikTok Live slot beside the
+      # host, paid the hourly rate and no commission. Proves a pay route and a
+      # filed payout cannot exist without someone to pay, that the route is one
+      # of the two AP request types, that deleting the AP request does not take
+      # the slot with it, and that live_sessions_v gained the moderator columns
+      # without losing one the board reads.
+      - name: Execute live schedule moderator migration regressions
+        run: node scripts/tests/live-schedule-moderator-database.test.mjs
+
+      - name: Each entity-gate guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in gate-unscoped gate-inlined vocabulary-kept grant-kept \
+                   policy-kept policy-and-gate-kept; do
+            echo "--- $m ---"
+            if GATE_MUTATION="$m" node scripts/tests/entity-admin-gate-scope.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Each backend member-scope guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in list-keeps-unclaimed counts-keeps-unclaimed update-claims-unclaimed \
+                   accounts-any-admin accounts-anon; do
+            echo "--- $m ---"
+            if SCOPE_MUTATION="$m" node scripts/tests/workspace-admin-scope-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # set_config inside a read-only query switches auth.uid(), so RLS would
+      # judge the query as another user. Refused by name, along with every
+      # function that runs SQL text (which could build the name at run time).
+      - name: Execute read-only query identity guard regressions
+        run: node scripts/tests/readonly-query-identity-database.test.mjs
+
+      # Redo marketing tables: re-appliable migration, the newest run winning
+      # over an overlapping older one, tenant-scoped reads through the
+      # security_invoker view, no client writes, and the job_type appended to
+      # the LIVE list rather than retyped.
+      - name: Execute Redo marketing table regressions
+        run: node scripts/tests/redo-marketing-database.test.mjs
+
+      # seo_recommendations_v: one evidenced, ranked opportunity list over the
+      # SERP/Search Console/competitor-capture data above. Mutations remove the
+      # single-run score discount, collapse an absent position to 0, swap
+      # evidence_strength for a numeric confidence, (20260927120000) drop
+      # defend's decline requirement, and (20260927140000) collapse a
+      # never-queried SC figure or a never-observed PAA block back to a
+      # fabricated 0 -- each must break the suite.
+      # Mutations: RECS_DB_MUTATION=score-not-halved | absence-as-zero | numeric-confidence | defend-not-filtered | content-brief-sc-zero | content-brief-paa-zero | rollup-unscoped | landscape-read-twice
+      - name: Execute SEO recommendations view regressions
+        run: node scripts/tests/seo-recommendations-database.test.mjs
+
+      # Marketing tests (20261013120000): a test's design is frozen once it has
+      # started (so a conclusion still describes what ran), a concluded test
+      # carries both an outcome and what was learned, and the link to the
+      # existing launch schedule is company-scoped by its own composite foreign
+      # key -- deleting a test unlinks its scheduled items, it never deletes them.
+      # Mutations: MARKETING_TESTS_MUTATION=design-thaws | freeze-reads-status | conclude-unanswered | conclusion-from-client | link-any-company | link-cascades
+      - name: Execute marketing-tests database regressions
+        run: node scripts/tests/marketing-tests-database.test.mjs
+
+      # Shopify client secrets and tokens (20260928120000): service role only,
+      # even with Supabase's default grants. Mutations:
+      # SHOPIFY_CRED_DB_MUTATION=grant-back | token-readable | exec-granted
+      - name: Execute Shopify credential-store database regressions
+        run: node scripts/tests/shopify-credentials-database.test.mjs
+      # The billing webhooks are shop-specific, registered at install, because
+      # Shopify refuses app-specific subscriptions while the app uses the
+      # legacy install flow (measured 2026-12-03; the deploy failed with it).
+      - name: Shopify billing webhooks are registered per store
+        run: node scripts/tests/shopify-billing-webhooks-install.test.mjs
+      - name: The Shopify install claim guards, removed, must break it
+        run: |
+          set -u
+          for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh; do
+            if SHOPIFY_INSTALL_DB_MUTATION="$m" node scripts/tests/shopify-install-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The prospective forecast ledger. Two assertions earn the job on their
+      # own: the frozen run reproduced from Baseballism's REAL Youth series
+      # (115,699 / 59,124 / 4,297 -> 7,735), and the retrospective 20.2% WAPE /
+      # -13.9% bias reproduced by executing the shipped backtest SQL over that
+      # same series -- next to the 49.6% the identical rule scores over the long
+      # window, which is why the candidate is being evaluated prospectively
+      # rather than adopted. The rest are properties no diff shows: a frozen
+      # row cannot be edited even by the service role, a re-run does not
+      # recompute, a month landing after a cutoff cannot change the forecast
+      # made at it, and three cycles out of order are not three consecutive
+      # cycles.
+      - name: Execute demand candidate ledger, tenancy and promotion-gate regressions
+        run: node scripts/tests/forecast-candidate-database.test.mjs
+
+      # The pay gate: a seven-day trial, then the workspace is locked to
+      # Billing. What earns the job is not the table -- it is that a NEW
+      # workspace is gated without anyone remembering to gate it, that an
+      # existing one is not, that the lock reaches a member who cannot read
+      # billing_subscriptions at all, and that no tenant can lift its own wall.
+      - name: Execute pay gate and trial regressions
+        run: node scripts/tests/pay-gate-database.test.mjs
+
+      # The night that puts a day on the invoice: the seam between Stripe and
+      # the database, where a charge can go missing or happen twice.
+      - name: Execute the nightly usage posting regressions
+        run: node scripts/tests/billing-usage-post-edge.test.mjs
+
+      - name: Each App Pricing rail guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in stale-active-trusted any-status-entitles rail-defaults-shopify \
+                   trial-billed mirror-client-writable; do
+            echo "--- $m ---"
+            out="$(APP_PRICING_DB_MUTATION="$m" node scripts/tests/shopify-app-pricing-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Each AI credit guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in no-hold-check failure-charges settle-twice grant-any-invoice \
+                   charge-uncapped summary-open included-rolls-over expiry-ignores-holds \
+                   no-expiry-on-settle late-invoice-grants topup-amount-unchecked packs-editable; do
+            echo "--- $m ---"
+            if AI_CREDIT_MUTATION="$m" node scripts/tests/ai-credit-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Each customer onboarding schema guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in tax-open invites-readable submit-takes-terms submit-after-approval \
+                   token-not-consumed claim-unguarded claim-steals-session release-no-bump \
+                   webhook-any-company webhook-any-customer rebind-allowed \
+                   storage-bucket-only public-rpc-granted table-writable owner-any-company \
+                   activity-every-call \
+                   open-default-on open-ignores-switch open-allows-duplicate \
+                   open-trusts-type helper-client-callable \
+                   toggle-ungated toggle-needs-settings-row toggle-guesses-currency \
+                   archive-ungated archive-blocks-reapply archive-keeps-links-live; do
+            echo "--- $m ---"
+            if CUSTOMER_DB_MUTATION="$m" node scripts/tests/customer-onboarding-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Scheduled report email, outside recipients (20261014060000) on real
+      # Postgres: the 'email' kind resolves, a malformed address is skipped
+      # without taking the rest of the list with it, the three existing kinds
+      # and the authorization check are untouched, and verify reads MISSING
+      # before the migration and ok after it.
+      - name: Report email outside recipients -- migration
+        run: |
+          set -u
+          node scripts/tests/report-email-recipients-database.test.mjs
+          for m in no-email-branch no-validation no-auth-check; do
+            if REPORT_EMAIL_DB_MUTATION="$m" node scripts/tests/report-email-recipients-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"; exit 1
+            fi
+          done
+      - name: Integration bootstrap queue (real PostgreSQL)
+        run: node scripts/tests/integration-bootstrap-database.test.mjs
+
+      # Klaviyo's database half (20261109040000), with the migration EXECUTED
+      # twice: tenant isolation through both views, a connection row no
+      # non-admin can even read (it carries a live credential), a PKCE verifier
+      # no client role can read, data tables no client may author, a
+      # performance grain that holds BECAUSE channel is NOT NULL, and both
+      # queues learning 'klaviyo' idempotently.
+      - name: Klaviyo native integration (real PostgreSQL)
+        run: node scripts/tests/klaviyo-native-database.test.mjs
+
+      # Windsor tenant broker's database half (20261102220000): company A's
+      # admin never sees company B's accounts, no client reads a link token or
+      # writes a mapping, one account belongs to one company.
+      - name: Windsor connections (real PostgreSQL)
+        run: node scripts/tests/windsor-connections-database.test.mjs
+      - name: The ad metric adjustment guards, removed, must break it
+        run: |
+          set -u
+          for m in rls company admin funcgrant rawkeep resync failsoft scope overlap nullkeep nullexclude providerraw dropmark stamporder lock; do
+            if AD_ADJ_MUTATION="$m" node scripts/tests/ad-metric-adjustments-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The Affiliate Studio database guards, removed, must break it
+        run: |
+          set -u
+          for m in rls company gate moneygate uniqueorder crossprogram appendonly evidence suppression tokenread clamp hold manualonly minor overlap staleterms portalgrant periodguard claimonce termsbump normalize cancelreverse cancelretired inactiveneg stalepayout periodinsert periodreopen samecompany applyoverwrite exportconfirm managedco moneylock anyemail mailedonly boundaddress photohttp nolink nomatchindex connread payoutsecret sendinflight sendunknown unclaimedpaid terminalrewrite sendtenant sendgrant voidinflight voidlock sandboxpaid sandboxblock recordlock pausedclaim anylaunch anyorders autoshareflag autosharepast autosharecrossco autoshareagain autoshareproduct autosharefails autosharenofollow autosharefollowany seedgate seedcountsseed seedrefund seedanyproduct seedotheraff seedtwice seedwholeorder seedprorate seedrefunded seedpaystored seednullrefund seedmixedguess addproggate addprogco termsfilebump termsfilegate portalrevoke sendrecheck exportrecheck retryrecheck anyagerate anyageup anyageactive orderhold orderapproved financeopen anyageunknown scopeopen scopewrite scopeexec scopenull scopeprogco scopeonegrant audall audfeed audpush audprog scoperpc scopeattach audrpcgate audrpcprog audrpcnodelete addprogsrc audrpcscopedel audrpcscopenamed ppmirror ppmirrorkey ppmirrorprovider emailfollow emailrevoke emailscope stopblocked joinopen joinemail joinended joinguard joinscope joincast histcancelled histfold histdefiner histcoalesce impidx impnoemailid impadoptinstant impadoptwindowcols impearnscol histanon linkalways linktakescode linknowindow linktie linkanyprogram linknosweep linkanyutm linkselfpay linkindexdrift linkhardfail autopaid autopaygate ratelock pausewindow pausewrite ledgerowner ledgerownerrefresh; do
+            out=$(AFFILIATE_DB_MUTATION="$m" node scripts/tests/affiliate-studio-database.test.mjs 2>&1) && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            # A non-zero exit is NOT enough: a pattern that has drifted out of
+            # the source makes the mutation refuse to apply, which also exits
+            # non-zero, and the guard then reads as tested while nothing is.
+            # Five mutations had been in that state (anyemail, sendgrant,
+            # voidinflight, anyageactive, audrpcnodelete). Fail on it.
+            if printf '%s' "$out" | grep -q 'pattern not found'; then
+              echo "::error::mutation $m no longer matches the source -- fix its pattern, or the guard it tests is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The Affiliate Studio spend guards, removed, must break it
+        run: |
+          set -u
+          for m in anongrant noowner allfeature provider authspend norls heldcount heldmonth heldall discclobber; do
+            if STUDIO_SPEND_DB_MUTATION="$m" node scripts/tests/affiliate-studio-spend-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The content offer guards, removed, must break it
+        run: |
+          set -u
+          for m in anongrant nomoney overtaken paytwice preview stalecents anyhost; do
+            if CONTENT_OFFER_DB_MUTATION="$m" node scripts/tests/affiliate-content-offers-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The customer-find guards, removed, must break it
+        run: |
+          set -u
+          for m in notwins scoped nodrop anonmirror; do
+            if CUST_GUARDS_DB_MUTATION="$m" node scripts/tests/affiliate-customer-guards-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The view-as-rep guards, removed, must break it
+        run: |
+          set -u
+          for m in anongrant nomanage anyco unsigned noread; do
+            if PREVIEW_DB_MUTATION="$m" node scripts/tests/affiliate-view-as-rep-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The batched rollup guards, removed, must break it
+        run: |
+          set -u
+          for m in nocursor noclear grant nocompany; do
+            if STEP_MUTATION="$m" node scripts/tests/customer-consent-step-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The receiving:write guards, removed, must break it
+        run: |
+          set -u
+          for m in not-offered no-path no-scope session-company any-po-line no-cap no-idem ignore-pause confirm-definer po-status-silent confirm-twice any-po-status no-match-flag no-grants po-shrinks; do
+            if RECEIVING_MUTATION="$m" node scripts/tests/receiving-mcp-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The po_email:send guards, removed, must break it
+        run: |
+          set -u
+          for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any no-cc-claim no-recipients app-says-who cap-recipients cc-unclean browser-recipients integration-cleaner; do
+            if PO_EMAIL_MUTATION="$m" node scripts/tests/po-email-mcp-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
       # TWO CLASS-LEVEL GUARDS, both written after 2026-12-01, when four of
       # the day's five faults were of a kind no existing test could see.
       #
@@ -3565,6 +3275,442 @@ jobs:
       # HAS the fault, so the check is proved by what it catches.
       - name: RLS policies the browser can satisfy (real PostgreSQL)
         run: node scripts/tests/policy-browser-reachable.test.mjs
+
+  finance-database-4:
+    name: Finance database regressions (4/4)
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
+    # runs these rather than skipping them. A gate that goes quiet when the gate
+    # itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL test dependency
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      - name: Execute product-level SKU spread and legacy compatibility regressions
+        run: |
+          node scripts/tests/product-workflow-spread-database.test.mjs
+          WITH_SPREAD=1 node scripts/tests/product-workflow-database.test.mjs
+      - name: Prove the Ready for PO tests reject each removed guard
+        run: |
+          for mutation in save-readiness handoff-ready fingerprint confirmation totals guard one-size existing-po claim-mutable link-deletable lookup-links-only launch-first; do
+            if MUTATE="$mutation" node scripts/tests/product-studio-ready-for-po-database.test.mjs; then
+              echo "::error::$mutation did not fail the Ready for PO suite"
+              exit 1
+            fi
+          done
+      # The completion trio on payment_requests, and the ordering trap in its
+      # backfill: the trigger is installed first, so a statement that moves the
+      # status without also filling a missing date_completed has today's date
+      # stamped by its own trigger, moving a September completion to migration
+      # day. Each mutation must turn the suite red.
+      - name: Execute payment request completion sync regressions
+        run: |
+          node scripts/tests/payment-request-completion-database.test.mjs
+          for mutation in date-after-status no-trigger overwrite-terminal; do
+            if PAYMENT_COMPLETION_MUTATION="$mutation" node scripts/tests/payment-request-completion-database.test.mjs; then
+              echo "::error::$mutation did not fail the payment request completion suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+      # The catalog told bots that shopify_order_lines.title was reliable, which
+      # invited the one query that still splits a product after the canonical
+      # title fix. Text only, so the risks are the bad sentence surviving, an
+      # append firing twice, and a clobbered description.
+      - name: Execute order-line title catalog regressions
+        run: |
+          node scripts/tests/order-line-title-catalog-database.test.mjs
+          for mutation in keep-reliable-sentence no-replacement-advice no-append-guard clobber-description wrong-relation; do
+            if ORDER_LINE_TITLE_MUTATION="$mutation" node scripts/tests/order-line-title-catalog-database.test.mjs; then
+              echo "::error::$mutation did not fail the order-line title catalog suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+
+      - name: Execute QBO-seeded accounting foundation regressions
+        run: node scripts/tests/accounting-foundation-database.test.mjs
+
+      # Background preparation: work derived from stored facts, backoff and a
+      # retry limit, exclusive claims, one import per scheduler call.
+      - name: Execute background coding preparation regressions
+        run: node scripts/tests/card-coding-background-database.test.mjs
+
+      # SILO books (v2/silo-books.html): the page's own SQL run the way the
+      # report engine wraps it, and the statements built from the rows, against
+      # books whose answers are known; and the imported-history read policy the
+      # page runs under (20261125160000). Every mutation breaks one rule and must
+      # fail the suite.
+      - name: SILO books statements (real PostgreSQL)
+        run: |
+          node scripts/tests/silo-books.test.mjs
+          for m in opening-any-import opening-oldest-copy opening-before-start opening-ignored activity-any-company positions-any-company income-sign prior-earnings-dropped fiscal-all-time positions-ignore-date date-unchecked account-unchecked gross-ignores-cogs fiscal-january unplaced-ignores-from unplaced-any-company policy-drops-finance-gate policy-drops-company policy-not-hoisted; do
+            if SILO_BOOKS_MUTATION=$m node scripts/tests/silo-books.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m survived"; exit 1
+            fi
+            echo "$m rejected"
+          done
+
+      # When SILO starts posting an account (card_sources.posting_start_on):
+      # approval refused for an earlier period, those periods out of On Deck,
+      # their ledger entries reversed rather than deleted, and the resync gated
+      # to finance and to one company.
+      - name: Execute card posting cut-over regressions
+        run: |
+          node scripts/tests/card-posting-start-database.test.mjs
+          for mutation in no-approve-guard guard-refuses-undated guard-ignores-contents no-ledger-gate no-on-deck-filter resync-deletes resync-reverses-only resync-ungated resync-crosses-companies no-view-column guard-blocks-void guard-update-only resync-counts-held no-claim-guard preview-still-posts window-ignored; do
+            if CARD_POSTING_START_MUTATION="$mutation" node scripts/tests/card-posting-start-database.test.mjs > /tmp/posting-start-mutation.log 2>&1; then
+              cat /tmp/posting-start-mutation.log; echo "Survived posting cut-over mutation: $mutation"; exit 1
+            fi
+            # A mutation whose target text is gone exits non-zero too, and would pass as killed.
+            if grep -q "is stale" /tmp/posting-start-mutation.log; then
+              cat /tmp/posting-start-mutation.log; echo "Stale posting cut-over mutation (target text gone): $mutation"; exit 1
+            fi
+          done
+
+      - name: Execute profiles tenant-isolation regressions
+        run: node --test scripts/tests/profiles-tenant-scope.test.mjs
+
+      # The Backend hub's Users panel listed, in every tenant, every account
+      # that belonged to no company, and any company's admin could claim one.
+      # The fixture installs production's old definitions and proves the hole
+      # first.
+      - name: Execute backend admin member-scope regressions
+        run: node scripts/tests/workspace-admin-scope-database.test.mjs
+
+      # The seven shared Slack triggers, their functions and the daily cron
+      # must stay gone while the integration is paused, and the checked-in
+      # notify-slack endpoint must be unable to reach Slack. This suite landed
+      # on PR #750 without a step invoking it, so the workflow triggered and
+      # passed having executed none of it (cycle-1 review finding). It needs
+      # the PGlite install above.
+      - name: Execute legacy Slack pause regressions
+        run: node scripts/tests/legacy-slack-pause.test.mjs
+
+      # 20260925120000: SILO dashboards. One global board every company reads
+      # and NO client can change -- an exec/owner included -- plus any
+      # member's "save a copy". Mutation-tested: SILO_DASH_MUTATION.
+      - name: Execute SILO dashboards regressions
+        run: node scripts/tests/silo-dashboards-database.test.mjs
+
+      # Materializing inventory_workboard_v. The equivalence case is the point:
+      # the change is speed-only, so the matview has to return the pre-migration
+      # view byte for byte. The cross-tenant cases are why the join keys carry
+      # company_entity_id -- one of them shows a wrong-number build that a
+      # row-count check would pass.
+      - name: Execute inventory workboard matview regressions
+        run: node scripts/tests/inventory-workboard-matview-database.test.mjs
+
+      # 20260925160000: SEO Performance SILO report. Search Console rules --
+      # not-returned is blank, position pooled by impressions, incomplete
+      # periods blank the comparison -- plus every tie-out. Mutation-tested.
+      - name: Execute SEO report regressions
+        run: node scripts/tests/seo-silo-report-database.test.mjs
+
+      # 20261030070000: MCP report speed. Proves the policy rewrite changes how
+      # a policy is evaluated (once per query, not per row) and never what it
+      # admits, leaves a VOLATILE gate bare, is a no-op on re-run, and that the
+      # connection touch uses SKIP LOCKED. Mutation-tested.
+      - name: Execute MCP report speed regressions
+        run: node scripts/tests/mcp-report-speed-database.test.mjs
+
+      # 20261102180000: one live connection per person per APPLICATION. Every
+      # MCP client registers itself afresh on each connect, so the old
+      # (client_id, user_id) rule never fired. Proves the replace is keyed on
+      # the application and on the USER, never on the company, that an
+      # unreadable registration dedupes nothing, and that the duplicates that
+      # already existed collapse to the one most recently used.
+      # Mutation-tested.
+      - name: Execute developer API one-connection-per-app regressions
+        run: node scripts/tests/developer-api-one-connection-per-app-database.test.mjs
+
+      # 20260922150000: the launch form's "products not known yet" flag. Proves
+      # the author is stamped from auth.uid() (never the client), survives a
+      # later edit, and a cleared flag carries no stale author or note.
+      - name: Execute launch products-unknown migration regressions
+        run: node scripts/tests/launch-products-unknown-database.test.mjs
+
+      # The entity admin gate answered about the wrong company: is_owner_admin()
+      # asked "am I an admin ANYWHERE" and then said yes for every tenant. The
+      # fixture reproduces the wide gate AND the four policies built on it, and
+      # deletes a YOUNG tenant -- Baseballism is shielded by NO ACTION child FKs,
+      # so asserting against it would pass with or without the fix.
+      # Reply-To is the property that matters: an unconfigured tenant must
+      # never make SILO the reply desk for its own invoices.
+      - name: Execute notification sender resolution regressions
+        run: node scripts/tests/notification-sender.test.mjs
+
+      - name: Each stamp-helper guarantee, removed, must break it
+        run: |
+          set -u
+          for m in helper-drops-everything verify-counts predicate-loose; do
+            echo "--- $m ---"
+            if STAMP_MUTATION="$m" node scripts/tests/stamp-trigger-helper.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guarantee it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Each owner-escalation guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in no-grant-guard no-demote-guard no-last-owner \
+                   guard-on-supplied no-advisory-lock helper-authority \
+                   no-finance-guard no-executive-guard \
+                   finance-guard-on-supplied finance-helper-authority \
+                   finance-stepping-stone no-activity-guard activity-guard-on-supplied \
+                   no-activity-lock activity-write; do
+            echo "--- $m ---"
+            if ESC_MUTATION="$m" node scripts/tests/admin-profile-owner-escalation-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The same guard's other half: net.http_post and extensions.http_get are
+      # SELECTs, so every shape check passed them, and `authenticated` holds
+      # EXECUTE plus schema USAGE for both. Also the ar_sync_status_v column
+      # allowlist, the integration-credential column grants and one role-less
+      # policy. Mutation-tested: SEC_MUTATION=bare-http is the near-miss that
+      # would refuse any report building a URL, and column-revoke-only is the
+      # no-op column revoke this migration was first written as.
+      # Its page-side half, connection-credentials-not-selected.test.js, runs
+      # in "v2 page tests" instead -- that workflow triggers on every v2 page,
+      # which is where a bad select would appear; this one triggers on
+      # migrations, where it could not.
+      - name: Execute security review regressions (egress guard, credentials, view allowlist)
+        run: node scripts/tests/security-review-fixes-database.test.mjs
+
+      # The SEO workflow's approval RLS, publication guard, window ordering and
+      # the deterministic capture, executed as authenticated users against the
+      # committed migrations. Until 2026-09-14 the only behavioural check was a
+      # manual service-role script that no workflow ran.
+      - name: Execute SEO workflow approval, publication and measurement regressions
+        run: node scripts/tests/seo-workflow-database.test.mjs
+      - name: The recommendations guards, removed, must break it
+        run: |
+          set -u
+          for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice; do
+            echo "--- $m ---"
+            if RECS_DB_MUTATION="$m" node scripts/tests/seo-recommendations-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The marketing-test guards, removed, must break it
+        run: |
+          set -u
+          for m in design-thaws freeze-reads-status conclude-unanswered conclusion-from-client link-any-company link-cascades; do
+            echo "--- $m ---"
+            if MARKETING_TESTS_MUTATION="$m" node scripts/tests/marketing-tests-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The credential-store revokes, removed, must break it
+        run: |
+          set -u
+          for m in grant-back token-readable exec-granted; do
+            if SHOPIFY_CRED_DB_MUTATION="$m" node scripts/tests/shopify-credentials-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The billing webhook guards, removed, must break it
+        run: |
+          set -u
+          for m in hooks-fatal taken-is-fail one-topic await-hooks hooks-first; do
+            if SHOPIFY_HOOKS_MUTATION="$m" node scripts/tests/shopify-billing-webhooks-install.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # An App Store install by a merchant who has no SILO workspace used to
+      # dead-end. Founding one is now possible, which makes the grant on
+      # shopify_found_company_from_install the boundary: signUp is public and
+      # the anon key is published (20260918120000).
+      - name: Founding a workspace from a Shopify App Store install (database)
+        run: node scripts/tests/shopify-found-company-database.test.mjs
+
+      # The competition: several methods frozen side by side, and the SELECTION
+      # between them recorded before the cutoff it governs. The assertion that
+      # earns the job is that the table refuses a selection whose evidence
+      # reaches its own cutoff -- a pick that could have been made after seeing
+      # the result it justifies is indistinguishable from no pick at all, and
+      # the job writes with the service role, so only a CHECK can stop it. Also
+      # runs the whole Category Buy Forecast report as a signed-in user, which
+      # is what proves its forward columns read NULL rather than 0 before
+      # anything has matured.
+      - name: Execute forecast competition, selection and buy-report regressions
+        run: node scripts/tests/forecast-method-competition.test.mjs
+
+      - name: Each pay gate guard, removed one at a time, must break it
+        run: |
+          set -u
+          # Keep this list in step with the PAY_GATE_MUTATION allowlist at the
+          # top of the suite.
+          for m in no-trigger entitlement-invoker setter-is-admin gate-client-writable \
+                   past-due-locks days-left-floor checkout-trial-unbounded \
+                   ungated-defaults-required; do
+            echo "--- $m ---"
+            if PAY_GATE_MUTATION="$m" node scripts/tests/pay-gate-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Each usage posting guard, removed one at a time, must break it
+        run: |
+          set -u
+          for m in no-auth no-idempotency record-on-failure charge-held carry-on-error \
+                   no-lookup pick-one-of-many trust-the-item window-guessed \
+                   note-after-stripe shopify-day-timestamp shopify-random-key \
+                   shopify-record-on-failure; do
+            echo "--- $m ---"
+            out="$(USAGE_POST_MUTATION="$m" node scripts/tests/billing-usage-post-edge.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The Shopify App Pricing rail (20261203050000): what a workspace that
+      # installed from the App Store pays, read from Shopify's Partner API and
+      # mirrored for the pay gate. A failed or malformed read must write
+      # nothing, a Stripe workspace must be refused, and the webhook's HMAC is
+      # its whole authorization.
+      - name: Execute the Shopify App Pricing regressions
+        run: node scripts/tests/shopify-app-pricing-edge.test.mjs
+
+      # The credit gate and the usage ceiling follow the billing rail: a
+      # shopify-rail workspace is priced but never gated on a credit balance it
+      # cannot have, and its monthly ceiling is measured against the Shopify
+      # cycle rather than every posting ever made.
+      - name: Execute AI credit billing-rail regressions
+        run: node scripts/tests/ai-credit-rail.test.mjs
+
+      # Generate PO from a concept: the duplicate-PO race guard
+      # (20260930000000_generate_po_from_concept_uniq.sql). Applies that
+      # migration's actual committed SQL against a minimal stand-in schema
+      # and proves the partial unique index rejects a second claim for one
+      # concept while leaving every other PO-creation path (null claim)
+      # unaffected. See the migration and the test file's own header for
+      # what this does and does not prove.
+      - name: Generate PO from a concept -- duplicate race guard
+        run: node scripts/tests/generate-po-from-concept-database.test.mjs
+
+      # Two-step login enforced by the server (20261014000000) on real Postgres:
+      # the Data API hook refuses only an enrolled user's aal1 session, Storage
+      # does the same, and the verify check notices either being switched off.
+      - name: Two-step login enforced -- migration
+        run: |
+          set -u
+          node scripts/tests/mfa-enforcement-database.test.mjs
+          for m in any-factor ignore-aal no-storage-check no-headers; do
+            if MFA_DB_MUTATION="$m" node scripts/tests/mfa-enforcement-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"; exit 1
+            fi
+          done
+      - name: The bootstrap queue's guards, removed, must break it
+        run: |
+          set -u
+          for m in rls admin lease attempts uniq grant anongrant skiplocked; do
+            if INTEGRATION_BOOTSTRAP_DB_MUTATION="$m" node scripts/tests/integration-bootstrap-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The Klaviyo tables' guards, removed, must break it
+        run: |
+          set -u
+          for m in rls company credential writes verifier invoker grain nullchannel jobtype bootstrap; do
+            if KLAVIYO_DB_MUTATION="$m" node scripts/tests/klaviyo-native-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The Windsor tables' guards, removed, must break it
+        run: |
+          set -u
+          for m in rls company tokens writes uniq linkfk; do
+            if WINDSOR_DB_MUTATION="$m" node scripts/tests/windsor-connections-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      - name: Windsor sync tables (real PostgreSQL)
+        run: node scripts/tests/windsor-sync-database.test.mjs
+
+      # The past-customer badge (20261123210000) on real PostgreSQL: the
+      # customer lookup's totals, Blake's own scores, a short order history
+      # capping them, tenant isolation, and the production verify block.
+      - name: Affiliate past-customer badge database (real PostgreSQL)
+        run: node scripts/tests/affiliate-past-customer-database.test.mjs
+
+      - name: Affiliate customer find decisions database (real PostgreSQL)
+        run: node scripts/tests/affiliate-customer-review-database.test.mjs
+
+      # Friday auto-pay. The real migration on real PostgreSQL, because the
+      # first version of it approved payouts with approved_by null and
+      # approved_at set, which affiliate_payouts_approval refuses outright --
+      # every Friday run would have thrown, for every affiliate. Mocks cannot
+      # see a CHECK constraint.
+      - name: Affiliate auto-pay database (real PostgreSQL)
+        run: node scripts/tests/affiliate-autopay-database.test.mjs
+
+      - name: Notification bell database (real PostgreSQL)
+        run: node scripts/tests/notification-bell-database.test.mjs
+
+      # Shopify customer marketing consent (20261124020000) on real
+      # PostgreSQL: a consent STATE kept verbatim with derived booleans and
+      # NULL meaning not measured, a cross-store view that picks one real
+      # consent EVENT, the rollup onto the past-customer lookup, consent
+      # cleared when its email no longer has a source, and tenancy/grants.
+      - name: Shopify customer consent database (real PostgreSQL)
+        run: node scripts/tests/shopify-customers-consent-database.test.mjs
+
+      # The opt-in outreach:send scope: a user's own AI claims approved
+      # drafts (one active program, capped, idempotent) and marks only the
+      # drafts its own connection claimed as sent.
+      - name: Affiliate outreach via MCP database (real PostgreSQL)
+        run: node scripts/tests/affiliate-outreach-mcp-database.test.mjs
+
+      # The opt-in po_status:write scope (20261125234500): the person approves
+      # a step in their own AI client and SILO applies it immediately, so every
+      # fence is in the database. Proves the steps are company data, that
+      # arrival still needs a confirmed delivery, and that the authority is the
+      # approving person's against the GRANT's company.
+      - name: PO step via MCP database (real PostgreSQL)
+        run: node scripts/tests/po-status-mcp-database.test.mjs
+      # The purchase order itself, as a PDF: what it says, and the two ways in
+      # (a hashed single-use link, or the person's own session with RLS
+      # deciding). pdf-lib is an esm.sh import, so the renderer runs against a
+      # recording stand-in; Deno's type check covers the import.
+      - name: PO document edge function
+        run: node scripts/tests/po-document.test.mjs
       - name: The policy-reachability check, blunted, must break it
         run: |
           set -u
@@ -3575,20 +3721,7 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-      # The Data API authorizes from the (apikey, bearer) PAIR: the public key
-      # beside a service-role bearer is a 401 before anything reaches Postgres,
-      # which is why every po-document link answered 502 on 2026-12-01. This
-      # reads every function's header objects and proves its own teeth on
-      # fixtures.
-      - name: Edge functions pair apikey with bearer
-        run: node scripts/tests/edge-apikey-pairing.test.mjs
 
-  # The reconcile pass end to end: the real script and the real Supabase
-  # client against a PostgREST stand-in, so a forgotten column, a probe that
-  # drops its company filter or a queue row in the wrong shape fails here
-  # rather than in production. Its own job because it spawns the script,
-  # which imports @supabase/supabase-js -- the unit job above is a bare
-  # checkout on purpose and installs nothing.
   reconcile-end-to-end:
     name: Integration reconcile (end to end)
     runs-on: ubuntu-latest

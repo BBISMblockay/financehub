@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SILO · sidebar menu options</title>
+<link rel="stylesheet" href="../v2/beacon.css" />
+<link rel="stylesheet" href="../v2/silo-brand.css" />
+<style>
+  body { margin:0; background: var(--bcn-bg); color: var(--bcn-ink); }
+  .mk-bar {
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+    padding:10px 14px; border-bottom:1px solid var(--bcn-border);
+    background: var(--bcn-surface); position:sticky; top:0; z-index:40;
+  }
+  .mk-bar .t { font-family:var(--bcn-mono); font-size:11px; letter-spacing:.12em;
+    text-transform:uppercase; color:var(--bcn-ink-3); margin-right:4px; }
+  .mk-stage { display:flex; gap:0; }
+  .mk-col { border-right:1px solid var(--bcn-border); display:flex; flex-direction:column; }
+  .mk-col:last-child { border-right:0; }
+  .mk-cap {
+    padding:10px 12px; border-bottom:1px solid var(--bcn-border); background:var(--bcn-sunken);
+  }
+  .mk-cap b { display:block; font-size:13px; }
+  .mk-cap span { font-size:11.5px; color:var(--bcn-ink-3); }
+  .mk-pane { display:flex; flex:1; min-height:0; height:660px; }
+  .mk-body { flex:1; padding:16px; background:var(--bcn-bg); min-width:0; }
+  .mk-body h3 { margin:0 0 2px; font-size:16px; }
+  .mk-body p { margin:0 0 14px; font-size:12px; color:var(--bcn-ink-3); }
+  .mk-sk { height:10px; background:var(--bcn-border); border-radius:2px; margin:0 0 8px; }
+  .mk-sk.w60{width:60%} .mk-sk.w80{width:80%} .mk-sk.w40{width:40%}
+  .mk-note { font-size:11.5px; color:var(--bcn-ink-3); padding:8px 12px 14px; }
+  .mk-note b { color: var(--bcn-ink-2); }
+  body[data-view="one"] .mk-col { display:none; }
+  body[data-view="one"] .mk-col.is-on { display:flex; flex:1; }
+
+  /* ======== shared compact sidebar base (overrides live beacon spacing) ==== */
+  .sb {
+    flex:0 0 212px; width:212px; background:var(--bcn-band); color:var(--bcn-band-ink);
+    display:flex; flex-direction:column; font-family:var(--bcn-font); overflow:hidden;
+  }
+  .sb-brand { height:44px; display:flex; align-items:center; gap:8px; padding:0 10px;
+    border-bottom:1px solid var(--bcn-band-hi); }
+  .sb-logo { width:20px; height:20px; background:var(--bcn-accent); display:grid; place-items:center;
+    color:#fff; font-family:var(--bcn-mono); font-weight:600; font-size:11px; }
+  .sb-bt { display:flex; flex-direction:column; gap:1px; min-width:0; }
+  .sb-nm { font-family:var(--bcn-mono); font-weight:600; font-size:12px; letter-spacing:.06em; color:#fff; line-height:1; }
+  .sb-co { font-family:var(--bcn-mono); font-size:9px; color:var(--bcn-band-ink-3);
+    text-transform:uppercase; letter-spacing:.12em; line-height:1; }
+  .sb-cl { margin-left:auto; width:20px; height:20px; display:grid; place-items:center;
+    border:1px solid var(--bcn-band-hi); color:var(--bcn-band-ink-2); border-radius:3px; }
+  .sb-search { padding:8px 8px 4px; }
+  .sb-search i { display:flex; align-items:center; gap:7px; background:var(--bcn-band-hi);
+    padding:5px 8px; border-radius:3px; color:var(--bcn-band-ink-2); font-size:11.5px; font-style:normal; }
+  .sb-search .kbd { margin-left:auto; font-family:var(--bcn-mono); font-size:9px;
+    border:1px solid rgba(255,255,255,.18); padding:0 4px; border-radius:2px; color:var(--bcn-band-ink-3); }
+  .sb-nav { flex:1; overflow:auto; padding:4px 6px 10px; }
+  .sb-foot { border-top:1px solid var(--bcn-band-hi); padding:5px 6px 7px; }
+
+  .r { display:flex; align-items:center; gap:9px; padding:6px 8px; border-radius:3px;
+    font-size:12.5px; line-height:1.2; color:var(--bcn-band-ink-2); text-decoration:none;
+    border:1px solid transparent; position:relative; }
+  .r:hover { background:var(--bcn-band-hi); color:#fff; }
+  .r.on { background:var(--bcn-band-hi); color:#fff; font-weight:500;
+    border-color: color-mix(in oklab, var(--bcn-accent) 35%, transparent); }
+  .r.on::before { content:""; position:absolute; left:0; top:5px; bottom:5px; width:2px; background:var(--bcn-accent); }
+  .r svg { flex:0 0 14px; opacity:.72; }
+  .r.on svg { opacity:1; }
+  .r .b { margin-left:auto; min-width:16px; padding:0 5px; border-radius:999px;
+    background:var(--bcn-accent); color:#fff; font-family:var(--bcn-mono); font-size:9.5px;
+    font-weight:700; line-height:15px; text-align:center; }
+  .feat { display:flex; align-items:center; gap:8px; margin:3px 0 6px; padding:6px 8px; border-radius:3px;
+    font-family:var(--bcn-mono); font-size:10px; font-weight:600; text-transform:uppercase;
+    letter-spacing:.12em; text-decoration:none;
+    color: color-mix(in oklab, var(--bcn-accent) 65%, #fff);
+    background: color-mix(in oklab, var(--bcn-accent) 16%, transparent);
+    border:1px solid color-mix(in oklab, var(--bcn-accent) 40%, transparent); }
+  .hdr { font-family:var(--bcn-mono); font-size:9.5px; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--bcn-band-ink-3); padding:9px 8px 3px; display:flex; align-items:center; gap:7px; }
+  .hdr::after { content:""; flex:1; height:1px; background:var(--bcn-band-hi); }
+  .rule { height:1px; background:var(--bcn-band-hi); margin:7px 8px; }
+
+  /* ======== C: rail + panel ======== */
+  .rail { flex:0 0 52px; background:var(--bcn-band); display:flex; flex-direction:column;
+    align-items:center; padding:0 0 8px; border-right:1px solid var(--bcn-band-hi); }
+  .rail .rl-logo { width:20px; height:20px; margin:12px 0 10px; background:var(--bcn-accent);
+    display:grid; place-items:center; color:#fff; font-family:var(--bcn-mono); font-size:11px; font-weight:600; }
+  .rl { width:38px; height:34px; display:grid; place-items:center; border-radius:3px; margin-bottom:2px;
+    color:var(--bcn-band-ink-3); text-decoration:none; position:relative; }
+  .rl:hover { background:var(--bcn-band-hi); color:#fff; }
+  .rl.on { background:var(--bcn-band-hi); color:#fff; }
+  .rl.on::before { content:""; position:absolute; left:-1px; top:6px; bottom:6px; width:2px; background:var(--bcn-accent); }
+  .rl .b { position:absolute; top:3px; right:4px; min-width:14px; height:14px; border-radius:999px;
+    background:var(--bcn-accent); color:#fff; font-family:var(--bcn-mono); font-size:8.5px; font-weight:700;
+    line-height:14px; text-align:center; padding:0 3px; }
+  .rl-sp { flex:1; }
+  .panel { flex:0 0 172px; width:172px; background:var(--bcn-band); display:flex; flex-direction:column;
+    color:var(--bcn-band-ink); }
+  .panel .ph { height:44px; display:flex; align-items:center; padding:0 10px; gap:6px;
+    border-bottom:1px solid var(--bcn-band-hi); }
+  .panel .ph b { font-size:12.5px; color:#fff; font-weight:600; }
+  .panel .pn { flex:1; overflow:auto; padding:6px 6px; }
+  .panel .pc { font-family:var(--bcn-mono); font-size:9px; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--bcn-band-ink-3); padding:6px 8px 3px; }
+
+  /* phone */
+  body[data-phone="1"] .mk-stage { display:block; }
+  body[data-phone="1"] .mk-col { border-right:0; }
+  body[data-phone="1"] .mk-pane .mk-body { display:none; }
+  body[data-phone="1"] .sb, body[data-phone="1"] .panel { flex:1 1 auto; width:auto; }
+</style>
+</head>
+<body data-view="all">
+
+<div class="mk-bar">
+  <span class="t">Sidebar options</span>
+  <button class="bcn-btn bcn-btn--ghost" data-v="all">All three</button>
+  <button class="bcn-btn bcn-btn--ghost" data-v="a">A only</button>
+  <button class="bcn-btn bcn-btn--ghost" data-v="b">B only</button>
+  <button class="bcn-btn bcn-btn--ghost" data-v="c">C only</button>
+  <span style="flex:1"></span>
+  <button class="bcn-btn bcn-btn--ghost" id="theme">Light / dark</button>
+  <button class="bcn-btn bcn-btn--ghost" id="phone">Phone width</button>
+</div>
+
+<div class="mk-stage">
+
+  <!-- ================= OPTION A ================= -->
+  <div class="mk-col is-on" data-col="a" style="flex:1">
+    <div class="mk-cap"><b>A · Flat list</b><span>No groups at all. Every destination is one row, one click. Settings pinned to the bottom.</span></div>
+    <div class="mk-pane">
+      <aside class="sb">
+        <div class="sb-brand"><div class="sb-logo">S</div><div class="sb-bt"><span class="sb-nm">SILO</span><span class="sb-co">Acme Supply ⇄</span></div><div class="sb-cl">‹</div></div>
+        <div class="sb-search"><i><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Jump to…<span class="kbd">⌘K</span></i></div>
+        <nav class="sb-nav" data-nav="a"></nav>
+        <div class="sb-foot" data-foot="a"></div>
+      </aside>
+      <div class="mk-body">
+        <h3>Revenue projections</h3><p>Page content</p>
+        <div class="mk-sk w80"></div><div class="mk-sk w60"></div><div class="mk-sk"></div><div class="mk-sk w40"></div>
+      </div>
+    </div>
+    <div class="mk-note"><b>Trade-off:</b> shortest possible list and nothing to expand — but 13 unlabelled rows in a row, so related things aren't visibly related.</div>
+  </div>
+
+  <!-- ================= OPTION B ================= -->
+  <div class="mk-col is-on" data-col="b" style="flex:1">
+    <div class="mk-cap"><b>B · Grouped &amp; always open</b><span>Headers are dividers, not buttons — nothing collapses, nothing is two clicks. Finance split into Money / Operations / Growth.</span></div>
+    <div class="mk-pane">
+      <aside class="sb">
+        <div class="sb-brand"><div class="sb-logo">S</div><div class="sb-bt"><span class="sb-nm">SILO</span><span class="sb-co">Acme Supply ⇄</span></div><div class="sb-cl">‹</div></div>
+        <div class="sb-search"><i><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Jump to…<span class="kbd">⌘K</span></i></div>
+        <nav class="sb-nav" data-nav="b"></nav>
+        <div class="sb-foot" data-foot="b"></div>
+      </aside>
+      <div class="mk-body">
+        <h3>Revenue projections</h3><p>Page content</p>
+        <div class="mk-sk w80"></div><div class="mk-sk w60"></div><div class="mk-sk"></div><div class="mk-sk w40"></div>
+      </div>
+    </div>
+    <div class="mk-note"><b>Trade-off:</b> you can see where you are and Finance stops being a catch-all — costs three header lines of height.</div>
+  </div>
+
+  <!-- ================= OPTION C ================= -->
+  <div class="mk-col is-on" data-col="c" style="flex:1">
+    <div class="mk-cap"><b>C · Icon rail + panel</b><span>Departments on a 52px rail; the panel shows that department's pages, so page tabs move left.</span></div>
+    <div class="mk-pane">
+      <aside class="rail" data-rail="c"></aside>
+      <aside class="panel">
+        <div class="ph"><b id="c-title">Money</b></div>
+        <div class="pn" data-panel="c"></div>
+        <div class="sb-foot" data-foot="c"></div>
+      </aside>
+      <div class="mk-body">
+        <h3>Revenue projections</h3><p>Page content</p>
+        <div class="mk-sk w80"></div><div class="mk-sk w60"></div><div class="mk-sk"></div><div class="mk-sk w40"></div>
+      </div>
+    </div>
+    <div class="mk-note"><b>Trade-off:</b> most room for pages and the shortest list anywhere — but one department at a time, and icons have to be learned.</div>
+  </div>
+
+</div>
+
+<script>
+const I = {
+  home:'M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+  book:'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 3v18',
+  users:'M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 7.5a3 3 0 1 0 0 .01M21 20v-1a4 4 0 0 0-3-3.9',
+  chart:'M4 20V10M10 20V4M16 20v-7M22 20H2',
+  inbox:'M3 13h5l1 3h6l1-3h5M3 13 5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+  cal:'M3 8h18M7 3v4M17 3v4M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z',
+  team:'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1',
+  cart:'M4 5h2l2.5 10h9L20 8H7M9 20h.01M17 20h.01',
+  box:'M3 8 12 3l9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8',
+  mega:'M4 10v4h3l6 4V6L7 10zM18 9a4 4 0 0 1 0 6',
+  star:'m12 3 2.6 5.6 6 .8-4.4 4.2 1.1 6.1L12 16.8 6.7 19.7l1.1-6.1L3.4 9.4l6-.8z',
+  rep:'M4 4h16v16H4zM8 15V9M12 15v-3M16 15v-6',
+  gear:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 14a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V20a2 2 0 1 1-4 0 1.6 1.6 0 0 0-2.8-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 4 14a2 2 0 1 1 0-4 1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 10 4a2 2 0 1 1 4 0 1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.6 1.6 0 0 0 20 10a2 2 0 1 1 0 4z',
+  spark:'m12 3 1.8 4.6L18 9.5l-4.2 2L12 16l-1.8-4.5L6 9.5l4.2-1.9z'
+};
+const ic = k => '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+I[k]+'"/></svg>';
+const row = (n, k, o, b) => '<a class="r'+(o?' on':'')+'" href="#">'+ic(k)+'<span>'+n+'</span>'+(b?'<span class="b">'+b+'</span>':'')+'</a>';
+
+/* ---------- A : flat ---------- */
+document.querySelector('[data-nav="a"]').innerHTML =
+  row('Home','home') +
+  '<a class="feat" href="#">'+ic('spark')+'Ask SILO</a>' +
+  row('Accounting','book') + row('Customers','users') +
+  row('Revenue projections','chart',true) +
+  row('Requests','inbox',false,3) +
+  row('Purchasing','cart') + row('Inventory','box') +
+  row('Planning','cal') + row('Team','team') +
+  row('Marketing','mega') + row('Affiliate Studio','star') +
+  row('Reports','rep');
+document.querySelector('[data-foot="a"]').innerHTML = row('Workspace settings','gear');
+
+/* ---------- B : grouped ---------- */
+document.querySelector('[data-nav="b"]').innerHTML =
+  row('Home','home') +
+  '<a class="feat" href="#">'+ic('spark')+'Ask SILO</a>' +
+  '<div class="hdr">Money</div>' +
+  row('Accounting','book') + row('Customers','users') +
+  row('Revenue projections','chart',true) + row('Requests','inbox',false,3) +
+  '<div class="hdr">Operations</div>' +
+  row('Purchasing','cart') + row('Inventory','box') + row('Planning','cal') + row('Team','team') +
+  '<div class="hdr">Growth</div>' +
+  row('Marketing','mega') + row('Affiliate Studio','star') + row('Reports','rep');
+document.querySelector('[data-foot="b"]').innerHTML = row('Workspace settings','gear');
+
+/* ---------- C : rail + panel ---------- */
+const DEPT = {
+  money:{icon:'book', title:'Money', badge:3, items:[
+    ['Accounting',['Overview','Transactions','Invoicing','Month-end','Reports']],
+    ['Customers',null],['Revenue projections',null],['Requests',3]]},
+  ops:{icon:'cart', title:'Operations', items:[
+    ['Purchasing',['Overview','PO Builder','Factories']],['Inventory',null],['Planning',null],['Team',null]]},
+  growth:{icon:'mega', title:'Growth', items:[
+    ['Marketing',['Overview','Ad Studio','SEO','Attribution']],['Affiliate Studio',null],['Reports',null]]}
+};
+let cur = 'money';
+function drawC(){
+  const d = DEPT[cur];
+  document.getElementById('c-title').textContent = d.title;
+  document.querySelector('[data-rail="c"]').innerHTML =
+    '<div class="rl-logo">S</div>' +
+    '<a class="rl" href="#" title="Home">'+ic('home')+'</a>' +
+    '<a class="rl" href="#" title="Ask SILO" style="color:var(--bcn-accent)">'+ic('spark')+'</a>' +
+    '<div style="height:1px;width:26px;background:var(--bcn-band-hi);margin:6px 0"></div>' +
+    Object.entries(DEPT).map(([k,v])=>'<a class="rl'+(k===cur?' on':'')+'" href="#" data-d="'+k+'" title="'+v.title+'">'+ic(v.icon)+(v.badge?'<span class="b">'+v.badge+'</span>':'')+'</a>').join('') +
+    '<div class="rl-sp"></div>' +
+    '<a class="rl" href="#" title="Workspace settings">'+ic('gear')+'</a>';
+  document.querySelector('[data-panel="c"]').innerHTML = d.items.map(([name, sub])=>{
+    if (Array.isArray(sub)) return '<a class="r on" href="#"><span>'+name+'</span></a>' +
+      '<div class="pc" style="padding-left:14px">'+sub.map(s=>'<a class="r" style="padding:4px 8px;font-size:11.5px;text-transform:none;letter-spacing:0;font-family:var(--bcn-font)" href="#">'+s+'</a>').join('')+'</div>';
+    return '<a class="r" href="#"><span>'+name+'</span>'+(typeof sub==='number'?'<span class="b">'+sub+'</span>':'')+'</a>';
+  }).join('');
+  document.querySelector('[data-foot="c"]').innerHTML = '';
+  document.querySelectorAll('[data-d]').forEach(e=>e.onclick=ev=>{ev.preventDefault();cur=e.dataset.d;drawC();});
+}
+drawC();
+
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{
+  const v=b.dataset.v;
+  document.body.dataset.view = v==='all' ? 'all' : 'one';
+  document.querySelectorAll('.mk-col').forEach(c=>c.classList.toggle('is-on', v==='all'||c.dataset.col===v));
+});
+document.getElementById('theme').onclick=()=>{
+  const r=document.documentElement; r.dataset.theme = r.dataset.theme==='dark'?'light':'dark';
+};
+document.getElementById('phone').onclick=()=>{
+  document.body.dataset.phone = document.body.dataset.phone==='1'?'':'1';
+};
+</script>
+</body>
+</html>
