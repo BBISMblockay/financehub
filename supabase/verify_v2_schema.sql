@@ -12634,11 +12634,20 @@ select 'silo daily rollups' as check_name,
       then 'MISSING — the rebuild function is gone, so the rollups can never be refreshed again'
     when has_function_privilege('authenticated', 'public.refresh_silo_daily_rollups()', 'EXECUTE')
       then 'BROKEN — authenticated can run the rebuild; revoke it (it rewrites every company''s rows)'
+    when to_regprocedure('public.refresh_silo_product_day()') is null
+      then 'MISSING — the product copy''s rebuild function is gone, so Top Products can never be refreshed again'
+    when has_function_privilege('authenticated', 'public.refresh_silo_product_day()', 'EXECUTE')
+      then 'BROKEN — authenticated can run the product rebuild; revoke it (it rewrites every company''s rows)'
     when to_regprocedure('public.refresh_wow_sales_daily_mv()') is null
-      then 'MISSING — run 20260901140000; the rollups chain their rebuild inside it'
+      then 'MISSING — run 20260901140000; the sales and orders rollups chain their rebuild inside it'
     when coalesce(position('refresh_silo_daily_rollups' in
             pg_get_functiondef(to_regprocedure('public.refresh_wow_sales_daily_mv()'))), 0) = 0
       then 'BROKEN — refresh_wow_sales_daily_mv() no longer rebuilds the daily rollups, so every SILO sales report is frozen at its last rebuild'
+    when to_regprocedure('public.refresh_sales_by_product_title_mv()') is null
+      then 'MISSING — run 20260907120000; silo_product_day chains its rebuild inside it'
+    when coalesce(position('refresh_silo_product_day' in
+            pg_get_functiondef(to_regprocedure('public.refresh_sales_by_product_title_mv()'))), 0) = 0
+      then 'BROKEN — refresh_sales_by_product_title_mv() no longer rebuilds silo_product_day, so Top Products is frozen at its last rebuild (and chaining it anywhere earlier in the sync leaves it one sync behind)'
     when (select count(*) from public.silo_chat_saved_reports
            where source = 'system' and company_entity_id is null
              and id in ('5110de50-0000-4000-a000-000000000001',

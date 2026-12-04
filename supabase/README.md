@@ -4932,12 +4932,22 @@ hand `authenticated` INSERT. Reports read `silo_sales_day_v` / `silo_orders_day_
 than the rollup watermark** and flag it `is_live`, so nothing is ever stale and nothing is counted
 twice. Orders' live tail is driven off the timestamp so the `(company, processed_at)` index serves it.
 
-`refresh_silo_daily_rollups()` is definer, `statement_timeout 600s`, `work_mem 256MB`, three
-delete+insert rebuilds in one transaction, granted to `service_role` only. **Its call is CHAINED
-inside `refresh_wow_sales_daily_mv()`, not wired into a call site** — same rule as the inventory
-workboard, and `verify_v2_schema.sql` fails BROKEN if the chain is lost. The chaining DO block reads
-`pg_get_functiondef` and raises rather than guessing (retyping that function would put the refused
-word `CONCURRENTLY` in a migration).
+Two definer rebuild functions, `statement_timeout 600s`, `work_mem 256MB`, delete+insert in one
+transaction, granted to `service_role` only. **Each is CHAINED inside the refresh of the thing it
+derives from, not wired into a call site** — same rule as the inventory workboard, and
+`verify_v2_schema.sql` fails BROKEN if either chain is lost:
+
+- `refresh_silo_daily_rollups()` (sales + orders, read from the base tables) → chained inside
+  `refresh_wow_sales_daily_mv()`.
+- `refresh_silo_product_day()` (the matview copy) → chained inside
+  `refresh_sales_by_product_title_mv()`. **Not** the first one: `scripts/shopify-sync.mjs` refreshes
+  the sales rollup BEFORE `apply_canonical_product_titles()` and the title matview, so a copy taken
+  there is a copy of the previous sync's matview and Top Products would sit one sync behind on every
+  new sale or corrected title. Found in review of #1518; the test now runs the sync's real sequence
+  against mutated source sales, and fails if the chain moves.
+
+Both chaining blocks read `pg_get_functiondef` and raise rather than guessing (retyping either
+function would put the refused word `CONCURRENTLY` in a migration).
 
 Seven system reports were rewritten onto the views with identical grain, columns and types, and all
 their tie-outs regenerated in the same migration with fresh md5 guards. Measured after, on real

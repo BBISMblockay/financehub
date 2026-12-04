@@ -65,10 +65,14 @@
 -- insert inside one transaction blocks no reader: MVCC shows them the previous
 -- contents until it commits.
 --
--- FRESHNESS. The rollups are rebuilt at the end of every Shopify sales sync
--- (chained inside refresh_wow_sales_daily_mv(), which is what scripts/
--- shopify-sync.mjs calls -- the same reason inventory_workboard_mv chains
--- inside its sources' refreshes rather than at a call site). Between syncs a
+-- FRESHNESS. The rollups are rebuilt during every Shopify sales sync, each
+-- chained inside the refresh of the thing it is derived from -- the same reason
+-- inventory_workboard_mv chains inside its sources' refreshes rather than at a
+-- call site. The sales and orders rollups read the base tables, so they chain
+-- inside refresh_wow_sales_daily_mv(); the product copy reads a matview the
+-- sync refreshes LATER in the run, so it chains inside
+-- refresh_sales_by_product_title_mv() instead. Chaining it to the first would
+-- copy the previous sync's matview and leave Top Products a sync behind. Between syncs a
 -- new day would otherwise read as having no sales at all, so the two reader
 -- views UNION the rolled-up days with a LIVE aggregate of any day AFTER the
 -- last rolled-up one, straight from the base tables. That tail is one or two
@@ -234,7 +238,7 @@ revoke all on public.silo_product_day from public, anon, authenticated;
 grant select on public.silo_product_day to authenticated;
 
 comment on table public.silo_product_day is
-  'sales_by_product_title_daily_mv, narrowed to the seven columns the product reports read and stored in (company, day) order. Not a further aggregation -- the grain is identical, so nothing re-sums and the two agree row for row. Exists because the wide matview costs ~511k random buffer touches for a two-year window. Rebuilt by refresh_silo_daily_rollups(). It is only as fresh as sales_by_product_title_daily_mv, which is itself refreshed by the Shopify sync -- so unlike silo_sales_day there is no live tail to add: its source has none either.';
+  'sales_by_product_title_daily_mv, narrowed to the seven columns the product reports read and stored in (company, day) order. Not a further aggregation -- the grain is identical, so nothing re-sums and the two agree row for row. Exists because the wide matview costs ~511k random buffer touches for a two-year window. Rebuilt by refresh_silo_product_day(), chained inside refresh_sales_by_product_title_mv() -- the copy must be taken AFTER its source advances, which is later in the sync than the other two rollups. It is only as fresh as sales_by_product_title_daily_mv, which is itself refreshed by the Shopify sync -- so unlike silo_sales_day there is no live tail to add: its source has none either.';
 
 create or replace view public.silo_product_day_v as
 select company_entity_id, day_date, location_tag, product_title,
@@ -465,6 +469,42 @@ begin
             (o.shopify_processed_at at time zone t.tz)::date,
             (o.cancelled_at is not null);
 
+end;
+$$;
+
+revoke execute on function public.refresh_silo_daily_rollups() from public, anon, authenticated;
+grant execute on function public.refresh_silo_daily_rollups() to service_role;
+
+comment on function public.refresh_silo_daily_rollups() is
+  'Rebuilds silo_sales_day and silo_orders_day in full, from the base tables. Chained at the end of refresh_wow_sales_daily_mv() so every Shopify sales sync path refreshes it; do not wire it into a call site instead. The product copy has its OWN function (refresh_silo_product_day) because its source is a different matview refreshed at a different point in the sync.';
+
+-- The product copy is rebuilt by its own function, chained inside
+-- refresh_sales_by_product_title_mv() rather than here.
+--
+-- It cannot ride along with the two rollups above, and the reason is an
+-- ORDERING one. scripts/shopify-sync.mjs calls, in this order:
+--
+--     refresh_wow_sales_daily_mv()            <- the sales rollups chain here
+--     apply_canonical_product_titles()
+--     refresh_sales_by_product_title_mv()     <- the product copy's SOURCE
+--
+-- A copy taken during the first call is a copy of the PREVIOUS sync's matview:
+-- a new sale, or a title that apply_canonical_product_titles() has just
+-- rewritten, would not reach Top Products until the sync after next. The two
+-- rollups above read sales_by_day and shopify_orders directly, which the sync
+-- has already written by then, so they are correct where they are. This one
+-- belongs behind its own source, which is also the project rule: anything
+-- derived from a matview refreshes INSIDE that matview's refresh function.
+create or replace function public.refresh_silo_product_day()
+returns void
+language plpgsql
+security definer
+set search_path = public
+set statement_timeout to '600s'
+as $$
+begin
+  perform set_config('work_mem', '256MB', true);
+
   -- The ORDER BY is the point of this table, not decoration: it is what puts
   -- the heap in the order the (company, day) index reads it.
   delete from public.silo_product_day;
@@ -478,11 +518,11 @@ begin
 end;
 $$;
 
-revoke execute on function public.refresh_silo_daily_rollups() from public, anon, authenticated;
-grant execute on function public.refresh_silo_daily_rollups() to service_role;
+revoke execute on function public.refresh_silo_product_day() from public, anon, authenticated;
+grant execute on function public.refresh_silo_product_day() to service_role;
 
-comment on function public.refresh_silo_daily_rollups() is
-  'Rebuilds silo_sales_day and silo_orders_day in full. Chained at the end of refresh_wow_sales_daily_mv() so every Shopify sales sync path refreshes it; do not wire it into a call site instead.';
+comment on function public.refresh_silo_product_day() is
+  'Rebuilds silo_product_day from sales_by_product_title_daily_mv in (company, day) order. Chained at the end of refresh_sales_by_product_title_mv(), which is the only thing that advances its source -- taking the copy any earlier in the sync leaves Top Products one sync behind. Do not wire it into a call site instead.';
 
 -- ---------------------------------------------------------------------------
 -- 5. Chain the rebuild into the sync's existing sales refresh.
@@ -531,6 +571,39 @@ begin
 end
 $mig$;
 
+-- The same patch, for the product copy's own source. Its deployed body also
+-- contains a CONCURRENT refresh, so it cannot be retyped here either.
+do $mig$
+declare
+  def    text;
+  newdef text;
+begin
+  select pg_get_functiondef(p.oid) into def
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public'
+     and p.proname = 'refresh_sales_by_product_title_mv'
+     and pg_get_function_identity_arguments(p.oid) = '';
+  if not found then
+    raise exception 'silo daily rollups: refresh_sales_by_product_title_mv() not found; apply 20260907120000 first';
+  end if;
+
+  if position('refresh_silo_product_day' in def) > 0 then
+    raise notice 'silo daily rollups: refresh_sales_by_product_title_mv() already chained -- skipping';
+  else
+    newdef := regexp_replace(
+      def,
+      'end;(\s*)\$function\$(\s*)$',
+      E'  perform public.refresh_silo_product_day();\nend;\\1$function$\\2');
+    if newdef = def then
+      raise exception 'silo daily rollups: could not find the tail of refresh_sales_by_product_title_mv() -- refusing to guess';
+    end if;
+    execute newdef;
+    raise notice 'silo daily rollups: refresh_sales_by_product_title_mv() now rebuilds silo_product_day';
+  end if;
+end
+$mig$;
+
 -- The insert backstop every company-scoped table carries. Nothing in a browser
 -- can write these tables, and the rebuild always supplies company_entity_id
 -- explicitly, so this never fires in practice -- it is here because a table
@@ -542,6 +615,7 @@ select public.attach_stamp_company_entity_id_triggers();
 -- 6. Populate, then prove it.
 -- ---------------------------------------------------------------------------
 select public.refresh_silo_daily_rollups();
+select public.refresh_silo_product_day();
 
 -- The proof is bounded to the last 60 days per company rather than all of
 -- history, because the whole point of the rollup is that an unbounded pass

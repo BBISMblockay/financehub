@@ -195,6 +195,22 @@ select s.company_entity_id, s.product_name as product_title, 'sales_fallback'::t
 create view sales_by_product_title_daily_v with (security_invoker = false) as
 select * from sales_by_product_title_daily_mv where company_entity_id = public.active_company_id();
 
+-- The product-title matview's own refresh function, in the shape production
+-- carries it (CONCURRENT with a plain fallback -- there is no unique index on
+-- this fixture matview, so the fallback is what runs). The migration patches
+-- this body in place to chain the product copy's rebuild behind it, which is
+-- the ONLY point in the sync where the copy can be taken and be current.
+create function refresh_sales_by_product_title_mv() returns void
+  language plpgsql security definer set search_path = public as $fn$
+begin
+  begin
+    refresh materialized view concurrently public.sales_by_product_title_daily_mv;
+  exception when others then
+    refresh materialized view public.sales_by_product_title_daily_mv;
+  end;
+end;
+$fn$;
+
 create table silo_chat_saved_reports(
   id uuid primary key, company_entity_id uuid, created_by uuid, title text,
   question text, answer text, queries_run text[], source text,
@@ -570,6 +586,52 @@ await test('the narrow product copy equals the shared title rollup', async () =>
   assert.ok(!titles.some((t) => t.product_title === 'x-redo'), 'Package Protection stays out of Top Products');
 });
 
+await test('a sync in its real order leaves Top Products current, not a sync behind', async () => {
+  // The ordering bug this guards (found in review of PR #1518): the product
+  // copy's source matview is refreshed LATER in scripts/shopify-sync.mjs than
+  // refresh_wow_sales_daily_mv(). A copy taken during the first call is a copy
+  // of the PREVIOUS sync's matview, so a new sale or a corrected title would
+  // not reach Top Products until the sync after next -- a wrong number, with
+  // nothing erroring. So this runs the sync's real sequence against mutated
+  // source sales and compares the copy with the refreshed matview.
+  await db.exec('begin');
+  await q(`insert into sales_by_day(company_entity_id, location_tag, day_date, source,
+      total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+      total_net_sales, total_sales, taxes, shipping, product_name, sku, product_type)
+      values($1,'online','2026-03-09','shopify_api',7,3,700,0,0,700,700,0,0,
+             'brand-new-title','sku-new-after-sync','tee')`, [CO_A]);
+
+  // The sync's order, verbatim: the sales refresh first, the title matview
+  // after it. Nothing here calls either rollup function directly.
+  await asAdmin('select public.refresh_wow_sales_daily_mv()');
+  await asAdmin('select public.refresh_sales_by_product_title_mv()');
+
+  const [{ n }] = await q(`select count(*)::int n from (
+      (select company_entity_id, day_date, location_tag, product_title, units_sold::bigint,
+              orders::bigint, net_sales from sales_by_product_title_daily_mv
+       except all
+       select company_entity_id, day_date, location_tag, product_title, units_sold,
+              orders, net_sales from silo_product_day)
+      union all
+      (select company_entity_id, day_date, location_tag, product_title, units_sold,
+              orders, net_sales from silo_product_day
+       except all
+       select company_entity_id, day_date, location_tag, product_title, units_sold::bigint,
+              orders::bigint, net_sales from sales_by_product_title_daily_mv)) z`);
+  assert.equal(n, 0, 'after one sync in its real order the copy must equal the refreshed matview');
+  const [{ c }] = await q(
+    `select count(*)::int c from silo_product_day where product_title = 'brand-new-title'`);
+  assert.equal(c, 1, 'a sale imported by this sync must be in Top Products after this sync, not the next one');
+
+  // And the new sale reached the sales rollup on the same run.
+  const [{ units }] = await q(`select total_quantity_sold units from silo_sales_day
+    where company_entity_id = $1 and day_date = '2026-03-09' and location_tag = 'online'`, [CO_A]);
+  assert.ok(Number(units) >= 7, 'the sales rollup must carry the sale this sync imported');
+  await db.exec('rollback');
+  await asAdmin('select public.refresh_sales_by_product_title_mv()');
+  await asAdmin('select public.refresh_wow_sales_daily_mv()');
+});
+
 await test('the rewritten reports return exactly the pre-rollup rows', async () => {
   for (const r of PRE_ROLLUP_REPORTS) {
     const [{ queries_run: now }] = await q('select queries_run from silo_chat_saved_reports where id = $1', [r.id]);
@@ -640,6 +702,20 @@ await test('the drift check names the break when the chain is lost', async () =>
     begin refresh materialized view public.wow_sales_daily_type_mv; end; $fn$`);
   const [row] = await q(VERIFY_BLOCK);
   assert.match(row.status, /no longer rebuilds the daily rollups/);
+  await db.exec('rollback');
+});
+
+await test('the drift check names the break when the product chain is lost', async () => {
+  // The same mutation for the second chain. Losing this one freezes Top
+  // Products specifically, and chaining it to the sales refresh instead would
+  // leave it a sync behind -- which is why verify asserts WHICH function
+  // carries it, not merely that something does.
+  await db.exec('begin');
+  await db.exec(`create or replace function refresh_sales_by_product_title_mv() returns void
+    language plpgsql security definer set search_path = public as $fn$
+    begin refresh materialized view public.sales_by_product_title_daily_mv; end; $fn$`);
+  const [row] = await q(VERIFY_BLOCK);
+  assert.match(row.status, /no longer rebuilds silo_product_day/);
   await db.exec('rollback');
 });
 
