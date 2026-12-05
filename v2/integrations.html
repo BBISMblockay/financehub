@@ -957,7 +957,7 @@
             <span class="int-card-icon int-card-icon--ads" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h7"/><circle cx="18" cy="15" r="3"/></svg></span>
             <div class="int-card-header-text">
               <h2>AI tool servers (MCP)</h2>
-              <p>Servers this workspace connects once and everyone here acts through. Not a personal sign-in.</p>
+              <p>Connect your own work accounts. SILO acts as you, and only you.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="mcp" aria-label="Collapse AI tool servers">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -995,7 +995,10 @@
                       <label class="int-label" for="mcp-token">Token</label>
                       <input class="bcn-field bcn-field--mono" id="mcp-token" type="password" placeholder="From your sign-in there" style="min-width:220px;" autocomplete="off" spellcheck="false" />
                     </div>
-                    <button class="bcn-btn bcn-btn--primary" id="btn-add-mcp">Add server</button>
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;">
+                    <input type="checkbox" id="mcp-shared" /> For the whole workspace
+                  </label>
+                  <button class="bcn-btn bcn-btn--primary" id="btn-add-mcp">Add server</button>
                   </div>
                 </td>
               </tr>
@@ -3946,7 +3949,7 @@
     async function loadMcpConnections() {
       const { data, error } = await db
         .from('silo_mcp_connections_v')
-        .select('id, label, server_url, has_token, tool_allowlist, write_allowlist, enabled, last_ok_at, last_error, last_checked_at')
+        .select('id, label, server_url, has_token, is_shared, is_mine, owner_user_id, tool_allowlist, write_allowlist, enabled, last_ok_at, last_error, last_checked_at')
         .order('label');
       if (error) { setStatus('Failed to load AI tool servers: ' + error.message, 'neg'); return; }
       _mcpRows = data || [];
@@ -3970,8 +3973,11 @@
         const check = row.last_error
           ? `<span class="bcn-pill">Failed</span> ${escHtml(String(row.last_error).slice(0, 120))}`
           : row.last_ok_at ? new Date(row.last_ok_at).toLocaleString() : '<span class="bcn-pill">Not checked</span>';
+        const whose = row.is_shared
+          ? '<span class="bcn-pill">Workspace</span>'
+          : row.is_mine ? '<span class="bcn-pill">Yours</span>' : '<span class="bcn-pill">Someone else\u2019s</span>';
         return `<tr data-mcp-row="${escAttr(row.id)}">
-          <td>${escHtml(row.label)}</td>
+          <td>${escHtml(row.label)}<div style="margin-top:4px;">${whose}</div></td>
           <td class="bcn-mono" style="word-break:break-all;max-width:260px;">${escHtml(row.server_url)}${row.has_token ? '' : ' <span class="bcn-pill">No sign-in</span>'}</td>
           <td>${toolList}<div class="mcp-tools-slot" hidden></div></td>
           <td><label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -3997,6 +4003,10 @@
         p_id: null, p_label: label, p_server_url: url,
         p_tool_allowlist: [], p_write_allowlist: [],
         p_auth_token: token || null, p_enabled: false,
+        // Yours unless somebody deliberately ticks "the whole workspace".
+        // A person connects their own work account; a shared mailbox is the
+        // exception an admin configures on purpose.
+        p_shared: !!document.getElementById('mcp-shared')?.checked,
       });
       if (error) { setStatus('Could not save that server: ' + error.message, 'neg', 6000); return; }
       document.getElementById('mcp-label').value = '';

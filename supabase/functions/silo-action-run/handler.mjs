@@ -203,10 +203,16 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
 
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_token,company_entity_id')
+    .select('id,label,server_url,auth_token,company_entity_id,owner_user_id')
     .eq('id', visible.id)
     .maybeSingle();
   if (connectionError || !connection) throw new Refusal('That connection is not available.', 404);
+  // The view already scopes to this person's own and the workspace's shared
+  // connections; this is the same rule restated where the token is read,
+  // because that read is the service role's and sees everything.
+  if (connection.owner_user_id && connection.owner_user_id !== userId) {
+    throw new Refusal('That connection belongs to somebody else.', 403);
+  }
   if (!connection.auth_token) throw new Refusal(`${connection.label} needs signing in again before SILO can read it.`, 409);
 
   let outcome;
@@ -269,10 +275,13 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
 
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_token,company_entity_id')
+    .select('id,label,server_url,auth_token,company_entity_id,owner_user_id')
     .eq('id', connectionId)
     .maybeSingle();
   if (connectionError || !connection) throw new Refusal('That connection is not available.', 404);
+  if (connection.owner_user_id && connection.owner_user_id !== userId) {
+    throw new Refusal('That connection belongs to somebody else.', 403);
+  }
   if (!connection.auth_token) throw new Refusal(`${connection.label} has no sign-in yet, so there is nothing to check.`, 409);
 
   let tools;
@@ -330,11 +339,20 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
   // reason the service role exists in this function.
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_kind,auth_token,tool_allowlist,write_allowlist,enabled,company_entity_id')
+    .select('id,label,server_url,auth_kind,auth_token,tool_allowlist,write_allowlist,enabled,company_entity_id,owner_user_id')
     .eq('id', action.connection_id)
     .eq('company_entity_id', action.company_entity_id)
     .maybeSingle();
   if (connectionError || !connection) throw new Refusal('That connection is no longer available.', 409);
+  // Whose account this is. A connection belongs to the person who connected
+  // it, and only they send through it; owner_user_id null is a shared one an
+  // admin configured for the workspace on purpose. This is the service role's
+  // read, so the check cannot come from RLS -- it is made here, by hand,
+  // because the alternative is one person's mail going out of another's
+  // mailbox.
+  if (connection.owner_user_id && connection.owner_user_id !== userId) {
+    throw new Refusal(`${connection.label} belongs to somebody else, so nothing was sent. Connect your own account in Integrations.`, 403);
+  }
   if (!connection.enabled) throw new Refusal(`${connection.label} is switched off, so nothing was sent.`, 409);
   if (!connection.auth_token) throw new Refusal(`${connection.label} needs signing in again before SILO can send through it.`, 409);
   if (!(connection.write_allowlist || []).includes(toolName)) {

@@ -88,6 +88,15 @@ create table if not exists public.silo_mcp_connections (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   created_by uuid references auth.users(id) on delete set null,
+  -- WHOSE connection this is. A person connects their own work account, and
+  -- only they act through it: this is the default and the model. NULL means a
+  -- shared workspace connection, which an admin configures on purpose (a
+  -- shared orders@ mailbox, a read-only data server) and which everyone in
+  -- the workspace may use. The ownership is enforced by the policy below and
+  -- re-checked by the runner, because an admin managing connector policy must
+  -- not thereby be able to send from somebody else's mailbox.
+  owner_user_id uuid references auth.users(id) on delete cascade,
+  is_shared boolean not null generated always as (owner_user_id is null) stored,
 
   constraint silo_mcp_connections_label_len check (length(btrim(label)) between 1 and 80),
   constraint silo_mcp_connections_auth_kind_check check (auth_kind in ('bearer')),
@@ -112,12 +121,20 @@ comment on column public.silo_mcp_connections.write_allowlist is
 alter table public.silo_mcp_connections
   add column if not exists has_token boolean not null generated always as
     (auth_token is not null and btrim(auth_token) <> '') stored;
+alter table public.silo_mcp_connections
+  add column if not exists owner_user_id uuid references auth.users(id) on delete cascade;
+alter table public.silo_mcp_connections
+  add column if not exists is_shared boolean not null generated always as
+    (owner_user_id is null) stored;
 
 create index if not exists silo_mcp_connections_company_idx
   on public.silo_mcp_connections (company_entity_id, enabled);
 
-create unique index if not exists silo_mcp_connections_company_label_unique
-  on public.silo_mcp_connections (company_entity_id, lower(btrim(label)));
+-- Two people may each have a connection called "Gmail": the name is theirs,
+-- not the workspace's. Shared ones (owner null) are unique on their own.
+drop index if exists public.silo_mcp_connections_company_label_unique;
+create unique index if not exists silo_mcp_connections_owner_label_unique
+  on public.silo_mcp_connections (company_entity_id, coalesce(owner_user_id, '00000000-0000-0000-0000-000000000000'::uuid), lower(btrim(label)));
 
 alter table public.silo_mcp_connections enable row level security;
 
@@ -134,6 +151,7 @@ revoke all on public.silo_mcp_connections from anon, authenticated;
 -- credential stays unreadable by any browser role, and a query that so much
 -- as mentions that column is refused by Postgres rather than by a convention.
 grant select (id, company_entity_id, label, server_url, auth_kind, has_token,
+              owner_user_id, is_shared,
               tool_allowlist, write_allowlist, enabled, last_ok_at, last_error,
               last_checked_at, created_at, updated_at, created_by)
   on public.silo_mcp_connections to authenticated;
@@ -146,6 +164,9 @@ select c.id,
        c.server_url,
        c.auth_kind,
        c.has_token,
+       c.owner_user_id,
+       c.is_shared,
+       coalesce(c.owner_user_id = auth.uid(), false) as is_mine,
        c.tool_allowlist,
        c.write_allowlist,
        c.enabled,
@@ -155,7 +176,8 @@ select c.id,
        c.created_at,
        c.updated_at
   from public.silo_mcp_connections c
- where c.company_entity_id = public.active_company_id();
+ where c.company_entity_id = public.active_company_id()
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());
 
 comment on view public.silo_mcp_connections_v is
   'silo_mcp_connections without the token: what the Integrations page lists. security_invoker, so the underlying table''s own RLS applies -- and the table grants nothing to the browser, so this view is the only read path. 20261205030000.';
@@ -164,9 +186,13 @@ comment on view public.silo_mcp_connections_v is
 -- through. Select is allowed for the company's own rows; the view's column
 -- list is what keeps the token out.
 drop policy if exists silo_mcp_connections_select on public.silo_mcp_connections;
+-- Your own connections and the workspace's shared ones. Not a colleague's:
+-- an admin may manage connector policy without being able to use somebody
+-- else's work account, which is the whole point of per-person connections.
 create policy silo_mcp_connections_select on public.silo_mcp_connections
   for select to authenticated
-  using (company_entity_id = public.active_company_id());
+  using (company_entity_id = public.active_company_id()
+         and (owner_user_id is null or owner_user_id = auth.uid()));
 
 grant select on public.silo_mcp_connections_v to authenticated;
 
@@ -178,9 +204,15 @@ begin
   end if;
 end $$;
 
--- Saving a connection is an admin act, and it carries a secret, so it goes
--- through a definer RPC rather than a table policy: the token is written, and
--- never read back.
+-- Saving a connection carries a secret, so it goes through a definer RPC
+-- rather than a table policy: the token is written, and never read back.
+--
+-- A connection is YOURS by default -- you connect your own work account and
+-- only you act through it. p_shared makes it the workspace's instead, which
+-- is an admin act and a deliberate one (a shared orders@ mailbox, a read-only
+-- data server). Nobody, admin included, may edit or delete a connection
+-- somebody else owns.
+drop function if exists public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean);
 create or replace function public.silo_mcp_connection_save(
   p_id uuid,
   p_label text,
@@ -188,7 +220,8 @@ create or replace function public.silo_mcp_connection_save(
   p_tool_allowlist text[],
   p_write_allowlist text[],
   p_auth_token text default null,
-  p_enabled boolean default null)
+  p_enabled boolean default null,
+  p_shared boolean default false)
 returns uuid
 language plpgsql
 volatile
@@ -201,12 +234,16 @@ declare
   v_tools   text[] := coalesce(p_tool_allowlist, '{}'::text[]);
   v_writes  text[] := coalesce(p_write_allowlist, '{}'::text[]);
   v_token   text := nullif(btrim(coalesce(p_auth_token, '')), '');
+  v_shared  boolean := coalesce(p_shared, false);
+  v_owner   uuid;
 begin
   if v_company is null then
     raise exception 'no_active_company: pick a workspace first' using errcode = 'check_violation';
   end if;
-  if not public.is_admin_user() then
-    raise exception 'not_permitted: only an admin of this workspace can connect a server'
+  -- A shared connection is the workspace's, so only an admin may make one.
+  -- Connecting your own account is not an admin act: it is the normal case.
+  if v_shared and not public.is_admin_user() then
+    raise exception 'not_permitted: only an admin can connect a server for the whole workspace'
       using errcode = 'insufficient_privilege';
   end if;
   if not (v_writes <@ v_tools) then
@@ -217,12 +254,28 @@ begin
   if p_id is null then
     insert into public.silo_mcp_connections
       (company_entity_id, label, server_url, tool_allowlist, write_allowlist,
-       auth_token, enabled, created_by)
+       auth_token, enabled, created_by, owner_user_id)
     values
       (v_company, btrim(p_label), btrim(p_server_url), v_tools, v_writes,
-       v_token, coalesce(p_enabled, false), auth.uid())
+       v_token, coalesce(p_enabled, false), auth.uid(),
+       case when v_shared then null else auth.uid() end)
     returning id into v_id;
     return v_id;
+  end if;
+
+  -- Editing: only your own, or a shared one if you are an admin. A row
+  -- somebody else owns reads as unknown, because it is none of this
+  -- caller's business that it exists.
+  select owner_user_id into v_owner
+    from public.silo_mcp_connections
+   where id = p_id and company_entity_id = v_company;
+  if not found then
+    raise exception 'unknown_connection: no such connection in this workspace'
+      using errcode = 'check_violation';
+  end if;
+  if v_owner is distinct from auth.uid() and not (v_owner is null and public.is_admin_user()) then
+    raise exception 'not_yours: that connection belongs to somebody else'
+      using errcode = 'insufficient_privilege';
   end if;
 
   update public.silo_mcp_connections
@@ -246,12 +299,12 @@ begin
 end;
 $$;
 
-comment on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean) is
-  'Create or update one connected MCP server for the active company (admin only). The token is write-only: omitting it keeps the stored one, and nothing reads it back to a browser. 20261205030000.';
+comment on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean, boolean) is
+  'Create or update one connected MCP server. It belongs to the CALLER by default -- their own work account, usable by them alone; p_shared makes it the workspace''s, which only an admin may do. Nobody can edit a connection somebody else owns. The token is write-only: omitting it keeps the stored one, and nothing reads it back to a browser. 20261205030000.';
 
-revoke all on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean)
+revoke all on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean, boolean)
   from public, anon, silo_revoked;
-grant execute on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean) to authenticated;
+grant execute on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean, boolean) to authenticated;
 
 create or replace function public.silo_mcp_connection_remove(p_id uuid)
 returns boolean
@@ -267,19 +320,21 @@ begin
   if v_company is null then
     raise exception 'no_active_company: pick a workspace first' using errcode = 'check_violation';
   end if;
-  if not public.is_admin_user() then
-    raise exception 'not_permitted: only an admin of this workspace can remove a connection'
-      using errcode = 'insufficient_privilege';
-  end if;
+  -- Your own, always. A shared one, if you are an admin. Somebody else's,
+  -- never: removing it would take their account out from under them, and an
+  -- admin's authority is over workspace policy, not over a colleague's
+  -- mailbox.
   delete from public.silo_mcp_connections
-   where id = p_id and company_entity_id = v_company;
+   where id = p_id and company_entity_id = v_company
+     and (owner_user_id = auth.uid()
+          or (owner_user_id is null and public.is_admin_user()));
   get diagnostics v_rows = row_count;
   return v_rows > 0;
 end;
 $$;
 
 comment on function public.silo_mcp_connection_remove(uuid) is
-  'Remove one connected MCP server from the active company (admin only), token and all. 20261205030000.';
+  'Remove one connected MCP server, token and all: your own, or a shared one if you are an admin. Never somebody else''s. Returns false when there was nothing this caller could remove. 20261205030000.';
 
 revoke all on function public.silo_mcp_connection_remove(uuid) from public, anon, silo_revoked;
 grant execute on function public.silo_mcp_connection_remove(uuid) to authenticated;

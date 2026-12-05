@@ -19,6 +19,10 @@
 //   F  the purchase-order twins are service_role's alone, and the claim they
 //      take cannot be taken from an outside connection (or taken by one)
 //   G  an email is marked sent only with evidence, and only once
+//   J  two people in one workspace hold two mailboxes, and neither can read,
+//      edit, re-token or remove the other's
+//   K  a shared connection is an admin's deliberate act, scoped to its own
+//      workspace
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   ASK_SILO_ACTIONS_MUTATION=nogrant     the column grant is dropped (the real defect)
@@ -29,6 +33,7 @@
 //   ASK_SILO_ACTIONS_MUTATION=noevidence  an email can be marked sent with nothing to show
 //   ASK_SILO_ACTIONS_MUTATION=sharedrun   two callers share one attempt row and both send
 //   ASK_SILO_ACTIONS_MUTATION=noexpiry    a stale offer is never closed, so the PO stays blocked
+//   ASK_SILO_ACTIONS_MUTATION=everyonesmailbox  one person's connected account is visible to the whole workspace
 //
 // Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
 import assert from 'node:assert/strict';
@@ -37,7 +42,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
-const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry'];
+const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -45,6 +50,7 @@ const A = '11111111-1111-1111-1111-111111111111';
 const B = '22222222-2222-2222-2222-222222222222';
 const UA = 'aaaaaaaa-0000-4000-8000-000000000001';   // member of A
 const UB = 'aaaaaaaa-0000-4000-8000-000000000002';   // member of B
+const UC = 'aaaaaaaa-0000-4000-8000-000000000003';   // a SECOND member of A
 const PO = 'cccccccc-0000-4000-8000-000000000001';
 
 const asSuper = () => db.exec('reset role;');
@@ -77,7 +83,7 @@ create function extensions.gen_random_bytes(n integer) returns bytea language sq
 create function extensions.digest(data text, kind text) returns bytea language sql as
   $$ select decode(md5(data), 'hex') $$;
 create table auth.users (id uuid primary key);
-insert into auth.users (id) values ('${UA}'), ('${UB}');
+insert into auth.users (id) values ('${UA}'), ('${UB}'), ('${UC}');
 create function auth.uid() returns uuid language sql stable as
   $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
 create function public.active_company_id() returns uuid language sql stable as
@@ -89,7 +95,7 @@ create function public.refresh_chat_schema_catalog() returns void language plpgs
 create table public.entities (id uuid primary key);
 insert into public.entities (id) values ('${A}'), ('${B}');
 create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true);
-insert into public.profiles values ('${UA}', '${A}', true), ('${UB}', '${B}', true);
+insert into public.profiles values ('${UA}', '${A}', true), ('${UB}', '${B}', true), ('${UC}', '${A}', true);
 
 -- The purchasing side the twins act on, with the live columns they read.
 create table public.po_headers (id uuid primary key, company_entity_id uuid not null, po_name text, status text);
@@ -115,6 +121,7 @@ const mutate = (from, to) => {
 };
 switch (MUT) {
   case 'nogrant': mutate(`grant select (id, company_entity_id, label, server_url, auth_kind, has_token,
+              owner_user_id, is_shared,
               tool_allowlist, write_allowlist, enabled, last_ok_at, last_error,
               last_checked_at, created_at, updated_at, created_by)
   on public.silo_mcp_connections to authenticated;`, ''); break;
@@ -123,8 +130,10 @@ switch (MUT) {
   // so the mutation removes BOTH; removing either alone changes nothing,
   // which is the point of having two.
   case 'nocompany':
-    mutate(`  using (company_entity_id = public.active_company_id());`, '  using (true);');
-    mutate(' where c.company_entity_id = public.active_company_id();', ';');
+    mutate(`  using (company_entity_id = public.active_company_id()
+         and (owner_user_id is null or owner_user_id = auth.uid()));`, '  using (true);');
+    mutate(` where c.company_entity_id = public.active_company_id()
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());`, ';');
     break;
   case 'anyonemarks': mutate("revoke all on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text)\n  from public, anon, authenticated, silo_revoked, silo_integration;", 'grant execute on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text) to authenticated;'); break;
   case 'stealclaim': mutate("    if v_e.claimed_by_grant_id is not null then\n      raise exception 'claimed_elsewhere", "    if false then\n      raise exception 'claimed_elsewhere"); break;
@@ -133,6 +142,15 @@ switch (MUT) {
     set started_at = public.silo_action_runs.started_at
   returning id into v_id;`); break;
   case 'noexpiry': mutate("     and expires_at <= now()\n", "     and expires_at <= now() - interval '100 years'\n"); break;
+  // The ownership rule, removed: everyone in the workspace sees (and so can
+  // act through) everyone else's connected account.
+  case 'everyonesmailbox':
+    mutate(`  using (company_entity_id = public.active_company_id()
+         and (owner_user_id is null or owner_user_id = auth.uid()));`,
+      '  using (company_entity_id = public.active_company_id());');
+    mutate(`
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());`, ';');
+    break;
   case 'noevidence': mutate("  if v_evidence = '' then\n    raise exception 'evidence_required", "  if false then\n    raise exception 'evidence_required"); break;
 }
 
@@ -323,6 +341,53 @@ await test('I: a card nobody answered does not block the same PO forever', async
       (company_entity_id, requested_by, capability, title, detail, target_table, target_id)
     values ($1, $2, 'send_po_email', 'Send PO again', '{}'::jsonb, 'po_headers', $3) returning id`, [A, UA, PO]);
   assert.ok(second.id, 'and the same PO can be offered again');
+});
+
+await test('J: two people in one workspace, two mailboxes, neither reaches the other\u2019s', async () => {
+  // The production model (Blake, 2026-12-05): a person connects their OWN
+  // work account. A workspace admin manages connector policy; that is not the
+  // same as being able to send from a colleague's mailbox.
+  await as(UC, A);
+  const theirs = await one(`select public.silo_mcp_connection_save(null, 'Mailbox', 'https://mcp.example.com/mail',
+    array['send_message'], array['send_message'], 'other-persons-token', true) as id`);
+  assert.ok(theirs.id, 'the same label is free for each person: the name is theirs, not the workspace\u2019s');
+
+  // Each sees their own, and not the other's.
+  const mineLabels = async (uid) => {
+    await as(uid, A);
+    return (await rows('select id, label, is_mine, is_shared from public.silo_mcp_connections_v order by label')).map(r => r.id);
+  };
+  const forUA = await mineLabels(UA);
+  const forUC = await mineLabels(UC);
+  assert.ok(forUA.includes(saved.id) && !forUA.includes(theirs.id), 'UA sees only their own');
+  assert.ok(forUC.includes(theirs.id) && !forUC.includes(saved.id), 'UC sees only their own');
+
+  // And cannot edit, re-token or remove the other's, admin flag or not.
+  await as(UC, A);
+  const edit = await fails(`select public.silo_mcp_connection_save($1, 'Taken over', 'https://mcp.example.com/mail',
+    array['send_message'], array[]::text[], 'my-token', true)`, [saved.id]);
+  assert.ok(edit, 'somebody else\u2019s connection cannot be edited or re-tokened');
+  const removed = await one('select public.silo_mcp_connection_remove($1) as gone', [saved.id]);
+  assert.equal(removed.gone, false, 'and cannot be removed');
+  await asService();
+  const still = await one('select auth_token from public.silo_mcp_connections where id = $1', [saved.id]);
+  assert.equal(still.auth_token, 'secret-token', 'the first person\u2019s credential is untouched');
+});
+
+await test('K: a shared connection is an admin\u2019s deliberate act, and everyone may use it', async () => {
+  await as(UA, A);
+  const shared = await one(`select public.silo_mcp_connection_save(null, 'Orders inbox', 'https://mcp.example.com/orders',
+    array['send_message'], array['send_message'], 'shared-token', true, true) as id`);
+  for (const uid of [UA, UC]) {
+    await as(uid, A);
+    const seen = await rows('select id, is_shared, is_mine from public.silo_mcp_connections_v where id = $1', [shared.id]);
+    assert.equal(seen.length, 1, 'a shared connection is the workspace\u2019s');
+    assert.equal(seen[0].is_shared, true);
+    assert.equal(seen[0].is_mine, false);
+  }
+  await as(UB, B);
+  const otherCompany = await rows('select id from public.silo_mcp_connections_v where id = $1', [shared.id]);
+  assert.equal(otherCompany.length, 0, 'shared means this workspace, not every workspace');
 });
 
 await db.close();

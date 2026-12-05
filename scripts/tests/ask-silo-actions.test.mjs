@@ -88,6 +88,15 @@ await test('the customer\u2019s own credential is never readable by a browser', 
     'the credential column must never be granted');
   assert.match(sql, /has_token boolean not null generated always as/,
     'has_token is stored, so no read path reads the token to compute it');
+  // A connection is a person's own account. Both the policy and the view say
+  // so, and the runner re-checks it where the service role reads the token.
+  assert.match(sql, /owner_user_id is null or owner_user_id = auth\.uid\(\)/,
+    'the select policy must scope to the caller\u2019s own connections');
+  assert.match(sql, /c\.owner_user_id is null or c\.owner_user_id = auth\.uid\(\)/,
+    'the view must scope to the caller\u2019s own connections');
+  const runner = read('supabase/functions/silo-action-run/handler.mjs');
+  assert.ok((runner.match(/connection\.owner_user_id && connection\.owner_user_id !== userId/g) || []).length >= 3,
+    'every service-role read of a connection re-checks whose it is');
   const view = sql.slice(sql.indexOf('create or replace view public.silo_mcp_connections_v'));
   const body = view.slice(0, view.indexOf(';'));
   assert.ok(!body.includes('auth_token'),

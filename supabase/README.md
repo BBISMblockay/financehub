@@ -5062,6 +5062,14 @@ A person approves an action in the chat and SILO **performs** it, through a syst
 connected itself, with the workspace's own credential. Nothing here knows a vendor: the tool names,
 schemas and arguments are the connected server's own.
 
+**A connection belongs to a person, not a workspace.** `owner_user_id` is the person who connected the
+account; `is_shared` (generated: `owner_user_id is null`) marks the exception an admin configures on
+purpose — a shared orders@ mailbox, a read-only data server. The select policy and the view both scope
+to `owner_user_id is null or owner_user_id = auth.uid()`, and the runner re-checks ownership at the
+service-role read, because that read is the one RLS cannot cover. So a workspace admin manages
+connector policy without thereby being able to send from a colleague's mailbox, and two people in one
+workspace may each connect a mailbox called "Gmail" (label uniqueness is per owner).
+
 `silo_mcp_connections` holds one connected MCP server per row — label, `server_url` (an `https://`
 CHECK), `auth_kind`, `auth_token`, `tool_allowlist`, and `write_allowlist` (constrained
 `write_allowlist <@ tool_allowlist`: a tool marked as changing something must first be allowed at
