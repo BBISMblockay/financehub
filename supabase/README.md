@@ -5261,10 +5261,13 @@ evidence at all. Review cycle 1 caught the host-only version of this guard
 being too loose -- one vendor can host an endpoint per account, so a hand-added
 `/account-a/mcp` and a catalog sign-in at `/account-b/mcp` share a host, and
 adopting across them would have moved already-enabled calls to the other
-account with nobody choosing it. The only differences forgiven are ones a URL
-cannot mean anything by: the host's case and a trailing slash. No equivalence
-between paths is built in, because reading `/sse` and `/mcp` as one server is a
-guess about a vendor's routing and guessing wrong here moves a credential. And `is_actions_only` may be SET by
+account with nobody choosing it. The only difference forgiven is the host's
+case, which a URL genuinely cannot carry meaning in. The PATH is compared
+exactly: `/account` and `/account/` are distinct in HTTP and a gateway may
+route them to different resources, which review cycle 1 on #1545 caught the
+first version of this collapsing. No equivalence between paths is built in
+either, because reading `/sse` and `/mcp` as one server is a guess about a
+vendor's routing and guessing wrong here moves a credential. And `is_actions_only` may be SET by
 adopting and never cleared, because a connection is actions-only precisely
 because SILO holds that vendor's data natively, and a read tool must not arrive
 on it this way. The candidate is read with the owner the unique index keys on
