@@ -156,9 +156,9 @@
       if (!companies.length) {
         // No options staged by login — this is a direct visit (the sidebar's
         // company switcher). Load memberships ourselves.
-        if (!_sb) { window.location.href = '/pages/login.html'; return; }
+        if (!_sb) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
         const { data: sess } = await _sb.auth.getSession();
-        if (!sess?.session?.user) { window.location.href = '/pages/login.html'; return; }
+        if (!sess?.session?.user) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
         const { data: rows, error: memErr } = await _sb
           .from('entity_memberships')
           .select('role, entity:entities!inner(id, title, entity_key, meta)')

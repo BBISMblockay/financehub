@@ -41,7 +41,7 @@
     <div class="pr-stack">
 
       <header class="bcn-header rm-page-head">
-        <div><h1 class="bcn-header-title">Request Manager</h1><p class="rm-muted">Review requests with their documents close at hand.</p></div>
+        <div><h1 class="bcn-header-title">Request Manager</h1></div>
         <div class="bcn-header-actions">
           <button id="refreshBtn" class="btn btn-soft" type="button">Refresh</button>
           <a class="btn btn-primary" href="./purchase_request2.html">New request</a>
@@ -215,8 +215,11 @@
             </div>
           </section>
 
-          <div id="reviewEmpty" class="card rm-review-empty"><h2>Select a request</h2><p>Details, documents and processing history appear here.</p><p class="rm-muted">Use checkboxes to select requests for bulk actions.</p></div>
-          <!-- The existing editor and documents live here; no second write path. -->
+          <div id="reviewEmpty" class="card rm-review-empty"><h2>Select a request</h2></div>
+          <!-- The existing editor and documents live here; no second write path.
+               They share one wrapper so the document sits beside the fields as
+               one request rather than two panels that happen to be adjacent. -->
+          <div class="rm-request-pane">
             <aside id="workbenchDrawer" class="drawer rm-drawer" aria-hidden="true" hidden aria-label="Request details">
     <div class="drawer-head">
       <div class="drawer-head-toolbar">
@@ -226,7 +229,7 @@
             <h2 tabindex="-1" id="drawerTitle" class="drawer-title">Request</h2>
             <span id="drawerAmountBadge" class="drawer-amount-badge mono">$0.00</span>
           </div>
-          <p id="drawerSub" class="drawer-sub">Review source details, documents, internal processing, and activity history.</p>
+          <p id="drawerSub" class="drawer-sub"></p>
           <div id="drawerStatusRow" class="drawer-status-row"></div>
         </div>
         <button id="closeDrawerBtn" class="btn btn-soft btn-xs" type="button">Close</button>
@@ -249,7 +252,7 @@
             <span class="bcn-pill">SOURCE</span>
             <div>
               <h3 class="rm-drawer-panel-title">Submitted details</h3>
-              <p class="rm-drawer-panel-sub">Invoice references and submission details.</p>
+              
             </div>
           </header>
           <div class="field-grid rm-drawer-readonly">
@@ -311,7 +314,7 @@
             <span class="bcn-pill bcn-pill--dark">AP</span>
             <div>
               <h3 class="rm-drawer-panel-title">Internal processing</h3>
-              <p class="rm-drawer-panel-sub">Assignment, payment method, and completion.</p>
+              
             </div>
           </header>
           <div class="field-grid">
@@ -389,7 +392,7 @@
             <span class="bcn-pill">HISTORY</span>
             <div>
               <h3 class="rm-drawer-panel-title">Activity</h3>
-              <p class="rm-drawer-panel-sub">Workflow changes, notes, and document events.</p>
+              
             </div>
           </header>
           <div id="drawerActivity" class="rm-activity-list"></div>
@@ -404,6 +407,7 @@
       </div>
       <div class="pr-btn-row">
         <button id="markPaidBtn" class="btn btn-soft" type="button">Mark paid</button>
+        <button id="markUnpaidBtn" class="btn btn-danger-outline" type="button" hidden>Mark unpaid</button>
       </div>
       <div class="pr-btn-row">
         <button id="saveDrawerBtn" class="btn btn-primary" type="button">Save changes</button>
@@ -415,7 +419,7 @@
             <span class="bcn-pill bcn-pill--accent">DOCS</span>
             <div>
               <h3 class="rm-drawer-panel-title">Documents</h3>
-              <p class="rm-drawer-panel-sub">Invoices, attachments and payment confirmations.</p>
+              
             </div>
           </header>
 
@@ -425,7 +429,7 @@
             <div class="pr-btn-row"><button id="previewOpenBtn" class="btn btn-soft btn-xs" type="button" disabled>Open original</button><button id="previewRetryBtn" class="btn btn-soft btn-xs" type="button">Reload preview</button></div>
           </div>
           <div id="documentPreview" class="rm-document-preview" aria-live="polite"></div>
-          <p class="rm-upload-hint">If your browser cannot display this document, use Open original. Preview links expire after 10 minutes; reload to renew.</p>
+          <p class="rm-upload-hint">If your browser cannot display this document, use Open original.</p>
           <details class="rm-document-tools"><summary>Documents, forwarding &amp; payment proof</summary>
           <div id="legacyDocNote" class="rm-drawer-note" hidden>
             Imported legacy request — original attachments open on jotform.com. You can still add confirmation documents below.
@@ -486,6 +490,7 @@
           </div>
                   </details>
         </aside>
+          </div>
           <div id="recentRequests" hidden></div>
         </div>
       </div>
@@ -750,6 +755,7 @@
       drawerActivity: document.getElementById("drawerActivity"),
 
       markPaidBtn: document.getElementById("markPaidBtn"),
+      markUnpaidBtn: document.getElementById("markUnpaidBtn"),
       saveDrawerBtn: document.getElementById("saveDrawerBtn"),
 
       notifyRequesterRow: document.getElementById("notifyRequesterRow"),
@@ -865,6 +871,7 @@
     // completed must sit in a terminal status, and a terminal status means completed.
     // Rows saved before 2026-10-30 could be completed while still status "new".
     const TERMINAL_STATUSES = ["paid", "rejected", "cancelled"];
+    const OPEN_STATUSES = ["new", "in_review", "needs_info", "approved", "processing"];
 
     function isTerminalStatus(status) {
       return TERMINAL_STATUSES.includes(status);
@@ -1405,6 +1412,14 @@
       }
     }
 
+    // A paid request offers the way back out; an unpaid one offers the way in.
+    // Both run through the same RLS gate, so whoever can mark paid can undo it.
+    function renderPaidActions(row) {
+      const isPaid = row?.workflow_status === "paid";
+      els.markPaidBtn.hidden = isPaid;
+      els.markUnpaidBtn.hidden = !isPaid;
+    }
+
     function renderNotifyRequesterRow(row) {
       // Paid, not merely completed: a rejected or cancelled request is completed
       // too, and there is no payment to confirm.
@@ -1621,7 +1636,7 @@
 
         renderAssignedOptions();
         refreshAll();
-        setStatus(`${formatNumber(state.rows.length)} requests available. Select a request to review.`);
+        setStatus("");
       } catch (err) {
         console.error(err);
         setStatus(`Load failed: ${err.message || "Unknown error"}`, true);
@@ -2572,7 +2587,62 @@
       return runDocumentOperation(action);
     };
     let previewGeneration = 0;
+    let previewObjectUrl = null;
     let savedFormState = "";
+
+    /* ── why the preview is fetched rather than pointed at ──────────────────
+     * Blake, 2026-12-04: "preview not loading on all requests". It was not
+     * loading for ANY pdf: the preview iframe carried a `sandbox` attribute,
+     * and Chromium refuses to run its own PDF viewer inside a sandboxed frame,
+     * so all 707 pdfs on production -- 511 of the requests -- rendered as the
+     * browser's broken-plugin icon. Images have no plugin and so kept working,
+     * which is what made it look intermittent.
+     *
+     * The fix is not simply to drop `sandbox`. The bytes are fetched, the type
+     * is read FROM THE BYTES, and a Blob is built with that type: a blob whose
+     * type is application/pdf always goes to the browser's pdf viewer and is
+     * never parsed as html, whatever the file turns out to contain. That is a
+     * stronger guarantee than the sandbox was giving, because it no longer
+     * trusts `mime_type` -- a column nothing validates on upload -- to decide
+     * what a document is.
+     *
+     * Fetching also ends the other half of the complaint. A signed link lasts
+     * ten minutes; a request left open past that failed on its next render and
+     * the page asked the person to press Reload preview. The link is now spent
+     * the moment it is made.
+     *
+     * External (jotform) attachments are untouched: they are not in our bucket,
+     * cannot be signed, and stay on Open original exactly as before. */
+    const PREVIEW_MAX_BYTES = 25 * 1024 * 1024;   // production's largest attachment is 10MB
+    /* There is deliberately no skip list here. #1528 shipped one keyed on the
+     * stored mime_type, and review showed the stored type cannot be trusted at
+     * all: `file.type` is written exactly as the browser reported it at upload,
+     * and the browser reads it off the file NAME. So a pdf saved as
+     * invoice.csv arrives claiming text/csv with a .csv name -- a second
+     * "independent" signal that agrees for the same wrong reason -- and any
+     * veto built on either one refuses a preview the bytes would have earned.
+     * The bytes are now the only thing consulted, everywhere, with no
+     * exceptions to reason about. A file we cannot embed costs one wasted
+     * download of at most PREVIEW_MAX_BYTES, and content-length lets us skip
+     * even that when the body is too big to be worth buffering. */
+
+    /** The document's real type, from its leading bytes. Null means "not something we embed". */
+    function sniffPreviewType(buffer) {
+      const head = new Uint8Array(buffer, 0, Math.min(16, buffer.byteLength));
+      const hex = [...head].map(b => b.toString(16).padStart(2, "0")).join("");
+      if (hex.startsWith("25504446")) return "application/pdf";             // %PDF
+      if (hex.startsWith("89504e470d0a1a0a")) return "image/png";
+      if (hex.startsWith("ffd8ff")) return "image/jpeg";
+      if (hex.startsWith("47494638")) return "image/gif";                   // GIF8
+      if (hex.startsWith("52494646") && hex.slice(16, 24) === "57454250") return "image/webp";
+      return null;
+    }
+
+    function releasePreviewObjectUrl() {
+      if (!previewObjectUrl) return;
+      URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = null;
+    }
 
     function requestFormState() {
       return JSON.stringify([...document.querySelectorAll("#workbenchDrawer input:not(:disabled), #workbenchDrawer select, #workbenchDrawer textarea:not(:disabled), #documentPane input[type=file]")].map(el =>
@@ -2580,7 +2650,7 @@
     }
 
     function requestBusy() {
-      return els.saveDrawerBtn.disabled || els.markPaidBtn.disabled || documentOperationCount > 0;
+      return els.saveDrawerBtn.disabled || els.markPaidBtn.disabled || els.markUnpaidBtn.disabled || documentOperationCount > 0;
     }
 
     function canLeaveRequest() {
@@ -2610,16 +2680,14 @@
       const file = row && filesForRequest(row)[Number(document.getElementById("previewFileSelect").value)];
       const host = document.getElementById("documentPreview");
       host.replaceChildren();
+      releasePreviewObjectUrl();
       const message = text => {
         const el = document.createElement("p"); el.className = "rm-preview-message"; el.textContent = text; host.replaceChildren(el);
       };
       if (!file) { message("No attachment. Add a document below to keep it with this request."); return; }
       // Only private storage PDFs and raster images are embedded. Legacy/external URLs and
       // active formats (HTML/SVG) stay on the existing explicit Open original path.
-      const mime = String(file.mime_type || "").toLowerCase();
-      const pdf = mime === "application/pdf";
-      const image = ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime);
-      if (resolveExternalFileUrl(file) || !file.file_path || (!pdf && !image)) {
+      if (resolveExternalFileUrl(file) || !file.file_path) {
         message("Preview unavailable for this attachment. Use Open original to view or download it."); return;
       }
       message("Loading document…");
@@ -2627,14 +2695,36 @@
         const url = await createSignedUrl(file.file_path);
         if (generation !== previewGeneration || state.currentRow?.id !== row.id) return;
         if (!url || new URL(url).protocol !== "https:") throw new Error("No secure document URL returned");
+
+        const response = await fetch(url, { cache: "no-store", referrerPolicy: "no-referrer" });
+        if (!response.ok) throw new Error(`Document fetch failed (${response.status})`);
+        // Refuse an oversize body before buffering it, where the server says how big it is.
+        if (Number(response.headers.get("content-length")) > PREVIEW_MAX_BYTES) {
+          message("This document is too large to preview here. Use Open original to view or download it."); return;
+        }
+        const buffer = await response.arrayBuffer();
+        if (generation !== previewGeneration || state.currentRow?.id !== row.id) return;
+
+        if (buffer.byteLength > PREVIEW_MAX_BYTES) {
+          message("This document is too large to preview here. Use Open original to view or download it."); return;
+        }
+        // The stored mime_type is not consulted: nothing validates it on upload,
+        // and the bytes are the only honest answer.
+        const type = sniffPreviewType(buffer);
+        if (!type) {
+          message("Preview unavailable for this attachment. Use Open original to view or download it."); return;
+        }
+
+        previewObjectUrl = URL.createObjectURL(new Blob([buffer], { type }));
+        const pdf = type === "application/pdf";
         const media = document.createElement(pdf ? "iframe" : "img");
-        if (pdf) { media.title = `Document preview: ${file.file_name || "Invoice"}`; media.setAttribute("sandbox", "allow-scripts allow-same-origin"); }
+        if (pdf) media.title = `Document preview: ${file.file_name || "Invoice"}`;
         else media.alt = file.file_name || "Request attachment";
         media.referrerPolicy = "no-referrer";
         media.addEventListener("error", () => {
           if (generation === previewGeneration) message("Could not display this file. Reload preview or use Open original.");
         });
-        media.src = url;
+        media.src = previewObjectUrl;
         host.replaceChildren(media);
       } catch (error) {
         if (generation === previewGeneration) message("Preview could not load. Reload preview or use Open original.");
@@ -2685,6 +2775,7 @@
       renderDrawerSnapshot(row);
       renderDrawerActivity(row);
       renderNotifyRequesterRow(row);
+      renderPaidActions(row);
       renderForwardMelioRow(row);
 
       setActiveTab("requests");
@@ -2706,6 +2797,7 @@
       if (!force && !canLeaveRequest()) return false;
       const previousId = state.currentRow?.id;
       previewGeneration++;
+      releasePreviewObjectUrl();
       document.getElementById("documentPreview").replaceChildren();
       document.getElementById("documentPane").hidden = true;
       document.getElementById("reviewEmpty").hidden = false;
@@ -2720,20 +2812,129 @@
       return true;
     }
 
-    async function updatePaymentRequestOrThrow(id, payload) {
-      const { data, error } = await supabaseClient
+    // `expect` makes the write conditional on the row still looking the way the
+    // drawer last saw it: PostgREST applies the extra filter, so a row another
+    // tab has moved on is not overwritten -- it simply matches nothing, and the
+    // caller is told the row changed rather than being told the write worked.
+    async function updatePaymentRequestOrThrow(id, payload, { expect = null } = {}) {
+      let query = supabaseClient
         .from("payment_requests")
         .update(payload)
-        .eq("id", id)
-        .select("id")
-        .maybeSingle();
+        .eq("id", id);
+
+      Object.entries(expect || {}).forEach(([column, value]) => { query = query.eq(column, value); });
+
+      const { data, error } = await query.select("id").maybeSingle();
 
       if (error) throw error;
       if (!data?.id) {
+        if (expect) {
+          throw new Error("This request changed in another tab or by someone else since you opened it. Nothing was written -- reopen it and look again.");
+        }
         throw new Error("No row was updated. This usually means RLS/auth blocked the update or the request id does not match the base payment_requests row.");
       }
 
       return data;
+    }
+
+    function statusText(status) {
+      return String(status || "").replace(/_/g, " ") || "open";
+    }
+
+    // Where the request stood before it was marked paid, read from its own trail.
+    // A terminal status cannot stand on an open request (the database enforces
+    // that too), so anything else falls back to approved.
+    function priorStatusBeforePaid(requestId) {
+      const entry = (state.activityRows || [])
+        .filter(a => a.payment_request_id === requestId
+          && a.activity_type === "status_changed"
+          && a.field_name === "workflow_status"
+          && a.new_value === "paid")
+        .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))[0];
+      const prior = String(entry?.old_value || "").trim();
+      return OPEN_STATUSES.includes(prior) ? prior : "approved";
+    }
+
+    async function markUnpaid() {
+      if (!state.currentRow) return;
+      if (requestBusy()) { showToast("Wait for the current action to finish."); return; }
+
+      const row = { ...state.currentRow };
+      const priorStatus = priorStatusBeforePaid(row.id);
+      const label = `${row.effective_vendor_name || "this request"} ${formatMoney(row.amount_due)}`;
+      if (!window.confirm(`Mark ${label} as not paid? It goes back to ${statusText(priorStatus)}, the completion date is cleared, and the requester can be notified again when it is really paid.`)) return;
+
+      els.markUnpaidBtn.disabled = true;
+      els.markPaidBtn.disabled = true;
+      els.saveDrawerBtn.disabled = true;
+
+      try {
+        const payload = {
+          workflow_status: priorStatus,
+          completed: false,
+          date_completed: null,
+          // Cleared so the "has been paid" email fires again on a real payment.
+          paid_notification_sent_at: null,
+          paid_notification_sent_by: null,
+          updated_by: state.currentUser?.id || null
+        };
+
+        // Only while the row is STILL the one this drawer read. The status
+        // alone is not enough: a second tab can mark the request unpaid and
+        // paid again, leaving it "paid" while the payment being reversed is a
+        // DIFFERENT one. updated_at is stamped by a trigger on every write, so
+        // it is the row version -- the pair rejects that interleaving too. A
+        // row with no updated_at falls back to the status alone rather than
+        // never matching.
+        const expect = row.updated_at
+          ? { workflow_status: "paid", updated_at: row.updated_at }
+          : { workflow_status: "paid" };
+        await updatePaymentRequestOrThrow(row.id, payload, { expect });
+
+        state.rows = state.rows.map(r => r.id === row.id ? { ...r, ...payload } : r);
+        refreshAll();
+
+        // The row is already reverted, so a failed trail entry must not read as
+        // a failed revert: it is reported for what it is, and the revert stands.
+        let trailWritten = true;
+        try {
+          await logActivity({
+            requestId: row.id,
+            activityType: "status_changed",
+            fieldName: "workflow_status",
+            oldValue: row.workflow_status || "paid",
+            newValue: priorStatus,
+            message: `Marked not paid: status returned to ${statusText(priorStatus)}.`
+          });
+
+          if (row.completed) {
+            await logActivity({
+              requestId: row.id,
+              activityType: "completed_changed",
+              fieldName: "completed",
+              oldValue: "Completed",
+              newValue: "Open",
+              message: "Request marked not paid and reopened."
+            });
+          }
+        } catch (activityErr) {
+          console.error("Failed to log the mark-unpaid activity", activityErr);
+          trailWritten = false;
+        }
+
+        await loadData();
+        await openDrawer(row.id, { force: true });
+        showToast(trailWritten
+          ? "Request marked not paid."
+          : "Request marked not paid, but the activity entry could not be written.", !trailWritten);
+      } catch (err) {
+        console.error(err);
+        showToast(`Mark unpaid failed: ${err.message || "Unknown error"}`, true);
+      } finally {
+        els.markUnpaidBtn.disabled = false;
+        els.markPaidBtn.disabled = false;
+        els.saveDrawerBtn.disabled = false;
+      }
     }
 
     async function saveRow({ markPaid = false } = {}) {
@@ -2742,6 +2943,7 @@
 
       els.saveDrawerBtn.disabled = true;
       els.markPaidBtn.disabled = true;
+      els.markUnpaidBtn.disabled = true;
 
       try {
         const oldRow = { ...state.currentRow };
@@ -2921,6 +3123,7 @@
       } finally {
         els.saveDrawerBtn.disabled = false;
         els.markPaidBtn.disabled = false;
+        els.markUnpaidBtn.disabled = false;
       }
     }
 
@@ -2973,7 +3176,7 @@
       els.endDate.value = "";
       state.queueFilter = "open";
       refreshAll();
-      setStatus(`${formatNumber(state.rows.length)} requests available. Select a request to review.`);
+      setStatus("");
     }
 
     function setActiveTab(tab) {
@@ -3065,6 +3268,7 @@
 
       els.saveDrawerBtn.addEventListener("click", () => saveRow());
       els.markPaidBtn.addEventListener("click", () => saveRow({ markPaid: true }));
+      els.markUnpaidBtn.addEventListener("click", () => markUnpaid());
       els.openFileBtn.addEventListener("click", async () => {
         if (!state.currentRow?.id) return;
         const { submitted } = splitRequestFiles(filesForRequest(state.currentRow));
@@ -3123,7 +3327,7 @@
       try {
         state.currentUser = await getCurrentUser();
         if (!state.currentUser) {
-          window.location.href = "/pages/login.html";
+          window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html');
           return;
         }
         wireEvents();

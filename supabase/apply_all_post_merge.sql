@@ -20235,6 +20235,40 @@ $c$select (select count(*) from v_po_header_summary
 -- on / has ended" email. REQUIRES 20261201230000 (the bell).
 \i migrations/20261204190000_affiliate_key_notifications.sql
 
+-- 20261204214500 + 20261204215000: the long-range SILO reports. Three daily
+-- rollups (sales by location/day, orders by store/channel/day, product titles
+-- by day) and the seven reports moved onto them, tie-outs regenerated. The
+-- rollup file POPULATES the tables and proves them against the base rows, so it
+-- takes about a minute on a large tenant. REQUIRES 20260901140000 (the wow
+-- rollup, whose refresh function it chains into) and 20260907120000 (the shared
+-- product-title matview it copies).
+\i migrations/20261204214500_silo_daily_sales_rollups.sql
+\i migrations/20261204215000_silo_reports_on_daily_rollups.sql
+
+-- 20261204220000: the guided-setup stamp (20261204013000) is a SECURITY
+-- DEFINER trigger function that kept the default EXECUTE grant to anon and
+-- authenticated. Revoked; the trigger fires regardless.
+\i migrations/20261204220000_onboarding_chat_stamp_not_callable.sql
+
+-- 20261204230000: removing a launch. Archiving is a timestamp on
+-- launch_calendar (orthogonal to `status`), delete_launch_if_empty() is the
+-- only delete path and refuses anything with a child row, and the Org
+-- Calendar's three launch branches stop drawing an archived launch. The view
+-- is rewritten from its LIVE definition and verified, so it fails closed if
+-- that definition has drifted.
+\i migrations/20261204230000_launch_archive.sql
+
+-- 20261205020000 / 20261205021000: Supabase Cron becomes SILO's clock. Part 1
+-- is the machinery (the job manifest, the run log, one HTTP seam, the
+-- overdue watchdog); part 2 defines the nine jobs, each of which starts its
+-- OWN existing workflow through silo-cron-dispatch at the minute it is due.
+-- GitHub's `schedule:` blocks were deleted from those nine workflows in the
+-- same commit, so there is exactly one clock. Both files are idempotent and
+-- fail soft: until Vault holds silo_functions_base_url and silo_cron_key,
+-- every job records scheduler_not_configured and starts nothing.
+\i migrations/20261205020000_silo_cron_foundations.sql
+\i migrations/20261205021000_silo_cron_jobs.sql
+
 -- 20261205030000: Ask SILO can do things. A person approves an action in the
 -- chat and SILO performs it through a system the workspace connected itself
 -- (an MCP server they hold the credential for), then records what came back.

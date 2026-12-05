@@ -38,8 +38,15 @@
     .cal-events { display:flex; flex-direction:column; gap:2px; flex:1; overflow:hidden; }
     .cal-overflow { font-size:9.5px; color:var(--bcn-ink-4); padding:1px 0; font-family:var(--bcn-mono); }
 
+    /* What a chip means, read off the grid rather than explained above it. */
+    .lc2-legend { display:flex; align-items:center; gap:14px; flex-wrap:wrap; font-size:10px; letter-spacing:.07em; text-transform:uppercase; font-family:var(--bcn-mono); color:var(--bcn-ink-3); }
+    .lc2-legend-k { display:inline-flex; align-items:center; gap:6px; }
+    .lc2-legend-k::before { content:''; width:9px; height:9px; border-radius:2px; }
+    .lc2-legend-k--launch::before { background:var(--bcn-surface); border:1px solid var(--bcn-border-strong); }
+    .lc2-legend-k--init::before { border-radius:50%; width:6px; height:6px; margin:0 1px; background:var(--bcn-accent); }
+
     /* calendar grid auto-rows keep cells uniform */
-    .cal-grid { grid-auto-rows: minmax(104px, auto); }
+    .cal-grid { grid-auto-rows: minmax(76px, auto); }
 
     /* event chip inside calendar cell */
     .ev-chip {
@@ -94,10 +101,11 @@
        views; these are links, not buttons, because each view is its own
        Pattern-1 page with its own data layer. Deliberately NOT .pg-tab-bar:
        launch-calendar.html moves the first .pg-tab-bar into its toolbar. */
-    .cal-switch { display:flex; align-items:stretch; border-bottom:1px solid var(--bcn-border); margin-top:6px; }
-    .cal-switch a { height:36px; display:inline-flex; align-items:center; padding:0 16px; font-size:11px; font-weight:700; letter-spacing:.07em; font-family:var(--bcn-mono); color:var(--bcn-ink-3); text-decoration:none; border-bottom:2px solid transparent; margin-bottom:-1px; transition:color .12s, border-color .12s; }
+    .bcn-header-title { flex-wrap:wrap; gap:14px; }   /* beacon.css already makes it a flex row */
+    .cal-switch { display:flex; align-items:stretch; gap:2px; padding:2px; border:1px solid var(--bcn-border); border-radius:7px; background:var(--bcn-sunken); }
+    .cal-switch a { height:26px; display:inline-flex; align-items:center; padding:0 11px; border-radius:5px; font-size:10px; font-weight:700; letter-spacing:.07em; font-family:var(--bcn-mono); color:var(--bcn-ink-3); text-decoration:none; transition:color .12s, background .12s; }
     .cal-switch a:hover { color:var(--bcn-ink); }
-    .cal-switch a[aria-current="page"] { color:var(--bcn-accent); border-bottom-color:var(--bcn-accent); }
+    .cal-switch a[aria-current="page"] { color:var(--bcn-ink); background:var(--bcn-surface); box-shadow:0 1px 2px rgb(0 0 0 / .07); }
     .pg-tab-bar { display:flex; align-items:stretch; border-bottom:1px solid var(--bcn-border); margin-top:6px; }
     .pg-tab { height:36px; padding:0 16px; font-size:11px; font-weight:700; letter-spacing:.07em; font-family:var(--bcn-mono); color:var(--bcn-ink-3); background:none; border:none; border-bottom:2px solid transparent; margin-bottom:-1px; cursor:pointer; transition:color .12s, border-color .12s; }
     .pg-tab:hover { color:var(--bcn-ink); }
@@ -500,6 +508,10 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
  .lc2-toolbar .pg-tab-bar { margin-left:0!important; }
  .cal-grid { min-width:620px; }
  .lc2-note { max-width:270px;line-height:1.5; }
+ /* The agenda range and its three controls do not share a 390px line. */
+ #pane-agenda .bcn-card-header { flex-wrap:wrap;row-gap:7px; }
+ #pane-agenda .bcn-card-header>div[style*="flex:1"] { display:none; }
+ #pane-agenda #feedTitle { flex:1 0 100%;order:-1; }
 }
 }
 @media print { .lc2-workspace,.lc2-views { display:block;overflow:visible; } }
@@ -508,23 +520,43 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
 <style>
 /* Event hierarchy and launch artwork sizing. */
 @media screen {
- .cal-grid { height:auto;min-height:100%;grid-auto-rows:minmax(140px,auto); }
- .cal-cell { min-height:140px;padding:10px;container-type:inline-size; }
- .cal-events { flex:none;overflow:visible;gap:6px; }
- .cal-cell.today,.cal-cell:has(.lc2-selected) { background:var(--bcn-surface); }
- .cal-cell-head { margin-bottom:8px; }
- .ev-chip { padding:8px 9px;gap:8px;background:var(--bcn-surface);border:1px solid var(--bcn-border);border-radius:8px;box-shadow:0 1px 3px rgb(0 0 0 / .035);align-items:flex-start; }
- .ev-chip::before { display:none; }
- .ev-chip:hover { background:var(--bcn-sunken);border-color:var(--bcn-accent-border); }
+ /* ── The month reads as one continuous surface, not 49 floating cards ───
+    Blake, on the live page: "so full of white, and not a lot of beacon
+    inspried silo look", and on the fix: "make sure its not windows 98 table
+    calendar look, ensure modernized saas look". So: Beacon's three grounds
+    (canvas / surface / sunken) carry the structure, and the dividers are a
+    single soft hairline -- no gaps, no per-cell radius, no drop shadows, and
+    no heavy rules or column tints, which is what would make it a ruled table. */
+ .cal-scroll { padding:0;background:var(--bcn-bg); }
+ .cal-grid { height:auto;min-height:0;grid-auto-rows:minmax(84px,auto);align-content:start;gap:0;background:transparent; }
+ .cal-dow { background:transparent;border:0;padding:9px 12px 10px;font-size:10px;letter-spacing:.11em; }
+ .cal-cell { min-height:84px;padding:9px 11px 11px;container-type:inline-size;background:var(--bcn-surface);border:0;border-top:1px solid var(--bcn-border);border-left:1px solid var(--bcn-border);border-radius:0;transition:background .12s; }
+ .cal-cell:nth-child(7n+1) { border-left:0; }            /* the 7 .cal-dow cells come first, so a cell in column 1 is child 8, 15, 22 … */
+ .cal-cell.off { opacity:1;background:var(--bcn-bg); }   /* another month is a quieter ground, not a faded copy */
+ .cal-cell.off .cal-daynum { color:var(--bcn-ink-4); }
+ .cal-cell:hover { background:var(--bcn-sunken); }
+ .cal-events { flex:none;overflow:visible;gap:4px; }
+ .cal-cell.today { background:var(--bcn-accent-soft);border-color:var(--bcn-border);box-shadow:none; }
+ .cal-cell:has(.lc2-selected) { background:var(--bcn-sunken); }
+ .cal-cell-head { margin-bottom:7px; }
+ .cal-daynum { font-family:var(--bcn-mono);font-size:11.5px;font-weight:600;color:var(--bcn-ink-2);border-radius:var(--bcn-radius);height:19px;min-width:19px;padding:0 4px; }
+ .cal-cell.today .cal-daynum { border-radius:var(--bcn-radius); }
+ .cal-count { font-family:var(--bcn-mono);color:var(--bcn-ink-4); }
+ /* A launch carries its status on its left edge. That bar is in the base CSS
+    with a colour per status, and this block used to switch it off, which is
+    why every launch on the page read as the same white box. */
+ .ev-chip { padding:7px 9px 7px 13px;gap:8px;background:var(--bcn-sunken);border:1px solid transparent;border-radius:var(--bcn-radius);box-shadow:none;align-items:flex-start; }
+ .ev-chip::before { display:block;left:5px;top:7px;bottom:7px;width:3px;border-radius:2px; }
+ .ev-chip:hover { background:var(--bcn-surface);border-color:var(--bcn-border-strong); }
  .ev-chip.lc2-selected { outline:none;border-color:var(--bcn-accent);background:var(--bcn-accent-soft); }
  .ev-chip-thumb-wrap { width:36px;height:36px;border-radius:6px; }
  .ev-chip-title { font-size:12px;line-height:1.45;font-weight:650;-webkit-line-clamp:3;overflow-wrap:normal; }
- .ev-chip-meta { margin-top:4px;font-size:10px;line-height:1.4; }
+ .ev-chip-meta { margin-top:3px;font-size:9.5px;line-height:1.4;font-family:var(--bcn-mono);letter-spacing:.01em; }
  .ev-chip-init,.ev-chip-init:hover,:root[data-theme="dark"] .ev-chip-init,:root[data-theme="dark"] .ev-chip-init:hover { background:transparent;border:0;border-radius:5px;padding:4px 5px 4px 14px; }
  .ev-chip-init:hover { box-shadow:inset 0 0 0 1px var(--bcn-border); }
  .ev-chip-init::before { width:5px;height:5px;left:3px;top:10px;bottom:auto;border-radius:50%; }
  .ev-chip-init-title { font-size:11px;line-height:1.4;font-weight:500;-webkit-line-clamp:2; }
- .ev-chip-init-meta { font-size:10px;margin-top:2px; }
+ .ev-chip-init-meta { font-size:9.5px;margin-top:2px;font-family:var(--bcn-mono); }
  .lc2-hero { gap:16px;align-items:center; }
  .lc2-hero img { width:clamp(130px,40%,224px);height:auto;aspect-ratio:1;flex-shrink:0;object-fit:contain;border-radius:10px;padding:5px;box-sizing:border-box; }
  .lc2-hero>div { min-width:0;flex:1; }
@@ -611,20 +643,19 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
 
     <header class="bcn-header">
       <div style="flex:1;min-width:0;">
-        <div class="bcn-header-title"><h1>Calendar</h1></div>
+        <div class="bcn-header-title">
+          <h1>Calendar</h1>
+          <nav class="cal-switch" aria-label="Calendar views">
+            <a href="/v2/launch-calendar.html" aria-current="page">LAUNCHES</a>
+            <a href="/v2/calendar.html">ORG</a>
+          </nav>
+        </div>
       </div>
       <div class="bcn-header-actions">
-        <span id="wbBuildTag" class="bcn-pill" style="font-family:var(--bcn-mono);font-size:10px;opacity:.75">WB-96</span>
-        <a class="bcn-btn bcn-btn--ghost bcn-btn--mono" href="/v2/launch-calendar-guide.html">GUIDE</a>
         <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" id="refreshBtn">REFRESH</button>
         <button class="bcn-btn bcn-btn--primary bcn-btn--mono" type="button" id="newLaunchBtn">+ NEW LAUNCH</button>
       </div>
     </header>
-
-    <nav class="cal-switch" aria-label="Calendar views">
-      <a href="/v2/launch-calendar.html" aria-current="page">LAUNCH CALENDAR</a>
-      <a href="/v2/calendar.html">ORG CALENDAR</a>
-    </nav>
 
     <div class="bcn-status" id="page-status" hidden></div>
 
@@ -698,6 +729,14 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
         </select>
       </div>
       <div class="bcn-filter">
+        <span class="bcn-filter-k">ARCHIVED</span>
+        <select id="archivedFilter">
+          <option value="">Hidden</option>
+          <option value="only">Only archived</option>
+          <option value="all">Shown</option>
+        </select>
+      </div>
+      <div class="bcn-filter">
         <span class="bcn-filter-k">FROM</span>
         <input type="date" id="fromFilter" />
       </div>
@@ -709,8 +748,8 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
     </section>
 
     <div class="pg-tab-bar" role="tablist">
-      <button class="pg-tab pg-tab--active" type="button" data-tab="calendar" role="tab">CALENDAR</button>
-      <button class="pg-tab" type="button" data-tab="agenda" role="tab">AGENDA</button>
+      <button class="pg-tab pg-tab--active" type="button" data-tab="calendar" role="tab">MONTH</button>
+      <button class="pg-tab" type="button" data-tab="agenda" role="tab">LIST</button>
     </div>
 
     <!-- CALENDAR PANE -->
@@ -727,6 +766,10 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
         <div class="cal-scroll">
           <div class="cal-grid" id="calendarGrid"></div>
         </div>
+        <footer class="bcn-card-foot lc2-legend" id="calLegend">
+          <span class="lc2-legend-k lc2-legend-k--launch">Launch</span>
+          <span class="lc2-legend-k lc2-legend-k--init">Initiative</span>
+        </footer>
       </section>
     </div>
 
@@ -763,6 +806,7 @@ body.silo-brand .bcn-kpi-delta { font-size:9px;order:2;margin:0;color:var(--bcn-
     <div class="ed-actions">
       <button class="ed-ghost-btn" type="button" id="editLaunchBtn" style="background:var(--bcn-accent);color:#fff;border-color:var(--bcn-accent);">✏ EDIT LAUNCH</button>
       <button class="ed-ghost-btn" type="button" id="refreshDetailBtn">REFRESH</button>
+      <button class="ed-ghost-btn" type="button" id="removeLaunchBtn" style="margin-left:auto;border-color:var(--bcn-neg);color:var(--bcn-neg);">REMOVE</button>
     </div>
   </div>
 
@@ -1304,7 +1348,7 @@ let activeLaunch = null;
 let view = 'calendar';
 let monthAnchor = startOfMonth(new Date());
 let feedAnchor  = startOfDay(new Date());
-const F = { q:'', status:'', type:'', designer:'', readiness:'', link:'', from:'', to:'' };
+const F = { q:'', status:'', type:'', designer:'', readiness:'', link:'', from:'', to:'', archived:'' };
 let pendingImageFile = null;
 let launchFormExisting = null;   // the stored row the launch form is editing, or null
 
@@ -1350,7 +1394,7 @@ async function boot(){
   if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY){ setStatus('Missing Supabase config.','neg'); return; }
   db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
   const {data,error} = await db.auth.getUser();
-  if(error||!data?.user){ location.href='/pages/login.html'; return; }
+  if(error||!data?.user){ location.href=(window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
   currentUser = data.user;
   updateCommentComposeHint();
 
@@ -1358,7 +1402,7 @@ async function boot(){
     window.SiloChrome.mount({
       appEl:'#silo-app', active:'planning/calendar',
       user:{email:currentUser.email, role:'OWNER'},
-      crumbs:['Planning','Calendar','Launch calendar'],
+      crumbs:['Planning','Calendar'],
       supabaseClient:db,
     });
   }
@@ -1378,7 +1422,10 @@ async function boot(){
 
   try {
     await loadAll();
-    setStatus('Ready.','pos',1400);
+    // Text only, and the bar stays hidden: the page announcing that it loaded
+    // is the kind of chrome Blake asked to be rid of. setStatus() is still what
+    // every real message and every error uses.
+    $('page-status').textContent='Ready.';
     // Deep link: ?launch=<id> opens that launch's drawer directly (used by
     // the Products page and anywhere else that references a launch).
     const deepLaunch = new URLSearchParams(location.search).get('launch');
@@ -1402,6 +1449,7 @@ function bind(){
   $('drawerOverlay').onclick    = closeDrawer;
   $('editLaunchBtn').onclick    = () => activeLaunch && openLaunchModal(activeLaunch);
   $('refreshDetailBtn').onclick = async () => { await loadAll(false); if(activeLaunch) openDrawer(activeLaunch.id); };
+  $('removeLaunchBtn').onclick  = () => removeOrRestoreLaunch();
 
   $('prevMonth').onclick  = () => { monthAnchor=addMonths(monthAnchor,-1); render(); };
   $('nextMonth').onclick  = () => { monthAnchor=addMonths(monthAnchor,1);  render(); };
@@ -1411,14 +1459,14 @@ function bind(){
   $('todayFeed').onclick  = () => { feedAnchor=startOfDay(new Date());  render(); };
 
   $('resetBtn').onclick = () => {
-    Object.assign(F,{q:'',status:'',type:'',designer:'',readiness:'',link:'',from:'',to:''});
-    ['q','statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter'].forEach(id=>$(id).value='');
+    Object.assign(F,{q:'',status:'',type:'',designer:'',readiness:'',link:'',from:'',to:'',archived:''});
+    ['q','statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter','archivedFilter'].forEach(id=>$(id).value='');
     applyFilters(); render();
   };
 
   const applyD = debounce(()=>{syncF();applyFilters();render();},180);
   $('q').oninput = applyD;
-  ['statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter']
+  ['statusFilter','typeFilter','designerFilter','readinessFilter','linkFilter','fromFilter','toFilter','archivedFilter']
     .forEach(id=>$(id).onchange=()=>{syncF();applyFilters();render();});
 
   document.querySelectorAll('[data-tab]').forEach(btn=>btn.addEventListener('click',()=>switchTab(btn.dataset.tab)));
@@ -1513,6 +1561,7 @@ function syncF(){
   F.q=$('q').value; F.status=$('statusFilter').value; F.type=$('typeFilter').value;
   F.designer=$('designerFilter').value; F.readiness=$('readinessFilter').value; F.link=$('linkFilter').value;
   F.from=$('fromFilter').value; F.to=$('toFilter').value;
+  F.archived=$('archivedFilter').value;
 }
 
 function switchTab(name){
@@ -1626,6 +1675,12 @@ function fillFilterOptions(){
 function applyFilters(){
   const q=F.q.toLowerCase().trim();
   filtered=launches.filter(x=>{
+    // An archived launch is removed from the calendar: out of the grid, the
+    // agenda and every KPI, unless the ARCHIVED filter asks for it. It is
+    // still here in `launches`, which is what makes Restore possible.
+    const arch=!!x.archived_at;
+    if(F.archived==='only'){ if(!arch) return false; }
+    else if(F.archived!=='all'&&arch) return false;
     if(F.status&&x.status!==F.status) return false;
     if(F.type&&x.launch_type!==F.type) return false;
     if(F.designer&&x.designer!==F.designer) return false;
@@ -1652,15 +1707,17 @@ function applyFilters(){
 
 function render(){ renderKpis(); if(view==='calendar') renderMonth(); else renderAgenda(); }
 
+const plural=(n,one,many)=>`${n} ${n===1?one:many}`;
+
 function renderKpis(){
   const ids=new Set(filtered.map(x=>String(x.id)));
   const mStart=iso(monthAnchor), mEnd=iso(new Date(monthAnchor.getFullYear(),monthAnchor.getMonth()+1,0));
   const todayStr=iso(new Date()), next7=iso(addDays(new Date(),7));
   setText('[data-kpi="count"]',  filtered.length);
-  setText('[data-kpi="month"]',  filtered.filter(x=>x.launch_date>=mStart&&x.launch_date<=mEnd).length+' THIS MONTH');
+  setText('[data-kpi="month"]',  filtered.filter(x=>x.launch_date>=mStart&&x.launch_date<=mEnd).length+' THIS MONTH');  // a count, not a noun
   setText('[data-kpi="next7"]',  filtered.filter(x=>x.launch_date>=todayStr&&x.launch_date<next7).length);
   const prodCount=products.filter(x=>ids.has(String(x.launch_id))).length+trackerProducts.filter(x=>ids.has(String(x.launch_id))).length;
-  setText('[data-kpi="products"]',prodCount+' PRODUCTS');
+  setText('[data-kpi="products"]',plural(prodCount,'PRODUCT','PRODUCTS'));
   const openTasks=tasks.filter(x=>ids.has(String(x.launch_id))&&!['done','complete'].includes(x.status)).length;
   const atRisk=filtered.filter(x=>['at_risk','needs_inventory','needs_assets'].includes(x.launch_readiness)).length+products.filter(x=>ids.has(String(x.launch_id))&&['at_risk','blocked'].includes(x.readiness_status)).length;
   setText('[data-kpi="tasks"]',  openTasks);
@@ -1692,7 +1749,7 @@ function renderMonth(){
 
   const inMonth=filtered.filter(x=>x.launch_date>=iso(first)&&x.launch_date<=iso(last)).length;
   const initMonth=[...initByDate.entries()].filter(([d])=>d>=iso(first)&&d<=iso(last)).reduce((n,[,arr])=>n+arr.length,0);
-  $('calMeta').textContent=`${inMonth} LAUNCHES · ${initMonth} INITIATIVES THIS MONTH`;
+  $('calMeta').textContent=`${plural(inMonth,'LAUNCH','LAUNCHES')} · ${plural(initMonth,'INITIATIVE','INITIATIVES')} THIS MONTH`;
 
   const grid=$('calendarGrid');
   grid.innerHTML='';
@@ -1828,9 +1885,9 @@ function renderAgenda(){
           <span class="bcn-pill ${rCls}">${esc(x.launch_readiness||'not_reviewed')}</span>
           ${linkFollowUpPill(x)}
           ${x.po_number?`<span class="bcn-pill" style="color:var(--bcn-accent)">${esc(x.po_number)}</span>`:''}
-          <span class="bcn-pill">${prodCount} products</span>
-          <span class="bcn-pill">${chCount} initiatives</span>
-          <span class="bcn-pill">${taskCount} open tasks</span>
+          <span class="bcn-pill">${plural(prodCount,'product','products')}</span>
+          <span class="bcn-pill">${plural(chCount,'initiative','initiatives')}</span>
+          <span class="bcn-pill">${plural(taskCount,'open task','open tasks')}</span>
         </div>
       </div>
     </div>`;
@@ -1851,7 +1908,11 @@ function openDrawer(id){
   const tmLink=$('openTaskManagerLink');
   if(tmLink) tmLink.href='/v2/tasks.html?launch='+encodeURIComponent(activeLaunch.id);
   $('drawerTitle').textContent=activeLaunch.title||activeLaunch.product_title||'Launch';
-  $('drawerSub').textContent=`${fmt(activeLaunch.launch_date)} · ${activeLaunch.launch_readiness||'not_reviewed'}`;
+  const archived=!!activeLaunch.archived_at;
+  $('drawerSub').textContent=`${fmt(activeLaunch.launch_date)} · ${activeLaunch.launch_readiness||'not_reviewed'}`
+    +(archived?' · ARCHIVED':'');
+  const rm=$('removeLaunchBtn');
+  if(rm){ rm.textContent=archived?'RESTORE':'REMOVE'; rm.dataset.mode=archived?'restore':'remove'; }
   $('detailDrawer').classList.add('open');
   $('drawerOverlay').classList.add('open');
   $('detailDrawer').setAttribute('aria-hidden','false');
@@ -1960,9 +2021,9 @@ function renderOverview(prods,chans,tsks){
         <span class="bcn-pill">${esc(x.status||'planned')}</span>
         <span class="bcn-pill ${rCls}">${esc(x.launch_readiness||'not_reviewed')}</span>
         ${x.launch_type?`<span class="bcn-pill">${esc(x.launch_type)}</span>`:''}
-        <span class="bcn-pill">${prods.length} products</span>
-        <span class="bcn-pill">${chans.length} initiatives</span>
-        <span class="bcn-pill">${tsks.filter(t=>!['done','complete'].includes(t.status)).length} open tasks</span>
+        <span class="bcn-pill">${plural(prods.length,'product','products')}</span>
+        <span class="bcn-pill">${plural(chans.length,'initiative','initiatives')}</span>
+        <span class="bcn-pill">${plural(tsks.filter(t=>!['done','complete'].includes(t.status)).length,'open task','open tasks')}</span>
       </div>
       ${x.designer||x.marketing_channel?`<div class="dp-item-meta" style="margin-top:8px;">${[x.designer?`Designer: ${esc(x.designer)}`:null,x.marketing_channel?`Channel: ${esc(x.marketing_channel)}`:null].filter(Boolean).join(' · ')}</div>`:''}
       ${x.details||x.notes?`<div style="margin-top:8px;font-size:13px;white-space:pre-wrap;">${esc(x.details||x.notes)}</div>`:''}
@@ -2893,6 +2954,69 @@ async function deleteSystemLink(id){
   await deleteRow('launch_system_links', id, 'Link', 'dp-links');
 }
 
+/* ---- removing a launch ------------------------------------------------- */
+
+/* What is hanging off this launch, from what the page already loaded. Used
+   only to decide which question to ask: whether the launch is EMPTY enough to
+   delete is decided again in the database, which can also see the sample,
+   test and catalog rows this page never reads. */
+function launchAttachedCounts(id){
+  const n=(arr)=>arr.filter(x=>String(x.launch_id)===String(id)).length;
+  return { products:n(products), initiatives:n(channels), tasks:n(tasks),
+           assets:n(assets), links:n(systemLinks), comments:n(comments),
+           catalog:n(trackerProducts) };
+}
+function attachedSummary(counts){
+  const parts=Object.entries(counts).filter(([,v])=>v>0)
+    .map(([k,v])=>`${v} ${v===1?k.replace(/s$/,''):k}`);
+  return parts.join(', ');
+}
+
+async function setLaunchArchived(launch, archived){
+  const patch=archived?{archived_at:new Date().toISOString()}:{archived_at:null};
+  const {error}=await db.from('launch_calendar').update(patch).eq('id',launch.id);
+  if(error){ setStatus(error.message,'neg',4500); return false; }
+  setStatus(archived?'Launch archived.':'Launch restored.','pos',2200);
+  await loadAll(false);
+  if(archived){ closeDrawer(); } else { openDrawer(launch.id); }
+  render();
+  return true;
+}
+
+async function removeOrRestoreLaunch(){
+  if(!activeLaunch) return;
+  const launch=activeLaunch;
+  const title=launch.title||launch.product_title||'this launch';
+  if(launch.archived_at){
+    if(!confirm(`Restore “${title}” to the calendar?`)) return;
+    await setLaunchArchived(launch,false);
+    return;
+  }
+  const counts=launchAttachedCounts(launch.id);
+  const summary=attachedSummary(counts);
+  if(!summary){
+    // Nothing attached here, so offer the real delete -- the database checks
+    // again, and archives instead if it finds something this page cannot see.
+    if(!confirm(`Delete “${title}”? Nothing is attached to it, so this cannot be undone.`)) return;
+    const {data,error}=await db.rpc('delete_launch_if_empty',{p_launch_id:launch.id});
+    if(error){ setStatus(error.message,'neg',4500); return; }
+    if(data?.ok){
+      setStatus('Launch deleted.','pos',2200);
+      await loadAll(false); closeDrawer(); render();
+      return;
+    }
+    if(data?.reason==='not_empty'){
+      setStatus('Something is attached to this launch, so it was archived instead.','warn',4500);
+      await setLaunchArchived(launch,true);
+      return;
+    }
+    setStatus('Could not delete this launch.','neg',4500);
+    return;
+  }
+  if(!confirm(`Remove “${title}” from the calendar? It keeps its ${summary}, and you can restore it from the ARCHIVED filter.`)) return;
+  await setLaunchArchived(launch,true);
+}
+
 async function deleteComment(id){
   if(!confirm('Delete this comment?')) return;
   await deleteRow('launch_comments', id, 'Comment', 'dp-comments');
@@ -3111,10 +3235,10 @@ function applyProductToProductForm(r){ openProductForm(null); pendingProductSour
     originalOverview(prods,chans,tsks);
     const x=activeLaunch, open=tsks.filter(t=>!['done','complete'].includes(t.status));
     const label=v=>String(v||'Not reviewed').replaceAll('_',' ');
-    $('drawerLaunchMeta').innerHTML=`<div class="lc2-hero">${x.launch_image_url?launchArtImgTag(x.launch_image_url,x.title):''}<div><div style="display:flex;gap:5px;flex-wrap:wrap"><span class="bcn-pill">${esc(label(x.status||'planned'))}</span><span class="bcn-pill">${esc(label(x.launch_readiness))}</span>${x.launch_type?`<span class="bcn-pill">${esc(x.launch_type)}</span>`:''}${linkFollowUpPill(x)} </div><div class="dp-item-meta">${prods.length} products · ${chans.length} initiatives · ${open.length} open tasks</div>${x.designer?`<div class="dp-item-meta">Designer: ${esc(x.designer)}</div>`:''}${x.marketing_channel?`<div class="dp-item-meta">Channel: ${esc(x.marketing_channel)}</div>`:''}</div></div>`;
+    $('drawerLaunchMeta').innerHTML=`<div class="lc2-hero">${x.launch_image_url?launchArtImgTag(x.launch_image_url,x.title):''}<div><div style="display:flex;gap:5px;flex-wrap:wrap"><span class="bcn-pill">${esc(label(x.status||'planned'))}</span><span class="bcn-pill">${esc(label(x.launch_readiness))}</span>${x.launch_type?`<span class="bcn-pill">${esc(x.launch_type)}</span>`:''}${linkFollowUpPill(x)} </div><div class="dp-item-meta">${plural(prods.length,'product','products')} · ${plural(chans.length,'initiative','initiatives')} · ${plural(open.length,'open task','open tasks')}</div>${x.designer?`<div class="dp-item-meta">Designer: ${esc(x.designer)}</div>`:''}${x.marketing_channel?`<div class="dp-item-meta">Channel: ${esc(x.marketing_channel)}</div>`:''}</div></div>`;
     let summary=$('lc2-summary');if(!summary){summary=document.createElement('div');summary.id='lc2-summary';$('drawerLaunchMeta').after(summary);}
     const scheduled=[...chans].sort((a,b)=>String(a.scheduled_date||'9999').localeCompare(String(b.scheduled_date||'9999'))||String(a.scheduled_time||'').localeCompare(String(b.scheduled_time||'')));
-    summary.innerHTML=`<section class="dp-section"><div class="lc2-section-head"><strong>Readiness</strong></div><div class="lc2-readiness"><div><small>Launch status</small><strong>${esc(label(x.launch_readiness))}</strong></div><div><small>Checklist</small><strong>${open.length} open tasks</strong></div></div><div class="lc2-next"><strong>${x.launch_readiness==='ready'?'Launch marked ready':'Review launch readiness'}</strong><p>Review product readiness and the launch checklist.</p><button class="bcn-btn bcn-btn--primary" data-lc2-tab="dp-products">Review products →</button></div></section><section class="dp-section" style="margin-top:12px"><div class="lc2-section-head"><strong>Initiatives (${chans.length})</strong><button class="bcn-btn bcn-btn--ghost" data-lc2-tab="dp-channels">View all →</button></div>${scheduled.slice(0,3).map(c=>`<div class="lc2-init"><span class="bcn-pill pill-ch ${chClass(c.channel)}">${esc(c.channel||'other')}</span><span class="lc2-init-title">${esc(c.item_title||'Initiative')}</span><small>${c.scheduled_date?esc(fmt(c.scheduled_date)):'Unscheduled'}${c.scheduled_time?' · '+esc(c.scheduled_time.slice(0,5)):''}</small></div>`).join('')||'<div class="dp-sub">No initiatives yet.</div>'}</section><section class="dp-section" style="margin-top:12px"><div class="lc2-section-head"><strong>Open tasks (${open.length})</strong><button class="bcn-btn bcn-btn--ghost" data-lc2-tab="dp-tasks">View tasks →</button></div>${open.slice(0,3).map(t=>`<div class="dp-item-meta">${esc(t.task_title||t.title||'Task')}</div>`).join('')||'<div class="dp-sub">No open tasks.</div>'}</section>${x.details||x.notes?`<section class="dp-section" style="margin-top:12px"><strong>Launch notes</strong><div class="dp-item-meta">${esc(x.details||x.notes)}</div></section>`:''}`;
+    summary.innerHTML=`<section class="dp-section"><div class="lc2-section-head"><strong>Readiness</strong></div><div class="lc2-readiness"><div><small>Launch status</small><strong>${esc(label(x.launch_readiness))}</strong></div><div><small>Checklist</small><strong>${plural(open.length,'open task','open tasks')}</strong></div></div><div class="lc2-next"><strong>${x.launch_readiness==='ready'?'Launch marked ready':'Review launch readiness'}</strong><p>Review product readiness and the launch checklist.</p><button class="bcn-btn bcn-btn--primary" data-lc2-tab="dp-products">Review products →</button></div></section><section class="dp-section" style="margin-top:12px"><div class="lc2-section-head"><strong>Initiatives (${chans.length})</strong><button class="bcn-btn bcn-btn--ghost" data-lc2-tab="dp-channels">View all →</button></div>${scheduled.slice(0,3).map(c=>`<div class="lc2-init"><span class="bcn-pill pill-ch ${chClass(c.channel)}">${esc(c.channel||'other')}</span><span class="lc2-init-title">${esc(c.item_title||'Initiative')}</span><small>${c.scheduled_date?esc(fmt(c.scheduled_date)):'Unscheduled'}${c.scheduled_time?' · '+esc(c.scheduled_time.slice(0,5)):''}</small></div>`).join('')||'<div class="dp-sub">No initiatives yet.</div>'}</section><section class="dp-section" style="margin-top:12px"><div class="lc2-section-head"><strong>Open tasks (${open.length})</strong><button class="bcn-btn bcn-btn--ghost" data-lc2-tab="dp-tasks">View tasks →</button></div>${open.slice(0,3).map(t=>`<div class="dp-item-meta">${esc(t.task_title||t.title||'Task')}</div>`).join('')||'<div class="dp-sub">No open tasks.</div>'}</section>${x.details||x.notes?`<section class="dp-section" style="margin-top:12px"><strong>Launch notes</strong><div class="dp-item-meta">${esc(x.details||x.notes)}</div></section>`:''}`;
     const marketingSources={meta_ad_creatives:{name:'Meta creative',query:'ad',channel:'Meta'},marketing_kpis_daily:{name:'Meta campaign',query:'campaign',channel:'Meta'},redo_marketing_messages:{name:'Redo message',query:'redo',channel:'Email/SMS'},klaviyo_messages:{name:'Klaviyo message',query:'klaviyo',channel:'Email/SMS'}};
     const linkedMarketing=systemLinks.filter(l=>String(l.launch_id)===String(x.id) && l.link_type==='campaign' && marketingSources[l.ref_table] && l.ref_id);
     if(linkedMarketing.length){
@@ -3139,10 +3263,14 @@ function applyProductToProductForm(r){ openProductForm(null); pendingProductSour
   const oldClose=closeDrawer;
   closeDrawer=function(){oldClose();highlight();};
   const oldMonth=renderMonth;
-  renderMonth=function(){oldMonth();const n=$('calendarGrid').querySelectorAll('.cal-cell').length/7;$('calendarGrid').style.gridTemplateRows=`30px repeat(${n}, minmax(140px, auto))`;highlight();$('calendarGrid').querySelectorAll('[data-lid]').forEach(el=>{el.tabIndex=0;el.setAttribute('role','button');el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}};});};
+  renderMonth=function(){oldMonth();const n=$('calendarGrid').querySelectorAll('.cal-cell').length/7;$('calendarGrid').style.gridTemplateRows=`30px repeat(${n}, minmax(76px, auto))`;highlight();$('calendarGrid').querySelectorAll('[data-lid]').forEach(el=>{el.tabIndex=0;el.setAttribute('role','button');el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}};});};
   // The month controls are irrelevant in Agenda, whose own two-week controls remain.
   const oldSwitch=switchTab;
   switchTab=function(tab){oldSwitch(tab);render();['prevMonth','monthTitle','nextMonth','todayMonth'].forEach(id=>$(id).hidden=tab!=='calendar');document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===tab)));};
+  // 620px of month grid does not fit a phone, and the list holds the same
+  // launches. Through the wrapper above, so the toggle and the month controls
+  // agree with what is on screen. A tap on MONTH still works.
+  if(window.matchMedia('(max-width:700px)').matches && view==='calendar') switchTab('agenda');
 })();
 
 </script>
@@ -3193,7 +3321,8 @@ function lc2MoveDates(launch, targetDate) {
   let dragging = null, busy = false;
   const grid = $('calendarGrid');
   const hint=document.createElement('span');hint.className='lc2-drag-hint';
-  hint.textContent='Drag launches to move dates';$('calMeta').after(hint);
+  // A label in the legend, not an instruction over the grid.
+  hint.textContent='Drag a launch to move it';($('calLegend')||$('calMeta')).append(hint);
   function clearTargets(){grid.querySelectorAll('.lc2-drop-target').forEach(el=>el.classList.remove('lc2-drop-target'));}
   function bindDragCards(){
     grid.querySelectorAll('.ev-chip[data-lid]').forEach(el=>{

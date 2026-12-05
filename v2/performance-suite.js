@@ -89,8 +89,6 @@
   const ICONS = {
     // A gauge: how the whole thing is doing.
     'reports/marketing-overview': '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/>',
-    // A page with lines: the written report.
-    'reports/wow-report': '<path d="M14 3H6v18h12V7z"/><polyline points="14 3 14 7 18 7"/><path d="M9 12h6"/><path d="M9 16h6"/>',
     // Joined points: the path to a purchase.
     'reports/silo-attribution': '<circle cx="5" cy="17" r="2"/><circle cx="12" cy="8" r="2"/><circle cx="19" cy="15" r="2"/><path d="M6.3 15.4l4.4-5.8"/><path d="M13.6 9.4l3.9 4.2"/>',
     // A spark: the ads being made.

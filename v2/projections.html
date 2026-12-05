@@ -621,7 +621,7 @@ async function boot() {
   db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
   const { data:sess, error:sessErr } = await db.auth.getSession();
   if (sessErr) console.warn('getSession:', sessErr);
-  if (!sess?.session) { window.location.href = '/pages/login.html'; return; }
+  if (!sess?.session) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
   state.user = sess.session.user || null;
 
   if (window.SiloChrome) {

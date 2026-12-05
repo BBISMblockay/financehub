@@ -354,7 +354,9 @@
       + encodeURIComponent(window.location.pathname + window.location.search);
     return company?.title
       ? `<a href="${escHtml(switchHref)}" title="Switch company" style="color:inherit;text-decoration:none;">${escHtml(company.title)} <span style="opacity:.55" aria-hidden="true">⇄</span></a>`
-      : 'v2.0 · prod';
+      // No environment label in the chrome: it reads as somebody's dev build
+      // to anyone being shown the product. Blank until the company resolves.
+      : '';
   }
 
   function renderSidebar(opts) {

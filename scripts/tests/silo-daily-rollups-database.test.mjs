@@ -1,0 +1,761 @@
+// The daily sales/orders rollups (20261204214500) and the six SILO reports
+// moved onto them (20261204215000), executed in a real PostgreSQL (PGlite):
+// both migrations verbatim, over the pre-migration objects they expect.
+//
+// What this pins, in order of what would hurt most if it broke:
+//
+//   1. The rewritten reports return THE SAME ROWS as the pre-rollup reports.
+//      The old SQL is kept verbatim in fixtures/silo-pre-rollup-reports.mjs
+//      (captured from production) and both versions are run on the same data,
+//      over several windows, and compared as JSON. A speed fix that moves a
+//      number is not a speed fix.
+//   2. The reader views equal their base tables -- including the LIVE TAIL, the
+//      day that arrives after the rollup was built, which is the whole reason
+//      the views are unions and the one part a totals check cannot see.
+//   3. The dedup sales_by_day_verification_v performs survives pre-aggregation:
+//      a better_reports row is dropped where a shopify_api row exists for the
+//      same company, location and day, and KEPT where one does not.
+//   4. Tenant isolation: company B's sales never reach company A, through
+//      either branch of either view.
+//   5. Every regenerated tie-out reconciles, and its md5 guard matches the
+//      report it is attached to (a blank left_value is the failure mode the
+//      nightly run reports as STALE).
+//   6. The rebuild stays CHAINED inside refresh_wow_sales_daily_mv(), which is
+//      what the Shopify sync calls. A rollup nothing refreshes is a frozen
+//      number, which is worse than a slow one.
+//
+// Run:  npm ci --prefix scripts/tests/finance-db && node scripts/tests/silo-daily-rollups-database.test.mjs
+process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e?.message || e); process.exit(1); });
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+import { PRE_ROLLUP_REPORTS } from './fixtures/silo-pre-rollup-reports.mjs';
+
+const ROLLUPS = readFileSync('supabase/migrations/20261204214500_silo_daily_sales_rollups.sql', 'utf8');
+const REPORTS = readFileSync('supabase/migrations/20261204215000_silo_reports_on_daily_rollups.sql', 'utf8');
+const VERIFY = readFileSync('supabase/verify_v2_schema.sql', 'utf8');
+
+// The verify arm for these rollups, lifted verbatim out of verify_v2_schema.sql
+// so the test runs what the drift check runs rather than a paraphrase.
+const VERIFY_BLOCK = (() => {
+  const start = VERIFY.lastIndexOf("select 'silo daily rollups' as check_name,");
+  if (start < 0) throw new Error('verify_v2_schema.sql no longer carries the silo daily rollups check');
+  const end = VERIFY.indexOf('end as status;', start);
+  if (end < 0) throw new Error('could not find the end of the silo daily rollups check');
+  return VERIFY.slice(start, end + 'end as status;'.length);
+})();
+
+const CO_A = '00000000-0000-4000-a000-00000000000a';
+const CO_B = '00000000-0000-4000-a000-00000000000b';
+const USER_A = '00000000-0000-4000-b000-00000000000a';
+
+// A company whose calendar is NOT UTC, so a day boundary mistake shows up.
+const TZ_A = 'America/Phoenix';
+const TZ_B = 'Australia/Sydney';
+
+// "Today" is fixed so the tie-outs (which are written in terms of
+// silo_business_today()) land on seeded data.
+const TODAY = '2026-03-10';
+
+const ONLINE = 'shop-online.myshopify.com';
+const RETAIL = 'shop-retail.myshopify.com';
+
+let passed = 0;
+const test = async (name, fn) => { await fn(); passed += 1; console.log(`ok ${passed} - ${name}`); };
+
+const db = new PGlite();
+const q = async (sql, params = []) => (await db.query(sql, params)).rows;
+
+// ---------------------------------------------------------------------------
+// Fixtures: what the migrations expect to find.
+// ---------------------------------------------------------------------------
+await db.exec(`
+create role anon; create role authenticated; create role service_role bypassrls;
+create schema auth;
+create function auth.uid() returns uuid language sql stable as
+  $$ select nullif(current_setting('test.user', true), '')::uuid $$;
+
+create table entities(id uuid primary key, entity_key text);
+create table company_settings(company_entity_id uuid primary key, business_timezone text);
+
+create function active_company_id() returns uuid language sql stable as
+  $$ select nullif(current_setting('test.company', true), '')::uuid $$;
+
+-- The one definition of a company's calendar, fallback included, exactly as
+-- production layers them.
+create function silo_company_timezone(p_company_entity_id uuid) returns text
+  language sql stable security definer as $$
+  select coalesce((select cs.business_timezone from company_settings cs
+                    where cs.company_entity_id = p_company_entity_id), 'America/Los_Angeles') $$;
+create function silo_business_timezone() returns text language sql stable security definer as
+  $$ select public.silo_company_timezone(public.active_company_id()) $$;
+create function silo_business_today() returns date language sql stable as
+  $$ select nullif(current_setting('test.today', true), '')::date $$;
+
+create table locations(
+  id bigint generated by default as identity primary key,
+  company_entity_id uuid not null, location_code text, location_name text,
+  store_type text, is_active boolean default true);
+
+-- The channel resolver, same shape as production (text[], not a set).
+create function silo_channel_location_tags(p_channel text) returns text[]
+  language sql stable as $$
+  select coalesce(array_agg(nullif(btrim(regexp_replace(
+           lower(coalesce(nullif(l.location_code, ''), l.location_name)), '[^a-z0-9]+', '_', 'g'), '_'), '')), '{}')
+    from locations l
+   where l.company_entity_id = public.active_company_id() and l.store_type = p_channel $$;
+
+create function stamp_company_entity_id() returns trigger language plpgsql as
+  $$ begin if new.company_entity_id is null then new.company_entity_id := public.active_company_id(); end if;
+     return new; end $$;
+create function attach_stamp_company_entity_id_triggers() returns void language plpgsql as $$
+declare t text; v_oid oid;
+begin
+  foreach t in array array['silo_sales_day', 'silo_orders_day', 'marketing_kpis_daily'] loop
+    v_oid := to_regclass('public.' || t);
+    if v_oid is not null
+       and not exists (select 1 from pg_trigger where tgrelid = v_oid and tgname = 'stamp_company_entity_id') then
+      execute format('create trigger stamp_company_entity_id before insert on public.%I
+                        for each row execute function public.stamp_company_entity_id()', t);
+    end if;
+  end loop;
+end $$;
+create function refresh_chat_schema_catalog() returns void language sql as $$ select $$;
+
+create table sales_by_day(
+  id bigint generated by default as identity primary key,
+  company_entity_id uuid not null, location_tag text, day_date date not null,
+  source text not null, product_name text, sku text, product_type text,
+  total_quantity_sold integer, total_orders integer,
+  total_gross_sales numeric(12,2), total_discounts numeric(12,2),
+  total_refunds numeric(12,2), total_net_sales numeric(12,2),
+  total_sales numeric, taxes numeric, shipping numeric,
+  shop_domain text, synced_at timestamptz default now());
+alter table sales_by_day enable row level security;
+create policy sbd_select on sales_by_day for select to authenticated
+  using (company_entity_id = (select public.active_company_id()));
+
+create view sales_by_day_verification_v with (security_invoker = true) as
+select * from sales_by_day s
+ where not (s.source = 'better_reports' and exists (
+   select 1 from sales_by_day api
+    where api.company_entity_id = s.company_entity_id and api.location_tag = s.location_tag
+      and api.day_date = s.day_date and api.source = 'shopify_api'));
+
+create table shopify_channel_map(
+  company_entity_id uuid not null, source_name text not null, display_name text,
+  primary key (company_entity_id, source_name));
+
+create table shopify_orders(
+  id bigint generated by default as identity primary key,
+  company_entity_id uuid not null, shop_domain text not null, order_id text not null,
+  source_name text, cancelled_at timestamptz, shopify_processed_at timestamptz,
+  subtotal_price numeric, total_discounts numeric, total_tax numeric,
+  total_shipping numeric, total_price numeric, line_item_count integer default 0,
+  unique (shop_domain, order_id, company_entity_id));
+alter table shopify_orders enable row level security;
+create policy so_select on shopify_orders for select to authenticated
+  using (company_entity_id = (select public.active_company_id()));
+
+create view shopify_orders_v with (security_invoker = true) as
+select o.*, coalesce(m.display_name, o.source_name) as resolved_channel_name
+  from shopify_orders o
+  left join shopify_channel_map m
+    on m.company_entity_id = o.company_entity_id and m.source_name = o.source_name;
+
+create table shopify_order_lines(
+  id bigint generated by default as identity primary key,
+  company_entity_id uuid not null, shop_domain text not null, order_id text not null,
+  sku text, quantity integer);
+alter table shopify_order_lines enable row level security;
+create policy sol_select on shopify_order_lines for select to authenticated
+  using (company_entity_id = (select public.active_company_id()));
+
+create table marketing_kpis_daily(
+  id bigint generated by default as identity primary key,
+  company_entity_id uuid not null, platform text not null, day_date date not null,
+  spend numeric, conversions numeric, conversion_value numeric,
+  row_hash text not null unique);
+alter table marketing_kpis_daily enable row level security;
+create policy mkd_select on marketing_kpis_daily for select to authenticated
+  using (company_entity_id = (select public.active_company_id()));
+create view v_marketing_mer_daily with (security_invoker = true) as
+select day_date, sum(spend) as ad_spend from marketing_kpis_daily
+ where platform <> 'ga4' group by day_date;
+
+create materialized view sales_by_product_title_daily_mv as
+select s.company_entity_id, s.product_name as product_title, 'sales_fallback'::text as title_source,
+       s.product_type, s.location_tag, s.day_date,
+       count(distinct s.sku) as variant_skus,
+       sum(s.total_quantity_sold) as units_sold, sum(s.total_orders) as orders,
+       sum(s.total_gross_sales) as gross_sales, sum(s.total_discounts) as discounts,
+       sum(s.total_refunds) as refunds, sum(s.total_net_sales) as net_sales
+  from sales_by_day_verification_v s
+ group by 1, 2, 3, 4, 5, 6;
+create view sales_by_product_title_daily_v with (security_invoker = false) as
+select * from sales_by_product_title_daily_mv where company_entity_id = public.active_company_id();
+
+-- The product-title matview's own refresh function, in the shape production
+-- carries it (CONCURRENT with a plain fallback -- there is no unique index on
+-- this fixture matview, so the fallback is what runs). The migration patches
+-- this body in place to chain the product copy's rebuild behind it, which is
+-- the ONLY point in the sync where the copy can be taken and be current.
+create function refresh_sales_by_product_title_mv() returns void
+  language plpgsql security definer set search_path = public as $fn$
+begin
+  begin
+    refresh materialized view concurrently public.sales_by_product_title_daily_mv;
+  exception when others then
+    refresh materialized view public.sales_by_product_title_daily_mv;
+  end;
+end;
+$fn$;
+
+create table silo_chat_saved_reports(
+  id uuid primary key, company_entity_id uuid, created_by uuid, title text,
+  question text, answer text, queries_run text[], source text,
+  description text, columns_metadata jsonb, parameters jsonb,
+  row_estimate bigint, archived_at timestamptz,
+  created_at timestamptz default now(), updated_at timestamptz default now(),
+  visibility text default 'company');
+create table silo_report_tieouts(
+  id bigint generated by default as identity primary key,
+  report_id uuid not null, name text not null, kind text not null,
+  check_sql text not null, tolerance numeric, note text);
+
+-- The wow rollup and its refresh function, in the shape production carries --
+-- CONCURRENT refresh with a plain fallback -- because the chaining migration
+-- patches that body in place rather than retyping it.
+create materialized view wow_sales_daily_type_mv as
+select company_entity_id, lower(btrim(location_tag)) as location_tag, day_date, product_type,
+       sum(total_net_sales) as total_net_sales
+  from sales_by_day group by 1, 2, 3, 4;
+create unique index wow_key on wow_sales_daily_type_mv
+  (company_entity_id, location_tag, day_date, product_type) nulls not distinct;
+create function refresh_wow_sales_daily_mv() returns void
+  language plpgsql security definer set search_path = public as $fn$
+begin
+  begin
+    refresh materialized view concurrently public.wow_sales_daily_type_mv;
+  exception when others then
+    refresh materialized view public.wow_sales_daily_type_mv;
+  end;
+end;
+$fn$;
+
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant execute on functions to anon, authenticated;
+grant select on sales_by_day, shopify_orders, shopify_order_lines, marketing_kpis_daily,
+  sales_by_day_verification_v, shopify_orders_v, v_marketing_mer_daily,
+  shopify_channel_map, locations, silo_chat_saved_reports, silo_report_tieouts,
+  sales_by_product_title_daily_v to authenticated;
+`);
+
+await db.exec(`
+insert into entities(id, entity_key) values ('${CO_A}', 'co-a'), ('${CO_B}', 'co-b');
+insert into company_settings values ('${CO_A}', '${TZ_A}'), ('${CO_B}', '${TZ_B}');
+insert into locations(company_entity_id, location_code, location_name, store_type) values
+  ('${CO_A}', 'online', 'Online', 'online'),
+  ('${CO_A}', 'tempe', 'Tempe', 'retail'),
+  ('${CO_B}', 'online', 'Online', 'online');
+insert into shopify_channel_map values ('${CO_A}', 'web', 'Online Store');
+`);
+
+/* Sales rows. The shapes that matter:
+ *  - a day with TWO locations, so a (location, day) rollup is not a day rollup;
+ *  - a day carrying BOTH better_reports and shopify_api for the same location,
+ *    where the better_reports row must be dropped;
+ *  - a day carrying better_reports ALONE, which must be kept;
+ *  - the other company's rows on the same days. */
+const sales = [];
+const day = (n) => {
+  const d = new Date(Date.UTC(2026, 2, 10) - n * 86400000);
+  return d.toISOString().slice(0, 10);
+};
+// [company, location, day, source, units, orders, gross, discounts, refunds, net, product]
+for (let n = 1; n <= 70; n += 1) {
+  const d = day(n);
+  sales.push([CO_A, 'online', d, 'shopify_api', 10 + n, 3, 100 + n, 5, 2, 93 + n, `Tee ${n % 3}`]);
+  sales.push([CO_A, 'online', d, 'better_reports', 999, 99, 9999, 0, 0, 9999, `Tee ${n % 3}`]); // dropped
+  // Package Protection, which Top Products excludes by name: it must be in the
+  // rollup (it is real revenue) and out of the report.
+  sales.push([CO_A, 'online', d, 'shopify_api', 1, 1, 9, 0, 0, 9, 'x-redo']);
+  sales.push([CO_A, 'tempe', d, 'shopify_api', 4, 1, 40, 1, 0, 39, 'Cap']);
+  if (n % 7 === 0) sales.push([CO_A, 'popup', d, 'better_reports', 2, 1, 20, 0, 0, 20, 'Cap']); // kept
+  sales.push([CO_B, 'online', d, 'shopify_api', 500, 50, 5000, 0, 0, 5000, 'Other Co Tee']);
+}
+let skuNo = 0;
+for (const r of sales) {
+  skuNo += 1;
+  await q(`insert into sales_by_day(company_entity_id, location_tag, day_date, source,
+    total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+    total_net_sales, total_sales, taxes, shipping, product_name, sku, product_type)
+    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$8,$9,$11,'sku-' || $12,'tee')`, [...r, skuNo]);
+}
+await db.exec('refresh materialized view sales_by_product_title_daily_mv');
+
+/* Orders. The shapes that matter: two stores, two channels, a cancelled order,
+ * an order placed at 23:30 local (which is the NEXT day in UTC, so a rollup
+ * built in UTC would file it on the wrong day), and lines per order. */
+let orderNo = 0;
+async function order(co, shop, source, localDate, hour, { cancelled = false, units = 2, subtotal = 50 } = {}) {
+  orderNo += 1;
+  const id = `o${orderNo}`;
+  const tz = co === CO_A ? TZ_A : TZ_B;
+  await q(`insert into shopify_orders(company_entity_id, shop_domain, order_id, source_name,
+      cancelled_at, shopify_processed_at, subtotal_price, total_discounts, total_tax,
+      total_shipping, total_price, line_item_count)
+    values($1,$2,$3,$4,$5::timestamptz, ($6::timestamp at time zone $7::text), $8::numeric, 1, 2, 3, $8::numeric + 6, 1)`,
+    [co, shop, id, source, cancelled ? new Date().toISOString() : null,
+     `${localDate} ${String(hour).padStart(2, '0')}:30:00`, tz, subtotal]);
+  await q(`insert into shopify_order_lines(company_entity_id, shop_domain, order_id, sku, quantity)
+           values($1,$2,$3,'sku-1',$4)`, [co, shop, id, units]);
+}
+for (let n = 1; n <= 70; n += 1) {
+  const d = day(n);
+  await order(CO_A, ONLINE, 'web', d, 10);
+  await order(CO_A, ONLINE, 'web', d, 23, { units: 1, subtotal: 25 }); // local-late
+  await order(CO_A, RETAIL, 'pos', d, 14, { units: 5, subtotal: 120 });
+  if (n % 11 === 0) await order(CO_A, ONLINE, 'web', d, 12, { cancelled: true, subtotal: 999 });
+  await order(CO_B, ONLINE, 'web', d, 9, { subtotal: 777 });
+}
+for (let n = 1; n <= 40; n += 1) {
+  const d = day(n);
+  await q(`insert into marketing_kpis_daily(company_entity_id, platform, day_date, spend,
+             conversions, conversion_value, row_hash)
+           values($1,'meta',$2,$3,2,$4,$5)`, [CO_A, d, 20 + n, 200 + n, `a-meta-${d}`]);
+  await q(`insert into marketing_kpis_daily(company_entity_id, platform, day_date, spend,
+             conversions, conversion_value, row_hash)
+           values($1,'ga4',$2,9999,0,0,$3)`, [CO_A, d, `a-ga4-${d}`]);
+}
+
+// The six reports as they were before the rewrite.
+for (const r of PRE_ROLLUP_REPORTS) {
+  await q(`insert into silo_chat_saved_reports(id, company_entity_id, title, queries_run,
+             source, parameters, visibility)
+           values($1, null, $2, $3, 'system', $4::jsonb, 'company')`,
+    [r.id, r.title, r.queries, r.parameters]);
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+async function asUser(company, fn) {
+  await db.exec('begin');
+  try {
+    await q("select set_config('test.company', $1, true)", [company]);
+    await q("select set_config('test.user', $1, true)", [USER_A]);
+    await q("select set_config('test.today', $1, true)", [TODAY]);
+    await db.exec('set local role authenticated');
+    const out = await fn();
+    await db.exec('commit');
+    return out;
+  } catch (err) {
+    await db.exec('rollback');
+    throw err;
+  }
+}
+const asAdmin = async (sql, params = []) => {
+  await q("select set_config('test.today', $1, false)", [TODAY]);
+  return q(sql, params);
+};
+
+const substitute = (sql, from, to, extra = {}) => {
+  let out = sql
+    .replace(/\{\{date_from\}\}/g, `date '${from}'`)
+    .replace(/\{\{date_to\}\}/g, `date '${to}'`)
+    .replace(/\{\{as_of\}\}/g, `date '${to}'`);
+  for (const [k, v] of Object.entries(extra)) out = out.replace(new RegExp(`\\{\\{${k}\\}\\}`, 'g'), v);
+  return out;
+};
+
+// ---------------------------------------------------------------------------
+// The pre-rollup answers, recorded before the migrations run.
+// ---------------------------------------------------------------------------
+const WINDOWS = [
+  ['2026-03-01', '2026-03-09'],   // short
+  ['2026-01-05', '2026-03-09'],   // long
+  ['2026-02-10', '2026-03-09'],   // the report defaults' shape
+];
+const EXTRA = { location: "'all'", channel: "'all'", platform: "'all'" };
+const before = {};
+for (const r of PRE_ROLLUP_REPORTS) {
+  before[r.key] = [];
+  for (const [from, to] of WINDOWS) {
+    const rows = [];
+    for (const sql of r.queries) {
+      rows.push(await asUser(CO_A, () => q(`select coalesce(json_agg(t), '[]'::json) j from (${substitute(sql, from, to, EXTRA)}) t`)));
+    }
+    before[r.key].push(rows.map((x) => x[0].j));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Apply the migrations.
+// ---------------------------------------------------------------------------
+await db.exec(ROLLUPS);
+await db.exec(REPORTS);
+
+await test('the rebuild is chained inside refresh_wow_sales_daily_mv()', async () => {
+  const [{ def }] = await q(`select pg_get_functiondef(p.oid) def from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname = 'refresh_wow_sales_daily_mv'`);
+  assert.match(def, /perform public\.refresh_silo_daily_rollups\(\);/,
+    'refresh_wow_sales_daily_mv() must rebuild the daily rollups; a rollup nothing refreshes is a frozen number');
+  // And it survives being run: the sync calls this, not the rollup function.
+  await db.exec('truncate silo_sales_day; truncate silo_orders_day;');
+  await asAdmin('select public.refresh_wow_sales_daily_mv()');
+  const [{ n }] = await q('select count(*)::int n from silo_sales_day');
+  assert.ok(n > 0, 'calling the sync-facing refresh must repopulate the rollups');
+});
+
+await test('applying the migration twice changes nothing', async () => {
+  const fingerprint = async () => (await q(`select md5(string_agg(x, '|' order by x)) m from (
+      select company_entity_id || location_tag || day_date || total_net_sales || total_quantity_sold || sku_rows x
+        from silo_sales_day) z`))[0].m;
+  const first = await fingerprint();
+  await db.exec(ROLLUPS);
+  await db.exec(REPORTS);
+  assert.equal(await fingerprint(), first, 'the migration must be idempotent');
+  const [{ n }] = await q(`select count(*)::int n from pg_proc p join pg_namespace s on s.oid = p.pronamespace
+    where s.nspname = 'public' and p.proname = 'refresh_silo_daily_rollups'`);
+  assert.equal(n, 1);
+  const [{ def }] = await q(`select pg_get_functiondef(p.oid) def from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname = 'refresh_wow_sales_daily_mv'`);
+  assert.equal((def.match(/refresh_silo_daily_rollups/g) || []).length, 1,
+    're-applying must not chain the rebuild twice');
+});
+
+await test("the migration's own proof survives a day straddling its 60-day cut", async () => {
+  // The regression this guards is the one that refused the FIRST production
+  // apply of this file (2026-12-04). The orders proof cut the base side at an
+  // INSTANT (now() - 60 days) and the rollup side at a DATE, so the oldest day
+  // in the window was half-covered on one side and whole on the other, and the
+  // block raised against perfectly correct data -- 4 groups on production.
+  //
+  // The fixture's own orders sit in a fixed, long-past window, which is exactly
+  // why the suite could not see it: the 60-day proof window held nothing. So
+  // this seeds the straddle on purpose. Three orders in ONE group, placed so
+  // that whatever local time the cut happens to fall at, at least one lands on
+  // the same local day on either side of it: one a minute before the cut, one a
+  // minute after, and one at local noon of the cut's own day.
+  await db.exec('begin');
+  const offsets = [
+    "(now() - interval '60 days') - interval '1 minute'",
+    "(now() - interval '60 days') + interval '1 minute'",
+    `(date_trunc('day', (now() - interval '60 days') at time zone '${TZ_A}')`
+      + ` + interval '12 hours') at time zone '${TZ_A}'`,
+  ];
+  for (const [i, at] of offsets.entries()) {
+    await q(`insert into shopify_orders(company_entity_id, shop_domain, order_id, source_name,
+        cancelled_at, shopify_processed_at, subtotal_price, total_discounts, total_tax,
+        total_shipping, total_price, line_item_count)
+      values($1,'straddle.myshopify.com',$2,'web',null, ${at}, 40, 0, 0, 0, 40, 1)`,
+      [CO_A, `straddle-${i}`]);
+    await q(`insert into shopify_order_lines(company_entity_id, shop_domain, order_id, sku, quantity)
+             values($1,'straddle.myshopify.com',$2,'sku-1',3)`, [CO_A, `straddle-${i}`]);
+  }
+  // Re-applying runs every proof block in the file against this data. Under the
+  // old windowing this throws; it must not now.
+  await db.exec(ROLLUPS);
+  const [{ n }] = await q(`select sum(orders)::int n from silo_orders_day
+    where shop_domain = 'straddle.myshopify.com'`);
+  assert.equal(n, 3, 'every straddling order must be rolled up, whichever side of the cut it falls');
+  await db.exec('rollback');
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+});
+
+await test('silo_sales_day equals the verification view at its own grain', async () => {
+  const rows = await q(`
+    with base as (
+      select company_entity_id, location_tag, day_date,
+             sum(total_net_sales) net, sum(total_refunds) ref,
+             sum(total_quantity_sold)::bigint units, count(*)::bigint rows_in
+        from sales_by_day_verification_v group by 1,2,3)
+    select count(*)::int n from base b
+      full join silo_sales_day r
+        on r.company_entity_id = b.company_entity_id and r.day_date = b.day_date
+       and r.location_tag is not distinct from b.location_tag
+     where b.company_entity_id is null or r.company_entity_id is null
+        or r.total_net_sales <> b.net or r.total_refunds <> b.ref
+        or r.total_quantity_sold <> b.units or r.sku_rows <> b.rows_in`);
+  assert.equal(rows[0].n, 0, 'every rolled-up row must equal the deduped base rows it came from');
+});
+
+await test('the better_reports dedup survives pre-aggregation', async () => {
+  // online carries both sources: the better_reports row (9,999) must be gone.
+  const [{ net }] = await q(`select total_net_sales net from silo_sales_day
+    where company_entity_id = $1 and location_tag = 'online' and day_date = $2`, [CO_A, day(1)]);
+  // 94 for the tee + 9 for Package Protection; the 9,999 better_reports row is
+  // dropped because a shopify_api row covers the same company, location and day.
+  assert.equal(Number(net), 93 + 1 + 9, 'a better_reports row must be dropped where shopify_api exists');
+  // popup carries better_reports alone: it must be kept, not silently lost.
+  const [{ net: popup }] = await q(`select total_net_sales net from silo_sales_day
+    where company_entity_id = $1 and location_tag = 'popup' and day_date = $2`, [CO_A, day(7)]);
+  assert.equal(Number(popup), 20, 'a better_reports row with no shopify_api partner must be kept');
+});
+
+await test('silo_orders_day files an order on the company-local day', async () => {
+  // The 23:30 Phoenix order is the NEXT day in UTC. It must be on the local day.
+  const [{ orders }] = await q(`select orders from silo_orders_day
+    where company_entity_id = $1 and shop_domain = $2 and source_name = 'web'
+      and day_date = $3 and not is_cancelled`, [CO_A, ONLINE, day(1)]);
+  assert.equal(Number(orders), 2, 'both same-local-day online orders belong to that day');
+  const [{ units }] = await q(`select units from silo_orders_day
+    where company_entity_id = $1 and shop_domain = $2 and day_date = $3 and not is_cancelled`,
+    [CO_A, ONLINE, day(1)]);
+  assert.equal(Number(units), 3, 'units come from the order lines through (company, shop, order)');
+});
+
+await test('cancelled orders stay separable, never silently summed in', async () => {
+  const [{ n }] = await q(`select count(*)::int n from silo_orders_day
+    where company_entity_id = $1 and is_cancelled`, [CO_A]);
+  assert.ok(n > 0, 'cancelled orders are kept in the rollup, as their own rows');
+  const [{ s }] = await q(`select sum(orders)::int s from silo_orders_day
+    where company_entity_id = $1 and not is_cancelled`, [CO_A]);
+  const [{ b }] = await q(`select count(*)::int b from shopify_orders
+    where company_entity_id = $1 and cancelled_at is null`, [CO_A]);
+  assert.equal(s, b, 'live orders must be counted exactly once');
+});
+
+await test('the reader views carry a live tail for days after the rollup', async () => {
+  // A day the rollup has never seen: one sale and one order, after the rebuild.
+  const fresh = '2026-03-10';
+  await asAdmin(`insert into sales_by_day(company_entity_id, location_tag, day_date, source,
+      total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+      total_net_sales, total_sales, taxes, shipping)
+    values($1, 'online', $2, 'shopify_api', 7, 2, 80, 0, 0, 80, 80, 0, 0)`, [CO_A, fresh]);
+  await order(CO_A, ONLINE, 'web', fresh, 8, { units: 4, subtotal: 60 });
+
+  const sales = await asUser(CO_A, () => q(`select day_date, total_net_sales, total_quantity_sold, is_live
+    from silo_sales_day_v where day_date = $1`, [fresh]));
+  assert.equal(sales.length, 1, 'the live day must appear exactly once');
+  assert.equal(Number(sales[0].total_net_sales), 80);
+  assert.equal(sales[0].is_live, true, 'and it must say it is live');
+
+  const orders = await asUser(CO_A, () => q(`select sum(orders)::int o, sum(units)::int u
+    from silo_orders_day_v where day_date = $1 and not is_cancelled`, [fresh]));
+  assert.equal(orders[0].o, 1);
+  assert.equal(orders[0].u, 4, 'the live tail must carry units too');
+
+  // And no day is counted twice across the union.
+  const dupes = await asUser(CO_A, () => q(`select count(*)::int n from (
+      select day_date, location_tag, count(*) c from silo_sales_day_v group by 1,2 having count(*) > 1) z`));
+  assert.equal(dupes[0].n, 0, 'the rolled-up and live branches must never overlap');
+});
+
+await test('the views equal their base tables over every window', async () => {
+  for (const [from, to] of [...WINDOWS, ['2026-03-01', '2026-03-10']]) {
+    const [v] = await asUser(CO_A, () => q(`select coalesce(sum(total_net_sales),0) net,
+        coalesce(sum(total_quantity_sold),0) units from silo_sales_day_v
+       where day_date between $1 and $2`, [from, to]));
+    const [b] = await asUser(CO_A, () => q(`select coalesce(sum(total_net_sales),0) net,
+        coalesce(sum(total_quantity_sold),0) units from sales_by_day_verification_v
+       where day_date between $1 and $2`, [from, to]));
+    assert.equal(String(v.net), String(b.net), `net sales must agree over ${from}..${to}`);
+    assert.equal(String(v.units), String(b.units), `units must agree over ${from}..${to}`);
+
+    const [ov] = await asUser(CO_A, () => q(`select coalesce(sum(orders),0) o, coalesce(sum(units),0) u
+        from silo_orders_day_v where day_date between $1 and $2 and not is_cancelled`, [from, to]));
+    const [ob] = await asUser(CO_A, () => q(`select count(*) o, coalesce(sum(l.units),0) u
+        from shopify_orders x
+        left join lateral (select sum(quantity) units from shopify_order_lines l
+                            where l.company_entity_id = x.company_entity_id
+                              and l.shop_domain = x.shop_domain and l.order_id = x.order_id) l on true
+       where x.cancelled_at is null
+         and (x.shopify_processed_at at time zone (select public.silo_business_timezone()))::date
+             between $1 and $2`, [from, to]));
+    assert.equal(String(ov.o), String(ob.o), `orders must agree over ${from}..${to}`);
+    assert.equal(String(ov.u), String(ob.u), `order units must agree over ${from}..${to}`);
+  }
+});
+
+await test('one company never sees another through either branch', async () => {
+  const [a] = await asUser(CO_A, () => q('select count(*)::int n, count(distinct company_entity_id)::int c from silo_sales_day_v'));
+  assert.equal(a.c, 1, 'a reader sees exactly one company');
+  const [b] = await asUser(CO_B, () => q(`select coalesce(sum(total_net_sales),0) net from silo_sales_day_v`));
+  const [bb] = await asUser(CO_B, () => q(`select coalesce(sum(total_net_sales),0) net from sales_by_day_verification_v`));
+  assert.equal(String(b.net), String(bb.net), "company B must see its own numbers, not A's");
+  const [o] = await asUser(CO_B, () => q('select count(distinct company_entity_id)::int c from silo_orders_day_v'));
+  assert.equal(o.c, 1);
+  // The rollup tables themselves are readable only through the policy.
+  const [{ n }] = await q(`select count(*)::int n from pg_policy
+    where polrelid = 'public.silo_sales_day'::regclass and polcmd = 'r'`);
+  assert.equal(n, 1, 'exactly one select policy');
+  const [{ w }] = await q(`select count(*)::int w from pg_policy
+    where polrelid in ('public.silo_sales_day'::regclass, 'public.silo_orders_day'::regclass)
+      and polcmd <> 'r'`);
+  assert.equal(w, 0, 'no write policy: nothing in a browser may publish a number under a report');
+});
+
+await test('the narrow product copy equals the shared title rollup', async () => {
+  const [{ n }] = await q(`select count(*)::int n from (
+      (select company_entity_id, day_date, location_tag, product_title, units_sold::bigint,
+              orders::bigint, net_sales from sales_by_product_title_daily_mv
+       except all
+       select company_entity_id, day_date, location_tag, product_title, units_sold,
+              orders, net_sales from silo_product_day)
+      union all
+      (select company_entity_id, day_date, location_tag, product_title, units_sold,
+              orders, net_sales from silo_product_day
+       except all
+       select company_entity_id, day_date, location_tag, product_title, units_sold::bigint,
+              orders::bigint, net_sales from sales_by_product_title_daily_mv)) z`);
+  assert.equal(n, 0, 'the copy must equal its source row for row, in both directions');
+  // The (company, day) index is what a windowed read needs; the narrow row is
+  // what makes the read cheap. The rebuild also inserts in day order, which
+  // helps when the heap can be filled sequentially -- but that is a hint, not
+  // an invariant (a delete + insert reuses whatever pages the FSM offers), so
+  // what is asserted here is the index, not the physical order.
+  const [{ idx }] = await q(`select count(*)::int idx from pg_indexes
+    where tablename = 'silo_product_day' and indexdef like '%(company_entity_id, day_date)%'`);
+  assert.equal(idx, 1, 'the windowed read needs a (company, day) index');
+  const [{ cols }] = await q(`select count(*)::int cols from information_schema.columns
+    where table_name = 'silo_product_day'`);
+  assert.ok(cols <= 8, `the copy must stay narrow, found ${cols} columns`);
+  // And Package Protection is still in the rollup while out of the report.
+  const [{ c }] = await q(`select count(*)::int c from silo_product_day where product_title = 'x-redo'`);
+  assert.ok(c > 0, 'the rollup carries every product, exclusions are the report\'s job');
+  const [{ s: tpSql }] = await q(
+    `select queries_run[1] s from silo_chat_saved_reports where id = '5110de50-0000-4000-a000-000000000002'`);
+  const titles = await asUser(CO_A, () => q(
+    `select product_title from (${substitute(tpSql, '2026-01-05', '2026-03-09', EXTRA)}) t`));
+  assert.ok(titles.length > 0);
+  assert.ok(!titles.some((t) => t.product_title === 'x-redo'), 'Package Protection stays out of Top Products');
+});
+
+await test('a sync in its real order leaves Top Products current, not a sync behind', async () => {
+  // The ordering bug this guards (found in review of PR #1518): the product
+  // copy's source matview is refreshed LATER in scripts/shopify-sync.mjs than
+  // refresh_wow_sales_daily_mv(). A copy taken during the first call is a copy
+  // of the PREVIOUS sync's matview, so a new sale or a corrected title would
+  // not reach Top Products until the sync after next -- a wrong number, with
+  // nothing erroring. So this runs the sync's real sequence against mutated
+  // source sales and compares the copy with the refreshed matview.
+  await db.exec('begin');
+  await q(`insert into sales_by_day(company_entity_id, location_tag, day_date, source,
+      total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+      total_net_sales, total_sales, taxes, shipping, product_name, sku, product_type)
+      values($1,'online','2026-03-09','shopify_api',7,3,700,0,0,700,700,0,0,
+             'brand-new-title','sku-new-after-sync','tee')`, [CO_A]);
+
+  // The sync's order, verbatim: the sales refresh first, the title matview
+  // after it. Nothing here calls either rollup function directly.
+  await asAdmin('select public.refresh_wow_sales_daily_mv()');
+  await asAdmin('select public.refresh_sales_by_product_title_mv()');
+
+  const [{ n }] = await q(`select count(*)::int n from (
+      (select company_entity_id, day_date, location_tag, product_title, units_sold::bigint,
+              orders::bigint, net_sales from sales_by_product_title_daily_mv
+       except all
+       select company_entity_id, day_date, location_tag, product_title, units_sold,
+              orders, net_sales from silo_product_day)
+      union all
+      (select company_entity_id, day_date, location_tag, product_title, units_sold,
+              orders, net_sales from silo_product_day
+       except all
+       select company_entity_id, day_date, location_tag, product_title, units_sold::bigint,
+              orders::bigint, net_sales from sales_by_product_title_daily_mv)) z`);
+  assert.equal(n, 0, 'after one sync in its real order the copy must equal the refreshed matview');
+  const [{ c }] = await q(
+    `select count(*)::int c from silo_product_day where product_title = 'brand-new-title'`);
+  assert.equal(c, 1, 'a sale imported by this sync must be in Top Products after this sync, not the next one');
+
+  // And the new sale reached the sales rollup on the same run.
+  const [{ units }] = await q(`select total_quantity_sold units from silo_sales_day
+    where company_entity_id = $1 and day_date = '2026-03-09' and location_tag = 'online'`, [CO_A]);
+  assert.ok(Number(units) >= 7, 'the sales rollup must carry the sale this sync imported');
+  await db.exec('rollback');
+  await asAdmin('select public.refresh_sales_by_product_title_mv()');
+  await asAdmin('select public.refresh_wow_sales_daily_mv()');
+});
+
+await test('the rewritten reports return exactly the pre-rollup rows', async () => {
+  for (const r of PRE_ROLLUP_REPORTS) {
+    const [{ queries_run: now }] = await q('select queries_run from silo_chat_saved_reports where id = $1', [r.id]);
+    assert.equal(now.length, r.queries.length, `${r.title} must keep its part count`);
+    for (const [i, [from, to]] of WINDOWS.entries()) {
+      for (const [j, sql] of now.entries()) {
+        const [{ j: got }] = await asUser(CO_A, () => q(
+          `select coalesce(json_agg(t), '[]'::json) j from (${substitute(sql, from, to, EXTRA)}) t`));
+        assert.deepEqual(got, before[r.key][i][j],
+          `${r.title} part ${j + 1} changed over ${from}..${to}`);
+      }
+    }
+  }
+});
+
+await test('every regenerated tie-out reconciles, and its guard matches', async () => {
+  const checks = await q(`select t.name, t.kind, t.tolerance, t.check_sql, r.title
+    from silo_report_tieouts t join silo_chat_saved_reports r on r.id = t.report_id order by r.title, t.name`);
+  assert.ok(checks.length >= 11, `expected the regenerated checks, got ${checks.length}`);
+  for (const c of checks) {
+    const [row] = await asUser(CO_A, () => q(c.check_sql));
+    assert.notEqual(row.left_value, null,
+      `${c.title} / ${c.name}: left_value is null, which is the STALE guard -- the md5 pin no longer matches the report`);
+    const diff = Math.abs(Number(row.left_value) - Number(row.right_value));
+    assert.ok(diff <= Number(c.tolerance || 0) + 1e-9,
+      `${c.title} / ${c.name}: ${row.left_value} vs ${row.right_value}`);
+  }
+});
+
+await test('a stale rollup is caught by the tie-outs, not hidden by them', async () => {
+  // Mutation test: corrupt one rolled-up day and prove a check goes red.
+  await db.exec('begin');
+  await asAdmin(`update silo_sales_day set total_net_sales = total_net_sales + 1
+    where company_entity_id = '${CO_A}' and day_date = '${day(5)}' and location_tag = 'online'`);
+  const [c] = await q(`select check_sql, tolerance from silo_report_tieouts t
+    join silo_chat_saved_reports r on r.id = t.report_id
+   where r.id = '5110de50-0000-4000-a000-000000000001' and t.name = 'Daily sales agree with canonical total'`);
+  const [row] = await asUser(CO_A, () => q(c.check_sql));
+  const diff = Math.abs(Number(row.left_value) - Number(row.right_value));
+  assert.ok(diff > Number(c.tolerance || 0), 'a wrong rollup must fail its tie-out');
+  await db.exec('rollback');
+});
+
+await test('the rollups are not reachable by anon, and only service_role rebuilds', async () => {
+  for (const t of ['silo_sales_day', 'silo_orders_day']) {
+    assert.equal((await q(`select has_table_privilege('anon', $1, 'SELECT') p`, [t]))[0].p, false,
+      `${t} must not be readable by anon`);
+    assert.equal((await q(`select has_table_privilege('authenticated', $1, 'INSERT') p`, [t]))[0].p, false,
+      `${t} must not be writable by authenticated`);
+  }
+  assert.equal((await q(`select has_function_privilege('authenticated',
+    'public.refresh_silo_daily_rollups()', 'EXECUTE') p`))[0].p, false);
+  assert.equal((await q(`select has_function_privilege('service_role',
+    'public.refresh_silo_daily_rollups()', 'EXECUTE') p`))[0].p, true);
+});
+
+await test('the drift check reports these rollups as ok', async () => {
+  const [row] = await q(VERIFY_BLOCK);
+  assert.equal(row.status, 'ok', `verify_v2_schema.sql says: ${row.status}`);
+});
+
+await test('the drift check names the break when the chain is lost', async () => {
+  // Mutation test: the one failure that produces a frozen number rather than
+  // an error, which is why verify has to be the thing that notices.
+  await db.exec('begin');
+  await db.exec(`create or replace function refresh_wow_sales_daily_mv() returns void
+    language plpgsql security definer set search_path = public as $fn$
+    begin refresh materialized view public.wow_sales_daily_type_mv; end; $fn$`);
+  const [row] = await q(VERIFY_BLOCK);
+  assert.match(row.status, /no longer rebuilds the daily rollups/);
+  await db.exec('rollback');
+});
+
+await test('the drift check names the break when the product chain is lost', async () => {
+  // The same mutation for the second chain. Losing this one freezes Top
+  // Products specifically, and chaining it to the sales refresh instead would
+  // leave it a sync behind -- which is why verify asserts WHICH function
+  // carries it, not merely that something does.
+  await db.exec('begin');
+  await db.exec(`create or replace function refresh_sales_by_product_title_mv() returns void
+    language plpgsql security definer set search_path = public as $fn$
+    begin refresh materialized view public.sales_by_product_title_daily_mv; end; $fn$`);
+  const [row] = await q(VERIFY_BLOCK);
+  assert.match(row.status, /no longer rebuilds silo_product_day/);
+  await db.exec('rollback');
+});
+
+console.log(`\n${passed} checks passed`);

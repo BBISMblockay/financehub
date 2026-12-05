@@ -32,7 +32,10 @@ than this section.
   live slots and mail via the `security_invoker` `calendar_events_v` union
 - **Task Manager** (`/v2/tasks.html`), **TikTok Live schedule** (`/v2/live-schedule.html`),
   **Products** (`/v2/products.html`, replacing the old product-manager pages)
-- **Marketing Report** (`/v2/wow-report.html`, formerly "Week over Week") — reads at four grains
+- **Marketing Report** (`/v2/wow-report.html`, formerly "Week over Week") — **removed from every menu
+  2026-12-04** (Blake: "remove wow report from menu, i don't think its being used"): no sidebar row, no
+  Marketing tab, no "Jump to" entry, no Finance hub link. The page, its RPCs and its notes table are
+  untouched and it still loads at its URL behind its own auth and RLS. It reads at four grains
   via `wow_window(report_date, grain)`, which **all eight `wow_*` RPCs delegate to** so a grain
   cannot mean one thing in the KPI band and another in the funnel. Month and YTD are TO-DATE (a
   partial month against a complete one reads as a collapse every time); YTD's "previous" is the
@@ -158,7 +161,7 @@ than this section.
 - **Ask SILO** (`/v2/silo-chat.html`) — agentic chat with taught notes (`silo_chat_notes`) and a
   dedicated access grant (`silo_chat_managers`); exec-only in the sidebar during soft launch
 - **Performance suite** (2026-11-11) — one Marketing sidebar row with a tab strip (`v2/performance-suite.js`) over
-  `/v2/marketing-overview.html` (Overview), `/v2/wow-report.html` (Report), `/v2/silo-attribution.html`
+  `/v2/marketing-overview.html` (Overview), `/v2/silo-attribution.html`
   (Attribution), `/v2/ad-studio.html` and `/v2/seo-studio.html`. The tab pages remain `NAV_ITEMS` rows marked
   `tabOf`, so their gates and "Jump to" entries are unchanged; only the sidebar skips them. **Explorer was a tab of
   this strip until 2026-12-01**, when it was folded into Overview's own Campaigns tab (Blake: "is overview and

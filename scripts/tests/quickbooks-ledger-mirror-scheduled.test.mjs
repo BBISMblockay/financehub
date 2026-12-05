@@ -509,7 +509,13 @@ test('the runner stops at its call limit, and on anything it cannot confirm', as
 
 test('the workflow runs nightly on main with an identity and no database key', async () => {
   const yml = readFileSync(new URL('../../.github/workflows/quickbooks-ledger-mirror.yml', import.meta.url), 'utf8');
-  assert.match(yml, /cron: '\d+ \d+ \* \* \*'/);
+  // Still nightly -- started by the DATABASE since 20261205021000, because
+  // GitHub ran the daily jobs a median eight hours late. The timer is asserted
+  // where it now lives; a schedule here as well would be a second clock.
+  const cronJobs = readFileSync(
+    new URL('../../supabase/migrations/20261205021000_silo_cron_jobs.sql', import.meta.url), 'utf8');
+  assert.match(cronJobs, /'\d+ \d+ \* \* \*',\s*\n\s*\$cmd\$[^$]*"job":"quickbooks_ledger_mirror"/);
+  assert.equal(/^\s*- cron:/m.test(yml), false, 'no second clock in the workflow');
   assert.match(yml, /id-token: write/);
   assert.match(yml, /if: github\.ref == 'refs\/heads\/main'/);
   assert.match(yml, /node scripts\/quickbooks-ledger-mirror\.mjs/);

@@ -35,7 +35,15 @@ const LEASE_SECONDS = Number(process.env.BOOTSTRAP_LEASE_SECONDS || 900);
 const MAX_ATTEMPTS = Number(process.env.BOOTSTRAP_MAX_ATTEMPTS || 5);
 const STAGE_TIMEOUT_MS = Number(process.env.BOOTSTRAP_STAGE_TIMEOUT_MS || 55 * 60 * 1000);
 const ONLY_JOB_ID = process.env.BOOTSTRAP_ONLY_JOB_ID || '';
-const MANUAL = (process.env.GITHUB_EVENT_NAME || '') === 'workflow_dispatch';
+// "Somebody is watching this run", which is what decides whether a per-tenant
+// stage failure fails the whole workflow. Every periodic run is a dispatch
+// since Supabase Cron became the clock (20261205021000), so the event name no
+// longer separates them: the scheduler identifies itself with a fixed
+// `started_by` input that silo-cron-dispatch hardcodes. Treat anything else,
+// including a blank, as a person -- an unknown caller gets the exit code.
+const STARTED_BY = process.env.BOOTSTRAP_STARTED_BY || '';
+const MANUAL = (process.env.GITHUB_EVENT_NAME || '') === 'workflow_dispatch'
+  && STARTED_BY !== 'silo-cron';
 
 const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false },

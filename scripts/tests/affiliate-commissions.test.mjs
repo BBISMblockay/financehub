@@ -200,7 +200,14 @@ await test('credited orders of any age: re-read nightly only, recorded on the ru
 
 await test('the workflow runs nightly, uses the service key, and has no concurrency group', async () => {
   const y = await readFile(new URL('../../.github/workflows/affiliate-commissions.yml', import.meta.url), 'utf8');
-  assert.match(y, /cron: '0 14 \* \* \*'/);
+  // Still nightly at 14:00 UTC -- but the clock is the DATABASE since
+  // 20261205021000, because GitHub's scheduler was running the daily jobs a
+  // median eight hours late. The hour is asserted where it now lives, and the
+  // workflow must carry no schedule of its own or the job has two clocks.
+  const cronJobs = await readFile(
+    new URL('../../supabase/migrations/20261205021000_silo_cron_jobs.sql', import.meta.url), 'utf8');
+  assert.match(cronJobs, /'0 14 \* \* \*',\s*\n\s*\$cmd\$[^$]*"job":"affiliate_commissions"/);
+  assert.ok(!/^\s*- cron:/m.test(y), 'no second clock in the workflow');
   assert.match(y, /node scripts\/affiliate-commissions\.mjs/);
   assert.ok(!/^concurrency:/m.test(y));
 });

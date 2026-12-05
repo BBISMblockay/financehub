@@ -2659,7 +2659,7 @@
 
   async function boot() {
     const sessRes = await sb.auth.getSession();
-    if (!sessRes?.data?.session) { window.location.href = '/pages/login.html'; return; }
+    if (!sessRes?.data?.session) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
     session = sessRes.data.session;
     const user = session.user;
 

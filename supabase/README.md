@@ -65,7 +65,7 @@
 
 **Conversational onboarding pilot:** `migrations/20261201233000_onboarding_sessions.sql` adds `onboarding_sessions` -- one row per workspace owner per workspace (unique on `company_entity_id, user_id`), holding the step they are on, their own confirmations and deferrals, and the id of the first dashboard. It is NOT the source of truth for progress: whether a store is connected, whether its first import landed, whether an invite was accepted and what the plan is are all read from the records that already hold them. RLS scopes every policy to BOTH `active_company_id()` and `auth.uid()`, and there is no DELETE policy. It also adds `onboarding_first_dashboard(text,text,uuid,jsonb,jsonb)`, SECURITY INVOKER (so the caller's own RLS decides the insert and the tenant boundary is untouched), which creates the first dashboard EXACTLY ONCE: it locks the session row, inserts the dashboard and its widgets, then claims the id conditionally -- so a double click, a refresh, a reconnect and two tabs all end with one board, and the FK's `on delete set null` means deleting that board frees the slot rather than leaving a dead link. Applying it switches nothing on: the pilot's entry point is gated OUTSIDE the database by `entities.meta.onboarding_chat`, and the page says "not installed" rather than failing if the migration is absent. Verified by the "Onboarding pilot storage" block in `verify_v2_schema.sql`.
 
-**Guided setup for new workspaces:** `migrations/20261204013000_onboarding_chat_for_new_companies.sql` is what finally WRITES that flag. `onboarding_chat_defaults` is one service-role-only row (`enable_for_new_companies`, default true), and a BEFORE INSERT trigger on `entities` stamps `meta.onboarding_chat = true` on every newly created company unless its meta already names the key. On the table rather than inside `redeem_platform_invite()`, so a second creation path cannot be born without it. Companies that already existed are untouched -- opting one in is still a one-row update -- and turning it off for new signups is an update of the defaults row, not a deploy. Verified by the "Guided setup for new workspaces" block in `verify_v2_schema.sql`.
+**Guided setup for new workspaces:** `migrations/20261204013000_onboarding_chat_for_new_companies.sql` is what finally WRITES that flag. `onboarding_chat_defaults` is one service-role-only row (`enable_for_new_companies`, default true), and a BEFORE INSERT trigger on `entities` stamps `meta.onboarding_chat = true` on every newly created company unless its meta already names the key. On the table rather than inside `redeem_platform_invite()`, so a second creation path cannot be born without it. Companies that already existed are untouched -- opting one in is still a one-row update -- and turning it off for new signups is an update of the defaults row, not a deploy. Verified by the "Guided setup for new workspaces" block in `verify_v2_schema.sql`. `migrations/20261204220000_onboarding_chat_stamp_not_callable.sql` revokes the default EXECUTE grant the stamp function kept for `anon` and `authenticated` (it is SECURITY DEFINER, and the "Definer functions reachable by anon" row was CRITICAL because of it); the trigger fires regardless of that grant.
 
 **First-connect auto sync:** `migrations/20261013060000_integration_bootstrap_jobs.sql` adds `integration_bootstrap_jobs`, the queue a newly connected integration's first full sync is claimed from by `scripts/integration-bootstrap.mjs` (the "Integration Bootstrap" workflow). Admin-only insert within the active company, `claim_integration_bootstrap_jobs()` service-role only, and a lease rather than a status flag so two overlapping drainers cannot run the same import. Applying it is what switches the feature on; until then the page's enqueue fails and the connect paths say so.
 
@@ -4906,6 +4906,155 @@ keep correcting for refunds, the same rule as unticking a store.
 rows are to go too, `delete from public.affiliate_attributions where credit_source = 'link_visit';`
 (their ledger entries reverse on the next accrual). Verified by the `Affiliate link credit` check in
 `verify_v2_schema.sql` and by section P of `scripts/tests/affiliate-studio-database.test.mjs`.
+
+## 20261204214500_silo_daily_sales_rollups.sql + 20261204215000_silo_reports_on_daily_rollups.sql — the SILO dashboard stops timing out on long ranges
+
+`/v3/dashboards.html?tab=silo` errored or blanked tiles on wide windows. Measured as Blake on
+production over a 2-year range: **every** sales report timed out against the 8s `authenticated`
+limit — Daily Sales 5.2–11.2s, Sales by Channel cancelled, Top Products 9,881ms / 511,605 buffers.
+An index could not fix it (forcing the `processed_at` index was ~60% SLOWER: 393,591 heap fetches
+against a stale visibility map), so the ROW COUNT had to shrink. Two collapses do it: 85x on the
+sales base and 52x on orders.
+
+Three plain tables, one row per company per day (not matviews — a matview rebuild holds an
+AccessExclusiveLock, the migration applier refuses the word `CONCURRENTLY`, and these must be the
+RLS boundary rather than a 14th definer wrapper):
+
+- `silo_sales_day` — `(company_entity_id, day_date, location_tag)` unique, `nulls not distinct`;
+  gross/discount/refund/net/total sales, taxes, shipping, quantity, orders, sku_rows.
+- `silo_orders_day` — `(company, shop_domain, source_name, day_date, is_cancelled)`; **`is_cancelled`
+  is part of the KEY**, so a report filters it instead of losing it to the aggregate.
+- `silo_product_day` — a NARROW day-ordered copy of `sales_by_product_title_daily_mv`
+  (units, orders, net sales by title). A copy, not a reorder: rebuilding that matview in day order
+  would mean dropping `product_type_forecastable_v` and `reorder_plan_v`.
+
+All three: RLS on, exactly one `select` policy (`company_entity_id = (select active_company_id())`),
+and `revoke all from public, anon, authenticated` first — Supabase's default privileges otherwise
+hand `authenticated` INSERT. Reports read `silo_sales_day_v` / `silo_orders_day_v` /
+`silo_product_day_v`; the first two **union the rolled-up days with a live aggregate of any day newer
+than the rollup watermark** and flag it `is_live`, so nothing is ever stale and nothing is counted
+twice. Orders' live tail is driven off the timestamp so the `(company, processed_at)` index serves it.
+
+Two definer rebuild functions, `statement_timeout 600s`, `work_mem 256MB`, delete+insert in one
+transaction, granted to `service_role` only. **Each is CHAINED inside the refresh of the thing it
+derives from, not wired into a call site** — same rule as the inventory workboard, and
+`verify_v2_schema.sql` fails BROKEN if either chain is lost:
+
+- `refresh_silo_daily_rollups()` (sales + orders, read from the base tables) → chained inside
+  `refresh_wow_sales_daily_mv()`.
+- `refresh_silo_product_day()` (the matview copy) → chained inside
+  `refresh_sales_by_product_title_mv()`. **Not** the first one: `scripts/shopify-sync.mjs` refreshes
+  the sales rollup BEFORE `apply_canonical_product_titles()` and the title matview, so a copy taken
+  there is a copy of the previous sync's matview and Top Products would sit one sync behind on every
+  new sale or corrected title. Found in review of #1518; the test now runs the sync's real sequence
+  against mutated source sales, and fails if the chain moves.
+
+Both chaining blocks read `pg_get_functiondef` and raise rather than guessing (retyping either
+function would put the refused word `CONCURRENTLY` in a migration).
+
+Seven system reports were rewritten onto the views with identical grain, columns and types, and all
+their tie-outs regenerated in the same migration with fresh md5 guards. Measured after, on real
+production data: Daily Sales **5.7ms**, Sales by Channel **9.5ms**, Top Products **1,764ms /
+9,552 buffers**. Two documented behaviours kept: AOV stays pooled from its parts, and a
+sum-of-daily-counts IS the count at this grain. One latent fault fixed in passing — Attribution's
+"Online net sales agree with the sales base table" compared a deduped report against raw
+`sales_by_day`; it now reads `sales_by_day_verification_v`.
+
+**Left alone on purpose: SEO Performance** (15.5s page / 11.8s query over 2 years, 5.2s on its 29-day
+default). Different root cause — no cardinality collapse exists, because a 2-year answer there really
+is millions of rows. Separate work.
+
+**No deploy.** Rollback: `drop view silo_sales_day_v, silo_orders_day_v, silo_product_day_v;
+drop table silo_sales_day, silo_orders_day, silo_product_day;` and revert the two report migrations
+(the reports' old SQL is in git). Verified by the `silo daily rollups` check in
+`verify_v2_schema.sql` and by `scripts/tests/silo-daily-rollups-database.test.mjs` (16 checks,
+including old-SQL-vs-new-SQL row equality over three windows and a mutation test that a corrupted
+rollup fails its tie-out).
+
+### 20261204230000 — removing a launch: archive, and delete only an empty one
+
+`launch_calendar` gains `archived_at` / `archived_by`. Archiving is a **timestamp, not another
+`status` value**: `status` says where a launch is in its lifecycle (planned / assets_needed / ready
+in use today) and archiving is orthogonal to it. `launch_calendar_live_idx` indexes
+`(company_entity_id, launch_date) where archived_at is null`, which is the shape of every calendar
+read. `stamp_launch_archived_by` (BEFORE UPDATE) sets `archived_by` from `auth.uid()`, so the
+browser cannot name someone else.
+
+`delete_launch_if_empty(uuid)` is the **only** delete path the app uses. SECURITY DEFINER with its
+own `company_entity_id = active_company_id()` predicate, because the emptiness count has to see
+every child row — including one whose own `company_entity_id` has drifted, which the caller's RLS
+would hide; a count that reads zero because a row is invisible is how a cascade fires by surprise.
+It counts **all nine tables referencing `launch_calendar`** and refuses with
+`{ok:false, reason:'not_empty', attached:{…}}` if any has a row. Six of those children
+(`launch_product_readiness`, `launch_channel_items`, `launch_tasks`, `launch_assets`,
+`launch_system_links`, `launch_comments`) are ON DELETE CASCADE, `product_tracker` and
+`marketing_tests` are SET NULL, and `product_samples` is NO ACTION — so a launch with samples could
+not be deleted anyway, and 4 of 132 launches were in that state. Execute is revoked from `public`
+and `anon`, granted to `authenticated`.
+
+`calendar_events_v` drops an archived launch from all three of its launch branches (the launch, its
+campaign sends and its open task due dates). It is rewritten from the view's **live** definition
+with targeted replacements, the same technique as `20260924130300` and for the same reason — the
+repo's `20260810120000` text is not the definition production runs — and the migration **fails
+closed**, raising unless it finds exactly three `lc.archived_at IS NULL`. The measurement views
+(`launch_actuals_v` and friends) are deliberately left alone: archiving a launch is not un-selling
+it.
+
+Verified by the `Launch archiving` check in `verify_v2_schema.sql` and by
+`v2/tests/browser/launch-calendar-actions.test.js` (117 checks, five mutations).
+
+## 20261205020000 + 20261205021000 — Supabase Cron becomes SILO's clock
+
+GitHub's scheduler stopped keeping time. Measured over the seven days to
+2026-12-04: a `*/15` workflow got **2%** of its slots, an hourly one **9%**, and
+the daily ones ran a median **eight hours** off their hour —
+`report-tieouts-nightly`, whose cron says 13:17 UTC, started at 21:29, 15:53,
+11:48, 03:52, 21:17, 20:55 and 21:58 on successive days. GitHub documents it: a
+scheduled workflow is lowest priority and may be delayed or dropped. The live
+consequences were real — the first-connect sweep was effectively not running,
+Friday auto-pay got one of its four daily attempts, and scheduled reports landed
+hours off the hour a customer chose.
+
+**What moved is only the clock.** `pg_cron` (1.6.4, already installed; there were
+zero jobs on it) now starts nine workflows through the new `silo-cron-dispatch`
+function at the minute each is due. No job's driver, identity or log changed, and
+each of the nine lost its own `schedule:` block in the same commit, so there is
+exactly one clock.
+
+- `silo_cron_jobs` — the manifest: job key, purpose, schedule, `overdue_minutes`,
+  `is_active`. **Rows come from migrations only.** Platform plumbing, so it has no
+  `company_entity_id` and takes neither the stamp triggers nor a tenant policy;
+  RLS is on and only `is_platform_admin()` may read.
+- `silo_cron_runs` — one row per run: outcome (`ok` / `skipped` / `error`), steps,
+  and the status and answer the function gave. Pruned at 30 days by the watchdog.
+- `silo_cron_secret(name)` — reads Vault. Two secrets only:
+  `silo_functions_base_url` and `silo_cron_key`. **Deliberately not in the
+  database:** the service-role key and the GitHub token, because the only thing
+  the database may ask for is "run job X" and X comes from an allowlist inside the
+  function.
+- `silo_cron_http(url, headers, body)` — the one seam that speaks HTTP, through the
+  `http` extension (synchronous, 25s cap) so a job records what actually happened
+  rather than only that it asked. A test replaces this one body with a stub;
+  `verify_v2_schema.sql` asserts production's still goes through the extension.
+- `silo_cron_call` / `silo_cron_call_once` / `silo_cron_run_start` /
+  `silo_cron_run_finish` — the plumbing, all revoked from `anon` and
+  `authenticated`.
+- `silo_cron_watchdog()` — hourly. A job that has not finished `ok` or `skipped`
+  inside its own `overdue_minutes` bells every platform admin in their own active
+  workspace, once per job per day. `skipped` counts as alive: a job that correctly
+  found nothing due is working.
+- `silo_cron_define(...)` — writes the manifest row and the cron entry together,
+  so the two can never disagree. Idempotent.
+
+**Until Vault holds the two secrets, every job records `scheduler_not_configured`
+and starts nothing** — which is what makes merging this safe on its own.
+
+Checked by `verify_v2_schema.sql` ("Database-scheduled jobs") in both directions:
+a manifest job with no cron entry, a cron job no migration defines, a schedule
+that drifted, and a job switched off in cron. Tests:
+`scripts/tests/silo-cron-database.test.mjs` (8 checks, 7 mutations) and
+`scripts/tests/silo-cron-dispatch.test.mjs` (9 checks, 4 mutations), the latter
+including the guard that none of the nine workflows has a `schedule:` of its own.
 
 ## 20261205030000_ask_silo_actions_and_mcp_connections.sql — Ask SILO can do things
 
