@@ -409,7 +409,65 @@ test('an id with no send is NOT proof, because a draft has an id too', () => {
     assert.ok(proof.reason, 'an unconfirmed attempt says what was missing');
   }
   assert.equal(pickSendProof(resultSummary({ content: [{ type: 'text', text: 'Sent! id 18f2c9a' }] })).ok, false,
-    'prose is never proof, however confident it sounds');
+    'a confident-sounding line with no explicit send phrase is not proof');
+});
+
+// A server that answers in PROSE ONLY. Resend's hosted MCP is the live case:
+// its send-email returns `Email sent successfully! {"id":"..."}` and sets no
+// structuredContent. The rule is unchanged -- the same result must say it sent
+// AND carry the id -- but prose has no field names, so any denying word
+// anywhere in it refuses the whole answer.
+const textProof = (text) => pickSendProof(resultSummary({ content: [{ type: 'text', text }] }));
+
+test('a text-only receipt that says it sent AND carries an id is proof', () => {
+  const proof = textProof('Email sent successfully! {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}');
+  assert.equal(proof.ok, true, 'Resend\u2019s own receipt must be recognisable');
+  assert.equal(proof.messageId, '49a3999c-0ce1-4ea6-ab68-afcd6dc2e794');
+  // An RFC822 id in prose counts as the id too.
+  assert.equal(textProof('Message sent. <CA+9fa@mail.example>').messageId, '<CA+9fa@mail.example>');
+  // "accepted for delivery" is a send, and must not be caught by the queue
+  // words added for the review finding above.
+  assert.equal(textProof('Message sent and accepted for delivery. {"id":"a-9"}').ok, true);
+});
+
+test('a text-only receipt is refused for the same reasons a structured one is', () => {
+  for (const [text, why] of [
+    ['Email failed to send: the domain is not verified', 'a failure, which contains the word send'],
+    ['Email sent successfully!', 'sent, but nothing to look it up by'],
+    ['Draft saved. {"id":"d-1"}', 'a saved draft with an id'],
+    ['1 email(s) queued. {"id":"q-1"}', 'queued is not sent'],
+    ['Scheduled for tomorrow. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}', 'scheduled is not sent'],
+    ['{"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}', 'an id and no claim at all'],
+    ['Done. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}', 'a generic success in prose'],
+    // Affirms AND denies in one line. Prose has no clause boundaries SILO can
+    // trust, so a denying word anywhere refuses the whole answer.
+    ['Email sent successfully! Scheduled for 2026-12-06. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}',
+      'a send phrase next to a word that denies it'],
+    ['Email sent successfully, but delivery failed. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}',
+      'sent, then failed, in one breath'],
+    // A queue is not a send, however the provider spells it (review, cycle 1).
+    ['Message sent to queue. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}', 'sent TO QUEUE'],
+    ['Email sent successfully, enqueued for delivery. {"id":"e-1"}', 'enqueued'],
+    ['Sent successfully; queuing now. {"id":"q-2"}', 'queuing'],
+    ['Message sent, awaiting delivery. {"id":"a-1"}', 'awaiting delivery'],
+    ['Email sent successfully. It will be sent at 09:00. {"id":"w-1"}', 'it has not gone yet'],
+    ['', 'nothing at all'],
+  ]) {
+    const proof = textProof(text);
+    assert.equal(proof.ok, false, why);
+    assert.ok(proof.reason, 'and it says what was missing');
+  }
+});
+
+test('a structured result still decides on its own terms when there is one', () => {
+  // Prose never rescues a structured answer: a server that returned a payload
+  // is judged on that payload, so cheerful text beside a queued status cannot
+  // turn it into a send.
+  const proof = pickSendProof(resultSummary({
+    content: [{ type: 'text', text: 'Email sent successfully! {"id":"x"}' }],
+    structuredContent: { status: 'queued', message_id: 'm-1' },
+  }));
+  assert.equal(proof.ok, false, 'the structured denial wins');
 });
 
 test('a result that denies the send is refused even when it carries an id', () => {

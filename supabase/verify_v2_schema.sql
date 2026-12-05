@@ -5532,7 +5532,7 @@ select 'Definer functions reachable by anon' as check_name,
        'notify_slack_task_created','record_product_concept_revision',
        'record_seo_task_revision','resync_tasks_on_initiative_move',
        'saved_report_usage','stamp_changed_by','stamp_company_entity_id',
-       'stamp_created_by','void_card_posting',
+       'stamp_created_by','stamp_launch_archived_by','void_card_posting',
        -- Two-step login (20261014000000): PostgREST runs the pre-request hook
        -- as the request's role, anon included, so both MUST stay anon-callable.
        -- Safe: auth.uid() is NULL for anon, so they answer "satisfied" and
@@ -8338,10 +8338,15 @@ select 'Report channel filter' as check_name,
          and (exists (select 1 from unnest(r.queries_run) q where q like '%{{channel}}%'))
             <> (r.parameters::jsonb @> '[{"key": "channel"}]'::jsonb))
       then 'BROKEN — Sales by Channel uses {{channel}} without declaring it, or declares it without using it; every run of that report errors. Run 20261021200000_channel_report_units_and_slicer.sql'
-    -- Units come from shopify_order_lines; line_item_count counts LINES, not
-    -- units, and understates every channel by a different amount.
+    -- Units must come from a source that counts UNITS. line_item_count counts
+    -- LINES, and understates every channel by a different amount. Two sources
+    -- qualify: shopify_order_lines directly, or silo_orders_day_v, the daily
+    -- rollup 20261204215000 repointed this report at -- whose `units` is summed
+    -- from shopify_order_lines through (company, shop_domain, order_id), the
+    -- same key the report used to join on per order (20261204214500).
     when not exists (select 1 from public.silo_chat_saved_reports r, unnest(r.queries_run) q
-                     where r.id = 'c3000000-0000-4000-a000-000000000003' and q like '%shopify_order_lines%')
+                     where r.id = 'c3000000-0000-4000-a000-000000000003'
+                       and (q like '%shopify_order_lines%' or q like '%silo_orders_day_v%'))
       then 'STALE — Sales by Channel no longer reads shopify_order_lines, so its units column is missing or counting lines. Run 20261021200000_channel_report_units_and_slicer.sql'
     -- A tie-out whose report has changed reads NO DATA rather than passing
     -- stale: correct, but the nightly run goes amber until it is regenerated.
@@ -12038,7 +12043,12 @@ with withheld(table_name, column_name) as (
     ('affiliate_customer_scans','cost_usd'),
     -- The vendor-document link's own secrets and send bookkeeping.
     ('po_vendor_emails','doc_token_hash'), ('po_vendor_emails','doc_token_expires_at'),
-    ('po_vendor_emails','claimed_by_grant_id'), ('po_vendor_emails','idempotency_key')
+    ('po_vendor_emails','claimed_by_grant_id'), ('po_vendor_emails','idempotency_key'),
+    -- The bearer token of a connected MCP server (20261205031000). Withheld on
+    -- purpose: silo-action-run reads it with the service role and nothing else
+    -- ever does. The browser reads this table through
+    -- silo_mcp_connections_v, which exposes has_token instead of the token.
+    ('silo_mcp_connections','auth_token')
 ), granted as (
   select p.table_name, p.column_name
     from information_schema.column_privileges p
