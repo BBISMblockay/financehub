@@ -20339,4 +20339,12 @@ $c$select (select count(*) from v_po_header_summary
 -- so a monthly job's 32-day window is not undone by a flat 30-day prune.
 \i migrations/20261205140000_silo_cron_prune_keeps_the_longest_window.sql
 
+-- 20261205150000: what an outside action may do is a ROW, not a branch -- the
+-- capability declares its authority, its target table and what counts as
+-- proof, so a second kind of write is data plus a registry entry. It also adds
+-- 'unknown' as a settled outcome of its own (a provider that created the
+-- record and lost the reply), the record of what was created outside SILO, and
+-- the one route out of unknown: a READ that finds SILO's own marker.
+\i migrations/20261205150000_silo_action_capability_contract.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

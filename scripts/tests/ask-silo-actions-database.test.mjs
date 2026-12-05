@@ -28,6 +28,10 @@
 //   M  (20261205060000) the address a connection sends from is readable by its
 //      own person through the view, writable only through its RPC, and not by
 //      somebody else, another workspace, anon, or a workspace off the pilot
+//   N  (20261205150000) capabilities are rows with a declared authority, an
+//      action whose outcome nobody knows cannot be approved again, only a
+//      genuine unknown can be recovered, and a tool default is not a place to
+//      keep a credential
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   ASK_SILO_ACTIONS_MUTATION=nogrant     the column grant is dropped (the real defect)
@@ -42,6 +46,11 @@
 //   ASK_SILO_ACTIONS_MUTATION=nogate      the pilot flag defaults ON, so an ordinary workspace could act
 //   ASK_SILO_ACTIONS_MUTATION=nosendergrant  the sending address has no column grant, so the view is permission denied
 //   ASK_SILO_ACTIONS_MUTATION=anysender      anyone may change which address somebody else's mailbox sends from
+//   ASK_SILO_ACTIONS_MUTATION=anyauthority      a capability whose authority nobody checks is waved through
+//   ASK_SILO_ACTIONS_MUTATION=unknownretry      an action whose outcome nobody knows can be approved again
+//   ASK_SILO_ACTIONS_MUTATION=recoveranything   a failed action can be "recovered" into a success
+//   ASK_SILO_ACTIONS_MUTATION=defaultcredential a token can be kept as a tool default, where the person can read it
+//   ASK_SILO_ACTIONS_MUTATION=anydefault        a default can be stored for a tool the workspace never allowed
 //
 // Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
 import assert from 'node:assert/strict';
@@ -50,7 +59,9 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
-const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender'];
+const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
+  'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
+  'secondopenwhileunknown'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -128,6 +139,18 @@ create function public.po_vendor_send_step(p_company uuid) returns text language
   $$ select 'Sent to Factory'::text $$;
 create function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
   returns boolean language sql stable as $$ select p_user = '${UA}'::uuid and p_company = '${A}'::uuid $$;
+-- The SILO task the second capability acts on (20261205150000). Only the
+-- columns its gate reads.
+create table public.launch_tasks (id uuid primary key, company_entity_id uuid not null,
+  task_title text, notes text, is_private boolean default false,
+  created_by uuid, assigned_to uuid, assigned_to_user_id uuid);
+insert into public.launch_tasks (id, company_entity_id, task_title, notes, created_by)
+  values ('dddddddd-0000-4000-8000-000000000001', '${A}', 'Pack samples', 'Pack them', '${UA}');
+insert into public.launch_tasks (id, company_entity_id, task_title, is_private, created_by)
+  values ('dddddddd-0000-4000-8000-000000000002', '${A}', 'Private one', true, '${UC}');
+insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
+  select ('dddddddd-0000-4000-8000-00000000000' || n)::uuid, '${A}', 'Spare ' || n, '${UA}'
+    from generate_series(3, 9) n;
 `);
 
 let sql = await readFile(new URL('../../supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql', import.meta.url), 'utf8');
@@ -205,11 +228,46 @@ switch (MUT) {
   end if;`, ''); break;
 }
 
+// 20261205150000: the capability contract, the stored 'unknown', the marker
+// record and the one route out of an unknown.
+let contractSql = await readFile(new URL('../../supabase/migrations/20261205150000_silo_action_capability_contract.sql', import.meta.url), 'utf8');
+const mutateContract = (from, to) => {
+  assert.ok(contractSql.includes(from), `mutation ${MUT}: pattern not found in 20261205150000`);
+  contractSql = contractSql.split(from).join(to);
+};
+switch (MUT) {
+  // The fail-closed rule in the shared approval path, removed: a capability
+  // whose authority this function does not know would be approved by anybody.
+  case 'anyauthority': mutateContract(`            when 'local_only' then true
+            else null
+          end;`, `            when 'local_only' then true
+            else true
+          end;`); break;
+  // The state that stops a lost reply becoming a duplicate, removed.
+  case 'unknownretry': mutateContract("  if v_row.status = 'unknown' then", '  if false then'); break;
+  // Recovery, unbounded: any action in any state could be turned into a done
+  // one with an id somebody supplied.
+  case 'recoveranything': mutateContract("  if v_action.status <> 'unknown' then", '  if false then'); break;
+  // A credential kept where the person can read it back.
+  case 'defaultcredential': mutateContract("  if lower(v_property) ~ '(token|secret|password|passwd|credential|apikey|api_key|private_key|authorization)' then", '  if false then'); break;
+  // A default stored under any name, for a tool nobody allowed.
+  case 'anydefault': mutateContract(`  if not (v_tool = any (coalesce(v_conn.tool_allowlist, array[]::text[]))
+          or v_tool = any (coalesce(v_conn.write_allowlist, array[]::text[]))) then`, '  if false then'); break;
+  // The backstop under "ask again": an unknown attempt stops counting as an
+  // open one, so a second proposal for the same thing becomes possible.
+  case 'secondopenwhileunknown':
+    mutateContract("  where status in ('proposed', 'approved', 'running', 'unknown') and target_id is not null;",
+      "  where status in ('proposed', 'approved', 'running') and target_id is not null;");
+    break;
+}
+
 // Applied twice, as a re-run of apply_all_post_merge.sql would.
 await db.exec(sql);
 await db.exec(sql);
 await db.exec(senderSql);
 await db.exec(senderSql);
+await db.exec(contractSql);
+await db.exec(contractSql);
 
 // Supabase's service_role holds every table privilege; PGlite's does not, so
 // it is given them here. The browser roles are deliberately NOT given
@@ -596,6 +654,289 @@ await test('M: the sender view is bounded like the connections view', async () =
   await as(UC, A);
   const colleague = await rows('select id from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
   assert.equal(colleague.length, 0, "and a colleague's own mailbox is not theirs to read");
+});
+
+// ---- N: the capability contract (20261205150000) -------------------------
+
+// Every capability an action can carry is a ROW, so a second kind of write is
+// data plus a registry entry rather than a branch in the shared path.
+await test('N: a capability is a row, and an action cannot name one that is not there', async () => {
+  await asSuper();
+  const caps = await rows('select capability, authority, proof_kind from public.silo_action_capabilities order by capability');
+  assert.deepEqual(caps.map(r => r.capability).sort(),
+    ['create_tracker_issue', 'file_invoice_as_payment_request', 'send_po_email']);
+  assert.equal(caps.find(r => r.capability === 'send_po_email').authority, 'po_status',
+    'the capability that shipped keeps the authority it shipped with');
+
+  await asService();
+  const refused = await fails(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, requested_by) values ($1, 'do_anything', 'x', $2)`, [A, UA]);
+  assert.ok(refused && /foreign key|violates/i.test(refused),
+    'an action may only name a capability SILO declared');
+});
+
+// The authority is looked up, not branched on -- and a capability whose
+// authority the function does not recognise is REFUSED. Fail closed, because
+// the alternative is a new row quietly granting itself to everybody.
+await test('N: the approval checks the authority the capability declares', async () => {
+  await as(UA, A);
+  const mine = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Create a task', 'launch_tasks', $2, $3) returning id`,
+  [A, 'dddddddd-0000-4000-8000-000000000001', UA]);
+  const ok = await one('select public.silo_action_approve($1) as out', [mine.id]);
+  assert.equal(ok.out.status, 'approved', 'the person who owns the task may approve it');
+
+  // A private task somebody else owns is not theirs to push out of SILO.
+  const priv = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Create the private one', 'launch_tasks', $2, $3) returning id`,
+  [A, 'dddddddd-0000-4000-8000-000000000002', UA]);
+  const denied = await fails('select public.silo_action_approve($1)', [priv.id]);
+  assert.ok(denied && /not_permitted/.test(denied), "a colleague's private task is not approvable");
+});
+
+await test('N: a capability whose authority nobody checks is refused, not waved through', async () => {
+  await asSuper();
+  // The CHECK keeps an unknown authority out of the table; this takes the
+  // CHECK off, because the point is that the FUNCTION fails closed on its own.
+  await db.exec(`alter table public.silo_action_capabilities drop constraint silo_action_capabilities_authority_check;
+    insert into public.silo_action_capabilities (capability, noun, authority, target_table, proof_kind)
+    values ('mystery_write', 'mystery', 'nobody_knows', 'launch_tasks', 'record')`);
+  await as(UA, A);
+  const row = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'mystery_write', 'Do the mystery', 'launch_tasks', $2, $3) returning id`,
+  [A, 'dddddddd-0000-4000-8000-000000000003', UA]);
+  const denied = await fails('select public.silo_action_approve($1)', [row.id]);
+  assert.ok(denied && /authority_unknown/.test(denied),
+    'an authority the approval path does not know must refuse, never default to yes');
+  await asSuper();
+  await db.exec(`delete from public.silo_action_requests where capability = 'mystery_write';
+    delete from public.silo_action_capabilities where capability = 'mystery_write';
+    alter table public.silo_action_capabilities add constraint silo_action_capabilities_authority_check
+      check (authority in ('po_status', 'task_edit', 'local_only'))`);
+});
+
+// The state the whole PR exists for: an attempt whose outcome nobody knows is
+// recorded as unknown, and approving it again is refused BY NAME.
+await test('N: an unknown outcome is a state, and it cannot be approved again', async () => {
+  await as(UA, A);
+  const action = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Create another task', 'launch_tasks', $2, $3) returning id`,
+  [A, 'dddddddd-0000-4000-8000-000000000004', UA]);
+  await db.query('select public.silo_action_approve($1)', [action.id]);
+
+  await asService();
+  const started = await one(`select public.silo_action_run_start($1, $2, null, 'create_issue', $3) as out`,
+    [A, action.id, `action:${action.id}`]);
+  const settled = await one(`select public.silo_action_run_settle($1, 'unknown', null, 'not confirmed either way') as out`,
+    [started.out.run_id]);
+  assert.equal(settled.out.action_status, 'unknown');
+
+  const row = await one('select status, settled_at, error from public.silo_action_requests where id = $1', [action.id]);
+  assert.equal(row.status, 'unknown', 'not failed: SILO does not know that nothing happened');
+  assert.ok(row.settled_at, 'an unknown has STOPPED, so it is settled');
+
+  await as(UA, A);
+  const denied = await fails('select public.silo_action_approve($1)', [action.id]);
+  assert.ok(denied && /outcome_unknown/.test(denied),
+    'the one thing that must not happen is a second attempt');
+  // And the state is still unknown afterwards -- a refused approval changes
+  // nothing.
+  await asSuper();
+  const after = await one('select status from public.silo_action_requests where id = $1', [action.id]);
+  assert.equal(after.status, 'unknown');
+
+  // Recovery: a read found the record, so the action is done and the link is
+  // on it, marked as recovered.
+  await asService();
+  const recovered = await one(`select public.silo_action_recover_unknown($1, 'SILO-ABCDEF123456',
+    'https://tracker.example/ISSUE-7', 'ISSUE-7', 'https://tracker.example/ISSUE-7') as out`, [action.id]);
+  assert.equal(recovered.out.status, 'done');
+  const ext = await one('select external_id, external_url, recovered, marker from public.silo_action_external_records where action_request_id = $1', [action.id]);
+  assert.equal(ext.external_url, 'https://tracker.example/ISSUE-7');
+  assert.equal(ext.recovered, true);
+  const run = await one('select outcome, evidence from public.silo_action_runs where action_request_id = $1', [action.id]);
+  assert.equal(run.outcome, 'ok');
+  assert.equal(run.evidence, 'https://tracker.example/ISSUE-7');
+
+  // Twice is not twice: the action is no longer unknown, so there is nothing
+  // to recover.
+  const again = await fails(`select public.silo_action_recover_unknown($1, 'SILO-ABCDEF123456', 'x', 'y', null)`, [action.id]);
+  assert.ok(again && /not_unknown/.test(again));
+});
+
+await test('N: recovery cannot turn a refusal or a failure into a success', async () => {
+  await as(UA, A);
+  const action = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'One that fails', 'launch_tasks', $2, $3) returning id`,
+  [A, 'dddddddd-0000-4000-8000-000000000005', UA]);
+  await db.query('select public.silo_action_approve($1)', [action.id]);
+  await asService();
+  const started = await one(`select public.silo_action_run_start($1, $2, null, 'create_issue', $3) as out`,
+    [A, action.id, `action:${action.id}`]);
+  await db.query(`select public.silo_action_run_settle($1, 'refused', null, 'the server said no')`, [started.out.run_id]);
+
+  const denied = await fails(`select public.silo_action_recover_unknown($1, 'SILO-ABCDEF123456', 'e', 'id', null)`, [action.id]);
+  assert.ok(denied && /not_unknown/.test(denied), 'a refusal is a fact, and recovery may not rewrite it');
+  const row = await one('select status from public.silo_action_requests where id = $1', [action.id]);
+  assert.equal(row.status, 'failed');
+});
+
+await test('N: a recovery with nothing to point at is refused', async () => {
+  await as(UA, A);
+  const action = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Nothing to point at', 'launch_tasks', $2, $3) returning id`,
+  [A, 'dddddddd-0000-4000-8000-000000000006', UA]);
+  await db.query('select public.silo_action_approve($1)', [action.id]);
+  await asService();
+  const started = await one(`select public.silo_action_run_start($1, $2, null, 'create_issue', $3) as out`,
+    [A, action.id, `action:${action.id}`]);
+  await db.query(`select public.silo_action_run_settle($1, 'unknown', null, 'lost')`, [started.out.run_id]);
+  const denied = await fails(`select public.silo_action_recover_unknown($1, 'SILO-ABCDEF123456', 'e', null, null)`, [action.id]);
+  assert.ok(denied && /nothing_to_record/.test(denied));
+});
+
+// Resolving an unknown is the runner's alone. A browser that could call it
+// could mark anything done.
+await test('N: only the runner can record or recover a record', async () => {
+  await asSuper();
+  for (const fn of ['public.silo_action_recover_unknown(uuid, text, text, text, text)',
+    'public.silo_action_record_external(uuid, text, text, text, boolean)']) {
+    for (const role of ['authenticated', 'anon']) {
+      const priv = await one('select has_function_privilege($1, $2, $3) as yes', [role, fn, 'execute']);
+      assert.equal(priv.yes, false, `${role} must not call ${fn}`);
+    }
+    const svc = await one('select has_function_privilege($1, $2, $3) as yes', ['service_role', fn, 'execute']);
+    assert.equal(svc.yes, true, `the runner must be able to call ${fn}`);
+  }
+  // And the record itself is readable by the workspace, not writable by it.
+  await as(UA, A);
+  const denied = await fails(`insert into public.silo_action_external_records
+    (company_entity_id, action_request_id, marker, external_id)
+    select $1, id, 'SILO-DEADBEEF1234', 'made-up' from public.silo_action_requests limit 1`, [A]);
+  assert.ok(denied && /permission denied/i.test(denied), 'a browser may not claim SILO created something');
+});
+
+// The generic home for a required argument SILO must not invent.
+await test('N: a tool default is kept per tool, and is not a credential store', async () => {
+  await as(UA, A);
+  const changed = await one(`select public.silo_mcp_connection_set_tool_default($1, 'send_message', 'teamId', 'TEAM-1') as yes`, [saved.id]);
+  assert.equal(changed.yes, true);
+  const mine = await one('select tool_defaults from public.silo_mcp_connection_defaults_v where id = $1', [saved.id]);
+  assert.deepEqual(mine.tool_defaults, { send_message: { teamId: 'TEAM-1' } });
+  // Setting the same value again changes nothing, and says so.
+  const twice = await one(`select public.silo_mcp_connection_set_tool_default($1, 'send_message', 'teamId', 'TEAM-1') as yes`, [saved.id]);
+  assert.equal(twice.yes, false);
+
+  // A credential does not live in a column the person can read back.
+  for (const property of ['api_key', 'authToken', 'client_secret', 'Authorization']) {
+    const denied = await fails(`select public.silo_mcp_connection_set_tool_default($1, 'send_message', $2, 'x')`, [saved.id, property]);
+    assert.ok(denied && /not_a_credential_store/.test(denied), `${property} must be refused`);
+  }
+  // A tool nobody allowed has no defaults to keep.
+  const unknownTool = await fails(`select public.silo_mcp_connection_set_tool_default($1, 'drop_everything', 'teamId', 'x')`, [saved.id]);
+  assert.ok(unknownTool && /tool_not_allowed/.test(unknownTool));
+  // Nor is it a place to put arbitrary text under an arbitrary name.
+  const badName = await fails(`select public.silo_mcp_connection_set_tool_default($1, 'send_message', 'team id; drop', 'x')`, [saved.id]);
+  assert.ok(badName && /property_invalid/.test(badName));
+
+  // Somebody else's connection, and another workspace, see and change nothing.
+  await as(UC, A);
+  const colleague = await fails(`select public.silo_mcp_connection_set_tool_default($1, 'send_message', 'teamId', 'THEIRS')`, [saved.id]);
+  assert.ok(colleague && /not_permitted/.test(colleague));
+  await as(UB, B);
+  const theirs = await rows('select id from public.silo_mcp_connection_defaults_v where id = $1', [saved.id]);
+  assert.equal(theirs.length, 0);
+  await asSuper();
+  const def = await one(`select pg_get_viewdef('public.silo_mcp_connection_defaults_v'::regclass) as def`);
+  assert.ok(!def.def.includes('auth_token'), 'the credential is not in it');
+});
+
+// A workspace nobody switched on cannot keep defaults either, even calling the
+// RPC directly -- the same rule as every other door in this feature.
+await test('N: the pilot gate guards the tool-default RPC too', async () => {
+  await as(UD, C);
+  const denied = await fails(`select public.silo_mcp_connection_set_tool_default($1, 'send_message', 'teamId', 'x')`, [saved.id]);
+  assert.ok(denied && /actions_disabled/.test(denied));
+});
+
+// The schema check itself, run rather than eyeballed. Two things are being
+// proved: that it answers ok once the migrations are applied, and that it
+// PARSES on a database without these objects -- a `'public.x'::regclass`
+// literal resolves at plan time, so a branch that never runs still aborts the
+// whole query (which is how three earlier checks turned a clean database red).
+await test('N: the verify_v2_schema check for the contract answers ok, and skips where absent', async () => {
+  const verify = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const marker = '-- The capability contract (20261205150000)';
+  assert.ok(verify.includes(marker), 'the check is in verify_v2_schema.sql');
+  // Not split on ';' -- a message in the CASE contains one.
+  const from = verify.slice(verify.indexOf(marker));
+  const sqlBlock = from.slice(0, from.indexOf('\n  end as status;') + '\n  end as status;'.length);
+  assert.ok(!/::regclass|::regprocedure/.test(sqlBlock),
+    'no plan-time regclass literal: it would abort the whole file on a database without these objects');
+
+  await asSuper();
+  const here = await one(sqlBlock);
+  assert.equal(here.status, 'ok', `the applied schema should pass its own check, got: ${here.status}`);
+
+  // The same statement on a database that has none of it: skip, not an error.
+  const bare = new PGlite();
+  await bare.exec(`create schema if not exists public;
+    create or replace function public.active_company_id() returns uuid language sql stable as $$ select null::uuid $$;`);
+  const away = await bare.query(sqlBlock);
+  assert.equal(away.rows[0].status, 'skip — Ask SILO actions not present');
+
+  // And the state production is really in between the merge and the apply:
+  // the feature is there, this migration is not. That must read MISSING, not
+  // abort -- an abort takes every other check in the file with it.
+  await bare.exec('create table public.silo_action_requests (id uuid primary key, capability text)');
+  const owed = await bare.query(sqlBlock);
+  assert.match(owed.rows[0].status, /^MISSING — run 20261205150000/);
+  await bare.close();
+});
+
+// Asking AGAIN is the other door into a duplicate. Replaying the approval is
+// refused by name; a person simply asking for the same thing while the first
+// attempt sits unknown would be handed a fresh proposal, and its Create button
+// would point at a record that may already exist. The runner answers such an
+// ask with the original attempt; this index is the backstop under that.
+await test('N: an unknown attempt blocks a second proposal for the same thing', async () => {
+  const TARGET = 'dddddddd-0000-4000-8000-000000000007';
+  await as(UA, A);
+  const first = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Create the one that goes quiet', 'launch_tasks', $2, $3) returning id`,
+  [A, TARGET, UA]);
+  await db.query('select public.silo_action_approve($1)', [first.id]);
+  await asService();
+  const started = await one(`select public.silo_action_run_start($1, $2, null, 'create_issue', $3) as out`,
+    [A, first.id, `action:${first.id}`]);
+  await db.query(`select public.silo_action_run_settle($1, 'unknown', null, 'lost')`, [started.out.run_id]);
+
+  await as(UA, A);
+  const refused = await fails(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Create it again', 'launch_tasks', $2, $3)`,
+  [A, TARGET, UA]);
+  assert.ok(refused && /one_open_per_target|duplicate key/i.test(refused),
+    'a second open proposal for a target whose outcome is unknown must not exist');
+
+  // A RESOLVED one does not block the next ask: once the record is recovered,
+  // asking again is a legitimate new action.
+  await asService();
+  await db.query(`select public.silo_action_recover_unknown($1, 'SILO-ABCDEF123456',
+    'https://tracker.example/ISSUE-9', 'ISSUE-9', 'https://tracker.example/ISSUE-9')`, [first.id]);
+  await as(UA, A);
+  const allowed = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'A genuinely new ask', 'launch_tasks', $2, $3) returning id`,
+  [A, TARGET, UA]);
+  assert.ok(allowed.id, 'a resolved attempt does not block the next one');
 });
 
 await db.close();

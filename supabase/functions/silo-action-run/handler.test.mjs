@@ -187,7 +187,10 @@ test('the approval is recorded as the CALLER, before the service role appears', 
   assert.ok(calls.indexOf(approve) < firstAdmin, 'the service role must not run before the approval');
 });
 
-test('a timeout is NOT a send and NOT a failure to retry: it says SILO cannot tell', async () => {
+test('a timeout before the session opened is NOT a send: nothing left SILO', async () => {
+  // This stub throws on EVERY request, so the failure lands in the connect
+  // phase: the tools/call was never sent. That is the one case where a
+  // timeout is certain, and it keeps its own name in the record.
   const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
   const { handle, calls } = handler({ fetchImpl: fetchStub({ throws: abort }) });
   const res = await handle(request({ action_id: ACTION }));

@@ -5613,3 +5613,135 @@ for the active company — Test Company today. Verified by the `MCP directory`
 check in `verify_v2_schema.sql` and by
 `supabase/functions/mcp-oauth-start/mcp-oauth.test.mjs` (25 checks, each
 mutation-proved).
+
+
+## 20261205150000 — what an outside action may do becomes a row
+
+PR 1 of Blake's locked plan: prove a SECOND kind of outside write through the
+same approval and execution path, without app-specific workflow code. Before
+this, four things in that path knew it was an email to a factory: an
+`if capability = 'send_po_email'` branch chose the authority check in
+`silo_action_approve`, a per-capability claim/mark pair settled the record in
+SILO, the draft builder was PO-shaped, and the proof reader wanted send
+wording. The contract replaces the first of those and the registry in
+`supabase/functions/silo-action-run/action-registry.mjs` the rest.
+
+**`silo_action_capabilities`** is the contract, one row per capability:
+`authority` (which gate judges it), `target_table`, `proof_kind`
+(`send` / `record` / `none`) and `needs_connection`. The `capability` CHECK on
+`silo_action_requests` becomes a foreign key to it — which is what that CHECK's
+own comment said it should become once a second capability existed — so a
+capability nothing declares cannot be requested at all.
+
+**The authority is a VALUE, not a function name.** A function name in a table
+would mean dynamic SQL inside `silo_action_approve`, the single door every
+outside action passes through. So the function reads the declared value through
+a fixed `CASE` and **fails closed** (`authority_unknown`) on anything it does
+not recognise: a new row can never grant itself to everybody, and
+`verify_v2_schema.sql` fails `CRITICAL` if the table's allowed authorities
+drift from the three the function checks.
+
+**`unknown` is a settled outcome of its own**, on both the run and the action,
+and that is the point of the whole PR. A provider that created the record and
+then lost the reply has not failed: "definitely did not happen" and "nobody
+knows" lead to opposite next steps, and a row that cannot tell them apart is
+eventually used to do the thing twice. So the runner classifies
+`certain = kind = 'refused' or phase = 'connect'` — a connect-phase failure
+means the `tools/call` never left SILO — and anything after the call went out
+settles `unknown`. Approving an unknown action again is refused BY NAME
+(`outcome_unknown`), before any claim and before any call.
+
+**The way out of unknown is a READ, never a retry.** SILO writes a marker of
+its own (`SILO ref SILO-…`) into the write's own text, so the record it may
+have created is findable: `silo_action_recover_unknown()` takes the marker and
+the real link a read found, records it in **`silo_action_external_records`**
+(`recovered = true`) and settles the action `done`. It refuses any action that
+is not `unknown`, refuses a recovery with nothing to point at, and is
+service_role only — a browser that could call it could mark anything done.
+
+**`silo_mcp_connections.tool_defaults`** is the generic home for a required
+argument SILO cannot derive and must not invent (a tracker's `teamId`): asked
+once in the chat, quoting the server's own property name, kept per tool.
+`silo_mcp_connection_set_tool_default()` refuses a property whose name reads
+like a credential, a tool the connection was never allowed, somebody else's
+connection, a shared connection for a non-admin and a workspace off the pilot
+flag. It is readable by its owner through `silo_mcp_connection_defaults_v`,
+and that is exactly why a sign-in may not go in it.
+
+Rollout is unchanged: everything is behind `silo_actions_enabled()`, Test
+Company only. Proved by `scripts/tests/ask-silo-actions-database.test.mjs`
+(28 checks on real PostgreSQL, seventeen named mutations each failing the
+suite) and the function suites beside the runner.
+
+### Review round 1 (Blake, on PR #1548)
+
+Three things the first draft got wrong, all about the same risk from different
+sides.
+
+**Asking again is a second door into a duplicate.** Replaying the APPROVAL was
+refused by name, but a person — or Ask SILO's own matcher — simply asking for
+the same task again while the first attempt sat `unknown` would have been handed
+a fresh proposal, with a Create button for a record that may already exist. The
+`one_open_per_target` index counted only `proposed`/`approved`/`running`, so the
+database did not see it as a duplicate either. Both halves are fixed: the index
+counts `unknown` as open, and both draft paths now answer such an ask with the
+ORIGINAL attempt, its marker, whatever link a recovery already found, and the
+offer to go and look — never a new card, and never a call to the provider.
+
+**The marker has to be on the SAME record as the id.** `pickRecordProof` took
+the id from one node of the answer and accepted the marker anywhere in the
+payload, so a server that listed the record it matched alongside a mention of
+SILO's reference would have handed the person a link to somebody else's record
+and settled the action done. Each object is now scored on its own — an id or
+link from its own keys, the marker inside its own subtree — the most specific
+match wins, and a marker present in the answer but absent from the record the
+answer identifies settles `unknown` rather than done. Prose-only answers are
+unchanged: there is no structure to attribute, and the receipt is one record's.
+
+**A confirmed create SILO could not record is not fully recorded.** The write to
+`silo_action_external_records` ignored its own error. The run still settles `ok`
+— the create happened, and pretending otherwise would invite a second one — but
+the reply now carries `recorded: false` and tells the person to keep the link,
+because nothing in SILO is holding it.
+
+In the page, the card says what the action DOES: an issue is created, not
+"filed" and not "sent". An unknown reads "Outcome unknown." and offers **Find
+existing**, which is a read; what it finds becomes a clickable link to the
+record, and only `http(s)` is ever rendered as one. That state survives a
+reload, because the restored-card path reads the status and the external link
+rather than calling every `done` action "Sent."
+### Review cycle 1 (automation, on PR #1548)
+
+**P1: a record's own words are not a verdict.** `pickRecordProof` searched the
+whole serialised success payload for `error`, `failed`, `invalid` and the like
+before looking for the id, the link or the marker. That is text a record
+legitimately contains: a tracker that successfully creates an issue called "Fix
+login error" and echoes its own title would have been read as a CERTAIN
+failure, the action settled `failed` — and a `failed` action is not an open one,
+so the next ask for that task could create a second issue. Exactly the duplicate
+this PR exists to prevent, arrived at from the opposite direction.
+
+A denial is now a FIELD: `isError`, an `error`/`errors`/`userErrors` value with
+something in it, `success`/`ok`/`created` explicitly `false`, or a
+`status`/`state`/`outcome` that reads as failed. A server has to say so where
+saying so is what the field is for. Prose is still read, but only for a phrase
+about the operation not happening ("could not create", "not created",
+"validation failed", "dry run"), and only where no record carrying SILO's
+marker was found — a confirmed record beats a turn of phrase anywhere in the
+answer. Anything else unreadable stays `unknown`, which is the state that
+cannot become a second create.
+### Review cycle 2 (automation, on PR #1548)
+
+**P1: the same mistake, one step further out.** The prose rule still ran
+against the SERIALISED structured result on the missing-marker path, so a
+record named without SILO's marker whose own title read "Validation failed in
+auth flow" was still a certain failure — and `failed` is not an open state, so
+the next ask could create a duplicate.
+
+The rule now has two halves, and both must hold for a certain refusal: the
+answer must NAME no record at all (no id or link in any returned object, and
+none in the text), and the denial phrase must be in the TEXT — a server with
+fields to say so says so in them, and a free-text `message` is not one of them.
+An answer that names a record can never make non-creation certain, because the
+words belong to the record and not to the operation. Everything else is
+`unknown`, which is the one state that cannot become a second create.

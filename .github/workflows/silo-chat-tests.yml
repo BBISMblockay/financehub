@@ -50,6 +50,7 @@ on:
       - 'scripts/tests/ask-silo-actions.test.mjs'
       - 'scripts/tests/ask-silo-actions-database.test.mjs'
       - 'supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql'
+      - 'supabase/migrations/20261205150000_silo_action_capability_contract.sql'
       # Click-to-connect (20261205073000): the directory the person picks a
       # server out of, the two halves of the sign-in, the client document that
       # is SILO's own client_id, and the module on the Ask SILO page.
@@ -241,7 +242,7 @@ jobs:
       - name: The migration's guards, removed, must break it
         run: |
           set -u
-          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender; do
+          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

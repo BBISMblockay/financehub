@@ -30,17 +30,44 @@ const NEEDS_JUDGMENT = /\b(draft|compose|write|rewrite|edit|change|cancel|unsend
 // "PO 341", "po-341", "PO#341", "TEST-PILOT-001" after the word PO.
 const PO_REF = /\bpo\s*[-#:]?\s*([a-z0-9][a-z0-9._-]{0,40})\b/gi;
 
+// A SILO task pushed into a connected tracker, said as a person says it. The
+// destination is REQUIRED and named: "create task PACK-12 in Linear". Without
+// it this would collide with opening a task inside SILO, which is a different
+// thing the chat already does -- and the destination is what makes the match
+// checkable, because the runner refuses a label no connection answers to and
+// the route then falls through to the ordinary answer.
+const TASK_PUSH = /^(?:create|add|open|raise|file|make|push)\s+(?:a\s+)?task\s+(.{2,80}?)\s+(?:in|on|to|into)\s+([a-z0-9][a-z0-9 .&_-]{1,40})$/i;
+
 export function matchActionIntent(message) {
   const text = String(message || '').trim();
   if (!text || text.length > 160) return null;
   // More than one sentence is more than one instruction as often as not.
   if ((text.match(/[.!?]\s+\S/g) || []).length > 0) return null;
-  if (!SEND_VERB.test(text)) return null;
   if (NEEDS_JUDGMENT.test(text)) return null;
   // An address in the message is a person choosing a recipient, which is a
   // judgment about who may receive a document. That goes to the full answer,
   // where the recipient rail explains itself.
   if (text.includes('@')) return null;
+
+  const task = matchTaskPush(text);
+  if (task) return task;
+  return matchPoSend(text);
+}
+
+function matchTaskPush(text) {
+  const hit = TASK_PUSH.exec(text.replace(/[.!?]+$/, ''));
+  if (!hit) return null;
+  const target = String(hit[1] || '').trim().replace(/^["'“‘]|["'”’]$/g, '').trim();
+  const connection = String(hit[2] || '').trim();
+  if (!target || !connection) return null;
+  // Two things named is two instructions. A comma or an "or" in the title is
+  // the commonest way that happens.
+  if (/[,;]| or /i.test(target)) return null;
+  return { capability: 'create_tracker_issue', target, connection };
+}
+
+function matchPoSend(text) {
+  if (!SEND_VERB.test(text)) return null;
 
   const refs = [];
   for (const hit of text.matchAll(PO_REF)) {

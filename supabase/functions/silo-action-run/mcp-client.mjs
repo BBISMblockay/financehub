@@ -283,6 +283,226 @@ export function proofFromText(text) {
   return { ok: true, messageId: id.slice(0, 500), affirmed: 'the text says it sent, and carries an id' };
 }
 
+// ---- Proof that a RECORD now exists -------------------------------------
+//
+// The same job as pickSendProof, for a capability that creates something
+// rather than sending something, and it is a DIFFERENT question: no tracker
+// says "sent successfully", and the thing a person wants back is the link.
+//
+// What counts: an identifier, or a URL, for the record -- under a result that
+// does not say the write did not happen. A denial still disqualifies, for the
+// same reason it does for a send: a server that answers "validation failed,
+// here is the id of the thing you tried to attach it to" must not be read as
+// proof. And where SILO put a marker into the write, the marker must come back
+// in the result, or the id SILO is about to store may belong to another record
+// entirely.
+const RECORD_URL_KEYS = ['url', 'html_url', 'htmlUrl', 'web_url', 'webUrl', 'link', 'permalink', 'uri', 'browse_url'];
+
+// A DENIAL IS A FIELD, NOT A WORD. This used to search the whole serialised
+// payload for "error", "failed", "invalid" and the like -- which is text a
+// record legitimately contains: a tracker that successfully creates an issue
+// called "Fix login error" and echoes its own title would have been read as a
+// certain failure, the action settled as failed, and a later ask free to
+// create a second one (found in review, PR #1548). So a server now has to SAY
+// so, in a field meant for saying so.
+const FAILED_STATUS = /^(?:fail(?:ed|ure)?|error(?:ed)?|rejected|refused|denied|invalid|cancell?ed|not_created|notcreated)$/i;
+const DENIAL_KEYS = new Set(['iserror', 'error', 'errors', 'errormessage', 'error_message', 'errorcode', 'error_code', 'userErrors'.toLowerCase()]);
+const NEGATED_KEYS = new Set(['success', 'ok', 'created', 'succeeded', 'iscreated', 'is_created']);
+const STATUS_KEYS = new Set(['status', 'state', 'outcome', 'result_status', 'resultstatus']);
+
+function explicitDenial(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 4) return null;
+  if (Array.isArray(node)) {
+    for (const value of node) {
+      const found = explicitDenial(value, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const [key, value] of Object.entries(node)) {
+    const name = key.toLowerCase();
+    if (DENIAL_KEYS.has(name)) {
+      if (value === true) return `${key}: true`;
+      if (typeof value === 'string' && value.trim()) return `${key}: ${value.trim().slice(0, 120)}`;
+      if (Array.isArray(value) && value.length) return `${key} (${value.length})`;
+      if (value && typeof value === 'object' && Object.keys(value).length) {
+        const message = typeof value.message === 'string' ? value.message : null;
+        return message ? `${key}: ${message.slice(0, 120)}` : key;
+      }
+    }
+    if (NEGATED_KEYS.has(name) && value === false) return `${key}: false`;
+    if (STATUS_KEYS.has(name) && typeof value === 'string' && FAILED_STATUS.test(value.trim())) {
+      return `${key}: ${value.trim()}`;
+    }
+  }
+  for (const value of Object.values(node)) {
+    if (value && typeof value === 'object') {
+      const found = explicitDenial(value, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+// In PROSE there are no fields, so the only safe reading is a phrase about the
+// operation not happening -- "could not create", "not created", "validation
+// failed". A bare word is deliberately not here, and this is consulted ONLY
+// when no record carrying SILO's marker was found: a confirmed record beats a
+// turn of phrase anywhere in the answer.
+const TEXT_DENIES_RECORD = new RegExp([
+  String.raw`\b(?:could\s+not|couldn'?t|cannot|can'?t|unable\s+to|failed\s+to|did\s+not|didn'?t|was\s+not|were\s+not)\s+(?:\w+\s+){0,2}(?:creat\w*|add\w*|open\w*|filed?|record\w*|sav\w*|insert\w*)`,
+  String.raw`\bnot\s+created\b`,
+  String.raw`\bnothing\s+was\s+created\b`,
+  String.raw`\bvalidation\s+(?:failed|error)\b`,
+  String.raw`\bdry[\s-]*run\b`,
+  String.raw`\bsimulated\b`,
+].join('|'), 'i');
+const URL_IN_TEXT = /https?:\/\/[^\s<>"')]+/;
+
+export function pickRecordProof({ text, structured } = {}, { marker = null } = {}) {
+  const body = String(text || '');
+  const blob = structured ? JSON.stringify(structured) : '';
+
+  // CERTAIN, and only from a field meant to carry it: the server itself said
+  // the write did not happen. The caller needs that difference, because an
+  // unknown must not be retried and this may be.
+  const stated = explicitDenial(structured);
+  if (stated) {
+    return { ok: false, certain: true, reason: `the server's answer says ${stated}, so SILO did not record it as created` };
+  }
+
+  // THE SAME RECORD, not merely the same answer. A server may list several
+  // records -- the one it created plus ones it matched, or a parent and its
+  // children -- and taking the id off one while the marker sits on another
+  // would hand the person a link to somebody else's record and settle this as
+  // done. So each object is scored on its own: an id or a link from its own
+  // keys, and the marker inside ITS subtree.
+  const candidates = [];
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 4) return;
+    if (!Array.isArray(node)) {
+      let nodeUrl = null;
+      let nodeId = null;
+      for (const key of RECORD_URL_KEYS) {
+        const value = node[key];
+        if (!nodeUrl && typeof value === 'string' && /^https?:\/\//i.test(value.trim())) nodeUrl = value.trim();
+      }
+      for (const key of ['id', 'identifier', 'key', 'number', 'record_id', 'recordId', 'issue_id', 'issueId']) {
+        const value = node[key];
+        if (nodeId) break;
+        if (typeof value === 'string' && value.trim()) nodeId = value.trim();
+        else if (typeof value === 'number' && Number.isFinite(value)) nodeId = String(value);
+      }
+      if (nodeId || nodeUrl) {
+        let carriesMarker = !marker;
+        if (marker) {
+          try {
+            carriesMarker = JSON.stringify(node).includes(marker);
+          } catch {
+            carriesMarker = false;   // circular: cannot prove it, so it does not count
+          }
+        }
+        candidates.push({ depth, id: nodeId, url: nodeUrl, carriesMarker });
+      }
+    }
+    for (const value of Array.isArray(node) ? node : Object.values(node)) {
+      if (value && typeof value === 'object') walk(value, depth + 1);
+    }
+  };
+  walk(structured, 0);
+
+  const urlInText = body.match(URL_IN_TEXT);
+  const idFromText = idInText(body);
+  // Does this answer NAME a record at all? If it does, nothing in its prose
+  // can make non-creation certain: the words belong to the record, not to the
+  // operation. "Validation failed in auth flow" is a perfectly good issue
+  // title, and reading it as a refusal settles the action FAILED -- which is
+  // not an open state, so the next ask would create a duplicate (cycle 2).
+  const namesRecord = candidates.length > 0 || Boolean(urlInText) || Boolean(idFromText);
+
+  // A phrase about the operation not happening. Read from the TEXT only --
+  // structured fields say so in fields, which is what explicitDenial is for --
+  // and only where this answer names no record at all.
+  const proseDenial = () => {
+    if (namesRecord) return null;
+    const phrase = TEXT_DENIES_RECORD.exec(body);
+    return phrase
+      ? { ok: false, certain: true, reason: `the server's answer says "${phrase[0]}", so SILO did not record it as created` }
+      : null;
+  };
+
+  // A marker SILO wrote into the record is the one thing that ties the id in
+  // this answer to the write SILO just made. Where there is one, it is
+  // required: without it this could be any record the server felt like
+  // mentioning.
+  const markerInText = Boolean(marker) && body.includes(marker);
+  const markerInBlob = Boolean(marker) && blob.includes(marker);
+  if (marker && !markerInText && !markerInBlob) {
+    return proseDenial()
+      || { ok: false, reason: 'the answer does not carry the reference SILO put into that record, so SILO cannot tell which record it describes' };
+  }
+
+  let id = null;
+  let url = null;
+
+  // The most specific record that carries the marker: deepest wins, because a
+  // shallow node's subtree contains every record in the answer.
+  const matching = candidates.filter(c => c.carriesMarker).sort((a, b) => b.depth - a.depth)[0] || null;
+  if (matching) {
+    id = matching.id;
+    url = matching.url;
+    // A record that gave only one of the two can still borrow the other from
+    // ITS OWN subtree, which is where a nested `{id, url}` pair lives.
+    if (!url || !id) {
+      for (const other of candidates) {
+        if (!other.carriesMarker || other.depth < matching.depth) continue;
+        if (!url && other.url) url = other.url;
+        if (!id && other.id) id = other.id;
+      }
+    }
+  } else if (marker && candidates.length) {
+    // The marker is in the answer but not on any record the answer identifies.
+    // That is not proof of this write: it is unknown, and the caller must look
+    // rather than create a second one.
+    return {
+      ok: false,
+      reason: `the answer names a record but the reference ${marker} is not on it, so SILO cannot tell that this is the record it asked for`,
+    };
+  } else if (!marker) {
+    const first = candidates.sort((a, b) => b.depth - a.depth)[0] || null;
+    if (first) {
+      id = first.id;
+      url = first.url;
+    }
+  }
+
+  // Prose only: there is no structure to attribute, so the marker and the id
+  // being in the same answer is all there is -- and the answer is one record's
+  // receipt. A structured payload was handled above and never falls here.
+  if (!id && !url && (!structured || !candidates.length)) {
+    if (marker && !markerInText) {
+      return { ok: false, reason: `the answer names no record carrying the reference ${marker}` };
+    }
+    if (urlInText) url = urlInText[0];
+    if (!id) id = idFromText;
+  }
+
+  if (!id && !url) {
+    // Nothing to point at, so a phrase about the operation not happening is
+    // worth reading: there is nothing else it could be describing.
+    return proseDenial()
+      || { ok: false, reason: 'the server did not say what it created or where to find it' };
+  }
+  return {
+    ok: true,
+    externalId: id ? id.slice(0, 200) : null,
+    externalUrl: url ? url.slice(0, 1000) : null,
+    // What goes in the run row: the link where there is one, because that is
+    // what a person actually opens.
+    evidence: (url || id).slice(0, 500),
+  };
+}
+
 // An id out of prose: a JSON object embedded in the line first (that is what
 // the provider itself wrote), then a bare message id, then a UUID.
 function idInText(body) {
