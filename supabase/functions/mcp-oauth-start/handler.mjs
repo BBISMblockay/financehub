@@ -15,6 +15,7 @@
 // the client document it publishes, or registers itself on the spot.
 
 import {
+  CALLBACK_URL,
   ConnectError,
   assertSafeUrl,
   authorizeUrl,
@@ -280,21 +281,39 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
   }
 
   // Signing in again to a connection whose client id SILO registered: reuse
-  // it, but only while the issuer is the same one that produced it. A vendor
-  // that moves its authorization server gets a fresh registration, per the
-  // spec's authorization-server binding rule.
+  // it, but only while BOTH the issuer and the redirect are the ones that
+  // produced it.
+  //
+  // The issuer, because a vendor that moves its authorization server gets a
+  // fresh registration, per the spec's authorization-server binding rule.
+  //
+  // The redirect, because a dynamically registered client is registered WITH
+  // one, and SILO's moved: #1542 put it on get-silo.com, since four vendors
+  // refuse a redirect that is not on the client id's host. Reusing a client
+  // registered against the old redirect presents one the authorization server
+  // never accepted, and it rejects the request before the person reaches a
+  // login -- so the connection could not be signed in to again at all. A null
+  // oauth_redirect_uri is a registration from before that column existed, and
+  // is therefore NOT the current redirect. Found in review of #1543.
   if (!storedClientId && connectionId) {
     const { data: stored } = await admin
       .from('silo_mcp_connections')
-      .select('oauth_issuer,oauth_client_id,oauth_client_secret,registration_route')
+      .select('oauth_issuer,oauth_client_id,oauth_client_secret,registration_route,oauth_redirect_uri')
       .eq('id', connectionId)
       .maybeSingle();
     if (stored?.oauth_client_id && stored.oauth_issuer === metadata.issuer
+        && stored.oauth_redirect_uri === CALLBACK_URL
         && (stored.registration_route === 'dcr' || stored.registration_route === 'own_client')) {
       storedClientId = stored.oauth_client_id;
       storedClientSecret = stored.oauth_client_secret;
     }
   }
+
+  // The scope is settled before the client, because resolving the client asks
+  // the vendor whether it will accept SILO's document and must ask with the
+  // same scope the person's own sign-in will carry: a server may accept the
+  // request bare and refuse it scoped.
+  const scope = scopeFor(metadata);
 
   const client = await resolveClient({
     fetchImpl,
@@ -302,6 +321,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     ownClientId: storedClientId,
     ownClientSecret: storedClientSecret,
     label,
+    scope,
   });
 
   return {
@@ -314,7 +334,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     connectionId,
     metadata,
     client,
-    scope: scopeFor(metadata),
+    scope,
   };
 }
 

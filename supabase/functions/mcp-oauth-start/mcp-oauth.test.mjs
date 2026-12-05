@@ -47,7 +47,11 @@ function fakeFetch(routes) {
   const calls = [];
   const impl = async (url, init) => {
     calls.push({ url: String(url), init });
-    const hit = routes[String(url)];
+    // An exact URL first, then a route the URL STARTS WITH: the authorize
+    // probe carries a query string, and a route is still a route with one.
+    const asked = String(url);
+    const hit = routes[asked]
+      ?? routes[Object.keys(routes).find((key) => asked.startsWith(`${key}?`)) ?? ''];
     if (!hit) return { ok: false, status: 404, text: async () => 'not found' };
     if (typeof hit === 'function') return hit(init);
     return { ok: true, status: 200, text: async () => JSON.stringify(hit) };
@@ -112,8 +116,27 @@ test('a server that advertises no OAuth discovers as nothing, not as a guess', a
 
 // ---- which rung SILO stands on ---------------------------------------------
 
+/** A fetch whose only route is the authorize endpoint, answering however a
+ *  test wants. Everything else 404s, which is what fakeFetch does to an
+ *  unrouted URL -- so a registration that should not have happened shows up
+ *  as a failure rather than passing quietly. */
+function authorizeAnswering(status, body = '') {
+  return fakeFetch({
+    'https://auth.example.com/authorize': () => ({ ok: status < 400, status, text: async () => body }),
+  });
+}
+
+/** Metadata for a vendor that accepts SILO's document, for the many tests
+ *  whose subject is something else entirely. */
+const CIMD_META = { ...META, supportsCimd: true };
+
+/** The probe asks the authorize endpoint, so its URL carries the query. */
+function probeCall(fetchImpl) {
+  return fetchImpl.calls.find((c) => c.url.startsWith('https://auth.example.com/authorize'));
+}
+
 test('a server that accepts client documents gets SILO own identity, with no registration', async () => {
-  const fetchImpl = fakeFetch({});
+  const fetchImpl = authorizeAnswering(302);
   const client = await resolveClient({
     fetchImpl,
     metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
@@ -122,7 +145,131 @@ test('a server that accepts client documents gets SILO own identity, with no reg
   assert.equal(client.route, 'cimd');
   assert.equal(client.clientId, CLIENT_DOCUMENT_URL);
   assert.equal(client.clientSecret, null);
-  // The whole point: nothing was registered anywhere.
+  // The whole point: nothing was REGISTERED anywhere. The one call made is
+  // the question asked of the authorize endpoint, below.
+  assert.equal(fetchImpl.calls.length, 1);
+  assert.ok(probeCall(fetchImpl));
+});
+
+// ---- a rung the vendor advertises is not a rung it honours ------------------
+//
+// Canva, measured 2026-12-05, advertises the client document, refuses its
+// redirect, and accepts the SAME redirect for a registration. Taking the
+// advertised rung on faith sent the person to a refusal SILO never saw,
+// because it happens in their browser.
+
+test('a client document the vendor REFUSES steps down to registration instead', async () => {
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/authorize': () => ({ ok: false, status: 400, text: async () => 'Invalid redirect URI.' }),
+    'https://auth.example.com/register': () => ({
+      ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'registered-instead' }),
+    }),
+  });
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+    label: 'Canva',
+  });
+  assert.equal(client.route, 'dcr');
+  assert.equal(client.clientId, 'registered-instead');
+});
+
+test('a refused client document with nowhere to step down to asks for their own client id', async () => {
+  await assert.rejects(
+    () => resolveClient({
+      fetchImpl: authorizeAnswering(400, 'Invalid redirect URI.'),
+      metadata: { ...META, supportsCimd: true },
+      label: 'Example',
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_own_client');
+      return true;
+    },
+  );
+});
+
+test('the probe asks with the scope the person own sign-in will carry', async () => {
+  const fetchImpl = authorizeAnswering(302);
+  await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true },
+    label: 'Example',
+    scope: 'read send',
+  });
+  const asked = new URL(probeCall(fetchImpl).url);
+  assert.equal(asked.searchParams.get('scope'), 'read send');
+  assert.equal(asked.searchParams.get('client_id'), CLIENT_DOCUMENT_URL);
+  assert.equal(asked.searchParams.get('redirect_uri'), CALLBACK_URL);
+});
+
+test('the probe follows no redirect, so the login behind it is never fetched', async () => {
+  const fetchImpl = authorizeAnswering(302);
+  await resolveClient({ fetchImpl, metadata: { ...META, supportsCimd: true }, label: 'Example' });
+  assert.equal(probeCall(fetchImpl).init.redirect, 'manual');
+  assert.equal(probeCall(fetchImpl).init.method, 'GET');
+});
+
+test('the probe state and verifier are throwaway: a leaked probe exchanges for nothing', async () => {
+  const fetchImpl = authorizeAnswering(302);
+  await resolveClient({ fetchImpl, metadata: { ...META, supportsCimd: true }, label: 'Example' });
+  const first = new URL(probeCall(fetchImpl).url);
+  const second = authorizeAnswering(302);
+  await resolveClient({ fetchImpl: second, metadata: { ...META, supportsCimd: true }, label: 'Example' });
+  const next = new URL(probeCall(second).url);
+  assert.notEqual(first.searchParams.get('state'), next.searchParams.get('state'));
+  assert.notEqual(first.searchParams.get('code_challenge'), next.searchParams.get('code_challenge'));
+});
+
+// A BAD MINUTE IS NOT A REFUSAL -- the same asymmetry as a refresh. Stepping
+// down on a timeout would register a client nobody needed and pin the
+// connection to the deprecated rung for its whole life.
+
+test('a vendor that times out keeps the advertised rung rather than registering', async () => {
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/authorize': () => { throw new Error('socket hang up'); },
+    'https://auth.example.com/register': () => ({
+      ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'should-not-happen' }),
+    }),
+  });
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+    label: 'Example',
+  });
+  assert.equal(client.route, 'cimd');
+  assert.equal(client.clientId, CLIENT_DOCUMENT_URL);
+});
+
+test('a vendor answering 500 keeps the advertised rung', async () => {
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/authorize': () => ({ ok: false, status: 503, text: async () => 'maintenance' }),
+    'https://auth.example.com/register': () => ({
+      ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'should-not-happen' }),
+    }),
+  });
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+    label: 'Example',
+  });
+  assert.equal(client.route, 'cimd');
+});
+
+test('a vendor answering 200 to the probe keeps the advertised rung', async () => {
+  const fetchImpl = authorizeAnswering(200, '<html>sign in</html>');
+  const client = await resolveClient({ fetchImpl, metadata: { ...META, supportsCimd: true }, label: 'Example' });
+  assert.equal(client.route, 'cimd');
+});
+
+test('a client id the customer supplied is never probed at all', async () => {
+  const fetchImpl = authorizeAnswering(400, 'Invalid redirect URI.');
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true },
+    ownClientId: 'theirs',
+    label: 'Example',
+  });
+  assert.equal(client.route, 'own_client');
   assert.equal(fetchImpl.calls.length, 0);
 });
 
@@ -261,7 +408,98 @@ const DISCOVERY = {
     token_endpoint: 'https://auth.example.com/token',
     client_id_metadata_document_supported: true,
   },
+  // The vendor accepts SILO's document. Answered here because resolving the
+  // client ASKS before anyone is sent: a vendor that advertises the document
+  // and refuses its redirect is a measured case, not a hypothetical.
+  'https://auth.example.com/authorize': () => ({ ok: true, status: 302, text: async () => '' }),
 };
+
+// ── reusing a registered client, and when NOT to ──────────────────────────
+//
+// Found in review of #1543. Signing in again reuses the client id SILO
+// registered for that connection, which is right -- re-registering at every
+// sign-in piles up clients at the vendor. But a dynamically registered client
+// is registered WITH A REDIRECT, and SILO's moved in #1542. Reusing one
+// registered against the old redirect presents a redirect the authorization
+// server never accepted, so it rejects the request BEFORE the person reaches
+// a login, and the connection cannot be signed in to again at all.
+
+const DCR_DISCOVERY = {
+  ...DISCOVERY,
+  'https://auth.example.com/.well-known/oauth-authorization-server': {
+    issuer: 'https://auth.example.com',
+    authorization_endpoint: 'https://auth.example.com/authorize',
+    token_endpoint: 'https://auth.example.com/token',
+    registration_endpoint: 'https://auth.example.com/register',
+  },
+};
+
+const registerRoute = () => ({
+  ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'freshly-registered' }),
+});
+
+const reconnecting = (extra) => ({
+  id: 'conn-1', company_entity_id: 'co-1', label: 'Example', server_url: SERVER,
+  catalog_slug: 'example', owner_user_id: 'user-1', is_shared: false, auth_kind: 'oauth',
+  oauth_issuer: 'https://auth.example.com', oauth_client_id: 'registered-before',
+  oauth_client_secret: null, registration_route: 'dcr', ...extra,
+});
+
+test('a client registered with the redirect SILO still asks for is reused', async () => {
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: CALLBACK_URL }) }),
+    admin: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: CALLBACK_URL }) }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'registered-before');
+  assert.ok(!fetchImpl.calls.some((c) => c.url.endsWith('/register')), 'nothing should be registered again');
+});
+
+test('a client registered with an OLDER redirect is registered again, not reused', async () => {
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const older = reconnecting({ oauth_redirect_uri: 'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback' });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: older }),
+    admin: fakeCaller({ connection: older }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'freshly-registered');
+  assert.equal(plan.client.route, 'dcr');
+  const sent = JSON.parse(fetchImpl.calls.find((c) => c.url.endsWith('/register')).init.body);
+  assert.deepEqual(sent.redirect_uris, [CALLBACK_URL], 'and registered with the redirect SILO asks for now');
+});
+
+test('a client registered before the redirect was recorded is registered again', async () => {
+  // A null oauth_redirect_uri is a registration from before that column
+  // existed. It is NOT the current redirect, and must not be assumed to be.
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: null }) }),
+    admin: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: null }) }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'freshly-registered');
+});
+
+test('a client registered at an issuer the vendor has since moved from is registered again', async () => {
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const moved = reconnecting({ oauth_redirect_uri: CALLBACK_URL, oauth_issuer: 'https://old-auth.example.com' });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: moved }),
+    admin: fakeCaller({ connection: moved }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'freshly-registered');
+});
 
 test('the server address comes from the catalog, never from the caller', async () => {
   const plan = await planSignIn({

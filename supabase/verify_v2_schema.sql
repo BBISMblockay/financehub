@@ -13033,6 +13033,36 @@ select 'MCP directory' as check_name,
            where conrelid = 'public.silo_mcp_catalog'::regclass
              and conname = 'silo_mcp_catalog_route_check')) = 0
       then 'MISSING — run 20261205090000 (the not_available sign-in route)'
+    -- A dynamically registered client is bound to the redirect it was
+    -- registered with, so a sign-in may reuse one only while that matches the
+    -- redirect SILO asks for. 20261205100000.
+    when (select count(*) from information_schema.columns
+           where table_schema = 'public' and table_name = 'silo_mcp_connections'
+             and column_name = 'oauth_redirect_uri') = 0
+      then 'MISSING — run 20261205100000_mcp_connection_redirect_uri.sql'
+    when has_column_privilege('authenticated', 'public.silo_mcp_connections', 'oauth_redirect_uri', 'select')
+      then 'BROKEN — oauth_redirect_uri is inside the browser''s column grant; it is an implementation detail of the registration and the page has no use for it'
+    else 'ok'
+  end as status;
+
+-- A directory tile that can only open a refusal. Eight vendors were re-probed
+-- on 2026-12-05 with the redirect SILO's client document carries and each
+-- answered that the address is not on an allowlist they keep; they are LISTED
+-- rather than pressable. This is DATA, so it is checked here: a later seed or
+-- a restored backup could hand one of them back to a sign-in, and the person
+-- would reach a refusal nothing in SILO can see. 20261205110000.
+select
+  'mcp directory: vendors measured as refusing SILO' as check_name,
+  case
+    when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
+    when (select count(*) from public.silo_mcp_catalog
+           where slug in ('shipstation','shippo','intercom','square','richpanel','omnisend','brevo','figma')
+             and sign_in_route <> 'not_available') > 0
+      then 'BROKEN — these refuse SILO''s redirect and must not be pressable: '
+           || (select string_agg(slug, ', ' order by slug) from public.silo_mcp_catalog
+                where slug in ('shipstation','shippo','intercom','square','richpanel','omnisend','brevo','figma')
+                  and sign_in_route <> 'not_available')
+           || ' — run 20261205110000_mcp_directory_sign_in_measured.sql'
     else 'ok'
   end as status;
 

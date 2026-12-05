@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { CALLBACK_URL } from './mcp-oauth-lib.mjs';
 import { handleCallback } from './handler.mjs';
 
 const APP = 'https://app.example';
@@ -36,35 +37,76 @@ const STATE = {
   is_actions_only: false,
 };
 
-/** Records every write, so a test can assert that NONE happened. */
-function fakeAdmin({ state = STATE, mayShare = true, shareError = null } = {}) {
+/** Records every write, so a test can assert that NONE happened.
+ *
+ *  `insertError` is what Postgres says when the new row collides with one the
+ *  person already has, and `existing` is what a read of the connections table
+ *  then finds -- the two halves of a sign-in to a vendor already connected by
+ *  hand. `filters` records the eq/is calls so a test can prove the candidate
+ *  was read with the OWNER the unique index keys on. */
+function fakeAdmin({
+  state = STATE,
+  mayShare = true,
+  shareError = null,
+  insertError = null,
+  existing = [],
+  selectError = null,
+} = {}) {
   const writes = [];
   const rpcs = [];
+  const filters = [];
   return {
     writes,
     rpcs,
+    filters,
     rpc: async (name, args) => {
       rpcs.push({ name, args });
       if (name === 'silo_mcp_user_may_share') return { data: mayShare, error: shareError };
       return { data: null, error: null };
     },
     from: (table) => {
+      let op = 'select';
       const q = {
         delete: () => q,
-        update: (patch) => { writes.push({ table, op: 'update', patch }); return q; },
-        insert: (rowOrRows) => { writes.push({ table, op: 'insert', row: rowOrRows }); return q; },
-        eq: () => q,
+        update: (patch) => { op = 'update'; writes.push({ table, op: 'update', patch }); return q; },
+        insert: (rowOrRows) => { op = 'insert'; writes.push({ table, op: 'insert', row: rowOrRows }); return q; },
+        eq: (column, value) => { filters.push({ table, op: 'eq', column, value }); return q; },
+        is: (column, value) => { filters.push({ table, op: 'is', column, value }); return q; },
         gt: () => q,
         select: () => q,
-        maybeSingle: async () => ({ data: { id: 'conn-new' }, error: null }),
+        maybeSingle: async () => (op === 'insert' && insertError
+          ? { data: null, error: insertError }
+          : { data: { id: 'conn-new' }, error: null }),
         then: (resolve, reject) => Promise.resolve()
-          .then(() => (table === 'silo_mcp_oauth_states' ? { data: [state], error: null } : { data: [], error: null }))
+          .then(() => {
+            if (table === 'silo_mcp_oauth_states') return { data: [state], error: null };
+            if (table === 'silo_mcp_connections' && op === 'select') {
+              // An error WITH rows beside it: the point is that the error is
+              // read, not that the rows happen to be missing.
+              return { data: existing, error: selectError };
+            }
+            return { data: [], error: null };
+          })
           .then(resolve, reject),
       };
       return q;
     },
   };
 }
+
+const DUPLICATE = {
+  message: 'duplicate key value violates unique constraint "silo_mcp_connections_owner_label_unique"',
+};
+
+/** The hand-made row the directory sign-in collides with: same workspace,
+ *  same person, same name, same vendor -- an address pasted with an API key
+ *  before the directory existed. */
+const BY_HAND = {
+  id: 'conn-by-hand',
+  label: 'Orders inbox',
+  server_url: 'https://mcp.example.com/sse',
+  is_actions_only: false,
+};
 
 const fakeFetch = () => async (url) => {
   if (String(url).includes('/token')) {
@@ -127,9 +169,131 @@ test('a connection of one person’s own is not asked about at all', async () =>
   assert.equal(inserted.row.owner_user_id, 'user-2');
 });
 
+test('the connection records WHICH redirect its client was registered with', async () => {
+  // Without this, a later sign-in reuses a dynamically registered client id
+  // and cannot tell whether it was registered against the redirect SILO asks
+  // for today. SILO's redirect moved in #1542 -- four vendors refuse one that
+  // is not on the client id's host -- and a client bound to the old redirect
+  // is rejected by the authorization server before the person reaches a
+  // login. Found in review of #1543.
+  const admin = fakeAdmin({ mayShare: true });
+  await run(admin);
+  const inserted = admin.writes.find((w) => w.table === 'silo_mcp_connections' && w.op === 'insert');
+  assert.equal(inserted.row.oauth_redirect_uri, CALLBACK_URL);
+  assert.equal(new URL(inserted.row.oauth_redirect_uri).host, new URL(STATE.client_id).host,
+    'the redirect recorded must be the one on the client id host, which is what the vendor accepted');
+});
+
 test('the person is sent back to the page they pressed Sign in on', async () => {
   const chat = fakeAdmin({ state: { ...STATE, is_shared: false, return_page: 'silo-chat' } });
   assert.match((await run(chat)).headers.get('location'), /\/v2\/silo-chat\.html\?/);
   const integrations = fakeAdmin({ state: { ...STATE, is_shared: false, return_page: 'integrations' } });
   assert.match((await run(integrations)).headers.get('location'), /\/v2\/integrations\.html\?/);
+});
+
+// ── a vendor connected by hand, now signed in to properly ──────────────────
+//
+// Measured on the first live press, 2026-12-05: Resend had been connected by
+// pasting its address and an API key, the directory sign-in to the same vendor
+// completed at Resend's end, and the callback threw the credential away --
+// PostgREST answered 409 on silo_mcp_connections_owner_label_unique and the
+// person was told "already connected" seconds after signing in.
+
+test('a sign-in to a vendor already connected BY HAND upgrades that row', async () => {
+  const admin = fakeAdmin({
+    state: { ...STATE, is_shared: false },
+    insertError: DUPLICATE,
+    existing: [BY_HAND],
+  });
+  const res = await run(admin);
+  assert.match(res.headers.get('location'), /mcp_connected=conn-by-hand/,
+    'the person lands on the connection they just signed in to');
+  const update = admin.writes.find((w) => w.table === 'silo_mcp_connections' && w.op === 'update');
+  assert.ok(update, 'the existing row must receive the credential');
+  assert.equal(update.patch.auth_token, 'tok');
+  assert.equal(update.patch.oauth_redirect_uri, CALLBACK_URL);
+  assert.equal(update.patch.registration_route, 'cimd',
+    'and stops being a pasted key, which is the entire point of the directory');
+});
+
+test('adopting leaves the tool choices, the enabled flag and the owner alone', async () => {
+  const admin = fakeAdmin({
+    state: { ...STATE, is_shared: false },
+    insertError: DUPLICATE,
+    existing: [BY_HAND],
+  });
+  await run(admin);
+  const update = admin.writes.find((w) => w.table === 'silo_mcp_connections' && w.op === 'update');
+  for (const key of ['tool_allowlist', 'write_allowlist', 'enabled', 'owner_user_id', 'is_shared']) {
+    assert.ok(!(key in update.patch), `adopting must not reconfigure ${key}`);
+  }
+});
+
+test('a name that matches a DIFFERENT vendor is refused, not repointed', async () => {
+  // A label is the person's own word and two servers can wear it. Moving a
+  // credential to another vendor's address because the names matched would
+  // repoint calls somebody else's work already runs through.
+  const admin = fakeAdmin({
+    state: { ...STATE, is_shared: false },
+    insertError: DUPLICATE,
+    existing: [{ ...BY_HAND, server_url: 'https://mcp.somewhere-else.com/mcp' }],
+  });
+  const res = await run(admin);
+  assert.match(res.headers.get('location'), /mcp_error=already_connected/);
+  assert.equal(admin.writes.filter((w) => w.table === 'silo_mcp_connections' && w.op === 'update').length, 0);
+});
+
+test('an actions-only connection cannot be relaxed by adopting it', async () => {
+  // Actions-only exists because SILO holds that vendor's data natively. The
+  // flag may be set here and never cleared.
+  const admin = fakeAdmin({
+    state: { ...STATE, is_shared: false, is_actions_only: false },
+    insertError: DUPLICATE,
+    existing: [{ ...BY_HAND, is_actions_only: true }],
+  });
+  await run(admin);
+  const update = admin.writes.find((w) => w.table === 'silo_mcp_connections' && w.op === 'update');
+  assert.equal(update.patch.is_actions_only, true);
+});
+
+test('the candidate is read with the owner the unique index keys on', async () => {
+  const mine = fakeAdmin({ state: { ...STATE, is_shared: false }, insertError: DUPLICATE, existing: [BY_HAND] });
+  await run(mine);
+  assert.ok(mine.filters.some((f) => f.column === 'owner_user_id' && f.op === 'eq' && f.value === 'user-2'),
+    'a personal connection is looked for among that person own, never a colleague own');
+
+  const shared = fakeAdmin({ state: { ...STATE, is_shared: true }, insertError: DUPLICATE, existing: [BY_HAND] });
+  await run(shared);
+  assert.ok(shared.filters.some((f) => f.column === 'owner_user_id' && f.op === 'is' && f.value === null),
+    'a shared connection has no owner, and is looked for that way');
+});
+
+test('a collision with nothing readable behind it refuses rather than guessing', async () => {
+  const admin = fakeAdmin({ state: { ...STATE, is_shared: false }, insertError: DUPLICATE, existing: [] });
+  const res = await run(admin);
+  assert.match(res.headers.get('location'), /mcp_error=already_connected/);
+});
+
+test('a read that ERRORED is not read as nothing to adopt', async () => {
+  const admin = fakeAdmin({
+    state: { ...STATE, is_shared: false },
+    insertError: DUPLICATE,
+    existing: [BY_HAND],
+    selectError: { message: 'fixture: unreadable' },
+  });
+  const res = await run(admin);
+  assert.match(res.headers.get('location'), /mcp_error=already_connected/);
+  assert.equal(admin.writes.filter((w) => w.table === 'silo_mcp_connections' && w.op === 'update').length, 0);
+});
+
+test('a save that failed for ANY OTHER reason is still a save failure', async () => {
+  const admin = fakeAdmin({
+    state: { ...STATE, is_shared: false },
+    insertError: { message: 'fixture: disk on fire' },
+    existing: [BY_HAND],
+  });
+  const res = await run(admin);
+  assert.match(res.headers.get('location'), /mcp_error=save_failed/,
+    'only the unique index means "the same vendor, already connected"');
+  assert.equal(admin.writes.filter((w) => w.table === 'silo_mcp_connections' && w.op === 'update').length, 0);
 });

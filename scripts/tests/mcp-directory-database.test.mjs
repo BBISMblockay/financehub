@@ -45,7 +45,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl'];
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'canvaoff'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -166,6 +166,33 @@ switch (MUT) {
 }
 await db.exec(curate);
 await db.exec(curate);
+
+// And the column that records which redirect a registered client was bound to.
+const redirectCol = await readFile(new URL('../../supabase/migrations/20261205100000_mcp_connection_redirect_uri.sql', import.meta.url), 'utf8');
+await db.exec(redirectCol);
+await db.exec(redirectCol);
+
+// And the vendors that were re-probed with the redirect the client document
+// now carries, and refuse it: they move to the listed-only route, which the
+// two-way CHECK above means also blanks their address. This migration is the
+// only thing standing between a person and a tile that opens a refusal.
+let measured = await readFile(new URL('../../supabase/migrations/20261205110000_mcp_directory_sign_in_measured.sql', import.meta.url), 'utf8');
+const mutateMeasured = (from, to) => {
+  assert.ok(measured.includes(from), `mutation ${MUT}: pattern not found in the measured migration`);
+  measured = measured.split(from).join(to);
+};
+switch (MUT) {
+  case 'refusedtile':
+    // One of them left pressable: the person gets a tile that can only refuse.
+    mutateMeasured("'shipstation','shippo'", "'shippo'");
+    break;
+  case 'canvaoff':
+    // Canva swept up with them, hiding a vendor that does work.
+    mutateMeasured("'shipstation','shippo'", "'canva','shipstation','shippo'");
+    break;
+}
+await db.exec(measured);
+await db.exec(measured);
 
 await db.exec(`grant all on all tables in schema public to service_role;
 grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
@@ -404,4 +431,71 @@ await test('K: the curation leaves a DTC group first and the developer tools las
   assert.equal(redoTile.length, 0, 'a natively covered vendor must stay out of the directory');
   const redo = await one(`select native_provider from public.silo_mcp_catalog where slug = 'redo'`);
   assert.equal(redo.native_provider, 'redo');
+});
+
+await test('L: the redirect a registered client was bound to is recorded, and withheld from the browser', async () => {
+  // A dynamically registered client is registered WITH a redirect. SILO's
+  // moved, so a sign-in may reuse a stored client id only while the redirect
+  // recorded beside it is the one SILO asks for today -- otherwise the
+  // authorization server rejects the request before the person reaches a
+  // login. Found in review of #1543.
+  await asService();
+  const col = await one(`select data_type, is_nullable from information_schema.columns
+     where table_schema = 'public' and table_name = 'silo_mcp_connections'
+       and column_name = 'oauth_redirect_uri'`);
+  assert.ok(col, 'the column must exist');
+  assert.equal(col.is_nullable, 'YES', 'a registration from before it existed has none, and that must be representable');
+
+  // It is NOT in the browser's column grant: the page has no use for it, and
+  // 20261205073000 grants a named list rather than the table.
+  await as(UA, A);
+  const denied = await fails('select oauth_redirect_uri from public.silo_mcp_connections limit 1');
+  assert.ok(denied, 'the browser must not be able to read it');
+  assert.match(denied, /permission denied/i);
+  // While the columns the page does read still work, so the grant was not
+  // replaced by accident.
+  const fine = await rows('select label, has_token from public.silo_mcp_connections limit 1');
+  assert.ok(Array.isArray(fine), 'the page must still read what it is granted');
+});
+
+await test('M: a vendor that refuses SILO redirect is listed, unpressable, and holds no address', async () => {
+  // The eight measured 2026-12-05. Each keeps a private allowlist of redirect
+  // addresses that SILO is not on, so a tile for it could only ever open a
+  // refusal the person cannot act on -- and SILO cannot see that refusal,
+  // because it happens in their browser after the redirect.
+  const refused = ['shipstation', 'shippo', 'intercom', 'square', 'richpanel', 'omnisend', 'brevo', 'figma'];
+  await asService();
+  const seen = await rows(
+    `select slug, sign_in_route, server_url, verified_note from public.silo_mcp_catalog
+      where slug = any($1) order by slug`, [refused]);
+  assert.equal(seen.length, refused.length, 'every one of them must still be LISTED, not deleted');
+  for (const row of seen) {
+    assert.equal(row.sign_in_route, 'not_available', `${row.slug} must not be pressable`);
+    assert.equal(row.server_url, null, `${row.slug} must hold no address a sign-in could reach`);
+    assert.ok(row.verified_note && /2026-12-05/.test(row.verified_note),
+      `${row.slug} must say what was measured, so nobody re-probes it blind`);
+  }
+});
+
+await test('M: the entry function refuses to hand one of them to a sign-in', async () => {
+  // The route and the address are checked in the database, not only in the
+  // page: a listed-only row reaching the start function is the failure this
+  // prevents.
+  await as(UA, A);
+  const entry = await rows(`select * from public.silo_mcp_catalog_entry('shipstation')`);
+  for (const row of entry) {
+    assert.equal(row.server_url, null);
+    assert.equal(row.sign_in_route, 'not_available');
+  }
+});
+
+await test('M: Canva stays a working tile, with what was measured written down', async () => {
+  // Canva refuses the redirect for the client document and accepts the SAME
+  // redirect for a registration, so it is fixed in the start function, not in
+  // data. A row turned off here would have hidden a vendor that works.
+  await asService();
+  const canva = await one('select sign_in_route, server_url, verified_note from public.silo_mcp_catalog where slug = $1', ['canva']);
+  assert.equal(canva.sign_in_route, 'discover');
+  assert.ok(canva.server_url, 'Canva must keep its address');
+  assert.match(canva.verified_note, /refuses its redirect/);
 });
