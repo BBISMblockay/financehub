@@ -20,6 +20,8 @@ import {
   expiryFrom,
   markNeedsReauth,
   protectedResourceUrls,
+  refreshWasRefused,
+  requestToken,
   resolveClient,
   tokenIsStale,
 } from './mcp-oauth-lib.mjs';
@@ -452,6 +454,136 @@ test('a refused refresh clears the credential, asks for a sign-in, and does NOT 
   assert.equal(patch.auth_token, null);
   assert.equal(patch.refresh_token, null);
   assert.equal(patch.needs_reauth, true);
+});
+
+// ── a bad minute at the vendor is not a dead credential ───────────────────
+//
+// Found by Blake's read of PR #1540: the catch around the refresh treated
+// EVERY failure as "this sign-in has expired" and nulled the credential. A
+// timeout or a 503 at the vendor would therefore cost every person in the
+// workspace a reconnect, and the refresh token it threw away was still
+// perfectly good. The rule now: only a confirmed refusal clears a sign-in.
+
+const UNREACHABLE = [
+  ['a timeout, with no answer at all', () => { throw new Error('aborted'); }],
+  ['a 503 while the vendor is down', () => ({ ok: false, status: 503, text: async () => 'service unavailable' })],
+  ['a 500', () => ({ ok: false, status: 500, text: async () => 'oops' })],
+  ['a rate limit', () => ({ ok: false, status: 429, text: async () => JSON.stringify({ error: 'rate_limited' }) })],
+  ['a 400 carrying the vendor\'s own trouble', () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'server_error' }) })],
+  ['a 200 with no token in it', () => ({ ok: true, status: 200, text: async () => JSON.stringify({ hello: 'there' }) })],
+  ['an answer that is not even JSON', () => ({ ok: false, status: 502, text: async () => '<html>gateway</html>' })],
+];
+
+for (const [what, route] of UNREACHABLE) {
+  test(`${what} KEEPS the sign-in and only records the error`, async () => {
+    const admin = fakeAdmin({
+      id: 'c', auth_token: 'old', refresh_token: 'r',
+      token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false,
+    });
+    const fetchImpl = fakeFetch({ 'https://auth.example.com/token': route });
+    await assert.rejects(
+      () => ensureFreshToken({
+        admin,
+        connection: {
+          id: 'c', label: 'Their mailbox', auth_token: 'old', refresh_token: 'r',
+          token_expires_at: '2026-12-05T00:00:30Z',
+          oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+        },
+        fetchImpl,
+        now: () => new Date('2026-12-05T00:00:00Z'),
+      }),
+      (error) => {
+        assert.equal(error.code, 'refresh_unavailable');
+        assert.equal(error.status, 503);
+        // The person must be told to try again, NOT to sign in again.
+        assert.match(error.message, /nothing was done/);
+        assert.match(error.message, /still in place/);
+        assert.doesNotMatch(error.message, /[Ss]ign in/);
+        return true;
+      },
+    );
+    const after = admin.stored();
+    assert.equal(after.auth_token, 'old', 'the access token must survive a bad minute at the vendor');
+    assert.equal(after.refresh_token, 'r', 'and so must the refresh token: that is the thing a reconnect would replace');
+    assert.equal(after.needs_reauth, false, 'an outage must not put a healthy connection behind a Sign in button');
+    assert.match(after.last_error, /[Cc]ould not reach/);
+    // Whatever was written, it was conditional on the credential we read.
+    for (const u of admin.updates) {
+      assert.ok(
+        u.preds.some(([col]) => col === 'refresh_token'),
+        'every write on this path is a compare-and-swap',
+      );
+    }
+  });
+}
+
+test('a vendor that is unreachable for us uses a token somebody else just stored', async () => {
+  // The renewal timed out, but a concurrent request had already renewed. There
+  // is no reason to fail the call: the stored token works.
+  const admin = fakeAdmin({
+    id: 'c', auth_token: 'renewed-by-somebody-else', refresh_token: 'r2',
+    token_expires_at: '2026-12-05T02:00:00Z', needs_reauth: false,
+  });
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => { throw new Error('aborted'); },
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'Their mailbox', auth_token: 'old', refresh_token: 'r',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'renewed-by-somebody-else');
+  assert.equal(admin.stored().last_error, undefined, 'and nothing is stamped onto a connection that is working');
+});
+
+test('refreshWasRefused separates a verdict on the credential from a bad minute', () => {
+  // A confirmed refusal: the vendor judged what we sent.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'invalid_grant' })), true);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'invalid_client' })), true);
+  // A bare 401 with no parseable body is still a refusal: nothing legitimate
+  // answers a token request 400 or 401 for transient trouble.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: null })), true);
+  // Not a verdict.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 502, transient: true })), false);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 502 })), false);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'server_error' })), false);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'temporarily_unavailable' })), false);
+  // Our own malformed request is our bug, not their credential.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'invalid_request' })), false);
+  // Anything unrecognisable is treated as transient: a needless reconnect
+  // costs the person more than one failed call.
+  assert.equal(refreshWasRefused(new Error('something else')), false);
+  assert.equal(refreshWasRefused(undefined), false);
+});
+
+test('requestToken says whether the vendor judged the credential or just failed', async () => {
+  const cases = [
+    [() => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }) }), 401, 'invalid_grant', false],
+    [() => ({ ok: false, status: 503, text: async () => 'down' }), 502, null, true],
+    [() => { throw new Error('aborted'); }, 502, null, true],
+  ];
+  for (const [route, status, oauthError, transient] of cases) {
+    const fetchImpl = fakeFetch({ 'https://auth.example.com/token': route });
+    await assert.rejects(
+      () => requestToken({
+        fetchImpl,
+        tokenEndpoint: 'https://auth.example.com/token',
+        clientId: 'cid',
+        params: { grant_type: 'refresh_token', refresh_token: 'r' },
+      }),
+      (error) => {
+        assert.equal(error.status, status);
+        assert.equal(error.oauthError, oauthError);
+        assert.equal(error.transient, transient);
+        return true;
+      },
+    );
+  }
 });
 
 // ── the race the compare-and-swap exists for ───────────────────────────────

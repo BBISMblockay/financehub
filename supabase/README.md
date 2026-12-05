@@ -5271,7 +5271,28 @@ whenever it is set and a revived connection must stop showing the failure
 before it. `markNeedsReauth` carries the same compare-and-swap and reports
 whether its write landed; `silo-action-run` uses that answer to tell the
 person to sign in again, because a mark that is lost leaves the page showing a
-dead connection as healthy and nothing else will correct it. `silo_mcp_oauth_states`
+dead connection as healthy and nothing else will correct it.
+
+A vendor having a bad minute is NOT a dead credential, which is the defect
+Blake's own read of the PR caught last. The catch around the refresh treated
+EVERY failure as "this sign-in has expired" and nulled the stored pair, so a
+timeout, a reset, a 429, a 500 or a 503 at the vendor cost every person in the
+workspace a reconnect and threw away a refresh token that was still perfectly
+good. `requestToken` already knew the difference -- a 400 or 401 is the vendor
+judging what we sent, anything else is its own trouble -- and the refresh
+simply did not ask. It now carries the vendor's own OAuth `error` value and a
+`transient` flag on the thrown error, and `refreshWasRefused()` is the single
+place that decides. Only a confirmed refusal clears a sign-in. Everything else
+keeps the credential exactly as it is, leaves `needs_reauth` alone, records
+only the error on the same compare-and-swap, and refuses the call with
+`refresh_unavailable` (503) and a sentence that says to try again and that the
+connection is still in place -- never "sign in again". The bar is deliberately
+asymmetric: a 400 carrying `server_error`, `temporarily_unavailable`,
+`invalid_request` (SILO's own bug, not their credential) or `slow_down` counts
+as transient, and anything unrecognisable does too, because a false "dead"
+costs the person a reconnect they did not need while a false "transient" costs
+one failed call -- a credential that really is dead is caught the next time the
+server itself answers 401, where `markNeedsReauth` records it. `silo_mcp_oauth_states`
 also gained **`return_page`** (a KEY, CHECKed to two values, never a path from a
 request): the module lives on Ask SILO but Integrations borrows it for "Add
 actions", and the callback used to send every sign-in to Integrations.

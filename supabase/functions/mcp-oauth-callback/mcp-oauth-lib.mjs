@@ -34,11 +34,18 @@ export const CALLBACK_URL =
 /** The vendor said no, or said something SILO will not act on. The message is
  *  shown to the person, so it says what to do rather than what broke. */
 export class ConnectError extends Error {
-  constructor(message, { status = 400, code = 'connect_failed' } = {}) {
+  constructor(message, { status = 400, code = 'connect_failed', oauthError = null, transient = false } = {}) {
     super(message);
     this.name = 'ConnectError';
     this.status = status;
     this.code = code;
+    // The vendor's own `error` value from an OAuth error response (RFC 6749
+    // 5.2), where there was one, and whether the failure was a transport or
+    // server-side problem rather than a judgement about the credential.
+    // `ensureFreshToken` decides whether to keep a sign-in on these two, so
+    // they are carried rather than flattened into the message.
+    this.oauthError = oauthError;
+    this.transient = transient;
   }
 }
 
@@ -271,7 +278,14 @@ export async function requestToken({ fetchImpl, tokenEndpoint, clientId, clientS
   try {
     res = await fetchImpl(tokenEndpoint, { method: 'POST', headers, body: body.toString(), signal: controller.signal });
   } catch {
-    throw new ConnectError('The sign-in did not finish: that server did not answer.', { status: 502, code: 'token_failed' });
+    // No answer at all: a timeout, a reset, DNS. This says NOTHING about the
+    // credential we sent, so it is marked transient and a refresh keeps the
+    // sign-in rather than clearing it.
+    throw new ConnectError('The sign-in did not finish: that server did not answer.', {
+      status: 502,
+      code: 'token_failed',
+      transient: true,
+    });
   } finally {
     clearTimeout(timer);
   }
@@ -282,9 +296,16 @@ export async function requestToken({ fetchImpl, tokenEndpoint, clientId, clientS
   } catch { /* handled below */ }
   if (!res.ok || !json?.access_token) {
     const reason = json?.error_description || json?.error || `${res.status}`;
+    const oauthError = typeof json?.error === 'string' ? json.error : null;
+    // A 400 or 401 is the vendor judging what we sent; anything else (429,
+    // 500, 502, 503, a 200 with no token) is the vendor's own trouble and
+    // carries no verdict on the credential.
+    const judged = res.status === 400 || res.status === 401;
     throw new ConnectError(`That server refused the sign-in (${String(reason).slice(0, 120)}).`, {
-      status: res.status === 400 || res.status === 401 ? 401 : 502,
+      status: judged ? 401 : 502,
       code: 'token_failed',
+      oauthError,
+      transient: !judged,
     });
   }
   return json;
@@ -310,6 +331,39 @@ export function tokenIsStale(connection, now = new Date()) {
   return expires - now.getTime() <= REFRESH_WINDOW_MS;
 }
 
+// OAuth error codes that are the vendor's own trouble, or OUR mistake, rather
+// than a verdict on the credential we sent. A vendor may return any of these
+// with a 400, which otherwise reads as a refusal.
+//   server_error / temporarily_unavailable: RFC 6749 4.1.2.1, the vendor is
+//     having trouble;
+//   invalid_request: the request was malformed -- a bug on SILO's side, and
+//     the stored credential is untouched by it;
+//   slow_down: RFC 8628, back off and retry.
+const TRANSIENT_OAUTH_ERRORS = new Set(['server_error', 'temporarily_unavailable', 'invalid_request', 'slow_down']);
+
+/**
+ * Did the vendor CONFIRM that this credential is no longer usable?
+ *
+ * Only a confirmed refusal may clear a sign-in. A timeout, a reset, a 429, a
+ * 500, a 503, a malformed answer, or a 400 carrying `server_error` are all
+ * the vendor being unreachable or unwell, and a refresh token is not dead
+ * because the vendor had a bad minute. Clearing on those made a brief outage
+ * cost every person in the workspace a reconnect -- found by Blake's read of
+ * PR #1540, 2026-12-05.
+ *
+ * The bar is deliberately asymmetric. A false "dead" costs the person a
+ * reconnect they did not need; a false "transient" costs one failed call,
+ * because a credential that really is dead is caught the next time the server
+ * itself answers 401 and `markNeedsReauth` records it there. So anything
+ * ambiguous is treated as transient.
+ */
+export function refreshWasRefused(error) {
+  if (error?.transient === true) return false;
+  if (error?.status !== 401) return false;
+  if (error?.oauthError && TRANSIENT_OAUTH_ERRORS.has(error.oauthError)) return false;
+  return true;
+}
+
 /**
  * The token to call with, refreshed first if it is about to expire.
  *
@@ -319,9 +373,14 @@ export function tokenIsStale(connection, now = new Date()) {
  *     token to use, so the stored one is returned as it is;
  *   - refreshed: the new token is stored with its new expiry, and
  *     needs_reauth is cleared;
- *   - refused: the tokens are CLEARED and needs_reauth is set, so the page
- *     offers a sign-in rather than a retry, and the caller is told plainly.
- *     Nothing is retried behind the person's back.
+ *   - refused: the vendor CONFIRMED the credential is dead, so the tokens are
+ *     CLEARED and needs_reauth is set, the page offers a sign-in rather than a
+ *     retry, and the caller is told plainly. Nothing is retried behind the
+ *     person's back;
+ *   - unreachable: the vendor timed out, reset, or answered 5xx. The sign-in
+ *     is KEPT exactly as it is, only the error is recorded, and the caller is
+ *     told to try again. See refreshWasRefused above for why those two are
+ *     not the same thing.
  */
 export async function ensureFreshToken({ admin, connection, fetchImpl, now = () => new Date() }) {
   if (!connection?.auth_token) {
@@ -351,6 +410,39 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
       params: { grant_type: 'refresh_token', refresh_token: held },
     });
   } catch (error) {
+    if (!refreshWasRefused(error)) {
+      // The vendor did not answer, or answered with its own trouble. The
+      // credential is very probably still good, so NOTHING about it is
+      // touched: no clear, and needs_reauth is left as it stands, because
+      // setting it would put a healthy connection behind a Sign in button on
+      // the strength of an outage.
+      //
+      // Somebody else may have renewed while we were waiting, in which case
+      // their token is the one to use.
+      const won = await rereadToken({ admin, connection, now });
+      if (won) return won;
+      // Only the error is recorded, and on the same compare-and-swap, so a
+      // request whose credential has since been replaced cannot stamp a stale
+      // failure onto the new one. A write that misses or errors here changes
+      // nothing that matters -- the refusal below is reached either way -- so
+      // its result is deliberately not acted on.
+      const { error: noteError } = await admin.from('silo_mcp_connections').update({
+        last_error: `Could not reach ${connection.label} to renew the sign-in: ${String(error?.message || error).slice(0, 240)}`,
+        last_checked_at: now().toISOString(),
+        updated_at: now().toISOString(),
+      }).eq('id', connection.id).eq('refresh_token', held);
+      if (noteError) {
+        console.error('[mcp] an unreachable renewal could not be recorded', {
+          connection: connection.id,
+          message: String(noteError.message || noteError),
+        });
+      }
+      throw new ConnectError(
+        `${connection.label} could not be reached to renew the sign-in, so nothing was done. Try again in a few minutes; the connection is still in place.`,
+        { status: 503, code: 'refresh_unavailable' },
+      );
+    }
+
     const { data: cleared, error: clearError } = await admin.from('silo_mcp_connections').update({
       auth_token: null,
       refresh_token: null,
