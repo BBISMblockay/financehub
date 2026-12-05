@@ -160,6 +160,12 @@ jobs:
         # localhost and drives the whole connector path through it, which is
         # the only test here that proves one press means one email.
 
+      # Which messages may skip the model entirely. The false positives are
+      # the point: a question answered with an action card would be worse than
+      # anything this route saves.
+      - name: Run the action-intent matcher's assertions
+        run: node --test supabase/functions/silo-chat/action-intent.test.mjs
+
       # The shared draft rules are vendored into both halves; this pins them
       # byte for byte, with the migration's registration and its grants.
       - name: Run the Ask SILO actions pins
@@ -177,7 +183,7 @@ jobs:
       - name: The migration's guards, removed, must break it
         run: |
           set -u
-          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate; do
+          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

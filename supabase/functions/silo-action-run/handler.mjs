@@ -32,6 +32,9 @@ import { callTool, listTools, McpError } from './mcp-client.mjs';
 import {
   checkRecipients, fillPlaceholders, hasPlaceholder, mayCall, PDF_BASE64, resolveConnection, resultAsOf,
 } from './connections-lib.mjs';
+import {
+  buildToolArguments, capabilityFor, missingInputs, toolTakesSender,
+} from './action-registry.mjs';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -146,6 +149,47 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       }
     }
 
+    // WORK WAITING IN SILO, with no model anywhere in the path. Ask SILO
+    // offers it as a one-press card because SILO already knows what a person
+    // queued: the queued row is the proposal's source, exactly as it is when
+    // a model proposes one. Reading it is a query, and pressing it builds the
+    // same card from the same row -- which is why this costs nothing.
+    if (String(body?.mode || '') === 'waiting') {
+      try {
+        return await listWaitingWork({ caller, admin, limit: Number(body?.limit) || 5 });
+      } catch (error) {
+        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        console.error('[silo-action-run] waiting failed', { message: String(error?.message || error) });
+        return reply({ error: 'SILO could not read what is waiting to go out.' }, 500);
+      }
+    }
+
+    // BUILD THE CARD, with no model. The arguments are mapped from the
+    // server's own published schema onto SILO's canonical draft
+    // (action-registry.mjs), and the result is checked by the same two rules
+    // the runner checks again at send time: it reaches only addresses a
+    // person put on the record, and it carries a placeholder rather than the
+    // document's bytes.
+    //
+    // It SENDS NOTHING. Like every other way an action begins, it ends at a
+    // 'proposed' row waiting on a person.
+    if (String(body?.mode || '') === 'draft') {
+      try {
+        return await draftAction({
+          capability: String(body?.capability || '').trim(),
+          targetRef: String(body?.target ?? body?.po ?? '').trim(),
+          inputs: body?.inputs && typeof body.inputs === 'object' ? body.inputs : {},
+          saveInputs: body?.save_inputs === true,
+          note: String(body?.note || '').slice(0, 300) || null,
+          caller, admin, userId: identity.user.id,
+        });
+      } catch (error) {
+        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        console.error('[silo-action-run] draft failed', { message: String(error?.message || error) });
+        return reply({ error: 'SILO could not prepare that. Nothing was proposed.' }, 500);
+      }
+    }
+
     const actionId = String(body?.action_id || '').trim();
     if (!/^[0-9a-f-]{36}$/i.test(actionId)) return reply({ error: 'Send the action to run.' }, 400);
 
@@ -190,6 +234,364 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       return reply({ error: 'That action could not be run. Nothing was recorded as done.' }, 500);
     }
   };
+}
+
+
+// ---- the no-model routes ------------------------------------------------
+// Everything below reads SILO's own rows under the CALLER's token and writes
+// at most a 'proposed' action. No connected server is called, no credential
+// is read, and nothing leaves SILO: that only happens when a person presses
+// the card the runner above then carries out.
+
+// The connections this person may use, with the tool schemas SILO stored the
+// last time each was checked. Same two reads silo-chat makes, for the same
+// reason: the token lives in the table, and the view is what anybody else
+// reads.
+async function readConnections(caller) {
+  const { data: rows, error } = await caller
+    .from('silo_mcp_connections_v')
+    .select('id,label,tool_allowlist,write_allowlist,enabled,last_error,sender_address')
+    .eq('enabled', true)
+    .order('label');
+  if (error) throw new Refusal('Connections could not be read.', 502);
+  const connections = rows || [];
+  if (!connections.length) return [];
+  const { data: toolRows } = await caller
+    .from('silo_mcp_results')
+    .select('connection_id,payload,created_at')
+    .eq('tool_name', 'tools/list')
+    .order('created_at', { ascending: false })
+    .limit(50);
+  const byConnection = new Map();
+  for (const row of toolRows || []) {
+    if (!row?.connection_id || byConnection.has(row.connection_id)) continue;
+    byConnection.set(row.connection_id, Array.isArray(row.payload?.tools) ? row.payload.tools : []);
+  }
+  return connections.map(row => ({ ...row, tools: byConnection.get(row.id) || [] }));
+}
+
+// WHICH account a send goes through, decided without a model and without a
+// guess. One connection with one usable sending tool is the ordinary case and
+// needs no question. Two mailboxes is a real choice, so it is handed back as
+// a reason rather than resolved by picking the first -- a person says which,
+// and the typed route carries the answer.
+export function resolveSendingTool(connections, { label } = {}) {
+  const usable = [];
+  for (const connection of connections) {
+    if (label && !String(connection.label || '').toLowerCase().includes(String(label).toLowerCase())) continue;
+    for (const name of connection.write_allowlist || []) {
+      if (!(connection.tool_allowlist || []).includes(name)) continue;
+      const schema = (connection.tools || []).find(tool => tool?.name === name)?.input_schema || null;
+      if (!schema) continue;
+      usable.push({ connection, tool: name, schema });
+    }
+  }
+  if (!usable.length) {
+    return { ok: false, reason: 'no connected mailbox in this workspace has a sending tool switched on' };
+  }
+  const labels = [...new Set(usable.map(entry => entry.connection.label))];
+  if (labels.length > 1) {
+    return { ok: false, reason: `more than one connected system could send this (${labels.join(', ')}). Say which one.`, ambiguous: true };
+  }
+  return { ok: true, ...usable[0] };
+}
+
+// What a person has queued and SILO can offer to send. Read-only.
+async function listWaitingWork({ caller, limit }) {
+  const connections = await readConnections(caller);
+  const sender = resolveSendingTool(connections);
+  const { data: rows, error } = await caller
+    .from('po_vendor_emails')
+    .select('id,po_header_id,to_email,cc_emails,subject,queued_at,po_headers!inner(id,po_name)')
+    .eq('status', 'queued')
+    .order('queued_at', { ascending: true })
+    .limit(Math.min(Math.max(limit, 1), 20));
+  if (error) throw new Refusal('Queued emails could not be read.', 502);
+
+  // A card is only offered for work NOTHING is already proposed for: a second
+  // card for the same purchase order is how a factory gets two emails, and the
+  // database refuses it anyway.
+  const openIds = new Set();
+  const { data: open } = await caller
+    .from('silo_action_requests')
+    .select('target_id,status')
+    .eq('capability', 'send_po_email')
+    .in('status', ['proposed', 'approved', 'running']);
+  for (const row of open || []) if (row?.target_id) openIds.add(row.target_id);
+
+  const waiting = (rows || [])
+    .filter(row => !openIds.has(row.po_header_id))
+    .map(row => ({
+      capability: 'send_po_email',
+      target: row.po_header_id,
+      title: `Send ${row.po_headers?.po_name || 'this purchase order'} to its vendor`,
+      what: row.po_headers?.po_name || null,
+      to: row.to_email,
+      cc: row.cc_emails || [],
+      queued_at: row.queued_at,
+    }));
+
+  return reply({
+    ok: true,
+    waiting,
+    // Why there is nothing to press, when there is something to send but
+    // nowhere to send it from. The page says this once; it never guesses.
+    via: sender.ok ? sender.connection.label : null,
+    blocked: sender.ok ? null : sender.reason,
+  });
+}
+
+// One purchase order, by id or by the name a person would say.
+async function resolvePo({ caller, ref }) {
+  if (!ref) throw new Refusal('Say which purchase order.', 400);
+  if (/^[0-9a-f-]{36}$/i.test(ref)) {
+    const { data, error } = await caller
+      .from('po_headers').select('id,po_name,factory_id,company_entity_id').eq('id', ref).maybeSingle();
+    if (error || !data) throw new Refusal('That purchase order is not available in this workspace.', 404);
+    return data;
+  }
+  const { data, error } = await caller
+    .from('po_headers')
+    .select('id,po_name,factory_id,company_entity_id')
+    .ilike('po_name', `%${ref.replace(/[%_]/g, '')}%`)
+    .limit(3);
+  if (error) throw new Refusal('That purchase order could not be looked up.', 502);
+  if (!data?.length) throw new Refusal(`No purchase order in this workspace matches "${ref}".`, 404);
+  if (data.length > 1) {
+    throw new Refusal(`"${ref}" matches ${data.map(row => row.po_name).join(', ')}. Say which one.`, 409);
+  }
+  return data[0];
+}
+
+async function draftAction({ capability: capabilityName, targetRef, inputs, saveInputs, note, caller, admin, userId }) {
+  const capability = capabilityFor(capabilityName || 'send_po_email');
+  if (!capability || capability.capability !== 'send_po_email') {
+    throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
+  }
+
+  const po = await resolvePo({ caller, ref: targetRef });
+  const connections = await readConnections(caller);
+  const sending = resolveSendingTool(connections, { label: inputs?.connection });
+  if (!sending.ok) throw new Refusal(`${sending.reason}.`, sending.ambiguous ? 409 : 409);
+
+  // SILO's own canonical draft. A queued row is what a PERSON wrote and
+  // edited, so it wins over a fresh draft; without one, the database composes
+  // the same copy the Factories page shows (po_vendor_email_draft), which is
+  // the one place that text is written.
+  const { data: queuedRows, error: queuedError } = await caller
+    .from('po_vendor_emails')
+    .select('id,to_email,cc_emails,subject,body,factory_id,company_entity_id')
+    .eq('po_header_id', po.id)
+    .eq('status', 'queued')
+    .limit(2);
+  if (queuedError) throw new Refusal('The queued email could not be read.', 502);
+  if ((queuedRows || []).length > 1) {
+    throw new Refusal(`${po.po_name} has more than one queued email. Tidy it up in SILO first.`, 409);
+  }
+  const queued = (queuedRows || [])[0] || null;
+
+  let composed = null;
+  if (!queued) {
+    const { data, error } = await caller.rpc('po_vendor_email_draft', { p_po_header_id: po.id });
+    if (error) throw new Refusal(error.message || 'That purchase order could not be drafted.', 422);
+    composed = data || {};
+  }
+
+  const factoryId = queued?.factory_id || composed?.factory_id || po.factory_id || null;
+  const draft = {
+    // A QUEUED row's recipient wins over anything this request supplies. The
+    // runner checks the draft against that row again at send time, so a card
+    // addressed to anywhere else could never be sent -- and changing who a
+    // queued purchase order goes to is an edit, which belongs on the page that
+    // owns it rather than in an answer to a question SILO asked.
+    to: String((queued ? queued.to_email : (inputs?.to || composed?.to_email)) || '').trim().toLowerCase(),
+    cc: queued?.cc_emails || [],
+    subject: String(queued?.subject || composed?.subject || '').trim(),
+    body: String(queued?.body || composed?.body || ''),
+    sender: String(inputs?.sender || sending.connection.sender_address || '').trim().toLowerCase(),
+    attachment_filename: composed?.attachment_filename || `${po.po_name || 'purchase-order'}.pdf`,
+  };
+
+  // What is still missing, and where each missing thing is KEPT. This is the
+  // generic half: the registry says which record and column an input belongs
+  // to, so the chat can ask for it once and offer to save it there -- for any
+  // action, not this one.
+  const context = {
+    tool_takes_sender: toolTakesSender(sending.schema),
+    factory_id: factoryId,
+    factory_name: composed?.factory_name || null,
+    connection_id: sending.connection.id,
+    connection_label: sending.connection.label,
+  };
+  const missing = missingInputs(capability, { draft, context, values: inputs });
+  if (missing.length) {
+    return reply({
+      ok: true,
+      needs_input: missing,
+      capability: capability.capability,
+      target: po.id,
+      what: po.po_name,
+      via: sending.connection.label,
+    });
+  }
+
+  if (!draft.subject || !draft.body) {
+    throw new Refusal(`${po.po_name} has no drafted message yet. Compose it in SILO first.`, 422);
+  }
+
+  const built = buildToolArguments({
+    schema: sending.schema,
+    draft,
+    // The only free text SILO writes into a connected server's arguments. It
+    // says what SILO is doing and names nobody.
+    purpose: 'Sending a purchase order document to a supplier, on behalf of the business that connected this account.',
+  });
+  if (!built.ok) throw new Refusal(`${built.reason}.`, 422);
+
+  // The same two rules the runner checks again before anything leaves. They
+  // are checked here as well because a build that cannot pass them must fail
+  // now, with a reason, rather than on the person's press.
+  const recipients = { to: draft.to, cc: draft.cc, body: draft.body };
+  const check = checkRecipients(built.arguments, recipients);
+  if (!check.ok) throw new Refusal(`${check.reason}. Nothing was proposed.`, 422);
+  if (!hasPlaceholder(built.arguments)) {
+    throw new Refusal('SILO could not put the purchase order into that send. Nothing was proposed.', 422);
+  }
+
+  // The queued row is what the runner sends and marks sent, so an action
+  // drafted from a composed email has to be queued first. Queued with what
+  // the person is about to see on the card, under their own permission -- the
+  // database's own queue authority decides whether they may.
+  let emailId = queued?.id || null;
+  if (!emailId) {
+    const { data: inserted, error: insertError } = await caller
+      .from('po_vendor_emails')
+      .insert({
+        // The company of the purchase order, EXPLICITLY -- the stamping
+        // trigger would fill an omitted one from active_company_id() at write
+        // time, so a workspace switch landing between the read and this insert
+        // would stamp the new company and pass its own policy. Sending the
+        // starting company makes the check atomic: the trigger leaves a
+        // non-null value alone and the insert policy then refuses it.
+        company_entity_id: po.company_entity_id,
+        po_header_id: po.id,
+        factory_id: factoryId,
+        to_email: draft.to,
+        cc_emails: draft.cc,
+        subject: draft.subject,
+        body: draft.body,
+        status: 'queued',
+      })
+      .select('id,company_entity_id')
+      .maybeSingle();
+    if (insertError || !inserted) {
+      throw new Refusal(`${po.po_name} could not be queued for sending -- ${insertError?.message || 'SILO refused the queue'}. Nothing was proposed.`, 403);
+    }
+    emailId = inserted.id;
+  }
+
+  // Keeping an input is a SEPARATE step, after the send is prepared and never
+  // a condition of it. An RLS-refused update returns zero rows rather than an
+  // error, so each save is judged by what came back and reported as it went.
+  const saved = [];
+  const notSaved = [];
+  if (saveInputs) {
+    for (const input of missingInputsAsked(capability, inputs)) {
+      const result = await saveInput({ input, inputs, context, caller });
+      (result.ok ? saved : notSaved).push({ record: input.record.table, column: input.record.column, reason: result.reason || null });
+    }
+  }
+
+  // The company of the DATA, sent explicitly rather than left to the stamping
+  // trigger -- the insert policy requires it to equal the active company, so a
+  // workspace switch landing mid-request is refused instead of stamped. Same
+  // reasoning as the note insert in silo-chat.
+  const companyId = queued?.company_entity_id || po.company_entity_id || null;
+  if (!companyId) throw new Refusal('Pick a workspace first.', 409);
+
+  // An unanswered card still counts as open, so a card nobody pressed would
+  // block this purchase order forever. silo-chat does the same thing in the
+  // same place, for the same reason.
+  await caller.rpc('silo_action_expire_stale');
+
+  const title = `Send ${po.po_name} to ${draft.to}`;
+  const { data: proposed, error: proposeError } = await caller
+    .from('silo_action_requests')
+    .insert({
+      company_entity_id: companyId,
+      capability: capability.capability,
+      title,
+      detail: {
+        tool_name: sending.tool,
+        arguments: built.arguments,
+        po_name: po.po_name,
+        to: draft.to,
+        cc: draft.cc,
+        subject: draft.subject,
+        connection_label: sending.connection.label,
+        note,
+        // How this card was built, for the record: no model was involved.
+        built_by: 'silo',
+      },
+      target_table: 'po_headers',
+      target_id: po.id,
+      connection_id: sending.connection.id,
+      requested_by: userId,
+    })
+    .select('id,expires_at')
+    .maybeSingle();
+  if (proposeError || !proposed) {
+    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}. Nothing was proposed.`, 409);
+  }
+
+  return reply({
+    ok: true,
+    action: {
+      id: proposed.id,
+      capability: capability.capability,
+      title,
+      po_name: po.po_name,
+      to: draft.to,
+      cc: draft.cc,
+      subject: draft.subject,
+      via: sending.connection.label,
+      expires_at: proposed.expires_at ?? null,
+      note,
+    },
+    saved,
+    not_saved: notSaved,
+  });
+}
+
+// The inputs a person has just answered, which are the only ones there is
+// anything to save.
+function missingInputsAsked(capability, inputs) {
+  return (capability.inputs || []).filter(input => String(inputs?.[input.key] || '').trim());
+}
+
+// Write one answered input back to the record that owns it. Two routes,
+// because one table is writable by a person and one is not: an ordinary
+// column goes through RLS, and a connection's own row goes through its RPC.
+async function saveInput({ input, inputs, context, caller }) {
+  const value = String(inputs?.[input.key] || '').trim();
+  const recordId = context?.[input.record.id_field] || null;
+  if (!value) return { ok: false, reason: 'nothing to save' };
+  if (!recordId) return { ok: false, reason: `SILO does not know which ${input.record.table} row that belongs to` };
+  if (input.record.rpc) {
+    const { error } = await caller.rpc(input.record.rpc, { p_id: recordId, p_address: value });
+    if (error) return { ok: false, reason: error.message || 'SILO could not save it' };
+    return { ok: true };
+  }
+  const { data, error } = await caller
+    .from(input.record.table)
+    .update({ [input.record.column]: value })
+    .eq('id', recordId)
+    .select('id');
+  if (error) return { ok: false, reason: error.message };
+  // Zero rows is what an RLS refusal looks like on an update. It is not an
+  // error and it must not read as a success.
+  if (!data?.length) return { ok: false, reason: `you do not have permission to change ${input.record.table} in SILO` };
+  return { ok: true };
 }
 
 // One read from a connected server, stored with its source and its as_of.
@@ -392,7 +794,10 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
 
   // What a person actually chose, read back from SILO rather than from the
   // proposal: the proposal is what the model drafted, this is the record.
-  const recipients = { to: claim.to, cc: Array.isArray(claim.cc) ? claim.cc : [] };
+  // The stored message too: its addresses are in the email a person approved
+  // (the purchasing contact signs every one of them), so they are allowed --
+  // and it is SILO's copy that is read, not anything the arguments claim.
+  const recipients = { to: claim.to, cc: Array.isArray(claim.cc) ? claim.cc : [], body: claim.body };
   const check = checkRecipients(args, recipients);
   if (!check.ok) throw new Refusal(`Nothing was sent: ${check.reason}.`, 422);
   if (!hasPlaceholder(args)) {

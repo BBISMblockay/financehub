@@ -53,6 +53,7 @@ const REPORTS_LIB_URL = pathToFileURL(join(HERE, 'silo-reports-lib.mjs')).href;
 const REPORT_PARAMS_LIB_URL = pathToFileURL(join(HERE, 'report-params-lib.mjs')).href;
 const SCHEMA_MAP_LIB_URL = pathToFileURL(join(HERE, 'schema-map-lib.mjs')).href;
 const CONNECTIONS_LIB_URL = pathToFileURL(join(HERE, 'connections-lib.mjs')).href;
+const ACTION_INTENT_LIB_URL = pathToFileURL(join(HERE, 'action-intent-lib.mjs')).href;
 
 let failures = 0;
 let run = 0;
@@ -113,10 +114,11 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     .replace("from './report-params-lib.mjs';", `from ${JSON.stringify(REPORT_PARAMS_LIB_URL)};`)
     .replace("from './integration-gate.mjs';", `from ${JSON.stringify(INTEGRATION_GATE_URL)};`)
     .replace("from './schema-map-lib.mjs';", `from ${JSON.stringify(SCHEMA_MAP_LIB_URL)};`)
-    .replace("} from './connections-lib.mjs';", `} from ${JSON.stringify(CONNECTIONS_LIB_URL)};`);
+    .replace("} from './connections-lib.mjs';", `} from ${JSON.stringify(CONNECTIONS_LIB_URL)};`)
+    .replace("from './action-intent-lib.mjs';", `from ${JSON.stringify(ACTION_INTENT_LIB_URL)};`);
   // A silently-unapplied rewrite would load a file that still imports npm:,
   // which fails with a confusing resolver error 40 lines away from the cause.
-  for (const marker of ["globalThis.__silo_test_createClient", SEO_LIB_URL, EVIDENCE_LIB_URL, BUDGET_LIB_URL, PROMPT_LIB_URL, PROVIDER_LIB_URL, QUERY_SHAPE_LIB_URL, KEEPALIVE_LIB_URL, CREDIT_LIB_URL, REPORTS_LIB_URL, REPORT_PARAMS_LIB_URL, INTEGRATION_GATE_URL, SCHEMA_MAP_LIB_URL, CONNECTIONS_LIB_URL, 'Buffer.from(bytes)']) {
+  for (const marker of ["globalThis.__silo_test_createClient", SEO_LIB_URL, EVIDENCE_LIB_URL, BUDGET_LIB_URL, PROMPT_LIB_URL, PROVIDER_LIB_URL, QUERY_SHAPE_LIB_URL, KEEPALIVE_LIB_URL, CREDIT_LIB_URL, REPORTS_LIB_URL, REPORT_PARAMS_LIB_URL, INTEGRATION_GATE_URL, SCHEMA_MAP_LIB_URL, CONNECTIONS_LIB_URL, ACTION_INTENT_LIB_URL, 'Buffer.from(bytes)']) {
     if (!rewritten.includes(marker)) {
       throw new Error(`harness rewrite failed: index.ts no longer matches the expected import for ${marker}`);
     }
@@ -2767,6 +2769,96 @@ await test('a workspace that is not switched on is offered nothing that leaves S
   assert(!systemOf(model.sent).includes('Mailbox'), 'and the connection is not described either');
   assert(!client.__state.rpcCalls.some((c) => c.name === 'chat_run_readonly_query' && /silo_mcp/.test(c.args?.query || '')),
     'nothing goes looking for connections');
+});
+
+// ---- the free route ----------------------------------------------------
+// "send PO 341" used to be a full answer: the schema catalog, the saved
+// reports, the company's notes and three model rounds, for an instruction
+// that carries everything the action needs. These two tests are the whole
+// claim -- the model is not called at all, and the moment anything is
+// ambiguous it is called exactly as before.
+
+function installActionRoute(answer) {
+  const calls = { model: 0, route: [] };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/functions/v1/silo-action-run')) {
+      calls.route.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => answer, text: async () => JSON.stringify(answer) };
+    }
+    if (String(url).includes('api.anthropic.com')) {
+      calls.model += 1;
+      return { ok: true, status: 200, json: async () => say('Done.'), text: async () => '' };
+    }
+    throw new Error(`unexpected outbound fetch in test: ${url}`);
+  };
+  return calls;
+}
+
+await test('a plain send is carried out by SILO itself, with no model call', async () => {
+  const calls = installActionRoute({
+    ok: true,
+    action: {
+      id: '99999999-9999-4999-8999-999999999999',
+      capability: 'send_po_email',
+      title: 'Send PO 341 to orders@factory.example',
+      po_name: 'PO 341',
+      to: 'orders@factory.example',
+      cc: [],
+      via: 'Mailbox',
+    },
+  });
+  const { json } = await ask({ history: [{ role: 'user', content: 'send PO 341' }], request_id: null },
+    { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  eq(calls.model, 0, 'the model was called for a send it did not need to read');
+  eq(calls.route.length, 1, 'the runner was asked once');
+  eq(calls.route[0].mode, 'draft', 'mode');
+  eq(calls.route[0].target, '341', 'target');
+  eq(json.route, 'action', 'route');
+  eq(json.proposed_actions.length, 1, 'one card');
+  assert(/Nothing has been sent/i.test(json.answer), 'the answer says plainly that nothing has gone out');
+});
+
+await test('a missing input comes back as a question, not a card', async () => {
+  const calls = installActionRoute({
+    ok: true,
+    capability: 'send_po_email',
+    target: '55555555-5555-4555-8555-555555555555',
+    what: 'PO 341',
+    via: 'Mailbox',
+    needs_input: [{
+      key: 'to', kind: 'email',
+      question: 'That vendor has no email address in SILO. Who should this purchase order go to?',
+      save_to: { record: 'factories', column: 'contact_email', label: 'A Vendor' },
+    }],
+  });
+  const { json } = await ask({ history: [{ role: 'user', content: 'send PO 341' }], request_id: null },
+    { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  eq(calls.model, 0, 'still no model');
+  eq(json.proposed_actions, undefined, 'nothing is proposed while something is missing');
+  eq(json.needs_input.inputs.length, 1, 'one thing asked for');
+  eq(json.needs_input.inputs[0].save_to.column, 'contact_email', 'and where it would be kept');
+});
+
+await test('anything less than a plain send is answered the way it always was', async () => {
+  for (const [question, label] of [
+    ['which POs still need sending?', 'a question'],
+    ['send PO 341 and PO 342', 'two things'],
+    ['draft the email for PO 341', 'drafting, not sending'],
+  ]) {
+    const calls = installActionRoute({ ok: true });
+    await ask({ history: [{ role: 'user', content: question }], request_id: null },
+      { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+    eq(calls.route.length, 0, `${label}: the runner was asked to do something`);
+    assert(calls.model >= 1, `${label}: the model should have answered this`);
+  }
+});
+
+await test('a workspace that is not switched on gets no free route either', async () => {
+  const calls = installActionRoute({ ok: true });
+  await ask({ history: [{ role: 'user', content: 'send PO 341' }], request_id: null },
+    { connections: PILOT_CONNECTION, siloActionsEnabled: false });
+  eq(calls.route.length, 0, 'the runner is not asked at all');
+  assert(calls.model >= 1, 'the question is answered as an ordinary one');
 });
 
 console.log(`\n${run - failures}/${run} passed`);

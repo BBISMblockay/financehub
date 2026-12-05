@@ -5136,3 +5136,35 @@ function stops recording itself, or starts judging itself), and
 push under `supabase/`. A watchdog that stopped turns a check red rather than
 going quiet.
 
+
+## 20261205060000 — the address a connected mailbox sends from
+
+One nullable column, `silo_mcp_connections.sender_address`, and one RPC to set
+it: `silo_mcp_connection_set_sender(p_id, p_address)`.
+
+It exists because of what the first real send cost. A mail provider will only
+send from an address it has already verified for that account, and **nothing in
+SILO's own data says which address that is** — so a person said it in the chat
+and a model carried it into the send, which is an expensive way to learn a fact
+that never changes. It is now an input of the capability in the sense
+`supabase/functions/silo-action-run/action-registry.mjs` means: asked once,
+kept on the record that owns it, and after that a send is built from the
+server's published tool schema with no model in the path.
+
+It is not a credential — every delivered message carries it — but it sits on a
+table no browser role may read or write, so it is exposed through
+`silo_mcp_connections_v` (**appended** to the view's column list: `create or
+replace view` can add a column at the end and nothing else, and inserting one
+in the middle renames an existing column and Postgres refuses the file) and it
+needs its own per-column `select` grant, without which every read of that view
+is a permission denied. The RPC is `security definer` for the same reason the
+save and remove functions beside it are, and it asks exactly what they ask: the
+pilot gate first, then that the connection is **yours** — nobody, admin
+included, changes which address a colleague's mailbox sends from — with a
+shared connection reserved for an admin. It writes one column, reads nothing
+back, and returns whether the stored address changed.
+
+Verified by the `Ask SILO actions` check in `verify_v2_schema.sql` (the RPC's
+grants, its gate, the column grant, and that the view exposes it) and by
+section M of `scripts/tests/ask-silo-actions-database.test.mjs`, whose
+`nosendergrant` and `anysender` mutations must fail the suite.

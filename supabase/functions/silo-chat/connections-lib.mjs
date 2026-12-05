@@ -203,8 +203,22 @@ export function recipientEmailsIn(value, found = []) {
 // they chose, and nobody else. An argument set that reaches nobody is refused
 // too: a "sent" email addressed to no one would settle as done having gone
 // nowhere.
-export function checkRecipients(args, { to, cc }) {
-  const allowed = new Set([String(to || '').toLowerCase(), ...(cc || []).map(x => String(x).toLowerCase())].filter(Boolean));
+//
+// `body` is the MESSAGE SILO stored for this purchase order -- what a person
+// wrote or edited on the Factories page, or what po_vendor_email_draft
+// composed from the company's own settings. Its addresses are allowed because
+// they are already in the email a person approved: the company's purchasing
+// contact is signed at the bottom of every one of these messages, and judging
+// that signature as a recipient refuses the send outright. It is the STORED
+// body that is read, never a body the arguments assert, so this widens what
+// may appear by exactly the text SILO already holds and nothing a model can
+// introduce.
+export function checkRecipients(args, { to, cc, body }) {
+  const allowed = new Set([
+    String(to || '').toLowerCase(),
+    ...(cc || []).map(x => String(x).toLowerCase()),
+    ...emailsIn(String(body || '')),
+  ].filter(Boolean));
   const used = new Set(recipientEmailsIn(args));
   const extra = [...used].filter(address => !allowed.has(address));
   if (extra.length) {

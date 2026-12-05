@@ -357,6 +357,26 @@ test('the sender address is not judged as a recipient', () => {
     false, 'a sibling of the sender key is still judged');
 });
 
+// The message SILO stored is part of the email a person approved. Every one
+// of these messages is signed with the company's own purchasing contact, so
+// judging the signature as a recipient refused the send outright -- and SILO's
+// own composed copy was the thing being refused.
+test('an address in the message SILO stored is allowed; one from nowhere is not', () => {
+  const body = 'Please confirm receipt.\n\nThanks,\nBrett Buyer\nbrett@buyer.example\n+1 555 0100';
+  const recipients = { to: 'a@x.example', cc: [], body };
+  const ok = (args) => checkRecipients(args, recipients).ok;
+
+  assert.equal(ok({ to: 'a@x.example', text: body }), true, 'the stored signature is not a recipient');
+  // The allowance is the STORED body, not whatever the arguments say: a draft
+  // that writes its own text cannot thereby allow an address.
+  assert.equal(ok({ to: 'a@x.example', text: 'write to z@q.example' }), false);
+  assert.equal(ok({ to: 'a@x.example', cc: ['brett@buyer.example'], text: body }), true,
+    'and an address in that message may be cc\'d, because it is already on the email');
+  // Without the stored body nothing changes: this is the behaviour every
+  // other caller gets.
+  assert.equal(checkRecipients({ to: 'a@x.example', text: body }, { to: 'a@x.example', cc: [] }).ok, false);
+});
+
 test('placeholders are filled in place and never stored', () => {
   const args = { attachments: [{ filename: '{{po_pdf_filename}}', content_base64: PDF_BASE64 }] };
   assert.equal(hasPlaceholder(args), true);

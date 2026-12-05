@@ -315,6 +315,24 @@
     .ac-action--done { border-left-color:var(--bcn-pos); }
     .ac-action--failed { border-left-color:var(--bcn-neg); }
     .ac-action.is-busy { opacity:.6; pointer-events:none; }
+    /* Work this workspace has already queued, offered above the message box.
+       One line per thing, one button. It says what is waiting, never what it
+       costs or how it was found. */
+    .ac-waiting {
+      display:flex; flex-direction:column; gap:6px;
+      padding:10px 12px 0; border-top:1px solid var(--bcn-border);
+    }
+    .ac-waiting-row { display:flex; align-items:center; gap:9px; flex-wrap:wrap; font-size:12.5px; }
+    .ac-waiting-what { font-family:var(--bcn-mono, monospace); font-weight:600; }
+    .ac-waiting-who { color:var(--bcn-ink-2); }
+    .ac-waiting-note { font-size:12px; color:var(--bcn-ink-3); }
+    .ac-waiting-row .bcn-btn { margin-left:auto; }
+    .ac-ask-field { display:flex; flex-direction:column; gap:4px; margin-top:8px; max-width:420px; }
+    .ac-ask-field label { font-size:12px; color:var(--bcn-ink-2); }
+    .ac-ask-field input {
+      font:inherit; font-size:13px; padding:7px 9px;
+      border:1px solid var(--bcn-border); background:var(--bcn-surface); color:var(--bcn-ink);
+    }
     .ac-img-chip { position:relative; width:52px; height:52px; flex-shrink:0; }
     .ac-img-chip img {
       width:100%; height:100%; object-fit:cover; border-radius:6px; border:1px solid var(--bcn-border); display:block;
@@ -418,6 +436,7 @@
       <div class="bcn-card ac-card">
         <div class="ac-log" id="log"></div>
         <div class="ac-pending-images" id="pendingImages" hidden></div>
+        <div class="ac-waiting" id="waiting" hidden></div>
         <div class="ac-inputbar">
           <button type="button" class="ac-attach-btn" id="btnAttach" title="Attach a reference image">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
@@ -1115,6 +1134,18 @@
       else await approveServerAction(id);
       return;
     }
+    const askSend = ev.target.closest('[data-ask-send]');
+    if (askSend) {
+      const card = askSend.closest('[data-ask-card]');
+      if (card) await submitAskCard(card, askSend.dataset.askSend === 'save');
+      return;
+    }
+    const askDismiss = ev.target.closest('[data-ask-dismiss]');
+    if (askDismiss) {
+      // Nothing was written, so there is nothing to record: the card goes.
+      askDismiss.closest('[data-ask-card]')?.remove();
+      return;
+    }
     const dismiss = ev.target.closest('[data-dismiss-action]');
     if (dismiss) {
       const id = dismiss.dataset.dismissAction;
@@ -1226,6 +1257,139 @@
 
   function actionCardEl(id) { return document.querySelector(`[data-action-card="${CSS.escape(id)}"]`); }
 
+  // ---- Work already waiting in SILO --------------------------------------
+  // SILO knows what a person queued, so the cheapest way to send it is to
+  // offer it. Nothing here goes near a model: the row IS the offer, pressing
+  // it builds the card from that row and the connected server's own published
+  // schema, and the card is the same card, approved the same way.
+  async function loadWaitingWork() {
+    const strip = el('waiting');
+    if (!strip || !actionsEnabled) return;
+    try {
+      const out = await callActionRun({ mode: 'waiting' });
+      const waiting = Array.isArray(out?.waiting) ? out.waiting : [];
+      if (!waiting.length) { strip.hidden = true; strip.innerHTML = ''; return; }
+      // Something to send and nowhere to send it from is worth saying once,
+      // beside the thing it blocks -- and never as a guess about why.
+      const blocked = out?.blocked ? `<div class="ac-waiting-note">${esc(out.blocked)}.</div>` : '';
+      strip.innerHTML = blocked + waiting.map((item) => `<div class="ac-waiting-row">
+        <span class="ac-waiting-what">${esc(item.what || 'Waiting')}</span>
+        <span class="ac-waiting-who">${esc(item.to || '')}${(item.cc || []).length ? ` +${(item.cc || []).length} cc` : ''}</span>
+        ${out?.blocked ? '' : `<button type="button" class="bcn-btn bcn-btn--ghost" data-send-waiting="${esc(item.target)}" data-capability="${esc(item.capability)}">Send</button>`}
+      </div>`).join('');
+      strip.hidden = false;
+    } catch {
+      // A strip that cannot be read is a strip that is not shown. It is an
+      // offer, not the way in: typing the same thing still works.
+      strip.hidden = true;
+      strip.innerHTML = '';
+    }
+  }
+
+  async function callActionRun(payload) {
+    const { data: s } = await sb.auth.getSession();
+    const token = s?.session?.access_token;
+    if (!token) throw new Error('Your session expired. Reload and ask again.');
+    const res = await fetch(`${FUNCTIONS_URL}/silo-action-run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(payload),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || out?.ok === false) throw new Error(out?.error || `SILO answered ${res.status}.`);
+    return out;
+  }
+
+  // Pressing an offer, or answering what it asked for. One path, because the
+  // second press is the same request with the answers attached.
+  async function startWaitingAction({ capability, target, inputs, saveInputs }) {
+    const out = await callActionRun({
+      mode: 'draft',
+      capability,
+      target,
+      ...(inputs ? { inputs } : {}),
+      ...(saveInputs ? { save_inputs: true } : {}),
+    });
+    if (Array.isArray(out?.needs_input) && out.needs_input.length) {
+      renderNeedsInput({
+        capability: out.capability || capability,
+        target: out.target || target,
+        what: out.what || null,
+        via: out.via || null,
+        inputs: out.needs_input,
+      });
+      return;
+    }
+    if (!out?.action) throw new Error('SILO could not prepare that.');
+    const action = out.action;
+    const notSaved = (out.not_saved || []).filter(Boolean);
+    renderMessage({
+      role: 'assistant',
+      // Markdown, sanitised by renderBubbleContent -- so no escaping here, and
+      // nothing about how the card was built.
+      content: `Nothing has been sent yet. ${action.po_name || 'That purchase order'} is on the card below.${
+        (out.saved || []).length ? ' Kept in SILO for next time.' : ''
+      }${notSaved.length ? ` It could not be kept for next time: ${notSaved[0].reason || 'SILO could not save it'}.` : ''}`,
+      actions: [action],
+    });
+    await loadWaitingWork();
+  }
+
+  // Something the action cannot run without. The question comes from the
+  // registry, and so does the record it would be kept on -- so this card is
+  // the same shape whatever the action and whatever the missing field.
+  function renderNeedsInput(ask) {
+    const id = `ask-${crypto.randomUUID()}`;
+    const fields = ask.inputs.map((input) => `<div class="ac-ask-field">
+      <label for="${id}-${esc(input.key)}">${esc(input.question)}</label>
+      <input id="${id}-${esc(input.key)}" type="${input.kind === 'email' ? 'email' : 'text'}" data-ask-input="${esc(input.key)}" autocomplete="off">
+    </div>`).join('');
+    const savable = ask.inputs.filter((input) => input.save_to && input.save_to.label);
+    const saveLabel = savable.length
+      ? `Send and save on ${savable.map((input) => input.save_to.label).join(' and ')}`
+      : 'Send and save it for next time';
+    renderMessage({
+      role: 'assistant',
+      content: `${ask.what ? `${ask.what} is ready to go` : 'That is ready to go'}, but SILO is missing something.`,
+    });
+    const wrap = document.createElement('div');
+    wrap.className = 'ac-action';
+    wrap.dataset.askCard = id;
+    wrap.dataset.capability = ask.capability;
+    wrap.dataset.target = ask.target;
+    wrap.innerHTML = `<div class="ac-action-title">${esc(ask.what ? `Send ${ask.what}` : 'Send it')}</div>
+      ${fields}
+      <div class="ac-action-acts">
+        <button type="button" class="ac-save-btn" data-ask-send="once">Send just this once</button>
+        <button type="button" class="ac-save-btn" data-ask-send="save">${esc(saveLabel)}</button>
+        <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
+      </div>`;
+    el('log').appendChild(wrap);
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+
+  async function submitAskCard(card, saveInputs) {
+    const inputs = {};
+    for (const field of card.querySelectorAll('[data-ask-input]')) {
+      inputs[field.dataset.askInput] = String(field.value || '').trim();
+    }
+    const blank = Object.entries(inputs).find(([, value]) => !value);
+    if (blank) { setStatus('Fill that in first.', 'warn', 3000); return; }
+    card.classList.add('is-busy');
+    try {
+      await startWaitingAction({
+        capability: card.dataset.capability,
+        target: card.dataset.target,
+        inputs,
+        saveInputs,
+      });
+      card.remove();
+    } catch (error) {
+      card.classList.remove('is-busy');
+      setStatus(String(error?.message || error), 'neg', 7000);
+    }
+  }
+
   function settleCard(id, { kind, title, detail }) {
     const card = actionCardEl(id);
     if (!card) return;
@@ -1259,6 +1423,9 @@
             out.po_moved_to ? `PO moved to ${out.po_moved_to}` : out.note || null].filter(Boolean).join(' · '),
         });
         setStatus('Sent.', 'pos', 3000);
+        // What is left to send has changed, so the offer above the box is
+        // read again rather than left showing something already gone.
+        loadWaitingWork();
       } else {
         // "Not sent" only where the runner says so. A timeout, a connection
         // that broke after the call went out, or an answer SILO could not
@@ -1811,6 +1978,12 @@
       saveHistoryToSession();
       const question = [...history].reverse().find(m => m.role === 'user')?.content || '';
       renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices, actions: data.proposed_actions });
+      // The free action route answers with a question when the action is
+      // missing something SILO keeps on a record. The ask card carries the
+      // answer back, and the send is built from it.
+      if (data.needs_input && Array.isArray(data.needs_input.inputs) && data.needs_input.inputs.length) {
+        renderNeedsInput(data.needs_input);
+      }
       if (data.ai_credit && data.ai_credit.status !== 'not_metered') refreshCreditPill();
       // The edge function only sends this when the audit INSERT was rejected.
       // It means this answer is not in the log, so a later "Try again" cannot
@@ -1990,6 +2163,22 @@
     pendingImages = [];
     renderPendingImages();
   }
+
+  // The offer above the message box. One press, no model, same card.
+  el('waiting').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-send-waiting]');
+    if (!btn) return;
+    btn.classList.add('is-busy');
+    btn.disabled = true;
+    try {
+      await startWaitingAction({ capability: btn.dataset.capability, target: btn.dataset.sendWaiting });
+    } catch (error) {
+      setStatus(String(error?.message || error), 'neg', 7000);
+    } finally {
+      btn.classList.remove('is-busy');
+      btn.disabled = false;
+    }
+  });
 
   el('pendingImages').addEventListener('click', (e) => {
     const btn = e.target.closest('.ac-img-remove');
@@ -2797,6 +2986,9 @@
       actionsEnabled = !gateError && enabled === true;
     } catch { actionsEnabled = false; }
     applyAttachmentMode();
+    // Offered, not required: a strip that cannot be read simply does not
+    // appear, and typing the same request still works.
+    loadWaitingWork();
 
     const { data: profile } = await sb.from('profiles').select('name, email, role').eq('id', user.id).single();
     // Same lightweight profile-role check review-templates.html uses for its
