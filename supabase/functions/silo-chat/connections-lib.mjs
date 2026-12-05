@@ -1,0 +1,202 @@
+// Ask SILO's half of a connected MCP server: what the model is told about it,
+// which tools it may ask SILO to call, and which it may only PROPOSE.
+//
+// The split is the whole point. A tool an admin marked as changing something
+// outside SILO is never called during a question -- it can only be proposed,
+// and a person approves it on the card. Everything else is a read SILO
+// performs itself, with the workspace's own credential, and stores.
+//
+// Nothing here knows a vendor. The tool names, their schemas and their
+// arguments are the server's own; SILO carries them, checks them against the
+// allowlist, and keeps what came back.
+
+export const CONNECTION_TOOLS = [
+  {
+    name: 'call_connected_tool',
+    description: 'Read something from one of this workspace\'s connected systems, through the MCP server it connected. SILO makes the call itself with the workspace\'s own credential -- the connected system sees the customer, not SILO. Only tools listed as readable under "Connected systems" can be called; a tool listed as "changes something" is refused here and must go through propose_po_email_send instead. What comes back is stored in SILO with its source and the time it was true, so prefer asking again here over re-fetching the same thing twice in one answer. SILO\'s own data is the system of record: where the two disagree, say so rather than overwriting SILO\'s figure with a connected system\'s.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        connection: { type: 'string', description: 'The connection\'s label, exactly as it appears under "Connected systems".' },
+        tool: { type: 'string', description: 'The tool name on that server, exactly as listed.' },
+        arguments: { type: 'object', description: 'Arguments in that tool\'s own schema, as listed. Omit for a tool that takes none.' },
+      },
+      required: ['connection', 'tool'],
+    },
+  },
+  {
+    name: 'propose_po_email_send',
+    description: 'Propose sending ONE purchase-order email that a person already queued in SILO, through the workspace\'s own connected mailbox. This does NOT send it: it writes a card the person approves (or edits) in the chat, and SILO sends it only then -- from their mailbox, to the recipient and cc list they chose in SILO, with the PO as a PDF. Call it only when a person asked for that PO to go out, and only for a PO whose email is queued. Build `arguments` in the sending tool\'s own schema as listed under "Connected systems", with two rules: address it to the queued recipient and its cc list and nobody else, and put the exact string {{po_pdf_base64}} where the attachment\'s bytes belong (and {{po_pdf_filename}} for its filename). SILO fills those in when it sends, so the bytes are never stored in the proposal.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        po: { type: 'string', description: 'The purchase order, by its po_name as a person would say it (e.g. "PO 341") or by po_headers.id.' },
+        connection: { type: 'string', description: 'The connection to send through, by label.' },
+        tool: { type: 'string', description: 'The sending tool on that server, which must be one listed as changing something.' },
+        arguments: { type: 'object', description: 'Arguments in that tool\'s own schema, with {{po_pdf_base64}} where the attachment bytes go.' },
+        note: { type: 'string', description: 'One short line for the person, if there is anything they should know before approving.' },
+      },
+      required: ['po', 'connection', 'tool', 'arguments'],
+    },
+  },
+];
+
+// The prompt section. Only the allowlisted tools are described, because a
+// tool SILO will not call has no business being offered, and a schema the
+// model cannot use is just tokens.
+export function buildConnectionsSection(connections) {
+  const usable = (connections || []).filter(c => c.enabled && (c.tool_allowlist || []).length);
+  if (!usable.length) return '';
+  const lines = ['## Connected systems',
+    'Systems this workspace connected itself. SILO calls them with the workspace\'s own credential, as the customer.',
+    'A tool marked "changes something" is never called while answering: propose it, and a person approves it in the chat.',
+    'SILO\'s own reconciled data is the system of record. A connected system is a source with a time on it, never the authority.'];
+  for (const connection of usable) {
+    const writes = new Set(connection.write_allowlist || []);
+    const schemas = new Map((connection.tools || []).map(t => [t.name, t]));
+    lines.push('', `### ${connection.label}`);
+    if (connection.last_error) {
+      lines.push(`Last check failed: ${String(connection.last_error).slice(0, 200)}. A call may well fail; say so plainly rather than guessing.`);
+    }
+    for (const name of connection.tool_allowlist || []) {
+      const schema = schemas.get(name);
+      const kind = writes.has(name) ? ' -- CHANGES SOMETHING: propose only' : '';
+      const description = schema?.description ? ` ${String(schema.description).replace(/\s+/g, ' ').slice(0, 300)}` : '';
+      lines.push(`- \`${name}\`${kind}.${description}`);
+      const properties = schema?.input_schema?.properties;
+      if (properties && typeof properties === 'object') {
+        const required = new Set(Array.isArray(schema.input_schema.required) ? schema.input_schema.required : []);
+        const fields = Object.entries(properties).slice(0, 25).map(([key, value]) => {
+          const type = value && typeof value === 'object' && typeof value.type === 'string' ? value.type : 'any';
+          return `${key}${required.has(key) ? '*' : ''}: ${type}`;
+        });
+        if (fields.length) lines.push(`  arguments: { ${fields.join(', ')} }  (* = required)`);
+      } else if (schema && !schema.input_schema) {
+        lines.push('  arguments: not published by the server -- ask the person what it needs rather than guessing.');
+      }
+    }
+    if (!(connection.tools || []).length) {
+      lines.push('(SILO has not read this server\'s tool list yet. An admin can check the connection in Integrations.)');
+    }
+  }
+  return lines.join('\n');
+}
+
+export function resolveConnection(connections, label) {
+  const wanted = String(label || '').trim().toLowerCase();
+  if (!wanted) return null;
+  const usable = (connections || []).filter(c => c.enabled);
+  return usable.find(c => String(c.label).toLowerCase() === wanted)
+    || usable.find(c => String(c.label).toLowerCase().includes(wanted))
+    || null;
+}
+
+// Allowed to be CALLED while answering: in the allowlist, and not one of the
+// tools an admin marked as changing something.
+export function mayCall(connection, tool) {
+  const name = String(tool || '').trim();
+  if (!name) return { ok: false, reason: 'no tool was named' };
+  if (!(connection.tool_allowlist || []).includes(name)) {
+    return { ok: false, reason: `${name} is not one of the tools ${connection.label} is allowed to be asked for. The allowlist is set by an admin in Integrations.` };
+  }
+  if ((connection.write_allowlist || []).includes(name)) {
+    return { ok: false, reason: `${name} changes something outside SILO, so it cannot be called while answering. Propose it instead and let the person approve it.` };
+  }
+  return { ok: true };
+}
+
+// Allowed to be PROPOSED: in the allowlist, and marked as changing something.
+// A read tool proposed as a write would put a pointless card in front of a
+// person, so it is refused in that direction too.
+export function mayPropose(connection, tool) {
+  const name = String(tool || '').trim();
+  if (!name) return { ok: false, reason: 'no tool was named' };
+  if (!(connection.tool_allowlist || []).includes(name)) {
+    return { ok: false, reason: `${name} is not one of the tools ${connection.label} is allowed to be asked for.` };
+  }
+  if (!(connection.write_allowlist || []).includes(name)) {
+    return { ok: false, reason: `${name} is not marked as changing anything on ${connection.label}, so it is a read: call it instead of proposing it.` };
+  }
+  return { ok: true };
+}
+
+// Keeping a result: how SILO records WHEN a payload was true. The server's own
+// as_of is preferred; absent, it stays null rather than being coalesced to
+// now, because "the server did not say" is not the same as "true now".
+export function resultAsOf(structured) {
+  const keys = ['as_of', 'asOf', 'as_of_date', 'updated_at', 'updatedAt', 'retrieved_at', 'timestamp'];
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 3) return null;
+    for (const key of keys) {
+      const value = node[key];
+      if (typeof value === 'string' && !Number.isNaN(Date.parse(value))) return new Date(value).toISOString();
+    }
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') {
+        const hit = walk(value, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(structured, 0);
+}
+
+// ---- What a draft is allowed to say -------------------------------------
+// Shared by Ask SILO (which checks a proposal before a person ever sees it)
+// and by the runner (which checks it again against SILO's own record before
+// sending). Two checks of the same rule on purpose: the first is a better
+// error message, the second is the one that matters.
+
+export const PDF_BASE64 = '{{po_pdf_base64}}';
+export const PDF_FILENAME = '{{po_pdf_filename}}';
+
+export function emailsIn(value, found = []) {
+  if (typeof value === 'string') {
+    for (const hit of value.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []) found.push(hit.toLowerCase());
+  } else if (Array.isArray(value)) {
+    for (const item of value) emailsIn(item, found);
+  } else if (value && typeof value === 'object') {
+    for (const item of Object.values(value)) emailsIn(item, found);
+  }
+  return found;
+}
+
+// The arguments may address the recipient a person queued and the cc list
+// they chose, and nobody else. An argument set that reaches nobody is refused
+// too: a "sent" email addressed to no one would settle as done having gone
+// nowhere.
+export function checkRecipients(args, { to, cc }) {
+  const allowed = new Set([String(to || '').toLowerCase(), ...(cc || []).map(x => String(x).toLowerCase())].filter(Boolean));
+  const used = new Set(emailsIn(args));
+  const extra = [...used].filter(address => !allowed.has(address));
+  if (extra.length) {
+    return { ok: false, reason: `the draft would reach ${extra.join(', ')}, which nobody put on this purchase order in SILO` };
+  }
+  if (!used.has(String(to || '').toLowerCase())) {
+    return { ok: false, reason: 'the draft does not address the recipient this purchase order was queued to' };
+  }
+  return { ok: true };
+}
+
+// The bytes are never stored in a proposal: it carries a placeholder, and the
+// runner fills it from the single-use link SILO mints at send time.
+export function hasPlaceholder(value) {
+  if (typeof value === 'string') return value === PDF_BASE64;
+  if (Array.isArray(value)) return value.some(hasPlaceholder);
+  if (value && typeof value === 'object') return Object.values(value).some(hasPlaceholder);
+  return false;
+}
+
+export function fillPlaceholders(value, { base64, filename }) {
+  if (typeof value === 'string') {
+    if (value === PDF_BASE64) return base64;
+    if (value === PDF_FILENAME) return filename;
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(item => fillPlaceholders(item, { base64, filename }));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillPlaceholders(v, { base64, filename })]));
+  }
+  return value;
+}

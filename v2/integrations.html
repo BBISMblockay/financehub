@@ -952,6 +952,62 @@
           </div>
         </section>
 
+        <section class="int-card" id="mcp-card">
+          <header class="int-card-header">
+            <span class="int-card-icon int-card-icon--ads" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h7"/><circle cx="18" cy="15" r="3"/></svg></span>
+            <div class="int-card-header-text">
+              <h2>AI tool servers (MCP)</h2>
+              <p>Connect your own work accounts. SILO acts as you, and only you.</p>
+            </div>
+            <button type="button" class="int-card-collapse-btn" data-card="mcp" aria-label="Collapse AI tool servers">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+          </header>
+          <div class="int-card-body">
+        <div class="int-table-wrap">
+          <table class="int-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Server</th>
+                <th>Tools SILO may use</th>
+                <th>On</th>
+                <th>Last check</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="mcp-connections-list">
+              <tr><td colspan="6"><div class="empty-state" id="mcp-empty"><strong>Nothing connected</strong>Add a server below</div></td></tr>
+            </tbody>
+            <tfoot>
+              <tr class="int-add-row">
+                <td colspan="6">
+                  <div class="form-row" style="padding:10px 0;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+                    <div>
+                      <label class="int-label" for="mcp-label">Name</label>
+                      <input class="bcn-field" id="mcp-label" type="text" placeholder="Gmail" style="min-width:140px;" />
+                    </div>
+                    <div>
+                      <label class="int-label" for="mcp-url">Server URL</label>
+                      <input class="bcn-field bcn-field--mono" id="mcp-url" type="url" placeholder="https://…/mcp" style="min-width:300px;" autocomplete="off" spellcheck="false" />
+                    </div>
+                    <div>
+                      <label class="int-label" for="mcp-token">Token</label>
+                      <input class="bcn-field bcn-field--mono" id="mcp-token" type="password" placeholder="From your sign-in there" style="min-width:220px;" autocomplete="off" spellcheck="false" />
+                    </div>
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;">
+                    <input type="checkbox" id="mcp-shared" /> For the whole workspace
+                  </label>
+                  <button class="bcn-btn bcn-btn--primary" id="btn-add-mcp">Add server</button>
+                  </div>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+          </div>
+        </section>
+
         <section class="int-card">
           <header class="int-card-header">
             <span class="int-card-icon int-card-icon--redo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 1 2.64 6.36"/><path d="M3 21v-6h6"/></svg></span>
@@ -1498,6 +1554,7 @@
       loadConnections();
       loadAdConnections();
       loadRedoConnection();
+      loadMcpConnections();
       loadKlaviyoConnection();
       probeKlaviyoOauth();
       probeAmazonOauth();
@@ -3881,6 +3938,222 @@
         setStatus(`Could not copy ${label} — select and copy manually`, 'neg', 5000);
       }
     }
+
+
+    // ---- AI tool servers (MCP) --------------------------------------------
+    // The token is write-only: it is saved through an RPC and never read back
+    // to this page. silo-action-run is the only thing that reads it, and only
+    // after it has checked the caller. Everything here reads the view, which
+    // carries has_token and not the token.
+    let _mcpRows = [];
+    async function loadMcpConnections() {
+      // Off until this workspace is switched on in its own data
+      // (entities.meta.ask_silo_actions). The gate is enforced in the
+      // database and in silo-action-run; hiding the card is only so nobody
+      // is offered a setup that would be refused.
+      const { data: enabled } = await db.rpc('silo_actions_enabled', {});
+      if (enabled !== true) {
+        document.getElementById('mcp-card')?.setAttribute('hidden', '');
+        _mcpRows = [];
+        return;
+      }
+      document.getElementById('mcp-card')?.removeAttribute('hidden');
+      const { data, error } = await db
+        .from('silo_mcp_connections_v')
+        .select('id, label, server_url, has_token, is_shared, is_mine, owner_user_id, tool_allowlist, write_allowlist, enabled, last_ok_at, last_error, last_checked_at')
+        .order('label');
+      if (error) { setStatus('Failed to load AI tool servers: ' + error.message, 'neg'); return; }
+      _mcpRows = data || [];
+      renderMcpConnections();
+    }
+
+    function renderMcpConnections() {
+      const tbody = document.getElementById('mcp-connections-list');
+      if (!_mcpRows.length) {
+        tbody.innerHTML = '<tr><td colspan="6"><div class="empty-state"><strong>Nothing connected</strong>Add a server below</div></td></tr>';
+        return;
+      }
+      tbody.innerHTML = _mcpRows.map((row) => {
+        const tools = row.tool_allowlist || [];
+        const writes = new Set(row.write_allowlist || []);
+        const toolList = tools.length
+          ? tools.map((t) => `<span class="bcn-pill">${escHtml(t)}${writes.has(t) ? ' · sends' : ''}</span>`).join(' ')
+          : '<span class="bcn-pill">None yet — press Check</span>';
+        // A failed check is shown as what it is. A server SILO cannot reach is
+        // not a server whose tools it should be offering.
+        const check = row.last_error
+          ? `<span class="bcn-pill">Failed</span> ${escHtml(String(row.last_error).slice(0, 120))}`
+          : row.last_ok_at ? new Date(row.last_ok_at).toLocaleString() : '<span class="bcn-pill">Not checked</span>';
+        const whose = row.is_shared
+          ? '<span class="bcn-pill">Workspace</span>'
+          : row.is_mine ? '<span class="bcn-pill">Yours</span>' : '<span class="bcn-pill">Someone else\u2019s</span>';
+        return `<tr data-mcp-row="${escAttr(row.id)}">
+          <td>${escHtml(row.label)}<div style="margin-top:4px;">${whose}</div></td>
+          <td class="bcn-mono" style="word-break:break-all;max-width:260px;">${escHtml(row.server_url)}${row.has_token ? '' : ' <span class="bcn-pill">No sign-in</span>'}</td>
+          <td>${toolList}<div class="mcp-tools-slot" hidden></div></td>
+          <td><label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" ${row.enabled ? 'checked' : ''} onchange="setMcpEnabled('${escAttr(row.id)}', this.checked)" />
+            ${row.enabled ? 'On' : 'Off'}</label></td>
+          <td>${check}</td>
+          <td>
+            <button class="int-btn" onclick="checkMcpConnection('${escAttr(row.id)}')">Check</button>
+            <button class="int-btn" onclick="replaceMcpToken('${escAttr(row.id)}')">New token</button>
+            <button class="int-btn int-btn--danger" onclick="removeMcpConnection('${escAttr(row.id)}')">Remove</button>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function addMcpConnection() {
+      const label = document.getElementById('mcp-label').value.trim();
+      const url = document.getElementById('mcp-url').value.trim();
+      const token = document.getElementById('mcp-token').value;
+      if (!label || !url) { setStatus('Give the server a name and its URL.', 'warn', 4000); return; }
+      if (!/^https:\/\//i.test(url)) { setStatus('The server URL must start with https:// — SILO cannot reach a local server.', 'warn', 5000); return; }
+      const { data, error } = await db.rpc('silo_mcp_connection_save', {
+        p_id: null, p_label: label, p_server_url: url,
+        p_tool_allowlist: [], p_write_allowlist: [],
+        p_auth_token: token || null, p_enabled: false,
+        // Yours unless somebody deliberately ticks "the whole workspace".
+        // A person connects their own work account; a shared mailbox is the
+        // exception an admin configures on purpose.
+        p_shared: !!document.getElementById('mcp-shared')?.checked,
+      });
+      if (error) { setStatus('Could not save that server: ' + error.message, 'neg', 6000); return; }
+      document.getElementById('mcp-label').value = '';
+      document.getElementById('mcp-url').value = '';
+      document.getElementById('mcp-token').value = '';
+      await loadMcpConnections();
+      setStatus('Saved. Press Check to see what it can do, then tick the tools SILO may use.', 'pos', 6000);
+      if (data) await checkMcpConnection(data);
+    }
+
+    // Asks the server what it offers, then shows it as a tick list. Nothing is
+    // allowed by default: an empty allowlist means SILO calls nothing.
+    async function checkMcpConnection(id) {
+      const row = _mcpRows.find((r) => r.id === id);
+      setStatus(`Checking ${row ? row.label : 'that server'}…`, 'info', 4000);
+      try {
+        const { data: s } = await db.auth.getSession();
+        const res = await fetch(`${FUNCTIONS_URL}/silo-action-run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s?.session?.access_token || ''}` },
+          body: JSON.stringify({ mode: 'probe', connection_id: id }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok || out?.ok === false) {
+          await loadMcpConnections();
+          setStatus(out?.error || `That server could not be checked (HTTP ${res.status}).`, 'neg', 8000);
+          return;
+        }
+        await loadMcpConnections();
+        renderMcpToolPicker(id, out.tools || []);
+        setStatus(`${out.label}: ${(out.tools || []).length} tools. Tick what SILO may use.`, 'pos', 6000);
+      } catch (error) {
+        setStatus('That server could not be checked: ' + (error?.message || error), 'neg', 8000);
+      }
+    }
+
+    function renderMcpToolPicker(id, tools) {
+      const tr = document.querySelector(`[data-mcp-row="${CSS.escape(id)}"]`);
+      const slot = tr?.querySelector('.mcp-tools-slot');
+      if (!slot) return;
+      if (!tools.length) { slot.hidden = false; slot.innerHTML = '<div class="int-backfill-hint int-backfill-hint--warn">That server listed no tools.</div>'; return; }
+      slot.hidden = false;
+      slot.innerHTML = `<div style="margin-top:8px;display:grid;gap:4px;">${tools.map((tool, i) => `
+        <label style="display:flex;align-items:flex-start;gap:6px;font-size:12.5px;">
+          <input type="checkbox" data-mcp-tool="${escAttr(tool.name)}" ${tool.allowed ? 'checked' : ''} />
+          <span><code>${escHtml(tool.name)}</code>
+            <label style="display:inline-flex;align-items:center;gap:4px;margin-left:8px;">
+              <input type="checkbox" data-mcp-write="${escAttr(tool.name)}" ${tool.may_write ? 'checked' : ''} /> sends or changes something
+            </label>
+            ${tool.description ? `<div style="color:var(--bcn-ink-3);">${escHtml(String(tool.description).slice(0, 160))}</div>` : ''}
+          </span>
+        </label>`).join('')}
+        <div><button class="int-btn" onclick="saveMcpTools('${escAttr(id)}')">Save tools</button></div>
+      </div>`;
+    }
+
+    async function saveMcpTools(id) {
+      const row = _mcpRows.find((r) => r.id === id);
+      const tr = document.querySelector(`[data-mcp-row="${CSS.escape(id)}"]`);
+      if (!row || !tr) return;
+      const allow = [...tr.querySelectorAll('[data-mcp-tool]')].filter((b) => b.checked).map((b) => b.dataset.mcpTool);
+      // A tool can only be marked as sending something if SILO may use it at
+      // all -- the database enforces the same thing.
+      const writes = [...tr.querySelectorAll('[data-mcp-write]')].filter((b) => b.checked).map((b) => b.dataset.mcpWrite)
+        .filter((name) => allow.includes(name));
+      const { error } = await db.rpc('silo_mcp_connection_save', {
+        p_id: id, p_label: row.label, p_server_url: row.server_url,
+        p_tool_allowlist: allow, p_write_allowlist: writes, p_auth_token: null, p_enabled: null,
+      });
+      if (error) { setStatus('Could not save those tools: ' + error.message, 'neg', 6000); return; }
+      await loadMcpConnections();
+      setStatus(allow.length ? 'Saved.' : 'Saved. With nothing ticked, SILO calls nothing on that server.', 'pos', 5000);
+    }
+
+    async function setMcpEnabled(id, enabled) {
+      const row = _mcpRows.find((r) => r.id === id);
+      if (!row) return;
+      if (enabled && !(row.tool_allowlist || []).length) {
+        setStatus('Tick at least one tool first, or switching it on does nothing.', 'warn', 5000);
+        await loadMcpConnections();
+        return;
+      }
+      const { error } = await db.rpc('silo_mcp_connection_save', {
+        p_id: id, p_label: row.label, p_server_url: row.server_url,
+        p_tool_allowlist: row.tool_allowlist || [], p_write_allowlist: row.write_allowlist || [],
+        p_auth_token: null, p_enabled: enabled,
+      });
+      if (error) setStatus('Could not change that: ' + error.message, 'neg', 6000);
+      await loadMcpConnections();
+    }
+
+    async function replaceMcpToken(id) {
+      const row = _mcpRows.find((r) => r.id === id);
+      const tr = document.querySelector(`[data-mcp-row="${CSS.escape(id)}"]`);
+      if (!row || !tr || tr.querySelector('[data-mcp-new-token]')) return;
+      const cell = tr.querySelector('.mcp-tools-slot');
+      cell.hidden = false;
+      cell.innerHTML = `<div style="display:flex;gap:6px;margin-top:8px;align-items:center;">
+        <input class="bcn-field bcn-field--mono" data-mcp-new-token type="password" placeholder="Token from your sign-in there" style="min-width:220px;" autocomplete="off" />
+        <button class="int-btn" onclick="saveMcpToken('${escAttr(id)}')">Save token</button>
+      </div>`;
+    }
+
+    async function saveMcpToken(id) {
+      const row = _mcpRows.find((r) => r.id === id);
+      const input = document.querySelector(`[data-mcp-row="${CSS.escape(id)}"] [data-mcp-new-token]`);
+      if (!row || !input) return;
+      const token = input.value;
+      if (!token.trim()) { setStatus('Paste the token first.', 'warn', 4000); return; }
+      const { error } = await db.rpc('silo_mcp_connection_save', {
+        p_id: id, p_label: row.label, p_server_url: row.server_url,
+        p_tool_allowlist: row.tool_allowlist || [], p_write_allowlist: row.write_allowlist || [],
+        p_auth_token: token, p_enabled: null,
+      });
+      if (error) { setStatus('Could not save that token: ' + error.message, 'neg', 6000); return; }
+      input.value = '';
+      await loadMcpConnections();
+      setStatus('Token saved. Press Check to confirm it works.', 'pos', 5000);
+    }
+
+    async function removeMcpConnection(id) {
+      const row = _mcpRows.find((r) => r.id === id);
+      if (!row) return;
+      const { error } = await db.rpc('silo_mcp_connection_remove', { p_id: id });
+      if (error) { setStatus('Could not remove that: ' + error.message, 'neg', 6000); return; }
+      await loadMcpConnections();
+      setStatus(`${row.label} removed, token and all.`, 'pos', 5000);
+    }
+
+    window.setMcpEnabled = setMcpEnabled;
+    window.checkMcpConnection = checkMcpConnection;
+    window.saveMcpTools = saveMcpTools;
+    window.replaceMcpToken = replaceMcpToken;
+    window.saveMcpToken = saveMcpToken;
+    window.removeMcpConnection = removeMcpConnection;
+    document.getElementById('btn-add-mcp')?.addEventListener('click', addMcpConnection);
 
     async function loadRedoConnection() {
       const { data, error } = await db
