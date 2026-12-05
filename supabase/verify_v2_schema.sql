@@ -12897,6 +12897,44 @@ select 'Ask SILO actions' as check_name,
       then 'CRITICAL: a card can be proposed in a workspace that is not in the pilot'
     when not has_function_privilege('authenticated', 'public.silo_action_approve(uuid,jsonb)', 'execute')
       then 'BROKEN — nobody can approve an action; every card in the chat would refuse'
+    -- 20261205060000: the address a connected mail server sends from, asked
+    -- once in the chat and kept, so a send can be built with no model. The
+    -- column is on a table no browser role may read, so it needs its own
+    -- grant or the view it is read through is permission denied. That view is
+    -- its own (silo_mcp_connection_senders_v), not a column on
+    -- silo_mcp_connections_v, because two migrations appending to one view
+    -- collide on merge order -- `create or replace view` can only append.
+    when to_regprocedure('public.silo_mcp_connection_set_sender(uuid,text)') is null
+      then 'MISSING — run 20261205060000 (silo_mcp_connection_set_sender)'
+    when not has_function_privilege('authenticated',
+            'public.silo_mcp_connection_set_sender(uuid,text)', 'execute')
+      then 'BROKEN — nobody can record which address a connection sends from, so every first send asks again'
+    when has_function_privilege('anon', 'public.silo_mcp_connection_set_sender(uuid,text)', 'execute')
+      then 'CRITICAL: anon can change which address a workspace sends from'
+    when position('silo_actions_enabled' in pg_get_functiondef(
+            'public.silo_mcp_connection_set_sender(uuid,text)'::regprocedure)) = 0
+      then 'CRITICAL: the sending address can be set in a workspace that is not in the pilot'
+    when to_regclass('public.silo_mcp_connection_senders_v') is null
+      then 'MISSING — run 20261205060000 (silo_mcp_connection_senders_v)'
+    when not has_column_privilege('authenticated', 'public.silo_mcp_connections', 'sender_address', 'select')
+      then 'BROKEN — the browser cannot read sender_address, so silo_mcp_connection_senders_v is permission denied'
+    -- to_regclass(), not 'public.x'::regclass, for a relation this file may run
+    -- BEFORE the migration creates. A regclass literal is resolved when the
+    -- statement is PLANNED, so a branch that never runs still aborts the whole
+    -- query -- measured against production 2026-12-05, where the cast form
+    -- errored with 42P01 instead of reporting MISSING above.
+    when (select count(*) from pg_class c
+           where c.oid = to_regclass('public.silo_mcp_connection_senders_v')
+             and 'security_invoker=true' = any(c.reloptions)) = 0
+      then 'BROKEN — silo_mcp_connection_senders_v is not security_invoker, so one workspace could read another''s sending addresses'
+    when position('active_company_id' in
+            coalesce(pg_get_viewdef(to_regclass('public.silo_mcp_connection_senders_v')), '')) = 0
+      then 'BROKEN — silo_mcp_connection_senders_v does not filter by workspace'
+    when position('auth_token' in
+            coalesce(pg_get_viewdef(to_regclass('public.silo_mcp_connection_senders_v')), '')) > 0
+      then 'CRITICAL: silo_mcp_connection_senders_v reads auth_token'
+    when not has_table_privilege('authenticated', 'public.silo_mcp_connection_senders_v', 'select')
+      then 'BROKEN — a send cannot read the address it would come from, so it asks for it every time'
     when to_regclass('public.silo_action_requests_one_open_per_target') is null
       then 'BROKEN — the one-open-action-per-target index is gone, so suggestions can pile up on one record'
     when to_regclass('public.silo_action_runs_key_unique') is null

@@ -357,6 +357,85 @@ test('the sender address is not judged as a recipient', () => {
     false, 'a sibling of the sender key is still judged');
 });
 
+// The message SILO stored is part of the email a person approved. Every one
+// of these messages is signed with the company's own purchasing contact, so
+// judging the signature as a recipient refused the send outright -- and SILO's
+// own composed copy was the thing being refused.
+test('an address in the message SILO stored is allowed; one from nowhere is not', () => {
+  const body = 'Please confirm receipt.\n\nThanks,\nBrett Buyer\nbrett@buyer.example\n+1 555 0100';
+  const recipients = { to: 'a@x.example', cc: [], body };
+  const ok = (args) => checkRecipients(args, recipients).ok;
+
+  assert.equal(ok({ to: 'a@x.example', text: body }), true, 'the stored signature is not a recipient');
+  // The allowance is the STORED body, not whatever the arguments say: a draft
+  // that writes its own text cannot thereby allow an address.
+  assert.equal(ok({ to: 'a@x.example', text: 'write to z@q.example' }), false);
+  // Appearing in the message is NOT permission to be delivered to. The same
+  // signature address moved into a delivery field would receive the purchase
+  // order, or collect the vendor's reply, with nobody having chosen it.
+  for (const field of ['cc', 'bcc', 'reply_to', 'replyTo', 'to']) {
+    assert.equal(ok({ to: 'a@x.example', [field]: 'brett@buyer.example', text: body }), false,
+      `an address from the message must not be delivered to through ${field}`);
+  }
+  assert.equal(ok({ to: 'a@x.example', recipients: ['brett@buyer.example'], text: body }), false,
+    'nor under another name for the same thing');
+  // A sender key is skipped -- but not INSIDE a delivery field, where it is
+  // not a sender at all and the skip would carry the address past the check.
+  assert.equal(ok({ to: { address: 'a@x.example', from: 'brett@buyer.example' }, text: body }), false,
+    'nor by hiding under a sender key inside a delivery field');
+  // The real sender is still exempt, as it must be: it is not a recipient.
+  assert.equal(ok({ to: 'a@x.example', from: 'orders@sender.example', text: body }), true,
+    'the address the mailbox sends from is not judged as a recipient');
+  // And it fails CLOSED on a field name SILO has never seen: a provider is
+  // free to call its recipient field anything, and an unknown name must not
+  // inherit the message-text allowance.
+  assert.equal(ok({ to: 'a@x.example', destination: 'brett@buyer.example', text: body }), false,
+    'an unknown field is treated as delivering, not as text');
+  assert.equal(ok({ to: 'a@x.example', envelope: { rcpt: ['brett@buyer.example'] }, text: body }), false,
+    'however deeply it is nested');
+  // While the fields that really do carry text keep the allowance.
+  for (const field of ['text', 'html', 'subject', 'body', 'message']) {
+    assert.equal(ok({ to: 'a@x.example', [field]: body }), true,
+      `an address in ${field} is being written, not addressed`);
+  }
+  assert.equal(ok({ to: 'a@x.example', text: body, attachments: [{ filename: 'PO-341.pdf', content: 'QUJD' }] }), true,
+    'and an attachment is not a recipient');
+  // What a person DID queue is deliverable, in a delivery field, as always.
+  assert.equal(checkRecipients({ to: 'a@x.example', cc: ['b@y.example'], text: body },
+    { to: 'a@x.example', cc: ['b@y.example'], body }).ok, true);
+  // Without the stored body nothing changes: this is the behaviour every
+  // other caller gets.
+  assert.equal(checkRecipients({ to: 'a@x.example', text: body }, { to: 'a@x.example', cc: [] }).ok, false);
+});
+
+test('the vendor must be in the TO field, not merely mentioned in the message', () => {
+  // A purchase-order message often names the vendor's own address in its
+  // text. Reading the recipient off every address in the draft therefore
+  // counted that mention as proof the vendor was being written to, so an
+  // email that left them out of `to` -- or carried them only as a cc --
+  // passed. Found by Blake reviewing 0c308c6.
+  const vendor = 'orders@factory.example';
+  const body = `Please confirm this order.\n\nReply to ${vendor} if anything is wrong.`;
+  const queued = { to: vendor, cc: [], body };
+  const ok = (args) => checkRecipients(args, queued).ok;
+
+  assert.equal(ok({ text: body }), false, 'named in the message only is not addressed');
+  assert.equal(ok({ subject: `For ${vendor}`, text: body }), false, 'nor in the subject');
+  assert.equal(ok({ cc: [vendor], text: body }), false, 'nor as a cc');
+  assert.equal(ok({ bcc: vendor, text: body }), false, 'nor as a bcc');
+  assert.equal(ok({ reply_to: vendor, text: body }), false, 'nor as a reply-to');
+  assert.equal(ok({ destination: vendor, text: body }), false,
+    'nor under a field name SILO cannot read as a To');
+
+  // The shapes a real provider takes for its To field all count.
+  assert.equal(ok({ to: vendor, text: body }), true);
+  assert.equal(ok({ to: [vendor], text: body }), true);
+  assert.equal(ok({ to: { email: vendor, name: 'Factory' }, text: body }), true);
+  assert.equal(ok({ to_email: vendor, text: body }), true);
+  assert.equal(ok({ recipients: [{ email: vendor }], text: body }), true);
+  assert.equal(ok({ message: { to: vendor, text: body } }), true, 'nested under the provider\'s own envelope');
+});
+
 test('placeholders are filled in place and never stored', () => {
   const args = { attachments: [{ filename: '{{po_pdf_filename}}', content_base64: PDF_BASE64 }] };
   assert.equal(hasPlaceholder(args), true);

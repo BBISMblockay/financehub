@@ -186,6 +186,7 @@ import { buildSchemaSection } from './schema-map-lib.mjs';
 import {
   buildConnectionsSection, checkRecipients, CONNECTION_TOOLS, hasPlaceholder, mayPropose, PDF_BASE64, resolveConnection,
 } from './connections-lib.mjs';
+import { matchActionIntent } from './action-intent-lib.mjs';
 
 const TOOLS = [
   {
@@ -1347,6 +1348,64 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     }
     question = history[history.length - 1]?.content || '';
 
+    // ---- The free route ------------------------------------------------
+    // A message that plainly says one action on one thing is carried out by
+    // SILO itself: silo-action-run builds the card from SILO's own rows and
+    // the connected server's own published schema, with NO model call in this
+    // request at all. The card, the recipient rail, the approval and the send
+    // are the same ones a model-proposed action goes through -- what is
+    // skipped is the model, not a check.
+    //
+    // It falls through to the ordinary answer the moment anything is unclear:
+    // a question, two purchase orders named, an address of its own, a
+    // workspace that is not switched on, or a refusal from the runner that a
+    // person should read in context. Falling through is never worse than
+    // today, because today is what it falls through to.
+    const actionIntent = activeWorkflow ? null : matchActionIntent(question);
+    if (actionIntent) {
+      try {
+        const { data: actionsOn } = await callerClient.rpc('silo_actions_enabled', {});
+        if (actionsOn === true) {
+          const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${jwt}`,
+              apikey: SUPABASE_ANON_KEY,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ mode: 'draft', capability: actionIntent.capability, target: actionIntent.target }),
+          });
+          const out = await routed.json().catch(() => ({}));
+          if (routed.ok && out?.ok && out?.action) {
+            return reply({
+              answer: `Nothing has been sent yet. ${out.action.po_name || 'That purchase order'} is waiting on the card below: it goes out from ${out.action.via}, to ${out.action.to}${(out.action.cc || []).length ? ` copying ${(out.action.cc || []).join(', ')}` : ''}, with the purchase order attached.`,
+              proposed_actions: [out.action],
+              queries_run: [],
+              route: 'action',
+            }, 200);
+          }
+          if (routed.ok && out?.ok && Array.isArray(out?.needs_input) && out.needs_input.length) {
+            return reply({
+              answer: out.needs_input.map((input: { question?: string }) => String(input.question || '')).filter(Boolean).join(' '),
+              needs_input: {
+                capability: out.capability,
+                target: out.target,
+                what: out.what ?? null,
+                via: out.via ?? null,
+                inputs: out.needs_input,
+              },
+              queries_run: [],
+              route: 'action',
+            }, 200);
+          }
+        }
+      } catch (error) {
+        // A route that could not be taken is not an error for the person:
+        // the full answer below is still coming.
+        console.error('[silo-chat] action route failed', { message: String((error as Error)?.message || error) });
+      }
+    }
+
     // Product Concepts: a history entry may carry imageUrls
     // (public URLs already uploaded by the client to product-concept-images)
     // alongside its plain-text content. Only those entries get a real
@@ -2350,9 +2409,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               } else {
                 const email = queued[0] as {
                   po_header_id: string; to_email: string; cc_emails: string[] | null; subject: string;
-                  po_headers?: { po_name?: string };
+                  body?: string; po_headers?: { po_name?: string };
                 };
-                const recipients = { to: email.to_email, cc: email.cc_emails || [] };
+                const recipients = { to: email.to_email, cc: email.cc_emails || [], body: email.body || '' };
                 const check = checkRecipients(args, recipients);
                 if (!check.ok) {
                   resultContent = `Error: ${check.reason}. Address it to ${email.to_email}${recipients.cc.length ? ` and cc ${recipients.cc.join(', ')}` : ''} and nobody else. Nothing was proposed.`;

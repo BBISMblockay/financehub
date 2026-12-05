@@ -1,0 +1,57 @@
+// Does this message plainly ask SILO to DO one thing it already has waiting?
+//
+// Why this exists: the first real send through a connected mailbox cost 19.7c
+// of model time, and 93% of that was context -- the schema catalog, the saved
+// reports, the company's notes -- none of which a send needs. The message
+// "send PO 341" carries everything the action needs; a model was reading a
+// map of the database to find it out.
+//
+// So this is a MATCHER, not a classifier. It is deliberately narrow and
+// deliberately literal: it answers only when the message says one action, one
+// thing to act on, and nothing else that would need judgment. Anything with a
+// question in it, a second purpose, a recipient of its own, or two things
+// named, falls through to the ordinary answer -- which is the behaviour SILO
+// has today and is never made worse by this file.
+//
+// It knows nothing about any vendor or any company. The nouns it matches are
+// SILO's own ("PO"), and the capability it names is a key in the action
+// registry.
+
+// A send, said as a person says it. Not "draft", not "queue", not "prepare":
+// those are the steps BEFORE a send and have their own places in SILO.
+const SEND_VERB = /\b(send|sends|sending|email|emails|emailing|e-?mail|resend|re-?send|fire off)\b/i;
+
+// Any of these means the message wants something worked out, not something
+// done. One of them and the match is abandoned, because a wrong guess here
+// answers a question with an action card.
+const NEEDS_JUDGMENT = /\b(draft|compose|write|rewrite|edit|change|cancel|unsend|stop|should|why|how|what|which|who|when|where|compare|review|check|summar\w*|explain|list|report|status|instead|but|unless|if|and then|also)\b/i;
+
+// What is being acted on. SILO's own name for it, as a person types it:
+// "PO 341", "po-341", "PO#341", "TEST-PILOT-001" after the word PO.
+const PO_REF = /\bpo\s*[-#:]?\s*([a-z0-9][a-z0-9._-]{0,40})\b/gi;
+
+export function matchActionIntent(message) {
+  const text = String(message || '').trim();
+  if (!text || text.length > 160) return null;
+  // More than one sentence is more than one instruction as often as not.
+  if ((text.match(/[.!?]\s+\S/g) || []).length > 0) return null;
+  if (!SEND_VERB.test(text)) return null;
+  if (NEEDS_JUDGMENT.test(text)) return null;
+  // An address in the message is a person choosing a recipient, which is a
+  // judgment about who may receive a document. That goes to the full answer,
+  // where the recipient rail explains itself.
+  if (text.includes('@')) return null;
+
+  const refs = [];
+  for (const hit of text.matchAll(PO_REF)) {
+    const ref = String(hit[1] || '').replace(/[.,;:]+$/, '');
+    // "send po email", "send po to factory" -- the word after PO is not a
+    // reference to one.
+    if (/^(email|emails|to|for|out|it|now|please|off|the|this|that)$/i.test(ref)) continue;
+    if (!/[0-9]/.test(ref)) continue;   // a purchase order's name carries digits
+    if (!refs.includes(ref.toLowerCase())) refs.push(ref.toLowerCase());
+  }
+  if (refs.length !== 1) return null;
+
+  return { capability: 'send_po_email', target: refs[0] };
+}
