@@ -513,7 +513,7 @@
     if (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY) { setStatus('Missing Supabase config.', 'neg'); return; }
     db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
     const { data: sess } = await db.auth.getSession();
-    if (!sess?.session) { window.location.href = '/pages/login.html'; return; }
+    if (!sess?.session) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
     user = sess.session.user || null;
     company = await cfg.ensureActiveCompany?.(db) || null;
     try {

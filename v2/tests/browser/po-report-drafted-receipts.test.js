@@ -135,6 +135,15 @@ if (process.env.PO_RECEIPT_MUTATION) {
         message: 'Shipment recorded. The PO\'s status was not changed.' };
       window.__SILO_CONFIG__ = { SUPABASE_URL: 'https://fixture.test', SUPABASE_ANON_KEY: 'fixture' };
       window.supabase = { createClient: () => ({
+        // po-report.html checks for a session at boot (unconditionally since
+        // the dead REQUIRE_AUTH flag was removed), so a hand-rolled client
+        // needs one.
+        auth: {
+          getSession: async () => ({ data: { session: { access_token: 'fixture', user: { id: 'test-user', email: 'owner@example.test' } } }, error: null }),
+          getUser: async () => ({ data: { user: { id: 'test-user', email: 'owner@example.test' } }, error: null }),
+          onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+          signOut: async () => ({ error: null }),
+        },
         rpc(name, args) {
           window.rpcCalls.push({ name, args });
           if (window.rpcMissing) return Promise.resolve({ data: null, error: { message: 'function does not exist' } });

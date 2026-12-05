@@ -125,7 +125,16 @@ function parseCsv(csv) {
         });
       };
       window.__SILO_CONFIG__ = { SUPABASE_URL: 'https://fixture.test', SUPABASE_ANON_KEY: 'fixture' };
-      window.supabase = { createClient: () => ({ from(table) {
+      // po-report.html checks for a session at boot (unconditionally since the
+      // dead REQUIRE_AUTH flag was removed), so a hand-rolled client needs one.
+      window.supabase = { createClient: () => ({
+        auth: {
+          getSession: async () => ({ data: { session: { access_token: 'fixture', user: { id: 'test-user', email: 'owner@example.test' } } }, error: null }),
+          getUser: async () => ({ data: { user: { id: 'test-user', email: 'owner@example.test' } }, error: null }),
+          onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+          signOut: async () => ({ error: null }),
+        },
+        from(table) {
         let payload, op = 'select', ids, single = false;
         const query = {
           select() { return query; }, order() { return query; }, single() { single = true; return query; },

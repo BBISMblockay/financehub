@@ -1282,7 +1282,7 @@
   async function init() {
     try {
       const { data: { user } } = await supabaseClient.auth.getUser();
-      if (!user) { window.location.href = '/pages/login.html'; return; }
+      if (!user) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
       state.user = user;
 
       const { data: prof } = await supabaseClient.from('profiles')

@@ -127,6 +127,36 @@ window.__SILO_CONFIG__ = {
     }
   },
 
+  // Where a signed-out visitor is sent, carrying where they were going.
+  //
+  // REDIRECT_TO above is NOT this: it is where login sends a person AFTER
+  // they sign in, and it points at /v2/finance.html. Three pages wrote
+  // `REDIRECT_TO || ('/pages/login.html?next=' + next)`, which would have
+  // sent a signed-out visitor to another signed-in page instead of to login.
+  // Nothing noticed because the flag guarding that branch was never set.
+  //
+  // `next` is the path the person asked for, so a bookmark or a shared deep
+  // link survives an expired session: login.html rejects anything that is
+  // not a same-origin path (isSafeInternalPath), so this cannot become an
+  // open redirect, and a page may pass `path` explicitly where the current
+  // URL is not the place to come back to.
+  loginUrl(path) {
+    // The hash is part of where they were going, not decoration: several
+    // pages pick their open tab or panel out of location.hash, so dropping it
+    // lands the person on the page's default tab after signing in.
+    const target = typeof path === 'string' && path
+      ? path
+      : window.location.pathname + window.location.search + window.location.hash;
+    return '/pages/login.html?next=' + encodeURIComponent(target);
+  },
+
+  // Send a signed-out visitor to login. Returns false, so a boot guard can
+  // read `if (!session) return cfg.gotoLogin();`.
+  gotoLogin(path) {
+    window.location.href = this.loginUrl(path);
+    return false;
+  },
+
   // Stamp company_entity_id on insert payloads when a page omitted it.
   // DB trigger is the safety net; prefer these helpers in new UI writes.
   withCompany(row) {

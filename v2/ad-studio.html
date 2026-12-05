@@ -963,7 +963,7 @@
 
   async function boot() {
     const sess = await sb.auth.getSession();
-    if (!sess?.data?.session) { window.location.href = '/pages/login.html'; return; }
+    if (!sess?.data?.session) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
     _user = sess.data.session.user;
     _co = await window.__SILO_CONFIG__?.ensureActiveCompany?.(sb) || null;
     if (window.SiloChrome) {
