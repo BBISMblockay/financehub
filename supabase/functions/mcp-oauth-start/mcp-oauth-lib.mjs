@@ -201,14 +201,35 @@ export async function discover({ fetchImpl, serverUrl }) {
  *  refusal says so rather than failing later at the vendor. */
 export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClientSecret, label, scope }) {
   if (ownClientId) {
+    if (!await authorizeAccepts({ fetchImpl, metadata, clientId: ownClientId, scope })) {
+      throw new ConnectError(
+        `${label} will not return anyone to SILO from that application. Add ${CALLBACK_URL} as a redirect URI on it in your ${label} account, then sign in again.`,
+        { status: 409, code: 'redirect_not_registered' },
+      );
+    }
     return { route: 'own_client', clientId: ownClientId, clientSecret: ownClientSecret || null };
   }
   if (metadata.supportsCimd
-      && await clientDocumentAccepted({ fetchImpl, metadata, scope })) {
+      && await authorizeAccepts({ fetchImpl, metadata, clientId: CLIENT_DOCUMENT_URL, scope })) {
     return { route: 'cimd', clientId: CLIENT_DOCUMENT_URL, clientSecret: null };
   }
   if (metadata.registrationEndpoint) {
     const registered = await registerClient({ fetchImpl, metadata });
+    // REGISTERING IS NOT PERMISSION. Measured on Canva, 2026-12-05: it accepts
+    // the registration, echoes SILO's redirect back in the response, and its
+    // authorization endpoint then refuses that same address -- while accepting
+    // a loopback one, because its self-service sign-in is built for MCP
+    // clients running on a person's own machine, not for a hosted one. So the
+    // client SILO just registered is asked about too, and a refusal is said
+    // here rather than in a page the person can do nothing with. The
+    // registration left behind at the vendor is the cost of finding out; there
+    // is no way to know without asking.
+    if (!await authorizeAccepts({ fetchImpl, metadata, clientId: registered.client_id, scope })) {
+      throw new ConnectError(
+        `${label} signed SILO up and then refused the address it had just accepted, so its sign-in is only open to an application ${label} has approved. If you have one in your own ${label} account, paste its client id here.`,
+        { status: 409, code: 'redirect_not_allowed' },
+      );
+    }
     return { route: 'dcr', clientId: registered.client_id, clientSecret: registered.client_secret || null };
   }
   throw new ConnectError(
@@ -217,17 +238,19 @@ export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClien
   );
 }
 
-/** Whether this server will actually ACCEPT SILO's client document, asked
+/** Whether this server will actually ACCEPT a sign-in by this client, asked
  *  before the person is sent anywhere.
  *
- *  Advertising client_id_metadata_document_supported is not a promise to
- *  accept SILO's redirect, and the gap is not hypothetical: measured
- *  2026-12-05, Canva advertises the document rung, refuses the redirect for
- *  it ("Invalid redirect URI."), and accepts THE SAME redirect for a dynamic
- *  registration. Taking the advertised rung on faith therefore sent the
- *  person to a refusal they could do nothing about -- and SILO never saw it,
- *  because it happens in their browser after the redirect, which is exactly
- *  the failure a person reports as "it opened and then said no".
+ *  NOTHING A SERVER SAYS ABOUT ITSELF IS A PROMISE, at either rung. Measured
+ *  2026-12-05: Canva advertises client_id_metadata_document_supported and then
+ *  refuses the redirect for it ("Invalid redirect URI."); it also ACCEPTS a
+ *  dynamic registration carrying that redirect, echoes it back, and refuses it
+ *  at the authorization endpoint anyway. Either taken on faith sent the person
+ *  to a refusal they could do nothing about -- and SILO never saw it, because
+ *  it happens in their browser after the redirect, which is exactly the
+ *  failure a person reports as "it opened and then said no". The
+ *  authorization endpoint is the only thing whose answer is the real answer,
+ *  so every client SILO is about to use is put to it.
  *
  *  So ask the authorization endpoint first, with a throwaway verifier and
  *  state so a leaked probe can be exchanged for nothing, and follow no
@@ -254,12 +277,12 @@ export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClien
  *  limiting. Kept beside the refresh's own transient list on purpose. */
 const REASKABLE_STATUSES = new Set([408, 425, 429]);
 
-export async function clientDocumentAccepted({ fetchImpl, metadata, scope, timeoutMs = 10000 }) {
+export async function authorizeAccepts({ fetchImpl, metadata, clientId, scope, timeoutMs = 10000 }) {
   let probe;
   try {
     probe = await authorizeUrl({
       metadata,
-      clientId: CLIENT_DOCUMENT_URL,
+      clientId,
       verifier: randomToken(32),
       nonce: randomToken(16),
       scope,

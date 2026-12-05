@@ -20324,4 +20324,8 @@ $c$select (select count(*) from v_po_header_summary
 -- honours another.
 \i migrations/20261205110000_mcp_directory_sign_in_measured.sql
 
+-- 20261205120000: the ten vendors that will not let SILO sign in leave the
+-- directory altogether (Blake: "Remove incompatibility ones").
+\i migrations/20261205120000_mcp_directory_incompatible_removed.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

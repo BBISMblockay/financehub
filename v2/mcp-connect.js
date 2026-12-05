@@ -510,7 +510,7 @@
       } else {
         const said = {
           expired: 'That sign-in took too long. Try again.',
-          already_connected: 'That one is already connected under the same name.',
+          already_connected: 'You already have a connection with that name pointing somewhere else. Rename it, or remove it, then sign in again.',
           needs_own_client: 'That one needs a client id from your own account.',
           save_failed: 'The sign-in worked but SILO could not save it. Try again.',
           token_failed: 'That server refused the sign-in.',
