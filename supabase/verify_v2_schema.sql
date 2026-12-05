@@ -12918,13 +12918,20 @@ select 'Ask SILO actions' as check_name,
       then 'MISSING — run 20261205060000 (silo_mcp_connection_senders_v)'
     when not has_column_privilege('authenticated', 'public.silo_mcp_connections', 'sender_address', 'select')
       then 'BROKEN — the browser cannot read sender_address, so silo_mcp_connection_senders_v is permission denied'
+    -- to_regclass(), not 'public.x'::regclass, for a relation this file may run
+    -- BEFORE the migration creates. A regclass literal is resolved when the
+    -- statement is PLANNED, so a branch that never runs still aborts the whole
+    -- query -- measured against production 2026-12-05, where the cast form
+    -- errored with 42P01 instead of reporting MISSING above.
     when (select count(*) from pg_class c
-           where c.oid = 'public.silo_mcp_connection_senders_v'::regclass
+           where c.oid = to_regclass('public.silo_mcp_connection_senders_v')
              and 'security_invoker=true' = any(c.reloptions)) = 0
       then 'BROKEN — silo_mcp_connection_senders_v is not security_invoker, so one workspace could read another''s sending addresses'
-    when position('active_company_id' in pg_get_viewdef('public.silo_mcp_connection_senders_v'::regclass)) = 0
+    when position('active_company_id' in
+            coalesce(pg_get_viewdef(to_regclass('public.silo_mcp_connection_senders_v')), '')) = 0
       then 'BROKEN — silo_mcp_connection_senders_v does not filter by workspace'
-    when position('auth_token' in pg_get_viewdef('public.silo_mcp_connection_senders_v'::regclass)) > 0
+    when position('auth_token' in
+            coalesce(pg_get_viewdef(to_regclass('public.silo_mcp_connection_senders_v')), '')) > 0
       then 'CRITICAL: silo_mcp_connection_senders_v reads auth_token'
     when not has_table_privilege('authenticated', 'public.silo_mcp_connection_senders_v', 'select')
       then 'BROKEN — a send cannot read the address it would come from, so it asks for it every time'
