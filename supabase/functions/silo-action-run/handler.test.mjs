@@ -379,6 +379,13 @@ test('an address in the message SILO stored is allowed; one from nowhere is not'
   }
   assert.equal(ok({ to: 'a@x.example', recipients: ['brett@buyer.example'], text: body }), false,
     'nor under another name for the same thing');
+  // A sender key is skipped -- but not INSIDE a delivery field, where it is
+  // not a sender at all and the skip would carry the address past the check.
+  assert.equal(ok({ to: { address: 'a@x.example', from: 'brett@buyer.example' }, text: body }), false,
+    'nor by hiding under a sender key inside a delivery field');
+  // The real sender is still exempt, as it must be: it is not a recipient.
+  assert.equal(ok({ to: 'a@x.example', from: 'orders@sender.example', text: body }), true,
+    'the address the mailbox sends from is not judged as a recipient');
   // What a person DID queue is deliverable, in a delivery field, as always.
   assert.equal(checkRecipients({ to: 'a@x.example', cc: ['b@y.example'], text: body },
     { to: 'a@x.example', cc: ['b@y.example'], body }).ok, true);

@@ -222,7 +222,10 @@ export function deliveryEmailsIn(value, found = [], inside = false) {
   } else if (value && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) {
       const name = String(key).toLowerCase();
-      if (SENDER_KEYS.has(name)) continue;
+      // A sender key is skipped, but NOT once we are already inside a
+      // delivery field: `to: { from: ... }` is not a sender, it is an address
+      // under `to`, and the skip would have carried it past this check.
+      if (!inside && SENDER_KEYS.has(name)) continue;
       deliveryEmailsIn(item, found, inside || DELIVERY_KEYS.has(name.replace(/[^a-z0-9]/g, '')));
     }
   }
