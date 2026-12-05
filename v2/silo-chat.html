@@ -1403,9 +1403,9 @@
   // that shipped (filing an invoice as a payment request), so nothing already
   // working changes wording.
   const ACTION_VERBS = {
-    send_po_email: { press: 'Send it', done: 'Sent.', noun: 'email' },
-    create_tracker_issue: { press: 'Create it', done: 'Created.', noun: 'issue' },
-    file_invoice_as_payment_request: { press: 'File it', done: 'Filed.', noun: 'payment request' },
+    send_po_email: { press: 'Send it', done: 'Sent.', noun: 'email', verb: 'send', pending: 'Nothing has gone out yet.' },
+    create_tracker_issue: { press: 'Create it', done: 'Created.', noun: 'issue', verb: 'create', pending: 'Nothing has been created yet.' },
+    file_invoice_as_payment_request: { press: 'File it', done: 'Filed.', noun: 'payment request', verb: 'file', pending: 'Nothing has been filed yet.' },
   };
 
   function renderActionCard(action) {
@@ -1502,11 +1502,14 @@
     if (!out?.action) throw new Error('SILO could not prepare that.');
     const action = out.action;
     const notSaved = (out.not_saved || []).filter(Boolean);
+    // Per capability: a task about to be created in a tracker is not a
+    // purchase order, and has not "been sent".
+    const draftVerbs = ACTION_VERBS[action.capability || capability] || ACTION_VERBS.send_po_email;
     renderMessage({
       role: 'assistant',
       // Markdown, sanitised by renderBubbleContent -- so no escaping here, and
       // nothing about how the card was built.
-      content: `Nothing has been sent yet. ${action.po_name || 'That purchase order'} is on the card below.${
+      content: `${draftVerbs.pending} ${action.po_name || out.what || action.what || 'That'} is on the card below.${
         (out.saved || []).length ? ' Kept in SILO for next time.' : ''
       }${notSaved.length ? ` It could not be kept for next time: ${notSaved[0].reason || 'SILO could not save it'}.` : ''}`,
       actions: [action],
@@ -1519,27 +1522,30 @@
   // the same shape whatever the action and whatever the missing field.
   function renderNeedsInput(ask) {
     const id = `ask-${crypto.randomUUID()}`;
+    // Per capability, like the card itself: a tracker issue is not "sent", and
+    // a question about it must not say so either.
+    const verbs = ACTION_VERBS[ask.capability] || ACTION_VERBS.send_po_email;
     const fields = ask.inputs.map((input) => `<div class="ac-ask-field">
       <label for="${id}-${esc(input.key)}">${esc(input.question)}</label>
       <input id="${id}-${esc(input.key)}" type="${input.kind === 'email' ? 'email' : 'text'}" data-ask-input="${esc(input.key)}" autocomplete="off">
     </div>`).join('');
     const savable = ask.inputs.filter((input) => input.save_to && input.save_to.label);
     const saveLabel = savable.length
-      ? `Send and save on ${savable.map((input) => input.save_to.label).join(' and ')}`
-      : 'Send and save it for next time';
+      ? `Save it on ${savable.map((input) => input.save_to.label).join(' and ')} and carry on`
+      : 'Save it for next time and carry on';
     renderMessage({
       role: 'assistant',
-      content: `${ask.what ? `${ask.what} is ready to go` : 'That is ready to go'}, but SILO is missing something.`,
+      content: `${ask.what ? `${ask.what} is ready to ${verbs.verb}` : `That is ready to ${verbs.verb}`}, but SILO is missing something.`,
     });
     const wrap = document.createElement('div');
     wrap.className = 'ac-action';
     wrap.dataset.askCard = id;
     wrap.dataset.capability = ask.capability;
     wrap.dataset.target = ask.target;
-    wrap.innerHTML = `<div class="ac-action-title">${esc(ask.what ? `Send ${ask.what}` : 'Send it')}</div>
+    wrap.innerHTML = `<div class="ac-action-title">${esc(ask.what ? `${verbs.press.replace(/ it$/, '')} ${ask.what}` : verbs.press)}</div>
       ${fields}
       <div class="ac-action-acts">
-        <button type="button" class="ac-save-btn" data-ask-send="once">Send just this once</button>
+        <button type="button" class="ac-save-btn" data-ask-send="once">Just this once</button>
         <button type="button" class="ac-save-btn" data-ask-send="save">${esc(saveLabel)}</button>
         <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
       </div>`;
@@ -1645,7 +1651,20 @@
           // it needs SILO's own marker on the record it may have created.
           recover: out?.recoverable === true,
         });
-        setStatus(out?.message || out?.error || 'That could not be sent.', unsure ? 'warn' : 'neg', 8000);
+        setStatus(out?.message || out?.error || `That could not be ${verbs.verb === 'send' ? 'sent' : `${verbs.verb}d`}.`,
+          unsure ? 'warn' : 'neg', 8000);
+        // The server refused and named one of its OWN arguments SILO had no
+        // value for. Nothing was created, so this is a question rather than a
+        // dead end: answer it once and the next draft carries it.
+        if (Array.isArray(out?.needs_input) && out.needs_input.length && out.capability && out.target) {
+          renderNeedsInput({
+            capability: out.capability,
+            target: out.target,
+            what: out.what || null,
+            via: out.via || null,
+            inputs: out.needs_input,
+          });
+        }
       }
     } catch (error) {
       // The browser never learns whether the runner got as far as sending, so

@@ -233,6 +233,28 @@ export function buildToolArguments({ schema, draft, purpose, shape = WRITE_SHAPE
     return { ok: false, reason: `the ${noun} requires ${needs[0].property}, which SILO has no value for`, needs };
   }
 
+  // AN ANSWER A PERSON ALREADY GAVE IS USED WHEREVER THE SERVER PUBLISHES THE
+  // ARGUMENT, not only where it marks it required. A server's `required` list
+  // is what it chooses to declare, and plenty of them declare nothing and
+  // refuse the call instead -- Linear's issue create publishes `team` as an
+  // optional property and then answers "team is required when creating an
+  // issue". A stored default is this person's own answer for this tool on this
+  // connection, so sending it is doing what they said; leaving it out because
+  // the schema was quiet is how a write fails for a reason nobody can fix.
+  // SILO still invents nothing: only a property the server itself publishes,
+  // and only a value a person supplied.
+  if (defaults && typeof defaults === 'object') {
+    for (const [name, stored] of Object.entries(defaults)) {
+      if (name in args) continue;
+      const propertySchema = properties[name];
+      if (!propertySchema) continue;
+      if (typeof stored !== 'string' || !stored.trim()) continue;
+      const coerced = coerce(stored.trim(), propertySchema);
+      if (coerced === null) continue;
+      args[name] = coerced;
+    }
+  }
+
   return { ok: true, arguments: args };
 }
 
@@ -352,6 +374,53 @@ export function needsAsInputs(capability, needs, context) {
       label: context?.[record.label_field] || null,
     },
   }));
+}
+
+// A SERVER THAT REFUSES A CALL NAMING AN ARGUMENT IT NEVER MARKED REQUIRED.
+//
+// `required` is what a server chooses to declare, and plenty declare nothing
+// and enforce at call time instead. When that happens the person is told the
+// write failed for a reason only the server knows, and nothing in SILO can
+// fix it -- so the refusal becomes the same question SILO already asks for a
+// missing argument, and the answer is kept the same way.
+//
+// Two rules keep this honest. The name must be one the server PUBLISHES for
+// that tool (SILO never invents a field out of an error message), and the
+// approved call must not already have carried it (a value that was sent and
+// still refused is not a missing input). The phrase has to sit next to the
+// name, so "the title is required" does not turn an unrelated word elsewhere
+// in the sentence into a question.
+const REQUIRED_PHRASE = /(is|are) required|required (when|for|to)|requires|must be (provided|specified|set|given)|missing( required)?|not (provided|specified|set)|please (provide|specify)|no .{0,24} (provided|specified|given)/;
+
+export function missingArgumentFromRefusal({ message, properties, args }) {
+  const text = String(message || '').toLowerCase();
+  if (!text) return null;
+  const names = (Array.isArray(properties) ? properties : [])
+    .map(name => String(name || '').trim())
+    .filter(name => name.length > 1);
+  const sent = args && typeof args === 'object' ? args : {};
+  // Is this property named where the requirement is? The words that make it a
+  // requirement have to sit NEAR the name -- within one clause either side --
+  // so a field mentioned elsewhere in the sentence is not turned into one.
+  const demanded = (name) => {
+    const normalized = name.toLowerCase();
+    const boundary = new RegExp(`(^|[^a-z0-9_])${normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9_])`, 'g');
+    let hit;
+    while ((hit = boundary.exec(text)) !== null) {
+      const from = Math.max(0, hit.index - 48);
+      const to = Math.min(text.length, hit.index + normalized.length + 48);
+      if (REQUIRED_PHRASE.test(text.slice(from, to))) return true;
+    }
+    return false;
+  };
+  // AN ARGUMENT THE CALL CARRIED, named in the refusal, settles it: the server
+  // is objecting to a VALUE, and asking for a different field would send the
+  // person round a loop with a question that was never the problem. This runs
+  // first on purpose -- "teamId is required and must be a valid team" names
+  // both the field that was sent and, in passing, one that was not.
+  for (const name of names) if (name in sent && demanded(name)) return null;
+  for (const name of names) if (!(name in sent) && demanded(name)) return name;
+  return null;
 }
 
 export const capabilityFor = (name) => CAPABILITY_REGISTRY[String(name || '').trim()] || null;
