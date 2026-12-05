@@ -181,6 +181,19 @@ const mutateSender = (from, to) => {
   senderSql = senderSql.split(from).join(to);
 };
 switch (MUT) {
+  // This migration RECREATES silo_mcp_connections_v, so a mutation that takes
+  // the view's own tenancy or ownership filter out of 20261205031000 has to
+  // take it out here as well. Otherwise the later file quietly puts the filter
+  // back, the suite still passes, and the mutation proves nothing -- which is
+  // exactly what it caught when this migration was first added.
+  case 'nocompany':
+    mutateSender(` where c.company_entity_id = public.active_company_id()
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());`, ';');
+    break;
+  case 'everyonesmailbox':
+    mutateSender(`
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());`, ';');
+    break;
   // The defect this file exists for, in its new place: a column with no grant
   // makes every read of the view permission denied.
   case 'nosendergrant': mutateSender('grant select (sender_address) on public.silo_mcp_connections to authenticated;', ''); break;
