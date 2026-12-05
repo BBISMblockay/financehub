@@ -162,13 +162,50 @@ export function emailsIn(value, found = []) {
   return found;
 }
 
+// WHOSE address is the sender's. A mailbox tool needs to be told which
+// account the message leaves from, and Resend REFUSES a send without one, so
+// a draft that names no sender cannot be sent at all. The sender is not a
+// recipient: nothing is delivered to it, and it has to be an address the
+// provider has already verified for that account, which is not something a
+// purchase order in SILO would ever carry. So the value under one of these
+// keys is left out of the recipient check -- and ONLY that value.
+//
+// `reply_to` is deliberately NOT here. A reply-to address receives what the
+// vendor writes back, which is a place a conversation can be taken to, so it
+// stays inside the allowed list like any other recipient.
+//
+// Found live on 2026-12-05, the first real send: every address in the draft
+// was judged, the from address among them, so the proposal was refused with
+// "nobody put that on this purchase order" and no PO email could be sent
+// through a provider that requires a sender.
+const SENDER_KEYS = new Set(['from', 'sender', 'from_email', 'fromemail', 'sender_email', 'senderemail', 'from_address', 'fromaddress']);
+
+// Every address the draft would REACH: the same walk as emailsIn, minus the
+// value of a sender key. The key is matched on its own name wherever it sits,
+// because a provider may nest it ({ message: { from } }), and the skip covers
+// that value and its children, so a sender object with a name and an address
+// is skipped whole.
+export function recipientEmailsIn(value, found = []) {
+  if (typeof value === 'string') {
+    for (const hit of value.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []) found.push(hit.toLowerCase());
+  } else if (Array.isArray(value)) {
+    for (const item of value) recipientEmailsIn(item, found);
+  } else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      if (SENDER_KEYS.has(String(key).toLowerCase())) continue;
+      recipientEmailsIn(item, found);
+    }
+  }
+  return found;
+}
+
 // The arguments may address the recipient a person queued and the cc list
 // they chose, and nobody else. An argument set that reaches nobody is refused
 // too: a "sent" email addressed to no one would settle as done having gone
 // nowhere.
 export function checkRecipients(args, { to, cc }) {
   const allowed = new Set([String(to || '').toLowerCase(), ...(cc || []).map(x => String(x).toLowerCase())].filter(Boolean));
-  const used = new Set(emailsIn(args));
+  const used = new Set(recipientEmailsIn(args));
   const extra = [...used].filter(address => !allowed.has(address));
   if (extra.length) {
     return { ok: false, reason: `the draft would reach ${extra.join(', ')}, which nobody put on this purchase order in SILO` };

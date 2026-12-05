@@ -20,6 +20,20 @@ const LIB = 'connections-lib.mjs';
 const MIGRATION = 'supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql';
 const sql = read(MIGRATION);
 
+// The sender exemption is narrow by intent: a reply-to is where the vendor's
+// answer goes, which is a place the conversation can be taken, so it is a
+// recipient and stays inside the allowed list. This pins that nobody widens
+// the exemption by adding it to the sender keys.
+await test('only the sender keys are exempt from the recipient check', () => {
+  const lib = read(`supabase/functions/silo-chat/${LIB}`);
+  const keys = lib.match(/const SENDER_KEYS = new Set\(\[([^\]]*)\]\)/);
+  assert.ok(keys, 'SENDER_KEYS must stay the one list the recipient walk skips');
+  for (const forbidden of ['reply_to', 'replyto', 'to', 'cc', 'bcc', 'recipient']) {
+    assert.ok(!keys[1].includes(`'${forbidden}'`),
+      `${forbidden} is a place a message or its reply can be delivered; it must stay inside the recipient check`);
+  }
+});
+
 await test('the shared draft rules are vendored byte for byte', () => {
   // supabase/functions/CLAUDE.md: "Verbatim copies are pinned by tests. Edit
   // the original, re-copy, and let the test confirm. Never edit only the copy."
