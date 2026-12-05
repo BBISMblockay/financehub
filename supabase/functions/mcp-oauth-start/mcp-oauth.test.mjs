@@ -336,7 +336,7 @@ test('a token inside the refresh window is stale; one outside it is not', () => 
  *  have told a CAS that matched from one that did not. This honours the
  *  predicates against a stored row, so a write that loses the race leaves the
  *  row alone and comes back with no rows, the way PostgREST does. */
-function fakeAdmin(row = null) {
+function fakeAdmin(row = null, { writeError = null } = {}) {
   const store = row ? { ...row } : null;
   const updates = [];
   const build = () => {
@@ -346,6 +346,12 @@ function fakeAdmin(row = null) {
     const matches = () => Boolean(store) && preds.every(([col, val]) => store[col] === val);
     const settle = () => {
       if (patch) {
+        // A write that ERRORS is not a write that matched nothing: PostgREST
+        // returns a null data AND an error, and the row is unchanged.
+        if (writeError) {
+          updates.push({ preds: [...preds], patch, applied: false, errored: true });
+          return { data: null, error: writeError };
+        }
         const applied = matches();
         updates.push({ preds: [...preds], patch, applied });
         if (applied) Object.assign(store, patch);
@@ -735,5 +741,108 @@ test('the redirect lands on that page, and never on a URL from the request', () 
   assert.equal(
     redirectTo(app, { mcp_error: 'expired' }, 'https://evil.example.net/'),
     'https://app.example/v2/silo-chat.html?mcp_error=expired',
+  );
+});
+
+
+// ── a write that failed is not a write that lost ───────────────────────────
+//
+// Cycle 2 of #1540: the compare-and-swap read `data` and ignored `error`. A
+// transient PostgREST failure therefore looked exactly like "somebody else
+// won" -- and where the vendor had ROTATED, the replacement refresh token
+// existed nowhere but in that variable, so the call returned success while
+// the stored refresh token had just been retired by the vendor. The NEXT call
+// would present the dead token and clear the connection into "sign in again".
+
+const ROTATING = {
+  'https://auth.example.com/token': () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({ access_token: 'new', refresh_token: 'rotated', expires_in: 3600 }),
+  }),
+};
+const NOT_ROTATING = {
+  'https://auth.example.com/token': () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({ access_token: 'new', expires_in: 3600 }),
+  }),
+};
+const EXPIRING = {
+  id: 'c', label: 'Shared mailbox', auth_token: 'old', refresh_token: 'r',
+  token_expires_at: '2026-12-05T00:00:30Z',
+  oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+};
+const AT = () => new Date('2026-12-05T00:00:00Z');
+
+test('a rotation SILO could not save is reported, not returned as success', async () => {
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  await assert.rejects(
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
+    (error) => {
+      assert.equal(error.code, 'token_not_saved');
+      assert.equal(error.status, 503);
+      // The person has to be told nothing happened, because the next call
+      // would otherwise be the one that fails.
+      assert.match(error.message, /nothing was done/);
+      return true;
+    },
+  );
+  // And it must not be mistaken for an expired sign-in: the row is untouched.
+  assert.equal(admin.stored().needs_reauth, false);
+  assert.equal(admin.stored().refresh_token, 'r');
+});
+
+test('a write failure with NO rotation is not turned into a failure for the person', async () => {
+  // The stored refresh token was never retired, so the only thing lost is
+  // this access token and its expiry. The next call refreshes again.
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  const token = await ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(NOT_ROTATING), now: AT });
+  assert.equal(token, 'new');
+  assert.equal(admin.stored().refresh_token, 'r', 'the still-valid refresh token must be untouched');
+});
+
+test('a rotation that lands nowhere, with nothing usable stored, is reported too', async () => {
+  // A compare-and-swap MISS this time, not an error -- but the row the winner
+  // left is not usable (it was cleared into sign-in-again), so there is no
+  // credential to fall back on and ours was never persisted.
+  const admin = fakeAdmin({
+    id: 'c', auth_token: null, refresh_token: 'moved-on', needs_reauth: true,
+  });
+  await assert.rejects(
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
+    (error) => {
+      assert.equal(error.code, 'token_not_saved');
+      return true;
+    },
+  );
+});
+
+test('a failed CLEAR is not read as somebody else having won', async () => {
+  // The refusal is real whatever the write did. Before this, an errored clear
+  // fell into the "somebody else won" branch, which re-read the row -- and a
+  // row still holding a fresh-looking token would have been returned as a
+  // working credential after the vendor had just refused it.
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old-but-fresh-looking', refresh_token: 'r', token_expires_at: '2026-12-05T02:00:00Z', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  await assert.rejects(
+    () => ensureFreshToken({
+      admin,
+      connection: EXPIRING,
+      fetchImpl: fakeFetch({
+        'https://auth.example.com/token': () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }) }),
+      }),
+      now: AT,
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_reauth');
+      return true;
+    },
   );
 });

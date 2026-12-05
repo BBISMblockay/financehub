@@ -351,7 +351,7 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
       params: { grant_type: 'refresh_token', refresh_token: held },
     });
   } catch (error) {
-    const { data: cleared } = await admin.from('silo_mcp_connections').update({
+    const { data: cleared, error: clearError } = await admin.from('silo_mcp_connections').update({
       auth_token: null,
       refresh_token: null,
       token_expires_at: null,
@@ -361,7 +361,11 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
       updated_at: now().toISOString(),
     }).eq('id', connection.id).eq('refresh_token', held).select('id');
 
-    if (!cleared || cleared.length === 0) {
+    // An ERROR is not a compare-and-swap miss. A write that failed says
+    // nothing about who holds the credential, so it must not be read as
+    // "somebody else won" -- the refusal above is real either way, and the
+    // next call will try the clear again.
+    if (!clearError && (!cleared || cleared.length === 0)) {
       // Somebody else moved the credential on between our read and now. Our
       // refusal is about a token that is no longer the stored one, so it says
       // nothing about the connection: read what is there and use it.
@@ -375,7 +379,11 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
   }
 
   const fresh = tokenJson.access_token;
-  const { data: stored } = await admin.from('silo_mcp_connections').update({
+  // Did the vendor hand back a NEW refresh token? If it did, the one we hold
+  // is retired the moment it answers, and the replacement exists nowhere but
+  // in this variable until the write below lands.
+  const rotated = Boolean(tokenJson.refresh_token) && tokenJson.refresh_token !== held;
+  const { data: stored, error: storeError } = await admin.from('silo_mcp_connections').update({
     auth_token: fresh,
     // A server that rotates its refresh token sends a new one; one that does
     // not sends none, and the stored one stays valid.
@@ -385,12 +393,43 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
     updated_at: now().toISOString(),
   }).eq('id', connection.id).eq('refresh_token', held).select('id');
 
+  // Again: an error is not a miss. Separating the two matters most here,
+  // because the two have opposite meanings. A MISS means somebody else holds
+  // a credential that works, so use theirs. An ERROR means nobody persisted
+  // anything -- and where the vendor ROTATED, the refresh token still stored
+  // has just been retired by the vendor, so the next call would present a
+  // dead token and clear the connection into "sign in again". Returning the
+  // access token here would hide that behind one call that happened to work.
+  // Found in review 2026-12-05, cycle 2.
+  if (storeError) {
+    if (rotated) {
+      throw new ConnectError(
+        `${connection.label} was renewed but SILO could not save it, so nothing was done. Try again.`,
+        { status: 503, code: 'token_not_saved' },
+      );
+    }
+    // The vendor did not rotate, so the stored refresh token is untouched and
+    // still valid: the only thing lost is this access token and its expiry,
+    // and the next call simply refreshes again.
+    return fresh;
+  }
+
   if (!stored || stored.length === 0) {
     // We lost the race. Both tokens are valid at the vendor where it does not
     // rotate, and where it does, the winner's is the live one -- so prefer
     // what is stored over what we hold, rather than overwriting it.
     const won = await rereadToken({ admin, connection, now });
     if (won) return won;
+    // Nothing stored is usable and our own write landed nowhere. Where the
+    // vendor rotated, the credential this request was issued exists only
+    // here, so reporting success would be reporting a token the next call
+    // cannot renew.
+    if (rotated) {
+      throw new ConnectError(
+        `${connection.label} was renewed but SILO could not save it, so nothing was done. Try again.`,
+        { status: 503, code: 'token_not_saved' },
+      );
+    }
   }
   return fresh;
 }

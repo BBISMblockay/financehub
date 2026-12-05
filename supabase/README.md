@@ -5245,7 +5245,17 @@ either — and where the vendor ROTATES its refresh token the loser is holding
 one already retired, so its refusal said nothing about the connection yet
 cleared a credential the winner had just renewed. Every write there, and in
 `markNeedsReauth`, carries the credential it set out to replace; a write that
-matches nothing re-reads the row and uses what is stored. `silo_mcp_oauth_states`
+matches nothing re-reads the row and uses what is stored. **Cycle 2 found the error path inside that correction**: the compare-and-swap
+read `data` and ignored `error`, so a write that FAILED looked exactly like a
+write that lost the race — and where the vendor had rotated, the replacement
+refresh token existed nowhere but in a local variable, so the call returned
+success while the stored refresh token had just been retired. The next call
+would present the dead token and clear the connection. An error and a miss are
+now separated everywhere: a miss means somebody else holds a credential that
+works, so theirs is used; an error with a rotation refuses with
+`token_not_saved` (503, "nothing was done"), and an error WITHOUT a rotation
+returns the access token, because the stored refresh token was never retired
+and the next call simply refreshes again. `silo_mcp_oauth_states`
 also gained **`return_page`** (a KEY, CHECKed to two values, never a path from a
 request): the module lives on Ask SILO but Integrations borrows it for "Add
 actions", and the callback used to send every sign-in to Integrations.
