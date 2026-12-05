@@ -19,9 +19,17 @@ import { listTools } from './mcp-client.mjs';
 
 export const DEFAULT_APP_URL = 'https://bbismblockay.github.io/financehub';
 
-export function redirectTo(appUrl, params) {
+/** The two pages the module is mounted on. The state row carries a KEY, which
+ *  this maps; nothing from the query string reaches a URL. An unknown or
+ *  missing key lands on Ask SILO, which is where the directory lives. */
+export const RETURN_PAGES = {
+  'silo-chat': '/v2/silo-chat.html',
+  integrations: '/v2/integrations.html',
+};
+
+export function redirectTo(appUrl, params, page) {
   const query = new URLSearchParams(params).toString();
-  return `${appUrl}/v2/integrations.html?${query}`;
+  return `${appUrl}${RETURN_PAGES[page] || RETURN_PAGES['silo-chat']}?${query}`;
 }
 
 export async function handleCallback({ req, env, fetchImpl, createClient, now = () => new Date() }) {
@@ -30,8 +38,12 @@ export async function handleCallback({ req, env, fetchImpl, createClient, now = 
   const code = params.get('code');
   const nonce = params.get('state');
 
+  // Until the state row is read there is nowhere better to send a failure
+  // than the page the directory lives on; once it is read, back where they
+  // pressed Sign in.
+  let returnPage = 'silo-chat';
   const fail = (reason) =>
-    Response.redirect(redirectTo(appUrl, { mcp_error: reason }), 302);
+    Response.redirect(redirectTo(appUrl, { mcp_error: reason }, returnPage), 302);
 
   // The person declined at the vendor, or the vendor rejected the request.
   const denied = params.get('error');
@@ -50,6 +62,8 @@ export async function handleCallback({ req, env, fetchImpl, createClient, now = 
     return fail('expired');
   }
   const state = consumed[0];
+  // From here on, failures go back to the page the person started from.
+  if (state.return_page) returnPage = state.return_page;
 
   let tokenJson;
   try {
@@ -96,6 +110,18 @@ export async function handleCallback({ req, env, fetchImpl, createClient, now = 
     last_error: null,
     updated_at: stamp,
   };
+
+  // The authority behind a SHARED connection is re-asked HERE, not trusted
+  // from the state row. Minutes passed since the start function checked it,
+  // the redirect carries no SILO session, and the write below is the service
+  // role's -- so a person whose admin was removed in between, or a state row
+  // reached any other way, must not land a credential the whole workspace
+  // acts through. Found in review 2026-12-05.
+  if (state.is_shared === true) {
+    const { data: mayShare, error: shareError } = await admin
+      .rpc('silo_mcp_user_may_share', { p_user: state.user_id, p_company: state.company_entity_id });
+    if (shareError || mayShare !== true) return fail('not_permitted');
+  }
 
   let connectionId = state.connection_id || null;
   if (connectionId) {
@@ -168,5 +194,5 @@ export async function handleCallback({ req, env, fetchImpl, createClient, now = 
     }).eq('id', connectionId);
   }
 
-  return Response.redirect(redirectTo(appUrl, { mcp_connected: connectionId }), 302);
+  return Response.redirect(redirectTo(appUrl, { mcp_connected: connectionId }, returnPage), 302);
 }

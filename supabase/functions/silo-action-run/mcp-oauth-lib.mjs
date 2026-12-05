@@ -331,6 +331,16 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
     return connection.auth_token;
   }
 
+  // Every write below carries `.eq('refresh_token', <the one we read>)`: a
+  // compare-and-swap on the exact credential this request set out to renew.
+  // Two requests can reach here at once -- a read and a send, two sends, the
+  // probe and either -- and a vendor that ROTATES its refresh token leaves the
+  // loser holding one the vendor has already retired. Without the predicate
+  // the loser's refusal would clear a credential that had just been renewed
+  // successfully, and the connection would go dead while nothing was wrong
+  // with it. Found in review 2026-12-05.
+  const held = connection.refresh_token;
+
   let tokenJson;
   try {
     tokenJson = await requestToken({
@@ -338,10 +348,10 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
       tokenEndpoint: connection.oauth_token_endpoint,
       clientId: connection.oauth_client_id,
       clientSecret: connection.oauth_client_secret,
-      params: { grant_type: 'refresh_token', refresh_token: connection.refresh_token },
+      params: { grant_type: 'refresh_token', refresh_token: held },
     });
   } catch (error) {
-    await admin.from('silo_mcp_connections').update({
+    const { data: cleared } = await admin.from('silo_mcp_connections').update({
       auth_token: null,
       refresh_token: null,
       token_expires_at: null,
@@ -349,7 +359,15 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
       last_error: `Sign-in expired: ${String(error?.message || error).slice(0, 300)}`,
       last_checked_at: now().toISOString(),
       updated_at: now().toISOString(),
-    }).eq('id', connection.id);
+    }).eq('id', connection.id).eq('refresh_token', held).select('id');
+
+    if (!cleared || cleared.length === 0) {
+      // Somebody else moved the credential on between our read and now. Our
+      // refusal is about a token that is no longer the stored one, so it says
+      // nothing about the connection: read what is there and use it.
+      const won = await rereadToken({ admin, connection, now });
+      if (won) return won;
+    }
     throw new ConnectError(
       `${connection.label} needs signing in again, so nothing was done. Open Integrations and press Sign in.`,
       { status: 409, code: 'needs_reauth' },
@@ -357,25 +375,56 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
   }
 
   const fresh = tokenJson.access_token;
-  await admin.from('silo_mcp_connections').update({
+  const { data: stored } = await admin.from('silo_mcp_connections').update({
     auth_token: fresh,
     // A server that rotates its refresh token sends a new one; one that does
     // not sends none, and the stored one stays valid.
-    refresh_token: tokenJson.refresh_token || connection.refresh_token,
+    refresh_token: tokenJson.refresh_token || held,
     token_expires_at: expiryFrom(tokenJson, now()),
     needs_reauth: false,
     updated_at: now().toISOString(),
-  }).eq('id', connection.id);
+  }).eq('id', connection.id).eq('refresh_token', held).select('id');
+
+  if (!stored || stored.length === 0) {
+    // We lost the race. Both tokens are valid at the vendor where it does not
+    // rotate, and where it does, the winner's is the live one -- so prefer
+    // what is stored over what we hold, rather than overwriting it.
+    const won = await rereadToken({ admin, connection, now });
+    if (won) return won;
+  }
   return fresh;
 }
 
+/** What is stored for this connection right now, if it is usable. Called only
+ *  after a compare-and-swap found somebody else had moved the credential on. */
+async function rereadToken({ admin, connection, now }) {
+  const { data: current } = await admin
+    .from('silo_mcp_connections')
+    .select('auth_token,token_expires_at,needs_reauth')
+    .eq('id', connection.id)
+    .maybeSingle();
+  if (!current || !current.auth_token || current.needs_reauth === true) return null;
+  if (tokenIsStale(current, now())) return null;
+  return current.auth_token;
+}
+
 /** A 401 from the server itself, after a token that looked fresh. Same
- *  destination as a refused refresh: the person signs in again. */
+ *  destination as a refused refresh: the person signs in again.
+ *
+ *  The same compare-and-swap, for the same reason: the 401 is about the token
+ *  THIS request used, and if another request has since renewed the connection
+ *  that token is no longer the stored one. Marking the connection then would
+ *  put a working connection into "sign in again" on the strength of a
+ *  credential nobody is using any more. Where the token is unknown (a
+ *  connection read without it) the predicate is skipped, which is the old
+ *  behaviour. */
 export async function markNeedsReauth({ admin, connection, reason, now = () => new Date() }) {
-  await admin.from('silo_mcp_connections').update({
+  let update = admin.from('silo_mcp_connections').update({
     needs_reauth: true,
     last_error: String(reason || 'Sign-in rejected').slice(0, 2000),
     last_checked_at: now().toISOString(),
     updated_at: now().toISOString(),
   }).eq('id', connection.id);
+  if (connection?.auth_token) update = update.eq('auth_token', connection.auth_token);
+  await update;
 }

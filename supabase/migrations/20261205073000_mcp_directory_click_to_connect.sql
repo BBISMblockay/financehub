@@ -187,6 +187,12 @@ create table if not exists public.silo_mcp_oauth_states (
   -- the connection too, so "when is a developer application worth applying
   -- for" is a query rather than a guess.
   registration_route text not null,
+  -- Which SILO page the person pressed Sign in on, so the vendor's redirect
+  -- brings them back to it. A KEY, not a path: the callback maps it, so a
+  -- request can never choose where the browser lands.
+  return_page text not null default 'silo-chat'
+    constraint silo_mcp_oauth_states_return_page
+    check (return_page in ('silo-chat', 'integrations')),
 
   -- Replacing the sign-in of a connection that already exists, rather than
   -- making a new one. Set when a person presses Sign in again.
@@ -298,31 +304,23 @@ begin
   execute format('grant select (%s) on public.silo_mcp_connections to authenticated', v_cols);
 end $$;
 
--- Recreated here because it gains six columns. It is built with dynamic SQL
--- on purpose: another branch in flight (20261205060000) adds sender_address to
--- the same table and to this same view, and whichever of the two applies
--- SECOND would otherwise silently drop the other's column. Naming the extras
--- conditionally means neither order loses anything.
+-- Recreated here because it gains six columns.
+--
+-- DROP, not `create or replace`: PostgreSQL lets a replace ADD columns at the
+-- end and nothing else, so inserting catalog_slug and its neighbours before
+-- tool_allowlist fails with "cannot change name of view column". Found by
+-- running this migration on real PostgreSQL rather than reading it. Dropping
+-- takes the grant with it, which is why the grant is re-stated below.
+--
+-- 20261205060000, in flight on another branch, used to rebuild this view too;
+-- it now reads the sending address through a view of its own and never names
+-- this one, so there is no ordering constraint between the two files. The
+-- COLUMN GRANT above stays conditional, because that view is security_invoker
+-- over this same table and still needs the privilege.
 do $$
-declare
-  v_extra text := '';
 begin
-  if exists (
-    select 1 from information_schema.columns
-     where table_schema = 'public' and table_name = 'silo_mcp_connections'
-       and column_name = 'sender_address')
-  then
-    v_extra := ', c.sender_address';
-  end if;
-
-  -- DROP, not `create or replace`: PostgreSQL lets a replace ADD columns at
-  -- the end and nothing else, so inserting catalog_slug and its neighbours
-  -- before tool_allowlist fails with "cannot change name of view column".
-  -- Found by running this migration on real PostgreSQL rather than reading
-  -- it. Dropping takes the grant with it, which is why the grant below is
-  -- re-stated after the view is rebuilt.
   execute 'drop view if exists public.silo_mcp_connections_v';
-  execute format($v$
+  execute $v$
     create view public.silo_mcp_connections_v
     with (security_invoker = true) as
     select c.id,
@@ -348,11 +346,10 @@ begin
            c.last_checked_at,
            c.created_at,
            c.updated_at
-           %s
       from public.silo_mcp_connections c
      where c.company_entity_id = public.active_company_id()
        and (c.owner_user_id is null or c.owner_user_id = auth.uid())
-  $v$, v_extra);
+  $v$;
 end $$;
 
 comment on view public.silo_mcp_connections_v is
@@ -389,6 +386,48 @@ comment on function public.silo_mcp_catalog_entry(text) is
 
 revoke all on function public.silo_mcp_catalog_entry(text) from public, anon, silo_revoked;
 grant execute on function public.silo_mcp_catalog_entry(text) to authenticated, service_role;
+
+-- -- 4b. May this person share a connection with the whole workspace? ---------
+--
+-- silo_mcp_connection_save() asks is_admin_user(), which judges the CALLER's
+-- own session and their active company. A sign-in cannot: the vendor's
+-- redirect reaches mcp-oauth-callback minutes later carrying no SILO session
+-- at all, and the write there is the service role's. So the same question
+-- needs a form that names the person and the workspace.
+--
+-- This is is_admin_user()'s rule verbatim -- membership owner_admin/admin for
+-- that company, falling back to the global profile role only where the person
+-- has no membership row -- with the two implicit arguments made explicit. It
+-- is the service role's alone: nothing a browser can call learns anything
+-- about another person's authority from it.
+
+create or replace function public.silo_mcp_user_may_share(p_user uuid, p_company uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path to 'public'
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    left join public.entity_memberships em
+      on em.user_id = p.id and em.entity_id = p_company
+    where p.id = p_user
+      and p.is_active = true
+      and case when em.role is not null
+            then em.role in ('owner_admin','admin')
+            else p.role::text in ('owner','admin')
+          end
+  );
+$$;
+
+comment on function public.silo_mcp_user_may_share(uuid, uuid) is
+  'Is this person an admin of this workspace -- is_admin_user()''s rule with the caller and the active company passed in rather than read from the session. The OAuth callback asks it before writing a SHARED connection, because by then there is no session to ask. service_role only. 20261205073000.';
+
+revoke all on function public.silo_mcp_user_may_share(uuid, uuid)
+  from public, anon, authenticated, silo_revoked, silo_integration;
+grant execute on function public.silo_mcp_user_may_share(uuid, uuid) to service_role;
 
 -- -- 5. The directory's opening rows -------------------------------------------
 --

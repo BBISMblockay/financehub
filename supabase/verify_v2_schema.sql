@@ -12960,6 +12960,26 @@ select 'MCP directory' as check_name,
       then 'MISSING — run 20261205073000 (the columns a sign-in and a refresh need)'
     when (select count(*) from public.silo_mcp_catalog where active and native_provider is null) = 0
       then 'BROKEN — the directory is empty, so "Connect a server" offers nothing'
+    -- A SHARED connection is the credential the whole workspace acts through.
+    -- The callback has no session to ask is_admin_user() with, so it asks this
+    -- instead, naming the person and the workspace. Found in review of #1540:
+    -- without it, any member could sign in again to a shared connection and
+    -- replace everyone's credential with their own.
+    when to_regproc('public.silo_mcp_user_may_share(uuid, uuid)') is null
+      then 'MISSING — run 20261205073000 (silo_mcp_user_may_share)'
+    when not (select p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.proname = 'silo_mcp_user_may_share' limit 1)
+      then 'BROKEN — silo_mcp_user_may_share must be SECURITY DEFINER; as INVOKER the service role''s read of another person''s membership is not the question being asked'
+    when has_function_privilege('authenticated', 'public.silo_mcp_user_may_share(uuid, uuid)', 'execute')
+      then 'CRITICAL: a signed-in user can ask whether anybody is an admin of any workspace'
+    when has_function_privilege('anon', 'public.silo_mcp_user_may_share(uuid, uuid)', 'execute')
+      then 'CRITICAL: anon can ask whether anybody is an admin of any workspace'
+    -- The page a sign-in returns to is a KEY the callback maps, never a path
+    -- from the request.
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.silo_mcp_oauth_states'::regclass
+             and conname = 'silo_mcp_oauth_states_return_page') = 0
+      then 'BROKEN — a sign-in could name any page to return to'
     else 'ok'
   end as status;
 

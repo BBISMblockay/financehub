@@ -18,11 +18,13 @@ import {
   discover,
   ensureFreshToken,
   expiryFrom,
+  markNeedsReauth,
   protectedResourceUrls,
   resolveClient,
   tokenIsStale,
 } from './mcp-oauth-lib.mjs';
-import { planSignIn, scopeFor } from './handler.mjs';
+import { assertMayShare, planSignIn, returnPage, scopeFor } from './handler.mjs';
+import { RETURN_PAGES, redirectTo } from '../mcp-oauth-callback/handler.mjs';
 
 const SERVER = 'https://mcp.example.com/mcp';
 
@@ -191,12 +193,16 @@ test('a server that publishes no scopes is asked for none', () => {
 
 // ---- what a slug may point at ----------------------------------------------
 
-function fakeCaller({ catalog = null, connection = null, profile = { active_company_id: 'co-1' } } = {}) {
+function fakeCaller({ catalog = null, connection = null, profile = { active_company_id: 'co-1' },
+  isAdmin = true, adminError = null } = {}) {
   return {
     rpc: async (name, args) => {
       if (name === 'silo_mcp_catalog_entry') {
         return { data: catalog && catalog.slug === args.p_slug ? catalog : null };
       }
+      // Who may connect a server for the WHOLE workspace. The default is an
+      // admin, so every other test reads as it did before this gate existed.
+      if (name === 'is_admin_user') return { data: isAdmin, error: adminError };
       return { data: null };
     },
     from: (table) => ({
@@ -323,16 +329,41 @@ test('a token inside the refresh window is stale; one outside it is not', () => 
   assert.equal(tokenIsStale({ token_expires_at: '2026-12-05T00:10:00Z' }, now), false);
 });
 
-function fakeAdmin() {
+/** One row, with predicates that actually hold.
+ *
+ *  The earlier fake accepted any `.eq()` and reported success, which is
+ *  exactly the shape of a compare-and-swap that does nothing: it could not
+ *  have told a CAS that matched from one that did not. This honours the
+ *  predicates against a stored row, so a write that loses the race leaves the
+ *  row alone and comes back with no rows, the way PostgREST does. */
+function fakeAdmin(row = null) {
+  const store = row ? { ...row } : null;
   const updates = [];
-  return {
-    updates,
-    from: () => ({
-      update: (patch) => ({
-        eq: async (_col, id) => { updates.push({ id, patch }); return { error: null }; },
-      }),
-    }),
+  const build = () => {
+    const preds = [];
+    let patch = null;
+    let wantRows = false;
+    const matches = () => Boolean(store) && preds.every(([col, val]) => store[col] === val);
+    const settle = () => {
+      if (patch) {
+        const applied = matches();
+        updates.push({ preds: [...preds], patch, applied });
+        if (applied) Object.assign(store, patch);
+        return { data: applied ? [{ id: store.id }] : [], error: null };
+      }
+      return { data: matches() ? { ...store } : null, error: null };
+    };
+    const q = {
+      update: (p) => { patch = p; return q; },
+      select: () => { wantRows = true; return q; },
+      eq: (col, val) => { preds.push([col, val]); return q; },
+      maybeSingle: async () => settle(),
+      then: (resolve, reject) => Promise.resolve().then(settle).then(resolve, reject),
+    };
+    void wantRows;
+    return q;
   };
+  return { updates, stored: () => (store ? { ...store } : null), from: () => build() };
 }
 
 test('a fresh-enough token is used as it is, with no round trip', async () => {
@@ -350,7 +381,7 @@ test('a fresh-enough token is used as it is, with no round trip', async () => {
 });
 
 test('a refreshed token is stored with its new expiry and clears the re-sign-in flag', async () => {
-  const admin = fakeAdmin();
+  const admin = fakeAdmin({ id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false });
   const fetchImpl = fakeFetch({
     'https://auth.example.com/token': () => ({
       ok: true, status: 200,
@@ -369,6 +400,8 @@ test('a refreshed token is stored with its new expiry and clears the re-sign-in 
   });
   assert.equal(token, 'new');
   const patch = admin.updates[0].patch;
+  assert.ok(admin.updates[0].applied, 'the compare-and-swap must match the credential we set out to renew');
+  assert.deepEqual(admin.updates[0].preds, [['id', 'c'], ['refresh_token', 'r']]);
   assert.equal(patch.auth_token, 'new');
   // A server that does not rotate its refresh token sends none, and the stored
   // one must survive — losing it here would log the person out an hour later.
@@ -378,7 +411,7 @@ test('a refreshed token is stored with its new expiry and clears the re-sign-in 
 });
 
 test('a refused refresh clears the credential, asks for a sign-in, and does NOT retry', async () => {
-  const admin = fakeAdmin();
+  const admin = fakeAdmin({ id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false });
   let attempts = 0;
   const fetchImpl = fakeFetch({
     'https://auth.example.com/token': () => {
@@ -406,9 +439,100 @@ test('a refused refresh clears the credential, asks for a sign-in, and does NOT 
   );
   assert.equal(attempts, 1);
   const patch = admin.updates[0].patch;
+  assert.ok(admin.updates[0].applied, 'nobody else had moved the credential on, so the clear must land');
   assert.equal(patch.auth_token, null);
   assert.equal(patch.refresh_token, null);
   assert.equal(patch.needs_reauth, true);
+});
+
+// ── the race the compare-and-swap exists for ───────────────────────────────
+//
+// Two requests can reach ensureFreshToken at once: a read and a send, two
+// sends, the probe and either. Both load the same expiring credential and
+// both call the vendor. Where the vendor ROTATES its refresh token the loser
+// is holding one that has already been retired, so its refusal says nothing
+// about the connection -- and before this fix it cleared the credential the
+// winner had just renewed, leaving a working connection dead.
+
+test('losing a refresh race does not wipe the credential the winner just renewed', async () => {
+  // The winner has already stored a rotated pair; our row therefore no longer
+  // carries the refresh token this request set out to renew.
+  const admin = fakeAdmin({
+    id: 'c',
+    auth_token: 'winners-token',
+    refresh_token: 'rotated-by-the-winner',
+    token_expires_at: '2026-12-05T01:00:00Z',
+    needs_reauth: false,
+  });
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => ({
+      ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }),
+    }),
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'Shared mailbox', auth_token: 'ours', refresh_token: 'the-retired-one',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'winners-token', 'the loser must use what is stored, not report an expired sign-in');
+  assert.equal(admin.updates[0].applied, false, 'the clear must not match');
+  assert.equal(admin.stored().auth_token, 'winners-token');
+  assert.equal(admin.stored().needs_reauth, false, 'a working connection must not be put into sign-in-again');
+});
+
+test('a loser whose own refresh SUCCEEDED still leaves the stored credential alone', async () => {
+  const admin = fakeAdmin({
+    id: 'c',
+    auth_token: 'winners-token',
+    refresh_token: 'rotated-by-the-winner',
+    token_expires_at: '2026-12-05T01:00:00Z',
+    needs_reauth: false,
+  });
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => ({
+      ok: true, status: 200, text: async () => JSON.stringify({ access_token: 'ours-also-valid', expires_in: 3600 }),
+    }),
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'Shared mailbox', auth_token: 'ours', refresh_token: 'the-retired-one',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'winners-token', 'prefer what is stored over what we hold');
+  assert.equal(admin.updates[0].applied, false);
+  assert.equal(admin.stored().refresh_token, 'rotated-by-the-winner', 'the winner’s rotation must survive');
+});
+
+test('a server 401 does not mark a connection that has since been renewed', async () => {
+  const admin = fakeAdmin({ id: 'c', auth_token: 'renewed-since', needs_reauth: false });
+  await markNeedsReauth({
+    admin,
+    connection: { id: 'c', auth_token: 'the-token-that-got-401' },
+    reason: 'server said 401',
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(admin.updates[0].applied, false);
+  assert.equal(admin.stored().needs_reauth, false);
+
+  // ...but it does mark one whose credential is still the rejected one.
+  const same = fakeAdmin({ id: 'c', auth_token: 'the-token-that-got-401', needs_reauth: false });
+  await markNeedsReauth({
+    admin: same,
+    connection: { id: 'c', auth_token: 'the-token-that-got-401' },
+    reason: 'server said 401',
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(same.stored().needs_reauth, true);
 });
 
 test('a connection with no credential refuses before any network call', async () => {
@@ -466,4 +590,150 @@ test('the published client document names itself, and the one redirect SILO uses
   // guaranteed to publish one, and an unreachable document is a client id
   // every vendor refuses.
   assert.ok(!doc.client_id.includes('/.'), 'the document must not sit under a dot-directory');
+});
+
+
+// ── only an admin shares a connection with the workspace ───────────────────
+//
+// silo_mcp_connection_save() has always required is_admin_user() to create a
+// shared connection and to touch one that exists (`v_owner is null and
+// is_admin_user()`). The sign-in path went around both: it accepted
+// `shared: true` from anyone, and because a shared row has no owner, the
+// "is this yours?" check let every member of the workspace sign in again to
+// it -- which REPLACES the credential the whole workspace acts through with
+// their own. Found in review 2026-12-05, cycle 1.
+
+const SHARED_CONNECTION = {
+  id: 'conn-shared',
+  label: 'Orders inbox',
+  server_url: SERVER,
+  catalog_slug: 'example',
+  is_actions_only: false,
+  is_shared: true,
+  owner_user_id: null,
+  company_entity_id: 'co-1',
+};
+
+test('a member who is not an admin cannot connect a server for the whole workspace', async () => {
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: CATALOG_ROW, isAdmin: false }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      slug: 'example',
+      wantShared: true,
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.code, 'not_permitted');
+      return true;
+    },
+  );
+});
+
+test('a member who is not an admin cannot re-sign-in to a shared connection', async () => {
+  // This is the takeover: the credential everyone acts through would become
+  // this person's own vendor account.
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: CATALOG_ROW, connection: SHARED_CONNECTION, isAdmin: false }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      reconnectId: 'conn-shared',
+      userId: 'user-2',
+    }),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.code, 'not_permitted');
+      return true;
+    },
+  );
+});
+
+test('an admin may do both', async () => {
+  const made = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW, isAdmin: true }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'example',
+    wantShared: true,
+    userId: 'user-1',
+  });
+  assert.equal(made.isShared, true);
+
+  const again = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW, connection: SHARED_CONNECTION, isAdmin: true }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    reconnectId: 'conn-shared',
+    userId: 'user-1',
+  });
+  assert.equal(again.isShared, true);
+  assert.equal(again.connectionId, 'conn-shared');
+});
+
+test('a connection of your own is unaffected by the share gate', async () => {
+  // A non-admin must still be able to sign in again to their OWN account.
+  const plan = await planSignIn({
+    caller: fakeCaller({
+      catalog: CATALOG_ROW,
+      connection: { ...SHARED_CONNECTION, id: 'conn-mine', is_shared: false, owner_user_id: 'user-2' },
+      isAdmin: false,
+    }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    reconnectId: 'conn-mine',
+    userId: 'user-2',
+  });
+  assert.equal(plan.isShared, false);
+  assert.equal(plan.connectionId, 'conn-mine');
+});
+
+test('an unreadable admin answer refuses rather than shares', async () => {
+  await assert.rejects(
+    () => assertMayShare(fakeCaller({ adminError: { message: 'fixture: gate unreadable' } }), 'Orders inbox'),
+    (error) => {
+      assert.equal(error.status, 503);
+      assert.equal(error.code, 'admin_check_failed');
+      return true;
+    },
+  );
+});
+
+
+// ── the person comes back to the page they started from ────────────────────
+//
+// The module lives in the Tools overlay on Ask SILO; Integrations borrows it
+// for the one "Add actions" button on a natively-synced vendor's row. The
+// callback used to send EVERY sign-in to Integrations, which is where it
+// lived before the module moved -- so a person who connected Resend from the
+// directory landed on a page that does not list it.
+
+test('the page to return to is a key, and only ever one of two', () => {
+  assert.equal(returnPage('integrations'), 'integrations');
+  assert.equal(returnPage('silo-chat'), 'silo-chat');
+  // Anything else, including a path somebody put in the request, falls back to
+  // the page the directory lives on rather than being used.
+  assert.equal(returnPage('https://evil.example.net/'), 'silo-chat');
+  assert.equal(returnPage('/v2/backend.html'), 'silo-chat');
+  assert.equal(returnPage(undefined), 'silo-chat');
+  assert.equal(Object.keys(RETURN_PAGES).length, 2);
+});
+
+test('the redirect lands on that page, and never on a URL from the request', () => {
+  const app = 'https://app.example';
+  assert.equal(
+    redirectTo(app, { mcp_connected: 'c1' }, 'silo-chat'),
+    'https://app.example/v2/silo-chat.html?mcp_connected=c1',
+  );
+  assert.equal(
+    redirectTo(app, { mcp_connected: 'c1' }, 'integrations'),
+    'https://app.example/v2/integrations.html?mcp_connected=c1',
+  );
+  // A key nobody listed is not a path.
+  assert.equal(
+    redirectTo(app, { mcp_error: 'expired' }, 'https://evil.example.net/'),
+    'https://app.example/v2/silo-chat.html?mcp_error=expired',
+  );
 });

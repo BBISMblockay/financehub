@@ -5226,6 +5226,30 @@ answers ONE row of nulls when nothing matches — a truthy object with a null
 server address rather than "no such vendor"; it is `returns setof` now. Six
 mutations fail the suite.
 
+**Review cycle 1 found two more, both fixed here.** A SHARED connection is the
+credential the whole workspace acts through, and
+`silo_mcp_connection_save()` has always required `is_admin_user()` both to make
+one and to touch one (`v_owner is null and is_admin_user()`) — but the sign-in
+path went around both: it accepted "share this" from any member, and because a
+shared row has no owner, the "is this yours?" check let every member sign in
+again to it, replacing everyone's credential with their own vendor account.
+The start function now asks `is_admin_user()` under the caller's own session
+for both, and the callback — which has no session at all — asks the new
+**`silo_mcp_user_may_share(p_user, p_company)`**, `is_admin_user()`'s rule with
+both implicit arguments made explicit, `service_role` only. It is asked again
+there on purpose: minutes pass, and the write is the service role's.
+
+And `ensureFreshToken` now **compare-and-swaps on the refresh token it read**.
+Two requests can reach it at once — a read and a send, two sends, the probe and
+either — and where the vendor ROTATES its refresh token the loser is holding
+one already retired, so its refusal said nothing about the connection yet
+cleared a credential the winner had just renewed. Every write there, and in
+`markNeedsReauth`, carries the credential it set out to replace; a write that
+matches nothing re-reads the row and uses what is stored. `silo_mcp_oauth_states`
+also gained **`return_page`** (a KEY, CHECKed to two values, never a path from a
+request): the module lives on Ask SILO but Integrations borrows it for "Add
+actions", and the callback used to send every sign-in to Integrations.
+
 The whole surface is behind the existing pilot flag: the connections module
 lives in an overlay on the Ask SILO page (`v2/silo-chat.html`, opened from
 **Tools**) and `mount()` returns false unless `silo_actions_enabled()` is true

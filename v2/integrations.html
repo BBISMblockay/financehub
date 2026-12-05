@@ -3951,16 +3951,16 @@
         return;
       }
       if (!window.SiloMcpConnect) { setStatus('Open Connect AI to add actions.', 'neg'); return; }
-      const connector = window.SiloMcpConnect({ db, host: existing, setStatus });
+      const connector = window.SiloMcpConnect({ db, host: existing, setStatus, from: 'integrations' });
       connector.connectActionsFor(slug);
     });
 
-    // AI tool servers (MCP) moved to /v2/settings-connect-ai.html on
+    // AI tool servers (MCP) moved to the Tools overlay on /v2/silo-chat.html on
     // 2026-12-05. They are not a data integration: a connected server is the
-    // person's own work account, and SILO acts through it as them. Connect AI
-    // is the page about AI in both directions, so that is where the list and
-    // the directory live. What stays HERE is the one case that does belong
-    // beside a sync: "Add actions" on a vendor SILO already syncs natively.
+    // person's own work account, and SILO acts through it as them. Ask SILO
+    // is where those tools are used, so that is where the list and the
+    // directory live. What stays HERE is the one case that does belong beside
+    // a sync: "Add actions" on a vendor SILO already syncs natively.
 
     async function loadRedoConnection() {
       const { data, error } = await db

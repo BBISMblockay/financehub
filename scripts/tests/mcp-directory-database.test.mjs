@@ -25,6 +25,8 @@
 //      leaves it as it stands
 //   H  silo_mcp_catalog_entry answers under the CALLER's rights, so the URL a
 //      sign-in is sent to comes from the catalog and not from a request
+//   I  silo_mcp_user_may_share answers is_admin_user()'s question with the
+//      person and the workspace named, and no browser role may ask it
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   MCP_DIRECTORY_MUTATION=nativetile   the view stops withholding a natively covered vendor
@@ -33,6 +35,7 @@
 //   MCP_DIRECTORY_MUTATION=markup       a catalog row may carry markup
 //   MCP_DIRECTORY_MUTATION=actionsread  an actions-only connection may hold a read tool
 //   MCP_DIRECTORY_MUTATION=anyonewrites anyone signed in may write the directory
+//   MCP_DIRECTORY_MUTATION=anyoneshares  the share check passes for an ordinary member
 //
 // Run: node --test scripts/tests/mcp-directory-database.test.mjs
 import assert from 'node:assert/strict';
@@ -41,7 +44,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites'];
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -93,8 +96,13 @@ create function public.refresh_chat_schema_catalog() returns void language plpgs
 
 create table public.entities (id uuid primary key, meta jsonb);
 insert into public.entities (id, meta) values ('${A}', '{"ask_silo_actions":"on"}'::jsonb);
-create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true);
-insert into public.profiles values ('${UA}', '${A}', true), ('${UP}', '${A}', true);
+create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true, role text);
+insert into public.profiles values ('${UA}', '${A}', true, 'member'), ('${UP}', '${A}', true, 'owner');
+-- Roles are per company. silo_mcp_user_may_share reads this table directly,
+-- the way is_admin_user() does, so the suite needs the real shape: UP is an
+-- admin of A, UA is an ordinary member of it.
+create table public.entity_memberships (user_id uuid, entity_id uuid, role text);
+insert into public.entity_memberships values ('${UP}', '${A}', 'owner_admin'), ('${UA}', '${A}', 'member');
 
 create table public.po_headers (id uuid primary key, company_entity_id uuid not null, po_name text, status text);
 create table public.po_vendor_emails (
@@ -132,6 +140,7 @@ switch (MUT) {
     mutate('check (not is_actions_only or tool_allowlist <@ write_allowlist)', 'check (true)');
     mutate('if v_actions and not (v_tools <@ v_writes) then', 'if false then');
     break;
+  case 'anyoneshares': mutate("            then em.role in ('owner_admin','admin')\n            else p.role::text in ('owner','admin')\n          end\n  );\n$$;\n\ncomment on function public.silo_mcp_user_may_share", "            then true\n            else true\n          end\n  );\n$$;\n\ncomment on function public.silo_mcp_user_may_share"); break;
   case 'anyonewrites': mutate('  using (public.is_platform_admin())\n  with check (public.is_platform_admin());', '  using (true)\n  with check (true);'); break;
 }
 
@@ -275,4 +284,34 @@ await test('H: the server address comes from the catalog, under the caller’s o
   // could have smuggled in.
   const none = await rows(`select * from public.silo_mcp_catalog_entry('not-a-vendor')`);
   assert.equal(none.length, 0, 'an unknown slug must answer nothing');
+});
+
+await test('I: the share check names the person and the workspace, and is the service role’s', async () => {
+  // The OAuth callback has no session to ask is_admin_user() with, so this is
+  // the same rule with both arguments made explicit. UP is a platform admin
+  // and an admin of A; UA is an ordinary member.
+  await asService();
+  const admin = await one('select public.silo_mcp_user_may_share($1, $2) as ok', [UP, A]);
+  assert.equal(admin.ok, true, 'an admin of the workspace must pass');
+  const member = await one('select public.silo_mcp_user_may_share($1, $2) as ok', [UA, A]);
+  assert.equal(member.ok, false, 'an ordinary member must not');
+  // Membership decides per workspace: UA is a member of A and nothing
+  // anywhere else, so another workspace's answer is no.
+  const elsewhere = await one('select public.silo_mcp_user_may_share($1, $2) as ok',
+    [UA, '99999999-9999-9999-9999-999999999999']);
+  assert.equal(elsewhere.ok, false, 'membership in one workspace says nothing about another');
+  // The legacy global role still carries where a person has NO membership row
+  // for that workspace -- UP's profile role is owner. That is is_admin_user()'s
+  // own documented fallback and this function mirrors it deliberately: a
+  // second definition of "admin" would drift from the one the save RPC asks.
+  // In practice the callback only ever asks about the company the state row
+  // carries, which came from that person's own active workspace.
+  const legacy = await one('select public.silo_mcp_user_may_share($1, $2) as ok',
+    [UP, '99999999-9999-9999-9999-999999999999']);
+  assert.equal(legacy.ok, true, 'the global-role fallback must match is_admin_user()');
+
+  await as(UA, A);
+  const denied = await fails('select public.silo_mcp_user_may_share($1, $2)', [UA, A]);
+  assert.ok(denied, 'no browser role may ask about anybody’s authority');
+  assert.match(denied, /permission denied|does not exist/i);
 });

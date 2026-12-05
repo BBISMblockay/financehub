@@ -61,6 +61,10 @@
   function SiloMcpConnect(options) {
     const db = options.db;
     const setStatus = options.setStatus || function () {};
+    // Which page this module is mounted on, so the vendor's redirect brings
+    // the person back here and not to the other one. Sent as a key; the
+    // callback maps it to a path.
+    const from = options.from === 'integrations' ? 'integrations' : 'silo-chat';
     const host = options.host;
 
     let rows = [];
@@ -106,7 +110,7 @@
           apikey: cfg.SUPABASE_ANON_KEY,
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, from }),
       });
       let payload = {};
       try { payload = await res.json(); } catch { /* handled below */ }
@@ -420,6 +424,7 @@
           token_failed: 'That server refused the sign-in.',
           access_denied: 'The sign-in was declined.',
           missing_params: 'That sign-in came back incomplete. Try again.',
+          not_permitted: 'Only an admin can connect a server for the whole workspace. Nothing was saved.',
         }[failed] || `That sign-in did not finish (${failed}).`;
         setStatus(said, 'neg', 8000);
       }

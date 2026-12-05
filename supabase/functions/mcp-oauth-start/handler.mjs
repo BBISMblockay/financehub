@@ -122,6 +122,7 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
       scope: plan.scope,
       code_verifier: verifier,
       registration_route: plan.client.route,
+      return_page: returnPage(body?.from),
       connection_id: plan.connectionId,
       is_shared: plan.isShared,
       is_actions_only: plan.isActionsOnly,
@@ -143,6 +144,34 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
     }
     console.error('[mcp-oauth-start] failed', { message: String(error?.message || error) });
     return json({ error: 'The sign-in could not be started.', code: 'start_failed' }, 500, corsHeaders);
+  }
+}
+
+/** Which SILO page to put the person back on when the vendor redirects.
+ *  The module lives in the Tools overlay on Ask SILO, but Integrations
+ *  borrows it for the one "Add actions" button on a natively-synced vendor's
+ *  row -- and landing on the wrong one of the two means the person's new
+ *  connection is nowhere they can see. A KEY is stored, never a path from the
+ *  request, so a redirect can only ever be one of these two pages. */
+export function returnPage(from) {
+  return from === 'integrations' ? 'integrations' : 'silo-chat';
+}
+
+/** Only an admin may connect a server FOR THE WHOLE WORKSPACE, or sign in
+ *  again to one that already is. Asked of the database under the caller's own
+ *  session, so it is the same is_admin_user() the save RPC asks and there is
+ *  no second definition of "admin" to drift. An unreadable answer refuses:
+ *  a shared credential is not the thing to fail open on. */
+export async function assertMayShare(caller, label) {
+  const { data, error } = await caller.rpc('is_admin_user', {});
+  if (error) {
+    throw new Refusal('SILO could not check whether you may share a connection.', 503, 'admin_check_failed');
+  }
+  if (data !== true) {
+    throw new Refusal(
+      `Only an admin can connect ${label || 'a server'} for the whole workspace.`,
+      403, 'not_permitted',
+    );
   }
 }
 
@@ -173,6 +202,13 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     if (existing.owner_user_id && existing.owner_user_id !== userId) {
       throw new Refusal('That connection belongs to somebody else.', 403, 'not_yours');
     }
+    // A SHARED connection has no owner, so the check above lets every member
+    // of the workspace through -- and signing in again REPLACES the
+    // credential the whole workspace acts through. silo_mcp_connection_save()
+    // has always required an admin to touch one (`v_owner is null and
+    // is_admin_user()`); without this, the sign-in path was the way around
+    // that rule. Found in review 2026-12-05.
+    if (existing.owner_user_id === null) await assertMayShare(caller, existing.label);
     label = existing.label;
     serverUrl = existing.server_url;
     catalogSlug = existing.catalog_slug;
@@ -205,6 +241,10 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
   } else {
     throw new Refusal('Say which server to connect.', 400, 'no_server');
   }
+
+  // Making a NEW connection the workspace's rather than your own is the same
+  // authority as taking over an existing one, and the same rule applies.
+  if (isShared && !reconnectId) await assertMayShare(caller, label);
 
   if (!companyId) {
     // The caller's own active workspace, read as the caller. Never the body:

@@ -177,6 +177,13 @@ jobs:
       - name: Run the click-to-connect assertions
         run: node --test supabase/functions/mcp-oauth-start/mcp-oauth.test.mjs
 
+      # The callback carries no SILO session and writes with the service role,
+      # so every piece of authority it acts on is re-asked there. Review cycle
+      # 1 of #1540 found a SHARED connection -- the whole workspace's
+      # credential -- could be landed by somebody who is not an admin.
+      - name: Run the sign-in callback's assertions
+        run: node --test supabase/functions/mcp-oauth-callback/callback.test.mjs
+
       # The click-to-connect migration on real PostgreSQL, as the signed-in
       # member. Every guarantee here is a grant, a policy, a CHECK or a view
       # predicate, and each reads perfectly in the file while being wrong in
