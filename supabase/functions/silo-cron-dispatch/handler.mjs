@@ -32,10 +32,13 @@ export const JOBS = Object.freeze({
   card_coding_prepare: 'card-coding-prepare.yml',
   quickbooks_ledger_mirror: 'quickbooks-ledger-mirror.yml',
   billing_usage_post: 'billing-usage-post.yml',
-  // Phase 2 (20261205130000): the ten nightly jobs. `shopify-sync` and
-  // `ad-platforms-sync` are deliberately absent -- they were measured, they
-  // arrive on time, and a dropped run of either loses data nothing can
-  // recover.
+  // Phase 2 (20261205130000): the nine nightly jobs. Three workflows are
+  // deliberately absent. `shopify-sync` and `ad-platforms-sync` were measured,
+  // they arrive on time, and a dropped run of either loses data nothing can
+  // recover. `deployment-drift-check` is the one production run of
+  // verify_v2_schema.sql, which is what reports the watchdog's silence from
+  // OUTSIDE this clock -- the watchdog skips itself, so nothing inside pg_cron
+  // can say pg_cron has stopped.
   shopify_attribution: 'shopify-attribution.yml',
   shopify_attribution_coverage: 'shopify-attribution-coverage.yml',
   windsor_sync: 'windsor-sync.yml',

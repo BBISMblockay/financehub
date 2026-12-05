@@ -245,7 +245,7 @@ test('an expired token is reported as itself', async () => {
 
 test('one clock: every job maps to a real workflow, defined in the migration, with no schedule of its own', async () => {
   // Both job migrations: 20261205021000 moved the nine jobs whose timing is a
-  // promise, 20261205130000 the ten nightly ones. Every job in the allowlist
+  // promise, 20261205130000 the nine nightly ones. Every job in the allowlist
   // must be scheduled by one of them, and nothing either one schedules may be
   // outside the allowlist.
   const migration = (await Promise.all([

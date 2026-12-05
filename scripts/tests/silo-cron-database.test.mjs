@@ -23,7 +23,10 @@
 //      per job per day, and counts a job that correctly found nothing to do
 //      as alive rather than silent
 //   F  a job that has never run once is caught, not only one that stopped
-//   G  the run log is pruned
+//   G  the run log keeps whatever the widest overdue window needs, and
+//      prunes past that; a monthly job silent for 31 days is neither late nor
+//      missing the run row that proves it; and with no long window active the
+//      retention falls back to the 30 days it always was
 //   H  every function this adds is revoked from the browser roles
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -33,6 +36,7 @@
 //   SILO_CRON_DB_MUTATION=skippedisdead   'skipped' stops counting as alive
 //   SILO_CRON_DB_MUTATION=nonever         a job that never ran is not caught
 //   SILO_CRON_DB_MUTATION=noprune         the run log grows forever
+//   SILO_CRON_DB_MUTATION=flatprune        a fixed prune deletes the row a long window needs
 //   SILO_CRON_DB_MUTATION=selfblind       the watchdog stops recording its own run
 //   SILO_CRON_DB_MUTATION=selfjudge       the watchdog judges its own lateness again
 //   SILO_CRON_DB_MUTATION=opengate        the functions keep their default grants
@@ -103,7 +107,7 @@ assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
 let foundations = await readFile('supabase/migrations/20261205020000_silo_cron_foundations.sql', 'utf8');
 const jobsSql = await readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8');
-// Phase 2's ten nightly jobs (20261205130000). Applied here so the manifest
+// Phase 2's nine nightly jobs (20261205130000). Applied here so the manifest
 // this suite judges is the whole of it, and so a cadence typo in that file
 // fails a test rather than production.
 const tenDailySql = await readFile('supabase/migrations/20261205130000_silo_cron_ten_daily.sql', 'utf8');

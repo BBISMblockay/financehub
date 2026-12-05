@@ -1,7 +1,12 @@
--- Supabase Cron, phase 2: the ten daily jobs.
+-- Supabase Cron, phase 2: the nightly jobs.
+--
+-- (The file name says "ten_daily": the plan named ten and review took the
+-- drift check out, for the reason under WHAT DOES NOT MOVE below. A migration
+-- version is immutable once it can have been applied, so the name stays and
+-- this line is the correction.)
 --
 -- 20261205021000 moved the nine jobs whose timing is part of a promise. These
--- ten are the nightly ones, and the measurements that justify moving them are
+-- nine are the nightly ones, and the measurements that justify moving them are
 -- the same ones: over the seven days to 2026-12-04 the daily workflows ran a
 -- median EIGHT HOURS from the hour they asked for. `report-tieouts-nightly`,
 -- whose cron says 13:17 UTC, started at 21:29, 15:53, 11:48, 03:52, 21:17,

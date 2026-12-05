@@ -70,6 +70,13 @@ jobs:
       ATTRIBUTION_PUBLISH_THRESHOLD: ${{ vars.ATTRIBUTION_PUBLISH_THRESHOLD }}
       ATTRIBUTION_MODE: ${{ (github.event_name == 'schedule' || inputs.started_by == 'silo-cron') && 'scheduled' || 'manual' }}
       ATTRIBUTION_SYNC_ENABLED: ${{ vars.ATTRIBUTION_SYNC_ENABLED }}
+      # The fallback was unreachable while `connection_id` was a REQUIRED
+      # input, and that requirement is what made this workflow
+      # undispatchable, so it had to go. A blank field now resolves to the
+      # store the nightly run publishes -- which is the point: a hand-started
+      # catch-up of that store needs no uuid typed from memory. The input's
+      # own description says so, and `commit` still defaults to false, so
+      # publishing is never what a blank field alone does.
       ATTRIBUTION_CONNECTION_ID: ${{ inputs.connection_id || vars.ATTRIBUTION_CONNECTION_ID }}
       ATTRIBUTION_START: ${{ inputs.start_date }}
       ATTRIBUTION_END: ${{ inputs.end_date }}
