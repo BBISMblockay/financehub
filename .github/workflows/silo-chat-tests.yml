@@ -156,6 +156,9 @@ jobs:
       # before any attempt is recorded. Mocked server and database, no network.
       - name: Run the action runner's assertions
         run: node --test "supabase/functions/silo-action-run/*.test.mjs"
+        # mailbox.test.mjs is inside that glob: it starts a real MCP server on
+        # localhost and drives the whole connector path through it, which is
+        # the only test here that proves one press means one email.
 
       # The shared draft rules are vendored into both halves; this pins them
       # byte for byte, with the migration's registration and its grants.
@@ -174,7 +177,7 @@ jobs:
       - name: The migration's guards, removed, must break it
         run: |
           set -u
-          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence; do
+          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

@@ -19,7 +19,7 @@ const PROTOCOL_VERSION = '2025-06-18';
 const JSON_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 
 export class McpError extends Error {
-  constructor(message, { kind = 'error', status = null, data = null } = {}) {
+  constructor(message, { kind = 'error', status = null, data = null, phase = 'connect' } = {}) {
     super(message);
     this.name = 'McpError';
     // 'refused' -- the server said no (auth, unknown tool, bad arguments).
@@ -28,6 +28,11 @@ export class McpError extends Error {
     this.kind = kind;
     this.status = status;
     this.data = data;
+    // WHERE it broke, which decides whether "nothing was sent" is a fact or a
+    // guess. 'connect' is before the tool call left SILO, so nothing was sent.
+    // 'call' is after it went out: a mailbox can accept a message and then
+    // drop the response, so only the far side knows.
+    this.phase = phase;
   }
 }
 
@@ -139,7 +144,11 @@ const DENIES_SEND = (node) => {
 
 // The server saying, in its own words, that the message went out. A tool
 // NAME is not this: "send_message" is what was asked for, not what happened.
-const SENT_STATES = ['sent', 'delivered', 'accepted', 'ok', 'success', 'succeeded', 'complete', 'completed'];
+// Send-specific, and nothing else. "ok", "success" and "completed" were in
+// this list and are not any more (review, 2026-12-05): a server returns those
+// for saving a draft, for scheduling, for creating a row. They say an
+// OPERATION finished, not that a message left the building.
+const SENT_STATES = ['sent', 'delivered', 'accepted'];
 const AFFIRMS_SEND = (node) => {
   for (const key of ['sent', 'delivered', 'accepted']) {
     if (node[key] === true) return `${key} = true`;
@@ -167,44 +176,66 @@ export function pickSendProof({ structured } = {}) {
   if (!structured || typeof structured !== 'object') {
     return { ok: false, reason: 'the server returned no structured result, only prose' };
   }
-  let messageId = null;      // from a key that names a message identifier
-  let anyId = null;          // a plain id, which only counts beside an affirmation
-  let affirmed = null;       // the server saying, in its own words, that it sent
+  const idIn = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 4) return null;
+    if (!Array.isArray(node)) {
+      for (const key of MESSAGE_ID_KEYS) {
+        const value = node[key];
+        if (typeof value === 'string' && value.trim()) return value.trim();
+        if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+      }
+      if (typeof node.id === 'string' && node.id.trim()) return node.id.trim();
+      if (typeof node.id === 'number' && Number.isFinite(node.id)) return String(node.id);
+    }
+    for (const value of Array.isArray(node) ? node : Object.values(node)) {
+      const hit = idIn(value, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  let proof = null;      // an id found WITH the confirmation that named it
+  let affirmed = null;
+  let sawId = false;
   let denial = null;
   const walk = (node, depth) => {
     if (!node || typeof node !== 'object' || depth > 4) return;
     if (!Array.isArray(node)) {
       denial = denial || DENIES_SEND(node);
-      affirmed = affirmed || AFFIRMS_SEND(node);
-      for (const key of MESSAGE_ID_KEYS) {
-        const value = node[key];
-        if (!messageId && typeof value === 'string' && value.trim()) messageId = value.trim();
-        if (!messageId && typeof value === 'number' && Number.isFinite(value)) messageId = String(value);
+      const says = AFFIRMS_SEND(node);
+      if (says && !proof) {
+        // The id has to come from the SAME result that said it sent -- the
+        // object carrying the confirmation, or something inside it. An id
+        // sitting in an unrelated corner of the payload proves nothing about
+        // this send.
+        const id = idIn(node);
+        if (id) { proof = id; affirmed = says; }
+        else affirmed = affirmed || says;
       }
-      if (!anyId && typeof node.id === 'string' && node.id.trim()) anyId = node.id.trim();
-      if (!anyId && typeof node.id === 'number' && Number.isFinite(node.id)) anyId = String(node.id);
+      if (!sawId && idIn(node, 4)) sawId = true;
     }
     for (const value of Array.isArray(node) ? node : Object.values(node)) {
       if (value && typeof value === 'object') walk(value, depth + 1);
     }
   };
   walk(structured, 0);
+  sawId = sawId || Boolean(idIn(structured));
+
   // A denial wins over any id: a saved draft has an id too.
   if (denial) return { ok: false, reason: denial };
-  const id = messageId || anyId;
-  if (!affirmed && !id) {
+  if (!affirmed && !sawId) {
     return { ok: false, reason: 'the server neither said it sent anything nor returned a message id' };
   }
   if (!affirmed) {
-    return { ok: false, reason: 'the server returned an id but never said the message was sent, and an id is also what a saved draft has' };
+    return { ok: false, reason: 'the server returned an id but never said the message was SENT -- a generic success is also what a saved draft gets' };
   }
-  if (!id) {
-    return { ok: false, reason: 'the server said it sent the message but returned no message id to look it up by' };
+  if (!proof) {
+    return { ok: false, reason: 'the server said it sent the message but gave no message id in the same result to look it up by' };
   }
-  return { ok: true, messageId: id.slice(0, 500), affirmed };
+  return { ok: true, messageId: proof.slice(0, 500), affirmed };
 }
 
-async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId }) {
+async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect' }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response;
@@ -226,7 +257,7 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId }) {
       aborted
         ? 'the server did not answer in time, so SILO does not know whether it acted'
         : `could not reach the server: ${String(error?.message || error)}`,
-      { kind: aborted ? 'timeout' : 'error' });
+      { kind: aborted ? 'timeout' : 'error', phase });
   } finally {
     clearTimeout(timer);
   }
@@ -239,7 +270,7 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId }) {
       response.status === 401 || response.status === 403
         ? 'the connected server refused this workspace\'s credential -- it may need signing in again'
         : `the server answered ${response.status}: ${text.slice(0, 300)}`,
-      { kind: response.status >= 400 && response.status < 500 ? 'refused' : 'error', status: response.status });
+      { kind: response.status >= 400 && response.status < 500 ? 'refused' : 'error', status: response.status, phase });
   }
 
   const message = parseRpcBody(text, response.headers?.get?.('content-type') || '', body.id);
@@ -284,7 +315,7 @@ export async function callTool({
   } catch { /* ignored on purpose -- see above */ }
 
   const call = await rpc({
-    fetchImpl, url, token, timeoutMs, sessionId: init.sessionId,
+    fetchImpl, url, token, timeoutMs, sessionId: init.sessionId, phase: 'call',
     body: {
       jsonrpc: '2.0', id: `${requestId}-call`, method: 'tools/call',
       params: { name: toolName, arguments: args },
@@ -292,18 +323,20 @@ export async function callTool({
   });
 
   if (call.message?.error) {
+    // A JSON-RPC error is the server ANSWERING: it read the call and declined
+    // it, so nothing was sent.
     throw new McpError(`the server refused the call: ${call.message.error.message || 'no reason given'}`,
-      { kind: 'refused', data: call.message.error });
+      { kind: 'refused', data: call.message.error, phase: 'call' });
   }
   const result = call.message?.result;
   if (!result) {
     throw new McpError('the server answered without a result, so SILO cannot say what happened',
-      { kind: 'error' });
+      { kind: 'error', phase: 'call' });
   }
   const summary = resultSummary(result);
   if (result.isError) {
     throw new McpError(`the tool reported a failure: ${summary.text.slice(0, 300) || 'no detail given'}`,
-      { kind: 'refused', data: summary.structured });
+      { kind: 'refused', data: summary.structured, phase: 'call' });
   }
   return { ...summary, evidence: pickEvidence(summary), proof: pickSendProof(summary) };
 }

@@ -71,7 +71,7 @@ const CLAIM = {
 // A fake Supabase client pair. The caller's reads come from `callerRows`; the
 // service role's from `adminRows`. Every rpc is recorded, which is how the
 // tests assert what was and was not written.
-function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = CLAIM, rpc = {}, approveError = null } = {}) {
+function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = CLAIM, rpc = {}, approveError = null, runStart = { run_id: RUN, acquired: true, outcome: 'running' } } = {}) {
   const calls = [];
   const make = (isAdmin) => ({
     auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
@@ -79,7 +79,7 @@ function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = 
       calls.push({ client: isAdmin ? 'admin' : 'caller', name, args });
       if (name === 'silo_action_approve') return { data: { status: 'approved' }, error: approveError };
       if (name === 'silo_action_po_email_claim') return rpc.claim ? rpc.claim(args) : { data: claim, error: null };
-      if (name === 'silo_action_run_start') return { data: RUN, error: null };
+      if (name === 'silo_action_run_start') return { data: runStart, error: null };
       if (name === 'silo_action_run_settle') return { data: { run_id: RUN }, error: null };
       if (name === 'silo_action_po_email_mark_sent') {
         return rpc.markSent ? rpc.markSent(args) : { data: { po_moved_to: 'Sent to Factory' }, error: null };
@@ -371,6 +371,30 @@ test('a real mailbox answer is proof: the send is affirmed and carries an id', (
   assert.equal(proofOf({ result: { sent: true, providerMessageId: 'pm-9' } }).ok, true);
 });
 
+test('a generic success is not a send, however cheerful it is', () => {
+  // Review, 2026-12-05: "ok", "success" and "completed" are what a server
+  // says when it SAVED something. Only a send-specific confirmation counts.
+  for (const shape of [
+    { status: 'ok', message_id: 'm-1' },
+    { status: 'success', id: 'x-1' },
+    { status: 'completed', message_id: 'm-2' },
+    { result: 'success', id: 'y-1' },
+    { ok: true, message_id: 'm-3' },
+    { success: true, id: 'z-1' },
+  ]) {
+    assert.equal(proofOf(shape).ok, false, JSON.stringify(shape));
+  }
+});
+
+test('the id has to come from the result that said it sent', () => {
+  // An id in an unrelated corner of the payload proves nothing about THIS
+  // send: the confirmation and the identifier travel together or not at all.
+  assert.equal(proofOf({ draft: { id: 'd-9' }, delivery: { status: 'sent' } }).ok, false);
+  assert.equal(proofOf({ delivery: { status: 'sent', message_id: 'm-9' } }).messageId, 'm-9');
+  assert.equal(proofOf({ sent: true, message: { id: 'm-10' } }).messageId, 'm-10',
+    'inside the confirming result counts');
+});
+
 test('an id with no send is NOT proof, because a draft has an id too', () => {
   for (const [shape, why] of [
     [{ id: 'r-1' }, 'a bare row id'],
@@ -423,4 +447,24 @@ test('a queued message is not a sent message', async () => {
   assert.equal(body.outcome, 'unconfirmed');
   assert.match(body.message, /queued/);
   assert.ok(!calls.some((c) => c.name === 'silo_action_po_email_mark_sent'));
+});
+
+test('two people pressing Send once: only the attempt-holder calls the mailbox', async () => {
+  // The loser of the race is told what the winner's attempt is doing. It must
+  // not call the server: one attempt is one email, and a JSON-RPC request id
+  // is not a vendor idempotency key.
+  const inFlight = handler({ clients: { runStart: { run_id: RUN, acquired: false, outcome: 'running' } } });
+  const res = await inFlight.handle(request({ action_id: ACTION }));
+  const body = await res.json();
+  assert.equal(res.status, 409);
+  assert.equal(body.outcome, 'in_flight');
+  assert.match(body.message, /did not send a second one/);
+  assert.ok(!inFlight.calls.some((c) => c.name === 'silo_action_po_email_mark_sent'));
+  assert.ok(!inFlight.calls.some((c) => c.name === 'silo_action_run_settle'),
+    'the loser settles nothing: the attempt is not its to settle');
+
+  const done = handler({ clients: { runStart: { run_id: RUN, acquired: false, outcome: 'ok', evidence: 'msg-1' } } });
+  const second = await (await done.handle(request({ action_id: ACTION }))).json();
+  assert.equal(second.outcome, 'ok');
+  assert.match(second.message, /did not send it again/);
 });

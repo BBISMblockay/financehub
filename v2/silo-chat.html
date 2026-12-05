@@ -821,11 +821,49 @@
     history.forEach((m, i) => {
       if (m.role === 'assistant') {
         const question = [...history.slice(0, i)].reverse().find(x => x.role === 'user')?.content || '';
-        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices });
+        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices, actions: m.actions });
       } else {
         renderMessage({ role: 'user', content: m.content, images: m.imageUrls });
       }
     });
+    settleRestoredActionCards();
+  }
+
+  // A restored card is drawn from what the page remembers, and the page may
+  // have been closed for an hour. The database decides: a proposal somebody
+  // approved, cancelled or let expire while this tab was away is settled in
+  // place rather than left offering a Send that would be refused.
+  async function settleRestoredActionCards() {
+    const ids = history.flatMap((m) => (Array.isArray(m.actions) ? m.actions : []))
+      .map((a) => a && a.id).filter(Boolean);
+    if (!ids.length) return;
+    try {
+      const { data, error } = await sb.from('silo_action_requests')
+        .select('id, status, expires_at').in('id', ids);
+      if (error) throw error;
+      const byId = new Map((data || []).map((r) => [r.id, r]));
+      for (const id of ids) {
+        const row = byId.get(id);
+        const expired = row && row.status === 'proposed' && row.expires_at && new Date(row.expires_at) <= new Date();
+        if (!row) {
+          settleCard(id, { kind: 'failed', title: 'No longer available.' });
+        } else if (row.status === 'done') {
+          settleCard(id, { kind: 'ok', title: 'Sent.', detail: 'Recorded in SILO.' });
+        } else if (row.status === 'running') {
+          settleCard(id, { kind: 'failed', title: 'Still running.', detail: 'SILO is waiting to hear how it ended.' });
+        } else if (expired || ['expired', 'cancelled', 'failed'].includes(row.status)) {
+          settleCard(id, {
+            kind: 'failed',
+            title: expired || row.status === 'expired' ? 'This offer expired.' : row.status === 'cancelled' ? 'Dismissed.' : 'Not sent.',
+            detail: expired || row.status === 'expired' ? 'Ask again and SILO will draft it afresh.' : '',
+          });
+        }
+      }
+    } catch {
+      // Unreadable status is not a verdict: the card stays as it was, and
+      // pressing Send goes through the runner, which checks the approval
+      // itself and refuses a stale one.
+    }
   }
 
   // Product Concepts: reference-image upload. Bucket mirrors
@@ -1212,11 +1250,25 @@
         });
         setStatus('Sent.', 'pos', 3000);
       } else {
-        settleCard(id, { kind: 'failed', title: 'Not sent.', detail: out?.message || out?.error || `The runner answered ${res.status}.` });
-        setStatus(out?.message || out?.error || 'That could not be sent.', 'neg', 6000);
+        // "Not sent" only where the runner says so. A timeout, a connection
+        // that broke after the call went out, or an answer SILO could not
+        // read are all UNKNOWN, and a card that calls them failures invites a
+        // person to send the email a second time.
+        const unsure = ['timeout', 'unknown', 'unconfirmed', 'in_flight'].includes(out?.outcome);
+        const title = out?.outcome === 'sent_not_recorded' ? 'Sent, but not recorded in SILO.'
+          : unsure ? 'SILO cannot tell whether it went out.'
+            : 'Not sent.';
+        settleCard(id, { kind: 'failed', title, detail: out?.message || out?.error || `The runner answered ${res.status}.` });
+        setStatus(out?.message || out?.error || 'That could not be sent.', unsure ? 'warn' : 'neg', 8000);
       }
     } catch (error) {
-      settleCard(id, { kind: 'failed', title: 'Not sent.', detail: String(error?.message || error) });
+      // The browser never learns whether the runner got as far as sending, so
+      // this is a question, not a verdict.
+      settleCard(id, {
+        kind: 'failed',
+        title: 'SILO cannot tell whether it went out.',
+        detail: `${String(error?.message || error)}. Check the mailbox before trying again.`,
+      });
     }
   }
 
@@ -1737,6 +1789,11 @@
       // Same reasoning for the web sources behind a web_search-backed answer:
       // replay can only show what the entry carries.
       if (data.sources && data.sources.length) historyEntry.sources = data.sources;
+      // A card is the only way to send, so a reload must not eat it. The
+      // proposal lives in the database; what is stored here is the card, and
+      // restore asks the database which of them are still open before drawing
+      // any of them.
+      if (data.proposed_actions && data.proposed_actions.length) historyEntry.actions = data.proposed_actions;
       if (data.ai_credit) historyEntry.credit = data.ai_credit;
       if (data.silo_reports_used && data.silo_reports_used.length) historyEntry.siloReports = data.silo_reports_used;
       history.push(historyEntry);

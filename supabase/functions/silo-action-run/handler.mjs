@@ -386,14 +386,33 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
 
   // The attempt row opens BEFORE the call, so a call that never comes back is
   // visible as a run that never settled rather than as nothing at all.
-  const { data: runId, error: runError } = await admin.rpc('silo_action_run_start', {
+  const { data: started, error: runError } = await admin.rpc('silo_action_run_start', {
     p_company: action.company_entity_id,
     p_action_id: action.id,
     p_connection_id: connection.id,
     p_tool_name: toolName,
     p_idempotency_key: idempotencyKey,
   });
-  if (runError || !runId) throw new Refusal('That action could not be started. Nothing was sent.', 500);
+  if (runError || !started?.run_id) throw new Refusal('That action could not be started. Nothing was sent.', 500);
+
+  // Two people can press Send on the same card in the same second. The row is
+  // the claim: whoever inserted it calls the mailbox, and whoever did not must
+  // NOT, because one attempt is one email. The loser reports what the winner's
+  // attempt is doing rather than repeating it.
+  if (started.acquired === false) {
+    const settled = started.outcome && started.outcome !== 'running';
+    return reply({
+      ok: false,
+      status: settled ? 'done_elsewhere' : 'in_flight',
+      action_id: action.id,
+      outcome: settled ? started.outcome : 'in_flight',
+      evidence: started.evidence || null,
+      message: settled
+        ? `This purchase order's email was already attempted (${started.outcome}${started.evidence ? `, ${started.evidence}` : ''}). SILO did not send it again.`
+        : 'Another attempt at this email is already running, so SILO did not send a second one. Give it a moment, then reload to see how it ended.',
+    }, 409);
+  }
+  const runId = started.run_id;
 
   let outcome;
   try {
@@ -408,14 +427,21 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     });
   } catch (error) {
     const kind = error instanceof McpError ? error.kind : 'error';
+    const phase = error instanceof McpError ? error.phase : 'call';
     const message = error instanceof McpError
       ? error.message
       : `the send failed: ${String(error?.message || error)}`;
+    // "Nothing was sent" is a claim about the world, so it is only said where
+    // it is a fact: the server answered and declined, or the call never left
+    // SILO. A connection that broke, 5xx'd or answered unreadably AFTER the
+    // call went out is UNKNOWN -- a mailbox can accept a message and lose the
+    // response, and telling a person it failed invites a duplicate email.
+    const definitelyNotSent = kind === 'refused' || phase === 'connect';
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
-      p_outcome: kind === 'timeout' ? 'timeout' : kind === 'refused' ? 'refused' : 'error',
+      p_outcome: kind === 'timeout' ? 'timeout' : definitelyNotSent ? 'refused' : 'error',
       p_evidence: null,
-      p_error: message,
+      p_error: definitelyNotSent ? message : `not confirmed either way: ${message}`,
       p_result: null,
       p_as_of: now().toISOString(),
     });
@@ -423,12 +449,14 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
       ok: false,
       status: 'failed',
       action_id: action.id,
-      outcome: kind,
+      outcome: kind === 'timeout' ? 'timeout' : definitelyNotSent ? 'refused' : 'unknown',
       // A timeout is reported as a timeout. Saying "failed" where the far side
       // may have sent would be the one lie this whole design exists to avoid.
       message: kind === 'timeout'
         ? `${connection.label} did not answer in time, so SILO cannot say whether the email went out. The purchase order is still waiting in SILO -- check the mailbox before trying again.`
-        : `Nothing was sent: ${message}.`,
+        : definitelyNotSent
+          ? `Nothing was sent: ${message}.`
+          : `${connection.label} broke off after SILO asked it to send (${message}), so SILO cannot say whether the email went out. The purchase order is still waiting -- check the sent folder before trying again.`,
     }, 502);
   }
 

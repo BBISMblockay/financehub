@@ -2349,6 +2349,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                   resultContent = `Error: ${check.reason}. Address it to ${email.to_email}${recipients.cc.length ? ` and cc ${recipients.cc.join(', ')}` : ''} and nobody else. Nothing was proposed.`;
                 } else {
                   const poName = email.po_headers?.po_name || poRef;
+                  // One open action per target is a unique index, and an
+                  // expired card still counts as open until something marks
+                  // it expired -- so a card nobody answered would block the
+                  // same PO being proposed again, forever. This commits that
+                  // expiry before the insert; the approve path cannot, because
+                  // it raises afterwards and takes its own update down with it.
+                  await callerClient.rpc('silo_action_expire_stale');
                   const { data: proposed, error: proposeError } = await callerClient
                     .from('silo_action_requests')
                     .insert({

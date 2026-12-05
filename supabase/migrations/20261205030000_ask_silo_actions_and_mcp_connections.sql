@@ -830,39 +830,57 @@ grant execute on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid
 -- The runner records its own attempt. Separate function so the shape of a
 -- settled run is one definition: an outcome, a finish time, and evidence when
 -- there is any.
+-- One attempt, one winner. The row is the claim: whoever INSERTS it calls the
+-- far side, and anybody else is told they lost and must not call. Returning
+-- the existing id to both (the first version) meant two requests sharing one
+-- row and each sending the email -- a JSON-RPC request id is not a vendor
+-- idempotency key, so nothing downstream would have collapsed them.
+drop function if exists public.silo_action_run_start(uuid, uuid, uuid, text, text);
 create or replace function public.silo_action_run_start(
   p_company uuid,
   p_action_id uuid,
   p_connection_id uuid,
   p_tool_name text,
   p_idempotency_key text)
-returns uuid
+returns json
 language plpgsql
 volatile
 security definer
 set search_path = ''
 as $$
 declare
-  v_id uuid;
+  v_id       uuid;
+  v_existing public.silo_action_runs;
 begin
   insert into public.silo_action_runs
     (company_entity_id, action_request_id, connection_id, tool_name, idempotency_key)
   values
     (p_company, p_action_id, p_connection_id, nullif(btrim(coalesce(p_tool_name, '')), ''), p_idempotency_key)
-  on conflict (action_request_id, idempotency_key) do update
-    set started_at = public.silo_action_runs.started_at
+  on conflict (action_request_id, idempotency_key) do nothing
   returning id into v_id;
+
+  if v_id is null then
+    select * into v_existing
+      from public.silo_action_runs
+     where action_request_id = p_action_id
+       and idempotency_key = p_idempotency_key
+       and company_entity_id = p_company;
+    return json_build_object(
+      'run_id', v_existing.id, 'acquired', false,
+      'outcome', v_existing.outcome, 'evidence', v_existing.evidence,
+      'started_at', v_existing.started_at, 'finished_at', v_existing.finished_at);
+  end if;
 
   update public.silo_action_requests
      set status = 'running', attempts = attempts + 1, updated_at = now()
    where id = p_action_id and company_entity_id = p_company and status in ('approved', 'running');
 
-  return v_id;
+  return json_build_object('run_id', v_id, 'acquired', true, 'outcome', 'running');
 end;
 $$;
 
 comment on function public.silo_action_run_start(uuid, uuid, uuid, text, text) is
-  'Opens (or re-opens) the attempt row for an approved action under its idempotency key and moves the action to ''running''. The same key twice is the same attempt, which is what stops a retry becoming a second send. 20261205030000.';
+  'Opens THE attempt row for an approved action under its idempotency key, and says whether this caller is the one that opened it. acquired = false means another request holds the attempt: that caller must not call the far side, because one attempt is one send. Returns the existing attempt''s outcome so the loser can report it rather than repeat it. 20261205030000.';
 
 revoke all on function public.silo_action_run_start(uuid, uuid, uuid, text, text)
   from public, anon, authenticated, silo_revoked, silo_integration;

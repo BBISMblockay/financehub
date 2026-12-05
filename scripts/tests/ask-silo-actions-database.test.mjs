@@ -27,6 +27,8 @@
 //   ASK_SILO_ACTIONS_MUTATION=anyonemarks the browser may mark an email sent
 //   ASK_SILO_ACTIONS_MUTATION=stealclaim  SILO takes a claim an integration holds
 //   ASK_SILO_ACTIONS_MUTATION=noevidence  an email can be marked sent with nothing to show
+//   ASK_SILO_ACTIONS_MUTATION=sharedrun   two callers share one attempt row and both send
+//   ASK_SILO_ACTIONS_MUTATION=noexpiry    a stale offer is never closed, so the PO stays blocked
 //
 // Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
 import assert from 'node:assert/strict';
@@ -35,7 +37,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
-const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence'];
+const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -126,6 +128,11 @@ switch (MUT) {
     break;
   case 'anyonemarks': mutate("revoke all on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text)\n  from public, anon, authenticated, silo_revoked, silo_integration;", 'grant execute on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text) to authenticated;'); break;
   case 'stealclaim': mutate("    if v_e.claimed_by_grant_id is not null then\n      raise exception 'claimed_elsewhere", "    if false then\n      raise exception 'claimed_elsewhere"); break;
+  case 'sharedrun': mutate('  on conflict (action_request_id, idempotency_key) do nothing\n  returning id into v_id;',
+    `  on conflict (action_request_id, idempotency_key) do update
+    set started_at = public.silo_action_runs.started_at
+  returning id into v_id;`); break;
+  case 'noexpiry': mutate("     and expires_at <= now()\n", "     and expires_at <= now() - interval '100 years'\n"); break;
   case 'noevidence': mutate("  if v_evidence = '' then\n    raise exception 'evidence_required", "  if false then\n    raise exception 'evidence_required"); break;
 }
 
@@ -259,6 +266,63 @@ await test('G: marked sent only with evidence, and only once', async () => {
   const wrote = await rows(`select via, grant_id from public.silo_api_writes where kind = 'po_email_claim'`);
   assert.equal(wrote[0].via, 'ask_silo');
   assert.equal(wrote[0].grant_id, null, 'SILO’s own send carries no integration grant');
+});
+
+await test('H: one attempt has one winner, and the loser is told so', async () => {
+  // Review, 2026-12-05: the first version handed both callers the same run id,
+  // so two people pressing Send in the same second each called the mailbox.
+  // A JSON-RPC request id is not a vendor idempotency key; the row is the
+  // claim, and only whoever inserts it may call.
+  await asSuper();
+  // Earlier tests left their own card open on this PO; one open action per
+  // target is the rule being relied on here, not the thing under test.
+  await db.query(`update public.silo_action_requests set status = 'cancelled'
+    where target_id = $1 and status in ('proposed', 'approved')`, [PO]);
+  const act = await one(`insert into public.silo_action_requests
+      (company_entity_id, requested_by, capability, title, detail, target_table, target_id, status, approved_by, approved_at)
+    values ($1, $2, 'send_po_email', 'Send PO', '{}'::jsonb, 'po_headers', $3, 'approved', $2, now()) returning id`,
+    [A, UA, PO]);
+  await asService();
+  const first = await one(`select public.silo_action_run_start($1, $2, null, 'send', 'action:x') as r`, [A, act.id]);
+  const second = await one(`select public.silo_action_run_start($1, $2, null, 'send', 'action:x') as r`, [A, act.id]);
+  assert.equal(first.r.acquired, true, 'the first caller holds the attempt');
+  assert.equal(second.r.acquired, false, 'the second caller must be told it lost');
+  assert.equal(second.r.run_id, first.r.run_id, 'and is pointed at the attempt that exists');
+  const runs = await rows('select id from public.silo_action_runs where action_request_id = $1', [act.id]);
+  assert.equal(runs.length, 1, 'one attempt, whatever the race');
+  // And once it has settled, the loser is handed the outcome to report.
+  await db.query(`select public.silo_action_run_settle($1, 'ok', 'msg-9', null, null, null)`, [first.r.run_id]);
+  const after = await one(`select public.silo_action_run_start($1, $2, null, 'send', 'action:x') as r`, [A, act.id]);
+  assert.equal(after.r.acquired, false);
+  assert.equal(after.r.outcome, 'ok');
+  assert.equal(after.r.evidence, 'msg-9');
+});
+
+await test('I: a card nobody answered does not block the same PO forever', async () => {
+  // The partial unique index allows one OPEN action per target, and an
+  // expired proposal is still 'proposed' until something marks it. The chat
+  // function commits silo_action_expire_stale() before proposing; without
+  // that, asking again after 30 minutes conflicts.
+  await asSuper();
+  await db.query(`update public.silo_action_requests set status = 'cancelled'
+    where target_id = $1 and status in ('proposed', 'approved')`, [PO]);
+  await as(UA, A);
+  const first = await one(`insert into public.silo_action_requests
+      (company_entity_id, requested_by, capability, title, detail, target_table, target_id)
+    values ($1, $2, 'send_po_email', 'Send PO', '{}'::jsonb, 'po_headers', $3) returning id`, [A, UA, PO]);
+  const blocked = await fails(`insert into public.silo_action_requests
+      (company_entity_id, requested_by, capability, title, detail, target_table, target_id)
+    values ($1, $2, 'send_po_email', 'Send PO again', '{}'::jsonb, 'po_headers', $3)`, [A, UA, PO]);
+  assert.ok(blocked, 'two open offers for one purchase order would be the pile-up this index prevents');
+  await asSuper();
+  await db.query(`update public.silo_action_requests set expires_at = now() - interval '1 minute' where id = $1`, [first.id]);
+  await as(UA, A);
+  const expired = await one('select public.silo_action_expire_stale() as n');
+  assert.ok(Number(expired.n) >= 1, 'the stale offer is closed');
+  const second = await one(`insert into public.silo_action_requests
+      (company_entity_id, requested_by, capability, title, detail, target_table, target_id)
+    values ($1, $2, 'send_po_email', 'Send PO again', '{}'::jsonb, 'po_headers', $3) returning id`, [A, UA, PO]);
+  assert.ok(second.id, 'and the same PO can be offered again');
 });
 
 await db.close();
