@@ -5258,12 +5258,20 @@ error: gating the re-read on the error took the cycle-1 recovery away in
 exactly the race it exists for. Where the vendor did not rotate, nothing was
 lost and the access token is returned. Where it DID rotate, the token still in
 the row was retired the moment the vendor answered, so leaving it would make
-"try again" advice that cannot work: the pair is written by id instead (a
-heal, not a race — a miss reaches it only once what is stored has been judged
-unusable), and only if that also fails does it refuse with `token_not_saved`
-(503, "nothing was done"). `markNeedsReauth` carries the same
-compare-and-swap and now reports whether its write landed, because a mark that
-is swallowed leaves the page showing a dead connection as healthy. `silo_mcp_oauth_states`
+"try again" advice that cannot work: the pair is written once more — on the SAME
+compare-and-swap, not by id. That distinction is the whole safety of it: a
+write error says nothing about whether somebody else landed in between, and
+`rereadToken` judges the stored ACCESS token and is silent about the stored
+REFRESH token, which may be newer and perfectly good. Writing by id would
+replace it, and on a vendor with reuse detection the replacement is already
+retired, so the connection dies. Only when that CAS finds no row, and nothing
+usable is stored, does it refuse with `token_not_saved` (503, "nothing was
+done"). Both writes also clear `last_error`, because the page renders it
+whenever it is set and a revived connection must stop showing the failure
+before it. `markNeedsReauth` carries the same compare-and-swap and reports
+whether its write landed; `silo-action-run` uses that answer to tell the
+person to sign in again, because a mark that is lost leaves the page showing a
+dead connection as healthy and nothing else will correct it. `silo_mcp_oauth_states`
 also gained **`return_page`** (a KEY, CHECKed to two values, never a path from a
 request): the module lives on Ask SILO but Integrations borrows it for "Add
 actions", and the callback used to send every sign-in to Integrations.

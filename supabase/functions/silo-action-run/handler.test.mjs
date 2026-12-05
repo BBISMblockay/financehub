@@ -71,7 +71,7 @@ const CLAIM = {
 // A fake Supabase client pair. The caller's reads come from `callerRows`; the
 // service role's from `adminRows`. Every rpc is recorded, which is how the
 // tests assert what was and was not written.
-function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = CLAIM, rpc = {}, approveError = null, runStart = { run_id: RUN, acquired: true, outcome: 'running' }, actionsEnabled = true, gateError = null } = {}) {
+function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = CLAIM, rpc = {}, approveError = null, runStart = { run_id: RUN, acquired: true, outcome: 'running' }, actionsEnabled = true, gateError = null, updateError = null } = {}) {
   const calls = [];
   const make = (isAdmin) => ({
     auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
@@ -96,7 +96,13 @@ function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = 
         eq: () => chain,
         order: () => chain,
         insert: () => ({ select: () => ({ maybeSingle: async () => ({ data: { id: 'stored' }, error: null }) }) }),
-        update: () => chain,
+        // An update is awaited directly, so it has to answer like PostgREST
+        // does. updateError lets a test make one fail, which is how a mark
+        // that does not land can be driven.
+        update: () => (updateError
+          ? { eq: function eq() { return this; }, select: function select() { return this; },
+              then: (resolve) => Promise.resolve({ data: null, error: updateError }).then(resolve) }
+          : chain),
         maybeSingle: async () => ({ data: row, error: null }),
         then: undefined,
       };
@@ -583,4 +589,25 @@ test('a gate SILO cannot read is a refusal, not a yes', async () => {
     assert.ok(res.status === 403 || res.status === 503, 'an unreadable gate fails closed');
     assert.ok(!calls.some((c) => c.client === 'admin'), 'and nothing is attempted');
   }
+});
+
+
+// A connection the server itself rejects is marked so the page stops showing
+// it as healthy. When that mark cannot be written, nothing else will correct
+// it -- so the person has to be told in the same breath as the failure.
+// Found reviewing the correction to #1540's refresh handling.
+test('a 401 whose mark could not be recorded tells the person to sign in again', async () => {
+  const { handle } = handler({
+    clients: { updateError: { message: 'fixture: transient', code: 'PGRST000' } },
+    fetchImpl: fetchStub({ status: 401 }),
+  });
+  const body = await (await handle(request({ action_id: ACTION }))).json();
+  assert.match(body.message, /could not record that the sign-in needs renewing/i);
+  assert.match(body.message, /sign in to .* again/i);
+});
+
+test('a 401 whose mark DID land does not add that sentence', async () => {
+  const { handle } = handler({ fetchImpl: fetchStub({ status: 401 }) });
+  const body = await (await handle(request({ action_id: ACTION }))).json();
+  assert.ok(!/could not record that the sign-in needs renewing/i.test(body.message));
 });

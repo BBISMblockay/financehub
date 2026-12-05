@@ -375,6 +375,15 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
     if (clearError || !cleared || cleared.length === 0) {
       const won = await rereadToken({ admin, connection, now });
       if (won) return won;
+      // Nobody else won and our clear did not land, so the row still says the
+      // connection is healthy while this sign-in is dead. Nothing here can
+      // fix that, but it must be diagnosable rather than silent.
+      if (clearError) {
+        console.error('[mcp] a refused refresh could not be recorded', {
+          connection: connection.id,
+          message: String(clearError.message || clearError),
+        });
+      }
     }
     throw new ConnectError(
       `${connection.label} needs signing in again, so nothing was done. Open Integrations and press Sign in.`,
@@ -394,6 +403,9 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
     refresh_token: tokenJson.refresh_token || held,
     token_expires_at: expiryFrom(tokenJson, now()),
     needs_reauth: false,
+    // A renewed connection must not keep showing the failure that preceded
+    // it; the page renders last_error whenever it is set.
+    last_error: null,
     updated_at: now().toISOString(),
   }).eq('id', connection.id).eq('refresh_token', held).select('id');
 
@@ -428,18 +440,33 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
       if (won) return won;
     }
     // Nothing usable is stored and the pair we were issued exists only here,
-    // so persist it by id rather than let the connection die holding a dead
-    // token. This is not a race we can lose any more: a miss got here only
-    // because what is stored was judged unusable, and an error has no winner
-    // behind it.
-    const { error: healError } = await admin.from('silo_mcp_connections').update({
+    // so try once more to persist it rather than let the connection die
+    // holding a token the vendor has retired.
+    //
+    // Still a COMPARE-AND-SWAP, on the same token, and that matters: a write
+    // error says nothing about whether somebody else landed in between, and
+    // rereadToken judges the stored ACCESS token -- it is silent about the
+    // stored REFRESH token, which may be newer and perfectly good. Writing by
+    // id would overwrite that, and on a vendor with reuse detection the
+    // replacement is already retired, so the connection dies. Where the row
+    // still holds what we read, nobody wrote and this lands; where it does
+    // not, somebody did, and theirs stands.
+    const { data: healed, error: healError } = await admin.from('silo_mcp_connections').update({
       auth_token: fresh,
       refresh_token: tokenJson.refresh_token,
       token_expires_at: expiryFrom(tokenJson, now()),
       needs_reauth: false,
+      // A connection that works must not keep rendering the failure that
+      // preceded it: the page shows last_error unconditionally.
+      last_error: null,
       updated_at: now().toISOString(),
-    }).eq('id', connection.id);
-    if (!healError) return fresh;
+    }).eq('id', connection.id).eq('refresh_token', held).select('id');
+    if (!healError && healed && healed.length > 0) return fresh;
+
+    // Somebody else holds the row. If what they left is usable, it is the
+    // live credential and ours is the one to drop.
+    const theirs = await rereadToken({ admin, connection, now });
+    if (theirs) return theirs;
 
     throw new ConnectError(
       `${connection.label} was renewed but SILO could not save it, so nothing was done. Try again.`,
@@ -449,8 +476,15 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
   return fresh;
 }
 
-/** What is stored for this connection right now, if it is usable. Called only
- *  after a compare-and-swap found somebody else had moved the credential on. */
+/** What is stored for this connection right now, if it is usable. Called when
+ *  a compare-and-swap did not land, to find out whether somebody else holds a
+ *  credential that works.
+ *
+ *  It judges the stored ACCESS token and nothing else. A null answer means
+ *  "there is no token here to use", NOT "whatever is here is wrong" -- the
+ *  stored refresh token may be newer than ours and perfectly good. Every
+ *  caller treats it that way: none of them writes by id on the strength of a
+ *  null. */
 async function rereadToken({ admin, connection, now }) {
   const { data: current } = await admin
     .from('silo_mcp_connections')

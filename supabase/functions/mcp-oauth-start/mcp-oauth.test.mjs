@@ -415,6 +415,7 @@ test('a refreshed token is stored with its new expiry and clears the re-sign-in 
   // one must survive — losing it here would log the person out an hour later.
   assert.equal(patch.refresh_token, 'r');
   assert.equal(patch.needs_reauth, false);
+  assert.equal(patch.last_error, null, 'a renewed connection must stop showing the failure before it');
   assert.equal(patch.token_expires_at, '2026-12-05T01:00:00.000Z');
 });
 
@@ -777,11 +778,12 @@ const AT = () => new Date('2026-12-05T00:00:00Z');
 
 test('a rotation SILO could not save is reported, not returned as success', async () => {
   const admin = fakeAdmin(
-    { id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false },
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false },
     { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
   );
-  // Both the conditional write and the healing write fail here, which is the
-  // only case left where there is nothing to do but say so.
+  // Both the conditional write and the healing write fail here, and the row
+  // holds nothing usable, which is the only case left where there is nothing
+  // to do but say so.
   await assert.rejects(
     () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
     (error) => {
@@ -810,27 +812,50 @@ test('a write failure with NO rotation is not turned into a failure for the pers
   assert.equal(admin.stored().refresh_token, 'r', 'the still-valid refresh token must be untouched');
 });
 
-test('a rotation that lands nowhere is HEALED, not left to die', async () => {
-  // A compare-and-swap MISS, and the row the winner left is not usable (it
-  // was cleared into sign-in-again). The pair the vendor just issued exists
-  // only in this request -- and the one still in the row was retired the
-  // moment the vendor answered. Throwing here would leave a dead token
-  // behind and make "try again" advice that cannot work, so the pair is
-  // written by id instead.
-  const admin = fakeAdmin({
-    id: 'c', auth_token: null, refresh_token: 'moved-on', needs_reauth: true,
-  });
+test('a rotation whose first write ERRORED is healed, by the same compare-and-swap', async () => {
+  // The real case the heal exists for: the conditional write failed
+  // transiently, and the row is exactly as we read it -- nobody else wrote.
+  // The pair the vendor issued exists only in this request, and the one still
+  // in the row was retired the moment the vendor answered, so leaving it
+  // would make "try again" advice that cannot work.
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: true, last_error: 'Sign-in expired: invalid_grant' },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' }, writeErrorTimes: 1 },
+  );
   const token = await ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT });
   assert.equal(token, 'new');
   assert.equal(admin.stored().refresh_token, 'rotated', 'the live refresh token must be what is stored');
   assert.equal(admin.stored().needs_reauth, false, 'and the connection must come back to life');
+  assert.equal(admin.stored().last_error, null, 'a working connection must stop showing the failure before it');
   const healed = admin.updates.at(-1);
-  assert.deepEqual(healed.preds, [['id', 'c']], 'the healing write is by id: there is no race left to lose');
+  assert.deepEqual(healed.preds, [['id', 'c'], ['refresh_token', 'r']],
+    'the heal is a compare-and-swap too: a write error says nothing about who else wrote');
+});
+
+test('a rotation does NOT overwrite a credential somebody else stored', async () => {
+  // The clobber the heal must not become. B rotated to R2 and stored it with
+  // a short-lived access token; A's write missed, and rereadToken calls B's
+  // row stale -- but that judges the ACCESS token and says nothing about R2,
+  // which is newer than anything A holds. Writing by id here would replace a
+  // good refresh token with one the vendor may already have retired.
+  const admin = fakeAdmin({
+    id: 'c', auth_token: 'bs-short-lived', refresh_token: 'R2',
+    token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false,
+  });
+  await assert.rejects(
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
+    (error) => {
+      assert.equal(error.code, 'token_not_saved');
+      return true;
+    },
+  );
+  assert.equal(admin.stored().refresh_token, 'R2', 'the newer refresh token must survive');
+  assert.ok(admin.updates.every((u) => u.applied === false), 'nothing may be written on top of it');
 });
 
 test('a rotation nothing at all will store is reported, so nobody is told to try again', async () => {
   const admin = fakeAdmin(
-    { id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false },
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false },
     { writeError: { message: 'fixture: the database is down', code: 'PGRST000' } },
   );
   await assert.rejects(

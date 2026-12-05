@@ -496,7 +496,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
   } catch (error) {
     const kind = error instanceof McpError ? error.kind : 'error';
     const phase = error instanceof McpError ? error.phase : 'call';
-    const message = error instanceof McpError
+    let message = error instanceof McpError
       ? error.message
       : `the send failed: ${String(error?.message || error)}`;
     // "Nothing was sent" is a claim about the world, so it is only said where
@@ -510,7 +510,14 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     // went out says nothing certain about the token, and clearing it there
     // would turn an unknown into a locked-out connection.
     if (phase === 'connect' && (error?.status === 401 || error?.status === 403)) {
-      await markNeedsReauth({ admin, connection, reason: message, now });
+      const marked = await markNeedsReauth({ admin, connection, reason: message, now });
+      // A mark that did not land leaves the page showing this connection as
+      // healthy while every action through it is refused, and nothing else
+      // will correct it. The person is already being told the action failed;
+      // this is the sentence that tells them what to do about it.
+      if (!marked) {
+        message = `${message} SILO could not record that the sign-in needs renewing -- open Ask SILO, press Tools, and sign in to ${connection.label} again.`;
+      }
     }
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
