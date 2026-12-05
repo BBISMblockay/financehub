@@ -20275,4 +20275,11 @@ $c$select (select count(*) from v_po_header_summary
 -- own silence.
 \i migrations/20261205030000_cron_watchdog_records_itself.sql
 
+-- 20261205040000: and it stops judging itself. Recording its own run kept it
+-- quiet, but closing that run BEFORE the lateness loop made its own last_good
+-- always now() -- permanently, invisibly healthy. It now skips itself by name
+-- and closes its run at the end, and verify_v2_schema.sql is what notices if
+-- the watchdog itself stops.
+\i migrations/20261205040000_cron_watchdog_stops_judging_itself.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -34,6 +34,7 @@
 //   SILO_CRON_DB_MUTATION=nonever         a job that never ran is not caught
 //   SILO_CRON_DB_MUTATION=noprune         the run log grows forever
 //   SILO_CRON_DB_MUTATION=selfblind       the watchdog stops recording its own run
+//   SILO_CRON_DB_MUTATION=selfjudge       the watchdog judges its own lateness again
 //   SILO_CRON_DB_MUTATION=opengate        the functions keep their default grants
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -76,6 +77,10 @@ const MUTATIONS = {
     "  v_self := public.silo_cron_run_start('silo_cron_watchdog');",
     '  v_self := null;',
   ],
+  selfjudge: [
+    "       and j.job_key <> 'silo_cron_watchdog'",
+    '',
+  ],
   opengate: [
     'revoke all on function public.silo_cron_call(text, jsonb) from public, anon, authenticated;',
     '',
@@ -85,16 +90,21 @@ assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
 let foundations = await readFile('supabase/migrations/20261205020000_silo_cron_foundations.sql', 'utf8');
 const jobsSql = await readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8');
-let watchdogSql = await readFile('supabase/migrations/20261205030000_cron_watchdog_records_itself.sql', 'utf8');
+const watchdogSqlFirst = await readFile('supabase/migrations/20261205030000_cron_watchdog_records_itself.sql', 'utf8');
+// 030000 was applied to production by hand before this PR merged, so the merge
+// skips it; 040000 is what actually reaches production, and it is the LAST
+// definition of the function. Both are applied here, in order, exactly as a
+// fresh database would see them.
+let watchdogSql = await readFile('supabase/migrations/20261205040000_cron_watchdog_stops_judging_itself.sql', 'utf8');
 
 // The watchdog's body lives in the later migration now, so a mutation aimed at
 // it must bite THERE. Each pattern is still checked against exactly one file.
-const WATCHDOG_MUTATIONS = new Set(['skippedisdead', 'nonever', 'noprune', 'selfblind']);
+const WATCHDOG_MUTATIONS = new Set(['skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge']);
 for (const [name, [from]] of Object.entries(MUTATIONS)) {
   if (WATCHDOG_MUTATIONS.has(name)) {
     assert.ok(
       watchdogSql.includes(from),
-      `mutation ${name} no longer matches 20261205030000: fix its pattern, or the guard it tests is untested`,
+      `mutation ${name} no longer matches 20261205040000: fix its pattern, or the guard it tests is untested`,
     );
     continue;
   }
@@ -213,6 +223,7 @@ await db.exec(`
 for (let pass = 0; pass < 2; pass += 1) {
   await db.exec(foundations);
   await db.exec(jobsSql);
+  await db.exec(watchdogSqlFirst);
   await db.exec(watchdogSql);
 }
 

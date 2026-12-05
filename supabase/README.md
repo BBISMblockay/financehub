@@ -5052,7 +5052,36 @@ and starts nothing** — which is what makes merging this safe on its own.
 Checked by `verify_v2_schema.sql` ("Database-scheduled jobs") in both directions:
 a manifest job with no cron entry, a cron job no migration defines, a schedule
 that drifted, and a job switched off in cron. Tests:
-`scripts/tests/silo-cron-database.test.mjs` (8 checks, 7 mutations) and
-`scripts/tests/silo-cron-dispatch.test.mjs` (9 checks, 4 mutations), the latter
+`scripts/tests/silo-cron-database.test.mjs` (9 checks, 9 mutations) and
+`scripts/tests/silo-cron-dispatch.test.mjs` (12 checks, 5 mutations), the latter
 including the guard that none of the nine workflows has a `schedule:` of its own.
+
+## 20261205030000 + 20261205040000 — the watchdog stops reporting itself
+
+The watchdog's cron entry calls `silo_cron_watchdog()` directly rather than
+through `silo_cron_call_once`, so it wrote no run row — while sitting in
+`silo_cron_jobs` with an `overdue_minutes` of 180 like every other job. Three
+hours after 20261205020000 landed it was due to bell every platform admin that
+`silo_cron_watchdog` had stopped running. It had run, on the minute, every hour.
+A monitor that cries wolf about itself teaches people to ignore it.
+
+**20261205030000** had it record its own run, and was applied to production by
+hand on 2026-12-05 ahead of the 02:07 UTC run that would have sent the false
+alarm — so the merge that carried the PR skipped that version.
+
+**20261205040000** is the correction, and the one that reaches production
+through the usual route. 030000 closed the self-run *before* the lateness loop,
+which made the watchdog's own `last_good` always `now()`: it could never be
+reported as stopped, not because anything proved it alive but because the row it
+had just written said so. Now it closes that run at the END, with the result,
+and **skips itself in the loop by name**. A watchdog cannot witness its own
+silence; saying so is more honest than faking freshness.
+
+What does witness it sits outside the database's clock: the
+`Database-scheduled jobs` row in `verify_v2_schema.sql` fails `BROKEN` when the
+newest `silo_cron_watchdog` run is older than its overdue window (and when the
+function stops recording itself, or starts judging itself), and
+`deployment-drift-check.yml` runs that against production daily and on every
+push under `supabase/`. A watchdog that stopped turns a check red rather than
+going quiet.
 
