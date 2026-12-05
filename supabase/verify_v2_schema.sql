@@ -12788,20 +12788,6 @@ select 'Database-scheduled jobs' as check_name,
    then 'BROKEN: silo_cron_watchdog judges itself; it will bell every platform admin about its own silence'
  else coalesce((xpath('/row/s/text()', query_to_xml($dyn$
    select coalesce(
-     -- The watchdog cannot witness its own silence, so THIS is what does: the
-     -- drift check runs this file against production daily (and on every push
-     -- under supabase/), so a watchdog that stopped turns a check red instead
-     -- of going quiet. Only once it has run at least once -- a database where
-     -- the scheduler has never ticked is not a fault.
-     (select 'BROKEN: silo_cron_watchdog last ran ' ||
-             round(extract(epoch from (now() - max(r.finished_at))) / 60)::text ||
-             ' minutes ago; nothing is watching the other jobs'
-        from public.silo_cron_runs r
-       where r.job_key = 'silo_cron_watchdog'
-         and r.outcome in ('ok', 'skipped')
-      having max(r.finished_at) < now() - make_interval(mins => coalesce(
-               (select j.overdue_minutes from public.silo_cron_jobs j
-                 where j.job_key = 'silo_cron_watchdog'), 180))),
      (select 'CRITICAL: a job in the manifest has no cron entry: ' || string_agg(j.job_key, ', ')
         from public.silo_cron_jobs j
        where j.is_active
@@ -12816,6 +12802,20 @@ select 'Database-scheduled jobs' as check_name,
      (select 'CRITICAL: a job the manifest expects is switched off in cron: ' || string_agg(j.job_key, ', ')
         from public.silo_cron_jobs j join cron.job c on c.jobname = j.job_key
        where j.is_active and not c.active),
+     -- The watchdog cannot witness its own silence, so THIS is what does: the
+     -- drift check runs this file against production daily (and on every push
+     -- under supabase/), so a watchdog that stopped turns a check red instead
+     -- of going quiet. Only once it has run at least once -- a database where
+     -- the scheduler has never ticked is not a fault.
+     (select 'BROKEN: silo_cron_watchdog last ran ' ||
+             round(extract(epoch from (now() - max(r.finished_at))) / 60)::text ||
+             ' minutes ago; nothing is watching the other jobs'
+        from public.silo_cron_runs r
+       where r.job_key = 'silo_cron_watchdog'
+         and r.outcome in ('ok', 'skipped')
+      having max(r.finished_at) < now() - make_interval(mins => coalesce(
+               (select j.overdue_minutes from public.silo_cron_jobs j
+                 where j.job_key = 'silo_cron_watchdog'), 180))),
      'ok') as s
  $dyn$, false, true, '')))[1]::text, 'ok')
  end as status;
