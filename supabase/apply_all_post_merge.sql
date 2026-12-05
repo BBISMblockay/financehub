@@ -20296,6 +20296,11 @@ $c$select (select count(*) from v_po_header_summary
 -- 20261205031000 created after its own attach call had already run.
 \i migrations/20261205050000_silo_action_tables_stamp_backstop.sql
 
+-- 20261205060000: the address a connected mail server sends from, kept on the
+-- connection. Asked once in Ask SILO and saved, which is what lets a send be
+-- built from the server's own published schema with no model involved.
+\i migrations/20261205060000_silo_mcp_connection_sender_address.sql
+
 -- 20261205073000: click to connect. The AI tool server directory as data
 -- (silo_mcp_catalog), one single-use row per sign-in (silo_mcp_oauth_states),
 -- and the columns an OAuth connection leaves on silo_mcp_connections -- so a

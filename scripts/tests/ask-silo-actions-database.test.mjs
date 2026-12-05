@@ -25,6 +25,9 @@
 //      workspace
 //   L  a workspace nobody switched on cannot connect a server, propose a
 //      card or approve one, even calling the RPCs directly
+//   M  (20261205060000) the address a connection sends from is readable by its
+//      own person through the view, writable only through its RPC, and not by
+//      somebody else, another workspace, anon, or a workspace off the pilot
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   ASK_SILO_ACTIONS_MUTATION=nogrant     the column grant is dropped (the real defect)
@@ -37,6 +40,8 @@
 //   ASK_SILO_ACTIONS_MUTATION=noexpiry    a stale offer is never closed, so the PO stays blocked
 //   ASK_SILO_ACTIONS_MUTATION=everyonesmailbox  one person's connected account is visible to the whole workspace
 //   ASK_SILO_ACTIONS_MUTATION=nogate      the pilot flag defaults ON, so an ordinary workspace could act
+//   ASK_SILO_ACTIONS_MUTATION=nosendergrant  the sending address has no column grant, so the view is permission denied
+//   ASK_SILO_ACTIONS_MUTATION=anysender      anyone may change which address somebody else's mailbox sends from
 //
 // Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
 import assert from 'node:assert/strict';
@@ -45,7 +50,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
-const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate'];
+const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -168,9 +173,43 @@ switch (MUT) {
   case 'noevidence': mutate("  if v_evidence = '' then\n    raise exception 'evidence_required", "  if false then\n    raise exception 'evidence_required"); break;
 }
 
+// 20261205060000 rides on the same tables: the address a connected mail
+// server sends from, which is what lets a send be built with no model.
+let senderSql = await readFile(new URL('../../supabase/migrations/20261205060000_silo_mcp_connection_sender_address.sql', import.meta.url), 'utf8');
+const mutateSender = (from, to) => {
+  assert.ok(senderSql.includes(from), `mutation ${MUT}: pattern not found in 20261205060000`);
+  senderSql = senderSql.split(from).join(to);
+};
+switch (MUT) {
+  // This migration RECREATES silo_mcp_connections_v, so a mutation that takes
+  // the view's own tenancy or ownership filter out of 20261205031000 has to
+  // take it out here as well. Otherwise the later file quietly puts the filter
+  // back, the suite still passes, and the mutation proves nothing -- which is
+  // exactly what it caught when this migration was first added.
+  case 'nocompany':
+    mutateSender(` where c.company_entity_id = public.active_company_id()
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());`, ';');
+    break;
+  case 'everyonesmailbox':
+    mutateSender(`
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());`, ';');
+    break;
+  // The defect this file exists for, in its new place: a column with no grant
+  // makes every read of the view permission denied.
+  case 'nosendergrant': mutateSender('grant select (sender_address) on public.silo_mcp_connections to authenticated;', ''); break;
+  // The ownership rule, removed: anybody could change which address a
+  // colleague's mailbox sends from.
+  case 'anysender': mutateSender(`  if v_owner is not null and v_owner <> auth.uid() then
+    raise exception 'not_permitted: that connection belongs to somebody else'
+      using errcode = 'insufficient_privilege';
+  end if;`, ''); break;
+}
+
 // Applied twice, as a re-run of apply_all_post_merge.sql would.
 await db.exec(sql);
 await db.exec(sql);
+await db.exec(senderSql);
+await db.exec(senderSql);
 
 // Supabase's service_role holds every table privilege; PGlite's does not, so
 // it is given them here. The browser roles are deliberately NOT given
@@ -448,6 +487,115 @@ await test('L: a workspace nobody switched on cannot act, however it asks', asyn
   assert.equal(now.on, true, 'and then the same workspace is in the pilot');
   await asSuper();
   await db.query(`update public.entities set meta = meta - 'ask_silo_actions' where id = $1`, [C]);
+});
+
+await test('M: the address a connection sends from is asked once and kept, by its own person', async () => {
+  // Nothing in SILO's data says which address a provider has verified, so it
+  // is an input of the capability: asked in the chat, then kept here. After
+  // this the send is built from the server's published schema, with no model.
+  await as(UA, A);
+  const before = await one('select sender_address from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(before.sender_address, null, 'nothing is assumed');
+
+  const set = await one('select public.silo_mcp_connection_set_sender($1, $2) as changed', [saved.id, 'Orders@Sender.Example']);
+  assert.equal(set.changed, true);
+  const after = await one('select sender_address from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(after.sender_address, 'orders@sender.example', 'stored as one address, lower case');
+  const again = await one('select public.silo_mcp_connection_set_sender($1, $2) as changed', [saved.id, 'orders@sender.example']);
+  assert.equal(again.changed, false, 'setting the same address changes nothing');
+
+  // Not an address at all, and nothing at all, are both refused.
+  for (const bad of ['not an address', '', '   ']) {
+    const refused = await fails('select public.silo_mcp_connection_set_sender($1, $2)', [saved.id, bad]);
+    assert.ok(refused, `${JSON.stringify(bad)} must be refused`);
+  }
+
+  // The table itself stays unwritable from the browser: the RPC is the only
+  // way in, which is why it is a definer function at all.
+  const direct = await fails('update public.silo_mcp_connections set sender_address = $1 where id = $2',
+    ['mine@sender.example', saved.id]);
+  assert.ok(direct, 'the browser cannot write the connections table');
+});
+
+await test('M: nobody else can change which address a mailbox sends from', async () => {
+  // A colleague in the same workspace -- including an admin, which
+  // is_admin_user() returns true for here.
+  await as(UC, A);
+  const colleague = await fails('select public.silo_mcp_connection_set_sender($1, $2)', [saved.id, 'theirs@sender.example']);
+  assert.ok(colleague && /belongs to somebody else/.test(colleague), 'a colleague cannot');
+
+  // Another workspace's member cannot even find it.
+  await as(UB, B);
+  const other = await fails('select public.silo_mcp_connection_set_sender($1, $2)', [saved.id, 'other@sender.example']);
+  assert.ok(other && /unknown_connection/.test(other), 'another workspace cannot');
+
+  // And the signed-out caller has no grant at all.
+  await db.exec('reset role;');
+  await db.exec('set role anon;');
+  const anon = await fails('select public.silo_mcp_connection_set_sender($1, $2)', [saved.id, 'anon@sender.example']);
+  assert.ok(anon, 'anon cannot call it');
+  await asService();
+  const untouched = await one('select sender_address from public.silo_mcp_connections where id = $1', [saved.id]);
+  assert.equal(untouched.sender_address, 'orders@sender.example', 'and the stored address is as its owner left it');
+});
+
+await test('M: a workspace off the pilot cannot set a sending address', async () => {
+  await asService();
+  const theirs = await one(`insert into public.silo_mcp_connections
+    (company_entity_id, label, server_url, tool_allowlist, write_allowlist, auth_token, enabled, owner_user_id)
+    values ($1, 'Mailbox', 'https://mcp.example.com/mail', array['send_message'], array['send_message'], 'tok', true, $2)
+    returning id`, [C, UD]);
+  await as(UD, C);
+  const refused = await fails('select public.silo_mcp_connection_set_sender($1, $2)', [theirs.id, 'c@sender.example']);
+  assert.ok(refused && /actions_disabled/.test(refused), 'the pilot gate is asked here too');
+});
+
+// Another open change (#1540) rebuilds silo_mcp_connections_v with columns of
+// its own. `create or replace view` may only APPEND, so two migrations both
+// appending to that one view collide on whichever merges second. This file
+// therefore does not touch it at all: the sending address has a view of its
+// own. That is what this proves -- a view somebody else has widened survives
+// this file re-running, in either order.
+await test('M: this file does not touch the shared connections view', async () => {
+  assert.ok(!senderSql.includes('view public.silo_mcp_connections_v'),
+    'the sending address must not be appended to a view another migration rebuilds');
+
+  await asSuper();
+  await db.exec(`drop view public.silo_mcp_connections_v;
+create view public.silo_mcp_connections_v with (security_invoker = true) as
+select c.id, c.company_entity_id, c.label, c.enabled,
+       'directory'::text as catalog_slug
+  from public.silo_mcp_connections c
+ where c.company_entity_id = public.active_company_id()
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());
+grant select on public.silo_mcp_connections_v to authenticated;`);
+
+  await db.exec(senderSql);
+
+  const def = await one(`select pg_get_viewdef('public.silo_mcp_connections_v'::regclass) as def`);
+  assert.ok(def.def.includes('catalog_slug'), "another migration's column must survive this file");
+  await as(UA, A);
+  const mine = await one('select sender_address from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(mine.sender_address, 'orders@sender.example', 'and the address is still readable from its own view');
+});
+
+// The sending address is readable only where the big view is: this workspace,
+// and this person's own connections.
+await test('M: the sender view is bounded like the connections view', async () => {
+  await asSuper();
+  const invoker = await one(`select 'security_invoker=true' = any(reloptions) as on
+    from pg_class where oid = 'public.silo_mcp_connection_senders_v'::regclass`);
+  assert.equal(invoker.on, true, 'security_invoker, or one workspace reads another');
+  const def = await one(`select pg_get_viewdef('public.silo_mcp_connection_senders_v'::regclass) as def`);
+  assert.ok(!def.def.includes('auth_token'), 'the credential is not in it');
+
+  await as(UB, B);
+  const theirs = await rows('select id from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(theirs.length, 0, 'another workspace sees nothing of it');
+
+  await as(UC, A);
+  const colleague = await rows('select id from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(colleague.length, 0, "and a colleague's own mailbox is not theirs to read");
 });
 
 await db.close();

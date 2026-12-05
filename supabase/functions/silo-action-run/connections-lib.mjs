@@ -199,18 +199,133 @@ export function recipientEmailsIn(value, found = []) {
   return found;
 }
 
+// A key that DELIVERS: the fields a provider actually sends to. Matched on a
+// normalised name (to_email, toEmail and to-email are one key), because these
+// are judged more strictly than anything else in the draft and a spelling must
+// not be a way past that.
+// The TO field alone, which is the one that has to carry the vendor: the same
+// names action-registry.mjs maps SILO's recipient onto, so a key the builder
+// filled is a key this recognises.
+const TO_KEYS = new Set([
+  'to', 'toemail', 'toemails', 'toaddress', 'toaddresses', 'recipient', 'recipients',
+  'emailto', 'sendto',
+]);
+
+const DELIVERY_KEYS = new Set([
+  ...TO_KEYS,
+  'cc', 'ccemail', 'ccemails', 'ccaddress', 'ccaddresses', 'carboncopy',
+  'bcc', 'bccemail', 'bccemails', 'bccaddress', 'bccaddresses', 'blindcopy',
+  'replyto', 'replytoemail', 'replytoaddress', 'replyaddress',
+]);
+
+// A key that carries TEXT: the message itself, its subject, an attachment.
+// An address here is being written, not addressed.
+const TEXT_KEYS = new Set([
+  'subject', 'subjectline', 'title',
+  'text', 'body', 'message', 'plaintext', 'textbody', 'bodytext', 'messagebody',
+  'content', 'plaintextbody', 'html', 'htmlbody', 'htmlcontent', 'markdown',
+  'note', 'notes', 'comment', 'comments',
+  'attachments', 'attachment', 'files', 'documents', 'filename', 'contentbase64', 'data',
+]);
+
+// Every address the draft would DELIVER to.
+//
+// Fail CLOSED on a name it does not know. A provider is free to call its
+// recipient field whatever it likes, and listing the names SILO has seen would
+// mean an unknown one (`destination`, say) got the message-text allowance and
+// could be delivered to. So an address counts UNLESS it sits under a key that
+// carries text, and the known delivery names only make the judgment stricter:
+// inside one of those, even a sender key counts, because `to: { from: ... }`
+// is an address under `to` and not a sender at all.
+//
+// The sender itself is exempt anywhere else, as it must be -- it is the
+// address the mailbox sends from, not somebody being written to.
+export function deliveryEmailsIn(value, found = [], mode = 'delivery') {
+  if (typeof value === 'string') {
+    if (mode !== 'text') {
+      for (const hit of value.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []) found.push(hit.toLowerCase());
+    }
+  } else if (Array.isArray(value)) {
+    for (const item of value) deliveryEmailsIn(item, found, mode);
+  } else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      const name = String(key).toLowerCase();
+      const plain = name.replace(/[^a-z0-9]/g, '');
+      if (mode !== 'addressed' && SENDER_KEYS.has(name)) continue;
+      const next = DELIVERY_KEYS.has(plain) ? 'addressed'
+        : mode === 'addressed' ? 'addressed'
+        : TEXT_KEYS.has(plain) ? 'text'
+        : mode;
+      deliveryEmailsIn(item, found, next);
+    }
+  }
+  return found;
+}
+
+// The addresses in the TO field, and nowhere else. Separate from the walk
+// above because the two questions are opposite in direction: refusing an extra
+// recipient should count every field it cannot rule out, while PROVING the
+// vendor is being written to must count only the field that writes to them.
+// A text key, a cc, a bcc, a reply-to and a name this does not know are all
+// "not proof".
+export function toFieldEmailsIn(value, found = [], inside = false) {
+  if (typeof value === 'string') {
+    if (inside) for (const hit of value.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []) found.push(hit.toLowerCase());
+  } else if (Array.isArray(value)) {
+    for (const item of value) toFieldEmailsIn(item, found, inside);
+  } else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      const name = String(key).toLowerCase();
+      if (!inside && SENDER_KEYS.has(name)) continue;
+      toFieldEmailsIn(item, found, inside || TO_KEYS.has(name.replace(/[^a-z0-9]/g, '')));
+    }
+  }
+  return found;
+}
+
 // The arguments may address the recipient a person queued and the cc list
 // they chose, and nobody else. An argument set that reaches nobody is refused
 // too: a "sent" email addressed to no one would settle as done having gone
 // nowhere.
-export function checkRecipients(args, { to, cc }) {
-  const allowed = new Set([String(to || '').toLowerCase(), ...(cc || []).map(x => String(x).toLowerCase())].filter(Boolean));
+//
+// TWO checks, because the message and the envelope are not the same thing.
+//
+// `body` is the MESSAGE SILO stored for this purchase order -- what a person
+// wrote or edited on the Factories page, or what po_vendor_email_draft
+// composed from the company's own settings. Its addresses may APPEAR in the
+// draft, because they are already in the email a person approved: the
+// company's purchasing contact is signed at the bottom of every one of these
+// messages, and judging that signature refuses the send outright. It is the
+// STORED body that is read, never a body the arguments assert, so this widens
+// what may appear by exactly the text SILO already holds and nothing a model
+// can introduce.
+//
+// But appearing in the text is not permission to be DELIVERED to. A signature
+// address moved into bcc or reply_to would receive the purchase order, or
+// collect the vendor's reply, with nobody having chosen it. So a delivery
+// field is judged against the queued recipient and cc list ALONE, and the body
+// allowance does not reach it.
+export function checkRecipients(args, { to, cc, body }) {
+  const queued = new Set([
+    String(to || '').toLowerCase(),
+    ...(cc || []).map(x => String(x).toLowerCase()),
+  ].filter(Boolean));
+  const allowed = new Set([...queued, ...emailsIn(String(body || ''))].filter(Boolean));
   const used = new Set(recipientEmailsIn(args));
   const extra = [...used].filter(address => !allowed.has(address));
   if (extra.length) {
     return { ok: false, reason: `the draft would reach ${extra.join(', ')}, which nobody put on this purchase order in SILO` };
   }
-  if (!used.has(String(to || '').toLowerCase())) {
+  const delivered = [...new Set(deliveryEmailsIn(args))].filter(address => !queued.has(address));
+  if (delivered.length) {
+    return { ok: false, reason: `the draft would deliver to ${delivered.join(', ')}, which nobody put on this purchase order in SILO` };
+  }
+  // And the vendor must be in the TO FIELD. Reading this off every address in
+  // the draft counted their address appearing in the MESSAGE TEXT as proof they
+  // were being written to -- so an email that left them out of `to` altogether,
+  // or carried them only as a cc, passed this check (found by Blake reviewing
+  // 0c308c6). The one field that writes to them is the one that counts.
+  if (!toFieldEmailsIn(args).includes(String(to || '').toLowerCase())) {
     return { ok: false, reason: 'the draft does not address the recipient this purchase order was queued to' };
   }
   return { ok: true };
