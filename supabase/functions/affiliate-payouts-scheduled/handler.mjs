@@ -129,7 +129,13 @@ export function createScheduledPayoutsHandler({
     if (input.phase === 'send') {
       let q = service
         .from('affiliate_payouts')
-        .select('id, company_entity_id, program_id, affiliate_programs!inner(payout_mode)')
+        // The constraint is NAMED on purpose. affiliate_payouts has TWO foreign
+        // keys to affiliate_programs -- `program_id` and the company-scoped twin
+        // `(program_id, company_entity_id)` -- and PostgREST refuses an embed it
+        // cannot choose between (PGRST201). A bare `affiliate_programs!inner`
+        // here returned that error on every run, which this handler reported as
+        // `payout_discovery_failed`: no Friday payout has ever been sent.
+        .select('id, company_entity_id, program_id, affiliate_programs!affiliate_payouts_program_id_fkey!inner(payout_mode)')
         .eq('status', 'approved')
         // The marker the approval itself wrote. NOT `approved_by is null`:
         // that would also match anything else that ever left an approver

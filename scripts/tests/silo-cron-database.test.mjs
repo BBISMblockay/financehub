@@ -33,6 +33,7 @@
 //   SILO_CRON_DB_MUTATION=skippedisdead   'skipped' stops counting as alive
 //   SILO_CRON_DB_MUTATION=nonever         a job that never ran is not caught
 //   SILO_CRON_DB_MUTATION=noprune         the run log grows forever
+//   SILO_CRON_DB_MUTATION=selfblind       the watchdog stops recording its own run
 //   SILO_CRON_DB_MUTATION=opengate        the functions keep their default grants
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -71,6 +72,10 @@ const MUTATIONS = {
    where started_at < now() - interval '30 days';`,
     '',
   ],
+  selfblind: [
+    "  v_self := public.silo_cron_run_start('silo_cron_watchdog');",
+    '  v_self := null;',
+  ],
   opengate: [
     'revoke all on function public.silo_cron_call(text, jsonb) from public, anon, authenticated;',
     '',
@@ -80,14 +85,28 @@ assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
 let foundations = await readFile('supabase/migrations/20261205020000_silo_cron_foundations.sql', 'utf8');
 const jobsSql = await readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8');
+let watchdogSql = await readFile('supabase/migrations/20261205030000_cron_watchdog_records_itself.sql', 'utf8');
 
+// The watchdog's body lives in the later migration now, so a mutation aimed at
+// it must bite THERE. Each pattern is still checked against exactly one file.
+const WATCHDOG_MUTATIONS = new Set(['skippedisdead', 'nonever', 'noprune', 'selfblind']);
 for (const [name, [from]] of Object.entries(MUTATIONS)) {
+  if (WATCHDOG_MUTATIONS.has(name)) {
+    assert.ok(
+      watchdogSql.includes(from),
+      `mutation ${name} no longer matches 20261205030000: fix its pattern, or the guard it tests is untested`,
+    );
+    continue;
+  }
   assert.ok(
     foundations.includes(from),
     `mutation ${name} no longer matches the migration: fix its pattern, or the guard it tests is untested`,
   );
 }
-if (MUTATIONS[MUT]) foundations = foundations.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+if (MUTATIONS[MUT]) {
+  if (WATCHDOG_MUTATIONS.has(MUT)) watchdogSql = watchdogSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+  else foundations = foundations.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+}
 
 const db = new PGlite();
 const CO = '11111111-1111-1111-1111-111111111111';
@@ -194,6 +213,7 @@ await db.exec(`
 for (let pass = 0; pass < 2; pass += 1) {
   await db.exec(foundations);
   await db.exec(jobsSql);
+  await db.exec(watchdogSql);
 }
 
 const one = async (sql, params = []) => (await db.query(sql, params)).rows[0];
@@ -358,7 +378,36 @@ await test('the run log is pruned', async () => {
            ('silo_affiliate_autopay', now() - interval '2 days', now() - interval '2 days', 'ok');
   `);
   await db.query('select public.silo_cron_watchdog()');
-  assert.equal((await one('select count(*)::int as n from public.silo_cron_runs')).n, 1);
+  // The 31-day row goes; the 2-day row stays. The watchdog's own run is the
+  // third row here -- it records itself now, which is what keeps it from
+  // belling everyone about its own silence.
+  const left = await all("select job_key, age(now(), started_at) > interval '30 days' as old from public.silo_cron_runs order by started_at");
+  assert.deepEqual(left.map((r) => r.old), [false, false]);
+  assert.deepEqual(left.map((r) => r.job_key), ['silo_affiliate_autopay', 'silo_cron_watchdog']);
+});
+
+// ── G2: the monitor that cried wolf about itself ────────────────────────────
+await test('the watchdog never reports itself as the silent job', async () => {
+  await db.exec(`
+    delete from public.silo_notifications;
+    delete from public.silo_cron_runs;
+    -- Every job defined three hours ago and none has ever run: exactly the
+    -- state production was in at 02:07 UTC on 2026-12-05, when the watchdog's
+    -- own overdue window (180 minutes) had just passed.
+    update public.silo_cron_jobs set created_at = now() - interval '181 minutes';
+  `);
+  const res = (await one('select public.silo_cron_watchdog() as r')).r;
+  assert.equal(res.late.some((x) => x.job_key === 'silo_cron_watchdog'), false,
+    'a monitor that cries wolf about itself teaches people to ignore it');
+  assert.equal(
+    (await one("select count(*)::int as n from public.silo_notifications where title like '%silo_cron_watchdog%'")).n,
+    0,
+  );
+  // And it did record the run, so the NEXT hour judges it on a real row.
+  const own = await one("select outcome, finished_at is not null as closed, detail->>'self' as self from public.silo_cron_runs where job_key = 'silo_cron_watchdog'");
+  assert.equal(own.outcome, 'ok');
+  assert.equal(own.closed, true);
+  assert.equal(own.self, 'true');
 });
 
 // ── H ───────────────────────────────────────────────────────────────────────

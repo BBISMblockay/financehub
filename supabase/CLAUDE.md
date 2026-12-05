@@ -59,6 +59,15 @@ most carry a decision that looks like a bug and is not.
 - **Ratios are pooled from their parts, never averaged.**
 - **Storage:** private bucket paths start with the PARENT row's id, and the policy is an `EXISTS` on the
   parent table. Do not copy another bucket's policy body.
+- **A PostgREST embed over a pair with TWO foreign keys is refused outright** (PGRST201), before the
+  query reaches Postgres. SILO's company-scoped twins make that pair ordinary: a child usually has
+  both `parent_id` and a `(parent_id, company_entity_id)` twin to the same parent. So an embed
+  ALWAYS names its constraint -- `affiliate_programs!affiliate_payouts_program_id_fkey!inner(...)`,
+  never a bare `affiliate_programs!inner(...)`. Naming it does not rename the embedded resource, so
+  `.eq('affiliate_programs.payout_mode', ...)` is unchanged. This cost the entire Friday auto-pay
+  feature: every run answered 503 `payout_discovery_failed` and no payout was ever sent
+  (found 2026-12-05). `scripts/tests/postgrest-ambiguous-embeds.test.mjs` fails on a bare embed over
+  a known two-key pair; add a new pair to its list when a `_same_co` twin is created.
 - **An RLS-refused UPDATE succeeds with zero rows**, it does not error. Handle that case by name.
 - **A SILO report edit must regenerate its tie-outs in the same migration**, or the nightly tie-out run
   goes red.
