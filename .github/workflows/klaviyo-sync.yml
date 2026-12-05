@@ -39,14 +39,6 @@ on:
         type: boolean
         required: false
         default: false
-  schedule:
-    # 11:00 UTC, after the ad platforms (10:30) and Redo (10:45). Pacific
-    # yesterday is complete by then.
-    - cron: "0 11 * * *"
-    # 17:00 UTC catch-up: GitHub drops scheduled runs silently (see
-    # ad-platforms-sync.yml). The sync is an idempotent overwrite of a trailing
-    # window, so a second run after a successful first costs a few requests.
-    - cron: "0 17 * * *"
 
 # One run at a time per repo: two overlapping runs would double every Klaviyo
 # request, and the campaign report allows only 2 a minute and 225 a day. A

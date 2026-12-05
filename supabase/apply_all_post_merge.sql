@@ -20292,6 +20292,7 @@ $c$select (select count(*) from v_po_header_summary
 -- the watchdog itself stops.
 \i migrations/20261205040000_cron_watchdog_stops_judging_itself.sql
 
+
 -- 20261205050000: the company-stamp backstop for the three action tables
 -- 20261205031000 created after its own attach call had already run.
 \i migrations/20261205050000_silo_action_tables_stamp_backstop.sql
@@ -20327,5 +20328,10 @@ $c$select (select count(*) from v_po_header_summary
 -- 20261205120000: the ten vendors that will not let SILO sign in leave the
 -- directory altogether (Blake: "Remove incompatibility ones").
 \i migrations/20261205120000_mcp_directory_incompatible_removed.sql
+
+-- 20261205130000: Supabase Cron phase 2 -- the ten nightly jobs, same hours,
+-- same run counts, each workflow's own schedule deleted in the same commit.
+-- shopify-sync and ad-platforms-sync stay on GitHub's clock on purpose.
+\i migrations/20261205130000_silo_cron_ten_daily.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -29,8 +29,6 @@ on:
       only_feed:
         description: One feed label (sales, inventory, marketing, search_console, seo_serp, redo, banking, quickbooks)
         required: false
-  schedule:
-    - cron: "0 15 * * *"
 
 jobs:
   reconcile:

@@ -5137,6 +5137,59 @@ push under `supabase/`. A watchdog that stopped turns a check red rather than
 going quiet.
 
 
+## 20261205130000 — Supabase Cron, phase 2: the ten daily jobs
+
+Ten `silo_cron_define` calls, each at the exact cadence its workflow asked for,
+and each workflow's own `schedule:` block deleted in the same commit:
+`silo_shopify_attribution` (12:25), `silo_shopify_attribution_coverage`
+(12:26 — one minute behind the collector it replaces, never the same minute),
+`silo_windsor_sync` (11:15), `silo_affiliate_nightly_find` (13:15),
+`silo_report_tieouts` (13:17), `silo_deployment_drift` (12:00),
+`silo_reconcile_integrations` (15:00), `silo_klaviyo_sync` (11:00 and 17:00),
+`silo_redo_marketing_sync` (10:45 and 16:45), and
+`silo_forecast_candidate_run` (13:00 on the 3rd of each month). Nineteen jobs
+now run on the database's clock.
+
+Nothing is made more frequent, because frequency was never the problem: over
+the seven days to 2026-12-04 the daily workflows started a median EIGHT HOURS
+from the hour they asked for. `report-tieouts-nightly`, whose cron says 13:17,
+started at 21:29, 15:53, 11:48, 03:52, 21:17, 20:55 and 21:58 on successive
+days. A nightly number that lands at 21:29 is not a nightly number.
+
+**`shopify-sync` and `ad-platforms-sync` deliberately stay on GitHub's clock.**
+They are the two that were measured arriving on time, their runs are long, and a
+dropped run of either loses data nothing can recover — no problem to fix and a
+real cost to touching them. `scripts/tests/silo-cron-dispatch.test.mjs` asserts
+both are absent from the dispatcher's allowlist and still carry their own
+`- cron:`, so a later move has to be deliberate.
+
+Two traps this move had to clear, both in `shopify-attribution.yml`:
+
+* Its `connection_id` input was `required: true`, which makes a workflow
+  **undispatchable** — GitHub refuses the dispatch outright, so the job would
+  simply never have run. It is now optional.
+* Its gate let a *dispatched* run bypass the repo variables that decide which
+  half of the attribution pair is live, so the collector and the coverage walk
+  would both have run every night, both publishing. It now takes a fixed
+  `started_by: 'silo-cron'` input (`DISPATCH_INPUTS` in
+  `supabase/functions/silo-cron-dispatch/handler.mjs`, a constant in the
+  function and never anything a caller sends) and obeys
+  `ATTRIBUTION_SYNC_ENABLED` / `ATTRIBUTION_COVERAGE_ENABLED` on the clock's
+  run exactly as it did on a schedule. `github.event_name` reads
+  `workflow_dispatch` whoever started a dispatch, which is why the input and
+  not the event is what answers "who started this".
+
+The monthly job's `overdue_minutes` is 32 days (46,080), not the usual window:
+a job that runs once a month is not late at hour three.
+
+Verified by `scripts/tests/silo-cron-database.test.mjs` (20 jobs, 20 `cron.job`
+entries, the two-slot and monthly cadences, and the monthly overdue window) and
+`scripts/tests/silo-cron-dispatch.test.mjs`. Rollback is per job and needs no deploy:
+`update public.silo_cron_jobs set is_active = false where job_key = '<key>';`
+— the cron entry may stay, because `silo_cron_run_start` refuses a job the
+manifest has switched off. Restore that workflow's `schedule:` block to put it
+back on GitHub's clock.
+
 ## 20261205060000 — the address a connected mailbox sends from
 
 One nullable column, `silo_mcp_connections.sender_address`, one view to read it

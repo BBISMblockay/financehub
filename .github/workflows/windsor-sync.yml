@@ -34,8 +34,6 @@ on:
         description: Read and report what Windsor returns, write nothing
         type: boolean
         default: false
-  schedule:
-    - cron: "15 11 * * *"
 
 concurrency:
   group: windsor-sync

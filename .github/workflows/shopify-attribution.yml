@@ -3,8 +3,8 @@ on:
   workflow_dispatch:
     inputs:
       connection_id:
-        description: One Shopify connection UUID
-        required: true
+        description: One Shopify connection UUID. Blank uses ATTRIBUTION_CONNECTION_ID, which is what the clock's run does
+        required: false
       start_date:
         description: Required for snapshots; blank for one-order probe. Inclusive YYYY-MM-DD
         required: false
@@ -36,8 +36,9 @@ on:
         description: Publish verified snapshots (false is read-only)
         type: boolean
         default: false
-  schedule:
-    - cron: '25 12 * * *'
+      started_by:
+        description: Set to silo-cron by the database's scheduler. Leave blank when starting this by hand
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -45,7 +46,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   collect:
-    if: github.event_name == 'workflow_dispatch' || (vars.ATTRIBUTION_SYNC_ENABLED == 'true' && vars.ATTRIBUTION_COVERAGE_ENABLED != 'true')
+    # A PERSON pressing Run workflow overrides the repo variables on purpose.
+    # The clock does not: on its run this must obey the same variables the
+    # deleted `schedule:` obeyed, or the collector and the coverage walk both
+    # publish every night. `github.event_name` cannot tell them apart -- it
+    # reads `workflow_dispatch` whoever started it -- so the input decides.
+    if: (github.event_name == 'workflow_dispatch' && inputs.started_by != 'silo-cron') || (vars.ATTRIBUTION_SYNC_ENABLED == 'true' && vars.ATTRIBUTION_COVERAGE_ENABLED != 'true')
     runs-on: ubuntu-latest
     environment: sync
     timeout-minutes: 330
@@ -62,7 +68,7 @@ jobs:
       SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
       ATTRIBUTION_PUBLISH_CHUNK: ${{ vars.ATTRIBUTION_PUBLISH_CHUNK }}
       ATTRIBUTION_PUBLISH_THRESHOLD: ${{ vars.ATTRIBUTION_PUBLISH_THRESHOLD }}
-      ATTRIBUTION_MODE: ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}
+      ATTRIBUTION_MODE: ${{ (github.event_name == 'schedule' || inputs.started_by == 'silo-cron') && 'scheduled' || 'manual' }}
       ATTRIBUTION_SYNC_ENABLED: ${{ vars.ATTRIBUTION_SYNC_ENABLED }}
       ATTRIBUTION_CONNECTION_ID: ${{ inputs.connection_id || vars.ATTRIBUTION_CONNECTION_ID }}
       ATTRIBUTION_START: ${{ inputs.start_date }}

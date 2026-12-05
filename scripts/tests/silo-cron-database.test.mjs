@@ -90,6 +90,10 @@ assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
 let foundations = await readFile('supabase/migrations/20261205020000_silo_cron_foundations.sql', 'utf8');
 const jobsSql = await readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8');
+// Phase 2's ten nightly jobs (20261205130000). Applied here so the manifest
+// this suite judges is the whole of it, and so a cadence typo in that file
+// fails a test rather than production.
+const tenDailySql = await readFile('supabase/migrations/20261205130000_silo_cron_ten_daily.sql', 'utf8');
 const watchdogSqlFirst = await readFile('supabase/migrations/20261205030000_cron_watchdog_records_itself.sql', 'utf8');
 // 030000 was applied to production by hand before this PR merged, so the merge
 // skips it; 040000 is what actually reaches production, and it is the LAST
@@ -223,6 +227,7 @@ await db.exec(`
 for (let pass = 0; pass < 2; pass += 1) {
   await db.exec(foundations);
   await db.exec(jobsSql);
+  await db.exec(tenDailySql);
   await db.exec(watchdogSqlFirst);
   await db.exec(watchdogSql);
 }
@@ -249,9 +254,9 @@ const test = async (name, fn) => { await fn(); n += 1; console.log(`ok ${n} - ${
 await test('a job is defined once in both places, however often the migration re-runs', async () => {
   const jobs = await all('select job_key, schedule, overdue_minutes from public.silo_cron_jobs order by job_key');
   const cron = await all('select jobname, schedule from cron.job order by jobname');
-  // The nine moved jobs plus the watchdog itself.
-  assert.equal(jobs.length, 10);
-  assert.equal(cron.length, 10);
+  // Nine jobs from phase 1, ten from phase 2, plus the watchdog itself.
+  assert.equal(jobs.length, 20);
+  assert.equal(cron.length, 20);
 
   const byName = Object.fromEntries(cron.map((r) => [r.jobname, r.schedule]));
   for (const j of jobs) {
@@ -261,6 +266,17 @@ await test('a job is defined once in both places, however often the migration re
   // The one that pays money is there, on the cadence the function's own
   // Friday logic expects.
   assert.equal(byName.silo_affiliate_autopay, '35 1,7,13,19 * * *');
+  // Phase 2 kept every cadence it found. These are the ones where getting it
+  // wrong is invisible until a number is late or a job runs twice: two slots a
+  // day stay two slots, and the monthly forecast run stays monthly with an
+  // overdue window wide enough that 29 days of correct silence bells nobody.
+  assert.equal(byName.silo_klaviyo_sync, '0 11,17 * * *');
+  assert.equal(byName.silo_redo_marketing_sync, '45 10,16 * * *');
+  assert.equal(byName.silo_forecast_candidate_run, '0 13 3 * *');
+  assert.equal(byName.silo_report_tieouts, '17 13 * * *');
+  const monthly = jobs.find((j) => j.job_key === 'silo_forecast_candidate_run');
+  assert.ok(monthly.overdue_minutes > 31 * 24 * 60,
+    'a monthly job needs more than a month of patience, or it cries wolf every month');
 });
 
 // ── B ───────────────────────────────────────────────────────────────────────
