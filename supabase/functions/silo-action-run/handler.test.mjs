@@ -386,6 +386,20 @@ test('an address in the message SILO stored is allowed; one from nowhere is not'
   // The real sender is still exempt, as it must be: it is not a recipient.
   assert.equal(ok({ to: 'a@x.example', from: 'orders@sender.example', text: body }), true,
     'the address the mailbox sends from is not judged as a recipient');
+  // And it fails CLOSED on a field name SILO has never seen: a provider is
+  // free to call its recipient field anything, and an unknown name must not
+  // inherit the message-text allowance.
+  assert.equal(ok({ to: 'a@x.example', destination: 'brett@buyer.example', text: body }), false,
+    'an unknown field is treated as delivering, not as text');
+  assert.equal(ok({ to: 'a@x.example', envelope: { rcpt: ['brett@buyer.example'] }, text: body }), false,
+    'however deeply it is nested');
+  // While the fields that really do carry text keep the allowance.
+  for (const field of ['text', 'html', 'subject', 'body', 'message']) {
+    assert.equal(ok({ to: 'a@x.example', [field]: body }), true,
+      `an address in ${field} is being written, not addressed`);
+  }
+  assert.equal(ok({ to: 'a@x.example', text: body, attachments: [{ filename: 'PO-341.pdf', content: 'QUJD' }] }), true,
+    'and an attachment is not a recipient');
   // What a person DID queue is deliverable, in a delivery field, as always.
   assert.equal(checkRecipients({ to: 'a@x.example', cc: ['b@y.example'], text: body },
     { to: 'a@x.example', cc: ['b@y.example'], body }).ok, true);

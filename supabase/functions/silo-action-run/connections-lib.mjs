@@ -211,22 +211,45 @@ const DELIVERY_KEYS = new Set([
   'replyto', 'replytoemail', 'replytoaddress', 'replyaddress',
 ]);
 
-// Every address the draft would DELIVER to: the addresses under a delivery key,
-// wherever that key sits, and nothing from the message text. A sender key is
-// skipped whole, exactly as in recipientEmailsIn.
-export function deliveryEmailsIn(value, found = [], inside = false) {
+// A key that carries TEXT: the message itself, its subject, an attachment.
+// An address here is being written, not addressed.
+const TEXT_KEYS = new Set([
+  'subject', 'subjectline', 'title',
+  'text', 'body', 'message', 'plaintext', 'textbody', 'bodytext', 'messagebody',
+  'content', 'plaintextbody', 'html', 'htmlbody', 'htmlcontent', 'markdown',
+  'note', 'notes', 'comment', 'comments',
+  'attachments', 'attachment', 'files', 'documents', 'filename', 'contentbase64', 'data',
+]);
+
+// Every address the draft would DELIVER to.
+//
+// Fail CLOSED on a name it does not know. A provider is free to call its
+// recipient field whatever it likes, and listing the names SILO has seen would
+// mean an unknown one (`destination`, say) got the message-text allowance and
+// could be delivered to. So an address counts UNLESS it sits under a key that
+// carries text, and the known delivery names only make the judgment stricter:
+// inside one of those, even a sender key counts, because `to: { from: ... }`
+// is an address under `to` and not a sender at all.
+//
+// The sender itself is exempt anywhere else, as it must be -- it is the
+// address the mailbox sends from, not somebody being written to.
+export function deliveryEmailsIn(value, found = [], mode = 'delivery') {
   if (typeof value === 'string') {
-    if (inside) for (const hit of value.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []) found.push(hit.toLowerCase());
+    if (mode !== 'text') {
+      for (const hit of value.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []) found.push(hit.toLowerCase());
+    }
   } else if (Array.isArray(value)) {
-    for (const item of value) deliveryEmailsIn(item, found, inside);
+    for (const item of value) deliveryEmailsIn(item, found, mode);
   } else if (value && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) {
       const name = String(key).toLowerCase();
-      // A sender key is skipped, but NOT once we are already inside a
-      // delivery field: `to: { from: ... }` is not a sender, it is an address
-      // under `to`, and the skip would have carried it past this check.
-      if (!inside && SENDER_KEYS.has(name)) continue;
-      deliveryEmailsIn(item, found, inside || DELIVERY_KEYS.has(name.replace(/[^a-z0-9]/g, '')));
+      const plain = name.replace(/[^a-z0-9]/g, '');
+      if (mode !== 'addressed' && SENDER_KEYS.has(name)) continue;
+      const next = DELIVERY_KEYS.has(plain) ? 'addressed'
+        : mode === 'addressed' ? 'addressed'
+        : TEXT_KEYS.has(plain) ? 'text'
+        : mode;
+      deliveryEmailsIn(item, found, next);
     }
   }
   return found;
