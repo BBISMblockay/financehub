@@ -13,6 +13,7 @@
   <style>
     .ac-content { flex:1; min-height:0; display:flex; flex-direction:column; padding:12px 18px 18px; }
     .ac-card { flex:1; min-height:0; display:flex; flex-direction:column; }
+    .ac-card.is-dropping { outline:2px dashed var(--bcn-accent); outline-offset:-4px; }
     .ac-log { flex:1; min-height:0; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:14px; }
 
     .ac-msg { display:flex; gap:10px; max-width:760px; }
@@ -421,7 +422,7 @@
           <button type="button" class="ac-attach-btn" id="btnAttach" title="Attach a reference image">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
           </button>
-          <input type="file" id="fileAttach" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" multiple hidden>
+          <input type="file" id="fileAttach" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
           <textarea id="input" rows="1" placeholder="Ask about sales, inventory, marketing, returns…"></textarea>
           <button id="btnSend" class="bcn-btn bcn-btn--primary">Send</button>
         </div>
@@ -655,6 +656,15 @@
   // Who this tab's conversation belongs to. Set once in boot(), before
   // anything is restored or sent.
   let identity = { userId: null, companyId: null };
+  // Can Ask SILO act outside SILO for this workspace? The flag is the
+  // workspace's own data (entities.meta.ask_silo_actions, read by
+  // silo_actions_enabled()), and it is off until a workspace is switched on.
+  // Off -- or unreadable -- and this page offers no PDF and starts no
+  // document reading; reference images are untouched either way. This is UX:
+  // the database and silo-action-run refuse it as well.
+  let actionsEnabled = false;
+  const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif';
+  const DOCUMENT_ACCEPT = IMAGE_ACCEPT + ',application/pdf';
   // Bumped by "New chat" (and by an identity change). A reply that comes back
   // carrying an older generation belongs to a conversation that no longer
   // exists and is dropped rather than appended to the new one.
@@ -2098,10 +2108,24 @@
     }
   }
 
+  // What the picker offers, and what the attach button says it takes. Called
+  // once the flag has been read, so the file dialog cannot offer a PDF in a
+  // workspace where dropping one would go nowhere.
+  function applyAttachmentMode() {
+    const input = el('fileAttach');
+    if (!input) return;
+    input.setAttribute('accept', actionsEnabled ? DOCUMENT_ACCEPT : IMAGE_ACCEPT);
+    const btn = el('btnAttach');
+    if (btn) {
+      btn.title = actionsEnabled
+        ? 'Attach a reference image, or drop an invoice'
+        : 'Attach a reference image';
+    }
+  }
+
   el('btnAttach').addEventListener('click', () => el('fileAttach').click());
 
-  el('fileAttach').addEventListener('change', async () => {
-    const files = Array.from(el('fileAttach').files || []);
+  async function handleIncomingFiles(files) {
     if (!files.length) return;
     const attachBtn = el('btnAttach');
     attachBtn.classList.add('is-busy');
@@ -2110,9 +2134,18 @@
       // the record it belongs to. One at a time, on purpose -- a person
       // reviews one card, not a queue of them.
       const documents = files.filter(isInvoiceDocument);
-      for (const file of documents.slice(0, 1)) await proposeInvoiceFiling(file);
-      if (documents.length > 1) {
-        setStatus('One document at a time -- the first is on a card above. Drop the next after you have dealt with it.', 'warn', 6000);
+      // Off, or a flag SILO could not read: the document is not read, not
+      // uploaded anywhere, and the person is pointed at the page that owns
+      // the work. Failing closed is the point -- the reader runs on this
+      // device, but what it opens is a payment request.
+      if (documents.length && !actionsEnabled) {
+        setStatus('SILO cannot read documents in this workspace yet. Start the payment request in Request Manager and attach the file there.', 'warn', 7000);
+      }
+      if (actionsEnabled) {
+        for (const file of documents.slice(0, 1)) await proposeInvoiceFiling(file);
+        if (documents.length > 1) {
+          setStatus('One document at a time -- the first is on a card above. Drop the next after you have dealt with it.', 'warn', 6000);
+        }
       }
       for (const file of files.filter((f) => !isInvoiceDocument(f))) {
         const path = `concepts/${crypto.randomUUID()}/${file.name}`;
@@ -2126,6 +2159,33 @@
       attachBtn.classList.remove('is-busy');
       el('fileAttach').value = '';
     }
+  }
+
+  el('fileAttach').addEventListener('change', async () => {
+    await handleIncomingFiles(Array.from(el('fileAttach').files || []));
+  });
+
+  // Dropping a file on the chat. Without a handler the browser OPENS the
+  // dropped file and the person loses the conversation, so the drop is always
+  // taken -- what happens to it is the same decision as the picker's, and a
+  // PDF in a workspace that is off is refused with the same line.
+  const dropTarget = document.querySelector('.ac-card') || document.body;
+  ['dragenter', 'dragover'].forEach((kind) => {
+    dropTarget.addEventListener(kind, (e) => {
+      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+      e.preventDefault();
+      dropTarget.classList.add('is-dropping');
+    });
+  });
+  ['dragleave', 'dragend'].forEach((kind) => {
+    dropTarget.addEventListener(kind, () => dropTarget.classList.remove('is-dropping'));
+  });
+  dropTarget.addEventListener('drop', async (e) => {
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
+    e.preventDefault();
+    dropTarget.classList.remove('is-dropping');
+    await handleIncomingFiles(files);
   });
 
   el('btnSend').addEventListener('click', () => sendMessage(el('input').value));
@@ -2729,6 +2789,14 @@
     const co = await window.__SILO_CONFIG__?.ensureActiveCompany?.(sb) || null;
     identity = { userId: user.id, companyId: co?.id || null };
     purgeForeignConversations();
+
+    // Fails closed: an error, a null, or anything that is not exactly true
+    // leaves actions off for this workspace.
+    try {
+      const { data: enabled, error: gateError } = await sb.rpc('silo_actions_enabled', {});
+      actionsEnabled = !gateError && enabled === true;
+    } catch { actionsEnabled = false; }
+    applyAttachmentMode();
 
     const { data: profile } = await sb.from('profiles').select('name, email, role').eq('id', user.id).single();
     // Same lightweight profile-role check review-templates.html uses for its
