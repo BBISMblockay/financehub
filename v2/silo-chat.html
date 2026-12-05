@@ -349,6 +349,60 @@
 
     /* Taught-notes modal -- same shape as live-schedule.html's claim/finalize
        modals, just a different prefix (ac- to match this page's other classes). */
+    /* Tools SILO can use — the overlay module. Beacon classes everywhere a
+       Beacon class exists; these are only the layout this module needs. */
+    .mcp-head { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+    .mcp-head .bcn-field { flex:1; min-width:0; }
+    .mcp-dim { color:var(--bcn-ink-3); font-size:12px; }
+    .mcp-empty { padding:28px 0; text-align:center; color:var(--bcn-ink-3); }
+    .mcp-mark { display:inline-grid; place-items:center; border-radius:6px; color:#fff;
+                font-weight:700; font-size:11px; letter-spacing:-.02em; flex:0 0 auto; }
+    .mcp-row { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1.3fr) auto auto;
+               gap:12px; align-items:center; padding:11px 0;
+               border-bottom:1px solid var(--bcn-border); }
+    .mcp-row:last-child { border-bottom:0; }
+    .mcp-row-id { display:flex; align-items:center; gap:10px; min-width:0; }
+    .mcp-row-name b { display:block; font-size:13px; font-weight:600; }
+    .mcp-row-name span { display:block; font-size:11px; color:var(--bcn-ink-3); }
+    .mcp-row-state { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .mcp-row-seen { font-size:12px; color:var(--bcn-ink-3); }
+    .mcp-row-do { display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; }
+    .mcp-row-err { grid-column:1/-1; font-size:12px; color:var(--bcn-neg); }
+    .mcp-cat { font-family:var(--bcn-mono); font-size:10px; font-weight:500; text-transform:uppercase;
+               letter-spacing:.08em; color:var(--bcn-ink-3); margin:14px 0 7px; }
+    .mcp-cat:first-child { margin-top:0; }
+    .mcp-tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:8px; }
+    .mcp-tile { display:flex; align-items:center; gap:10px; min-height:46px; padding:9px 10px;
+                border:1px solid var(--bcn-border); border-radius:var(--bcn-radius);
+                background:var(--bcn-surface); color:inherit; font:inherit; cursor:pointer;
+                text-align:left; min-width:0; }
+    .mcp-tile:hover { border-color:var(--bcn-accent-border); background:var(--bcn-accent-soft); }
+    .mcp-tile-t { min-width:0; }
+    .mcp-tile-t b { display:block; font-size:13px; font-weight:600; white-space:nowrap;
+                    overflow:hidden; text-overflow:ellipsis; }
+    .mcp-tile-t span { display:block; font-size:11px; color:var(--bcn-ink-3); }
+    .mcp-foot { margin-top:16px; padding-top:12px; border-top:1px solid var(--bcn-border);
+                display:flex; align-items:center; gap:10px; }
+    .mcp-link { appearance:none; border:0; background:none; padding:0; font:inherit; font-size:13px;
+                font-weight:600; color:var(--bcn-accent); cursor:pointer; }
+    .mcp-note { font-size:13px; color:var(--bcn-ink-2); background:var(--bcn-sunken);
+                border:1px solid var(--bcn-border); border-radius:var(--bcn-radius);
+                padding:10px 12px; margin:0 0 12px; }
+    .mcp-do { display:flex; gap:8px; margin-top:14px; }
+    .mcp-check { display:flex; align-items:center; gap:6px; font-size:13px; margin-top:12px; cursor:pointer; }
+    .mcp-tools { padding:10px 0 4px; }
+    .mcp-tools-note { margin-bottom:8px; }
+    .mcp-tool { display:flex; align-items:center; gap:10px; padding:6px 0; font-size:13px;
+                border-bottom:1px solid var(--bcn-border); cursor:pointer; }
+    .mcp-tool:last-of-type { border-bottom:0; }
+    .mcp-write { margin-left:auto; display:flex; align-items:center; gap:6px; font-size:12px;
+                 color:var(--bcn-ink-3); white-space:nowrap; cursor:pointer; }
+    .mcp-tools-do { display:flex; gap:8px; margin-top:12px; }
+    @media (max-width:720px) {
+      .mcp-row { grid-template-columns:1fr; gap:6px; }
+      .mcp-row-do { justify-content:flex-start; }
+    }
+
     .ac-notes-backdrop {
       position:fixed; inset:0; z-index:90; display:none;
       background:rgba(9,12,18,.55);
@@ -420,6 +474,7 @@
         <a id="creditPill" class="bcn-pill ac-credit-pill" href="/v2/billing.html" hidden title="Workspace AI credit — opens Billing"></a>
         <button id="btnSaved" class="bcn-btn bcn-btn--ghost">Saved reports</button>
         <button id="btnNotes" class="bcn-btn bcn-btn--ghost">Training</button>
+        <button id="btnTools" class="bcn-btn bcn-btn--ghost" type="button" hidden>Tools</button>
         <button id="btnConceptMode" class="bcn-btn bcn-btn--ghost" type="button">New concept</button>
         <a id="btnConcepts" class="bcn-btn bcn-btn--ghost" href="/v3/product-workflow.html">Product Studio</a>
         <button id="btnNewChat" class="bcn-btn bcn-btn--ghost">New chat</button>
@@ -485,6 +540,70 @@
      reports" (visibility=private) exists for personal daily workflows --
      an analyst's or accounting person's routine pulls the company list
      doesn't need. -->
+<!-- Tools SILO can use -- the workspace's own connected servers, and the
+     directory they are picked from. It lives HERE, on Ask SILO, and not among
+     the integrations: an integration is a sync SILO owns, this is the
+     person's own work account that SILO acts through as them. Hidden unless
+     the workspace is switched on (entities.meta.ask_silo_actions). -->
+<div class="ac-notes-backdrop" id="mcpBackdrop">
+  <div class="ac-notes-modal" role="dialog" aria-modal="true" aria-labelledby="mcpTitle" style="width:min(920px,100%);max-height:86vh">
+    <div class="ac-notes-head">
+      <h3 id="mcpTitle">Tools SILO can use</h3>
+      <button class="ac-notes-close" type="button" id="btnCloseTools">&#10005;</button>
+    </div>
+    <div class="ac-notes-body" id="mcpHost">
+
+      <div data-mcp-view="list">
+        <div class="mcp-head">
+          <span class="mcp-dim">Your own accounts. SILO acts as you, and only you.</span>
+          <button class="bcn-btn bcn-btn--primary bcn-btn--sm" type="button" data-mcp-open>Connect a server</button>
+        </div>
+        <div data-mcp-list></div>
+      </div>
+
+      <div data-mcp-view="directory" hidden>
+        <div class="mcp-head">
+          <input class="bcn-field" type="search" placeholder="Search" data-mcp-search aria-label="Search servers" />
+          <button class="bcn-btn bcn-btn--sm" type="button" data-mcp-close>Back</button>
+        </div>
+        <div data-mcp-grid></div>
+        <div class="mcp-foot">
+          <button class="mcp-link" type="button" data-mcp-paste>Add a server by URL</button>
+          <span class="mcp-dim">for your own internal server</span>
+        </div>
+      </div>
+
+      <div data-mcp-view="own-client" hidden>
+        <p class="mcp-note" data-mcp-own-note></p>
+        <label class="bcn-label" for="mcpOwnId">Client ID</label>
+        <input class="bcn-field bcn-mono" id="mcpOwnId" data-mcp-own-id autocomplete="off" spellcheck="false" />
+        <label class="bcn-label" for="mcpOwnSecret">Client secret <span class="mcp-dim">if it has one</span></label>
+        <input class="bcn-field bcn-mono" id="mcpOwnSecret" type="password" data-mcp-own-secret autocomplete="off" />
+        <div class="mcp-do">
+          <button class="bcn-btn bcn-btn--primary" type="button" data-mcp-own-go>Sign in</button>
+          <button class="bcn-btn" type="button" data-mcp-close>Back</button>
+        </div>
+      </div>
+
+      <div data-mcp-view="paste" hidden>
+        <p class="mcp-note" data-mcp-paste-note hidden></p>
+        <label class="bcn-label" for="mcpPasteLabel">Name</label>
+        <input class="bcn-field" id="mcpPasteLabel" data-mcp-paste-label />
+        <label class="bcn-label" for="mcpPasteUrl">Server address</label>
+        <input class="bcn-field bcn-mono" id="mcpPasteUrl" type="url" placeholder="https://&#8230;/mcp" data-mcp-paste-url autocomplete="off" spellcheck="false" />
+        <label class="bcn-label" for="mcpPasteToken">Token <span class="mcp-dim">only if it offers no sign-in</span></label>
+        <input class="bcn-field bcn-mono" id="mcpPasteToken" type="password" data-mcp-paste-token autocomplete="off" />
+        <label class="mcp-check"><input type="checkbox" data-mcp-paste-shared /> For the whole workspace</label>
+        <div class="mcp-do">
+          <button class="bcn-btn bcn-btn--primary" type="button" data-mcp-paste-go>Add</button>
+          <button class="bcn-btn" type="button" data-mcp-close>Back</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
 <div class="ac-notes-backdrop" id="saveDialogBackdrop">
   <div class="ac-notes-modal" role="dialog" aria-modal="true" aria-labelledby="saveDialogTitle" style="width:min(460px,100%)">
     <div class="ac-notes-head">
@@ -561,6 +680,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+<script src="mcp-connect.js"></script>
 <script src="nav-config.js"></script>
 <script src="silo-chrome.js"></script>
 <script src="evidence-card.js"></script>
@@ -2739,6 +2859,38 @@
     el('notesBackdrop').classList.remove('open');
   }
 
+  // ── Tools SILO can use ────────────────────────────────────────────────
+  // The connected servers and the directory, in one overlay on this page.
+  // The module is shared with Integrations, which borrows only its sign-in
+  // for the actions add-on on a native integration's row.
+  let _mcp = null;
+
+  async function mountTools() {
+    if (!window.SiloMcpConnect) return;
+    _mcp = window.SiloMcpConnect({
+      db: sb,
+      host: el('mcpHost'),
+      setStatus: (msg, kind, ms) => setStatus(msg, kind === 'neg' ? 'error' : 'ok', ms || 4000),
+    });
+    // mount() answers false where this workspace is not switched on, and the
+    // button stays hidden: nobody is offered a door that is not there.
+    const on = await _mcp.mount();
+    if (on) el('btnTools').hidden = false;
+  }
+
+  function openToolsModal() {
+    el('mcpBackdrop').classList.add('open');
+    if (_mcp) _mcp.refresh();
+  }
+  function closeToolsModal() {
+    el('mcpBackdrop').classList.remove('open');
+  }
+
+  el('btnTools').addEventListener('click', openToolsModal);
+  el('mcpBackdrop').addEventListener('click', (e) => {
+    if (e.target.id === 'mcpBackdrop' || e.target.closest('#btnCloseTools')) closeToolsModal();
+  });
+
   el('btnNotes').addEventListener('click', openNotesModal);
   el('notesBackdrop').addEventListener('click', (e) => {
     if (e.target.id === 'notesBackdrop' || e.target.closest('#btnCloseNotes')) { closeNotesModal(); return; }
@@ -2755,7 +2907,7 @@
     if (wrap) wrap.hidden = e.target.value !== 'strategy';
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeNotesModal(); closeSavedModal(); }
+    if (e.key === 'Escape') { closeNotesModal(); closeSavedModal(); closeToolsModal(); }
   });
 
   // ── Saved reports modal ───────────────────────────────────────────────
@@ -2986,6 +3138,9 @@
       actionsEnabled = !gateError && enabled === true;
     } catch { actionsEnabled = false; }
     applyAttachmentMode();
+    // The Tools overlay, after the same gate: its button appears only where
+    // this workspace may act outside SILO at all.
+    mountTools();
     // Offered, not required: a strip that cannot be read simply does not
     // appear, and typing the same request still works.
     loadWaitingWork();

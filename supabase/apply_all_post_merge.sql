@@ -20301,4 +20301,10 @@ $c$select (select count(*) from v_po_header_summary
 -- built from the server's own published schema with no model involved.
 \i migrations/20261205060000_silo_mcp_connection_sender_address.sql
 
+-- 20261205073000: click to connect. The AI tool server directory as data
+-- (silo_mcp_catalog), one single-use row per sign-in (silo_mcp_oauth_states),
+-- and the columns an OAuth connection leaves on silo_mcp_connections -- so a
+-- person picks a vendor and signs in there instead of pasting a URL and a key.
+\i migrations/20261205073000_mcp_directory_click_to_connect.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

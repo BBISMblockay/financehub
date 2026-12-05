@@ -1,0 +1,1063 @@
+// Click to connect: the rules that decide where SILO sends a person, what it
+// signs in as, and what happens when a sign-in runs out.
+//
+// Every test here is something that must NOT happen: SILO walked at an
+// arbitrary host, a client registered when the vendor already accepts SILO's
+// own identity, a sign-in carried on a verifier somebody else could read, a
+// stale token quietly retried, or a credential cleared where nobody can say
+// whether the action went out.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  CLIENT_DOCUMENT_URL,
+  ConnectError,
+  assertSafeUrl,
+  authServerMetadataUrls,
+  authorizeUrl,
+  discover,
+  ensureFreshToken,
+  expiryFrom,
+  markNeedsReauth,
+  protectedResourceUrls,
+  refreshWasRefused,
+  requestToken,
+  resolveClient,
+  tokenIsStale,
+} from './mcp-oauth-lib.mjs';
+import { assertMayShare, planSignIn, returnPage, scopeFor } from './handler.mjs';
+import { RETURN_PAGES, redirectTo } from '../mcp-oauth-callback/handler.mjs';
+
+const SERVER = 'https://mcp.example.com/mcp';
+
+const META = {
+  issuer: 'https://auth.example.com',
+  authorizationEndpoint: 'https://auth.example.com/authorize',
+  tokenEndpoint: 'https://auth.example.com/token',
+  registrationEndpoint: null,
+  supportsCimd: false,
+  resource: 'https://mcp.example.com/mcp',
+  scopesSupported: ['read', 'send'],
+};
+
+/** A fetch that answers a fixed map of URLs, and refuses anything else loudly:
+ *  a test that silently fetches the real internet proves nothing. */
+function fakeFetch(routes) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const hit = routes[String(url)];
+    if (!hit) return { ok: false, status: 404, text: async () => 'not found' };
+    if (typeof hit === 'function') return hit(init);
+    return { ok: true, status: 200, text: async () => JSON.stringify(hit) };
+  };
+  impl.calls = calls;
+  return impl;
+}
+
+// ---- where SILO may be pointed ---------------------------------------------
+
+test('a server address must be https and off this machine', () => {
+  assert.throws(() => assertSafeUrl('http://mcp.example.com/mcp'), /only reach an https/);
+  assert.throws(() => assertSafeUrl('https://localhost/mcp'), /on your own machine/);
+  assert.throws(() => assertSafeUrl('https://internal/mcp'), /on your own machine/);
+  assert.throws(() => assertSafeUrl('file:///etc/passwd'), /only reach an https/);
+  assert.equal(assertSafeUrl(SERVER).host, 'mcp.example.com');
+});
+
+test('discovery looks for the path-suffixed metadata as well as the bare one', () => {
+  assert.deepEqual(protectedResourceUrls(SERVER), [
+    'https://mcp.example.com/.well-known/oauth-protected-resource/mcp',
+    'https://mcp.example.com/.well-known/oauth-protected-resource',
+  ]);
+  // A server at the root has only the bare form to offer.
+  assert.deepEqual(protectedResourceUrls('https://mcp.example.com'), [
+    'https://mcp.example.com/.well-known/oauth-protected-resource',
+  ]);
+});
+
+test('an issuer with a path is tried in both RFC 8414 and OpenID shapes', () => {
+  assert.deepEqual(authServerMetadataUrls('https://auth.example.com/tenant'), [
+    'https://auth.example.com/.well-known/oauth-authorization-server/tenant',
+    'https://auth.example.com/.well-known/openid-configuration/tenant',
+    'https://auth.example.com/tenant/.well-known/openid-configuration',
+  ]);
+});
+
+test('discovery follows the resource document to its authorization server', async () => {
+  const fetchImpl = fakeFetch({
+    'https://mcp.example.com/.well-known/oauth-protected-resource/mcp': {
+      resource: SERVER,
+      authorization_servers: ['https://auth.example.com'],
+      scopes_supported: ['send'],
+    },
+    'https://auth.example.com/.well-known/oauth-authorization-server': {
+      issuer: 'https://auth.example.com',
+      authorization_endpoint: 'https://auth.example.com/authorize',
+      token_endpoint: 'https://auth.example.com/token',
+      client_id_metadata_document_supported: true,
+    },
+  });
+  const meta = await discover({ fetchImpl, serverUrl: SERVER });
+  assert.equal(meta.issuer, 'https://auth.example.com');
+  assert.equal(meta.supportsCimd, true);
+  assert.deepEqual(meta.scopesSupported, ['send']);
+});
+
+test('a server that advertises no OAuth discovers as nothing, not as a guess', async () => {
+  const meta = await discover({ fetchImpl: fakeFetch({}), serverUrl: SERVER });
+  assert.equal(meta, null);
+});
+
+// ---- which rung SILO stands on ---------------------------------------------
+
+test('a server that accepts client documents gets SILO own identity, with no registration', async () => {
+  const fetchImpl = fakeFetch({});
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+    label: 'Example',
+  });
+  assert.equal(client.route, 'cimd');
+  assert.equal(client.clientId, CLIENT_DOCUMENT_URL);
+  assert.equal(client.clientSecret, null);
+  // The whole point: nothing was registered anywhere.
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('a server with only dynamic registration registers once, as a web application', async () => {
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/register': () => ({
+      ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'abc', client_secret: 'shh' }),
+    }),
+  });
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, registrationEndpoint: 'https://auth.example.com/register' },
+    label: 'Example',
+  });
+  assert.equal(client.route, 'dcr');
+  assert.equal(client.clientId, 'abc');
+  const sent = JSON.parse(fetchImpl.calls[0].init.body);
+  // Omitted, an OIDC server defaults to "web" and may then reject the redirect
+  // SILO uses. Saying it is the difference between working and not.
+  assert.equal(sent.application_type, 'web');
+  assert.deepEqual(sent.redirect_uris, ['https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback']);
+});
+
+test('a server that supports neither asks for the customer own client id, by name', async () => {
+  await assert.rejects(
+    () => resolveClient({ fetchImpl: fakeFetch({}), metadata: META, label: 'Microsoft 365' }),
+    (error) => {
+      assert.ok(error instanceof ConnectError);
+      assert.equal(error.code, 'needs_own_client');
+      assert.match(error.message, /Microsoft 365/);
+      return true;
+    },
+  );
+});
+
+test('a client id the customer supplied wins over registering another one', async () => {
+  const fetchImpl = fakeFetch({});
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+    ownClientId: 'theirs',
+    ownClientSecret: 'their-secret',
+    label: 'Example',
+  });
+  assert.equal(client.route, 'own_client');
+  assert.equal(client.clientId, 'theirs');
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+// ---- the authorize URL ------------------------------------------------------
+
+test('the authorize URL carries PKCE and binds the token to this one server', async () => {
+  const url = new URL(await authorizeUrl({
+    metadata: META, clientId: CLIENT_DOCUMENT_URL, verifier: 'v'.repeat(43), nonce: 'nonce-1', scope: 'read send',
+  }));
+  assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('client_id'), CLIENT_DOCUMENT_URL);
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.ok(url.searchParams.get('code_challenge'));
+  // Not the verifier. If this ever leaks into the URL, PKCE has stopped
+  // proving anything.
+  assert.ok(!url.toString().includes('v'.repeat(43)));
+  assert.equal(url.searchParams.get('state'), 'nonce-1');
+  assert.equal(url.searchParams.get('resource'), SERVER);
+});
+
+test('a server that publishes no scopes is asked for none', () => {
+  assert.equal(scopeFor({ scopesSupported: [] }), null);
+  assert.equal(scopeFor({ scopesSupported: ['a', 'b'] }), 'a b');
+});
+
+// ---- what a slug may point at ----------------------------------------------
+
+function fakeCaller({ catalog = null, connection = null, profile = { active_company_id: 'co-1' },
+  isAdmin = true, adminError = null } = {}) {
+  return {
+    rpc: async (name, args) => {
+      if (name === 'silo_mcp_catalog_entry') {
+        return { data: catalog && catalog.slug === args.p_slug ? catalog : null };
+      }
+      // Who may connect a server for the WHOLE workspace. The default is an
+      // admin, so every other test reads as it did before this gate existed.
+      if (name === 'is_admin_user') return { data: isAdmin, error: adminError };
+      return { data: null };
+    },
+    from: (table) => ({
+      select: () => ({
+        eq: () => ({ maybeSingle: async () => ({ data: table === 'profiles' ? profile : connection }) }),
+      }),
+    }),
+  };
+}
+
+const CATALOG_ROW = {
+  slug: 'example',
+  name: 'Example',
+  server_url: SERVER,
+  sign_in_route: 'discover',
+  native_provider: null,
+};
+
+const DISCOVERY = {
+  'https://mcp.example.com/.well-known/oauth-protected-resource/mcp': {
+    resource: SERVER, authorization_servers: ['https://auth.example.com'],
+  },
+  'https://auth.example.com/.well-known/oauth-authorization-server': {
+    issuer: 'https://auth.example.com',
+    authorization_endpoint: 'https://auth.example.com/authorize',
+    token_endpoint: 'https://auth.example.com/token',
+    client_id_metadata_document_supported: true,
+  },
+};
+
+test('the server address comes from the catalog, never from the caller', async () => {
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'example',
+    // A caller that sends both does not get to choose: the slug wins, so a
+    // slug can never be used to walk SILO at a host of someone else's picking.
+    rawUrl: 'https://evil.example.net/mcp',
+    userId: 'user-1',
+  });
+  assert.equal(plan.serverUrl, SERVER);
+  assert.equal(plan.catalogSlug, 'example');
+});
+
+test('a slug SILO does not list is refused rather than fetched', async () => {
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: CATALOG_ROW }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      slug: 'not-listed',
+      userId: 'user-1',
+    }),
+    /does not list that server/,
+  );
+});
+
+test('a vendor SILO already syncs connects for actions only', async () => {
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: { ...CATALOG_ROW, slug: 'shopify', native_provider: 'shopify' } }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'shopify',
+    userId: 'user-1',
+  });
+  // Not something the page asked for: the catalog row decides, so a page that
+  // forgot to say so cannot create a second source for data SILO already owns.
+  assert.equal(plan.isActionsOnly, true);
+});
+
+test('signing in again cannot be redirected at another server', async () => {
+  const existing = {
+    id: 'conn-1', label: 'Example', server_url: SERVER, catalog_slug: null,
+    is_actions_only: false, is_shared: false, owner_user_id: 'user-1', company_entity_id: 'co-1',
+  };
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: existing }),
+    admin: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }) },
+    fetchImpl: fakeFetch(DISCOVERY),
+    reconnectId: 'conn-1',
+    rawUrl: 'https://evil.example.net/mcp',
+    slug: 'example',
+    userId: 'user-1',
+  });
+  assert.equal(plan.serverUrl, SERVER);
+  assert.equal(plan.connectionId, 'conn-1');
+});
+
+test('a connection somebody else owns cannot be signed in to', async () => {
+  const theirs = {
+    id: 'conn-2', label: 'Theirs', server_url: SERVER, catalog_slug: null,
+    is_actions_only: false, is_shared: false, owner_user_id: 'someone-else', company_entity_id: 'co-1',
+  };
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ connection: theirs }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      reconnectId: 'conn-2',
+      userId: 'user-1',
+    }),
+    /belongs to somebody else/,
+  );
+});
+
+// ---- when a sign-in runs out -------------------------------------------------
+
+test('expiry is only recorded where the server said one', () => {
+  assert.equal(expiryFrom({}), null);
+  assert.equal(expiryFrom({ expires_in: 0 }), null);
+  const at = expiryFrom({ expires_in: 3600 }, new Date('2026-12-05T00:00:00Z'));
+  assert.equal(at, '2026-12-05T01:00:00.000Z');
+});
+
+test('a token with no stated expiry is never pre-emptively refreshed', () => {
+  assert.equal(tokenIsStale({ token_expires_at: null }), false);
+  assert.equal(tokenIsStale({ token_expires_at: 'not a date' }), false);
+});
+
+test('a token inside the refresh window is stale; one outside it is not', () => {
+  const now = new Date('2026-12-05T00:00:00Z');
+  assert.equal(tokenIsStale({ token_expires_at: '2026-12-05T00:01:00Z' }, now), true);
+  assert.equal(tokenIsStale({ token_expires_at: '2026-12-05T00:10:00Z' }, now), false);
+});
+
+/** One row, with predicates that actually hold.
+ *
+ *  The earlier fake accepted any `.eq()` and reported success, which is
+ *  exactly the shape of a compare-and-swap that does nothing: it could not
+ *  have told a CAS that matched from one that did not. This honours the
+ *  predicates against a stored row, so a write that loses the race leaves the
+ *  row alone and comes back with no rows, the way PostgREST does. */
+function fakeAdmin(row = null, { writeError = null, writeErrorTimes = Infinity } = {}) {
+  const store = row ? { ...row } : null;
+  const updates = [];
+  let errorsLeft = writeError ? writeErrorTimes : 0;
+  const build = () => {
+    const preds = [];
+    let patch = null;
+    let wantRows = false;
+    const matches = () => Boolean(store) && preds.every(([col, val]) => store[col] === val);
+    const settle = () => {
+      if (patch) {
+        // A write that ERRORS is not a write that matched nothing: PostgREST
+        // returns a null data AND an error, and the row is unchanged.
+        if (writeError && errorsLeft > 0) {
+          errorsLeft -= 1;
+          updates.push({ preds: [...preds], patch, applied: false, errored: true });
+          return { data: null, error: writeError };
+        }
+        const applied = matches();
+        updates.push({ preds: [...preds], patch, applied });
+        if (applied) Object.assign(store, patch);
+        return { data: applied ? [{ id: store.id }] : [], error: null };
+      }
+      return { data: matches() ? { ...store } : null, error: null };
+    };
+    const q = {
+      update: (p) => { patch = p; return q; },
+      select: () => { wantRows = true; return q; },
+      eq: (col, val) => { preds.push([col, val]); return q; },
+      maybeSingle: async () => settle(),
+      then: (resolve, reject) => Promise.resolve().then(settle).then(resolve, reject),
+    };
+    void wantRows;
+    return q;
+  };
+  return { updates, stored: () => (store ? { ...store } : null), from: () => build() };
+}
+
+test('a fresh-enough token is used as it is, with no round trip', async () => {
+  const admin = fakeAdmin();
+  const fetchImpl = fakeFetch({});
+  const token = await ensureFreshToken({
+    admin,
+    connection: { id: 'c', label: 'X', auth_token: 'still-good', token_expires_at: '2026-12-05T01:00:00Z', refresh_token: 'r', oauth_token_endpoint: 'https://auth.example.com/token' },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'still-good');
+  assert.equal(fetchImpl.calls.length, 0);
+  assert.equal(admin.updates.length, 0);
+});
+
+test('a refreshed token is stored with its new expiry and clears the re-sign-in flag', async () => {
+  const admin = fakeAdmin({ id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false });
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify({ access_token: 'new', expires_in: 3600 }),
+    }),
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'X', auth_token: 'old', refresh_token: 'r',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'new');
+  const patch = admin.updates[0].patch;
+  assert.ok(admin.updates[0].applied, 'the compare-and-swap must match the credential we set out to renew');
+  assert.deepEqual(admin.updates[0].preds, [['id', 'c'], ['refresh_token', 'r']]);
+  assert.equal(patch.auth_token, 'new');
+  // A server that does not rotate its refresh token sends none, and the stored
+  // one must survive — losing it here would log the person out an hour later.
+  assert.equal(patch.refresh_token, 'r');
+  assert.equal(patch.needs_reauth, false);
+  assert.equal(patch.last_error, null, 'a renewed connection must stop showing the failure before it');
+  assert.equal(patch.token_expires_at, '2026-12-05T01:00:00.000Z');
+});
+
+test('a refused refresh clears the credential, asks for a sign-in, and does NOT retry', async () => {
+  const admin = fakeAdmin({ id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false });
+  let attempts = 0;
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => {
+      attempts += 1;
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }) };
+    },
+  });
+  await assert.rejects(
+    () => ensureFreshToken({
+      admin,
+      connection: {
+        id: 'c', label: 'Their mailbox', auth_token: 'old', refresh_token: 'r',
+        token_expires_at: '2026-12-05T00:00:30Z',
+        oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+      },
+      fetchImpl,
+      now: () => new Date('2026-12-05T00:00:00Z'),
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_reauth');
+      // The sentence a person reads has to say that nothing happened.
+      assert.match(error.message, /nothing was done/);
+      return true;
+    },
+  );
+  assert.equal(attempts, 1);
+  const patch = admin.updates[0].patch;
+  assert.ok(admin.updates[0].applied, 'nobody else had moved the credential on, so the clear must land');
+  assert.equal(patch.auth_token, null);
+  assert.equal(patch.refresh_token, null);
+  assert.equal(patch.needs_reauth, true);
+});
+
+// ── a bad minute at the vendor is not a dead credential ───────────────────
+//
+// Found by Blake's read of PR #1540: the catch around the refresh treated
+// EVERY failure as "this sign-in has expired" and nulled the credential. A
+// timeout or a 503 at the vendor would therefore cost every person in the
+// workspace a reconnect, and the refresh token it threw away was still
+// perfectly good. The rule now: only a confirmed refusal clears a sign-in.
+
+const UNREACHABLE = [
+  ['a timeout, with no answer at all', () => { throw new Error('aborted'); }],
+  ['a 503 while the vendor is down', () => ({ ok: false, status: 503, text: async () => 'service unavailable' })],
+  ['a 500', () => ({ ok: false, status: 500, text: async () => 'oops' })],
+  ['a rate limit', () => ({ ok: false, status: 429, text: async () => JSON.stringify({ error: 'rate_limited' }) })],
+  ['a 400 carrying the vendor\'s own trouble', () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'server_error' }) })],
+  ['a 200 with no token in it', () => ({ ok: true, status: 200, text: async () => JSON.stringify({ hello: 'there' }) })],
+  ['an answer that is not even JSON', () => ({ ok: false, status: 502, text: async () => '<html>gateway</html>' })],
+];
+
+for (const [what, route] of UNREACHABLE) {
+  test(`${what} KEEPS the sign-in and only records the error`, async () => {
+    const admin = fakeAdmin({
+      id: 'c', auth_token: 'old', refresh_token: 'r',
+      token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false,
+    });
+    const fetchImpl = fakeFetch({ 'https://auth.example.com/token': route });
+    await assert.rejects(
+      () => ensureFreshToken({
+        admin,
+        connection: {
+          id: 'c', label: 'Their mailbox', auth_token: 'old', refresh_token: 'r',
+          token_expires_at: '2026-12-05T00:00:30Z',
+          oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+        },
+        fetchImpl,
+        now: () => new Date('2026-12-05T00:00:00Z'),
+      }),
+      (error) => {
+        assert.equal(error.code, 'refresh_unavailable');
+        assert.equal(error.status, 503);
+        // The person must be told to try again, NOT to sign in again.
+        assert.match(error.message, /nothing was done/);
+        assert.match(error.message, /still in place/);
+        assert.doesNotMatch(error.message, /[Ss]ign in/);
+        return true;
+      },
+    );
+    const after = admin.stored();
+    assert.equal(after.auth_token, 'old', 'the access token must survive a bad minute at the vendor');
+    assert.equal(after.refresh_token, 'r', 'and so must the refresh token: that is the thing a reconnect would replace');
+    assert.equal(after.needs_reauth, false, 'an outage must not put a healthy connection behind a Sign in button');
+    assert.match(after.last_error, /[Cc]ould not reach/);
+    // Whatever was written, it was conditional on the credential we read.
+    for (const u of admin.updates) {
+      assert.ok(
+        u.preds.some(([col]) => col === 'refresh_token'),
+        'every write on this path is a compare-and-swap',
+      );
+    }
+  });
+}
+
+test('a vendor that is unreachable for us uses a token somebody else just stored', async () => {
+  // The renewal timed out, but a concurrent request had already renewed. There
+  // is no reason to fail the call: the stored token works.
+  const admin = fakeAdmin({
+    id: 'c', auth_token: 'renewed-by-somebody-else', refresh_token: 'r2',
+    token_expires_at: '2026-12-05T02:00:00Z', needs_reauth: false,
+  });
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => { throw new Error('aborted'); },
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'Their mailbox', auth_token: 'old', refresh_token: 'r',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'renewed-by-somebody-else');
+  assert.equal(admin.stored().last_error, undefined, 'and nothing is stamped onto a connection that is working');
+});
+
+test('refreshWasRefused separates a verdict on the credential from a bad minute', () => {
+  // A confirmed refusal: the vendor judged what we sent.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'invalid_grant' })), true);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'invalid_client' })), true);
+  // A bare 401 with no parseable body is still a refusal: nothing legitimate
+  // answers a token request 400 or 401 for transient trouble.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: null })), true);
+  // Not a verdict.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 502, transient: true })), false);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 502 })), false);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'server_error' })), false);
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'temporarily_unavailable' })), false);
+  // Our own malformed request is our bug, not their credential.
+  assert.equal(refreshWasRefused(new ConnectError('x', { status: 401, oauthError: 'invalid_request' })), false);
+  // Anything unrecognisable is treated as transient: a needless reconnect
+  // costs the person more than one failed call.
+  assert.equal(refreshWasRefused(new Error('something else')), false);
+  assert.equal(refreshWasRefused(undefined), false);
+});
+
+test('requestToken says whether the vendor judged the credential or just failed', async () => {
+  const cases = [
+    [() => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }) }), 401, 'invalid_grant', false],
+    [() => ({ ok: false, status: 503, text: async () => 'down' }), 502, null, true],
+    [() => { throw new Error('aborted'); }, 502, null, true],
+  ];
+  for (const [route, status, oauthError, transient] of cases) {
+    const fetchImpl = fakeFetch({ 'https://auth.example.com/token': route });
+    await assert.rejects(
+      () => requestToken({
+        fetchImpl,
+        tokenEndpoint: 'https://auth.example.com/token',
+        clientId: 'cid',
+        params: { grant_type: 'refresh_token', refresh_token: 'r' },
+      }),
+      (error) => {
+        assert.equal(error.status, status);
+        assert.equal(error.oauthError, oauthError);
+        assert.equal(error.transient, transient);
+        return true;
+      },
+    );
+  }
+});
+
+// ── the race the compare-and-swap exists for ───────────────────────────────
+//
+// Two requests can reach ensureFreshToken at once: a read and a send, two
+// sends, the probe and either. Both load the same expiring credential and
+// both call the vendor. Where the vendor ROTATES its refresh token the loser
+// is holding one that has already been retired, so its refusal says nothing
+// about the connection -- and before this fix it cleared the credential the
+// winner had just renewed, leaving a working connection dead.
+
+test('losing a refresh race does not wipe the credential the winner just renewed', async () => {
+  // The winner has already stored a rotated pair; our row therefore no longer
+  // carries the refresh token this request set out to renew.
+  const admin = fakeAdmin({
+    id: 'c',
+    auth_token: 'winners-token',
+    refresh_token: 'rotated-by-the-winner',
+    token_expires_at: '2026-12-05T01:00:00Z',
+    needs_reauth: false,
+  });
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => ({
+      ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }),
+    }),
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'Shared mailbox', auth_token: 'ours', refresh_token: 'the-retired-one',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'winners-token', 'the loser must use what is stored, not report an expired sign-in');
+  assert.equal(admin.updates[0].applied, false, 'the clear must not match');
+  assert.equal(admin.stored().auth_token, 'winners-token');
+  assert.equal(admin.stored().needs_reauth, false, 'a working connection must not be put into sign-in-again');
+});
+
+test('a loser whose own refresh SUCCEEDED still leaves the stored credential alone', async () => {
+  const admin = fakeAdmin({
+    id: 'c',
+    auth_token: 'winners-token',
+    refresh_token: 'rotated-by-the-winner',
+    token_expires_at: '2026-12-05T01:00:00Z',
+    needs_reauth: false,
+  });
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => ({
+      ok: true, status: 200, text: async () => JSON.stringify({ access_token: 'ours-also-valid', expires_in: 3600 }),
+    }),
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'Shared mailbox', auth_token: 'ours', refresh_token: 'the-retired-one',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'winners-token', 'prefer what is stored over what we hold');
+  assert.equal(admin.updates[0].applied, false);
+  assert.equal(admin.stored().refresh_token, 'rotated-by-the-winner', 'the winner’s rotation must survive');
+});
+
+test('a server 401 does not mark a connection that has since been renewed', async () => {
+  const admin = fakeAdmin({ id: 'c', auth_token: 'renewed-since', needs_reauth: false });
+  await markNeedsReauth({
+    admin,
+    connection: { id: 'c', auth_token: 'the-token-that-got-401' },
+    reason: 'server said 401',
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(admin.updates[0].applied, false);
+  assert.equal(admin.stored().needs_reauth, false);
+
+  // ...but it does mark one whose credential is still the rejected one.
+  const same = fakeAdmin({ id: 'c', auth_token: 'the-token-that-got-401', needs_reauth: false });
+  await markNeedsReauth({
+    admin: same,
+    connection: { id: 'c', auth_token: 'the-token-that-got-401' },
+    reason: 'server said 401',
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(same.stored().needs_reauth, true);
+});
+
+test('a connection with no credential refuses before any network call', async () => {
+  const fetchImpl = fakeFetch({});
+  await assert.rejects(
+    () => ensureFreshToken({ admin: fakeAdmin(), connection: { id: 'c', label: 'X', auth_token: null }, fetchImpl }),
+    /needs signing in again/,
+  );
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+// ---- the copies -------------------------------------------------------------
+//
+// mcp-oauth-lib.mjs is bundled into three functions, because an edge function
+// gets only what it imports from its own directory. A copy that drifts is a
+// sign-in that behaves differently depending on which door it came through.
+test('every copy of mcp-oauth-lib.mjs is byte-for-byte the original', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, join } = await import('node:path');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const functions = join(here, '..');
+  const original = readFileSync(join(functions, 'mcp-oauth-start/mcp-oauth-lib.mjs'), 'utf8');
+  for (const fn of ['mcp-oauth-callback', 'silo-action-run']) {
+    assert.equal(
+      readFileSync(join(functions, fn, 'mcp-oauth-lib.mjs'), 'utf8'),
+      original,
+      `${fn}/mcp-oauth-lib.mjs must be a verbatim copy of mcp-oauth-start/`,
+    );
+  }
+  // The callback lists a connected server's tools, so it carries the same MCP
+  // client the runner calls with.
+  assert.equal(
+    readFileSync(join(functions, 'mcp-oauth-callback/mcp-client.mjs'), 'utf8'),
+    readFileSync(join(functions, 'silo-action-run/mcp-client.mjs'), 'utf8'),
+    'mcp-oauth-callback/mcp-client.mjs must be a verbatim copy of silo-action-run/',
+  );
+});
+
+// The client document SILO publishes IS its client id at every server on the
+// current spec. If its own client_id stops matching the URL it is served at,
+// every CIMD sign-in breaks at once, and the error is at the vendor.
+test('the published client document names itself, and the one redirect SILO uses', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, join } = await import('node:path');
+  const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const doc = JSON.parse(readFileSync(join(root, 'mcp-client.json'), 'utf8'));
+  assert.equal(doc.client_id, CLIENT_DOCUMENT_URL);
+  assert.equal(doc.client_id, 'https://get-silo.com/mcp-client.json');
+  assert.deepEqual(doc.redirect_uris, ['https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback']);
+  assert.equal(doc.token_endpoint_auth_method, 'none');
+  assert.ok(doc.grant_types.includes('refresh_token'), 'without this a sign-in cannot be renewed');
+  // Not under a dot-directory: neither Jekyll nor the static host is
+  // guaranteed to publish one, and an unreachable document is a client id
+  // every vendor refuses.
+  assert.ok(!doc.client_id.includes('/.'), 'the document must not sit under a dot-directory');
+});
+
+
+// ── only an admin shares a connection with the workspace ───────────────────
+//
+// silo_mcp_connection_save() has always required is_admin_user() to create a
+// shared connection and to touch one that exists (`v_owner is null and
+// is_admin_user()`). The sign-in path went around both: it accepted
+// `shared: true` from anyone, and because a shared row has no owner, the
+// "is this yours?" check let every member of the workspace sign in again to
+// it -- which REPLACES the credential the whole workspace acts through with
+// their own. Found in review 2026-12-05, cycle 1.
+
+const SHARED_CONNECTION = {
+  id: 'conn-shared',
+  label: 'Orders inbox',
+  server_url: SERVER,
+  catalog_slug: 'example',
+  is_actions_only: false,
+  is_shared: true,
+  owner_user_id: null,
+  company_entity_id: 'co-1',
+};
+
+test('a member who is not an admin cannot connect a server for the whole workspace', async () => {
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: CATALOG_ROW, isAdmin: false }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      slug: 'example',
+      wantShared: true,
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.code, 'not_permitted');
+      return true;
+    },
+  );
+});
+
+test('a member who is not an admin cannot re-sign-in to a shared connection', async () => {
+  // This is the takeover: the credential everyone acts through would become
+  // this person's own vendor account.
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: CATALOG_ROW, connection: SHARED_CONNECTION, isAdmin: false }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      reconnectId: 'conn-shared',
+      userId: 'user-2',
+    }),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.code, 'not_permitted');
+      return true;
+    },
+  );
+});
+
+test('an admin may do both', async () => {
+  const made = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW, isAdmin: true }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'example',
+    wantShared: true,
+    userId: 'user-1',
+  });
+  assert.equal(made.isShared, true);
+
+  const again = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW, connection: SHARED_CONNECTION, isAdmin: true }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    reconnectId: 'conn-shared',
+    userId: 'user-1',
+  });
+  assert.equal(again.isShared, true);
+  assert.equal(again.connectionId, 'conn-shared');
+});
+
+test('a connection of your own is unaffected by the share gate', async () => {
+  // A non-admin must still be able to sign in again to their OWN account.
+  const plan = await planSignIn({
+    caller: fakeCaller({
+      catalog: CATALOG_ROW,
+      connection: { ...SHARED_CONNECTION, id: 'conn-mine', is_shared: false, owner_user_id: 'user-2' },
+      isAdmin: false,
+    }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    reconnectId: 'conn-mine',
+    userId: 'user-2',
+  });
+  assert.equal(plan.isShared, false);
+  assert.equal(plan.connectionId, 'conn-mine');
+});
+
+test('an unreadable admin answer refuses rather than shares', async () => {
+  await assert.rejects(
+    () => assertMayShare(fakeCaller({ adminError: { message: 'fixture: gate unreadable' } }), 'Orders inbox'),
+    (error) => {
+      assert.equal(error.status, 503);
+      assert.equal(error.code, 'admin_check_failed');
+      return true;
+    },
+  );
+});
+
+
+// ── the person comes back to the page they started from ────────────────────
+//
+// The module lives in the Tools overlay on Ask SILO; Integrations borrows it
+// for the one "Add actions" button on a natively-synced vendor's row. The
+// callback used to send EVERY sign-in to Integrations, which is where it
+// lived before the module moved -- so a person who connected Resend from the
+// directory landed on a page that does not list it.
+
+test('the page to return to is a key, and only ever one of two', () => {
+  assert.equal(returnPage('integrations'), 'integrations');
+  assert.equal(returnPage('silo-chat'), 'silo-chat');
+  // Anything else, including a path somebody put in the request, falls back to
+  // the page the directory lives on rather than being used.
+  assert.equal(returnPage('https://evil.example.net/'), 'silo-chat');
+  assert.equal(returnPage('/v2/backend.html'), 'silo-chat');
+  assert.equal(returnPage(undefined), 'silo-chat');
+  assert.equal(Object.keys(RETURN_PAGES).length, 2);
+});
+
+test('the redirect lands on that page, and never on a URL from the request', () => {
+  const app = 'https://app.example';
+  assert.equal(
+    redirectTo(app, { mcp_connected: 'c1' }, 'silo-chat'),
+    'https://app.example/v2/silo-chat.html?mcp_connected=c1',
+  );
+  assert.equal(
+    redirectTo(app, { mcp_connected: 'c1' }, 'integrations'),
+    'https://app.example/v2/integrations.html?mcp_connected=c1',
+  );
+  // A key nobody listed is not a path.
+  assert.equal(
+    redirectTo(app, { mcp_error: 'expired' }, 'https://evil.example.net/'),
+    'https://app.example/v2/silo-chat.html?mcp_error=expired',
+  );
+});
+
+
+// ── a write that failed is not a write that lost ───────────────────────────
+//
+// Cycle 2 of #1540: the compare-and-swap read `data` and ignored `error`. A
+// transient PostgREST failure therefore looked exactly like "somebody else
+// won" -- and where the vendor had ROTATED, the replacement refresh token
+// existed nowhere but in that variable, so the call returned success while
+// the stored refresh token had just been retired by the vendor. The NEXT call
+// would present the dead token and clear the connection into "sign in again".
+
+const ROTATING = {
+  'https://auth.example.com/token': () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({ access_token: 'new', refresh_token: 'rotated', expires_in: 3600 }),
+  }),
+};
+const NOT_ROTATING = {
+  'https://auth.example.com/token': () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({ access_token: 'new', expires_in: 3600 }),
+  }),
+};
+const EXPIRING = {
+  id: 'c', label: 'Shared mailbox', auth_token: 'old', refresh_token: 'r',
+  token_expires_at: '2026-12-05T00:00:30Z',
+  oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+};
+const AT = () => new Date('2026-12-05T00:00:00Z');
+
+test('a rotation SILO could not save is reported, not returned as success', async () => {
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  // Both the conditional write and the healing write fail here, and the row
+  // holds nothing usable, which is the only case left where there is nothing
+  // to do but say so.
+  await assert.rejects(
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
+    (error) => {
+      assert.equal(error.code, 'token_not_saved');
+      assert.equal(error.status, 503);
+      // The person has to be told nothing happened, because the next call
+      // would otherwise be the one that fails.
+      assert.match(error.message, /nothing was done/);
+      return true;
+    },
+  );
+  // And it must not be mistaken for an expired sign-in: the row is untouched.
+  assert.equal(admin.stored().needs_reauth, false);
+  assert.equal(admin.stored().refresh_token, 'r');
+});
+
+test('a write failure with NO rotation is not turned into a failure for the person', async () => {
+  // The stored refresh token was never retired, so the only thing lost is
+  // this access token and its expiry. The next call refreshes again.
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  const token = await ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(NOT_ROTATING), now: AT });
+  assert.equal(token, 'new');
+  assert.equal(admin.stored().refresh_token, 'r', 'the still-valid refresh token must be untouched');
+});
+
+test('a rotation whose first write ERRORED is healed, by the same compare-and-swap', async () => {
+  // The real case the heal exists for: the conditional write failed
+  // transiently, and the row is exactly as we read it -- nobody else wrote.
+  // The pair the vendor issued exists only in this request, and the one still
+  // in the row was retired the moment the vendor answered, so leaving it
+  // would make "try again" advice that cannot work.
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: true, last_error: 'Sign-in expired: invalid_grant' },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' }, writeErrorTimes: 1 },
+  );
+  const token = await ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT });
+  assert.equal(token, 'new');
+  assert.equal(admin.stored().refresh_token, 'rotated', 'the live refresh token must be what is stored');
+  assert.equal(admin.stored().needs_reauth, false, 'and the connection must come back to life');
+  assert.equal(admin.stored().last_error, null, 'a working connection must stop showing the failure before it');
+  const healed = admin.updates.at(-1);
+  assert.deepEqual(healed.preds, [['id', 'c'], ['refresh_token', 'r']],
+    'the heal is a compare-and-swap too: a write error says nothing about who else wrote');
+});
+
+test('a rotation does NOT overwrite a credential somebody else stored', async () => {
+  // The clobber the heal must not become. B rotated to R2 and stored it with
+  // a short-lived access token; A's write missed, and rereadToken calls B's
+  // row stale -- but that judges the ACCESS token and says nothing about R2,
+  // which is newer than anything A holds. Writing by id here would replace a
+  // good refresh token with one the vendor may already have retired.
+  const admin = fakeAdmin({
+    id: 'c', auth_token: 'bs-short-lived', refresh_token: 'R2',
+    token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false,
+  });
+  await assert.rejects(
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
+    (error) => {
+      assert.equal(error.code, 'token_not_saved');
+      return true;
+    },
+  );
+  assert.equal(admin.stored().refresh_token, 'R2', 'the newer refresh token must survive');
+  assert.ok(admin.updates.every((u) => u.applied === false), 'nothing may be written on top of it');
+});
+
+test('a rotation nothing at all will store is reported, so nobody is told to try again', async () => {
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false },
+    { writeError: { message: 'fixture: the database is down', code: 'PGRST000' } },
+  );
+  await assert.rejects(
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
+    (error) => {
+      assert.equal(error.code, 'token_not_saved');
+      assert.match(error.message, /nothing was done/);
+      return true;
+    },
+  );
+});
+
+const REFUSED = {
+  'https://auth.example.com/token': () => ({
+    ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }),
+  }),
+};
+
+test('a failed CLEAR still reports an expired sign-in when nobody else has won', async () => {
+  // The row is unchanged -- same refresh token, same stale expiry, because
+  // that row is where `connection` was read from. Re-reading finds nothing
+  // usable, so the refusal stands.
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  await assert.rejects(
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(REFUSED), now: AT }),
+    (error) => {
+      assert.equal(error.code, 'needs_reauth');
+      return true;
+    },
+  );
+});
+
+test('a failed CLEAR does NOT report an expired sign-in when the credential is healthy', async () => {
+  // The race this recovery exists for, with the clear write failing on top:
+  // a rotating vendor, the winner has stored a fresh pair, and OUR refresh is
+  // refused because the token we held was retired. Gating the re-read on the
+  // write error -- which is what the previous commit did -- told the person
+  // to sign in again while a working credential sat in the row, and because
+  // the clear failed, nothing was marked either: the page would have shown
+  // the connection as fine while every action through it was refused.
+  const admin = fakeAdmin(
+    {
+      id: 'c',
+      auth_token: 'winners-token',
+      refresh_token: 'rotated-by-the-winner',
+      token_expires_at: '2026-12-05T01:00:00Z',
+      needs_reauth: false,
+    },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  const token = await ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(REFUSED), now: AT });
+  assert.equal(token, 'winners-token');
+  assert.equal(admin.stored().needs_reauth, false, 'a healthy connection must not be marked');
+});
+
+test('a mark that did not land is reported to its caller', async () => {
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'tok', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  const landed = await markNeedsReauth({
+    admin, connection: { id: 'c', auth_token: 'tok' }, reason: '401', now: AT,
+  });
+  assert.equal(landed, false, 'swallowing this leaves the page showing a dead connection as healthy');
+
+  const ok = fakeAdmin({ id: 'c', auth_token: 'tok', needs_reauth: false });
+  assert.equal(await markNeedsReauth({
+    admin: ok, connection: { id: 'c', auth_token: 'tok' }, reason: '401', now: AT,
+  }), true);
+});

@@ -1,0 +1,462 @@
+/* v2/mcp-connect.js — the AI tool servers a workspace connects, and the
+ * directory it picks them from.
+ *
+ * Used by:
+ *   v2/settings-connect-ai.html  — the list and the directory. This is a
+ *     different kind of thing from a data sync, so it does not sit among the
+ *     integrations: Connect AI is the page about AI, in both directions.
+ *   v2/integrations.html         — the "Add actions" button on a native
+ *     integration's own row. A vendor SILO already syncs keeps that sync as
+ *     its one source of data; its MCP server is only ever extra ACTIONS, so it
+ *     is offered there and never as a tile in the directory.
+ *
+ * Nothing here knows a vendor. The directory is rows of silo_mcp_catalog_v,
+ * the mark is a path the row carries, and the sign-in is one edge function
+ * that reads whatever the server advertises.
+ */
+(function () {
+  'use strict';
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /** The vendor's mark, or its initials. The row carries ONE path in a 24x24
+   *  box and a colour; the element is built here, so a catalog row can never
+   *  put markup on the page. */
+  function markHtml(entry, size) {
+    const px = size || 28;
+    const hex = /^[0-9A-Fa-f]{6}$/.test(String(entry.mark_hex || '')) ? `#${entry.mark_hex}` : '#3A4454';
+    const initials = String(entry.name || '?').split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase();
+    const inner = entry.mark_path && !/[<>]/.test(entry.mark_path)
+      ? `<svg viewBox="0 0 24 24" width="${Math.round(px * 0.58)}" height="${Math.round(px * 0.58)}" fill="#fff" aria-hidden="true"><path d="${esc(entry.mark_path)}"/></svg>`
+      : esc(initials);
+    return `<span class="mcp-mark" style="width:${px}px;height:${px}px;background:${hex}">${inner}</span>`;
+  }
+
+  function statePill(row) {
+    if (row.needs_reauth) return '<span class="bcn-pill bcn-pill--neg">Sign in again</span>';
+    if (!row.has_token) return '<span class="bcn-pill">No sign-in</span>';
+    if (!row.enabled) return '<span class="bcn-pill">Off</span>';
+    if (row.is_actions_only) return '<span class="bcn-pill bcn-pill--pos">Actions only</span>';
+    return '<span class="bcn-pill bcn-pill--pos">Connected</span>';
+  }
+
+  function whose(row) {
+    if (row.is_shared) return 'Whole workspace';
+    return row.is_mine ? 'You' : 'Someone else';
+  }
+
+  function ago(iso) {
+    if (!iso) return '—';
+    const then = Date.parse(iso);
+    if (!Number.isFinite(then)) return '—';
+    const mins = Math.max(0, Math.round((Date.now() - then) / 60000));
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.round(mins / 60);
+    if (hours < 48) return `${hours}h ago`;
+    return new Date(then).toLocaleDateString();
+  }
+
+  function SiloMcpConnect(options) {
+    const db = options.db;
+    const setStatus = options.setStatus || function () {};
+    // Which page this module is mounted on, so the vendor's redirect brings
+    // the person back here and not to the other one. Sent as a key; the
+    // callback maps it to a path.
+    const from = options.from === 'integrations' ? 'integrations' : 'silo-chat';
+    const host = options.host;
+
+    let rows = [];
+    let catalog = [];
+    let enabled = false;
+
+    // ---- data ------------------------------------------------------------
+
+    async function isEnabled() {
+      const { data } = await db.rpc('silo_actions_enabled', {});
+      return data === true;
+    }
+
+    async function loadRows() {
+      const { data, error } = await db
+        .from('silo_mcp_connections_v')
+        .select('id,label,server_url,has_token,is_shared,is_mine,owner_user_id,catalog_slug,registration_route,needs_reauth,is_actions_only,tool_allowlist,write_allowlist,enabled,last_ok_at,last_error,last_checked_at')
+        .order('label');
+      if (error) throw error;
+      rows = data || [];
+    }
+
+    async function loadCatalog() {
+      const { data, error } = await db
+        .from('silo_mcp_catalog_v')
+        .select('slug,name,category,server_url,sign_in_route,mark_path,mark_hex,docs_url,sort')
+        .order('sort');
+      if (error) throw error;
+      catalog = data || [];
+    }
+
+    /** Hand the person to the vendor. The URL is built server-side from the
+     *  catalog row, so nothing the page holds decides which host SILO talks
+     *  to. */
+    async function startSignIn(body) {
+      const { data: { session } = {} } = await db.auth.getSession();
+      if (!session) { setStatus('Sign in again to connect a server.', 'neg'); return; }
+      const cfg = window.__SILO_CONFIG__ || {};
+      const res = await fetch(`${cfg.SUPABASE_URL}/functions/v1/mcp-oauth-start`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: cfg.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ ...body, from }),
+      });
+      let payload = {};
+      try { payload = await res.json(); } catch { /* handled below */ }
+      if (!res.ok || !payload.url) {
+        if (payload.code === 'needs_own_client') { openOwnClient(body, payload.error); return; }
+        if (payload.code === 'no_oauth') { openPaste(payload.error); return; }
+        setStatus(payload.error || 'That sign-in could not be started.', 'neg');
+        return;
+      }
+      // Same tab: the vendor redirects back to this page, and a popup is the
+      // thing most likely to be blocked on the one press that matters.
+      window.location.href = payload.url;
+    }
+
+    // ---- rendering --------------------------------------------------------
+
+    function renderList() {
+      const list = host.querySelector('[data-mcp-list]');
+      if (!list) return;
+      if (!rows.length) {
+        list.innerHTML = '<div class="mcp-empty">Nothing connected yet.</div>';
+        return;
+      }
+      list.innerHTML = rows.map((row) => {
+        const entry = catalog.find((c) => c.slug === row.catalog_slug)
+          || { name: row.label, mark_hex: null, mark_path: null };
+        const tools = (row.tool_allowlist || []).length;
+        const writes = (row.write_allowlist || []).length;
+        const counts = tools
+          ? `${tools} tool${tools === 1 ? '' : 's'}${writes ? ` · ${writes} change something` : ''}`
+          : 'No tools chosen yet';
+        const actions = row.needs_reauth || !row.has_token
+          ? `<button class="bcn-btn bcn-btn--primary bcn-btn--sm" data-mcp-signin="${esc(row.id)}">Sign in</button>`
+          : `<button class="bcn-btn bcn-btn--sm" data-mcp-tools="${esc(row.id)}">Tools</button>
+             <button class="bcn-btn bcn-btn--sm" data-mcp-toggle="${esc(row.id)}">${row.enabled ? 'Turn off' : 'Turn on'}</button>`;
+        return `<div class="mcp-row" data-mcp-row="${esc(row.id)}">
+          <div class="mcp-row-id">${markHtml({ ...entry, name: row.label })}
+            <div class="mcp-row-name"><b>${esc(row.label)}</b><span>${esc(whose(row))}</span></div>
+          </div>
+          <div class="mcp-row-state">${statePill(row)} <span class="mcp-dim">${esc(counts)}</span></div>
+          <div class="mcp-row-seen bcn-mono">${esc(ago(row.last_ok_at || row.last_checked_at))}</div>
+          <div class="mcp-row-do">${actions}
+            <button class="bcn-btn bcn-btn--sm bcn-btn--danger" data-mcp-remove="${esc(row.id)}">Remove</button></div>
+          ${row.last_error ? `<div class="mcp-row-err">${esc(String(row.last_error).slice(0, 180))}</div>` : ''}
+          <div class="mcp-tools" data-mcp-tools-slot hidden></div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderDirectory(query) {
+      const grid = host.querySelector('[data-mcp-grid]');
+      if (!grid) return;
+      const q = String(query || '').toLowerCase().trim();
+      const matches = catalog.filter((c) => !q
+        || c.name.toLowerCase().includes(q)
+        || String(c.category || '').toLowerCase().includes(q));
+      if (!matches.length) {
+        grid.innerHTML = `<p class="mcp-dim">Nothing by that name. <button class="mcp-link" data-mcp-paste>Add it by URL</button></p>`;
+        return;
+      }
+      const cats = [];
+      matches.forEach((c) => { if (!cats.includes(c.category)) cats.push(c.category); });
+      grid.innerHTML = cats.map((cat) => `
+        <div class="mcp-cat">${esc(cat)}</div>
+        <div class="mcp-tiles">${matches.filter((c) => c.category === cat).map((c) => `
+          <button type="button" class="mcp-tile" data-mcp-pick="${esc(c.slug)}">
+            ${markHtml(c, 26)}
+            <span class="mcp-tile-t"><b>${esc(c.name)}</b>${c.sign_in_route === 'own_client' ? '<span>Your IT sets it up</span>' : ''}</span>
+          </button>`).join('')}</div>`).join('');
+    }
+
+    // ---- panels -----------------------------------------------------------
+
+    /** The module shows one view at a time in the same box: the connected
+     *  list, the directory, or one of the two small forms. Views rather than
+     *  a dialog inside a dialog, because this lives inside the Ask SILO
+     *  module and a stacked scrim there reads as a mistake.
+     *
+     *  Integrations borrows this module for one button and has no views at
+     *  all, so a path that would open one says what to do instead of
+     *  throwing. */
+    function hasViews() {
+      return Boolean(host && host.querySelector('[data-mcp-view]'));
+    }
+
+    function openPanel(id) {
+      if (!hasViews()) return false;
+      host.querySelectorAll('[data-mcp-view]').forEach((v) => {
+        v.hidden = v.getAttribute('data-mcp-view') !== id;
+      });
+      return true;
+    }
+
+    function closePanels() {
+      openPanel('list');
+    }
+
+    function openDirectory() {
+      if (!openPanel('directory')) return;
+      const search = host.querySelector('[data-mcp-search]');
+      if (search) { search.value = ''; renderDirectory(''); search.focus(); }
+    }
+
+    let _pendingBody = null;
+
+    function openOwnClient(body, message) {
+      _pendingBody = body;
+      if (!openPanel('own-client')) {
+        setStatus(message || 'That one needs a client id from your own account. Open Connect AI to set it up.', 'neg', 8000);
+        return;
+      }
+      const note = host.querySelector('[data-mcp-own-note]');
+      if (note) note.textContent = message || 'This one needs an application registered in your own account.';
+      const idInput = host.querySelector('[data-mcp-own-id]');
+      if (idInput) { idInput.value = ''; idInput.focus(); }
+      const secret = host.querySelector('[data-mcp-own-secret]');
+      if (secret) secret.value = '';
+    }
+
+    function openPaste(message) {
+      if (!openPanel('paste')) {
+        setStatus(message || 'That server needs a token. Open Connect AI to add it.', 'neg', 8000);
+        return;
+      }
+      const note = host.querySelector('[data-mcp-paste-note]');
+      if (note) { note.textContent = message || ''; note.hidden = !message; }
+    }
+
+    // ---- tool chooser -----------------------------------------------------
+
+    async function openTools(id) {
+      const row = rows.find((r) => r.id === id);
+      const slot = host.querySelector(`[data-mcp-row="${CSS.escape(id)}"] [data-mcp-tools-slot]`);
+      if (!row || !slot) return;
+      if (!slot.hidden) { slot.hidden = true; return; }
+      slot.hidden = false;
+      slot.innerHTML = '<div class="mcp-dim">Asking the server what it offers…</div>';
+
+      const { data: { session } = {} } = await db.auth.getSession();
+      const cfg = window.__SILO_CONFIG__ || {};
+      let payload = {};
+      try {
+        const res = await fetch(`${cfg.SUPABASE_URL}/functions/v1/silo-action-run`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: cfg.SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ mode: 'probe', connection_id: id }),
+        });
+        payload = await res.json();
+      } catch (error) {
+        payload = { ok: false, error: String(error && error.message || error) };
+      }
+      if (!payload.ok) {
+        slot.innerHTML = `<div class="mcp-row-err">${esc(payload.error || 'That server could not be reached.')}</div>`;
+        return;
+      }
+      // An actions-only connection may switch on nothing but the tools that
+      // change something: SILO's own data already answers the questions.
+      const offered = row.is_actions_only
+        ? payload.tools.filter((t) => t.may_write || /send|create|update|post|write|mark|set/i.test(t.name))
+        : payload.tools;
+      slot.innerHTML = `
+        ${row.is_actions_only ? '<div class="mcp-dim mcp-tools-note">SILO already has this data. These are the actions it can take for you.</div>' : ''}
+        ${offered.map((tool) => `
+          <label class="mcp-tool">
+            <input type="checkbox" data-mcp-tool="${esc(tool.name)}" ${tool.allowed ? 'checked' : ''} />
+            <span class="bcn-mono">${esc(tool.name)}</span>
+            <span class="mcp-dim">${esc(String(tool.description || '').slice(0, 90))}</span>
+            <label class="mcp-write"><input type="checkbox" data-mcp-write="${esc(tool.name)}" ${tool.may_write ? 'checked' : ''} /> changes something</label>
+          </label>`).join('')}
+        <div class="mcp-tools-do">
+          <button class="bcn-btn bcn-btn--primary bcn-btn--sm" data-mcp-save="${esc(id)}">Save</button>
+          <button class="bcn-btn bcn-btn--sm" data-mcp-close-tools="${esc(id)}">Close</button>
+        </div>`;
+    }
+
+    async function saveTools(id) {
+      const row = rows.find((r) => r.id === id);
+      const scope = host.querySelector(`[data-mcp-row="${CSS.escape(id)}"] [data-mcp-tools-slot]`);
+      if (!row || !scope) return;
+      const allow = [...scope.querySelectorAll('[data-mcp-tool]')].filter((b) => b.checked).map((b) => b.dataset.mcpTool);
+      const writes = [...scope.querySelectorAll('[data-mcp-write]')].filter((b) => b.checked).map((b) => b.dataset.mcpWrite)
+        .filter((name) => allow.includes(name));
+      // An actions-only connection cannot be read from, and the database
+      // refuses it too — this is the same rule said early, so the person gets
+      // a sentence rather than a constraint name.
+      if (row.is_actions_only && allow.some((name) => !writes.includes(name))) {
+        setStatus(`${row.label} is connected for actions only, so only tools that change something can be switched on.`, 'neg');
+        return;
+      }
+      const { error } = await db.rpc('silo_mcp_connection_save', {
+        p_id: id,
+        p_label: row.label,
+        p_server_url: row.server_url,
+        p_tool_allowlist: allow,
+        p_write_allowlist: writes,
+        p_enabled: allow.length > 0,
+        p_shared: row.is_shared,
+      });
+      if (error) { setStatus('Could not save: ' + error.message, 'neg'); return; }
+      setStatus(`${row.label} saved.`, 'pos', 2500);
+      await refresh();
+    }
+
+    async function toggle(id) {
+      const row = rows.find((r) => r.id === id);
+      if (!row) return;
+      const { error } = await db.rpc('silo_mcp_connection_save', {
+        p_id: id,
+        p_label: row.label,
+        p_server_url: row.server_url,
+        p_tool_allowlist: row.tool_allowlist || [],
+        p_write_allowlist: row.write_allowlist || [],
+        p_enabled: !row.enabled,
+        p_shared: row.is_shared,
+      });
+      if (error) { setStatus('Could not change that: ' + error.message, 'neg'); return; }
+      await refresh();
+    }
+
+    async function remove(id) {
+      const row = rows.find((r) => r.id === id);
+      if (!row) return;
+      const { error } = await db.rpc('silo_mcp_connection_remove', { p_id: id });
+      if (error) { setStatus('Could not remove that: ' + error.message, 'neg'); return; }
+      setStatus(`${row.label} removed.`, 'pos', 2500);
+      await refresh();
+    }
+
+    async function addByUrl() {
+      const label = host.querySelector('[data-mcp-paste-label]').value.trim();
+      const url = host.querySelector('[data-mcp-paste-url]').value.trim();
+      const token = host.querySelector('[data-mcp-paste-token]').value;
+      const shared = host.querySelector('[data-mcp-paste-shared]').checked;
+      if (!label || !url) { setStatus('A name and a server address, please.', 'neg'); return; }
+      if (!token) {
+        // No token given: try a sign-in first, which is what most servers
+        // want now. If it has none, the refusal brings the person back here.
+        await startSignIn({ server_url: url, shared });
+        return;
+      }
+      const { error } = await db.rpc('silo_mcp_connection_save', {
+        p_id: null, p_label: label, p_server_url: url,
+        p_tool_allowlist: [], p_write_allowlist: [],
+        p_auth_token: token, p_enabled: false, p_shared: shared,
+      });
+      if (error) { setStatus('Could not add that: ' + error.message, 'neg'); return; }
+      closePanels();
+      setStatus(`${label} added. Press Tools to choose what SILO may use.`, 'pos', 4000);
+      await refresh();
+    }
+
+    // ---- wiring -----------------------------------------------------------
+
+    function onClick(event) {
+      const t = event.target.closest('[data-mcp-pick],[data-mcp-signin],[data-mcp-tools],[data-mcp-toggle],[data-mcp-remove],[data-mcp-save],[data-mcp-close-tools],[data-mcp-open],[data-mcp-paste],[data-mcp-close],[data-mcp-own-go],[data-mcp-paste-go]');
+      if (!t || !host.contains(t)) return;
+      const d = t.dataset;
+      if (d.mcpOpen !== undefined) { openDirectory(); return; }
+      if (d.mcpPaste !== undefined) { openPaste(''); return; }
+      if (d.mcpClose !== undefined) { closePanels(); return; }
+      if (d.mcpPick) {
+        const entry = catalog.find((c) => c.slug === d.mcpPick);
+        if (!entry) return;
+        if (entry.sign_in_route === 'own_client') { openOwnClient({ slug: entry.slug }, null); return; }
+        startSignIn({ slug: entry.slug });
+        return;
+      }
+      if (d.mcpOwnGo !== undefined) {
+        const clientId = host.querySelector('[data-mcp-own-id]').value.trim();
+        if (!clientId) { setStatus('Paste the client id first.', 'neg'); return; }
+        startSignIn({
+          ...(_pendingBody || {}),
+          client_id: clientId,
+          client_secret: host.querySelector('[data-mcp-own-secret]').value.trim() || undefined,
+        });
+        return;
+      }
+      if (d.mcpPasteGo !== undefined) { addByUrl(); return; }
+      if (d.mcpSignin) { startSignIn({ connection_id: d.mcpSignin }); return; }
+      if (d.mcpTools) { openTools(d.mcpTools); return; }
+      if (d.mcpCloseTools) { openTools(d.mcpCloseTools); return; }
+      if (d.mcpToggle) { toggle(d.mcpToggle); return; }
+      if (d.mcpRemove) { remove(d.mcpRemove); return; }
+      if (d.mcpSave) { saveTools(d.mcpSave); return; }
+    }
+
+    async function refresh() {
+      await loadRows();
+      renderList();
+    }
+
+    /** What the vendor's redirect left in the URL. Said once, then cleaned out
+     *  of the address bar so a reload does not repeat it. */
+    function reportRedirect() {
+      const params = new URLSearchParams(window.location.search);
+      const connected = params.get('mcp_connected');
+      const failed = params.get('mcp_error');
+      if (!connected && !failed) return;
+      if (connected) {
+        setStatus('Connected. Press Tools to choose what SILO may use.', 'pos', 6000);
+      } else {
+        const said = {
+          expired: 'That sign-in took too long. Try again.',
+          already_connected: 'That one is already connected under the same name.',
+          needs_own_client: 'That one needs a client id from your own account.',
+          save_failed: 'The sign-in worked but SILO could not save it. Try again.',
+          token_failed: 'That server refused the sign-in.',
+          access_denied: 'The sign-in was declined.',
+          missing_params: 'That sign-in came back incomplete. Try again.',
+          not_permitted: 'Only an admin can connect a server for the whole workspace. Nothing was saved.',
+        }[failed] || `That sign-in did not finish (${failed}).`;
+        setStatus(said, 'neg', 8000);
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.delete('mcp_connected');
+      url.searchParams.delete('mcp_error');
+      window.history.replaceState({}, '', url.toString());
+    }
+
+    return {
+      async mount() {
+        enabled = await isEnabled();
+        if (!enabled) { host.hidden = true; return false; }
+        host.hidden = false;
+        await Promise.all([loadRows(), loadCatalog()]);
+        renderList();
+        renderDirectory('');
+        host.addEventListener('click', onClick);
+        const search = host.querySelector('[data-mcp-search]');
+        if (search) search.addEventListener('input', () => renderDirectory(search.value));
+        reportRedirect();
+        return true;
+      },
+      refresh,
+      openDirectory,
+      /** Used by Integrations: start a sign-in for a vendor that already feeds
+       *  SILO natively, so the connection it makes is actions-only. The slug
+       *  identifies it; the catalog row carries native_provider, and the
+       *  server decides what the connection becomes. */
+      connectActionsFor(slug) { return startSignIn({ slug }); },
+    };
+  }
+
+  window.SiloMcpConnect = SiloMcpConnect;
+})();

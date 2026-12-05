@@ -1,0 +1,317 @@
+// 20261205073000_mcp_directory_click_to_connect.sql on real PostgreSQL
+// (PGlite), applied on top of 20261205031000 and then applied TWICE, the way
+// apply_all_post_merge.sql re-runs a file.
+//
+// Why a database suite and not source assertions: every guarantee here is a
+// grant, a policy, a CHECK or a view predicate, and each of those reads
+// perfectly in the file while being wrong in the database. The sibling suite
+// exists because of exactly that -- a policy that was not a privilege.
+//
+// What this proves:
+//   A  every signed-in person reads the directory, and nobody but a platform
+//      admin writes it
+//   B  a vendor SILO already syncs natively is NOT in the directory, by the
+//      view's own predicate -- it is reached from that integration's row
+//   C  a catalog row cannot carry markup, and cannot carry a colour that is
+//      not a hex triplet: the page builds the <svg> from both
+//   D  the sign-in-in-flight table is the service role's alone: RLS is on, no
+//      policy exists for a browser role, and the grant is revoked
+//   E  the new credential columns -- refresh_token, oauth_client_secret --
+//      are outside the browser's column grant, exactly as auth_token is,
+//      while has_token stays readable
+//   F  an actions-only connection cannot hold a tool that only reads: the
+//      CHECK refuses it and the save RPC raises before reaching the CHECK
+//   G  a fresh token clears needs_reauth, and a save that brings no token
+//      leaves it as it stands
+//   H  silo_mcp_catalog_entry answers under the CALLER's rights, so the URL a
+//      sign-in is sent to comes from the catalog and not from a request
+//   I  silo_mcp_user_may_share answers is_admin_user()'s question with the
+//      person and the workspace named, and no browser role may ask it
+//
+// Mutations (CI runs each and requires the suite to FAIL):
+//   MCP_DIRECTORY_MUTATION=nativetile   the view stops withholding a natively covered vendor
+//   MCP_DIRECTORY_MUTATION=secretgrant  the refresh token joins the browser's column grant
+//   MCP_DIRECTORY_MUTATION=statepeek    the sign-in-in-flight table is granted to the browser
+//   MCP_DIRECTORY_MUTATION=markup       a catalog row may carry markup
+//   MCP_DIRECTORY_MUTATION=actionsread  an actions-only connection may hold a read tool
+//   MCP_DIRECTORY_MUTATION=anyonewrites anyone signed in may write the directory
+//   MCP_DIRECTORY_MUTATION=anyoneshares  the share check passes for an ordinary member
+//
+// Run: node --test scripts/tests/mcp-directory-database.test.mjs
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+
+const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares'];
+if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+
+const db = new PGlite();
+const A = '11111111-1111-1111-1111-111111111111';
+const UA = 'aaaaaaaa-0000-4000-8000-000000000001';   // an ordinary member of A
+const UP = 'aaaaaaaa-0000-4000-8000-000000000009';   // a platform admin
+
+const as = async (uid, company) => {
+  await db.exec('reset role;');
+  await db.query('select set_config($1, $2, false), set_config($3, $4, false)',
+    ['test.uid', uid || '', 'test.company', company || '']);
+  await db.exec('set role authenticated;');
+};
+const asService = async () => { await db.exec('reset role;'); await db.exec('set role service_role;'); };
+const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
+const one = async (sql, params = []) => (await rows(sql, params))[0];
+const fails = async (sql, params = []) => {
+  try { await db.query(sql, params); return null; } catch (error) { return String(error.message || error); }
+};
+
+// The same minimal foundation the sibling suite uses: only what the two
+// migrations reach for, nothing of production.
+await db.exec(`
+create role anon;
+create role authenticated;
+create role service_role bypassrls;
+create role silo_revoked;
+create role silo_integration;
+alter default privileges in schema public grant execute on functions to anon, authenticated;
+create schema auth;
+create schema extensions;
+create function extensions.gen_random_bytes(n integer) returns bytea language sql as
+  $$ select decode(md5(random()::text || clock_timestamp()::text), 'hex') $$;
+create function extensions.digest(data text, kind text) returns bytea language sql as
+  $$ select decode(md5(data), 'hex') $$;
+create table auth.users (id uuid primary key);
+insert into auth.users (id) values ('${UA}'), ('${UP}');
+create function auth.uid() returns uuid language sql stable as
+  $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
+create function public.active_company_id() returns uuid language sql stable as
+  $$ select nullif(current_setting('test.company', true), '')::uuid $$;
+create function public.is_admin_user() returns boolean language sql stable as $$ select true $$;
+-- Only UP is the platform. This is the whole difference the catalog's write
+-- policy turns on, so it must not be a constant.
+create function public.is_platform_admin() returns boolean language sql stable as
+  $$ select auth.uid() = '${UP}'::uuid $$;
+create function public.attach_stamp_company_entity_id_triggers() returns void language plpgsql as $$ begin return; end $$;
+create function public.refresh_chat_schema_catalog() returns void language plpgsql as $$ begin return; end $$;
+
+create table public.entities (id uuid primary key, meta jsonb);
+insert into public.entities (id, meta) values ('${A}', '{"ask_silo_actions":"on"}'::jsonb);
+create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true, role text);
+insert into public.profiles values ('${UA}', '${A}', true, 'member'), ('${UP}', '${A}', true, 'owner');
+-- Roles are per company. silo_mcp_user_may_share reads this table directly,
+-- the way is_admin_user() does, so the suite needs the real shape: UP is an
+-- admin of A, UA is an ordinary member of it.
+create table public.entity_memberships (user_id uuid, entity_id uuid, role text);
+insert into public.entity_memberships values ('${UP}', '${A}', 'owner_admin'), ('${UA}', '${A}', 'member');
+
+create table public.po_headers (id uuid primary key, company_entity_id uuid not null, po_name text, status text);
+create table public.po_vendor_emails (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, po_header_id uuid not null,
+  to_email text, cc_emails text[], subject text, body text, status text not null default 'queued',
+  queued_at timestamptz default now(), claimed_at timestamptz, claimed_by_grant_id uuid, claimed_by_app text,
+  idempotency_key text, doc_token_hash text, doc_token_expires_at timestamptz,
+  sent_at timestamptz, sent_evidence text, sent_via text, updated_at timestamptz default now());
+create table public.silo_api_writes (id uuid primary key default gen_random_uuid(), company_entity_id uuid,
+  grant_id uuid, user_id uuid, via text, kind text, target_id uuid, idempotency_key text, created_at timestamptz default now());
+create function public.po_vendor_send_step(p_company uuid) returns text language sql stable as
+  $$ select 'Sent to Factory'::text $$;
+create function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
+  returns boolean language sql stable as $$ select true $$;
+`);
+
+// The migration this one builds on, unmutated.
+const base = await readFile(new URL('../../supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql', import.meta.url), 'utf8');
+await db.exec(base);
+
+let sql = await readFile(new URL('../../supabase/migrations/20261205073000_mcp_directory_click_to_connect.sql', import.meta.url), 'utf8');
+const mutate = (from, to) => {
+  assert.ok(sql.includes(from), `mutation ${MUT}: pattern not found`);
+  sql = sql.split(from).join(to);
+};
+switch (MUT) {
+  case 'nativetile': mutate('   and c.native_provider is null\n', ''); break;
+  case 'secretgrant': mutate("v_cols text := 'id, company_entity_id, label", "v_cols text := 'refresh_token, id, company_entity_id, label"); break;
+  case 'statepeek': mutate('revoke all on public.silo_mcp_oauth_states from anon, authenticated;',
+    `grant select on public.silo_mcp_oauth_states to authenticated;
+     drop policy if exists silo_mcp_oauth_states_peek on public.silo_mcp_oauth_states;
+     create policy silo_mcp_oauth_states_peek on public.silo_mcp_oauth_states for select to authenticated using (true);`); break;
+  case 'markup': mutate("check (mark_path is null or mark_path !~ '[<>]')", 'check (true)'); break;
+  case 'actionsread':
+    mutate('check (not is_actions_only or tool_allowlist <@ write_allowlist)', 'check (true)');
+    mutate('if v_actions and not (v_tools <@ v_writes) then', 'if false then');
+    break;
+  case 'anyoneshares': mutate("            then em.role in ('owner_admin','admin')\n            else p.role::text in ('owner','admin')\n          end\n  );\n$$;\n\ncomment on function public.silo_mcp_user_may_share", "            then true\n            else true\n          end\n  );\n$$;\n\ncomment on function public.silo_mcp_user_may_share"); break;
+  case 'anyonewrites': mutate('  using (public.is_platform_admin())\n  with check (public.is_platform_admin());', '  using (true)\n  with check (true);'); break;
+}
+
+// Applied twice, as a re-run of apply_all_post_merge.sql would.
+await db.exec(sql);
+await db.exec(sql);
+
+await db.exec(`grant all on all tables in schema public to service_role;
+grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
+
+// A vendor SILO already syncs natively, and an ordinary directory row.
+await asService();
+await db.query(`insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, native_provider, sort)
+  values ('test-native', 'Test Native', 'Commerce', 'https://mcp.example.com/native', 'discover', 'test_native', 900)
+  on conflict (slug) do update set native_provider = excluded.native_provider`);
+await db.query(`insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, mark_path, mark_hex, sort)
+  values ('test-plain', 'Test Plain', 'Email', 'https://mcp.example.com/plain', 'discover', 'M2 4h20v16H2z', 'FF8800', 901)
+  on conflict (slug) do update set mark_path = excluded.mark_path`);
+
+await test('A: every signed-in person reads the directory; only the platform writes it', async () => {
+  await as(UA, A);
+  const seen = await rows('select slug from public.silo_mcp_catalog_v where slug = $1', ['test-plain']);
+  assert.equal(seen.length, 1, 'the directory must be readable by an ordinary member');
+
+  const denied = await fails(
+    `update public.silo_mcp_catalog set name = 'Renamed by a customer' where slug = 'test-plain'`);
+  const after = await one('select name from public.silo_mcp_catalog where slug = $1', ['test-plain']);
+  assert.ok(denied !== null || after.name === 'Test Plain',
+    'a workspace member must not be able to rewrite SILO’s own catalogue');
+
+  await as(UP, A);
+  await db.query(`update public.silo_mcp_catalog set sort = 902 where slug = 'test-plain'`);
+  const moved = await one('select sort from public.silo_mcp_catalog where slug = $1', ['test-plain']);
+  assert.equal(Number(moved.sort), 902, 'a platform admin must be able to curate it');
+});
+
+await test('B: a vendor SILO already syncs is withheld from the directory', async () => {
+  await as(UA, A);
+  const listed = await rows('select slug from public.silo_mcp_catalog_v where slug = $1', ['test-native']);
+  assert.equal(listed.length, 0,
+    'a natively covered vendor must not be a directory tile -- it is offered from its own integration row');
+  // ...but the row still exists, because that row is what the Add actions
+  // button on the integration reads.
+  const held = await rows('select slug from public.silo_mcp_catalog where slug = $1', ['test-native']);
+  assert.equal(held.length, 1, 'the row itself must remain, for the actions path');
+});
+
+await test('C: a catalog row can carry neither markup nor a colour that is not a hex', async () => {
+  await asService();
+  const markup = await fails(`insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, mark_path)
+    values ('test-markup', 'Markup', 'Email', 'https://mcp.example.com/m', 'discover', '"/><script>x</script>')`);
+  assert.ok(markup, 'a mark that could close the attribute and open an element must be refused');
+  const hex = await fails(`insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, mark_hex)
+    values ('test-hex', 'Hex', 'Email', 'https://mcp.example.com/h', 'discover', 'red;background:url(x)')`);
+  assert.ok(hex, 'a colour that is not six hex digits must be refused');
+});
+
+await test('D: a sign-in in flight is the service role’s alone', async () => {
+  await asService();
+  await db.query(`insert into public.silo_mcp_oauth_states
+    (nonce, company_entity_id, user_id, catalog_slug, label, server_url, issuer, token_endpoint, client_id, code_verifier, registration_route)
+    values ('nonce-1', $1, $2, 'test-plain', 'Test Plain', 'https://mcp.example.com/plain',
+            'https://auth.example.com', 'https://auth.example.com/token',
+            'https://get-silo.com/mcp-client.json', 'verifier-1', 'cimd')`, [A, UA]);
+
+  await as(UA, A);
+  const read = await fails('select code_verifier from public.silo_mcp_oauth_states');
+  if (read === null) {
+    const seen = await rows('select nonce from public.silo_mcp_oauth_states');
+    assert.equal(seen.length, 0,
+      'with RLS on and no policy for a browser role, a signed-in read must return nothing');
+  }
+  // The PKCE verifier is the one secret the browser must never hold: with it
+  // and the code from the query string, the redirect could be exchanged by
+  // anyone who saw it.
+  const peek = await fails('select code_verifier from public.silo_mcp_oauth_states where nonce = $1', ['nonce-1']);
+  if (peek === null) {
+    const got = await rows('select code_verifier from public.silo_mcp_oauth_states where nonce = $1', ['nonce-1']);
+    assert.equal(got.length, 0, 'the verifier must be unreachable from the browser');
+  }
+});
+
+await test('E: the new credential columns are outside the browser’s grant', async () => {
+  await as(UA, A);
+  for (const col of ['refresh_token', 'oauth_client_secret', 'auth_token']) {
+    const denied = await fails(`select ${col} from public.silo_mcp_connections`);
+    assert.ok(denied, `${col} must not be readable by a signed-in role`);
+    assert.match(denied, /permission denied|does not exist/i);
+  }
+  const ok = await fails('select has_token, needs_reauth, is_actions_only from public.silo_mcp_connections');
+  assert.equal(ok, null, 'the page still needs to know a credential is stored and whether it has expired');
+});
+
+await test('F: an actions-only connection cannot hold a tool that only reads', async () => {
+  await as(UA, A);
+  const id = (await one(`select public.silo_mcp_connection_save(null, 'Native actions', 'https://mcp.example.com/native',
+    array['create_order'], array['create_order'], 'tok', true) as id`)).id;
+  await asService();
+  await db.query('update public.silo_mcp_connections set is_actions_only = true where id = $1', [id]);
+
+  const broadened = await fails(
+    `update public.silo_mcp_connections set tool_allowlist = array['create_order','list_orders'] where id = $1`, [id]);
+  assert.ok(broadened, 'the CHECK must refuse a read tool on an actions-only connection');
+
+  await as(UA, A);
+  const saved = await fails(`select public.silo_mcp_connection_save($1, 'Native actions', 'https://mcp.example.com/native',
+    array['create_order','list_orders'], array['create_order'], null, true)`, [id]);
+  assert.ok(saved, 'and the RPC must refuse it before the CHECK is reached');
+  assert.match(saved, /actions/i);
+});
+
+await test('G: a fresh token clears the sign-in-again flag; a save without one leaves it', async () => {
+  await as(UA, A);
+  const id = (await one(`select public.silo_mcp_connection_save(null, 'Expiring', 'https://mcp.example.com/exp',
+    array['send_message'], array['send_message'], 'first-token', true) as id`)).id;
+  await asService();
+  await db.query('update public.silo_mcp_connections set needs_reauth = true where id = $1', [id]);
+
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'Expiring', 'https://mcp.example.com/exp',
+    array['send_message'], array['send_message'], null, true)`, [id]);
+  await asService();
+  let state = await one('select needs_reauth from public.silo_mcp_connections where id = $1', [id]);
+  assert.equal(state.needs_reauth, true,
+    'editing the tools must not pretend the expired sign-in has been renewed');
+
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'Expiring', 'https://mcp.example.com/exp',
+    array['send_message'], array['send_message'], 'second-token', true)`, [id]);
+  await asService();
+  state = await one('select needs_reauth from public.silo_mcp_connections where id = $1', [id]);
+  assert.equal(state.needs_reauth, false, 'a fresh credential must clear it');
+});
+
+await test('H: the server address comes from the catalog, under the caller’s own rights', async () => {
+  await as(UA, A);
+  const entry = await one(`select * from public.silo_mcp_catalog_entry('test-plain')`);
+  assert.equal(entry.server_url, 'https://mcp.example.com/plain');
+  assert.equal(entry.sign_in_route, 'discover');
+  // A slug SILO does not list answers nothing, rather than a row a caller
+  // could have smuggled in.
+  const none = await rows(`select * from public.silo_mcp_catalog_entry('not-a-vendor')`);
+  assert.equal(none.length, 0, 'an unknown slug must answer nothing');
+});
+
+await test('I: the share check names the person and the workspace, and is the service role’s', async () => {
+  // The OAuth callback has no session to ask is_admin_user() with, so this is
+  // the same rule with both arguments made explicit. UP is a platform admin
+  // and an admin of A; UA is an ordinary member.
+  await asService();
+  const admin = await one('select public.silo_mcp_user_may_share($1, $2) as ok', [UP, A]);
+  assert.equal(admin.ok, true, 'an admin of the workspace must pass');
+  const member = await one('select public.silo_mcp_user_may_share($1, $2) as ok', [UA, A]);
+  assert.equal(member.ok, false, 'an ordinary member must not');
+  // Membership decides per workspace: UA is a member of A and nothing
+  // anywhere else, so another workspace's answer is no.
+  const elsewhere = await one('select public.silo_mcp_user_may_share($1, $2) as ok',
+    [UA, '99999999-9999-9999-9999-999999999999']);
+  assert.equal(elsewhere.ok, false, 'membership in one workspace says nothing about another');
+  // The legacy global role still carries where a person has NO membership row
+  // for that workspace -- UP's profile role is owner. That is is_admin_user()'s
+  // own documented fallback and this function mirrors it deliberately: a
+  // second definition of "admin" would drift from the one the save RPC asks.
+  // In practice the callback only ever asks about the company the state row
+  // carries, which came from that person's own active workspace.
+  const legacy = await one('select public.silo_mcp_user_may_share($1, $2) as ok',
+    [UP, '99999999-9999-9999-9999-999999999999']);
+  assert.equal(legacy.ok, true, 'the global-role fallback must match is_admin_user()');
+
+  await as(UA, A);
+  const denied = await fails('select public.silo_mcp_user_may_share($1, $2)', [UA, A]);
+  assert.ok(denied, 'no browser role may ask about anybody’s authority');
+  assert.match(denied, /permission denied|does not exist/i);
+});

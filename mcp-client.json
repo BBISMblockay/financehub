@@ -1,0 +1,20 @@
+{
+  "client_id": "https://get-silo.com/mcp-client.json",
+  "client_name": "SILO",
+  "client_uri": "https://get-silo.com",
+  "logo_uri": "https://get-silo.com/assets/silo-icon.png",
+  "policy_uri": "https://get-silo.com/legal/privacy.html",
+  "tos_uri": "https://get-silo.com/legal/eula.html",
+  "redirect_uris": [
+    "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none",
+  "application_type": "web"
+}

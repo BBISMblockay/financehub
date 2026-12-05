@@ -1,0 +1,200 @@
+/* Picking a server out of the directory and signing in, on the real page.
+ *
+ * Blake: "clients don't want to paste url keys. They want click resend in
+ * directory and login", and the module belongs on Ask SILO as a "big overlay
+ * pop window", not among the integrations.
+ *
+ * What is asserted against the real v2/silo-chat.html running the real
+ * v2/mcp-connect.js, with only the database and the start function faked:
+ *
+ *   - the overlay is reachable from Tools, and Tools is hidden in a workspace
+ *     the pilot flag does not cover (the module hides itself; the database
+ *     and the start function refuse it too, which is their own suites' job)
+ *   - the directory shows real groups and tiles, searches by name and by
+ *     category, and offers the by-URL escape at the bottom
+ *   - a vendor's mark is built by the PAGE as an <svg><path>, so a catalog row
+ *     carrying markup cannot inject it
+ *   - pressing a tile asks mcp-oauth-start for THAT SLUG and sends no server
+ *     address of its own, then follows the URL the function returns
+ *   - a vendor that needs the customer's own client id opens that form rather
+ *     than failing, and one with no OAuth at all falls back to the paste form
+ *   - a connection waiting for a fresh sign-in offers Sign in, not Tools
+ *   - Escape closes the overlay
+ */
+'use strict';
+
+const { createReporter } = require('../lib/assert');
+const { startSuite } = require('../lib/harness');
+
+const r = createReporter('ask-silo-mcp-directory');
+
+// Three catalog rows is enough to prove grouping, search and both fallbacks.
+// The last one carries markup in mark_path on purpose: the database CHECK
+// refuses it, and the page must refuse it a second time.
+const CATALOG = [
+  { slug: 'resend', name: 'Resend', category: 'Email', server_url: 'https://mcp.resend.com/mcp', sign_in_route: 'discover', mark_path: 'M2 4h20v16H2z', mark_hex: '000000', docs_url: null, sort: 10 },
+  { slug: 'linear', name: 'Linear', category: 'Work', server_url: 'https://mcp.linear.app/mcp', sign_in_route: 'discover', mark_path: 'M3 12l9 9', mark_hex: '5E6AD2', docs_url: null, sort: 20 },
+  { slug: 'gmail', name: 'Gmail', category: 'Email', server_url: 'https://mcp.example.com/gmail', sign_in_route: 'own_client', mark_path: '<script>x</script>', mark_hex: 'zzzz', docs_url: null, sort: 30 },
+];
+
+const CONNECTIONS = [
+  { id: 'c1', label: 'Resend', server_url: 'https://mcp.resend.com/mcp', has_token: true, is_shared: false, is_mine: true, owner_user_id: 'u1', catalog_slug: 'resend', registration_route: 'cimd', needs_reauth: false, is_actions_only: false, tool_allowlist: ['send-email'], write_allowlist: ['send-email'], enabled: true, last_ok_at: null, last_error: null, last_checked_at: null },
+  { id: 'c2', label: 'Linear', server_url: 'https://mcp.linear.app/mcp', has_token: true, is_shared: false, is_mine: true, owner_user_id: 'u1', catalog_slug: 'linear', registration_route: 'dcr', needs_reauth: true, is_actions_only: false, tool_allowlist: [], write_allowlist: [], enabled: false, last_ok_at: null, last_error: null, last_checked_at: null },
+];
+
+(async () => {
+  const suite = await startSuite({ viewport: { width: 1280, height: 950 }, secureContext: true });
+
+  await suite.context.route('**/functions/v1/silo-chat', async (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ answer: 'OK.' }) }));
+
+  // What mcp-oauth-start answers. Recorded so a check can assert on the
+  // BODY the page sent -- a slug and no server address of its own.
+  const starts = [];
+  await suite.context.route('**/functions/v1/mcp-oauth-start', async (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    starts.push(body);
+    // Kept so a regression that DID round-trip an own-client vendor would be
+    // answered rather than hanging -- the check below asserts it is never hit.
+    if (body.slug === 'gmail') {
+      return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'needs_own_client', error: 'Your IT registers an app for this one.' }) });
+    }
+    if (body.slug === 'linear') {
+      return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'no_oauth', error: 'That server offers no sign-in.' }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: 'https://vendor.example/authorize?state=nonce1' }) });
+  });
+
+  const open = (gate, rows) => suite.open('/v2/silo-chat.html', {
+    silo_mcp_catalog_v: CATALOG,
+    silo_mcp_connections_v: rows === undefined ? CONNECTIONS : rows,
+  }, {
+    rpc: gate ? { silo_actions_enabled: () => true } : { silo_actions_enabled: () => false },
+    ready: () => !!document.getElementById('input'),
+  });
+
+  // ── 1. a workspace the pilot does not cover ────────────────────────────
+  const off = await open(false);
+  await off.waitForTimeout(600);
+  r.ok('Tools is not offered at all', await off.isHidden('#btnTools'));
+  r.ok('and the overlay is not open', !(await off.evaluate(() =>
+    document.getElementById('mcpBackdrop').classList.contains('open'))));
+  await off.close();
+
+  // ── 2. the overlay, from Tools ─────────────────────────────────────────
+  const on = await open(true);
+  await on.waitForTimeout(700);
+  r.ok('Tools is offered', await on.isVisible('#btnTools'));
+  await on.click('#btnTools');
+  await on.waitForTimeout(200);
+  r.ok('pressing it opens the overlay', await on.evaluate(() =>
+    document.getElementById('mcpBackdrop').classList.contains('open')));
+  r.ok('the connected list is the view it opens on', await on.evaluate(() =>
+    !document.querySelector('[data-mcp-view="list"]').hidden
+    && document.querySelector('[data-mcp-view="directory"]').hidden));
+
+  // A connection whose sign-in expired asks for a sign-in, not for tools.
+  r.ok('a connection needing a fresh sign-in offers Sign in', await on.evaluate(() => {
+    const row = document.querySelector('[data-mcp-row="c2"]');
+    return !!row && !!row.querySelector('[data-mcp-signin]') && !row.querySelector('[data-mcp-tools]');
+  }));
+  r.ok('...and says so in its pill', /sign in again/i.test(await on.textContent('[data-mcp-row="c2"]')));
+  r.ok('a healthy one offers its tools', await on.evaluate(() =>
+    !!document.querySelector('[data-mcp-row="c1"] [data-mcp-tools]')));
+
+  // ── 3. the directory ───────────────────────────────────────────────────
+  await on.click('[data-mcp-open]');
+  await on.waitForTimeout(250);
+  r.ok('Connect a server shows the directory', await on.evaluate(() =>
+    !document.querySelector('[data-mcp-view="directory"]').hidden
+    && document.querySelector('[data-mcp-view="list"]').hidden));
+  r.test('every catalog row is a tile', async () =>
+    r.eq(await on.evaluate(() => document.querySelectorAll('[data-mcp-pick]').length), 3));
+  r.test('grouped by category, each heading once', async () =>
+    r.eq(await on.evaluate(() => [...document.querySelectorAll('.mcp-cat')].map((e) => e.textContent).join('|')), 'Email|Work'));
+  r.ok('a vendor needing the customer\'s own app says so on its tile',
+    /your it sets it up/i.test(await on.textContent('[data-mcp-pick="gmail"]')));
+  r.ok('the by-URL escape is at the bottom, not a tile',
+    await on.isVisible('[data-mcp-view="directory"] [data-mcp-paste]'));
+
+  // A mark is BUILT by the page: an <svg> with a path attribute, never the
+  // row's text put into the document.
+  r.ok('a mark is an svg path the page built', await on.evaluate(() => {
+    const svg = document.querySelector('[data-mcp-pick="resend"] svg path');
+    return !!svg && svg.getAttribute('d') === 'M2 4h20v16H2z';
+  }));
+  r.ok('a row carrying markup draws no element from it', await on.evaluate(() => {
+    const tile = document.querySelector('[data-mcp-pick="gmail"]');
+    return !tile.querySelector('script') && !tile.querySelector('svg');
+  }));
+  r.ok('...and falls back to its initial', /^G/.test(await on.evaluate(() =>
+    document.querySelector('[data-mcp-pick="gmail"] .mcp-mark').textContent.trim())));
+  r.ok('a bad hex is not used as a colour', !/zzzz/.test(await on.evaluate(() =>
+    document.querySelector('[data-mcp-pick="gmail"] .mcp-mark').getAttribute('style'))));
+
+  // Search, by name and by category.
+  await on.fill('[data-mcp-search]', 'lin');
+  await on.waitForTimeout(200);
+  r.test('search by name narrows to one', async () =>
+    r.eq(await on.evaluate(() => document.querySelectorAll('[data-mcp-pick]').length), 1));
+  await on.fill('[data-mcp-search]', 'email');
+  await on.waitForTimeout(200);
+  r.test('search by category finds the group', async () =>
+    r.eq(await on.evaluate(() => document.querySelectorAll('[data-mcp-pick]').length), 2));
+  await on.fill('[data-mcp-search]', 'nothingbythisname');
+  await on.waitForTimeout(200);
+  r.ok('a search with no match offers the by-URL path',
+    await on.isVisible('[data-mcp-grid] [data-mcp-paste]'));
+  await on.fill('[data-mcp-search]', '');
+  await on.waitForTimeout(200);
+
+  // ── 4. pressing a tile ─────────────────────────────────────────────────
+  // The page must follow the URL the function returns, so navigation is
+  // intercepted rather than performed.
+  await on.route('https://vendor.example/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: '<title>vendor</title>' }));
+  await on.click('[data-mcp-pick="resend"]');
+  await on.waitForTimeout(900);
+  r.test('exactly one sign-in was started', () => r.eq(starts.length, 1));
+  r.test('it named the slug', () => r.eq(starts[0].slug, 'resend'));
+  r.ok('and sent no server address of its own', !('serverUrl' in starts[0]) && !('server_url' in starts[0]) && !('url' in starts[0]));
+  r.ok('the page followed the vendor URL the function returned',
+    (await on.url()).startsWith('https://vendor.example/authorize'));
+  await on.close();
+
+  // ── 5. the two fallbacks ───────────────────────────────────────────────
+  starts.length = 0;
+  const fb = await open(true);
+  await fb.waitForTimeout(700);
+  await fb.click('#btnTools');
+  await fb.click('[data-mcp-open]');
+  await fb.waitForTimeout(250);
+  await fb.click('[data-mcp-pick="gmail"]');
+  await fb.waitForTimeout(500);
+  r.ok('a vendor needing your own client id opens that form', await fb.evaluate(() =>
+    !document.querySelector('[data-mcp-view="own-client"]').hidden));
+  r.ok('...explaining what it needs, in its own note',
+    /registered in your own account/i.test(await fb.textContent('[data-mcp-own-note]')));
+  // Nothing was asked of the vendor: the catalog already says this one needs
+  // the customer's own application, so the form opens without a round trip.
+  r.test('and no sign-in was started for it', () => r.eq(starts.length, 0));
+
+  await fb.click('[data-mcp-view="own-client"] [data-mcp-close]');
+  await fb.click('[data-mcp-open]');
+  await fb.waitForTimeout(250);
+  await fb.click('[data-mcp-pick="linear"]');
+  await fb.waitForTimeout(500);
+  r.ok('a server with no sign-in at all falls back to the paste form', await fb.evaluate(() =>
+    !document.querySelector('[data-mcp-view="paste"]').hidden));
+
+  // ── 6. Escape closes it ────────────────────────────────────────────────
+  await fb.keyboard.press('Escape');
+  await fb.waitForTimeout(250);
+  r.ok('Escape closes the overlay', !(await fb.evaluate(() =>
+    document.getElementById('mcpBackdrop').classList.contains('open'))));
+  await fb.close();
+
+  await suite.close();
+  const out = r.summary();
+  process.exit(out.fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

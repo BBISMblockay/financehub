@@ -48,6 +48,11 @@ const HANDLERS = {
   // Ask SILO's action runner (20261205031000): it reads a connected server's
   // token with the service role, so both gates run before that read.
   'silo-action-run': 'handler.mjs',
+  // Click to connect (20261205073000): the start function inserts the sign-in
+  // state row with the service role, so the caller's token never reaches
+  // PostgREST on its own. (The callback carries no caller token at all: the
+  // vendor redirects the browser to it, and it trusts only the state row.)
+  'mcp-oauth-start': 'handler.mjs',
 };
 
 test('asks PostgREST as the caller, and only `true` lets the request through', async () => {

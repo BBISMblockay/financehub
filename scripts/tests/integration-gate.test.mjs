@@ -130,6 +130,9 @@ const INJECTED = {
   'meta-oauth-start': 'handler.mjs',
   'meta-oauth-review': 'handler.mjs',
   'shopify-install-claim': 'handler.mjs',
+  // Click to connect: same shape as meta-oauth-start — the handler takes the
+  // check as an argument so a test can drive it without minting a token.
+  'mcp-oauth-start': 'handler.mjs',
   'card-categorize': 'prepare.ts',
   'windsor-broker': 'handler.mjs',
   // Ask SILO's action runner (20261205031000): service-role reads of the

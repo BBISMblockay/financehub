@@ -5175,3 +5175,171 @@ grants, its gate, the column grant, and that the sender view exists, is
 `security_invoker`, filters by workspace and does not read the token) and by
 section M of `scripts/tests/ask-silo-actions-database.test.mjs`, whose
 `nosendergrant` and `anysender` mutations must fail the suite.
+
+## 20261205073000_mcp_directory_click_to_connect.sql — pick a server, sign in, no key to paste
+
+Blake: *"clients don't want to paste url keys. They want click resend in
+directory and login."* Connecting a server previously meant knowing its
+Streamable HTTP URL and holding an API key. This migration makes the directory
+DATA and the sign-in an OAuth round trip in which SILO registers nowhere.
+
+`silo_mcp_catalog` is the directory: `slug`, `name`, `category`, `server_url`,
+`sign_in_route` (`discover` or `own_client`), `docs_url`, `sort`, `active`, and
+the vendor's mark as `mark_path` (an SVG path, CHECK `!~ '[<>]'` so a row can
+never carry markup) plus `mark_hex` (CHECK `^[0-9A-Fa-f]{6}$`). The page builds
+the `<svg><path>` itself from those two values, so the logo is held by SILO and
+never hot-linked. 31 rows are seeded, each one probed live first — the official
+MCP registry **cannot** be the directory, because searching `resend` returns a
+third-party re-publisher ahead of the vendor and `klaviyo`, `shopify`,
+`microsoft` and `google` return no namespace-verified vendor entry at all. The
+registry is the tool we use to check namespace ownership when ADDING a row, not
+the list we show. Reads are open to every signed-in user (`using (true)`);
+writes need `is_platform_admin()`.
+
+**`native_provider` is how the directory stays out of reporting's way.** Where
+SILO has a native integration — Shopify, Klaviyo, Meta, TikTok, QBO, Google
+Ads/GA4 — that integration remains the one source of data and of every figure,
+and the vendor is **withheld from the directory** (`silo_mcp_catalog_v` filters
+`native_provider is null`). The row still exists, reached from an **Add
+actions** button on that integration's own row, and a connection made that way
+is `is_actions_only`: a CHECK (`not is_actions_only or tool_allowlist <@
+write_allowlist`) forbids it holding a read tool, `silo_mcp_connection_save()`
+raises if one is asked for, and `silo-action-run` refuses it on the read path.
+So an MCP connection can add actions a person's own role at that vendor allows
+and can never become a second source of a number. No vendor appears in code.
+
+`silo_mcp_oauth_states` carries one sign-in in flight — nonce PK, the company,
+the user, the catalog slug, the discovered issuer and token endpoint, the client
+id and secret, the PKCE `code_verifier`, and `registration_route`. RLS is on
+with **no policy for any browser role on purpose** and `revoke all from anon,
+authenticated`: only the service role touches it. Rows expire in 10 minutes and
+the callback consumes one in a SINGLE statement (`delete ... gt(expires_at) ...
+select()`, requiring exactly one row), so a replayed redirect finds nothing.
+
+`silo_mcp_connections` gains `catalog_slug`, `refresh_token`,
+`token_expires_at`, `oauth_issuer`, `oauth_client_id`, `oauth_client_secret`,
+`oauth_token_endpoint`, `oauth_scope`, `registration_route` (default `token`),
+`needs_reauth` and `is_actions_only`. `refresh_token` and `oauth_client_secret`
+join `auth_token` **outside** the per-column grant, so no browser role can read
+any of the three. Because PR #1539 also recreates `silo_mcp_connections_v` and
+resets that grant, both the grant and the view are rebuilt here DYNAMICALLY,
+conditional on whether `sender_address` exists — either PR may land first.
+
+`silo_mcp_catalog_entry(p_slug)` is SECURITY INVOKER: the start function reads
+the server address from the catalog under the caller's own session, so the URL
+a sign-in goes to never comes from the request body.
+
+**The registration ladder, in the spec's own order** (MCP authorization,
+revision 2026-07-28): pre-registered → **CIMD** → **DCR** → the customer's own
+client id → paste a token. CIMD is the point of this work: a client's HTTPS URL
+*is* its `client_id`, so `mcp-client.json` at the repo root — published at
+`https://get-silo.com/mcp-client.json`, a permanent file with the same standing
+as the root `tiktok*.txt` — makes SILO a registered-nowhere client at every
+modern server. There is **no same-origin rule on `redirect_uris`**, which is why
+that document can name the Supabase callback. DCR (RFC 7591) is deprecated as of
+the same revision but stays at least twelve months and covers the rest; it is
+sent with `application_type: "web"`, or an OIDC server may reject the redirect.
+**SILO registers no developer application with any vendor and asks for no
+vendor-specific scope**, which is Blake's standing rule.
+
+**Deploys** `mcp-oauth-start` and `mcp-oauth-callback` (both new;
+`mcp-oauth-callback` is in `NO_JWT_FUNCTIONS`, because the vendor's redirect
+arrives with no SILO session) and `silo-action-run`, whose three call paths now
+pass through one refresh point: `ensureFreshToken` refreshes two minutes before
+expiry, and a refusal clears the credential, sets `needs_reauth` and reports
+that nothing was done rather than retrying. On the send path that happens BEFORE
+the claim, so an expired sign-in stops while nothing is claimed.
+
+**Three defects came out of running this file on real PostgreSQL**
+(`scripts/tests/mcp-directory-database.test.mjs`, PGlite, applied on top of
+20261205031000 and then applied twice), none of which any source-level test
+could have seen. `create or replace view` may only ADD columns at the END, so
+rebuilding `silo_mcp_connections_v` with `catalog_slug` before `tool_allowlist`
+failed with *cannot change name of view column* — which would have failed the
+auto-apply on merge; the view is dropped and recreated, and its grant restated
+after. **A policy is not a privilege, again:** the catalog's write policy
+admits a platform admin, but `authenticated` held only `select`, so the policy
+was unreachable and nobody could curate the directory from a browser at all.
+And `silo_mcp_catalog_entry` declared `returns public.silo_mcp_catalog`, which
+answers ONE row of nulls when nothing matches — a truthy object with a null
+server address rather than "no such vendor"; it is `returns setof` now. Six
+mutations fail the suite.
+
+**Review cycle 1 found two more, both fixed here.** A SHARED connection is the
+credential the whole workspace acts through, and
+`silo_mcp_connection_save()` has always required `is_admin_user()` both to make
+one and to touch one (`v_owner is null and is_admin_user()`) — but the sign-in
+path went around both: it accepted "share this" from any member, and because a
+shared row has no owner, the "is this yours?" check let every member sign in
+again to it, replacing everyone's credential with their own vendor account.
+The start function now asks `is_admin_user()` under the caller's own session
+for both, and the callback — which has no session at all — asks the new
+**`silo_mcp_user_may_share(p_user, p_company)`**, `is_admin_user()`'s rule with
+both implicit arguments made explicit, `service_role` only. It is asked again
+there on purpose: minutes pass, and the write is the service role's.
+
+And `ensureFreshToken` now **compare-and-swaps on the refresh token it read**.
+Two requests can reach it at once — a read and a send, two sends, the probe and
+either — and where the vendor ROTATES its refresh token the loser is holding
+one already retired, so its refusal said nothing about the connection yet
+cleared a credential the winner had just renewed. Every write there, and in
+`markNeedsReauth`, carries the credential it set out to replace; a write that
+matches nothing re-reads the row and uses what is stored. **Cycle 2 found the error path inside that correction**: the compare-and-swap
+read `data` and ignored `error`, so a write that FAILED looked exactly like a
+write that lost the race — and where the vendor had rotated, the replacement
+refresh token existed nowhere but in a local variable, so the call returned
+success while the stored refresh token had just been retired. The next call
+would present the dead token and clear the connection. An error and a miss are now separated at
+both of `ensureFreshToken`'s writes, and a further review of that correction
+settled what each should do. Neither landing means the same question — does
+the row hold a credential that works? — so BOTH re-read, including after an
+error: gating the re-read on the error took the cycle-1 recovery away in
+exactly the race it exists for. Where the vendor did not rotate, nothing was
+lost and the access token is returned. Where it DID rotate, the token still in
+the row was retired the moment the vendor answered, so leaving it would make
+"try again" advice that cannot work: the pair is written once more — on the SAME
+compare-and-swap, not by id. That distinction is the whole safety of it: a
+write error says nothing about whether somebody else landed in between, and
+`rereadToken` judges the stored ACCESS token and is silent about the stored
+REFRESH token, which may be newer and perfectly good. Writing by id would
+replace it, and on a vendor with reuse detection the replacement is already
+retired, so the connection dies. Only when that CAS finds no row, and nothing
+usable is stored, does it refuse with `token_not_saved` (503, "nothing was
+done"). Both writes also clear `last_error`, because the page renders it
+whenever it is set and a revived connection must stop showing the failure
+before it. `markNeedsReauth` carries the same compare-and-swap and reports
+whether its write landed; `silo-action-run` uses that answer to tell the
+person to sign in again, because a mark that is lost leaves the page showing a
+dead connection as healthy and nothing else will correct it.
+
+A vendor having a bad minute is NOT a dead credential, which is the defect
+Blake's own read of the PR caught last. The catch around the refresh treated
+EVERY failure as "this sign-in has expired" and nulled the stored pair, so a
+timeout, a reset, a 429, a 500 or a 503 at the vendor cost every person in the
+workspace a reconnect and threw away a refresh token that was still perfectly
+good. `requestToken` already knew the difference -- a 400 or 401 is the vendor
+judging what we sent, anything else is its own trouble -- and the refresh
+simply did not ask. It now carries the vendor's own OAuth `error` value and a
+`transient` flag on the thrown error, and `refreshWasRefused()` is the single
+place that decides. Only a confirmed refusal clears a sign-in. Everything else
+keeps the credential exactly as it is, leaves `needs_reauth` alone, records
+only the error on the same compare-and-swap, and refuses the call with
+`refresh_unavailable` (503) and a sentence that says to try again and that the
+connection is still in place -- never "sign in again". The bar is deliberately
+asymmetric: a 400 carrying `server_error`, `temporarily_unavailable`,
+`invalid_request` (SILO's own bug, not their credential) or `slow_down` counts
+as transient, and anything unrecognisable does too, because a false "dead"
+costs the person a reconnect they did not need while a false "transient" costs
+one failed call -- a credential that really is dead is caught the next time the
+server itself answers 401, where `markNeedsReauth` records it. `silo_mcp_oauth_states`
+also gained **`return_page`** (a KEY, CHECKed to two values, never a path from a
+request): the module lives on Ask SILO but Integrations borrows it for "Add
+actions", and the callback used to send every sign-in to Integrations.
+
+The whole surface is behind the existing pilot flag: the connections module
+lives in an overlay on the Ask SILO page (`v2/silo-chat.html`, opened from
+**Tools**) and `mount()` returns false unless `silo_actions_enabled()` is true
+for the active company — Test Company today. Verified by the `MCP directory`
+check in `verify_v2_schema.sql` and by
+`supabase/functions/mcp-oauth-start/mcp-oauth.test.mjs` (25 checks, each
+mutation-proved).
