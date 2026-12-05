@@ -20329,9 +20329,14 @@ $c$select (select count(*) from v_po_header_summary
 -- directory altogether (Blake: "Remove incompatibility ones").
 \i migrations/20261205120000_mcp_directory_incompatible_removed.sql
 
--- 20261205130000: Supabase Cron phase 2 -- the ten nightly jobs, same hours,
+-- 20261205130000: Supabase Cron phase 2 -- the nine nightly jobs, same hours,
 -- same run counts, each workflow's own schedule deleted in the same commit.
--- shopify-sync and ad-platforms-sync stay on GitHub's clock on purpose.
+-- shopify-sync, ad-platforms-sync and deployment-drift-check stay on GitHub's
+-- clock on purpose; the last of those is what witnesses pg_cron's silence.
 \i migrations/20261205130000_silo_cron_ten_daily.sql
+
+-- 20261205140000: the run log keeps whatever the widest overdue window needs,
+-- so a monthly job's 32-day window is not undone by a flat 30-day prune.
+\i migrations/20261205140000_silo_cron_prune_keeps_the_longest_window.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

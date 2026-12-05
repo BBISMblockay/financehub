@@ -16,6 +16,18 @@
 -- problem here to fix and a real cost to touching them. (Blake, 2026-12-05:
 -- "shopify sync seemed to be great prior to this".)
 --
+-- `deployment-drift-check` stays too, and that is a change from the plan. It
+-- is the one production run of `verify_v2_schema.sql`, which 20261205040000
+-- named as the thing that witnesses the watchdog's silence from OUTSIDE the
+-- database's clock -- a watchdog skips itself, so nothing inside pg_cron can
+-- report pg_cron having stopped. Moving the witness inside would have made one
+-- pg_cron outage stop every job, the watchdog AND the only thing that would
+-- have said so, leaving a push under `supabase/**` as the sole independent
+-- trigger. It also loses nothing by staying: a drift check makes no promise
+-- about WHEN it runs, so GitHub being eight hours late costs it nothing, which
+-- is exactly what is not true of a nightly number. Nine jobs move, not ten.
+-- (Found in review of this PR.)
+--
 -- EVERY CADENCE IS THE OLD ONE
 --
 -- Hour for hour, minute for minute, run count for run count. Two jobs keep
@@ -76,16 +88,6 @@ select public.silo_cron_define(
   1560
 );
 
--- The drift check. It is the thing that notices a migration not applied or a
--- function not deployed, so its own silence is expensive.
-select public.silo_cron_define(
-  'silo_deployment_drift',
-  'Compare production schema and deployed functions with main',
-  '0 12 * * *',
-  $cmd$select public.silo_cron_call_once('silo_deployment_drift', 'silo-cron-dispatch', '{"job":"deployment_drift"}'::jsonb);$cmd$,
-  1560
-);
-
 -- The integration reconciler.
 select public.silo_cron_define(
   'silo_reconcile_integrations',
@@ -108,12 +110,18 @@ select public.silo_cron_define(
 -- Its 11:00 was chosen so Pacific yesterday is complete, not to sit behind the
 -- ad-platforms sync: the two write different tables, and ad platforms stays on
 -- GitHub's clock, so no ordering between them could be promised either way.
+-- A two-slot job's overdue window must clear its WIDEST gap, not its average.
+-- 11:00 and 17:00 are six hours apart one way and EIGHTEEN the other, so a
+-- 16-hour window would have belled every platform admin at 09:00 every single
+-- morning -- the job having run correctly at 17:00 the day before. 20 hours
+-- clears the overnight gap with two hours to spare. (Found in review of this
+-- PR, before it ever ran.)
 select public.silo_cron_define(
   'silo_klaviyo_sync',
   'Pull Klaviyo campaigns, flows and metrics',
   '0 11,17 * * *',
   $cmd$select public.silo_cron_call_once('silo_klaviyo_sync', 'silo-cron-dispatch', '{"job":"klaviyo_sync"}'::jsonb);$cmd$,
-  960
+  1200
 );
 
 -- Redo marketing. Also two slots a day, for the same reason and with the same
@@ -123,12 +131,17 @@ select public.silo_cron_define(
   'Pull Redo returns and exchange marketing data',
   '45 10,16 * * *',
   $cmd$select public.silo_cron_call_once('silo_redo_marketing_sync', 'silo-cron-dispatch', '{"job":"redo_marketing_sync"}'::jsonb);$cmd$,
-  960
+  1200
 );
 
 -- The forecast candidate run: ONE day a month, the 3rd, at 13:00. Its overdue
 -- window is 32 days, because anything shorter would bell every platform admin
--- for the 29 days a monthly job is correctly silent.
+-- for the 29 days a monthly job is correctly silent. A window that long needs
+-- the run log to be kept at least that long, which is what 20261205140000 is
+-- for: the watchdog used to prune at a flat 30 days, so the 3 January run
+-- would have been deleted on 2 February and the 3 February bell sent against
+-- `created_at` instead. An overdue window the log cannot support is not a
+-- window. (Found in review of this PR, before it ever ran.)
 select public.silo_cron_define(
   'silo_forecast_candidate_run',
   'Score the month''s forecast candidates',

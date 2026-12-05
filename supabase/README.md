@@ -5137,17 +5137,17 @@ push under `supabase/`. A watchdog that stopped turns a check red rather than
 going quiet.
 
 
-## 20261205130000 — Supabase Cron, phase 2: the ten daily jobs
+## 20261205130000 + 20261205140000 — Supabase Cron, phase 2: the nine nightly jobs
 
-Ten `silo_cron_define` calls, each at the exact cadence its workflow asked for,
-and each workflow's own `schedule:` block deleted in the same commit:
+Nine `silo_cron_define` calls, each at the exact cadence its workflow asked
+for, and each workflow's own `schedule:` block deleted in the same commit:
 `silo_shopify_attribution` (12:25), `silo_shopify_attribution_coverage`
 (12:26 — one minute behind the collector it replaces, never the same minute),
 `silo_windsor_sync` (11:15), `silo_affiliate_nightly_find` (13:15),
-`silo_report_tieouts` (13:17), `silo_deployment_drift` (12:00),
+`silo_report_tieouts` (13:17),
 `silo_reconcile_integrations` (15:00), `silo_klaviyo_sync` (11:00 and 17:00),
 `silo_redo_marketing_sync` (10:45 and 16:45), and
-`silo_forecast_candidate_run` (13:00 on the 3rd of each month). Nineteen jobs
+`silo_forecast_candidate_run` (13:00 on the 3rd of each month). Eighteen jobs
 now run on the database's clock.
 
 Nothing is made more frequent, because frequency was never the problem: over
@@ -5156,12 +5156,23 @@ from the hour they asked for. `report-tieouts-nightly`, whose cron says 13:17,
 started at 21:29, 15:53, 11:48, 03:52, 21:17, 20:55 and 21:58 on successive
 days. A nightly number that lands at 21:29 is not a nightly number.
 
-**`shopify-sync` and `ad-platforms-sync` deliberately stay on GitHub's clock.**
-They are the two that were measured arriving on time, their runs are long, and a
-dropped run of either loses data nothing can recover — no problem to fix and a
-real cost to touching them. `scripts/tests/silo-cron-dispatch.test.mjs` asserts
-both are absent from the dispatcher's allowlist and still carry their own
-`- cron:`, so a later move has to be deliberate.
+**Three workflows deliberately stay on GitHub's clock.** `shopify-sync` and
+`ad-platforms-sync` are the two that were measured arriving on time, their runs
+are long, and a dropped run of either loses data nothing can recover — no
+problem to fix and a real cost to touching them.
+
+`deployment-drift-check` was in the plan and was taken out in review. It is the
+one production run of `verify_v2_schema.sql`, which 20261205040000 named as the
+thing that witnesses the watchdog's silence from OUTSIDE the database's clock: a
+watchdog skips itself, so nothing inside pg_cron can report pg_cron having
+stopped. Moving the witness inside would have made one outage stop every job,
+the watchdog, and the only thing that would have said so, leaving a push under
+`supabase/**` as the sole independent trigger. It also loses nothing by staying,
+because a drift check makes no promise about when it runs.
+
+`scripts/tests/silo-cron-dispatch.test.mjs` asserts all three are absent from
+the dispatcher's allowlist and still carry their own `- cron:`, so a later move
+has to be deliberate.
 
 Two traps this move had to clear, both in `shopify-attribution.yml`:
 
@@ -5179,11 +5190,30 @@ Two traps this move had to clear, both in `shopify-attribution.yml`:
   `workflow_dispatch` whoever started a dispatch, which is why the input and
   not the event is what answers "who started this".
 
-The monthly job's `overdue_minutes` is 32 days (46,080), not the usual window:
-a job that runs once a month is not late at hour three.
+Two windows were wrong in the first version of this PR and both were caught in
+review, before either ran:
 
-Verified by `scripts/tests/silo-cron-database.test.mjs` (20 jobs, 20 `cron.job`
-entries, the two-slot and monthly cadences, and the monthly overdue window) and
+* **`silo_klaviyo_sync` and `silo_redo_marketing_sync` had 16-hour windows.**
+  Their two slots are six hours apart one way and **eighteen** the other, so
+  every morning at 09:00 the watchdog would have belled every platform admin
+  about a job that had run correctly at 17:00 the evening before. Now 20 hours.
+* **The monthly job's 32-day window could not work at all**, because the
+  watchdog pruned `silo_cron_runs` at a flat 30 days: the 3 January run row
+  would have been deleted on 2 February, `last_good` would have fallen back to
+  `silo_cron_jobs.created_at`, and on 3 February the forecast run would have
+  been reported as stopped. **`20261205140000`** is the fix: the prune now keeps
+  whatever the widest ACTIVE window needs plus seven days, never less than the
+  30 days it kept before, derived from the manifest rather than set beside it.
+  Define a job with a 90-day window and the log keeps 97 by itself. An overdue
+  window the log cannot support is not a window.
+
+`verify_v2_schema.sql` fails BROKEN if that prune ever goes back to a fixed
+interval, and `silo-cron-database.test.mjs` has a `flatprune` mutation that
+proves the monthly case.
+
+Verified by `scripts/tests/silo-cron-database.test.mjs` (19 jobs, 19 `cron.job`
+entries, the two-slot and monthly cadences, both overdue windows, the derived
+retention and its fallback) and
 `scripts/tests/silo-cron-dispatch.test.mjs`. Rollback is per job and needs no deploy:
 `update public.silo_cron_jobs set is_active = false where job_key = '<key>';`
 — the cron entry may stay, because `silo_cron_run_start` refuses a job the

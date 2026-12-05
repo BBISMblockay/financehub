@@ -41,7 +41,6 @@ export const JOBS = Object.freeze({
   windsor_sync: 'windsor-sync.yml',
   report_tieouts: 'report-tieouts-nightly.yml',
   affiliate_nightly_find: 'affiliate-nightly-find.yml',
-  deployment_drift: 'deployment-drift-check.yml',
   reconcile_integrations: 'reconcile-integrations.yml',
   klaviyo_sync: 'klaviyo-sync.yml',
   redo_marketing_sync: 'redo-marketing-sync.yml',

@@ -254,10 +254,21 @@ test('one clock: every job maps to a real workflow, defined in the migration, wi
   ])).join('\n');
   const present = new Set(await readdir('.github/workflows'));
   const keys = Object.keys(JOBS);
-  assert.ok(keys.length >= 19, 'nine jobs in phase 1 and ten in phase 2');
-  // The two that were measured and left alone, on purpose: their runs are
-  // long and a dropped run of either loses data nothing can recover.
-  for (const stays of ['shopify-sync.yml', 'ad-platforms-sync.yml']) {
+  assert.ok(keys.length >= 18, 'nine jobs in phase 1 and nine in phase 2');
+  // The three left on GitHub's clock on purpose. shopify-sync and
+  // ad-platforms-sync: their runs are long, they were measured arriving on
+  // time, and a dropped run of either loses data nothing can recover.
+  // deployment-drift-check: it is the one production run of
+  // verify_v2_schema.sql, which is what witnesses the watchdog's silence from
+  // OUTSIDE the database's clock -- the watchdog skips itself, so nothing
+  // inside pg_cron can report pg_cron having stopped. Moving the witness
+  // inside would make one outage stop every job, the watchdog and the only
+  // thing that would say so.
+  for (const stays of [
+    'shopify-sync.yml',
+    'ad-platforms-sync.yml',
+    'deployment-drift-check.yml',
+  ]) {
     assert.ok(
       !Object.values(JOBS).includes(stays),
       `${stays} must stay on GitHub's clock`,

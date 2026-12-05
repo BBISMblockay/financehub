@@ -2276,7 +2276,7 @@ jobs:
       - name: The database scheduler's guards, removed, must break it
         run: |
           set -u
-          for m in nosecretcheck noinactive okanystatus skippedisdead nonever noprune selfblind selfjudge opengate; do
+          for m in nosecretcheck noinactive okanystatus skippedisdead nonever noprune flatprune selfblind selfjudge opengate; do
             if SILO_CRON_DB_MUTATION="$m" node scripts/tests/silo-cron-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
