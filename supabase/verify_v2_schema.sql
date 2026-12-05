@@ -12766,16 +12766,6 @@ select 'Database-scheduled jobs' as check_name,
    then 'MISSING: silo_cron_jobs; migration 20261205020000 is not applied'
  when to_regprocedure('public.silo_cron_watchdog()') is null
    then 'MISSING: silo_cron_watchdog; nothing would report a job that stopped'
- -- The watchdog is in silo_cron_jobs like every other job, and its cron entry
- -- calls it directly rather than through silo_cron_call_once -- so unless it
- -- records its own run it finds ITSELF silent and bells every platform admin
- -- about the one job that is demonstrably working (20261205030000).
- when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%silo_cron_run_start(''silo_cron_watchdog'')%'
-   then 'BROKEN: silo_cron_watchdog does not record its own run; it will report itself as the silent job'
- -- ...and it skips itself in the lateness loop, which is the actual fix. If
- -- that line goes, the cry-wolf bug is back on the next run.
- when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%job_key <> ''silo_cron_watchdog''%'
-   then 'BROKEN: silo_cron_watchdog judges itself; it will bell every platform admin about its own silence'
  when to_regclass('cron.job') is null
    then 'CRITICAL: pg_cron is not installed, so no scheduled job runs at all'
  when has_function_privilege('anon',
@@ -12786,6 +12776,16 @@ select 'Database-scheduled jobs' as check_name,
  when pg_get_functiondef(to_regprocedure('public.silo_cron_http(text, jsonb, jsonb)'))
       not like '%extensions.http(%'
    then 'CRITICAL: silo_cron_http no longer calls the http extension'
+ -- The watchdog is in silo_cron_jobs like every other job, and its cron entry
+ -- calls it directly rather than through silo_cron_call_once -- so unless it
+ -- records its own run it finds ITSELF silent and bells every platform admin
+ -- about the one job that is demonstrably working (20261205030000).
+ when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%silo_cron_run_start(''silo_cron_watchdog'')%'
+   then 'BROKEN: silo_cron_watchdog does not record its own run; it will report itself as the silent job'
+ -- ...and it skips itself in the lateness loop, which is the actual fix. If
+ -- that line goes, the cry-wolf bug is back on the next run.
+ when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%job_key <> ''silo_cron_watchdog''%'
+   then 'BROKEN: silo_cron_watchdog judges itself; it will bell every platform admin about its own silence'
  else coalesce((xpath('/row/s/text()', query_to_xml($dyn$
    select coalesce(
      -- The watchdog cannot witness its own silence, so THIS is what does: the
