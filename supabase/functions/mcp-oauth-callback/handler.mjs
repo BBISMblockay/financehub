@@ -96,9 +96,13 @@ export async function adoptByLabel({ admin, state, row }) {
  *
  *  Host AND path, because a vendor may host one endpoint per account and a
  *  shared host says nothing about which account is behind it. The only
- *  difference forgiven is one a URL cannot carry meaning in: the host's case,
- *  and a trailing slash. A query or a fragment is NOT forgiven -- some servers
- *  carry a tenant there -- and a scheme that is not https never matches,
+ *  difference forgiven is the host's case, which a URL genuinely cannot carry
+ *  meaning in. The PATH is compared exactly: review cycle 1 on #1545 caught
+ *  the first version collapsing a trailing slash, and `/account` and
+ *  `/account/` are distinct in HTTP -- a gateway may route them to different
+ *  resources, so forgiving that is the very cross-endpoint move this guard
+ *  exists to stop. A query and a fragment are not forgiven either, since some
+ *  servers carry a tenant there, and a scheme that is not https never matches,
  *  because `assertSafeUrl` would not have let one through in the first place.
  *
  *  No equivalence between paths is built in. Reading /sse and /mcp as the same
@@ -109,10 +113,7 @@ export function sameEndpoint(a, b) {
   const canonical = (raw) => {
     const url = new URL(String(raw));
     if (url.protocol !== 'https:') throw new Error('not https');
-    const path = url.pathname.endsWith('/') && url.pathname !== '/'
-      ? url.pathname.slice(0, -1)
-      : url.pathname;
-    return `${url.host.toLowerCase()}${path}${url.search}${url.hash}`;
+    return `${url.host.toLowerCase()}${url.pathname}${url.search}${url.hash}`;
   };
   try {
     return canonical(a) === canonical(b);

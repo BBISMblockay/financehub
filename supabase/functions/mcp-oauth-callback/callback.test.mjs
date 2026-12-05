@@ -262,14 +262,19 @@ test('a name that matches a different ACCOUNT on the same host is refused too', 
   assert.equal(admin.writes.filter((w) => w.table === 'silo_mcp_connections' && w.op === 'update').length, 0);
 });
 
-test('only what a URL cannot mean anything by is forgiven', () => {
-  // The host's case and a trailing slash carry no meaning. A query or a
-  // fragment can carry a tenant and a path can be the account, so neither is
-  // forgiven -- and no equivalence between paths is built in, because reading
-  // /sse and /mcp as one server is a guess about a vendor's routing, and
-  // guessing wrong here moves a credential.
-  assert.equal(sameEndpoint('https://MCP.Example.com/mcp/', 'https://mcp.example.com/mcp'), true);
+test('only the host case is forgiven, and the path is compared exactly', () => {
+  // The host's case is the one thing a URL cannot carry meaning in. Everything
+  // else is compared as written: a path can be the account, a query or a
+  // fragment can carry a tenant, and a TRAILING SLASH is a different path in
+  // HTTP -- review cycle 1 on #1545 caught the first version collapsing it,
+  // and a gateway may route /account and /account/ to different resources.
+  // No equivalence between paths is built in either, because reading /sse and
+  // /mcp as one server is a guess about a vendor's routing, and guessing wrong
+  // here moves a credential.
+  assert.equal(sameEndpoint('https://MCP.Example.com/mcp', 'https://mcp.example.com/mcp'), true);
   assert.equal(sameEndpoint('https://mcp.example.com/mcp', 'https://mcp.example.com/mcp'), true);
+  assert.equal(sameEndpoint('https://mcp.example.com/mcp/', 'https://mcp.example.com/mcp'), false);
+  assert.equal(sameEndpoint('https://mcp.example.com/account/', 'https://mcp.example.com/account'), false);
   assert.equal(sameEndpoint('https://mcp.example.com/sse', 'https://mcp.example.com/mcp'), false);
   assert.equal(sameEndpoint('https://mcp.example.com/mcp?tenant=a', 'https://mcp.example.com/mcp?tenant=b'), false);
   assert.equal(sameEndpoint('https://mcp.example.com/mcp#a', 'https://mcp.example.com/mcp#b'), false);
