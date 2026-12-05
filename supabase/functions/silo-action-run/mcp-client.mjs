@@ -187,7 +187,10 @@ const AFFIRMS_SEND = (node) => {
 //      word belongs to, so any of them refuses the whole thing;
 //   3. an id, from that same text.
 const TEXT_AFFIRMS_SEND = /(?:\bsent\s+successfully\b|\bsuccessfully\s+sent\b|\b(?:e-?mail|message|mail)\s+(?:has\s+been\s+|was\s+)?sent\b|\bdelivered\s+(?:to|successfully)\b)/i;
-const TEXT_DENIES_SEND = /\b(?:draft|drafted|queued|queueing|pending|scheduled|scheduling|not\s+sent|fail(?:ed|ure)?|error|rejected|bounced|cancell?ed|simulated|dry\s*run|unable|would\s+have)\b/i;
+// The queue family is spelled every way a provider spells it, because
+// "Message sent to queue. {id}" both affirms and carries an id, and a queue is
+// not a send (review, 2026-12-05).
+const TEXT_DENIES_SEND = /\b(?:draft|drafted|queue[sd]?|queuing|queueing|enqueued?|enqueuing|pending|scheduled|scheduling|not\s+sent|fail(?:ed|ure)?|error|rejected|bounced|cancell?ed|simulated|dry\s*run|unable|awaiting|will\s+be\s+sent|would\s+have)\b/i;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const RFC822_RE = /<[^\s<>@]+@[^\s<>@]+>/;
 

@@ -425,6 +425,9 @@ test('a text-only receipt that says it sent AND carries an id is proof', () => {
   assert.equal(proof.messageId, '49a3999c-0ce1-4ea6-ab68-afcd6dc2e794');
   // An RFC822 id in prose counts as the id too.
   assert.equal(textProof('Message sent. <CA+9fa@mail.example>').messageId, '<CA+9fa@mail.example>');
+  // "accepted for delivery" is a send, and must not be caught by the queue
+  // words added for the review finding above.
+  assert.equal(textProof('Message sent and accepted for delivery. {"id":"a-9"}').ok, true);
 });
 
 test('a text-only receipt is refused for the same reasons a structured one is', () => {
@@ -442,6 +445,12 @@ test('a text-only receipt is refused for the same reasons a structured one is', 
       'a send phrase next to a word that denies it'],
     ['Email sent successfully, but delivery failed. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}',
       'sent, then failed, in one breath'],
+    // A queue is not a send, however the provider spells it (review, cycle 1).
+    ['Message sent to queue. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}', 'sent TO QUEUE'],
+    ['Email sent successfully, enqueued for delivery. {"id":"e-1"}', 'enqueued'],
+    ['Sent successfully; queuing now. {"id":"q-2"}', 'queuing'],
+    ['Message sent, awaiting delivery. {"id":"a-1"}', 'awaiting delivery'],
+    ['Email sent successfully. It will be sent at 09:00. {"id":"w-1"}', 'it has not gone yet'],
     ['', 'nothing at all'],
   ]) {
     const proof = textProof(text);

@@ -329,6 +329,8 @@ test('a prose-only receipt that does not say it SENT leaves the PO alone', async
     'Draft saved. {"id":"d-1"}',
     'Email sent successfully!',
     'Email sent successfully! Scheduled for 2026-12-06. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}',
+    'Message sent to queue. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}',
+    'Email sent successfully, enqueued for delivery. {"id":"e-1"}',
   ]) {
     const mailbox = await startMailbox(() => ({ result: { content: [{ type: 'text', text }] } }));
     try {
