@@ -1,4 +1,4 @@
-// 20261205030000_ask_silo_actions_and_mcp_connections.sql on real PostgreSQL
+// 20261205031000_ask_silo_actions_and_mcp_connections.sql on real PostgreSQL
 // (PGlite), applied TWICE the way apply_all_post_merge.sql re-runs a file.
 //
 // This exists because of a defect that no source-level test could have caught
@@ -125,7 +125,7 @@ create function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p
   returns boolean language sql stable as $$ select p_user = '${UA}'::uuid and p_company = '${A}'::uuid $$;
 `);
 
-let sql = await readFile(new URL('../../supabase/migrations/20261205030000_ask_silo_actions_and_mcp_connections.sql', import.meta.url), 'utf8');
+let sql = await readFile(new URL('../../supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql', import.meta.url), 'utf8');
 const mutate = (from, to) => {
   assert.ok(sql.includes(from), `mutation ${MUT}: pattern not found`);
   sql = sql.split(from).join(to);

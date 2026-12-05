@@ -1,4 +1,4 @@
--- 20261205030000 -- Ask SILO can do things, as the client.
+-- 20261205031000 -- Ask SILO can do things, as the client.
 --
 -- Until now an action that reaches outside SILO was handed OUT: the MCP
 -- server lends a queued purchase-order email to whatever AI the person
@@ -77,7 +77,7 @@ as $$
 $$;
 
 comment on function public.silo_actions_enabled(uuid) is
-  'Is Ask SILO allowed to act outside SILO for this workspace? Reads entities.meta.ask_silo_actions (''on''/''true''/''enabled''); anything else, including unset, is FALSE. Off everywhere until a workspace is switched on by data -- never a company named in code. Asked by connection setup, by approval, and by the runner before any outside call. 20261205030000.';
+  'Is Ask SILO allowed to act outside SILO for this workspace? Reads entities.meta.ask_silo_actions (''on''/''true''/''enabled''); anything else, including unset, is FALSE. Off everywhere until a workspace is switched on by data -- never a company named in code. Asked by connection setup, by approval, and by the runner before any outside call. 20261205031000.';
 
 revoke all on function public.silo_actions_enabled(uuid) from public, anon, silo_revoked;
 grant execute on function public.silo_actions_enabled(uuid) to authenticated, service_role;
@@ -142,7 +142,7 @@ create table if not exists public.silo_mcp_connections (
 );
 
 comment on table public.silo_mcp_connections is
-  'A hosted MCP server this workspace connected, with the token its own sign-in produced and an explicit allowlist of the tools SILO may call on it. SILO acts as the client: the vendor sees the workspace''s credential, not SILO''s. auth_token is readable by the service role alone; the browser reads silo_mcp_connections_v. 20261205030000.';
+  'A hosted MCP server this workspace connected, with the token its own sign-in produced and an explicit allowlist of the tools SILO may call on it. SILO acts as the client: the vendor sees the workspace''s credential, not SILO''s. auth_token is readable by the service role alone; the browser reads silo_mcp_connections_v. 20261205031000.';
 comment on column public.silo_mcp_connections.tool_allowlist is
   'The only tool names SILO will call on this server. A server''s advertised list can change between calls, so the allowlist is stored here and checked at call time, never taken from the server''s own tools/list.';
 comment on column public.silo_mcp_connections.write_allowlist is
@@ -212,7 +212,7 @@ select c.id,
    and (c.owner_user_id is null or c.owner_user_id = auth.uid());
 
 comment on view public.silo_mcp_connections_v is
-  'silo_mcp_connections without the token: what the Integrations page lists. security_invoker, so the underlying table''s own RLS applies -- and the table grants nothing to the browser, so this view is the only read path. 20261205030000.';
+  'silo_mcp_connections without the token: what the Integrations page lists. security_invoker, so the underlying table''s own RLS applies -- and the table grants nothing to the browser, so this view is the only read path. 20261205031000.';
 
 -- security_invoker means the view needs a policy on the table to read
 -- through. Select is allowed for the company's own rows; the view's column
@@ -338,7 +338,7 @@ end;
 $$;
 
 comment on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean, boolean) is
-  'Create or update one connected MCP server. It belongs to the CALLER by default -- their own work account, usable by them alone; p_shared makes it the workspace''s, which only an admin may do. Nobody can edit a connection somebody else owns. The token is write-only: omitting it keeps the stored one, and nothing reads it back to a browser. 20261205030000.';
+  'Create or update one connected MCP server. It belongs to the CALLER by default -- their own work account, usable by them alone; p_shared makes it the workspace''s, which only an admin may do. Nobody can edit a connection somebody else owns. The token is write-only: omitting it keeps the stored one, and nothing reads it back to a browser. 20261205031000.';
 
 revoke all on function public.silo_mcp_connection_save(uuid, text, text, text[], text[], text, boolean, boolean)
   from public, anon, silo_revoked;
@@ -376,7 +376,7 @@ end;
 $$;
 
 comment on function public.silo_mcp_connection_remove(uuid) is
-  'Remove one connected MCP server, token and all: your own, or a shared one if you are an admin. Never somebody else''s. Returns false when there was nothing this caller could remove. 20261205030000.';
+  'Remove one connected MCP server, token and all: your own, or a shared one if you are an admin. Never somebody else''s. Returns false when there was nothing this caller could remove. 20261205031000.';
 
 revoke all on function public.silo_mcp_connection_remove(uuid) from public, anon, silo_revoked;
 grant execute on function public.silo_mcp_connection_remove(uuid) to authenticated;
@@ -437,7 +437,7 @@ create table if not exists public.silo_action_requests (
 );
 
 comment on table public.silo_action_requests is
-  'One action a person was asked to approve in Ask SILO: what will happen, written down before it happens, and who approved it. Nothing executes from a model turn alone -- status leaves ''proposed'' only when a person approves, and an unanswered proposal expires rather than queuing. 20261205030000.';
+  'One action a person was asked to approve in Ask SILO: what will happen, written down before it happens, and who approved it. Nothing executes from a model turn alone -- status leaves ''proposed'' only when a person approves, and an unanswered proposal expires rather than queuing. 20261205031000.';
 comment on column public.silo_action_requests.detail is
   'The structured proposal the card shows and the run reads back: for send_po_email the recipient, cc list, subject and body as a person approved them. The run never re-derives what to do from a model turn.';
 comment on column public.silo_action_requests.expires_at is
@@ -529,7 +529,7 @@ create table if not exists public.silo_action_runs (
 );
 
 comment on table public.silo_action_runs is
-  'One row per ATTEMPT at an approved action: which connection and tool, under which idempotency key, what came back, and when. A run that never confirms stays ''running'' and is an exception on the owning page -- SILO does not assume a send that timed out. 20261205030000.';
+  'One row per ATTEMPT at an approved action: which connection and tool, under which idempotency key, what came back, and when. A run that never confirms stays ''running'' and is an exception on the owning page -- SILO does not assume a send that timed out. 20261205031000.';
 comment on column public.silo_action_runs.idempotency_key is
   'The key the outside call carries. A retry reuses it so the far side collapses the second attempt onto the first; a new key would be a second email.';
 
@@ -578,7 +578,7 @@ create table if not exists public.silo_mcp_results (
 );
 
 comment on table public.silo_mcp_results is
-  'What a connected MCP server returned, kept with its source and an as_of so the next question is answered from SILO''s stored copy instead of re-fetched. A connected server is a source with a timestamp, never authoritative over SILO''s own reconciled data. 20261205030000.';
+  'What a connected MCP server returned, kept with its source and an as_of so the next question is answered from SILO''s stored copy instead of re-fetched. A connected server is a source with a timestamp, never authoritative over SILO''s own reconciled data. 20261205031000.';
 comment on column public.silo_mcp_results.as_of is
   'When the payload was true, as the server stated it. NULL means it did not say -- which is not the same as now, and must not be coalesced to it.';
 
@@ -674,7 +674,7 @@ end;
 $$;
 
 comment on function public.silo_action_approve(uuid, jsonb) is
-  'A person approves one open action in Ask SILO: records who and when, keeps any edit they made, refuses a stale or already-answered proposal, and is the only route from ''proposed'' towards running. Pressing twice returns the first approval. 20261205030000.';
+  'A person approves one open action in Ask SILO: records who and when, keeps any edit they made, refuses a stale or already-answered proposal, and is the only route from ''proposed'' towards running. Pressing twice returns the first approval. 20261205031000.';
 
 revoke all on function public.silo_action_approve(uuid, jsonb) from public, anon, silo_revoked;
 grant execute on function public.silo_action_approve(uuid, jsonb) to authenticated;
@@ -702,7 +702,7 @@ end;
 $$;
 
 comment on function public.silo_action_expire_stale() is
-  'Marks the active company''s unanswered, stale proposals expired. Staleness is a column, so this is tidying rather than the rule itself. 20261205030000.';
+  'Marks the active company''s unanswered, stale proposals expired. Staleness is a column, so this is tidying rather than the rule itself. 20261205031000.';
 
 revoke all on function public.silo_action_expire_stale() from public, anon, silo_revoked;
 grant execute on function public.silo_action_expire_stale() to authenticated;
@@ -830,7 +830,7 @@ end;
 $$;
 
 comment on function public.silo_action_po_email_claim(uuid, uuid, uuid, text) is
-  'First-party twin of silo_api_po_emails_to_send: claims ONE queued purchase-order email for SILO itself to send from the person''s own connected mailbox, under the idempotency key the send will carry. Same table, same authority (silo_api_may_set_po_status) and same single-use document token as the integration path; it leaves claimed_by_grant_id NULL and stamps ''ask_silo'', which is also what stops either path taking the other''s claim. Service role only -- the caller''s JWT is checked by the function that calls it. 20261205030000.';
+  'First-party twin of silo_api_po_emails_to_send: claims ONE queued purchase-order email for SILO itself to send from the person''s own connected mailbox, under the idempotency key the send will carry. Same table, same authority (silo_api_may_set_po_status) and same single-use document token as the integration path; it leaves claimed_by_grant_id NULL and stamps ''ask_silo'', which is also what stops either path taking the other''s claim. Service role only -- the caller''s JWT is checked by the function that calls it. 20261205031000.';
 
 revoke all on function public.silo_action_po_email_claim(uuid, uuid, uuid, text)
   from public, anon, authenticated, silo_revoked, silo_integration;
@@ -931,7 +931,7 @@ end;
 $$;
 
 comment on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text) is
-  'First-party twin of silo_api_mark_po_email_sent: records a purchase-order email SILO sent from the person''s own connected mailbox, with the message id as evidence, retires the document link and moves the PO to the workspace''s vendor-send step when that step allows it. Refuses an email a connected application is holding. Calling it again returns the first record. Service role only. 20261205030000.';
+  'First-party twin of silo_api_mark_po_email_sent: records a purchase-order email SILO sent from the person''s own connected mailbox, with the message id as evidence, retires the document link and moves the PO to the workspace''s vendor-send step when that step allows it. Refuses an email a connected application is holding. Calling it again returns the first record. Service role only. 20261205031000.';
 
 revoke all on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text)
   from public, anon, authenticated, silo_revoked, silo_integration;
@@ -992,7 +992,7 @@ end;
 $$;
 
 comment on function public.silo_action_run_start(uuid, uuid, uuid, text, text) is
-  'Opens THE attempt row for an approved action under its idempotency key, and says whether this caller is the one that opened it. acquired = false means another request holds the attempt: that caller must not call the far side, because one attempt is one send. Returns the existing attempt''s outcome so the loser can report it rather than repeat it. 20261205030000.';
+  'Opens THE attempt row for an approved action under its idempotency key, and says whether this caller is the one that opened it. acquired = false means another request holds the attempt: that caller must not call the far side, because one attempt is one send. Returns the existing attempt''s outcome so the loser can report it rather than repeat it. 20261205031000.';
 
 revoke all on function public.silo_action_run_start(uuid, uuid, uuid, text, text)
   from public, anon, authenticated, silo_revoked, silo_integration;
@@ -1058,7 +1058,7 @@ end;
 $$;
 
 comment on function public.silo_action_run_settle(uuid, text, text, text, jsonb, timestamptz) is
-  'Settles one attempt and its action: ''ok'' with the evidence a person can look up, anything else failed with the reason. The first settlement stands -- a late second one cannot rewrite what happened -- and a timeout settles as failed rather than being retried silently, because the far side may already have acted. 20261205030000.';
+  'Settles one attempt and its action: ''ok'' with the evidence a person can look up, anything else failed with the reason. The first settlement stands -- a late second one cannot rewrite what happened -- and a timeout settles as failed rather than being retried silently, because the far side may already have acted. 20261205031000.';
 
 revoke all on function public.silo_action_run_settle(uuid, text, text, text, jsonb, timestamptz)
   from public, anon, authenticated, silo_revoked, silo_integration;
@@ -1155,7 +1155,7 @@ end;
 $$;
 
 comment on function public.silo_action_settle_local(uuid, text, text, jsonb, text) is
-  'Records what happened to an action SILO carried out on the person''s own device (file_invoice_as_payment_request), by the person who approved it. It cannot settle an action that reaches outside SILO -- that claim may only come from the runner, which holds the evidence. 20261205030000.';
+  'Records what happened to an action SILO carried out on the person''s own device (file_invoice_as_payment_request), by the person who approved it. It cannot settle an action that reaches outside SILO -- that claim may only come from the runner, which holds the evidence. 20261205031000.';
 
 revoke all on function public.silo_action_settle_local(uuid, text, text, jsonb, text)
   from public, anon, silo_revoked;

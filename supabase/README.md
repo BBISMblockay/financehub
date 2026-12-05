@@ -5056,7 +5056,7 @@ that drifted, and a job switched off in cron. Tests:
 `scripts/tests/silo-cron-dispatch.test.mjs` (9 checks, 4 mutations), the latter
 including the guard that none of the nine workflows has a `schedule:` of its own.
 
-## 20261205030000_ask_silo_actions_and_mcp_connections.sql — Ask SILO can do things
+## 20261205031000_ask_silo_actions_and_mcp_connections.sql — Ask SILO can do things
 
 A person approves an action in the chat and SILO **performs** it, through a system the workspace
 connected itself, with the workspace's own credential. Nothing here knows a vendor: the tool names,

@@ -41,7 +41,7 @@ on:
       # answer, and recovering one across a reload.
       - 'v2/silo-chat.html'
       - 'scripts/tests/ask-silo-answer-delivery.test.mjs'
-      # Ask SILO can do things (20261205030000): the runner that performs an
+      # Ask SILO can do things (20261205031000): the runner that performs an
       # approved action through a connected MCP server, the page where an
       # admin adds one, and the pins that keep the shared draft rules
       # identical in both halves.
@@ -49,7 +49,7 @@ on:
       - 'v2/integrations.html'
       - 'scripts/tests/ask-silo-actions.test.mjs'
       - 'scripts/tests/ask-silo-actions-database.test.mjs'
-      - 'supabase/migrations/20261205030000_ask_silo_actions_and_mcp_connections.sql'
+      - 'supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql'
       # silo-chat ships a copy of this file (report-params-lib.mjs); the copy
       # check must run when the original changes.
       - 'v3/js/report-params.js'

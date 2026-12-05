@@ -12796,7 +12796,7 @@ select 'Database-scheduled jobs' as check_name,
  $dyn$, false, true, '')))[1]::text, 'ok')
  end as status;
 
--- Ask SILO can do things (20261205030000). A person approves an action in the
+-- Ask SILO can do things (20261205031000). A person approves an action in the
 -- chat and SILO performs it through a system the workspace connected itself.
 -- The risks this check exists for: the connection's token readable by the
 -- browser (it is the customer's own credential for their mailbox), a write
@@ -12806,19 +12806,19 @@ select 'Database-scheduled jobs' as check_name,
 select 'Ask SILO actions' as check_name,
   case
     when to_regclass('public.silo_mcp_connections') is null
-      then 'MISSING — run 20261205030000_ask_silo_actions_and_mcp_connections.sql'
+      then 'MISSING — run 20261205031000_ask_silo_actions_and_mcp_connections.sql'
     when to_regclass('public.silo_action_requests') is null
-      then 'MISSING — run 20261205030000 (silo_action_requests)'
+      then 'MISSING — run 20261205031000 (silo_action_requests)'
     when to_regclass('public.silo_action_runs') is null
-      then 'MISSING — run 20261205030000 (silo_action_runs)'
+      then 'MISSING — run 20261205031000 (silo_action_runs)'
     when to_regclass('public.silo_mcp_results') is null
-      then 'MISSING — run 20261205030000 (silo_mcp_results)'
+      then 'MISSING — run 20261205031000 (silo_mcp_results)'
     when has_table_privilege('authenticated', 'public.silo_mcp_connections', 'select')
       then 'CRITICAL: the browser can read silo_mcp_connections, whose auth_token is the customer''s own credential — read it through silo_mcp_connections_v'
     when has_table_privilege('anon', 'public.silo_mcp_connections', 'select')
       then 'CRITICAL: anon can read silo_mcp_connections and its stored tokens'
     when to_regclass('public.silo_mcp_connections_v') is null
-      then 'MISSING — run 20261205030000 (silo_mcp_connections_v)'
+      then 'MISSING — run 20261205031000 (silo_mcp_connections_v)'
     when (select count(*) from pg_class c
            where c.oid = 'public.silo_mcp_connections_v'::regclass
              and 'security_invoker=true' = any(c.reloptions)) = 0

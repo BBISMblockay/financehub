@@ -132,7 +132,7 @@ const INJECTED = {
   'shopify-install-claim': 'handler.mjs',
   'card-categorize': 'prepare.ts',
   'windsor-broker': 'handler.mjs',
-  // Ask SILO's action runner (20261205030000): service-role reads of the
+  // Ask SILO's action runner (20261205031000): service-role reads of the
   // connection token and the attempt row, after the caller is verified.
   'silo-action-run': 'handler.mjs',
 };

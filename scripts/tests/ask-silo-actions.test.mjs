@@ -1,4 +1,4 @@
-// Ask SILO can do things (20261205030000): the pins that do not belong to the
+// Ask SILO can do things (20261205031000): the pins that do not belong to the
 // runner's own behaviour tests.
 //
 // Three kinds of thing are checked here. The shared library that Ask SILO and
@@ -17,7 +17,7 @@ import fs from 'node:fs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 const LIB = 'connections-lib.mjs';
-const MIGRATION = 'supabase/migrations/20261205030000_ask_silo_actions_and_mcp_connections.sql';
+const MIGRATION = 'supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql';
 const sql = read(MIGRATION);
 
 await test('the shared draft rules are vendored byte for byte', () => {
@@ -43,14 +43,14 @@ await test('both halves actually read the shared rules, so the pin means somethi
 await test('the migration is registered where a database is rebuilt from', () => {
   assert.match(
     read('supabase/apply_all_post_merge.sql'),
-    /\\i migrations\/20261205030000_ask_silo_actions_and_mcp_connections\.sql/,
+    /\\i migrations\/20261205031000_ask_silo_actions_and_mcp_connections\.sql/,
     'add the migration to apply_all_post_merge.sql, before the 20260922170000 include',
   );
   const apply = read('supabase/apply_all_post_merge.sql').trimEnd().split('\n');
   assert.match(apply[apply.length - 1], /20260922170000/, '20260922170000 must stay the last include');
   assert.match(read('supabase/verify_v2_schema.sql'), /'Ask SILO actions' as check_name/,
     'add an Ask SILO actions check to verify_v2_schema.sql');
-  assert.match(read('supabase/README.md'), /20261205030000_ask_silo_actions_and_mcp_connections\.sql/,
+  assert.match(read('supabase/README.md'), /20261205031000_ask_silo_actions_and_mcp_connections\.sql/,
     'document the migration in supabase/README.md');
   assert.match(read('docs/ops/CHANGELOG.md'), /Approve in the chat and SILO performs it/,
     'add the changelog row');

@@ -45,7 +45,7 @@ const HANDLERS = {
   'shopify-install-claim': 'handler.mjs',
   'card-categorize': 'prepare.ts',
   'windsor-broker': 'handler.mjs',
-  // Ask SILO's action runner (20261205030000): it reads a connected server's
+  // Ask SILO's action runner (20261205031000): it reads a connected server's
   // token with the service role, so both gates run before that read.
   'silo-action-run': 'handler.mjs',
 };
