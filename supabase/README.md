@@ -5176,6 +5176,72 @@ grants, its gate, the column grant, and that the sender view exists, is
 section M of `scripts/tests/ask-silo-actions-database.test.mjs`, whose
 `nosendergrant` and `anysender` mutations must fail the suite.
 
+## 20261205090000 — the directory, curated for a brand, and a vendor may be LISTED without being connectable
+
+Two things the first live hour showed, one of which made half the directory
+refuse SILO outright.
+
+**The client document was never published, so every CIMD vendor refused.** A
+client's HTTPS URL *is* its `client_id`, and the document sat at the repo root.
+The static site's build copies `*.html`, `*.txt` and `config.json` from the
+root by name, plus whole directories — so the file was never copied,
+`https://get-silo.com/mcp-client.json` answered 404, and the 17 vendors on that
+route fetched SILO's identity and found nothing while the 13 on dynamic
+registration worked perfectly. That is exactly the split Blake saw. The
+document now lives at `assets/mcp-client.json`, in a directory the build copies
+whole, and `mcp-oauth.test.mjs` asserts that its published path's top directory
+is one the build actually publishes. Reading the file was never the gap;
+reading the BUILD was. **Nothing is registered anywhere, so changing the path
+costs nothing** — that is the whole point of a client identity document.
+
+**A third sign-in route: `not_available`.** Blake: *"our directory doesn't seem
+very dtc friendly yet. How do we curate a bit more and allow more tools"*, then
+*"Or not allow but list"*. A vendor a DTC brand expects to see — Recharge,
+Attentive, Smile, Yotpo, Rebuy, ShipBob, Loop Returns, Stripe — is now listed
+with no sign-in: the tile is there, says `No sign-in yet`, carries no slug to
+press, and is disabled. Listing one is not a promise and not a roadmap; it
+answers "is my stack here?" truthfully, which an absent tile does not.
+
+What makes that safe is a CHECK **both ways round**:
+`(sign_in_route = 'not_available') = (server_url is null)`. The sign-in reads a
+server's address from the catalog, so a marketing URL parked in that column
+would be a host SILO would actually go and talk to; and a connectable row with
+a null address would hand null to discovery. Neither half alone closes it. The
+start function refuses such a slug as well, because a slug arrives in a request
+body and a page is not a boundary.
+
+**The groups, re-ordered.** Marketing and messaging, shipping and returns,
+subscriptions and loyalty, customers and support, money and books, work and
+files, site and data, then **developer tools last** — last rather than gone,
+because a brand's developer may well want them and nobody looking for
+Postscript should scroll past Vercel to find it.
+
+**Seven vendors added**, each after reading its own metadata from the
+container through the same `discover()` the sign-in uses: Postscript, Omnisend,
+ShipStation (client document *and* DCR, the only new one on that route),
+Shippo, AfterShip (Keycloak, no `none` auth method, so registration must return
+a secret — SILO stores it), Skio and Richpanel. **Redo** signs in too, but SILO
+syncs Redo natively, so it carries `native_provider = 'redo'`: actions only,
+never a tile.
+
+**Typeform was retired for having no server at all.** `mcp.typeform.com`
+answers 302 to their marketing site for every path, metadata documents
+included — wildcard DNS, and it reached the seed on a 200 that was a redirect.
+`active = false` rather than deleted, so the row stays as the record that it
+was checked. Shippo's documented host does not resolve either;
+`mcp.shippo.com` is the live one.
+
+**Deliberately not added: Triple Whale and Northbeam.** Blake: *"Don't
+highlight triple whale as we have silo attribution"*. Both are attribution
+tools, and a tile for either offers a second, unreconciled source of a number
+SILO's own reconciled data already reports — the one thing the native-first
+rule exists to prevent.
+
+Verified by the `MCP directory` block in `verify_v2_schema.sql` (the CHECK
+exists, the route value is allowed, and no listed-only row carries an address)
+and by sections J and K of `scripts/tests/mcp-directory-database.test.mjs`,
+whose `soonurl` mutation must fail the suite.
+
 ## 20261205073000_mcp_directory_click_to_connect.sql — pick a server, sign in, no key to paste
 
 Blake: *"clients don't want to paste url keys. They want click resend in
@@ -5232,8 +5298,8 @@ a sign-in goes to never comes from the request body.
 **The registration ladder, in the spec's own order** (MCP authorization,
 revision 2026-07-28): pre-registered → **CIMD** → **DCR** → the customer's own
 client id → paste a token. CIMD is the point of this work: a client's HTTPS URL
-*is* its `client_id`, so `mcp-client.json` at the repo root — published at
-`https://get-silo.com/mcp-client.json`, a permanent file with the same standing
+*is* its `client_id`, so `assets/mcp-client.json` — published at
+`https://get-silo.com/assets/mcp-client.json`, a permanent file with the same standing
 as the root `tiktok*.txt` — makes SILO a registered-nowhere client at every
 modern server. There is **no same-origin rule on `redirect_uris`**, which is why
 that document can name the Supabase callback. DCR (RFC 7591) is deprecated as of

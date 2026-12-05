@@ -13018,6 +13018,21 @@ select 'MCP directory' as check_name,
            where conrelid = 'public.silo_mcp_oauth_states'::regclass
              and conname = 'silo_mcp_oauth_states_return_page') = 0
       then 'BROKEN — a sign-in could name any page to return to'
+    -- A vendor LISTED with no hosted server yet carries no server address, and
+    -- a connectable one must carry one. The sign-in reads the address from the
+    -- catalog, so without this CHECK a listed-only row could hold a URL SILO
+    -- would go and talk to. 20261205090000.
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.silo_mcp_catalog'::regclass
+             and conname = 'silo_mcp_catalog_url_present') = 0
+      then 'MISSING — run 20261205090000_mcp_directory_dtc_curation.sql (silo_mcp_catalog_url_present)'
+    when (select count(*) from public.silo_mcp_catalog
+           where sign_in_route = 'not_available' and server_url is not null) > 0
+      then 'BROKEN — a vendor listed without a sign-in is carrying a server address'
+    when position('not_available' in (select pg_get_constraintdef(oid) from pg_constraint
+           where conrelid = 'public.silo_mcp_catalog'::regclass
+             and conname = 'silo_mcp_catalog_route_check')) = 0
+      then 'MISSING — run 20261205090000 (the not_available sign-in route)'
     else 'ok'
   end as status;
 

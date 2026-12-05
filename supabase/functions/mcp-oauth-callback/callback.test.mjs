@@ -25,7 +25,7 @@ const STATE = {
   server_url: 'https://mcp.example.com/mcp',
   issuer: 'https://auth.example.com',
   token_endpoint: 'https://auth.example.com/token',
-  client_id: 'https://get-silo.com/mcp-client.json',
+  client_id: 'https://get-silo.com/assets/mcp-client.json',
   client_secret: null,
   scope: null,
   code_verifier: 'v',

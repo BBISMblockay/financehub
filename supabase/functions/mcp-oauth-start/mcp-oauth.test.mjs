@@ -263,6 +263,55 @@ test('a slug SILO does not list is refused rather than fetched', async () => {
   );
 });
 
+test('a vendor listed with no server is refused here, not just on the page', async () => {
+  // The directory lists vendors a DTC brand expects to see that have no hosted
+  // server yet, so the answer to "is my stack here?" is true rather than
+  // silent (Blake, 2026-12-05: "Or not allow but list"). The tile is disabled,
+  // but a slug arrives in a request body, so the page is not the boundary --
+  // and the row's server address is null by a database CHECK, which is what
+  // would otherwise be handed to discovery.
+  const listedOnly = { ...CATALOG_ROW, slug: 'recharge', name: 'Recharge', server_url: null, sign_in_route: 'not_available' };
+  const fetchImpl = fakeFetch(DISCOVERY);
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: listedOnly }),
+      admin: fakeCaller(),
+      fetchImpl,
+      slug: 'recharge',
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.code, 'not_available');
+      assert.equal(error.status, 409);
+      assert.match(error.message, /no server to sign in to yet/);
+      return true;
+    },
+  );
+  // And nothing was asked of anybody: a null address must not reach the
+  // network at all.
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('a listed-only catalog row cannot blank the address of a connection being re-signed-in', async () => {
+  // The reconnect path re-reads the server address from the catalog, so a
+  // vendor that moves theirs is followed. A row whose address is null must not
+  // overwrite the address the connection already holds.
+  const plan = await planSignIn({
+    caller: fakeCaller({
+      catalog: { ...CATALOG_ROW, server_url: null, sign_in_route: 'not_available' },
+      connection: {
+        id: 'conn-1', company_entity_id: 'co-1', label: 'Example', server_url: SERVER,
+        catalog_slug: 'example', owner_user_id: 'user-1', is_shared: false, auth_kind: 'oauth',
+      },
+    }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.serverUrl, SERVER);
+});
+
 test('a vendor SILO already syncs connects for actions only', async () => {
   const plan = await planSignIn({
     caller: fakeCaller({ catalog: { ...CATALOG_ROW, slug: 'shopify', native_provider: 'shopify' } }),
@@ -721,9 +770,9 @@ test('the published client document names itself, and the one redirect SILO uses
   const { fileURLToPath } = await import('node:url');
   const { dirname, join } = await import('node:path');
   const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
-  const doc = JSON.parse(readFileSync(join(root, 'mcp-client.json'), 'utf8'));
+  const doc = JSON.parse(readFileSync(join(root, 'assets', 'mcp-client.json'), 'utf8'));
   assert.equal(doc.client_id, CLIENT_DOCUMENT_URL);
-  assert.equal(doc.client_id, 'https://get-silo.com/mcp-client.json');
+  assert.equal(doc.client_id, 'https://get-silo.com/assets/mcp-client.json');
   assert.deepEqual(doc.redirect_uris, ['https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback']);
   assert.equal(doc.token_endpoint_auth_method, 'none');
   assert.ok(doc.grant_types.includes('refresh_token'), 'without this a sign-in cannot be renewed');
@@ -731,6 +780,27 @@ test('the published client document names itself, and the one redirect SILO uses
   // guaranteed to publish one, and an unreachable document is a client id
   // every vendor refuses.
   assert.ok(!doc.client_id.includes('/.'), 'the document must not sit under a dot-directory');
+
+  // AND IT MUST BE SOMEWHERE THE SITE ACTUALLY PUBLISHES. This is the defect
+  // that reached production on the first day: the document sat at the repo
+  // root, where it reads as published, and the static site's build copies
+  // `*.html`, `*.txt` and `config.json` from the root plus whole directories
+  // -- so it was never copied, the URL 404'd, and every CIMD vendor refused
+  // SILO's sign-in while the DCR ones carried on working. Found by Blake
+  // pressing the tiles, 2026-12-05.
+  //
+  // The published directories, from the service's build command. A document
+  // outside them is unreachable however correct its contents are.
+  const PUBLISHED_DIRS = ['pages', 'v2', 'v3', 'legal', 'oauth', 'assets'];
+  const path = new URL(doc.client_id).pathname.replace(/^\//, '');
+  assert.ok(path.includes('/'), 'a root file is only published when the build names it one by one');
+  const top = path.split('/')[0];
+  assert.ok(
+    PUBLISHED_DIRS.includes(top),
+    `the client document is served from ${top}/, which the site build does not copy`,
+  );
+  // And the file is where that URL says it is, so the two cannot drift.
+  assert.equal(readFileSync(join(root, path), 'utf8'), readFileSync(join(root, 'assets', 'mcp-client.json'), 'utf8'));
 });
 
 

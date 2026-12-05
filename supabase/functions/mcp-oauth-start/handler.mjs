@@ -220,11 +220,23 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
       const entry = await catalogEntry(caller, catalogSlug);
       // The catalog is where a server's address lives, so a vendor that moves
       // theirs is followed on the next sign-in rather than stranding everyone.
-      if (entry) serverUrl = entry.server_url;
+      if (entry?.server_url) serverUrl = entry.server_url;
     }
   } else if (slug) {
     const entry = await catalogEntry(caller, slug);
     if (!entry) throw new Refusal('SILO does not list that server.', 404, 'unknown_slug');
+    // A row LISTED without a server to sign in to. The directory shows these
+    // so a brand can see its own stack is known, and the tile cannot be
+    // pressed -- but the page is not the boundary, and a slug arrives in a
+    // request body, so the refusal lives here too. Its server_url is null by
+    // a database CHECK, which is what would otherwise reach discovery.
+    if (entry.sign_in_route === 'not_available' || !entry.server_url) {
+      throw new Refusal(
+        `${entry.name} has no server to sign in to yet. SILO lists it so you can see it is known, and it will connect the day they publish one.`,
+        409,
+        'not_available',
+      );
+    }
     label = entry.name;
     serverUrl = entry.server_url;
     catalogSlug = entry.slug;
