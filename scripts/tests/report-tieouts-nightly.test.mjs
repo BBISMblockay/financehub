@@ -204,7 +204,14 @@ await test('an empty catalog stops the run instead of certifying nothing', async
 
 await test('the workflow runs the script nightly with the Management API token, read-only', () => {
   const wf = readFileSync(new URL('../../.github/workflows/report-tieouts-nightly.yml', import.meta.url), 'utf8');
-  assert.match(wf, /schedule:\s*\n\s*- cron: "\d+ \d+ \* \* \*"/);
+  // Nightly, but on the database's clock since 20261205130000: 13:17 UTC is
+  // now one line in the migration, and a `schedule:` here would be a second
+  // clock. This is the job the measurement embarrassed most -- GitHub ran it a
+  // median eight hours from the hour it asked for.
+  const sched = readFileSync(
+    new URL('../../supabase/migrations/20261205130000_silo_cron_ten_daily.sql', import.meta.url), 'utf8');
+  assert.match(sched, /'silo_report_tieouts',\n  '[^']*',\n  '17 13 \* \* \*'/);
+  assert.equal(/^\s*- cron:/m.test(wf), false, 'no second clock in the workflow');
   assert.match(wf, /workflow_dispatch/);
   assert.match(wf, /SUPABASE_ACCESS_TOKEN: \$\{\{ secrets\.SUPABASE_ACCESS_TOKEN \}\}/);
   assert.match(wf, /run: node scripts\/report-tieouts-nightly\.mjs/);

@@ -16,8 +16,6 @@ name: Affiliate nightly Find
 # running scan per company), so a second run costs nothing, while a dropped
 # run would skip a night.
 on:
-  schedule:
-    - cron: '15 13 * * *'
   workflow_dispatch:
 permissions:
   contents: read

@@ -29,14 +29,6 @@ on:
       end_date:
         description: Backfill end YYYY-MM-DD (default yesterday)
         required: false
-  schedule:
-    # 10:45 UTC, after the ad platforms sync (10:30). Pacific yesterday is
-    # complete by then.
-    - cron: "45 10 * * *"
-    # 16:45 UTC catch-up: GitHub drops scheduled runs silently (see
-    # ad-platforms-sync.yml). The sync is an idempotent overwrite of a
-    # trailing window, so a second run after a successful first is cheap.
-    - cron: "45 16 * * *"
 
 jobs:
   redo-marketing-sync:

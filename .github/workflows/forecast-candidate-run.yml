@@ -30,8 +30,6 @@ name: Demand candidate forecast run
 # and is never recomputed.
 
 on:
-  schedule:
-    - cron: '0 13 3 * *'
   workflow_dispatch:
     inputs:
       company_id:

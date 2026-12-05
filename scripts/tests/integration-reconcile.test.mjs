@@ -496,7 +496,13 @@ test('the scheduled run is report-only until somebody changes the default', () =
   assert.match(WORKFLOW, /RECONCILE_AUTO_START: \$\{\{ github\.event\.inputs\.auto_start \|\| 'false' \}\}/,
     'day one must start nothing on its own');
   assert.match(WORKFLOW, /node scripts\/reconcile-integrations\.mjs/);
-  assert.match(WORKFLOW, /cron: "0 15 \* \* \*"/);
+  // 15:00 UTC, as before -- but the clock is the DATABASE's since
+  // 20261205130000, and the workflow must carry no schedule of its own or the
+  // job has two clocks.
+  const sched = fs.readFileSync(
+    new URL('../../supabase/migrations/20261205130000_silo_cron_ten_daily.sql', import.meta.url), 'utf8');
+  assert.match(sched, /'silo_reconcile_integrations',\n  '[^']*',\n  '0 15 \* \* \*'/);
+  assert.equal(/^\s*- cron:/m.test(WORKFLOW), false, 'no second clock in the workflow');
 });
 
 // ── The row SILO shows (20261103220000) ────────────────────────────────────

@@ -23,7 +23,10 @@
 //      per job per day, and counts a job that correctly found nothing to do
 //      as alive rather than silent
 //   F  a job that has never run once is caught, not only one that stopped
-//   G  the run log is pruned
+//   G  the run log keeps whatever the widest overdue window needs, and
+//      prunes past that; a monthly job silent for 31 days is neither late nor
+//      missing the run row that proves it; and with no long window active the
+//      retention falls back to the 30 days it always was
 //   H  every function this adds is revoked from the browser roles
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -33,6 +36,7 @@
 //   SILO_CRON_DB_MUTATION=skippedisdead   'skipped' stops counting as alive
 //   SILO_CRON_DB_MUTATION=nonever         a job that never ran is not caught
 //   SILO_CRON_DB_MUTATION=noprune         the run log grows forever
+//   SILO_CRON_DB_MUTATION=flatprune        a fixed prune deletes the row a long window needs
 //   SILO_CRON_DB_MUTATION=selfblind       the watchdog stops recording its own run
 //   SILO_CRON_DB_MUTATION=selfjudge       the watchdog judges its own lateness again
 //   SILO_CRON_DB_MUTATION=opengate        the functions keep their default grants
@@ -70,8 +74,21 @@ const MUTATIONS = {
   ],
   noprune: [
     `  delete from public.silo_cron_runs
-   where started_at < now() - interval '30 days';`,
+   where started_at < now() - coalesce(v_keep, interval '30 days');`,
     '',
+  ],
+  // The prune window must be DERIVED from the widest active overdue window. A
+  // flat 30 days deletes the row a 32-day window needs, and the monthly job is
+  // then reported as stopped on the one day of the month it is correct.
+  flatprune: [
+    `  select greatest(
+           interval '30 days',
+           coalesce(make_interval(mins => max(j.overdue_minutes)), interval '0') + interval '7 days'
+         )
+    into v_keep
+    from public.silo_cron_jobs j
+   where j.is_active;`,
+    "  v_keep := interval '30 days';",
   ],
   selfblind: [
     "  v_self := public.silo_cron_run_start('silo_cron_watchdog');",
@@ -90,21 +107,28 @@ assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
 let foundations = await readFile('supabase/migrations/20261205020000_silo_cron_foundations.sql', 'utf8');
 const jobsSql = await readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8');
+// Phase 2's nine nightly jobs (20261205130000). Applied here so the manifest
+// this suite judges is the whole of it, and so a cadence typo in that file
+// fails a test rather than production.
+const tenDailySql = await readFile('supabase/migrations/20261205130000_silo_cron_ten_daily.sql', 'utf8');
 const watchdogSqlFirst = await readFile('supabase/migrations/20261205030000_cron_watchdog_records_itself.sql', 'utf8');
-// 030000 was applied to production by hand before this PR merged, so the merge
-// skips it; 040000 is what actually reaches production, and it is the LAST
-// definition of the function. Both are applied here, in order, exactly as a
-// fresh database would see them.
-let watchdogSql = await readFile('supabase/migrations/20261205040000_cron_watchdog_stops_judging_itself.sql', 'utf8');
+const watchdogSqlSecond = await readFile('supabase/migrations/20261205040000_cron_watchdog_stops_judging_itself.sql', 'utf8');
+// Three `create or replace`s of the same function, applied in order exactly as
+// a fresh database sees them. 030000 was applied to production by hand before
+// its PR merged, so the merge skipped it; 040000 is what reached production;
+// 140000 is the LAST definition, so it is the one a mutation has to bite -- a
+// mutation aimed at an earlier file would be silently overwritten by a later
+// one, and the guard it is meant to test would go untested.
+let watchdogSql = await readFile('supabase/migrations/20261205140000_silo_cron_prune_keeps_the_longest_window.sql', 'utf8');
 
-// The watchdog's body lives in the later migration now, so a mutation aimed at
-// it must bite THERE. Each pattern is still checked against exactly one file.
-const WATCHDOG_MUTATIONS = new Set(['skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge']);
+const WATCHDOG_MUTATIONS = new Set([
+  'skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge', 'flatprune',
+]);
 for (const [name, [from]] of Object.entries(MUTATIONS)) {
   if (WATCHDOG_MUTATIONS.has(name)) {
     assert.ok(
       watchdogSql.includes(from),
-      `mutation ${name} no longer matches 20261205040000: fix its pattern, or the guard it tests is untested`,
+      `mutation ${name} no longer matches 20261205140000, the LAST definition of the watchdog: fix its pattern, or the guard it tests is untested`,
     );
     continue;
   }
@@ -223,7 +247,9 @@ await db.exec(`
 for (let pass = 0; pass < 2; pass += 1) {
   await db.exec(foundations);
   await db.exec(jobsSql);
+  await db.exec(tenDailySql);
   await db.exec(watchdogSqlFirst);
+  await db.exec(watchdogSqlSecond);
   await db.exec(watchdogSql);
 }
 
@@ -249,9 +275,14 @@ const test = async (name, fn) => { await fn(); n += 1; console.log(`ok ${n} - ${
 await test('a job is defined once in both places, however often the migration re-runs', async () => {
   const jobs = await all('select job_key, schedule, overdue_minutes from public.silo_cron_jobs order by job_key');
   const cron = await all('select jobname, schedule from cron.job order by jobname');
-  // The nine moved jobs plus the watchdog itself.
-  assert.equal(jobs.length, 10);
-  assert.equal(cron.length, 10);
+  // Nine jobs from phase 1, nine from phase 2, plus the watchdog itself.
+  // deployment-drift-check deliberately stayed on GitHub's clock: it is the one
+  // production run of verify_v2_schema.sql, which is what witnesses the
+  // watchdog's silence from outside pg_cron.
+  assert.equal(jobs.length, 19);
+  assert.equal(cron.length, 19);
+  assert.ok(!jobs.some((j) => j.job_key === 'silo_deployment_drift'),
+    'the witness must not be scheduled by the thing it witnesses');
 
   const byName = Object.fromEntries(cron.map((r) => [r.jobname, r.schedule]));
   for (const j of jobs) {
@@ -261,6 +292,26 @@ await test('a job is defined once in both places, however often the migration re
   // The one that pays money is there, on the cadence the function's own
   // Friday logic expects.
   assert.equal(byName.silo_affiliate_autopay, '35 1,7,13,19 * * *');
+  // Phase 2 kept every cadence it found. These are the ones where getting it
+  // wrong is invisible until a number is late or a job runs twice: two slots a
+  // day stay two slots, and the monthly forecast run stays monthly with an
+  // overdue window wide enough that 29 days of correct silence bells nobody.
+  assert.equal(byName.silo_klaviyo_sync, '0 11,17 * * *');
+  assert.equal(byName.silo_redo_marketing_sync, '45 10,16 * * *');
+  assert.equal(byName.silo_forecast_candidate_run, '0 13 3 * *');
+  assert.equal(byName.silo_report_tieouts, '17 13 * * *');
+  const monthly = jobs.find((j) => j.job_key === 'silo_forecast_candidate_run');
+  assert.ok(monthly.overdue_minutes > 31 * 24 * 60,
+    'a monthly job needs more than a month of patience, or it cries wolf every month');
+  // A two-slot job's window must clear its WIDEST gap. 11:00 and 17:00 are six
+  // hours apart one way and eighteen the other, so anything under 18h bells
+  // every platform admin each morning about a job that ran correctly the
+  // evening before.
+  for (const key of ['silo_klaviyo_sync', 'silo_redo_marketing_sync']) {
+    const j = jobs.find((x) => x.job_key === key);
+    assert.ok(j.overdue_minutes > 18 * 60,
+      `${key} has an 18-hour overnight gap; its window must clear it`);
+  }
 });
 
 // ── B ───────────────────────────────────────────────────────────────────────
@@ -380,21 +431,61 @@ await test('a job that has never run once is caught, not only one that stopped',
 });
 
 // ── G ───────────────────────────────────────────────────────────────────────
-await test('the run log is pruned', async () => {
+await test('the run log keeps whatever the widest window needs, and prunes past that', async () => {
   await db.exec(`
     delete from public.silo_cron_runs;
     update public.silo_cron_jobs set created_at = now();
     insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
+    values ('silo_affiliate_autopay', now() - interval '50 days', now() - interval '50 days', 'ok'),
+           ('silo_affiliate_autopay', now() - interval '31 days', now() - interval '31 days', 'ok'),
+           ('silo_affiliate_autopay', now() - interval '2 days', now() - interval '2 days', 'ok');
+  `);
+  const res = (await one('select public.silo_cron_watchdog() as r')).r;
+  const left = await all("select job_key, round(extract(epoch from age(now(), started_at)) / 86400) as days from public.silo_cron_runs order by started_at");
+
+  // The widest ACTIVE window is the monthly forecast run's 32 days, so the log
+  // keeps 39. The 31-day row therefore SURVIVES -- it is the row a 32-day
+  // window has to be able to read, and a flat 30-day prune deleted it, which
+  // made the monthly job look stopped on the one day of the month it was right.
+  assert.deepEqual(left.map((r) => Number(r.days)), [31, 2, 0]);
+  assert.deepEqual(left.map((r) => r.job_key),
+    ['silo_affiliate_autopay', 'silo_affiliate_autopay', 'silo_cron_watchdog']);
+  // 50 days is past even that, and goes.
+  assert.ok(!left.some((r) => Number(r.days) > 40));
+  assert.equal(Number(res.kept_days), 39);
+});
+
+// ── G1: and the monthly job is not reported after a correct 31-day silence ──
+await test('a monthly job silent for 31 days is not late, and its run row is still there to prove it', async () => {
+  await db.exec(`
+    delete from public.silo_notifications;
+    delete from public.silo_cron_runs;
+    update public.silo_cron_jobs set created_at = now();
+    insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
+    values ('silo_forecast_candidate_run', now() - interval '31 days', now() - interval '31 days', 'ok');
+  `);
+  const res = (await one('select public.silo_cron_watchdog() as r')).r;
+  assert.deepEqual(res.late.map((x) => x.job_key), [],
+    '3 January to 3 February is a monthly job doing exactly as asked');
+  assert.equal(res.notified, 0);
+  const kept = await one("select count(*)::int as c from public.silo_cron_runs where job_key = 'silo_forecast_candidate_run'");
+  assert.equal(kept.c, 1, 'the row the window needs must survive its own prune');
+});
+
+// ── G1b: retention falls back to 30 days when nothing needs more ────────────
+await test('with no long window active, the log keeps the 30 days it always did', async () => {
+  await db.exec(`
+    delete from public.silo_cron_runs;
+    update public.silo_cron_jobs set is_active = false where overdue_minutes > 24 * 60;
+    insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
     values ('silo_affiliate_autopay', now() - interval '31 days', now() - interval '31 days', 'ok'),
            ('silo_affiliate_autopay', now() - interval '2 days', now() - interval '2 days', 'ok');
   `);
-  await db.query('select public.silo_cron_watchdog()');
-  // The 31-day row goes; the 2-day row stays. The watchdog's own run is the
-  // third row here -- it records itself now, which is what keeps it from
-  // belling everyone about its own silence.
-  const left = await all("select job_key, age(now(), started_at) > interval '30 days' as old from public.silo_cron_runs order by started_at");
-  assert.deepEqual(left.map((r) => r.old), [false, false]);
+  const res = (await one('select public.silo_cron_watchdog() as r')).r;
+  assert.equal(Number(res.kept_days), 30, 'never shorter than it was before');
+  const left = await all('select job_key from public.silo_cron_runs order by started_at');
   assert.deepEqual(left.map((r) => r.job_key), ['silo_affiliate_autopay', 'silo_cron_watchdog']);
+  await db.exec('update public.silo_cron_jobs set is_active = true;');
 });
 
 // ── G2: the monitor that cried wolf about itself ────────────────────────────

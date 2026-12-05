@@ -12801,6 +12801,13 @@ select 'Database-scheduled jobs' as check_name,
  -- that line goes, the cry-wolf bug is back on the next run.
  when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%job_key <> ''silo_cron_watchdog''%'
    then 'BROKEN: silo_cron_watchdog judges itself; it will bell every platform admin about its own silence'
+ -- ...and its prune keeps whatever the WIDEST active overdue window needs
+ -- (20261205140000). A flat retention shorter than a window deletes the very
+ -- row that window has to read: the monthly forecast run would be reported as
+ -- stopped on the one day a month it is right, and only then, which is the
+ -- hardest kind of false alarm to catch.
+ when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%max(j.overdue_minutes)%'
+   then 'BROKEN: silo_cron_watchdog prunes its log on a fixed window; a job whose overdue window is longer will be reported as stopped'
  else coalesce((xpath('/row/s/text()', query_to_xml($dyn$
    select coalesce(
      (select 'CRITICAL: a job in the manifest has no cron entry: ' || string_agg(j.job_key, ', ')

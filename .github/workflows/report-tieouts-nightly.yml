@@ -17,8 +17,6 @@ name: Report tie-outs
 # check at 12:00 (the Management API is rate-limited).
 
 on:
-  schedule:
-    - cron: "17 13 * * *"
   workflow_dispatch:
     inputs:
       project_ref:

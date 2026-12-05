@@ -32,6 +32,22 @@ export const JOBS = Object.freeze({
   card_coding_prepare: 'card-coding-prepare.yml',
   quickbooks_ledger_mirror: 'quickbooks-ledger-mirror.yml',
   billing_usage_post: 'billing-usage-post.yml',
+  // Phase 2 (20261205130000): the nine nightly jobs. Three workflows are
+  // deliberately absent. `shopify-sync` and `ad-platforms-sync` were measured,
+  // they arrive on time, and a dropped run of either loses data nothing can
+  // recover. `deployment-drift-check` is the one production run of
+  // verify_v2_schema.sql, which is what reports the watchdog's silence from
+  // OUTSIDE this clock -- the watchdog skips itself, so nothing inside pg_cron
+  // can say pg_cron has stopped.
+  shopify_attribution: 'shopify-attribution.yml',
+  shopify_attribution_coverage: 'shopify-attribution-coverage.yml',
+  windsor_sync: 'windsor-sync.yml',
+  report_tieouts: 'report-tieouts-nightly.yml',
+  affiliate_nightly_find: 'affiliate-nightly-find.yml',
+  reconcile_integrations: 'reconcile-integrations.yml',
+  klaviyo_sync: 'klaviyo-sync.yml',
+  redo_marketing_sync: 'redo-marketing-sync.yml',
+  forecast_candidate_run: 'forecast-candidate-run.yml',
 });
 
 // Fixed inputs a job's workflow needs in order to tell "the clock started me"
@@ -48,6 +64,13 @@ export const JOBS = Object.freeze({
 // meaningless.
 export const DISPATCH_INPUTS = Object.freeze({
   integration_bootstrap: Object.freeze({ started_by: 'silo-cron' }),
+  // The attribution collector is the second job that must be able to tell the
+  // clock from a person, and for it the stake is higher than a red check: its
+  // `if` lets a DISPATCHED run bypass the repo variables that decide which
+  // half of the attribution pair is live. Without this input, moving it to the
+  // database's clock would start the collector AND the coverage walk every
+  // night, and both publish.
+  shopify_attribution: Object.freeze({ started_by: 'silo-cron' }),
 });
 
 const CORS = {

@@ -18,6 +18,7 @@
 //   CRON_DISPATCH_MUTATION=anyjob      the caller's job name is trusted
 //   CRON_DISPATCH_MUTATION=anyref      the caller may name the ref
 //   CRON_DISPATCH_MUTATION=looseeq     the key is compared with ===
+//   CRON_DISPATCH_MUTATION=attrblind   the attribution collector stops being told
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile, readdir } from 'node:fs/promises';
@@ -34,6 +35,7 @@ const MUTATIONS = {
   // Note this shares a source line with `anyref`; each is applied on its own,
   // and both patterns are checked against the source on every run.
   callerinputs: ["{ ref: 'main', inputs }", "{ ref: 'main', inputs: { ...inputs, ...body?.inputs } }"],
+  attrblind: ["  shopify_attribution: Object.freeze({ started_by: 'silo-cron' }),", ''],
 };
 assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
@@ -111,6 +113,26 @@ test('every fixed input is declared by the workflow that receives it', async () 
         `${JOBS[job]} must declare the ${name} input, or GitHub refuses the dispatch`);
     }
   }
+});
+
+test('the attribution collector obeys the repo variables on the clock\'s run', async () => {
+  // The hazard this guards is not a red check, it is a DOUBLE PUBLISH. The
+  // collector's `if` lets a dispatched run bypass the variables that decide
+  // which half of the attribution pair is live, and on the database's clock
+  // every run is a dispatch -- so without the input the collector and the
+  // coverage walk would both run, and both publish, every night.
+  const wf = await readFile('.github/workflows/shopify-attribution.yml', 'utf8');
+  assert.equal(DISPATCH_INPUTS.shopify_attribution?.started_by, 'silo-cron',
+    'the clock must identify itself to the collector');
+  assert.match(wf, /inputs\.started_by != 'silo-cron'/,
+    "the job's `if` must treat the clock as the clock, not as a person");
+  assert.match(wf, /inputs\.started_by == 'silo-cron'\) && 'scheduled'/,
+    'and the mode it reports must still be the truth');
+  // GitHub refuses a dispatch that omits a required input, so the one input
+  // the clock cannot supply must not be required any more. It already falls
+  // back to the repo variable.
+  assert.doesNotMatch(wf, /connection_id:[\s\S]{0,160}?required: true/,
+    'a required input would make this job undispatchable, so the clock could never start it');
 });
 
 test('the one job that branches on who started it reads that input, not the event name', async () => {
@@ -222,10 +244,38 @@ test('an expired token is reported as itself', async () => {
 });
 
 test('one clock: every job maps to a real workflow, defined in the migration, with no schedule of its own', async () => {
-  const migration = await readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8');
+  // Both job migrations: 20261205021000 moved the nine jobs whose timing is a
+  // promise, 20261205130000 the nine nightly ones. Every job in the allowlist
+  // must be scheduled by one of them, and nothing either one schedules may be
+  // outside the allowlist.
+  const migration = (await Promise.all([
+    readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8'),
+    readFile('supabase/migrations/20261205130000_silo_cron_ten_daily.sql', 'utf8'),
+  ])).join('\n');
   const present = new Set(await readdir('.github/workflows'));
   const keys = Object.keys(JOBS);
-  assert.ok(keys.length >= 9, 'the nine moved jobs are the point of the migration');
+  assert.ok(keys.length >= 18, 'nine jobs in phase 1 and nine in phase 2');
+  // The three left on GitHub's clock on purpose. shopify-sync and
+  // ad-platforms-sync: their runs are long, they were measured arriving on
+  // time, and a dropped run of either loses data nothing can recover.
+  // deployment-drift-check: it is the one production run of
+  // verify_v2_schema.sql, which is what witnesses the watchdog's silence from
+  // OUTSIDE the database's clock -- the watchdog skips itself, so nothing
+  // inside pg_cron can report pg_cron having stopped. Moving the witness
+  // inside would make one outage stop every job, the watchdog and the only
+  // thing that would say so.
+  for (const stays of [
+    'shopify-sync.yml',
+    'ad-platforms-sync.yml',
+    'deployment-drift-check.yml',
+  ]) {
+    assert.ok(
+      !Object.values(JOBS).includes(stays),
+      `${stays} must stay on GitHub's clock`,
+    );
+    const text = await readFile(`.github/workflows/${stays}`, 'utf8');
+    assert.ok(/^\s*-\s*cron:/m.test(text), `${stays} must keep its own schedule`);
+  }
 
   for (const [job, workflow] of Object.entries(JOBS)) {
     assert.ok(present.has(workflow), `${job} names a workflow that exists`);
