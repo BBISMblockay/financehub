@@ -29,6 +29,10 @@
 // the email stays claimed in SILO, where a person can put it back.
 
 import { callTool, listTools, McpError } from './mcp-client.mjs';
+// One place refreshes a token, and one place decides that a sign-in is over.
+// All three reads of a connection's credential below go through it, because
+// the alternative is three slightly different answers to "has this expired?".
+import { ConnectError, ensureFreshToken, markNeedsReauth } from './mcp-oauth-lib.mjs';
 import {
   checkRecipients, fillPlaceholders, hasPlaceholder, mayCall, PDF_BASE64, resolveConnection, resultAsOf,
 } from './connections-lib.mjs';
@@ -218,7 +222,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
 
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_token,company_entity_id,owner_user_id')
+    .select('id,label,server_url,auth_token,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,is_actions_only,company_entity_id,owner_user_id')
     .eq('id', visible.id)
     .maybeSingle();
   if (connectionError || !connection) throw new Refusal('That connection is not available.', 404);
@@ -229,11 +233,24 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
     throw new Refusal('That connection belongs to somebody else.', 403);
   }
   if (!connection.auth_token) throw new Refusal(`${connection.label} needs signing in again before SILO can read it.`, 409);
+  // A connection made on top of a native integration exists for the actions
+  // that integration does not cover. SILO's own reconciled data answers the
+  // questions, so this is never a thing to read from.
+  if (connection.is_actions_only) {
+    throw new Refusal(`${connection.label} is connected for actions only; SILO's own ${connection.label} data answers that.`, 403);
+  }
+
+  let token;
+  try {
+    token = await ensureFreshToken({ admin, connection, fetchImpl, now });
+  } catch (error) {
+    throw new Refusal(String(error?.message || error), error instanceof ConnectError ? error.status : 409);
+  }
 
   let outcome;
   try {
     outcome = await callTool({
-      fetchImpl, url: connection.server_url, token: connection.auth_token,
+      fetchImpl, url: connection.server_url, token,
       toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}`,
     });
   } catch (error) {
@@ -290,7 +307,7 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
 
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_token,company_entity_id,owner_user_id')
+    .select('id,label,server_url,auth_token,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,company_entity_id,owner_user_id')
     .eq('id', connectionId)
     .maybeSingle();
   if (connectionError || !connection) throw new Refusal('That connection is not available.', 404);
@@ -299,10 +316,17 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
   }
   if (!connection.auth_token) throw new Refusal(`${connection.label} has no sign-in yet, so there is nothing to check.`, 409);
 
+  let probeToken;
+  try {
+    probeToken = await ensureFreshToken({ admin, connection, fetchImpl, now });
+  } catch (error) {
+    throw new Refusal(String(error?.message || error), error instanceof ConnectError ? error.status : 409);
+  }
+
   let tools;
   try {
     tools = await listTools({
-      fetchImpl, url: connection.server_url, token: connection.auth_token, requestId: `probe:${connectionId}`,
+      fetchImpl, url: connection.server_url, token: probeToken, requestId: `probe:${connectionId}`,
     });
   } catch (error) {
     const message = error instanceof McpError ? error.message : String(error?.message || error);
@@ -354,7 +378,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
   // reason the service role exists in this function.
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_kind,auth_token,tool_allowlist,write_allowlist,enabled,company_entity_id,owner_user_id')
+    .select('id,label,server_url,auth_kind,auth_token,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,tool_allowlist,write_allowlist,enabled,company_entity_id,owner_user_id')
     .eq('id', action.connection_id)
     .eq('company_entity_id', action.company_entity_id)
     .maybeSingle();
@@ -374,6 +398,17 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     // Not an accident to allow through: a tool that changes something outside
     // SILO has to have been named as such by an admin, in advance.
     throw new Refusal(`${toolName} is not one of the tools ${connection.label} is allowed to be asked to send with.`, 403);
+  }
+
+  // The token to send with, refreshed first if it is about to expire. This
+  // happens BEFORE the claim: a sign-in that has run out must stop the attempt
+  // while nothing has been claimed and nothing has been started, so the
+  // purchase order stays exactly where it was.
+  let sendToken;
+  try {
+    sendToken = await ensureFreshToken({ admin, connection, fetchImpl, now });
+  } catch (error) {
+    throw new Refusal(String(error?.message || error), error instanceof ConnectError ? error.status : 409);
   }
 
   const idempotencyKey = `action:${action.id}`;
@@ -452,7 +487,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     outcome = await callTool({
       fetchImpl,
       url: connection.server_url,
-      token: connection.auth_token,
+      token: sendToken,
       toolName,
       args: filled,
       requestId: idempotencyKey,
@@ -470,6 +505,13 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     // call went out is UNKNOWN -- a mailbox can accept a message and lose the
     // response, and telling a person it failed invites a duplicate email.
     const definitelyNotSent = kind === 'refused' || phase === 'connect';
+    // A credential the server itself rejected is a credential to replace, not
+    // one to retry. Only where the call never left SILO: a 401 AFTER the send
+    // went out says nothing certain about the token, and clearing it there
+    // would turn an unknown into a locked-out connection.
+    if (phase === 'connect' && (error?.status === 401 || error?.status === 403)) {
+      await markNeedsReauth({ admin, connection, reason: message, now });
+    }
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
       p_outcome: kind === 'timeout' ? 'timeout' : definitelyNotSent ? 'refused' : 'error',

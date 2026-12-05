@@ -1,0 +1,469 @@
+// Click to connect: the rules that decide where SILO sends a person, what it
+// signs in as, and what happens when a sign-in runs out.
+//
+// Every test here is something that must NOT happen: SILO walked at an
+// arbitrary host, a client registered when the vendor already accepts SILO's
+// own identity, a sign-in carried on a verifier somebody else could read, a
+// stale token quietly retried, or a credential cleared where nobody can say
+// whether the action went out.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  CLIENT_DOCUMENT_URL,
+  ConnectError,
+  assertSafeUrl,
+  authServerMetadataUrls,
+  authorizeUrl,
+  discover,
+  ensureFreshToken,
+  expiryFrom,
+  protectedResourceUrls,
+  resolveClient,
+  tokenIsStale,
+} from './mcp-oauth-lib.mjs';
+import { planSignIn, scopeFor } from './handler.mjs';
+
+const SERVER = 'https://mcp.example.com/mcp';
+
+const META = {
+  issuer: 'https://auth.example.com',
+  authorizationEndpoint: 'https://auth.example.com/authorize',
+  tokenEndpoint: 'https://auth.example.com/token',
+  registrationEndpoint: null,
+  supportsCimd: false,
+  resource: 'https://mcp.example.com/mcp',
+  scopesSupported: ['read', 'send'],
+};
+
+/** A fetch that answers a fixed map of URLs, and refuses anything else loudly:
+ *  a test that silently fetches the real internet proves nothing. */
+function fakeFetch(routes) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const hit = routes[String(url)];
+    if (!hit) return { ok: false, status: 404, text: async () => 'not found' };
+    if (typeof hit === 'function') return hit(init);
+    return { ok: true, status: 200, text: async () => JSON.stringify(hit) };
+  };
+  impl.calls = calls;
+  return impl;
+}
+
+// ---- where SILO may be pointed ---------------------------------------------
+
+test('a server address must be https and off this machine', () => {
+  assert.throws(() => assertSafeUrl('http://mcp.example.com/mcp'), /only reach an https/);
+  assert.throws(() => assertSafeUrl('https://localhost/mcp'), /on your own machine/);
+  assert.throws(() => assertSafeUrl('https://internal/mcp'), /on your own machine/);
+  assert.throws(() => assertSafeUrl('file:///etc/passwd'), /only reach an https/);
+  assert.equal(assertSafeUrl(SERVER).host, 'mcp.example.com');
+});
+
+test('discovery looks for the path-suffixed metadata as well as the bare one', () => {
+  assert.deepEqual(protectedResourceUrls(SERVER), [
+    'https://mcp.example.com/.well-known/oauth-protected-resource/mcp',
+    'https://mcp.example.com/.well-known/oauth-protected-resource',
+  ]);
+  // A server at the root has only the bare form to offer.
+  assert.deepEqual(protectedResourceUrls('https://mcp.example.com'), [
+    'https://mcp.example.com/.well-known/oauth-protected-resource',
+  ]);
+});
+
+test('an issuer with a path is tried in both RFC 8414 and OpenID shapes', () => {
+  assert.deepEqual(authServerMetadataUrls('https://auth.example.com/tenant'), [
+    'https://auth.example.com/.well-known/oauth-authorization-server/tenant',
+    'https://auth.example.com/.well-known/openid-configuration/tenant',
+    'https://auth.example.com/tenant/.well-known/openid-configuration',
+  ]);
+});
+
+test('discovery follows the resource document to its authorization server', async () => {
+  const fetchImpl = fakeFetch({
+    'https://mcp.example.com/.well-known/oauth-protected-resource/mcp': {
+      resource: SERVER,
+      authorization_servers: ['https://auth.example.com'],
+      scopes_supported: ['send'],
+    },
+    'https://auth.example.com/.well-known/oauth-authorization-server': {
+      issuer: 'https://auth.example.com',
+      authorization_endpoint: 'https://auth.example.com/authorize',
+      token_endpoint: 'https://auth.example.com/token',
+      client_id_metadata_document_supported: true,
+    },
+  });
+  const meta = await discover({ fetchImpl, serverUrl: SERVER });
+  assert.equal(meta.issuer, 'https://auth.example.com');
+  assert.equal(meta.supportsCimd, true);
+  assert.deepEqual(meta.scopesSupported, ['send']);
+});
+
+test('a server that advertises no OAuth discovers as nothing, not as a guess', async () => {
+  const meta = await discover({ fetchImpl: fakeFetch({}), serverUrl: SERVER });
+  assert.equal(meta, null);
+});
+
+// ---- which rung SILO stands on ---------------------------------------------
+
+test('a server that accepts client documents gets SILO own identity, with no registration', async () => {
+  const fetchImpl = fakeFetch({});
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+    label: 'Example',
+  });
+  assert.equal(client.route, 'cimd');
+  assert.equal(client.clientId, CLIENT_DOCUMENT_URL);
+  assert.equal(client.clientSecret, null);
+  // The whole point: nothing was registered anywhere.
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('a server with only dynamic registration registers once, as a web application', async () => {
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/register': () => ({
+      ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'abc', client_secret: 'shh' }),
+    }),
+  });
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, registrationEndpoint: 'https://auth.example.com/register' },
+    label: 'Example',
+  });
+  assert.equal(client.route, 'dcr');
+  assert.equal(client.clientId, 'abc');
+  const sent = JSON.parse(fetchImpl.calls[0].init.body);
+  // Omitted, an OIDC server defaults to "web" and may then reject the redirect
+  // SILO uses. Saying it is the difference between working and not.
+  assert.equal(sent.application_type, 'web');
+  assert.deepEqual(sent.redirect_uris, ['https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback']);
+});
+
+test('a server that supports neither asks for the customer own client id, by name', async () => {
+  await assert.rejects(
+    () => resolveClient({ fetchImpl: fakeFetch({}), metadata: META, label: 'Microsoft 365' }),
+    (error) => {
+      assert.ok(error instanceof ConnectError);
+      assert.equal(error.code, 'needs_own_client');
+      assert.match(error.message, /Microsoft 365/);
+      return true;
+    },
+  );
+});
+
+test('a client id the customer supplied wins over registering another one', async () => {
+  const fetchImpl = fakeFetch({});
+  const client = await resolveClient({
+    fetchImpl,
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+    ownClientId: 'theirs',
+    ownClientSecret: 'their-secret',
+    label: 'Example',
+  });
+  assert.equal(client.route, 'own_client');
+  assert.equal(client.clientId, 'theirs');
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+// ---- the authorize URL ------------------------------------------------------
+
+test('the authorize URL carries PKCE and binds the token to this one server', async () => {
+  const url = new URL(await authorizeUrl({
+    metadata: META, clientId: CLIENT_DOCUMENT_URL, verifier: 'v'.repeat(43), nonce: 'nonce-1', scope: 'read send',
+  }));
+  assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('client_id'), CLIENT_DOCUMENT_URL);
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.ok(url.searchParams.get('code_challenge'));
+  // Not the verifier. If this ever leaks into the URL, PKCE has stopped
+  // proving anything.
+  assert.ok(!url.toString().includes('v'.repeat(43)));
+  assert.equal(url.searchParams.get('state'), 'nonce-1');
+  assert.equal(url.searchParams.get('resource'), SERVER);
+});
+
+test('a server that publishes no scopes is asked for none', () => {
+  assert.equal(scopeFor({ scopesSupported: [] }), null);
+  assert.equal(scopeFor({ scopesSupported: ['a', 'b'] }), 'a b');
+});
+
+// ---- what a slug may point at ----------------------------------------------
+
+function fakeCaller({ catalog = null, connection = null, profile = { active_company_id: 'co-1' } } = {}) {
+  return {
+    rpc: async (name, args) => {
+      if (name === 'silo_mcp_catalog_entry') {
+        return { data: catalog && catalog.slug === args.p_slug ? catalog : null };
+      }
+      return { data: null };
+    },
+    from: (table) => ({
+      select: () => ({
+        eq: () => ({ maybeSingle: async () => ({ data: table === 'profiles' ? profile : connection }) }),
+      }),
+    }),
+  };
+}
+
+const CATALOG_ROW = {
+  slug: 'example',
+  name: 'Example',
+  server_url: SERVER,
+  sign_in_route: 'discover',
+  native_provider: null,
+};
+
+const DISCOVERY = {
+  'https://mcp.example.com/.well-known/oauth-protected-resource/mcp': {
+    resource: SERVER, authorization_servers: ['https://auth.example.com'],
+  },
+  'https://auth.example.com/.well-known/oauth-authorization-server': {
+    issuer: 'https://auth.example.com',
+    authorization_endpoint: 'https://auth.example.com/authorize',
+    token_endpoint: 'https://auth.example.com/token',
+    client_id_metadata_document_supported: true,
+  },
+};
+
+test('the server address comes from the catalog, never from the caller', async () => {
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'example',
+    // A caller that sends both does not get to choose: the slug wins, so a
+    // slug can never be used to walk SILO at a host of someone else's picking.
+    rawUrl: 'https://evil.example.net/mcp',
+    userId: 'user-1',
+  });
+  assert.equal(plan.serverUrl, SERVER);
+  assert.equal(plan.catalogSlug, 'example');
+});
+
+test('a slug SILO does not list is refused rather than fetched', async () => {
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: CATALOG_ROW }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      slug: 'not-listed',
+      userId: 'user-1',
+    }),
+    /does not list that server/,
+  );
+});
+
+test('a vendor SILO already syncs connects for actions only', async () => {
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: { ...CATALOG_ROW, slug: 'shopify', native_provider: 'shopify' } }),
+    admin: fakeCaller(),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'shopify',
+    userId: 'user-1',
+  });
+  // Not something the page asked for: the catalog row decides, so a page that
+  // forgot to say so cannot create a second source for data SILO already owns.
+  assert.equal(plan.isActionsOnly, true);
+});
+
+test('signing in again cannot be redirected at another server', async () => {
+  const existing = {
+    id: 'conn-1', label: 'Example', server_url: SERVER, catalog_slug: null,
+    is_actions_only: false, is_shared: false, owner_user_id: 'user-1', company_entity_id: 'co-1',
+  };
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: existing }),
+    admin: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }) },
+    fetchImpl: fakeFetch(DISCOVERY),
+    reconnectId: 'conn-1',
+    rawUrl: 'https://evil.example.net/mcp',
+    slug: 'example',
+    userId: 'user-1',
+  });
+  assert.equal(plan.serverUrl, SERVER);
+  assert.equal(plan.connectionId, 'conn-1');
+});
+
+test('a connection somebody else owns cannot be signed in to', async () => {
+  const theirs = {
+    id: 'conn-2', label: 'Theirs', server_url: SERVER, catalog_slug: null,
+    is_actions_only: false, is_shared: false, owner_user_id: 'someone-else', company_entity_id: 'co-1',
+  };
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ connection: theirs }),
+      admin: fakeCaller(),
+      fetchImpl: fakeFetch(DISCOVERY),
+      reconnectId: 'conn-2',
+      userId: 'user-1',
+    }),
+    /belongs to somebody else/,
+  );
+});
+
+// ---- when a sign-in runs out -------------------------------------------------
+
+test('expiry is only recorded where the server said one', () => {
+  assert.equal(expiryFrom({}), null);
+  assert.equal(expiryFrom({ expires_in: 0 }), null);
+  const at = expiryFrom({ expires_in: 3600 }, new Date('2026-12-05T00:00:00Z'));
+  assert.equal(at, '2026-12-05T01:00:00.000Z');
+});
+
+test('a token with no stated expiry is never pre-emptively refreshed', () => {
+  assert.equal(tokenIsStale({ token_expires_at: null }), false);
+  assert.equal(tokenIsStale({ token_expires_at: 'not a date' }), false);
+});
+
+test('a token inside the refresh window is stale; one outside it is not', () => {
+  const now = new Date('2026-12-05T00:00:00Z');
+  assert.equal(tokenIsStale({ token_expires_at: '2026-12-05T00:01:00Z' }, now), true);
+  assert.equal(tokenIsStale({ token_expires_at: '2026-12-05T00:10:00Z' }, now), false);
+});
+
+function fakeAdmin() {
+  const updates = [];
+  return {
+    updates,
+    from: () => ({
+      update: (patch) => ({
+        eq: async (_col, id) => { updates.push({ id, patch }); return { error: null }; },
+      }),
+    }),
+  };
+}
+
+test('a fresh-enough token is used as it is, with no round trip', async () => {
+  const admin = fakeAdmin();
+  const fetchImpl = fakeFetch({});
+  const token = await ensureFreshToken({
+    admin,
+    connection: { id: 'c', label: 'X', auth_token: 'still-good', token_expires_at: '2026-12-05T01:00:00Z', refresh_token: 'r', oauth_token_endpoint: 'https://auth.example.com/token' },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'still-good');
+  assert.equal(fetchImpl.calls.length, 0);
+  assert.equal(admin.updates.length, 0);
+});
+
+test('a refreshed token is stored with its new expiry and clears the re-sign-in flag', async () => {
+  const admin = fakeAdmin();
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify({ access_token: 'new', expires_in: 3600 }),
+    }),
+  });
+  const token = await ensureFreshToken({
+    admin,
+    connection: {
+      id: 'c', label: 'X', auth_token: 'old', refresh_token: 'r',
+      token_expires_at: '2026-12-05T00:00:30Z',
+      oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+    },
+    fetchImpl,
+    now: () => new Date('2026-12-05T00:00:00Z'),
+  });
+  assert.equal(token, 'new');
+  const patch = admin.updates[0].patch;
+  assert.equal(patch.auth_token, 'new');
+  // A server that does not rotate its refresh token sends none, and the stored
+  // one must survive — losing it here would log the person out an hour later.
+  assert.equal(patch.refresh_token, 'r');
+  assert.equal(patch.needs_reauth, false);
+  assert.equal(patch.token_expires_at, '2026-12-05T01:00:00.000Z');
+});
+
+test('a refused refresh clears the credential, asks for a sign-in, and does NOT retry', async () => {
+  const admin = fakeAdmin();
+  let attempts = 0;
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/token': () => {
+      attempts += 1;
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }) };
+    },
+  });
+  await assert.rejects(
+    () => ensureFreshToken({
+      admin,
+      connection: {
+        id: 'c', label: 'Their mailbox', auth_token: 'old', refresh_token: 'r',
+        token_expires_at: '2026-12-05T00:00:30Z',
+        oauth_token_endpoint: 'https://auth.example.com/token', oauth_client_id: 'cid',
+      },
+      fetchImpl,
+      now: () => new Date('2026-12-05T00:00:00Z'),
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_reauth');
+      // The sentence a person reads has to say that nothing happened.
+      assert.match(error.message, /nothing was done/);
+      return true;
+    },
+  );
+  assert.equal(attempts, 1);
+  const patch = admin.updates[0].patch;
+  assert.equal(patch.auth_token, null);
+  assert.equal(patch.refresh_token, null);
+  assert.equal(patch.needs_reauth, true);
+});
+
+test('a connection with no credential refuses before any network call', async () => {
+  const fetchImpl = fakeFetch({});
+  await assert.rejects(
+    () => ensureFreshToken({ admin: fakeAdmin(), connection: { id: 'c', label: 'X', auth_token: null }, fetchImpl }),
+    /needs signing in again/,
+  );
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+// ---- the copies -------------------------------------------------------------
+//
+// mcp-oauth-lib.mjs is bundled into three functions, because an edge function
+// gets only what it imports from its own directory. A copy that drifts is a
+// sign-in that behaves differently depending on which door it came through.
+test('every copy of mcp-oauth-lib.mjs is byte-for-byte the original', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, join } = await import('node:path');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const functions = join(here, '..');
+  const original = readFileSync(join(functions, 'mcp-oauth-start/mcp-oauth-lib.mjs'), 'utf8');
+  for (const fn of ['mcp-oauth-callback', 'silo-action-run']) {
+    assert.equal(
+      readFileSync(join(functions, fn, 'mcp-oauth-lib.mjs'), 'utf8'),
+      original,
+      `${fn}/mcp-oauth-lib.mjs must be a verbatim copy of mcp-oauth-start/`,
+    );
+  }
+  // The callback lists a connected server's tools, so it carries the same MCP
+  // client the runner calls with.
+  assert.equal(
+    readFileSync(join(functions, 'mcp-oauth-callback/mcp-client.mjs'), 'utf8'),
+    readFileSync(join(functions, 'silo-action-run/mcp-client.mjs'), 'utf8'),
+    'mcp-oauth-callback/mcp-client.mjs must be a verbatim copy of silo-action-run/',
+  );
+});
+
+// The client document SILO publishes IS its client id at every server on the
+// current spec. If its own client_id stops matching the URL it is served at,
+// every CIMD sign-in breaks at once, and the error is at the vendor.
+test('the published client document names itself, and the one redirect SILO uses', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, join } = await import('node:path');
+  const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const doc = JSON.parse(readFileSync(join(root, 'mcp-client.json'), 'utf8'));
+  assert.equal(doc.client_id, CLIENT_DOCUMENT_URL);
+  assert.equal(doc.client_id, 'https://get-silo.com/mcp-client.json');
+  assert.deepEqual(doc.redirect_uris, ['https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback']);
+  assert.equal(doc.token_endpoint_auth_method, 'none');
+  assert.ok(doc.grant_types.includes('refresh_token'), 'without this a sign-in cannot be renewed');
+  // Not under a dot-directory: neither Jekyll nor the static host is
+  // guaranteed to publish one, and an unreachable document is a client id
+  // every vendor refuses.
+  assert.ok(!doc.client_id.includes('/.'), 'the document must not sit under a dot-directory');
+});

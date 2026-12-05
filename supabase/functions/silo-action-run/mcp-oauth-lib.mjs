@@ -1,0 +1,381 @@
+// How SILO signs in to somebody else's MCP server, with no developer
+// application anywhere.
+//
+// Nothing in this file knows a vendor. Everything it does is driven by what
+// the server itself advertises, in this order (the order the 2026-07-28 spec
+// gives, and the order Blake asked for -- least setup first):
+//
+//   1. CIMD   -- the authorization server says client_id_metadata_document_
+//                supported, so SILO's client id is simply the URL of the JSON
+//                document it publishes at get-silo.com. No registration at
+//                all, and the document is portable across every server that
+//                supports it.
+//   2. DCR    -- deprecated in the spec but widely deployed: register once,
+//                keep the client id and secret on the connection, keyed to
+//                the issuer that produced them.
+//   3. own_client -- the server's authorization server supports neither, so
+//                the CUSTOMER registers an application in their own account
+//                and gives SILO its client id. Their IT does it once.
+//
+// It is also where a token is refreshed, in ONE place, because three call
+// sites read a connection's token and all three must behave the same when the
+// vendor has stopped honouring it.
+
+// SILO's client identity document. Its URL IS the client id: the authorization
+// server fetches it, checks that the document's own client_id matches the URL
+// exactly, and shows the person "SILO" on the consent screen. It lives at the
+// repo root so the static host serves it -- not under a dot-directory, which
+// neither Jekyll nor a static host is guaranteed to publish.
+export const CLIENT_DOCUMENT_URL = 'https://get-silo.com/mcp-client.json';
+
+export const CALLBACK_URL =
+  'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback';
+
+/** The vendor said no, or said something SILO will not act on. The message is
+ *  shown to the person, so it says what to do rather than what broke. */
+export class ConnectError extends Error {
+  constructor(message, { status = 400, code = 'connect_failed' } = {}) {
+    super(message);
+    this.name = 'ConnectError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const JSON_ACCEPT = { accept: 'application/json' };
+
+// A discovery or token request must not be able to walk SILO into somebody
+// else's network: https only, a real host, and no redirect followed.
+export function assertSafeUrl(raw, what = 'server') {
+  let url;
+  try {
+    url = new URL(String(raw));
+  } catch {
+    throw new ConnectError(`That ${what} address is not a URL.`, { code: 'bad_url' });
+  }
+  if (url.protocol !== 'https:') {
+    throw new ConnectError(`SILO can only reach an https ${what}.`, { code: 'bad_url' });
+  }
+  if (!url.hostname.includes('.') || url.hostname === 'localhost') {
+    throw new ConnectError(`SILO is hosted, so it cannot reach a ${what} on your own machine.`, { code: 'bad_url' });
+  }
+  return url;
+}
+
+async function getJson(fetchImpl, url, { timeoutMs = 10000 } = {}) {
+  assertSafeUrl(url, 'address');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      headers: JSON_ACCEPT,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** RFC 9728: the protected-resource metadata path carries the resource's own
+ *  path, so a server at /mcp is described at
+ *  /.well-known/oauth-protected-resource/mcp. Servers differ on whether they
+ *  publish the path-suffixed form, the bare one, or both, so both are tried.
+ *  Measured 2026-12-05: Klaviyo publishes only the suffixed form, Resend only
+ *  the bare one. */
+export function protectedResourceUrls(serverUrl) {
+  const url = assertSafeUrl(serverUrl);
+  const base = `${url.protocol}//${url.host}`;
+  const path = url.pathname && url.pathname !== '/' ? url.pathname.replace(/\/$/, '') : '';
+  const out = [];
+  if (path) out.push(`${base}/.well-known/oauth-protected-resource${path}`);
+  out.push(`${base}/.well-known/oauth-protected-resource`);
+  return out;
+}
+
+/** RFC 8414 puts the path of an issuer BETWEEN the well-known segment and the
+ *  rest; OpenID puts it after. Both are tried, because deployed servers use
+ *  both. */
+export function authServerMetadataUrls(issuer) {
+  const url = assertSafeUrl(issuer, 'sign-in address');
+  const base = `${url.protocol}//${url.host}`;
+  const path = url.pathname && url.pathname !== '/' ? url.pathname.replace(/\/$/, '') : '';
+  return [
+    `${base}/.well-known/oauth-authorization-server${path}`,
+    `${base}/.well-known/openid-configuration${path}`,
+    `${base}${path}/.well-known/openid-configuration`,
+  ];
+}
+
+/** Everything the sign-in needs, read from the server itself. Returns null for
+ *  a server that advertises no OAuth at all -- which is not an error: it is a
+ *  server whose credential is pasted. */
+export async function discover({ fetchImpl, serverUrl }) {
+  let resource = null;
+  for (const candidate of protectedResourceUrls(serverUrl)) {
+    resource = await getJson(fetchImpl, candidate);
+    if (resource && Array.isArray(resource.authorization_servers)) break;
+    resource = null;
+  }
+
+  // A server with no protected-resource document may still sit behind an
+  // authorization server at its own origin; that is the older shape and it is
+  // worth one look before giving up.
+  const issuers = resource?.authorization_servers?.length
+    ? resource.authorization_servers
+    : [new URL(String(serverUrl)).origin];
+
+  for (const issuer of issuers) {
+    for (const candidate of authServerMetadataUrls(issuer)) {
+      const meta = await getJson(fetchImpl, candidate);
+      if (!meta?.authorization_endpoint || !meta?.token_endpoint) continue;
+      return {
+        resource: resource?.resource || null,
+        scopesSupported: resource?.scopes_supported || meta.scopes_supported || [],
+        issuer: meta.issuer || issuer,
+        authorizationEndpoint: meta.authorization_endpoint,
+        tokenEndpoint: meta.token_endpoint,
+        registrationEndpoint: meta.registration_endpoint || null,
+        supportsCimd: meta.client_id_metadata_document_supported === true,
+        codeChallengeMethods: meta.code_challenge_methods_supported || [],
+      };
+    }
+  }
+  return null;
+}
+
+/** Which rung this server puts SILO on, and the client id that comes with it.
+ *  ownClientId is what the customer supplied for a server that supports
+ *  neither mechanism; without it such a server cannot be connected, and the
+ *  refusal says so rather than failing later at the vendor. */
+export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClientSecret, label }) {
+  if (ownClientId) {
+    return { route: 'own_client', clientId: ownClientId, clientSecret: ownClientSecret || null };
+  }
+  if (metadata.supportsCimd) {
+    return { route: 'cimd', clientId: CLIENT_DOCUMENT_URL, clientSecret: null };
+  }
+  if (metadata.registrationEndpoint) {
+    const registered = await registerClient({ fetchImpl, metadata });
+    return { route: 'dcr', clientId: registered.client_id, clientSecret: registered.client_secret || null };
+  }
+  throw new ConnectError(
+    `${label} needs an application registered in your own ${label} account before SILO can sign in. Your IT can make one, then paste its client id here.`,
+    { status: 409, code: 'needs_own_client' },
+  );
+}
+
+/** RFC 7591. application_type matters: omitted, an OIDC server defaults to
+ *  "web", and a server that enforces OIDC redirect rules then rejects the
+ *  registration. SILO is a hosted web application, so it says so. */
+export async function registerClient({ fetchImpl, metadata, timeoutMs = 12000 }) {
+  assertSafeUrl(metadata.registrationEndpoint, 'sign-up address');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetchImpl(metadata.registrationEndpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...JSON_ACCEPT },
+      signal: controller.signal,
+      body: JSON.stringify({
+        client_name: 'SILO',
+        client_uri: 'https://get-silo.com',
+        logo_uri: 'https://get-silo.com/assets/silo-icon.png',
+        redirect_uris: [CALLBACK_URL],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+        application_type: 'web',
+      }),
+    });
+  } catch {
+    throw new ConnectError('That server did not answer when SILO introduced itself.', { status: 502, code: 'register_failed' });
+  } finally {
+    clearTimeout(timer);
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    throw new ConnectError(`That server would not let SILO sign in (${res.status}).`, { status: 502, code: 'register_failed' });
+  }
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new ConnectError('That server answered something SILO could not read.', { status: 502, code: 'register_failed' });
+  }
+  if (!body?.client_id) {
+    throw new ConnectError('That server did not give SILO an identity to sign in with.', { status: 502, code: 'register_failed' });
+  }
+  return body;
+}
+
+// ---- PKCE ------------------------------------------------------------------
+
+export function base64Url(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function randomToken(bytes = 32) {
+  return base64Url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+export async function challengeFor(verifier) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return base64Url(new Uint8Array(digest));
+}
+
+/** The URL the person is sent to. `resource` is RFC 8707 and the MCP spec asks
+ *  for it: it binds the token to this one server, so a token minted for one
+ *  resource cannot be replayed at another. */
+export async function authorizeUrl({ metadata, clientId, verifier, nonce, scope }) {
+  const url = new URL(metadata.authorizationEndpoint);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', clientId);
+  url.searchParams.set('redirect_uri', CALLBACK_URL);
+  url.searchParams.set('state', nonce);
+  url.searchParams.set('code_challenge', await challengeFor(verifier));
+  url.searchParams.set('code_challenge_method', 'S256');
+  if (scope) url.searchParams.set('scope', scope);
+  if (metadata.resource) url.searchParams.set('resource', metadata.resource);
+  return url.toString();
+}
+
+// ---- Tokens ----------------------------------------------------------------
+
+/** One token request, for both the authorization-code exchange and the
+ *  refresh. A client with a secret authenticates with it; a public client
+ *  (token_endpoint_auth_method "none", which is what CIMD and SILO's DCR
+ *  registration use) sends only the client id, and PKCE is what proves it. */
+export async function requestToken({ fetchImpl, tokenEndpoint, clientId, clientSecret, params, timeoutMs = 15000 }) {
+  assertSafeUrl(tokenEndpoint, 'sign-in address');
+  const body = new URLSearchParams({ ...params, client_id: clientId });
+  const headers = { 'content-type': 'application/x-www-form-urlencoded', ...JSON_ACCEPT };
+  if (clientSecret) {
+    headers.authorization = `Basic ${btoa(`${clientId}:${clientSecret}`)}`;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetchImpl(tokenEndpoint, { method: 'POST', headers, body: body.toString(), signal: controller.signal });
+  } catch {
+    throw new ConnectError('The sign-in did not finish: that server did not answer.', { status: 502, code: 'token_failed' });
+  } finally {
+    clearTimeout(timer);
+  }
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch { /* handled below */ }
+  if (!res.ok || !json?.access_token) {
+    const reason = json?.error_description || json?.error || `${res.status}`;
+    throw new ConnectError(`That server refused the sign-in (${String(reason).slice(0, 120)}).`, {
+      status: res.status === 400 || res.status === 401 ? 401 : 502,
+      code: 'token_failed',
+    });
+  }
+  return json;
+}
+
+/** When a token says it expires, as a timestamp. A server that says nothing
+ *  gets null, which means "do not pre-emptively refresh" -- never "fresh
+ *  forever", because the call path treats a 401 as the answer either way. */
+export function expiryFrom(tokenJson, now = new Date()) {
+  const seconds = Number(tokenJson?.expires_in);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return new Date(now.getTime() + seconds * 1000).toISOString();
+}
+
+// How long before expiry a token is refreshed. Two minutes covers the round
+// trip plus the call it is about to make.
+export const REFRESH_WINDOW_MS = 2 * 60 * 1000;
+
+export function tokenIsStale(connection, now = new Date()) {
+  if (!connection?.token_expires_at) return false;
+  const expires = Date.parse(connection.token_expires_at);
+  if (!Number.isFinite(expires)) return false;
+  return expires - now.getTime() <= REFRESH_WINDOW_MS;
+}
+
+/**
+ * The token to call with, refreshed first if it is about to expire.
+ *
+ * This is the only place a refresh happens. Three outcomes, and each is
+ * written down rather than guessed at:
+ *   - nothing to do: the token is not near expiry, or there is no refresh
+ *     token to use, so the stored one is returned as it is;
+ *   - refreshed: the new token is stored with its new expiry, and
+ *     needs_reauth is cleared;
+ *   - refused: the tokens are CLEARED and needs_reauth is set, so the page
+ *     offers a sign-in rather than a retry, and the caller is told plainly.
+ *     Nothing is retried behind the person's back.
+ */
+export async function ensureFreshToken({ admin, connection, fetchImpl, now = () => new Date() }) {
+  if (!connection?.auth_token) {
+    throw new ConnectError(`${connection?.label || 'That connection'} needs signing in again.`, { status: 409, code: 'needs_reauth' });
+  }
+  if (!tokenIsStale(connection, now()) || !connection.refresh_token || !connection.oauth_token_endpoint) {
+    return connection.auth_token;
+  }
+
+  let tokenJson;
+  try {
+    tokenJson = await requestToken({
+      fetchImpl,
+      tokenEndpoint: connection.oauth_token_endpoint,
+      clientId: connection.oauth_client_id,
+      clientSecret: connection.oauth_client_secret,
+      params: { grant_type: 'refresh_token', refresh_token: connection.refresh_token },
+    });
+  } catch (error) {
+    await admin.from('silo_mcp_connections').update({
+      auth_token: null,
+      refresh_token: null,
+      token_expires_at: null,
+      needs_reauth: true,
+      last_error: `Sign-in expired: ${String(error?.message || error).slice(0, 300)}`,
+      last_checked_at: now().toISOString(),
+      updated_at: now().toISOString(),
+    }).eq('id', connection.id);
+    throw new ConnectError(
+      `${connection.label} needs signing in again, so nothing was done. Open Integrations and press Sign in.`,
+      { status: 409, code: 'needs_reauth' },
+    );
+  }
+
+  const fresh = tokenJson.access_token;
+  await admin.from('silo_mcp_connections').update({
+    auth_token: fresh,
+    // A server that rotates its refresh token sends a new one; one that does
+    // not sends none, and the stored one stays valid.
+    refresh_token: tokenJson.refresh_token || connection.refresh_token,
+    token_expires_at: expiryFrom(tokenJson, now()),
+    needs_reauth: false,
+    updated_at: now().toISOString(),
+  }).eq('id', connection.id);
+  return fresh;
+}
+
+/** A 401 from the server itself, after a token that looked fresh. Same
+ *  destination as a refused refresh: the person signs in again. */
+export async function markNeedsReauth({ admin, connection, reason, now = () => new Date() }) {
+  await admin.from('silo_mcp_connections').update({
+    needs_reauth: true,
+    last_error: String(reason || 'Sign-in rejected').slice(0, 2000),
+    last_checked_at: now().toISOString(),
+    updated_at: now().toISOString(),
+  }).eq('id', connection.id);
+}

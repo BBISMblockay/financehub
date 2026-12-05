@@ -12048,7 +12048,12 @@ with withheld(table_name, column_name) as (
     -- purpose: silo-action-run reads it with the service role and nothing else
     -- ever does. The browser reads this table through
     -- silo_mcp_connections_v, which exposes has_token instead of the token.
-    ('silo_mcp_connections','auth_token')
+    ('silo_mcp_connections','auth_token'),
+    -- The same, for what a sign-in leaves behind (20261205073000): a refresh
+    -- token mints new access tokens, and the client secret is SILO's identity
+    -- at a server that issued one. Both are the service role's alone.
+    ('silo_mcp_connections','refresh_token'),
+    ('silo_mcp_connections','oauth_client_secret')
 ), granted as (
   select p.table_name, p.column_name
     from information_schema.column_privileges p
@@ -12836,7 +12841,7 @@ select 'Database-scheduled jobs' as check_name,
 -- browser (it is the customer's own credential for their mailbox), a write
 -- tool callable without being on the write allowlist, an action marked done
 -- without a confirmation from the connected system, and two attempts of the
--- same approved action sending the same email twice.
+
 select 'Ask SILO actions' as check_name,
   case
     when to_regclass('public.silo_mcp_connections') is null
@@ -12861,6 +12866,12 @@ select 'Ask SILO actions' as check_name,
       then 'CRITICAL: silo_mcp_connections_v reads auth_token'
     when has_column_privilege('authenticated', 'public.silo_mcp_connections', 'auth_token', 'select')
       then 'CRITICAL: a signed-in user can read the stored credential column'
+    when has_column_privilege('authenticated', 'public.silo_mcp_connections', 'refresh_token', 'select')
+      then 'CRITICAL: a signed-in user can read the refresh token, which mints new access tokens'
+    when has_column_privilege('authenticated', 'public.silo_mcp_connections', 'oauth_client_secret', 'select')
+      then 'CRITICAL: a signed-in user can read the OAuth client secret'
+    when position('refresh_token' in pg_get_viewdef('public.silo_mcp_connections_v'::regclass)) > 0
+      then 'CRITICAL: silo_mcp_connections_v reads refresh_token'
     when not has_column_privilege('authenticated', 'public.silo_mcp_connections', 'label', 'select')
       then 'BROKEN — the view is security_invoker and the browser has no column grant, so every read of silo_mcp_connections_v is permission denied'
     when not has_table_privilege('authenticated', 'public.silo_mcp_connections_v', 'select')
@@ -12912,3 +12923,44 @@ select 'Ask SILO actions' as check_name,
       then 'BROKEN — an attempt settled ok with nothing from the connected system to show it acted'
     else 'ok'
   end as status;
+
+-- The click-to-connect directory and the sign-in it starts (20261205073000).
+-- The two things that must hold: a person cannot read somebody's in-flight
+-- PKCE verifier, and a vendor SILO syncs natively is not offered as a tile --
+-- a tile beside the native integration would be a second answer to a question
+-- SILO's own reconciled data already answers.
+select 'MCP directory' as check_name,
+  case
+    when to_regclass('public.silo_mcp_catalog') is null
+      then 'MISSING — run 20261205073000_mcp_directory_click_to_connect.sql'
+    when to_regclass('public.silo_mcp_oauth_states') is null
+      then 'MISSING — run 20261205073000 (silo_mcp_oauth_states)'
+    when has_table_privilege('authenticated', 'public.silo_mcp_oauth_states', 'select')
+      then 'CRITICAL: a signed-in user can read an in-flight sign-in, including its PKCE verifier'
+    when has_table_privilege('anon', 'public.silo_mcp_oauth_states', 'select')
+      then 'CRITICAL: anon can read in-flight sign-ins'
+    when to_regclass('public.silo_mcp_catalog_v') is null
+      then 'MISSING — run 20261205073000 (silo_mcp_catalog_v)'
+    when position('native_provider is null' in pg_get_viewdef('public.silo_mcp_catalog_v'::regclass)) = 0
+      then 'BROKEN — the directory no longer withholds a vendor SILO already syncs, so a connected server could become a second source for data a native integration owns'
+    when not has_table_privilege('authenticated', 'public.silo_mcp_catalog_v', 'select')
+      then 'BROKEN — the Ask SILO tools overlay cannot read the directory'
+    when (select count(*) from pg_policy
+           where polrelid = 'public.silo_mcp_catalog'::regclass
+             and polname = 'silo_mcp_catalog_write'
+             and position('is_platform_admin' in coalesce(pg_get_expr(polwithcheck, polrelid), '')) > 0) = 0
+      then 'CRITICAL: a workspace admin can edit SILO''s own directory of servers'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.silo_mcp_connections'::regclass
+             and conname = 'silo_mcp_connections_actions_only_no_reads') = 0
+      then 'BROKEN — an actions-only connection may allowlist a read tool, so a vendor SILO syncs natively could be read from twice'
+    when (select count(*) from information_schema.columns
+           where table_schema = 'public' and table_name = 'silo_mcp_connections'
+             and column_name in ('refresh_token', 'token_expires_at', 'oauth_token_endpoint', 'needs_reauth', 'is_actions_only')) < 5
+      then 'MISSING — run 20261205073000 (the columns a sign-in and a refresh need)'
+    when (select count(*) from public.silo_mcp_catalog where active and native_provider is null) = 0
+      then 'BROKEN — the directory is empty, so "Connect a server" offers nothing'
+    else 'ok'
+  end as status;
+
+-- same approved action sending the same email twice.

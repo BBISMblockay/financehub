@@ -50,6 +50,15 @@ on:
       - 'scripts/tests/ask-silo-actions.test.mjs'
       - 'scripts/tests/ask-silo-actions-database.test.mjs'
       - 'supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql'
+      # Click-to-connect (20261205073000): the directory the person picks a
+      # server out of, the two halves of the sign-in, the client document that
+      # is SILO's own client_id, and the module on the Ask SILO page.
+      - 'supabase/functions/mcp-oauth-start/**'
+      - 'supabase/functions/mcp-oauth-callback/**'
+      - 'supabase/migrations/20261205073000_mcp_directory_click_to_connect.sql'
+      - 'mcp-client.json'
+      - 'v2/mcp-connect.js'
+      - 'scripts/tests/mcp-directory-database.test.mjs'
       # silo-chat ships a copy of this file (report-params-lib.mjs); the copy
       # check must run when the original changes.
       - 'v3/js/report-params.js'
@@ -159,6 +168,44 @@ jobs:
         # mailbox.test.mjs is inside that glob: it starts a real MCP server on
         # localhost and drives the whole connector path through it, which is
         # the only test here that proves one press means one email.
+
+      # Click-to-connect: discovery, the registration ladder (client document
+      # before dynamic registration), the state row consumed once, the single
+      # refresh point and what a refused refresh does, and that every vendored
+      # copy of the shared library is byte-for-byte the original. Pure, no
+      # network -- fetch is injected.
+      - name: Run the click-to-connect assertions
+        run: node --test supabase/functions/mcp-oauth-start/mcp-oauth.test.mjs
+
+      # The click-to-connect migration on real PostgreSQL, as the signed-in
+      # member. Every guarantee here is a grant, a policy, a CHECK or a view
+      # predicate, and each reads perfectly in the file while being wrong in
+      # the database -- running it is what found three defects before merge:
+      # `create or replace view` cannot insert a column before an existing
+      # one, the catalog's write policy had no privilege behind it, and a
+      # composite-returning lookup answered a row of nulls for a vendor that
+      # does not exist. It needs the finance-db fixture the suite above
+      # installs, so it runs in the same step order.
+      - name: Run the click-to-connect database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node --test scripts/tests/mcp-directory-database.test.mjs
+      - name: The click-to-connect guards, removed, must break it
+        run: |
+          set -u
+          for m in nativetile secretgrant statepeek markup actionsread anyonewrites; do
+            if MCP_DIRECTORY_MUTATION="$m" node --test scripts/tests/mcp-directory-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The module on the Ask SILO page is driven in a real browser by
+      # v2/tests/browser/ask-silo-mcp-directory.test.js, which the v2 browser
+      # shards discover and run (v2-inventory-tests.yml, triggered by
+      # 'v2/*.js' and 'v2/tests/**'). It is NOT run here, because this job is
+      # deliberately a bare checkout with no install and no Chromium.
 
       # The shared draft rules are vendored into both halves; this pins them
       # byte for byte, with the migration's registration and its grants.

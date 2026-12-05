@@ -1,0 +1,273 @@
+// mcp-oauth-start -- begin a sign-in to an MCP server the person picked from
+// the directory (or typed the URL of).
+//
+// It does four things and nothing else: check the caller, take the server's
+// address from the CATALOG rather than from the request, read what that server
+// advertises, and store one single-use state row carrying the PKCE verifier.
+// The browser receives an authorize URL. It never receives the verifier, and
+// it never decides which host SILO talks to.
+//
+// The connection the callback writes belongs to the person who started the
+// sign-in -- recorded here, in the state row, because the person who finishes
+// a redirect is not necessarily the person who started it.
+//
+// Secrets: none. That is the point of the design: SILO identifies itself with
+// the client document it publishes, or registers itself on the spot.
+
+import {
+  ConnectError,
+  assertSafeUrl,
+  authorizeUrl,
+  discover,
+  randomToken,
+  resolveClient,
+} from './mcp-oauth-lib.mjs';
+
+export class Refusal extends Error {
+  constructor(message, status = 400, code = 'refused') {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const json = (body, status, corsHeaders) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+
+/** A scope string to ask for. A server that publishes the scopes it supports
+ *  gets all of them -- the person is consenting at the vendor, where the list
+ *  is shown, and asking for less than the tools need produces a connection
+ *  that fails at the first call. A server that publishes none gets no scope
+ *  parameter, which is what the spec says to do. */
+export function scopeFor(metadata) {
+  const scopes = metadata?.scopesSupported || [];
+  if (!Array.isArray(scopes) || !scopes.length) return null;
+  return scopes.join(' ');
+}
+
+export async function handleStart({ req, env, fetchImpl, createClient, checkMfa, checkIntegration, corsHeaders, now = () => new Date() }) {
+  const authorization = req.headers.get('Authorization') ?? '';
+
+  const admin = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+  const { data: { user } = {}, error: authError } = await admin.auth.getUser(
+    authorization.replace('Bearer ', ''),
+  );
+  if (authError || !user) return json({ error: 'Unauthorized' }, 401, corsHeaders);
+
+  // Third-party tokens (20261020030000): what follows uses the service role,
+  // which the Data API's pre-request hook never sees. Pure check, so it comes
+  // before the network round trip the MFA gate makes. Injected the way checkMfa
+  // is, so a test can drive the handler without minting a token; index.ts wires
+  // the real integration-gate.mjs, and an unwired one refuses.
+  // See supabase/functions/CLAUDE.md.
+  const integ = checkIntegration
+    ? checkIntegration(authorization)
+    : { ok: false, status: 503, code: 'integration_check_failed', message: 'Connection check is not configured.' };
+  if (!integ.ok) return json({ error: integ.message, code: integ.code }, integ.status, corsHeaders);
+
+  // Two-step login (20261014000000): asks as the caller, because the service
+  // role would not be refused. Refused when not wired.
+  const mfa = checkMfa
+    ? await checkMfa(authorization)
+    : { ok: false, status: 503, code: 'mfa_check_failed', message: 'Two-step login check is not configured.' };
+  if (!mfa.ok) return json({ error: mfa.message, code: mfa.code }, mfa.status, corsHeaders);
+
+  // Everything company-scoped below is asked AS THE CALLER, so RLS and the
+  // pilot gate answer rather than this function's own judgement. The company
+  // is the caller's active one; it is never taken from the body.
+  const caller = createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: authorization } },
+  });
+
+  const { data: enabled } = await caller.rpc('silo_actions_enabled', {});
+  if (enabled !== true) {
+    return json({ error: 'Ask SILO actions are not enabled for this workspace.', code: 'actions_disabled' }, 403, corsHeaders);
+  }
+
+  let body;
+  try {
+    body = await req.json();
+  } catch {
+    body = {};
+  }
+  const slug = typeof body?.slug === 'string' ? body.slug.trim() : '';
+  const rawUrl = typeof body?.server_url === 'string' ? body.server_url.trim() : '';
+  const reconnectId = typeof body?.connection_id === 'string' ? body.connection_id.trim() : '';
+  const ownClientId = typeof body?.client_id === 'string' ? body.client_id.trim() : '';
+  const ownClientSecret = typeof body?.client_secret === 'string' ? body.client_secret.trim() : '';
+  const wantShared = body?.shared === true;
+
+  try {
+    const plan = await planSignIn({
+      caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, userId: user.id,
+    });
+
+    const nonce = crypto.randomUUID();
+    const verifier = randomToken(32);
+
+    const { error: stateError } = await admin.from('silo_mcp_oauth_states').insert({
+      nonce,
+      company_entity_id: plan.companyId,
+      user_id: user.id,
+      catalog_slug: plan.catalogSlug,
+      label: plan.label,
+      server_url: plan.serverUrl,
+      issuer: plan.metadata.issuer,
+      token_endpoint: plan.metadata.tokenEndpoint,
+      client_id: plan.client.clientId,
+      client_secret: plan.client.clientSecret,
+      scope: plan.scope,
+      code_verifier: verifier,
+      registration_route: plan.client.route,
+      connection_id: plan.connectionId,
+      is_shared: plan.isShared,
+      is_actions_only: plan.isActionsOnly,
+      expires_at: new Date(now().getTime() + 10 * 60 * 1000).toISOString(),
+    });
+    if (stateError) return json({ error: 'The sign-in could not be started.', code: 'state_failed' }, 500, corsHeaders);
+
+    const url = await authorizeUrl({
+      metadata: plan.metadata,
+      clientId: plan.client.clientId,
+      verifier,
+      nonce,
+      scope: plan.scope,
+    });
+    return json({ url, route: plan.client.route, label: plan.label }, 200, corsHeaders);
+  } catch (error) {
+    if (error instanceof ConnectError || error instanceof Refusal) {
+      return json({ error: error.message, code: error.code }, error.status, corsHeaders);
+    }
+    console.error('[mcp-oauth-start] failed', { message: String(error?.message || error) });
+    return json({ error: 'The sign-in could not be started.', code: 'start_failed' }, 500, corsHeaders);
+  }
+}
+
+/** Where SILO is about to send this person, and under whose name. Split out so
+ *  it can be tested without a request. */
+export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, userId }) {
+  let label = '';
+  let serverUrl = '';
+  let catalogSlug = null;
+  let isActionsOnly = false;
+  let isShared = wantShared === true;
+  let connectionId = null;
+  let companyId = null;
+  let storedClientId = ownClientId;
+  let storedClientSecret = ownClientSecret;
+
+  if (reconnectId) {
+    // Signing in again to a connection that already exists. Everything about
+    // it comes from the stored row, so a stale page cannot redirect a
+    // connection at a different server. The view only returns the caller's own
+    // and the workspace's shared ones, so a colleague's is simply not found.
+    const { data: existing } = await caller
+      .from('silo_mcp_connections_v')
+      .select('id,label,server_url,catalog_slug,is_actions_only,is_shared,owner_user_id,company_entity_id')
+      .eq('id', reconnectId)
+      .maybeSingle();
+    if (!existing) throw new Refusal('That connection is not yours to sign in to.', 404, 'unknown_connection');
+    if (existing.owner_user_id && existing.owner_user_id !== userId) {
+      throw new Refusal('That connection belongs to somebody else.', 403, 'not_yours');
+    }
+    label = existing.label;
+    serverUrl = existing.server_url;
+    catalogSlug = existing.catalog_slug;
+    isActionsOnly = existing.is_actions_only === true;
+    isShared = existing.is_shared === true;
+    connectionId = existing.id;
+    companyId = existing.company_entity_id;
+    if (catalogSlug) {
+      const entry = await catalogEntry(caller, catalogSlug);
+      // The catalog is where a server's address lives, so a vendor that moves
+      // theirs is followed on the next sign-in rather than stranding everyone.
+      if (entry) serverUrl = entry.server_url;
+    }
+  } else if (slug) {
+    const entry = await catalogEntry(caller, slug);
+    if (!entry) throw new Refusal('SILO does not list that server.', 404, 'unknown_slug');
+    label = entry.name;
+    serverUrl = entry.server_url;
+    catalogSlug = entry.slug;
+    // A vendor SILO already syncs natively is connected for ACTIONS alone: its
+    // data keeps coming from the native integration, which stays the one
+    // source of truth. The flag is the catalog's, never the caller's.
+    isActionsOnly = Boolean(entry.native_provider);
+  } else if (rawUrl) {
+    // A server SILO does not list: the customer's own. The URL is theirs, so
+    // it is checked rather than trusted.
+    const url = assertSafeUrl(rawUrl);
+    serverUrl = url.toString();
+    label = typeof rawUrl === 'string' && url.hostname ? url.hostname : 'Server';
+  } else {
+    throw new Refusal('Say which server to connect.', 400, 'no_server');
+  }
+
+  if (!companyId) {
+    // The caller's own active workspace, read as the caller. Never the body:
+    // this function goes on to write with the service role, so a company id
+    // from a request would be a company id nobody checked.
+    const { data: profile } = await caller
+      .from('profiles')
+      .select('active_company_id')
+      .eq('id', userId)
+      .maybeSingle();
+    companyId = profile?.active_company_id || null;
+    if (!companyId) throw new Refusal('Pick a workspace first.', 400, 'no_active_company');
+  }
+
+  const metadata = await discover({ fetchImpl, serverUrl });
+  if (!metadata) {
+    throw new ConnectError(
+      `${label} does not offer a sign-in, so it needs a token instead. Use "Add a server by URL".`,
+      { status: 409, code: 'no_oauth' },
+    );
+  }
+
+  // Signing in again to a connection whose client id SILO registered: reuse
+  // it, but only while the issuer is the same one that produced it. A vendor
+  // that moves its authorization server gets a fresh registration, per the
+  // spec's authorization-server binding rule.
+  if (!storedClientId && connectionId) {
+    const { data: stored } = await admin
+      .from('silo_mcp_connections')
+      .select('oauth_issuer,oauth_client_id,oauth_client_secret,registration_route')
+      .eq('id', connectionId)
+      .maybeSingle();
+    if (stored?.oauth_client_id && stored.oauth_issuer === metadata.issuer
+        && (stored.registration_route === 'dcr' || stored.registration_route === 'own_client')) {
+      storedClientId = stored.oauth_client_id;
+      storedClientSecret = stored.oauth_client_secret;
+    }
+  }
+
+  const client = await resolveClient({
+    fetchImpl,
+    metadata,
+    ownClientId: storedClientId,
+    ownClientSecret: storedClientSecret,
+    label,
+  });
+
+  return {
+    companyId,
+    label,
+    serverUrl,
+    catalogSlug,
+    isActionsOnly,
+    isShared,
+    connectionId,
+    metadata,
+    client,
+    scope: scopeFor(metadata),
+  };
+}
+
+async function catalogEntry(caller, slug) {
+  const { data } = await caller.rpc('silo_mcp_catalog_entry', { p_slug: slug });
+  if (!data) return null;
+  return Array.isArray(data) ? data[0] || null : data;
+}

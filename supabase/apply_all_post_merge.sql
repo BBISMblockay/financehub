@@ -20296,4 +20296,10 @@ $c$select (select count(*) from v_po_header_summary
 -- 20261205031000 created after its own attach call had already run.
 \i migrations/20261205050000_silo_action_tables_stamp_backstop.sql
 
+-- 20261205073000: click to connect. The AI tool server directory as data
+-- (silo_mcp_catalog), one single-use row per sign-in (silo_mcp_oauth_states),
+-- and the columns an OAuth connection leaves on silo_mcp_connections -- so a
+-- person picks a vendor and signs in there instead of pasting a URL and a key.
+\i migrations/20261205073000_mcp_directory_click_to_connect.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

@@ -5136,3 +5136,100 @@ function stops recording itself, or starts judging itself), and
 push under `supabase/`. A watchdog that stopped turns a check red rather than
 going quiet.
 
+
+## 20261205073000_mcp_directory_click_to_connect.sql — pick a server, sign in, no key to paste
+
+Blake: *"clients don't want to paste url keys. They want click resend in
+directory and login."* Connecting a server previously meant knowing its
+Streamable HTTP URL and holding an API key. This migration makes the directory
+DATA and the sign-in an OAuth round trip in which SILO registers nowhere.
+
+`silo_mcp_catalog` is the directory: `slug`, `name`, `category`, `server_url`,
+`sign_in_route` (`discover` or `own_client`), `docs_url`, `sort`, `active`, and
+the vendor's mark as `mark_path` (an SVG path, CHECK `!~ '[<>]'` so a row can
+never carry markup) plus `mark_hex` (CHECK `^[0-9A-Fa-f]{6}$`). The page builds
+the `<svg><path>` itself from those two values, so the logo is held by SILO and
+never hot-linked. 31 rows are seeded, each one probed live first — the official
+MCP registry **cannot** be the directory, because searching `resend` returns a
+third-party re-publisher ahead of the vendor and `klaviyo`, `shopify`,
+`microsoft` and `google` return no namespace-verified vendor entry at all. The
+registry is the tool we use to check namespace ownership when ADDING a row, not
+the list we show. Reads are open to every signed-in user (`using (true)`);
+writes need `is_platform_admin()`.
+
+**`native_provider` is how the directory stays out of reporting's way.** Where
+SILO has a native integration — Shopify, Klaviyo, Meta, TikTok, QBO, Google
+Ads/GA4 — that integration remains the one source of data and of every figure,
+and the vendor is **withheld from the directory** (`silo_mcp_catalog_v` filters
+`native_provider is null`). The row still exists, reached from an **Add
+actions** button on that integration's own row, and a connection made that way
+is `is_actions_only`: a CHECK (`not is_actions_only or tool_allowlist <@
+write_allowlist`) forbids it holding a read tool, `silo_mcp_connection_save()`
+raises if one is asked for, and `silo-action-run` refuses it on the read path.
+So an MCP connection can add actions a person's own role at that vendor allows
+and can never become a second source of a number. No vendor appears in code.
+
+`silo_mcp_oauth_states` carries one sign-in in flight — nonce PK, the company,
+the user, the catalog slug, the discovered issuer and token endpoint, the client
+id and secret, the PKCE `code_verifier`, and `registration_route`. RLS is on
+with **no policy for any browser role on purpose** and `revoke all from anon,
+authenticated`: only the service role touches it. Rows expire in 10 minutes and
+the callback consumes one in a SINGLE statement (`delete ... gt(expires_at) ...
+select()`, requiring exactly one row), so a replayed redirect finds nothing.
+
+`silo_mcp_connections` gains `catalog_slug`, `refresh_token`,
+`token_expires_at`, `oauth_issuer`, `oauth_client_id`, `oauth_client_secret`,
+`oauth_token_endpoint`, `oauth_scope`, `registration_route` (default `token`),
+`needs_reauth` and `is_actions_only`. `refresh_token` and `oauth_client_secret`
+join `auth_token` **outside** the per-column grant, so no browser role can read
+any of the three. Because PR #1539 also recreates `silo_mcp_connections_v` and
+resets that grant, both the grant and the view are rebuilt here DYNAMICALLY,
+conditional on whether `sender_address` exists — either PR may land first.
+
+`silo_mcp_catalog_entry(p_slug)` is SECURITY INVOKER: the start function reads
+the server address from the catalog under the caller's own session, so the URL
+a sign-in goes to never comes from the request body.
+
+**The registration ladder, in the spec's own order** (MCP authorization,
+revision 2026-07-28): pre-registered → **CIMD** → **DCR** → the customer's own
+client id → paste a token. CIMD is the point of this work: a client's HTTPS URL
+*is* its `client_id`, so `mcp-client.json` at the repo root — published at
+`https://get-silo.com/mcp-client.json`, a permanent file with the same standing
+as the root `tiktok*.txt` — makes SILO a registered-nowhere client at every
+modern server. There is **no same-origin rule on `redirect_uris`**, which is why
+that document can name the Supabase callback. DCR (RFC 7591) is deprecated as of
+the same revision but stays at least twelve months and covers the rest; it is
+sent with `application_type: "web"`, or an OIDC server may reject the redirect.
+**SILO registers no developer application with any vendor and asks for no
+vendor-specific scope**, which is Blake's standing rule.
+
+**Deploys** `mcp-oauth-start` and `mcp-oauth-callback` (both new;
+`mcp-oauth-callback` is in `NO_JWT_FUNCTIONS`, because the vendor's redirect
+arrives with no SILO session) and `silo-action-run`, whose three call paths now
+pass through one refresh point: `ensureFreshToken` refreshes two minutes before
+expiry, and a refusal clears the credential, sets `needs_reauth` and reports
+that nothing was done rather than retrying. On the send path that happens BEFORE
+the claim, so an expired sign-in stops while nothing is claimed.
+
+**Three defects came out of running this file on real PostgreSQL**
+(`scripts/tests/mcp-directory-database.test.mjs`, PGlite, applied on top of
+20261205031000 and then applied twice), none of which any source-level test
+could have seen. `create or replace view` may only ADD columns at the END, so
+rebuilding `silo_mcp_connections_v` with `catalog_slug` before `tool_allowlist`
+failed with *cannot change name of view column* — which would have failed the
+auto-apply on merge; the view is dropped and recreated, and its grant restated
+after. **A policy is not a privilege, again:** the catalog's write policy
+admits a platform admin, but `authenticated` held only `select`, so the policy
+was unreachable and nobody could curate the directory from a browser at all.
+And `silo_mcp_catalog_entry` declared `returns public.silo_mcp_catalog`, which
+answers ONE row of nulls when nothing matches — a truthy object with a null
+server address rather than "no such vendor"; it is `returns setof` now. Six
+mutations fail the suite.
+
+The whole surface is behind the existing pilot flag: the connections module
+lives in an overlay on the Ask SILO page (`v2/silo-chat.html`, opened from
+**Tools**) and `mount()` returns false unless `silo_actions_enabled()` is true
+for the active company — Test Company today. Verified by the `MCP directory`
+check in `verify_v2_schema.sql` and by
+`supabase/functions/mcp-oauth-start/mcp-oauth.test.mjs` (25 checks, each
+mutation-proved).
