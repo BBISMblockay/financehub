@@ -6,6 +6,7 @@
   "policy_uri": "https://get-silo.com/legal/privacy.html",
   "tos_uri": "https://get-silo.com/legal/eula.html",
   "redirect_uris": [
+    "https://get-silo.com/oauth/mcp-callback.html",
     "https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback"
   ],
   "grant_types": [
