@@ -78,11 +78,20 @@ await test('the customer\u2019s own credential is never readable by a browser', 
     'the table holding auth_token must grant the browser nothing');
   assert.match(sql, /security_invoker = true/,
     'the view the browser reads must apply the caller\u2019s RLS');
+  // A policy is not a privilege: security_invoker runs as the caller, so the
+  // caller needs a grant on the base table or every read is refused. The
+  // grant is per column, and the token is not one of them.
+  assert.match(sql, /grant select \(id, company_entity_id, label, server_url, auth_kind, has_token,/,
+    'the browser needs a column grant to read its own connections at all');
+  const grantBlock = sql.slice(sql.indexOf('grant select (id, company_entity_id'));
+  assert.doesNotMatch(grantBlock.slice(0, grantBlock.indexOf(';')), /auth_token/,
+    'the credential column must never be granted');
+  assert.match(sql, /has_token boolean not null generated always as/,
+    'has_token is stored, so no read path reads the token to compute it');
   const view = sql.slice(sql.indexOf('create or replace view public.silo_mcp_connections_v'));
   const body = view.slice(0, view.indexOf(';'));
-  const tokenLines = body.split('\n').filter(line => line.includes('auth_token'));
-  assert.ok(tokenLines.length && tokenLines.every(line => line.includes('as has_token')),
-    'the view must expose has_token, never the token itself');
+  assert.ok(!body.includes('auth_token'),
+    'the view must read the stored has_token column, never the credential');
   assert.match(body, /has_token/, 'the page needs to know whether a token is stored');
 });
 

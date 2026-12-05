@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHandler } from './handler.mjs';
 import { checkRecipients, fillPlaceholders, hasPlaceholder, PDF_BASE64 } from './connections-lib.mjs';
-import { parseRpcBody, pickEvidence, resultSummary } from './mcp-client.mjs';
+import { parseRpcBody, pickEvidence, pickSendProof, resultSummary } from './mcp-client.mjs';
 
 const COMPANY = '11111111-1111-4111-8111-111111111111';
 const USER = '22222222-2222-4222-8222-222222222222';
@@ -148,7 +148,7 @@ const handler = (opts = {}, { checkIntegration = () => PASS, checkMfa = async ()
     handle: createHandler({
       makeClient,
       env: (name) => ENV[name] || '',
-      fetchImpl: opts.fetchImpl || fetchStub({ toolResult: { content: [{ type: 'text', text: 'sent' }], structuredContent: { message_id: 'msg-1' } } }),
+      fetchImpl: opts.fetchImpl || fetchStub({ toolResult: { content: [{ type: 'text', text: 'sent' }], structuredContent: { status: 'sent', message_id: 'msg-1', labelIds: ['SENT'] } } }),
       now: () => new Date('2026-12-05T00:00:00Z'),
       checkIntegration,
       checkMfa,
@@ -351,4 +351,76 @@ test('evidence prefers a structured id over prose, in a fixed order', () => {
   assert.equal(pickEvidence(resultSummary({ content: [{ type: 'text', text: 'Sent!' }], structuredContent: { id: 'x', message_id: 'm' } })), 'm');
   assert.equal(pickEvidence(resultSummary({ content: [{ type: 'text', text: 'Sent as 12345' }] })), 'Sent as 12345');
   assert.equal(pickEvidence(resultSummary({ content: [] })), '', 'nothing to look up is empty, never invented');
+});
+
+// ---- What counts as proof that an email actually went out ----------------
+// The rule, after review on 2026-12-05: an answer is not a send. A server
+// returns an id for a draft it saved and for a message it queued, so SILO
+// marks a purchase order sent only when the server BOTH says it sent and
+// hands back an id to look the message up by. Everything else is left
+// unconfirmed -- the attempt stands, the PO does not move, and the person is
+// asked to check the mailbox.
+const proofOf = (structured) => pickSendProof(resultSummary({ content: [], structuredContent: structured }));
+
+test('a real mailbox answer is proof: the send is affirmed and carries an id', () => {
+  // Gmail's own shape: the message id is the generic `id`, and SENT is a label.
+  assert.deepEqual(proofOf({ id: '18f2c9a', threadId: 't1', labelIds: ['SENT'] }),
+    { ok: true, messageId: '18f2c9a', affirmed: 'labelIds contains SENT' });
+  // A server that names the field and states the status.
+  assert.equal(proofOf({ status: 'sent', message_id: '<abc@mail>' }).messageId, '<abc@mail>');
+  assert.equal(proofOf({ result: { sent: true, providerMessageId: 'pm-9' } }).ok, true);
+});
+
+test('an id with no send is NOT proof, because a draft has an id too', () => {
+  for (const [shape, why] of [
+    [{ id: 'r-1' }, 'a bare row id'],
+    [{ id: 'd-1', labelIds: ['DRAFT'] }, 'a saved draft'],
+    [{ message_id: 'm-1' }, 'a message id with nothing said about sending'],
+    [{ url: 'https://mail.example.com/x' }, 'a link'],
+    [{ ok: true }, 'a cheerful flag with no id'],
+  ]) {
+    const proof = proofOf(shape);
+    assert.equal(proof.ok, false, why);
+    assert.ok(proof.reason, 'an unconfirmed attempt says what was missing');
+  }
+  assert.equal(pickSendProof(resultSummary({ content: [{ type: 'text', text: 'Sent! id 18f2c9a' }] })).ok, false,
+    'prose is never proof, however confident it sounds');
+});
+
+test('a result that denies the send is refused even when it carries an id', () => {
+  for (const shape of [
+    { status: 'queued', message_id: 'm-1' },
+    { status: 'draft', id: 'd-1' },
+    { sent: false, message_id: 'm-1' },
+    { result: { status: 'failed', id: 'x' } },
+    { status: 'scheduled', message_id: 'm-2' },
+  ]) {
+    assert.equal(proofOf(shape).ok, false, JSON.stringify(shape));
+  }
+});
+
+test('an unconfirmed answer leaves the PO alone and says what was missing', async () => {
+  const { handle, calls } = handler({
+    fetchImpl: fetchStub({ toolResult: { content: [{ type: 'text', text: 'ok' }], structuredContent: { id: 'draft-9' } } }),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.outcome, 'unconfirmed');
+  assert.match(body.message, /did not confirm a send/);
+  assert.ok(!calls.some((c) => c.name === 'silo_action_po_email_mark_sent'),
+    'nothing may be marked sent on an answer that is not proof');
+  const settle = calls.find((c) => c.name === 'silo_action_run_settle');
+  assert.equal(settle.args.p_outcome, 'error');
+  assert.equal(settle.args.p_evidence, null, 'an unconfirmed attempt records no evidence');
+});
+
+test('a queued message is not a sent message', async () => {
+  const { handle, calls } = handler({
+    fetchImpl: fetchStub({ toolResult: { content: [], structuredContent: { status: 'queued', message_id: 'q-1' } } }),
+  });
+  const body = await (await handle(request({ action_id: ACTION }))).json();
+  assert.equal(body.outcome, 'unconfirmed');
+  assert.match(body.message, /queued/);
+  assert.ok(!calls.some((c) => c.name === 'silo_action_po_email_mark_sent'));
 });

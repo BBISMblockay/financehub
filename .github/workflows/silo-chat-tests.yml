@@ -48,6 +48,7 @@ on:
       - 'supabase/functions/silo-action-run/**'
       - 'v2/integrations.html'
       - 'scripts/tests/ask-silo-actions.test.mjs'
+      - 'scripts/tests/ask-silo-actions-database.test.mjs'
       - 'supabase/migrations/20261205030000_ask_silo_actions_and_mcp_connections.sql'
       # silo-chat ships a copy of this file (report-params-lib.mjs); the copy
       # check must run when the original changes.
@@ -160,3 +161,23 @@ jobs:
       # byte for byte, with the migration's registration and its grants.
       - name: Run the Ask SILO actions pins
         run: node scripts/tests/ask-silo-actions.test.mjs
+
+      # The migration on real PostgreSQL, as the signed-in member. A policy is
+      # not a privilege: the view is security_invoker, so without the column
+      # grant every read of a workspace's own connections is permission denied
+      # -- which is exactly what review found on 2026-12-05, and what no
+      # source-level test could have seen.
+      - name: Run the Ask SILO actions database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node --test scripts/tests/ask-silo-actions-database.test.mjs
+      - name: The migration's guards, removed, must break it
+        run: |
+          set -u
+          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence; do
+            if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done

@@ -99,6 +99,111 @@ export function pickEvidence({ text, structured }) {
   return line ? line.slice(0, 500) : '';
 }
 
+// ---- Proof that something was actually SENT ------------------------------
+// Evidence above is for a READ: anything a person could look up. It is not
+// enough to mark a purchase-order email sent, because an id, a url or a line
+// of prose is also what a server returns for a draft it saved, a message it
+// queued, or a row it created. Marking a PO sent on that is a lie SILO would
+// tell with a straight face.
+//
+// So a send is only confirmed by a PROVIDER MESSAGE ID -- the identifier a
+// mail provider mints for a message it has accepted -- under a result that
+// does not itself say the send did not happen. Everything else, including a
+// server that answers "ok" with no id, is left UNCONFIRMED: the attempt
+// stands, the PO stays where it was, and a person is told to check the
+// mailbox. Ambiguity is not failure and it is certainly not success.
+const MESSAGE_ID_KEYS = [
+  'message_id', 'messageId', 'messageID',
+  'provider_message_id', 'providerMessageId',
+  'rfc822_message_id', 'rfc822MessageId',
+  'internet_message_id', 'internetMessageId',
+  'sent_message_id', 'sentMessageId',
+  'email_id', 'emailId', 'mail_id', 'mailId',
+];
+// A value that says the far side did NOT send, whatever else it returned.
+const NOT_SENT_STATES = ['draft', 'drafted', 'queued', 'queueing', 'pending', 'scheduled',
+  'scheduling', 'not_sent', 'notsent', 'failed', 'failure', 'error', 'rejected', 'bounced',
+  'cancelled', 'canceled', 'simulated', 'dry_run'];
+const DENIES_SEND = (node) => {
+  for (const key of ['sent', 'delivered', 'success', 'ok', 'accepted']) {
+    if (node[key] === false) return `the server reported ${key} = false`;
+  }
+  for (const key of ['status', 'state', 'result', 'disposition']) {
+    const value = node[key];
+    if (typeof value === 'string' && NOT_SENT_STATES.includes(value.trim().toLowerCase())) {
+      return `the server reported ${key} = "${value.trim()}"`;
+    }
+  }
+  return null;
+};
+
+// The server saying, in its own words, that the message went out. A tool
+// NAME is not this: "send_message" is what was asked for, not what happened.
+const SENT_STATES = ['sent', 'delivered', 'accepted', 'ok', 'success', 'succeeded', 'complete', 'completed'];
+const AFFIRMS_SEND = (node) => {
+  for (const key of ['sent', 'delivered', 'accepted']) {
+    if (node[key] === true) return `${key} = true`;
+  }
+  for (const key of ['status', 'state', 'disposition', 'result']) {
+    const value = node[key];
+    if (typeof value === 'string' && SENT_STATES.includes(value.trim().toLowerCase())) {
+      return `${key} = "${value.trim()}"`;
+    }
+  }
+  // Gmail and Outlook answer with the message's own folder labels.
+  for (const key of ['labelIds', 'label_ids', 'labels', 'folders']) {
+    const value = node[key];
+    if (!Array.isArray(value)) continue;
+    const names = value.filter(v => typeof v === 'string').map(v => v.trim().toUpperCase());
+    if (names.includes('DRAFT')) continue;
+    if (names.includes('SENT') || names.includes('SENTITEMS') || names.includes('SENT ITEMS')) {
+      return `${key} contains SENT`;
+    }
+  }
+  return null;
+};
+
+export function pickSendProof({ structured } = {}) {
+  if (!structured || typeof structured !== 'object') {
+    return { ok: false, reason: 'the server returned no structured result, only prose' };
+  }
+  let messageId = null;      // from a key that names a message identifier
+  let anyId = null;          // a plain id, which only counts beside an affirmation
+  let affirmed = null;       // the server saying, in its own words, that it sent
+  let denial = null;
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 4) return;
+    if (!Array.isArray(node)) {
+      denial = denial || DENIES_SEND(node);
+      affirmed = affirmed || AFFIRMS_SEND(node);
+      for (const key of MESSAGE_ID_KEYS) {
+        const value = node[key];
+        if (!messageId && typeof value === 'string' && value.trim()) messageId = value.trim();
+        if (!messageId && typeof value === 'number' && Number.isFinite(value)) messageId = String(value);
+      }
+      if (!anyId && typeof node.id === 'string' && node.id.trim()) anyId = node.id.trim();
+      if (!anyId && typeof node.id === 'number' && Number.isFinite(node.id)) anyId = String(node.id);
+    }
+    for (const value of Array.isArray(node) ? node : Object.values(node)) {
+      if (value && typeof value === 'object') walk(value, depth + 1);
+    }
+  };
+  walk(structured, 0);
+  // A denial wins over any id: a saved draft has an id too.
+  if (denial) return { ok: false, reason: denial };
+  const id = messageId || anyId;
+  if (!affirmed && !id) {
+    return { ok: false, reason: 'the server neither said it sent anything nor returned a message id' };
+  }
+  if (!affirmed) {
+    return { ok: false, reason: 'the server returned an id but never said the message was sent, and an id is also what a saved draft has' };
+  }
+  if (!id) {
+    return { ok: false, reason: 'the server said it sent the message but returned no message id to look it up by' };
+  }
+  return { ok: true, messageId: id.slice(0, 500), affirmed };
+}
+
 async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -200,7 +305,7 @@ export async function callTool({
     throw new McpError(`the tool reported a failure: ${summary.text.slice(0, 300) || 'no detail given'}`,
       { kind: 'refused', data: summary.structured });
   }
-  return { ...summary, evidence: pickEvidence(summary) };
+  return { ...summary, evidence: pickEvidence(summary), proof: pickSendProof(summary) };
 }
 
 // The server's own catalogue. Fetched when a connection is saved or checked,

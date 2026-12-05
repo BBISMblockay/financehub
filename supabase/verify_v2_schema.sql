@@ -12824,7 +12824,13 @@ select 'Ask SILO actions' as check_name,
              and 'security_invoker=true' = any(c.reloptions)) = 0
       then 'BROKEN — silo_mcp_connections_v is not security_invoker, so one workspace could read another''s connections'
     when position('auth_token' in pg_get_viewdef('public.silo_mcp_connections_v'::regclass)) > 0
-      then 'CRITICAL: silo_mcp_connections_v exposes auth_token'
+      then 'CRITICAL: silo_mcp_connections_v reads auth_token'
+    when has_column_privilege('authenticated', 'public.silo_mcp_connections', 'auth_token', 'select')
+      then 'CRITICAL: a signed-in user can read the stored credential column'
+    when not has_column_privilege('authenticated', 'public.silo_mcp_connections', 'label', 'select')
+      then 'BROKEN — the view is security_invoker and the browser has no column grant, so every read of silo_mcp_connections_v is permission denied'
+    when not has_table_privilege('authenticated', 'public.silo_mcp_connections_v', 'select')
+      then 'BROKEN — the Integrations page cannot read the connections view'
     when (select count(*) from pg_constraint
            where conrelid = 'public.silo_mcp_connections'::regclass
              and position('write_allowlist <@ tool_allowlist' in pg_get_constraintdef(oid)) > 0) = 0

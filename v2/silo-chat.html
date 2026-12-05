@@ -1158,7 +1158,7 @@
     if (!action || !action.id) return '';
     const cc = Array.isArray(action.cc) ? action.cc.filter(Boolean) : [];
     const facts = action.capability === 'send_po_email'
-      ? `From ${esc(action.via || 'your connected mailbox')} to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO`
+      ? `Sent through ${esc(action.via || 'the connected mailbox')}, the mailbox this workspace connected, to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO`
       : esc(action.facts || '');
     const button = action.capability === 'send_po_email' ? 'Send it' : 'File it';
     const secondary = action.capability === 'send_po_email'

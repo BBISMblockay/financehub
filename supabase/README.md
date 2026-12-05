@@ -5070,6 +5070,13 @@ own credential; the browser reads `silo_mcp_connections_v` instead (`security_in
 `has_token`, never the token) and writes through `silo_mcp_connection_save()` /
 `silo_mcp_connection_remove()`, where the token is write-only.
 
+**A policy is not a privilege.** The view is `security_invoker`, so the caller needs a grant on the
+base table or every read is a permission denied — which is what the first version shipped (found in
+review 2026-12-05). The grant is per COLUMN and `auth_token` is not among them, so the credential is
+unreadable by any browser role and `has_token` is a STORED generated column, which is why no read path
+mentions the token at all. The other three tables carry explicit grants matching their policies rather
+than relying on Supabase's default privileges.
+
 `silo_action_requests` is one row per suggestion — capability, title, the draft in `detail`, the
 record it belongs to, status, and `expires_at` (30 minutes). A partial unique index allows **one
 open action per target**, so suggestions cannot pile up. `silo_action_runs` is one row per

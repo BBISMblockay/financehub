@@ -432,18 +432,27 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     }, 502);
   }
 
-  if (!outcome.evidence) {
+  // Proof, not an answer. An id, a url or a cheerful sentence is also what a
+  // server returns for a DRAFT it saved or a message it queued, so only a
+  // provider message id under a result that does not deny the send counts.
+  // Anything else leaves the attempt unconfirmed: the purchase order stays
+  // where it was and a person is asked to check the mailbox.
+  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  if (!proof.ok) {
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
       p_outcome: 'error',
-      p_error: 'the server confirmed nothing that a person could look up, so the send was not recorded',
+      p_evidence: null,
+      p_error: `not confirmed as sent: ${proof.reason}`,
+      p_result: { via: connection.label, tool: toolName, summary: outcome.text?.slice(0, 500) || null },
       p_as_of: now().toISOString(),
     });
     return reply({
       ok: false, status: 'failed', action_id: action.id, outcome: 'unconfirmed',
-      message: `${connection.label} answered without anything SILO could record as proof of sending, so the purchase order was left waiting. Check the mailbox before trying again.`,
+      message: `${connection.label} did not confirm a send -- ${proof.reason}. SILO left the purchase order where it was. Check the mailbox before trying again.`,
     }, 502);
   }
+  const sendProof = proof.messageId;
 
   // Confirmed. Now, and only now, SILO records the email as sent and moves
   // the purchase order on.
@@ -451,7 +460,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     p_user: userId,
     p_company: action.company_entity_id,
     p_draft_id: claim.draft_id,
-    p_evidence: outcome.evidence,
+    p_evidence: sendProof,
     p_sent_via: connection.label,
   });
   if (markError) {
@@ -460,20 +469,20 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
       p_outcome: 'error',
-      p_evidence: outcome.evidence,
+      p_evidence: sendProof,
       p_error: `sent, but SILO could not record it: ${markError.message}`,
       p_as_of: now().toISOString(),
     });
     return reply({
-      ok: false, status: 'failed', action_id: action.id, outcome: 'sent_not_recorded', evidence: outcome.evidence,
-      message: `The email was sent (${outcome.evidence}) but SILO could not record it against the purchase order. Do not send it again; mark the PO by hand.`,
+      ok: false, status: 'failed', action_id: action.id, outcome: 'sent_not_recorded', evidence: sendProof,
+      message: `The email was sent (${sendProof}) but SILO could not record it against the purchase order. Do not send it again; mark the PO by hand.`,
     }, 502);
   }
 
   await admin.rpc('silo_action_run_settle', {
     p_run_id: runId,
     p_outcome: 'ok',
-    p_evidence: outcome.evidence,
+    p_evidence: sendProof,
     p_result: { via: connection.label, tool: toolName, marked, summary: outcome.text?.slice(0, 500) || null },
     p_as_of: now().toISOString(),
   });
@@ -482,7 +491,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     ok: true,
     status: 'done',
     action_id: action.id,
-    evidence: outcome.evidence,
+    evidence: sendProof,
     via: connection.label,
     po_moved_to: marked?.po_moved_to || null,
     note: marked?.note || null,

@@ -63,6 +63,13 @@ create table if not exists public.silo_mcp_connections (
   -- than an enum so an OAuth-refresh kind can be added without a rewrite.
   auth_kind text not null default 'bearer',
   auth_token text,
+  -- Whether a token is stored, derived and STORED so that the read path
+  -- never references auth_token at all. The page needs to know a connection
+  -- has a credential; nothing outside the service role may see the
+  -- credential, and a column-level grant cannot be given on a column a
+  -- query still reads to compute something else.
+  has_token boolean not null generated always as
+    (auth_token is not null and btrim(auth_token) <> '') stored,
 
   -- The tools SILO may call on this server, by name. Empty means none: an
   -- allowlist, never "whatever it offers", because a server's tool list can
@@ -100,6 +107,12 @@ comment on column public.silo_mcp_connections.tool_allowlist is
 comment on column public.silo_mcp_connections.write_allowlist is
   'The allowlisted tools that change something outside SILO. One of these is only ever called to execute an APPROVED silo_action_requests row -- never during an ordinary question.';
 
+-- Idempotent: a database that already has the table from an earlier run of
+-- this file gains the derived column here rather than in the create above.
+alter table public.silo_mcp_connections
+  add column if not exists has_token boolean not null generated always as
+    (auth_token is not null and btrim(auth_token) <> '') stored;
+
 create index if not exists silo_mcp_connections_company_idx
   on public.silo_mcp_connections (company_entity_id, enabled);
 
@@ -114,6 +127,17 @@ alter table public.silo_mcp_connections enable row level security;
 -- the service role after it has checked the caller.
 revoke all on public.silo_mcp_connections from anon, authenticated;
 
+-- RLS decides WHICH ROWS; the grant decides whether the role may read at all.
+-- The view is security_invoker, so without this grant every signed-in read of
+-- silo_mcp_connections_v is a permission denied -- a policy is not a
+-- privilege. The grant is per COLUMN and auth_token is not among them, so the
+-- credential stays unreadable by any browser role, and a query that so much
+-- as mentions that column is refused by Postgres rather than by a convention.
+grant select (id, company_entity_id, label, server_url, auth_kind, has_token,
+              tool_allowlist, write_allowlist, enabled, last_ok_at, last_error,
+              last_checked_at, created_at, updated_at, created_by)
+  on public.silo_mcp_connections to authenticated;
+
 create or replace view public.silo_mcp_connections_v
 with (security_invoker = true) as
 select c.id,
@@ -121,7 +145,7 @@ select c.id,
        c.label,
        c.server_url,
        c.auth_kind,
-       c.auth_token is not null and btrim(c.auth_token) <> '' as has_token,
+       c.has_token,
        c.tool_allowlist,
        c.write_allowlist,
        c.enabled,
@@ -335,6 +359,14 @@ alter table public.silo_action_requests enable row level security;
 
 -- Reading: the company's own rows, like any other operational table.
 drop policy if exists silo_action_requests_select on public.silo_action_requests;
+-- Explicit, not inherited. Supabase's default privileges happen to grant the
+-- browser roles on a new public table, but a policy is not a privilege and a
+-- table whose privileges came from a default is a table nobody decided about.
+-- Each of these matches a policy below, and nothing more: no delete anywhere,
+-- and no write at all on a run or a stored result, which only SILO writes.
+grant select, insert, update on public.silo_action_requests to authenticated;
+revoke all on public.silo_action_requests from anon;
+
 create policy silo_action_requests_select on public.silo_action_requests
   for select to authenticated
   using (company_entity_id = public.active_company_id());
@@ -412,6 +444,9 @@ create index if not exists silo_action_runs_company_idx
 alter table public.silo_action_runs enable row level security;
 
 drop policy if exists silo_action_runs_select on public.silo_action_runs;
+grant select on public.silo_action_runs to authenticated;
+revoke all on public.silo_action_runs from anon;
+
 create policy silo_action_runs_select on public.silo_action_runs
   for select to authenticated
   using (company_entity_id = public.active_company_id());
@@ -455,6 +490,9 @@ create index if not exists silo_mcp_results_company_tool_idx
 alter table public.silo_mcp_results enable row level security;
 
 drop policy if exists silo_mcp_results_select on public.silo_mcp_results;
+grant select on public.silo_mcp_results to authenticated;
+revoke all on public.silo_mcp_results from anon;
+
 create policy silo_mcp_results_select on public.silo_mcp_results
   for select to authenticated
   using (company_entity_id = public.active_company_id());

@@ -1,0 +1,264 @@
+// 20261205030000_ask_silo_actions_and_mcp_connections.sql on real PostgreSQL
+// (PGlite), applied TWICE the way apply_all_post_merge.sql re-runs a file.
+//
+// This exists because of a defect that no source-level test could have caught
+// and that review found on 2026-12-05: the connections view is
+// security_invoker, the table had every privilege revoked from the browser,
+// and a POLICY IS NOT A PRIVILEGE -- so every signed-in read of
+// silo_mcp_connections_v was permission denied while the SQL read perfectly.
+// The only way to know is to be the signed-in member and run the select.
+//
+// What this proves:
+//   A  a signed-in member of the company READS the view, and gets has_token
+//   B  nobody but the service role can read the stored credential, by any
+//      route: the column grant is absent and the view never mentions it
+//   C  another company's member sees none of it
+//   D  saving is an RPC, the token is write-only, and a save that omits the
+//      token keeps the stored one
+//   E  approval is the caller's own and refuses a stale or foreign request
+//   F  the purchase-order twins are service_role's alone, and the claim they
+//      take cannot be taken from an outside connection (or taken by one)
+//   G  an email is marked sent only with evidence, and only once
+//
+// Mutations (CI runs each and requires the suite to FAIL):
+//   ASK_SILO_ACTIONS_MUTATION=nogrant     the column grant is dropped (the real defect)
+//   ASK_SILO_ACTIONS_MUTATION=tokengrant  the token column is granted too
+//   ASK_SILO_ACTIONS_MUTATION=nocompany   the view stops filtering by company
+//   ASK_SILO_ACTIONS_MUTATION=anyonemarks the browser may mark an email sent
+//   ASK_SILO_ACTIONS_MUTATION=stealclaim  SILO takes a claim an integration holds
+//   ASK_SILO_ACTIONS_MUTATION=noevidence  an email can be marked sent with nothing to show
+//
+// Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+
+const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
+const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence'];
+if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+
+const db = new PGlite();
+const A = '11111111-1111-1111-1111-111111111111';
+const B = '22222222-2222-2222-2222-222222222222';
+const UA = 'aaaaaaaa-0000-4000-8000-000000000001';   // member of A
+const UB = 'aaaaaaaa-0000-4000-8000-000000000002';   // member of B
+const PO = 'cccccccc-0000-4000-8000-000000000001';
+
+const asSuper = () => db.exec('reset role;');
+const as = async (uid, company) => {
+  await db.exec('reset role;');
+  await db.query('select set_config($1, $2, false), set_config($3, $4, false)',
+    ['test.uid', uid || '', 'test.company', company || '']);
+  await db.exec('set role authenticated;');
+};
+const asService = async () => { await db.exec('reset role;'); await db.exec('set role service_role;'); };
+const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
+const one = async (sql, params = []) => (await rows(sql, params))[0];
+const fails = async (sql, params = []) => {
+  try { await db.query(sql, params); return null; } catch (error) { return String(error.message || error); }
+};
+
+await db.exec(`
+create role anon;
+create role authenticated;
+create role service_role bypassrls;
+create role silo_revoked;
+create role silo_integration;
+alter default privileges in schema public grant execute on functions to anon, authenticated;
+create schema auth;
+create schema extensions;
+-- pgcrypto is not available in PGlite; these stand in for the two calls the
+-- migration makes, which only have to be deterministic and distinct here.
+create function extensions.gen_random_bytes(n integer) returns bytea language sql as
+  $$ select decode(md5(random()::text || clock_timestamp()::text), 'hex') $$;
+create function extensions.digest(data text, kind text) returns bytea language sql as
+  $$ select decode(md5(data), 'hex') $$;
+create table auth.users (id uuid primary key);
+insert into auth.users (id) values ('${UA}'), ('${UB}');
+create function auth.uid() returns uuid language sql stable as
+  $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
+create function public.active_company_id() returns uuid language sql stable as
+  $$ select nullif(current_setting('test.company', true), '')::uuid $$;
+create function public.is_admin_user() returns boolean language sql stable as $$ select true $$;
+create function public.attach_stamp_company_entity_id_triggers() returns void language plpgsql as $$ begin return; end $$;
+create function public.refresh_chat_schema_catalog() returns void language plpgsql as $$ begin return; end $$;
+
+create table public.entities (id uuid primary key);
+insert into public.entities (id) values ('${A}'), ('${B}');
+create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true);
+insert into public.profiles values ('${UA}', '${A}', true), ('${UB}', '${B}', true);
+
+-- The purchasing side the twins act on, with the live columns they read.
+create table public.po_headers (id uuid primary key, company_entity_id uuid not null, po_name text, status text);
+insert into public.po_headers values ('${PO}', '${A}', 'Incotexco-480', 'Draft');
+create table public.po_vendor_emails (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, po_header_id uuid not null,
+  to_email text, cc_emails text[], subject text, body text, status text not null default 'queued',
+  queued_at timestamptz default now(), claimed_at timestamptz, claimed_by_grant_id uuid, claimed_by_app text,
+  idempotency_key text, doc_token_hash text, doc_token_expires_at timestamptz,
+  sent_at timestamptz, sent_evidence text, sent_via text, updated_at timestamptz default now());
+create table public.silo_api_writes (id uuid primary key default gen_random_uuid(), company_entity_id uuid,
+  grant_id uuid, user_id uuid, via text, kind text, target_id uuid, idempotency_key text, created_at timestamptz default now());
+create function public.po_vendor_send_step(p_company uuid) returns text language sql stable as
+  $$ select 'Sent to Factory'::text $$;
+create function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
+  returns boolean language sql stable as $$ select p_user = '${UA}'::uuid and p_company = '${A}'::uuid $$;
+`);
+
+let sql = await readFile(new URL('../../supabase/migrations/20261205030000_ask_silo_actions_and_mcp_connections.sql', import.meta.url), 'utf8');
+const mutate = (from, to) => {
+  assert.ok(sql.includes(from), `mutation ${MUT}: pattern not found`);
+  sql = sql.split(from).join(to);
+};
+switch (MUT) {
+  case 'nogrant': mutate(`grant select (id, company_entity_id, label, server_url, auth_kind, has_token,
+              tool_allowlist, write_allowlist, enabled, last_ok_at, last_error,
+              last_checked_at, created_at, updated_at, created_by)
+  on public.silo_mcp_connections to authenticated;`, ''); break;
+  case 'tokengrant': mutate('grant select (id, company_entity_id, label, server_url, auth_kind, has_token,', 'grant select (auth_token, id, company_entity_id, label, server_url, auth_kind, has_token,'); break;
+  // Tenancy here is two defences -- the policy and the view's own filter --
+  // so the mutation removes BOTH; removing either alone changes nothing,
+  // which is the point of having two.
+  case 'nocompany':
+    mutate(`  using (company_entity_id = public.active_company_id());`, '  using (true);');
+    mutate(' where c.company_entity_id = public.active_company_id();', ';');
+    break;
+  case 'anyonemarks': mutate("revoke all on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text)\n  from public, anon, authenticated, silo_revoked, silo_integration;", 'grant execute on function public.silo_action_po_email_mark_sent(uuid, uuid, uuid, text, text) to authenticated;'); break;
+  case 'stealclaim': mutate("    if v_e.claimed_by_grant_id is not null then\n      raise exception 'claimed_elsewhere", "    if false then\n      raise exception 'claimed_elsewhere"); break;
+  case 'noevidence': mutate("  if v_evidence = '' then\n    raise exception 'evidence_required", "  if false then\n    raise exception 'evidence_required"); break;
+}
+
+// Applied twice, as a re-run of apply_all_post_merge.sql would.
+await db.exec(sql);
+await db.exec(sql);
+
+// Supabase's service_role holds every table privilege; PGlite's does not, so
+// it is given them here. The browser roles are deliberately NOT given
+// anything: what authenticated may touch has to come from the migration, which
+// is the whole point of the first test.
+await db.exec(`grant all on all tables in schema public to service_role;
+grant usage on schema public, extensions to service_role, authenticated, anon;`);
+
+// One connection per company, saved through the RPC the page uses.
+await as(UA, A);
+const saved = await one(`select public.silo_mcp_connection_save(null, 'Mailbox', 'https://mcp.example.com/mail',
+  array['search_threads','send_message'], array['send_message'], 'secret-token', true) as id`);
+await as(UB, B);
+await db.query(`select public.silo_mcp_connection_save(null, 'Theirs', 'https://mcp.example.com/other',
+  array['x'], array[]::text[], 'other-token', true)`);
+
+await test('A: a signed-in member reads the connections view', async () => {
+  await as(UA, A);
+  const list = await rows('select label, has_token, enabled, tool_allowlist from public.silo_mcp_connections_v order by label');
+  assert.equal(list.length, 1, 'the page must be able to read its own connections');
+  assert.equal(list[0].label, 'Mailbox');
+  assert.equal(list[0].has_token, true, 'the page needs to know a credential is stored');
+});
+
+await test('B: the stored credential is the service role’s alone', async () => {
+  await as(UA, A);
+  const denied = await fails('select auth_token from public.silo_mcp_connections');
+  assert.ok(denied && /permission denied/i.test(denied), 'a signed-in user must not read auth_token');
+  const viewDef = await one(`select pg_get_viewdef('public.silo_mcp_connections_v'::regclass) as def`);
+  assert.ok(!viewDef.def.includes('auth_token'), 'the read path must not reference the credential at all');
+  await asService();
+  const t = await one(`select auth_token from public.silo_mcp_connections where id = $1`, [saved.id]);
+  assert.equal(t.auth_token, 'secret-token');
+});
+
+await test('C: another company sees none of it', async () => {
+  await as(UB, B);
+  const list = await rows('select label from public.silo_mcp_connections_v');
+  assert.deepEqual(list.map(r => r.label), ['Theirs']);
+});
+
+await test('D: the token is write-only, and a save without one keeps it', async () => {
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'Mailbox', 'https://mcp.example.com/mail',
+    array['search_threads','send_message'], array['send_message'], null, true)`, [saved.id]);
+  await asService();
+  const t = await one('select auth_token from public.silo_mcp_connections where id = $1', [saved.id]);
+  assert.equal(t.auth_token, 'secret-token', 'a save that omits the token must not wipe it');
+  await as(UA, A);
+  const bad = await fails(`select public.silo_mcp_connection_save(null, 'Plain', 'http://mcp.example.com',
+    array[]::text[], array[]::text[], 't', true)`);
+  assert.ok(bad, 'a plain-http server is refused');
+  const widen = await fails(`select public.silo_mcp_connection_save(null, 'Wide', 'https://mcp.example.com/w',
+    array['a'], array['b'], 't', true)`);
+  assert.ok(widen, 'a write tool that is not even allowed is refused');
+});
+
+// An action, approved by its own asker.
+await test('E: approval is the caller’s, and a stale request is refused', async () => {
+  await as(UA, A);
+  const act = await one(`insert into public.silo_action_requests
+      (company_entity_id, requested_by, capability, title, detail, target_table, target_id, connection_id)
+    values ($1, $2, 'send_po_email', 'Send PO', '{}'::jsonb, 'po_headers', $3, $4) returning id`,
+    [A, UA, PO, saved.id]);
+  const approved = await one('select public.silo_action_approve($1, null) as r', [act.id]);
+  assert.equal(approved.r.status, 'approved');
+  const again = await one('select public.silo_action_approve($1, null) as r', [act.id]);
+  assert.equal(again.r.status, 'approved', 'a double press returns the first approval');
+  await asSuper();
+  await db.query(`update public.silo_action_requests set status = 'proposed', approved_by = null,
+    approved_at = null, expires_at = now() - interval '1 minute' where id = $1`, [act.id]);
+  await as(UA, A);
+  const stale = await fails('select public.silo_action_approve($1, null)', [act.id]);
+  assert.ok(stale, 'a request that has expired cannot be approved');
+  await as(UB, B);
+  const foreign = await fails('select public.silo_action_approve($1, null)', [act.id]);
+  assert.ok(foreign, 'somebody else’s workspace cannot approve it');
+});
+
+await test('F: the purchase-order twins are the service role’s alone', async () => {
+  await as(UA, A);
+  for (const call of [
+    `select public.silo_action_po_email_claim($1, $2, $3, 'k')`,
+    `select public.silo_action_po_email_mark_sent($1, $2, $3, 'm', 'x')`,
+  ]) {
+    const denied = await fails(call, [UA, A, PO]);
+    assert.ok(denied && /permission denied/i.test(denied), `a browser must not call: ${call}`);
+  }
+});
+
+await test('F2: a claim an outside connection holds is never taken', async () => {
+  await asSuper();
+  await db.query(`insert into public.po_vendor_emails (company_entity_id, po_header_id, to_email, cc_emails, subject, body, status)
+    values ($1, $2, 'orders@incotexco.example', array['brett@example.com'], 'PO', 'body', 'queued')`, [A, PO]);
+  await asService();
+  const claim = await one(`select public.silo_action_po_email_claim($1, $2, $3, 'action:1') as r`, [UA, A, PO]);
+  assert.equal(claim.r.to, 'orders@incotexco.example');
+  assert.equal(claim.r.replayed, false);
+  const replay = await one(`select public.silo_action_po_email_claim($1, $2, $3, 'action:1') as r`, [UA, A, PO]);
+  assert.equal(replay.r.replayed, true, 'the same key collapses onto the first claim');
+  const otherKey = await fails(`select public.silo_action_po_email_claim($1, $2, $3, 'action:2')`, [UA, A, PO]);
+  assert.ok(otherKey, 'a second key on a held email is refused');
+  await asSuper();
+  await db.query(`update public.po_vendor_emails set claimed_by_grant_id = gen_random_uuid() where company_entity_id = $1`, [A]);
+  await asService();
+  const held = await fails(`select public.silo_action_po_email_claim($1, $2, $3, 'action:1')`, [UA, A, PO]);
+  assert.ok(held, 'an email a connected application holds stays with it');
+  await asSuper();
+  await db.query(`update public.po_vendor_emails set claimed_by_grant_id = null where company_entity_id = $1`, [A]);
+});
+
+await test('G: marked sent only with evidence, and only once', async () => {
+  await asService();
+  const draft = await one(`select id from public.po_vendor_emails where company_entity_id = $1`, [A]);
+  const blank = await fails(`select public.silo_action_po_email_mark_sent($1, $2, $3, '  ', 'Mailbox')`, [UA, A, draft.id]);
+  assert.ok(blank, 'nothing is recorded as sent without something to look it up by');
+  const marked = await one(`select public.silo_action_po_email_mark_sent($1, $2, $3, 'msg-1', 'Mailbox') as r`, [UA, A, draft.id]);
+  assert.equal(marked.r.recorded, true);
+  assert.equal(marked.r.po_moved_to, 'Sent to Factory');
+  const again = await one(`select public.silo_action_po_email_mark_sent($1, $2, $3, 'msg-1', 'Mailbox') as r`, [UA, A, draft.id]);
+  assert.equal(again.r.replayed, true, 'recording twice is the first record, not a second send');
+  await asSuper();
+  const po = await one('select status from public.po_headers where id = $1', [PO]);
+  assert.equal(po.status, 'Sent to Factory');
+  const wrote = await rows(`select via, grant_id from public.silo_api_writes where kind = 'po_email_claim'`);
+  assert.equal(wrote[0].via, 'ask_silo');
+  assert.equal(wrote[0].grant_id, null, 'SILO’s own send carries no integration grant');
+});
+
+await db.close();
