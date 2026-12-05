@@ -145,6 +145,18 @@ alter table public.silo_action_requests
   add constraint silo_action_requests_settled_shape
   check ((status in ('done', 'failed', 'unknown')) = (settled_at is not null));
 
+-- One open thing per target, and an UNKNOWN counts as one. The index that
+-- shipped counted only proposed/approved/running, so a person asking again --
+-- "create task PACK-12 in Tracker" -- while the first attempt sat unknown
+-- would be handed a fresh proposal with a Create button for a record that may
+-- already exist. Replaying the APPROVAL was already refused; this is the other
+-- door into the same duplicate, and the runner now answers such an ask with
+-- the original attempt. This index is the backstop under that.
+drop index if exists public.silo_action_requests_one_open_per_target;
+create unique index if not exists silo_action_requests_one_open_per_target
+  on public.silo_action_requests (company_entity_id, capability, target_id)
+  where status in ('proposed', 'approved', 'running', 'unknown') and target_id is not null;
+
 -- 'unknown' is approved-and-attempted, so it belongs with the statuses that
 -- must carry an approver.
 alter table public.silo_action_requests

@@ -411,7 +411,7 @@ async function listWaitingWork({ caller, limit }) {
     .from('silo_action_requests')
     .select('target_id,status')
     .eq('capability', 'send_po_email')
-    .in('status', ['proposed', 'approved', 'running']);
+    .in('status', ['proposed', 'approved', 'running', 'unknown']);
   for (const row of open || []) if (row?.target_id) openIds.add(row.target_id);
 
   const waiting = (rows || [])
@@ -471,6 +471,15 @@ async function draftAction(options) {
 async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, caller, admin, userId }) {
 
   const po = await resolvePo({ caller, ref: targetRef });
+  // The same door as the tracker's: an earlier send whose outcome nobody knows
+  // answers the ask, so asking twice cannot produce a second Send card. The
+  // confirmed path is untouched -- this only fires on a row already settled
+  // `unknown`, which nothing in the proven flow produces.
+  const unknownSend = await findUnknownAttempt({
+    caller, capability: capability.capability, targetId: po.id,
+  });
+  if (unknownSend) return unknownAttemptReply(unknownSend, { what: po.po_name });
+
   const connections = await readConnections(caller);
   const sending = resolveSendingTool(connections, { label: inputs?.connection });
   if (!sending.ok) throw new Refusal(`${sending.reason}.`, sending.ambiguous ? 409 : 409);
@@ -671,9 +680,82 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
 // argument is kept, and everything else -- the write tool, the arguments, the
 // approval row, the claim, the proof, the unknown -- is the path the
 // purchase-order email already used.
+// ---- Asking again for something whose outcome nobody knows ----------------
+//
+// Replaying an APPROVAL is already refused by the database. This is the other
+// door into the same mistake: a person (or Ask SILO's own matcher) simply ASKS
+// AGAIN -- "create task PACK-12 in Tracker" -- while the first attempt sits
+// unknown. Minting a fresh proposal there would hand them a Create button for
+// a record that may already exist, and the unique index does not see a second
+// proposal as a duplicate unless `unknown` is one of the statuses it counts.
+//
+// So both draft paths ask this first and return the ORIGINAL attempt, with
+// whatever SILO already knows about it and the offer to go and look, instead
+// of a new card.
+async function findUnknownAttempt({ caller, capability, targetId }) {
+  if (!targetId) return null;
+  const { data } = await caller
+    .from('silo_action_requests')
+    .select('id,title,status,connection_id,detail,settled_at')
+    .eq('capability', capability)
+    .eq('target_id', targetId)
+    .eq('status', 'unknown')
+    .order('settled_at', { ascending: false })
+    .limit(1);
+  const action = (data || [])[0];
+  if (!action) return null;
+  // What a read already recovered, if anything. A link here means the record
+  // was found and the action would not still be unknown -- but it is read
+  // rather than assumed, so the answer never invents one.
+  const { data: records } = await caller
+    .from('silo_action_external_records')
+    .select('external_id,external_url,marker,recovered')
+    .eq('action_request_id', action.id)
+    .limit(1);
+  const record = (records || [])[0] || null;
+  const marker = String(action.detail?.marker || record?.marker || '').trim() || null;
+  const via = String(action.detail?.connection_label || '').trim() || null;
+  return {
+    id: action.id,
+    title: action.title,
+    marker,
+    via,
+    external_id: record?.external_id || null,
+    external_url: record?.external_url || null,
+  };
+}
+
+function unknownAttemptReply(attempt, { what }) {
+  return reply({
+    ok: false,
+    status: 'unknown',
+    action_id: attempt.id,
+    outcome: 'unknown',
+    marker: attempt.marker,
+    external_id: attempt.external_id,
+    external_url: attempt.external_url,
+    // The person is NOT offered a create here, and SILO did not make a second
+    // proposal. The one thing on offer is the read.
+    recoverable: Boolean(attempt.marker),
+    recover_action_id: attempt.marker ? attempt.id : null,
+    message: `SILO already tried this${attempt.via ? ` in ${attempt.via}` : ''} and cannot say whether it worked`
+      + `${what ? ` -- ${what}` : ''}.`
+      + `${attempt.marker
+          ? ` Rather than create a second one, SILO can look for the reference ${attempt.marker} it put in that record.`
+          : ' Check the connected system before asking again.'}`,
+  }, 409);
+}
+
 async function draftTrackerIssue({ capability, targetRef, inputs, saveInputs, note, caller, userId }) {
   if (!targetRef) throw new Refusal('Say which task.', 400);
   const task = await resolveTask({ caller, ref: targetRef });
+
+  // An attempt whose outcome nobody knows answers the ask itself: the original
+  // attempt and the offer to look for it, never a fresh card.
+  const unknownAttempt = await findUnknownAttempt({
+    caller, capability: capability.capability, targetId: task.id,
+  });
+  if (unknownAttempt) return unknownAttemptReply(unknownAttempt, { what: task.task_title });
 
   const connections = await readConnections(caller);
   const writing = resolveWriteTool(connections, { label: inputs?.connection, shape: capability.shape });
@@ -1236,14 +1318,21 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId }) {
 
   // The link, on the action, before the run is settled -- so an interrupted
   // request leaves the record findable rather than orphaning it.
+  let recorded = true;
   if (marker) {
-    await admin.rpc('silo_action_record_external', {
+    const { error: recordError } = await admin.rpc('silo_action_record_external', {
       p_action_id: action.id,
       p_marker: marker,
       p_external_id: proof.externalId,
       p_external_url: proof.externalUrl,
       p_recovered: false,
     });
+    // The create HAPPENED -- the server confirmed it against SILO's own
+    // marker -- so the run settles ok either way and the action can never be
+    // approved again. What SILO must not do is call it fully recorded when its
+    // own copy of the link did not land: the person is told to keep the link,
+    // because nothing in SILO will be holding it.
+    if (recordError) recorded = false;
   }
 
   await admin.rpc('silo_action_run_settle', {
@@ -1271,7 +1360,11 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId }) {
     external_id: proof.externalId,
     external_url: proof.externalUrl,
     evidence: proof.evidence,
-    message: `Created in ${connection.label}${proof.externalUrl ? `: ${proof.externalUrl}` : ''}.`,
+    recorded,
+    message: recorded
+      ? `Created in ${connection.label}${proof.externalUrl ? `: ${proof.externalUrl}` : ''}.`
+      : `Created in ${connection.label}${proof.externalUrl ? `: ${proof.externalUrl}` : ''}`
+        + ' -- but SILO could not save that link against this task, so keep it. SILO will not create it again.',
   });
 }
 

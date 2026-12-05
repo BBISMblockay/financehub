@@ -5672,3 +5672,41 @@ Rollout is unchanged: everything is behind `silo_actions_enabled()`, Test
 Company only. Proved by `scripts/tests/ask-silo-actions-database.test.mjs`
 (28 checks on real PostgreSQL, seventeen named mutations each failing the
 suite) and the function suites beside the runner.
+
+### Review round 1 (Blake, on PR #1548)
+
+Three things the first draft got wrong, all about the same risk from different
+sides.
+
+**Asking again is a second door into a duplicate.** Replaying the APPROVAL was
+refused by name, but a person — or Ask SILO's own matcher — simply asking for
+the same task again while the first attempt sat `unknown` would have been handed
+a fresh proposal, with a Create button for a record that may already exist. The
+`one_open_per_target` index counted only `proposed`/`approved`/`running`, so the
+database did not see it as a duplicate either. Both halves are fixed: the index
+counts `unknown` as open, and both draft paths now answer such an ask with the
+ORIGINAL attempt, its marker, whatever link a recovery already found, and the
+offer to go and look — never a new card, and never a call to the provider.
+
+**The marker has to be on the SAME record as the id.** `pickRecordProof` took
+the id from one node of the answer and accepted the marker anywhere in the
+payload, so a server that listed the record it matched alongside a mention of
+SILO's reference would have handed the person a link to somebody else's record
+and settled the action done. Each object is now scored on its own — an id or
+link from its own keys, the marker inside its own subtree — the most specific
+match wins, and a marker present in the answer but absent from the record the
+answer identifies settles `unknown` rather than done. Prose-only answers are
+unchanged: there is no structure to attribute, and the receipt is one record's.
+
+**A confirmed create SILO could not record is not fully recorded.** The write to
+`silo_action_external_records` ignored its own error. The run still settles `ok`
+— the create happened, and pretending otherwise would invite a second one — but
+the reply now carries `recorded: false` and tells the person to keep the link,
+because nothing in SILO is holding it.
+
+In the page, the card says what the action DOES: an issue is created, not
+"filed" and not "sent". An unknown reads "Outcome unknown." and offers **Find
+existing**, which is a read; what it finds becomes a clickable link to the
+record, and only `http(s)` is ever rendered as one. That state survives a
+reload, because the restored-card path reads the status and the external link
+rather than calling every `done` action "Sent."

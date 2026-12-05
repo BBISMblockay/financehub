@@ -96,7 +96,8 @@ const TOOLS = [
 // tests assert what was NOT written.
 function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, approveError = null,
   runStart = { run_id: RUN, acquired: true, outcome: 'running' }, recoverError = null,
-  toolDefaults = { create_issue: { teamId: 'TEAM-1' } } } = {}) {
+  toolDefaults = { create_issue: { teamId: 'TEAM-1' } }, externalRecords = [],
+  recordExternalError = null } = {}) {
   const calls = [];
   const rowsFor = (table) => {
     if (table === 'silo_mcp_connections_v') return [CONNECTION_VIEW_ROW];
@@ -104,6 +105,7 @@ function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, approveE
     if (table === 'silo_mcp_connection_defaults_v') return [{ id: CONNECTION, tool_defaults: toolDefaults }];
     if (table === 'silo_mcp_results') return [{ connection_id: CONNECTION, payload: { tools: TOOLS }, created_at: '2026-12-05T00:00:00Z' }];
     if (table === 'silo_action_requests') return actionRow ? [actionRow] : [];
+    if (table === 'silo_action_external_records') return externalRecords;
     if (table === 'launch_tasks') return [{ id: TASK, task_title: 'Pack samples', notes: 'Pack the samples', company_entity_id: COMPANY }];
     if (table === 'silo_mcp_connections') return connection ? [connection] : [];
     return [];
@@ -116,7 +118,7 @@ function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, approveE
       if (name === 'silo_action_approve') return { data: { status: 'approved' }, error: approveError };
       if (name === 'silo_action_run_start') return { data: runStart, error: null };
       if (name === 'silo_action_run_settle') return { data: { run_id: RUN }, error: null };
-      if (name === 'silo_action_record_external') return { data: { id: 'ext' }, error: null };
+      if (name === 'silo_action_record_external') return { data: { id: 'ext' }, error: recordExternalError };
       if (name === 'silo_action_recover_unknown') return { data: { status: 'done' }, error: recoverError };
       return { data: null, error: null };
     },
@@ -532,4 +534,157 @@ test('pickRecordProof requires the marker where there is one', () => {
   assert.equal(pickRecordProof({ text: 'done https://t/1' }, { marker: MARKER }).ok, false);
   // No marker asked for, no marker required: a capability may not use one.
   assert.equal(pickRecordProof({ text: 'done https://t/1' }, {}).ok, true);
+});
+
+
+// ---- 5. asking AGAIN, which is the other door into a duplicate -----------
+//
+// Replaying the approval is covered above. This is a person -- or Ask SILO's
+// own matcher -- simply asking for the same task again while the first attempt
+// sits unknown. A fresh proposal here would put a Create button in front of
+// them for a record that may already exist.
+
+test('asking again while the outcome is unknown returns the original attempt, not a new card', async () => {
+  const unknown = {
+    ...ACTION_ROW,
+    status: 'unknown',
+    settled_at: '2026-12-05T00:00:00Z',
+  };
+  const { handle, calls, fetchImpl } = handler({
+    clients: { actionRow: unknown },
+  });
+  const res = await handle(request({ mode: 'draft', capability: 'create_tracker_issue', target: TASK }));
+  const body = await res.json();
+
+  assert.equal(res.status, 409);
+  assert.equal(body.status, 'unknown');
+  assert.equal(body.action_id, ACTION, 'the ORIGINAL attempt, by id');
+  assert.equal(body.marker, MARKER);
+  assert.equal(body.recoverable, true, 'what is on offer is the read');
+  assert.equal(body.recover_action_id, ACTION);
+  assert.match(body.message, /cannot say whether it worked/);
+  assert.match(body.message, new RegExp(MARKER));
+  assert.ok(!('needs_input' in body), 'not a question either');
+
+  // Nothing was proposed and nothing reached the provider.
+  assert.equal(creates(fetchImpl).length, 0, 'no create call');
+  assert.equal(fetchImpl.seen.filter((c) => c.method === 'tools/call').length, 0, 'no tool call at all');
+  assert.ok(!calls.some((c) => c.name === 'silo_action_run_start'), 'no run was started');
+});
+
+test('asking again hands over the link a recovery already found', async () => {
+  const unknown = { ...ACTION_ROW, status: 'unknown', settled_at: '2026-12-05T00:00:00Z' };
+  const { handle } = handler({
+    clients: {
+      actionRow: unknown,
+      externalRecords: [{
+        external_id: 'ISSUE-7',
+        external_url: 'https://tracker.example/ISSUE-7',
+        marker: MARKER,
+        recovered: true,
+      }],
+    },
+  });
+  const body = await (await handle(request({ mode: 'draft', capability: 'create_tracker_issue', target: TASK }))).json();
+  assert.equal(body.external_url, 'https://tracker.example/ISSUE-7');
+  assert.equal(body.external_id, 'ISSUE-7');
+});
+
+// ---- 6. the marker and the id must be the SAME record -------------------
+
+test('a marker on one record and an id on another is not proof', async () => {
+  // The server answers with the record it matched AND, separately, the one
+  // carrying SILO's marker nowhere near it. Taking ISSUE-99's link while the
+  // marker sits in a sibling would hand the person somebody else's record.
+  const fetchImpl = fetchStub({
+    created: {
+      content: [{ type: 'text', text: 'Here are some issues' }],
+      structuredContent: {
+        issues: [
+          { id: 'ISSUE-99', url: 'https://tracker.example/ISSUE-99', title: 'Something else' },
+        ],
+        note: `a request carrying ${MARKER} was seen`,
+      },
+    },
+  });
+  const { handle, calls } = handler({ fetchImpl });
+  const res = await handle(request({ action_id: ACTION }));
+  const body = await res.json();
+
+  assert.equal(res.status, 502);
+  assert.equal(body.status, 'unknown', 'unknown, because the record may exist');
+  assert.match(body.message, /not on it/);
+  assert.equal(body.recoverable, true);
+  assert.equal(body.external_url, undefined);
+  assert.ok(!calls.some((c) => c.name === 'silo_action_record_external'),
+    'nothing is recorded as created');
+  const settle = calls.find((c) => c.name === 'silo_action_run_settle');
+  assert.equal(settle.args.p_outcome, 'unknown');
+});
+
+test('the marker on the record itself is proof, even among other records', async () => {
+  const fetchImpl = fetchStub({
+    created: {
+      content: [{ type: 'text', text: 'Created' }],
+      structuredContent: {
+        related: [{ id: 'ISSUE-99', url: 'https://tracker.example/ISSUE-99' }],
+        issue: {
+          id: 'ISSUE-7',
+          url: 'https://tracker.example/ISSUE-7',
+          description: `Pack the samples\n\nSILO ref ${MARKER}`,
+        },
+      },
+    },
+  });
+  const { handle, calls } = handler({ fetchImpl });
+  const body = await (await handle(request({ action_id: ACTION }))).json();
+  assert.equal(body.ok, true);
+  assert.equal(body.external_id, 'ISSUE-7');
+  assert.equal(body.external_url, 'https://tracker.example/ISSUE-7');
+  const recorded = calls.find((c) => c.name === 'silo_action_record_external');
+  assert.equal(recorded.args.p_external_id, 'ISSUE-7');
+});
+
+test('pickRecordProof attributes the marker to one record, not to the answer', async () => {
+  const marker = 'SILO-DEADBEEF1234';
+  const wrong = pickRecordProof({
+    text: 'done',
+    structured: { created: { id: 'A-1', url: 'https://x.example/A-1' }, log: `ref ${marker}` },
+  }, { marker });
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.reason, /not on it/);
+
+  const right = pickRecordProof({
+    text: 'done',
+    structured: { created: { id: 'A-1', url: 'https://x.example/A-1', body: `ref ${marker}` } },
+  }, { marker });
+  assert.equal(right.ok, true);
+  assert.equal(right.externalId, 'A-1');
+
+  // Prose has no structure to attribute, so the same answer is all there is.
+  const prose = pickRecordProof({ text: `Created ISSUE-7 https://t.example/ISSUE-7 (${marker})` }, { marker });
+  assert.equal(prose.ok, true);
+  assert.equal(prose.externalUrl, 'https://t.example/ISSUE-7');
+});
+
+// ---- 7. a confirmed create SILO could not record ------------------------
+
+test('a create SILO cannot record is not reported as fully recorded, and is not offered again', async () => {
+  const { handle, calls, fetchImpl } = handler({
+    clients: { recordExternalError: { message: 'insert refused' } },
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const body = await res.json();
+
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.status, 'done', 'the create HAPPENED, so the action is settled and cannot be approved again');
+  assert.equal(body.recorded, false, 'SILO does not claim its own copy landed');
+  assert.match(body.message, /could not save that link/);
+  assert.match(body.message, /will not create it again/);
+  assert.equal(body.external_url, 'https://tracker.example/ISSUE-7', 'the link is handed over, since nothing in SILO holds it');
+  // The run still settles ok: pretending it failed would invite a second one.
+  const settle = calls.find((c) => c.name === 'silo_action_run_settle');
+  assert.equal(settle.args.p_outcome, 'ok');
+  assert.equal(creates(fetchImpl).length, 1, 'exactly one create');
 });

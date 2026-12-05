@@ -1003,22 +1003,47 @@
     if (!ids.length) return;
     try {
       const { data, error } = await sb.from('silo_action_requests')
-        .select('id, status, expires_at').in('id', ids);
+        .select('id, status, expires_at, capability').in('id', ids);
       if (error) throw error;
+      // The link of anything already created outside SILO, so a card restored
+      // in a new tab can still be opened rather than just described.
+      let links = new Map();
+      try {
+        const { data: records } = await sb.from('silo_action_external_records')
+          .select('action_request_id, external_url').in('action_request_id', ids);
+        links = new Map((records || []).map((r) => [r.action_request_id, r.external_url]));
+      } catch { /* the card simply has no link */ }
       const byId = new Map((data || []).map((r) => [r.id, r]));
       for (const id of ids) {
         const row = byId.get(id);
+        const verbs = ACTION_VERBS[row?.capability] || ACTION_VERBS.send_po_email;
         const expired = row && row.status === 'proposed' && row.expires_at && new Date(row.expires_at) <= new Date();
         if (!row) {
           settleCard(id, { kind: 'failed', title: 'No longer available.' });
         } else if (row.status === 'done') {
-          settleCard(id, { kind: 'ok', title: 'Sent.', detail: 'Recorded in SILO.' });
+          // Per capability: a created issue was not "Sent".
+          settleCard(id, {
+            kind: 'ok',
+            title: verbs.done,
+            detail: 'Recorded in SILO.',
+            link: links.get(id) || null,
+          });
+        } else if (row.status === 'unknown') {
+          // The state this whole path exists for, and it survives a reload:
+          // the offer is the read, never another create.
+          settleCard(id, {
+            kind: 'failed',
+            title: 'Outcome unknown.',
+            detail: `SILO cannot say whether this ${verbs.noun} was created. It will not be attempted again.`,
+            link: links.get(id) || null,
+            recover: true,
+          });
         } else if (row.status === 'running') {
           settleCard(id, { kind: 'failed', title: 'Still running.', detail: 'SILO is waiting to hear how it ended.' });
         } else if (expired || ['expired', 'cancelled', 'failed'].includes(row.status)) {
           settleCard(id, {
             kind: 'failed',
-            title: expired || row.status === 'expired' ? 'This offer expired.' : row.status === 'cancelled' ? 'Dismissed.' : 'Not sent.',
+            title: expired || row.status === 'expired' ? 'This offer expired.' : row.status === 'cancelled' ? 'Dismissed.' : `Not ${verbs.done.toLowerCase().replace(/\.$/, '')}.`,
             detail: expired || row.status === 'expired' ? 'Ask again and SILO will draft it afresh.' : '',
           });
         }
@@ -1269,6 +1294,11 @@
       else await approveServerAction(id);
       return;
     }
+    const recover = ev.target.closest('[data-recover-action]');
+    if (recover) {
+      await findExistingRecord(recover.dataset.recoverAction);
+      return;
+    }
     const askSend = ev.target.closest('[data-ask-send]');
     if (askSend) {
       const card = askSend.closest('[data-ask-card]');
@@ -1368,13 +1398,27 @@
   // A card says what will happen, to what, and through whose account. It
   // never shows how it was worked out, and it never claims anything has been
   // done: that line only appears after the server confirms it.
+  // One row per capability: what the button says, what a confirmed one is
+  // called, and the word for the thing itself. The default stays the behaviour
+  // that shipped (filing an invoice as a payment request), so nothing already
+  // working changes wording.
+  const ACTION_VERBS = {
+    send_po_email: { press: 'Send it', done: 'Sent.', noun: 'email' },
+    create_tracker_issue: { press: 'Create it', done: 'Created.', noun: 'issue' },
+    file_invoice_as_payment_request: { press: 'File it', done: 'Filed.', noun: 'payment request' },
+  };
+
   function renderActionCard(action) {
     if (!action || !action.id) return '';
     const cc = Array.isArray(action.cc) ? action.cc.filter(Boolean) : [];
     const facts = action.capability === 'send_po_email'
       ? `Sent through ${esc(action.via || 'the connected mailbox')}, the mailbox this workspace connected, to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO`
       : esc(action.facts || '');
-    const button = action.capability === 'send_po_email' ? 'Send it' : 'File it';
+    // What the button says is what the action does. An issue in a connected
+    // tracker is CREATED: calling it "File it" or "Sent" describes a different
+    // action in a different system, and a person pressing it would be told
+    // something untrue about their own data.
+    const button = ACTION_VERBS[action.capability]?.press || 'File it';
     const secondary = action.capability === 'send_po_email'
       ? '<a class="ac-save-btn" href="factories.html">Edit in SILO</a>'
       : '';
@@ -1525,12 +1569,26 @@
     }
   }
 
-  function settleCard(id, { kind, title, detail }) {
+  function settleCard(id, { kind, title, detail, link, recover }) {
     const card = actionCardEl(id);
     if (!card) return;
     card.classList.remove('is-busy');
     card.classList.add(kind === 'ok' ? 'ac-action--done' : 'ac-action--failed');
-    card.innerHTML = `<div class="ac-action-title">${esc(title)}</div>${detail ? `<div class="ac-action-facts">${esc(detail)}</div>` : ''}`;
+    // A link to the record itself, where the runner returned one: the point of
+    // the whole path is that the person can OPEN what was created, including a
+    // record a recovery found after a lost reply. Only http(s) is rendered, so
+    // nothing a connected server returns can become a javascript: link.
+    const safeLink = typeof link === 'string' && /^https?:\/\//i.test(link.trim()) ? link.trim() : null;
+    const linkHtml = safeLink
+      ? `<div class="ac-action-acts"><a class="ac-save-btn" data-action-link="${esc(id)}" href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer">Open it</a></div>`
+      : '';
+    // The one thing on offer after an unknown: a READ. Never another create.
+    const recoverHtml = recover
+      ? `<div class="ac-action-acts"><button type="button" class="ac-save-btn" data-recover-action="${esc(id)}">Find existing</button></div>`
+      : '';
+    card.innerHTML = `<div class="ac-action-title">${esc(title)}</div>`
+      + (detail ? `<div class="ac-action-facts">${esc(detail)}</div>` : '')
+      + linkHtml + recoverHtml;
   }
 
   // Approving a send: the runner does the work, as this person, through the
@@ -1550,14 +1608,21 @@
         body: JSON.stringify({ action_id: id }),
       });
       const out = await res.json().catch(() => ({}));
+      const verbs = ACTION_VERBS[card?.dataset.capability] || ACTION_VERBS.send_po_email;
       if (res.ok && out?.ok) {
+        // A create SILO could not record is NOT fully recorded, and saying so
+        // is the difference between a person keeping the link and losing it.
+        const unrecorded = out.recorded === false;
         settleCard(id, {
           kind: 'ok',
-          title: 'Sent.',
-          detail: [out.via ? `From ${out.via}` : null, out.evidence ? `Reference ${out.evidence}` : null,
+          title: unrecorded ? `${verbs.done.replace(/\.$/, '')}, but SILO could not save the link.` : verbs.done,
+          detail: [out.via ? `From ${out.via}` : null,
+            out.evidence ? `Reference ${out.evidence}` : null,
+            unrecorded ? 'Keep this link -- nothing in SILO is holding it.' : null,
             out.po_moved_to ? `PO moved to ${out.po_moved_to}` : out.note || null].filter(Boolean).join(' · '),
+          link: out.external_url || null,
         });
-        setStatus('Sent.', 'pos', 3000);
+        setStatus(verbs.done, 'pos', 3000);
         // What is left to send has changed, so the offer above the box is
         // read again rather than left showing something already gone.
         loadWaitingWork();
@@ -1568,9 +1633,18 @@
         // person to send the email a second time.
         const unsure = ['timeout', 'unknown', 'unconfirmed', 'in_flight'].includes(out?.outcome);
         const title = out?.outcome === 'sent_not_recorded' ? 'Sent, but not recorded in SILO.'
-          : unsure ? 'SILO cannot tell whether it went out.'
-            : 'Not sent.';
-        settleCard(id, { kind: 'failed', title, detail: out?.message || out?.error || `The runner answered ${res.status}.` });
+          : out?.outcome === 'unknown' ? 'Outcome unknown.'
+            : unsure ? 'SILO cannot tell whether it went out.'
+              : `Not ${verbs.done.toLowerCase().replace(/\.$/, '')}.`;
+        settleCard(id, {
+          kind: 'failed',
+          title,
+          detail: out?.message || out?.error || `The runner answered ${res.status}.`,
+          link: out?.external_url || null,
+          // The read is offered only where the runner says it can be done --
+          // it needs SILO's own marker on the record it may have created.
+          recover: out?.recoverable === true,
+        });
         setStatus(out?.message || out?.error || 'That could not be sent.', unsure ? 'warn' : 'neg', 8000);
       }
     } catch (error) {
@@ -1580,6 +1654,53 @@
         kind: 'failed',
         title: 'SILO cannot tell whether it went out.',
         detail: `${String(error?.message || error)}. Check the mailbox before trying again.`,
+      });
+    }
+  }
+
+  // Looking for what a lost reply left behind. A READ: it searches the
+  // connected system for the reference SILO put in the record, and the one
+  // thing it can change in SILO is an action that is already unknown. There is
+  // deliberately no second Create on this path.
+  async function findExistingRecord(id) {
+    const card = actionCardEl(id);
+    card?.classList.add('is-busy');
+    const verbs = ACTION_VERBS[card?.dataset.capability] || ACTION_VERBS.create_tracker_issue;
+    try {
+      const { data: s } = await sb.auth.getSession();
+      const token = s?.session?.access_token;
+      if (!token) throw new Error('Your session expired. Reload and ask again.');
+      const res = await fetch(`${FUNCTIONS_URL}/silo-action-run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ mode: 'recover', action_id: id }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok && out?.ok) {
+        settleCard(id, {
+          kind: 'ok',
+          title: `Found it. ${verbs.done}`,
+          detail: out.message || null,
+          link: out.external_url || null,
+        });
+        setStatus('Found it.', 'pos', 4000);
+        return;
+      }
+      // Still unknown. A search that finds nothing is not a verdict that
+      // nothing happened, so the offer to look again stays.
+      settleCard(id, {
+        kind: 'failed',
+        title: 'Outcome unknown.',
+        detail: out?.message || out?.error || `The runner answered ${res.status}.`,
+        recover: true,
+      });
+      setStatus(out?.message || 'Still unknown.', 'warn', 8000);
+    } catch (error) {
+      settleCard(id, {
+        kind: 'failed',
+        title: 'Outcome unknown.',
+        detail: `${String(error?.message || error)}. Check the connected system before asking again.`,
+        recover: true,
       });
     }
   }

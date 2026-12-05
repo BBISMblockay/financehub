@@ -314,24 +314,46 @@ export function pickRecordProof({ text, structured } = {}, { marker = null } = {
   // this answer to the write SILO just made. Where there is one, it is
   // required: without it this could be any record the server felt like
   // mentioning.
-  if (marker && !body.includes(marker) && !blob.includes(marker)) {
+  const markerInText = Boolean(marker) && body.includes(marker);
+  const markerInBlob = Boolean(marker) && blob.includes(marker);
+  if (marker && !markerInText && !markerInBlob) {
     return { ok: false, reason: 'the answer does not carry the reference SILO put into that record, so SILO cannot tell which record it describes' };
   }
 
   let id = null;
   let url = null;
+  // THE SAME RECORD, not merely the same answer. A server may list several
+  // records -- the one it created plus ones it matched, or a parent and its
+  // children -- and taking the id off one while the marker sits on another
+  // would hand the person a link to somebody else's record and settle this as
+  // done. So each object is scored on its own: an id or a link from its own
+  // keys, and the marker inside ITS subtree.
+  const candidates = [];
   const walk = (node, depth) => {
     if (!node || typeof node !== 'object' || depth > 4) return;
     if (!Array.isArray(node)) {
+      let nodeUrl = null;
+      let nodeId = null;
       for (const key of RECORD_URL_KEYS) {
         const value = node[key];
-        if (!url && typeof value === 'string' && /^https?:\/\//i.test(value.trim())) url = value.trim();
+        if (!nodeUrl && typeof value === 'string' && /^https?:\/\//i.test(value.trim())) nodeUrl = value.trim();
       }
       for (const key of ['id', 'identifier', 'key', 'number', 'record_id', 'recordId', 'issue_id', 'issueId']) {
         const value = node[key];
-        if (id) break;
-        if (typeof value === 'string' && value.trim()) id = value.trim();
-        else if (typeof value === 'number' && Number.isFinite(value)) id = String(value);
+        if (nodeId) break;
+        if (typeof value === 'string' && value.trim()) nodeId = value.trim();
+        else if (typeof value === 'number' && Number.isFinite(value)) nodeId = String(value);
+      }
+      if (nodeId || nodeUrl) {
+        let carriesMarker = !marker;
+        if (marker) {
+          try {
+            carriesMarker = JSON.stringify(node).includes(marker);
+          } catch {
+            carriesMarker = false;   // circular: cannot prove it, so it does not count
+          }
+        }
+        candidates.push({ depth, id: nodeId, url: nodeUrl, carriesMarker });
       }
     }
     for (const value of Array.isArray(node) ? node : Object.values(node)) {
@@ -339,11 +361,49 @@ export function pickRecordProof({ text, structured } = {}, { marker = null } = {
     }
   };
   walk(structured, 0);
-  if (!url) {
+
+  // The most specific record that carries the marker: deepest wins, because a
+  // shallow node's subtree contains every record in the answer.
+  const matching = candidates.filter(c => c.carriesMarker).sort((a, b) => b.depth - a.depth)[0] || null;
+  if (matching) {
+    id = matching.id;
+    url = matching.url;
+    // A record that gave only one of the two can still borrow the other from
+    // ITS OWN subtree, which is where a nested `{id, url}` pair lives.
+    if (!url || !id) {
+      for (const other of candidates) {
+        if (!other.carriesMarker || other.depth < matching.depth) continue;
+        if (!url && other.url) url = other.url;
+        if (!id && other.id) id = other.id;
+      }
+    }
+  } else if (marker && candidates.length) {
+    // The marker is in the answer but not on any record the answer identifies.
+    // That is not proof of this write: it is unknown, and the caller must look
+    // rather than create a second one.
+    return {
+      ok: false,
+      reason: `the answer names a record but the reference ${marker} is not on it, so SILO cannot tell that this is the record it asked for`,
+    };
+  } else if (!marker) {
+    const first = candidates.sort((a, b) => b.depth - a.depth)[0] || null;
+    if (first) {
+      id = first.id;
+      url = first.url;
+    }
+  }
+
+  // Prose only: there is no structure to attribute, so the marker and the id
+  // being in the same answer is all there is -- and the answer is one record's
+  // receipt. A structured payload was handled above and never falls here.
+  if (!id && !url && (!structured || !candidates.length)) {
+    if (marker && !markerInText) {
+      return { ok: false, reason: `the answer names no record carrying the reference ${marker}` };
+    }
     const inText = body.match(URL_IN_TEXT);
     if (inText) url = inText[0];
+    if (!id) id = idInText(body);
   }
-  if (!id) id = idInText(body);
 
   if (!id && !url) {
     return { ok: false, reason: 'the server did not say what it created or where to find it' };

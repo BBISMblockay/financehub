@@ -60,7 +60,8 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
 const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
-  'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault'];
+  'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
+  'secondopenwhileunknown'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -252,6 +253,12 @@ switch (MUT) {
   // A default stored under any name, for a tool nobody allowed.
   case 'anydefault': mutateContract(`  if not (v_tool = any (coalesce(v_conn.tool_allowlist, array[]::text[]))
           or v_tool = any (coalesce(v_conn.write_allowlist, array[]::text[]))) then`, '  if false then'); break;
+  // The backstop under "ask again": an unknown attempt stops counting as an
+  // open one, so a second proposal for the same thing becomes possible.
+  case 'secondopenwhileunknown':
+    mutateContract("  where status in ('proposed', 'approved', 'running', 'unknown') and target_id is not null;",
+      "  where status in ('proposed', 'approved', 'running') and target_id is not null;");
+    break;
 }
 
 // Applied twice, as a re-run of apply_all_post_merge.sql would.
@@ -891,6 +898,45 @@ await test('N: the verify_v2_schema check for the contract answers ok, and skips
   const owed = await bare.query(sqlBlock);
   assert.match(owed.rows[0].status, /^MISSING — run 20261205150000/);
   await bare.close();
+});
+
+// Asking AGAIN is the other door into a duplicate. Replaying the approval is
+// refused by name; a person simply asking for the same thing while the first
+// attempt sits unknown would be handed a fresh proposal, and its Create button
+// would point at a record that may already exist. The runner answers such an
+// ask with the original attempt; this index is the backstop under that.
+await test('N: an unknown attempt blocks a second proposal for the same thing', async () => {
+  const TARGET = 'dddddddd-0000-4000-8000-000000000007';
+  await as(UA, A);
+  const first = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Create the one that goes quiet', 'launch_tasks', $2, $3) returning id`,
+  [A, TARGET, UA]);
+  await db.query('select public.silo_action_approve($1)', [first.id]);
+  await asService();
+  const started = await one(`select public.silo_action_run_start($1, $2, null, 'create_issue', $3) as out`,
+    [A, first.id, `action:${first.id}`]);
+  await db.query(`select public.silo_action_run_settle($1, 'unknown', null, 'lost')`, [started.out.run_id]);
+
+  await as(UA, A);
+  const refused = await fails(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'Create it again', 'launch_tasks', $2, $3)`,
+  [A, TARGET, UA]);
+  assert.ok(refused && /one_open_per_target|duplicate key/i.test(refused),
+    'a second open proposal for a target whose outcome is unknown must not exist');
+
+  // A RESOLVED one does not block the next ask: once the record is recovered,
+  // asking again is a legitimate new action.
+  await asService();
+  await db.query(`select public.silo_action_recover_unknown($1, 'SILO-ABCDEF123456',
+    'https://tracker.example/ISSUE-9', 'ISSUE-9', 'https://tracker.example/ISSUE-9')`, [first.id]);
+  await as(UA, A);
+  const allowed = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, requested_by)
+    values ($1, 'create_tracker_issue', 'A genuinely new ask', 'launch_tasks', $2, $3) returning id`,
+  [A, TARGET, UA]);
+  assert.ok(allowed.id, 'a resolved attempt does not block the next one');
 });
 
 await db.close();
