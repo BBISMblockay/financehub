@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { CALLBACK_URL } from './mcp-oauth-lib.mjs';
 import { handleCallback } from './handler.mjs';
 
 const APP = 'https://app.example';
@@ -125,6 +126,21 @@ test('a connection of one person’s own is not asked about at all', async () =>
     'sharing is the only thing that needs an admin');
   const inserted = admin.writes.find((w) => w.table === 'silo_mcp_connections' && w.op === 'insert');
   assert.equal(inserted.row.owner_user_id, 'user-2');
+});
+
+test('the connection records WHICH redirect its client was registered with', async () => {
+  // Without this, a later sign-in reuses a dynamically registered client id
+  // and cannot tell whether it was registered against the redirect SILO asks
+  // for today. SILO's redirect moved in #1542 -- four vendors refuse one that
+  // is not on the client id's host -- and a client bound to the old redirect
+  // is rejected by the authorization server before the person reaches a
+  // login. Found in review of #1543.
+  const admin = fakeAdmin({ mayShare: true });
+  await run(admin);
+  const inserted = admin.writes.find((w) => w.table === 'silo_mcp_connections' && w.op === 'insert');
+  assert.equal(inserted.row.oauth_redirect_uri, CALLBACK_URL);
+  assert.equal(new URL(inserted.row.oauth_redirect_uri).host, new URL(STATE.client_id).host,
+    'the redirect recorded must be the one on the client id host, which is what the vendor accepted');
 });
 
 test('the person is sent back to the page they pressed Sign in on', async () => {

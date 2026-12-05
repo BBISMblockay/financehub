@@ -5222,8 +5222,20 @@ invalidates the whole document at such a vendor. Found by reading the refusal
 rather than assuming the first fix had worked. **One constant serves the
 authorize URL, the dynamic registration and the token exchange**, because RFC
 6749 4.1.3 requires the exchange to present the same redirect the
-authorization request used; dynamic registration happens on every sign-in, so
-nothing is registered against an older redirect.
+authorization request used; and a stored registration is reused only while
+the redirect recorded beside it still matches.
+
+That last part was a defect in the first version of this, caught in review of
+#1543: signing in again REUSES the client id SILO registered for that
+connection while the issuer is unchanged, and a dynamically registered client
+is bound to the redirect it was registered with. A client registered before
+the move would present a redirect its authorization server never accepted,
+which it rejects before the person reaches a login -- so the connection could
+not be signed in to again at all. `silo_mcp_connections.oauth_redirect_uri`
+(`20261205100000`) records it, reuse is conditional on an exact match, and a
+null -- a registration from before that column -- counts as NOT the current
+redirect. The column is outside the browser's grant: it is an implementation
+detail of the registration and the page has no use for it.
 
 **A third sign-in route: `not_available`.** Blake: *"our directory doesn't seem
 very dtc friendly yet. How do we curate a bit more and allow more tools"*, then

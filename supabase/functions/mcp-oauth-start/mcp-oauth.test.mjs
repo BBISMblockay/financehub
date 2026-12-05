@@ -263,6 +263,93 @@ const DISCOVERY = {
   },
 };
 
+// ── reusing a registered client, and when NOT to ──────────────────────────
+//
+// Found in review of #1543. Signing in again reuses the client id SILO
+// registered for that connection, which is right -- re-registering at every
+// sign-in piles up clients at the vendor. But a dynamically registered client
+// is registered WITH A REDIRECT, and SILO's moved in #1542. Reusing one
+// registered against the old redirect presents a redirect the authorization
+// server never accepted, so it rejects the request BEFORE the person reaches
+// a login, and the connection cannot be signed in to again at all.
+
+const DCR_DISCOVERY = {
+  ...DISCOVERY,
+  'https://auth.example.com/.well-known/oauth-authorization-server': {
+    issuer: 'https://auth.example.com',
+    authorization_endpoint: 'https://auth.example.com/authorize',
+    token_endpoint: 'https://auth.example.com/token',
+    registration_endpoint: 'https://auth.example.com/register',
+  },
+};
+
+const registerRoute = () => ({
+  ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'freshly-registered' }),
+});
+
+const reconnecting = (extra) => ({
+  id: 'conn-1', company_entity_id: 'co-1', label: 'Example', server_url: SERVER,
+  catalog_slug: 'example', owner_user_id: 'user-1', is_shared: false, auth_kind: 'oauth',
+  oauth_issuer: 'https://auth.example.com', oauth_client_id: 'registered-before',
+  oauth_client_secret: null, registration_route: 'dcr', ...extra,
+});
+
+test('a client registered with the redirect SILO still asks for is reused', async () => {
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: CALLBACK_URL }) }),
+    admin: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: CALLBACK_URL }) }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'registered-before');
+  assert.ok(!fetchImpl.calls.some((c) => c.url.endsWith('/register')), 'nothing should be registered again');
+});
+
+test('a client registered with an OLDER redirect is registered again, not reused', async () => {
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const older = reconnecting({ oauth_redirect_uri: 'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback' });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: older }),
+    admin: fakeCaller({ connection: older }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'freshly-registered');
+  assert.equal(plan.client.route, 'dcr');
+  const sent = JSON.parse(fetchImpl.calls.find((c) => c.url.endsWith('/register')).init.body);
+  assert.deepEqual(sent.redirect_uris, [CALLBACK_URL], 'and registered with the redirect SILO asks for now');
+});
+
+test('a client registered before the redirect was recorded is registered again', async () => {
+  // A null oauth_redirect_uri is a registration from before that column
+  // existed. It is NOT the current redirect, and must not be assumed to be.
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: null }) }),
+    admin: fakeCaller({ connection: reconnecting({ oauth_redirect_uri: null }) }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'freshly-registered');
+});
+
+test('a client registered at an issuer the vendor has since moved from is registered again', async () => {
+  const fetchImpl = fakeFetch({ ...DCR_DISCOVERY, 'https://auth.example.com/register': registerRoute });
+  const moved = reconnecting({ oauth_redirect_uri: CALLBACK_URL, oauth_issuer: 'https://old-auth.example.com' });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: moved }),
+    admin: fakeCaller({ connection: moved }),
+    fetchImpl,
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'freshly-registered');
+});
+
 test('the server address comes from the catalog, never from the caller', async () => {
   const plan = await planSignIn({
     caller: fakeCaller({ catalog: CATALOG_ROW }),

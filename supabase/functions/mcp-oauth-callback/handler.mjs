@@ -103,6 +103,10 @@ export async function handleCallback({ req, env, fetchImpl, createClient, now = 
     oauth_token_endpoint: state.token_endpoint,
     oauth_client_id: state.client_id,
     oauth_client_secret: state.client_secret,
+    // WHICH redirect that client was registered with. A dynamically
+    // registered client is bound to its redirect, so a later sign-in may
+    // reuse this client id only while SILO still asks for the same one.
+    oauth_redirect_uri: CALLBACK_URL,
     oauth_scope: tokenJson.scope || state.scope || null,
     registration_route: state.registration_route,
     needs_reauth: false,

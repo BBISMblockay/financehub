@@ -167,6 +167,11 @@ switch (MUT) {
 await db.exec(curate);
 await db.exec(curate);
 
+// And the column that records which redirect a registered client was bound to.
+const redirectCol = await readFile(new URL('../../supabase/migrations/20261205100000_mcp_connection_redirect_uri.sql', import.meta.url), 'utf8');
+await db.exec(redirectCol);
+await db.exec(redirectCol);
+
 await db.exec(`grant all on all tables in schema public to service_role;
 grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
 
@@ -404,4 +409,29 @@ await test('K: the curation leaves a DTC group first and the developer tools las
   assert.equal(redoTile.length, 0, 'a natively covered vendor must stay out of the directory');
   const redo = await one(`select native_provider from public.silo_mcp_catalog where slug = 'redo'`);
   assert.equal(redo.native_provider, 'redo');
+});
+
+await test('L: the redirect a registered client was bound to is recorded, and withheld from the browser', async () => {
+  // A dynamically registered client is registered WITH a redirect. SILO's
+  // moved, so a sign-in may reuse a stored client id only while the redirect
+  // recorded beside it is the one SILO asks for today -- otherwise the
+  // authorization server rejects the request before the person reaches a
+  // login. Found in review of #1543.
+  await asService();
+  const col = await one(`select data_type, is_nullable from information_schema.columns
+     where table_schema = 'public' and table_name = 'silo_mcp_connections'
+       and column_name = 'oauth_redirect_uri'`);
+  assert.ok(col, 'the column must exist');
+  assert.equal(col.is_nullable, 'YES', 'a registration from before it existed has none, and that must be representable');
+
+  // It is NOT in the browser's column grant: the page has no use for it, and
+  // 20261205073000 grants a named list rather than the table.
+  await as(UA, A);
+  const denied = await fails('select oauth_redirect_uri from public.silo_mcp_connections limit 1');
+  assert.ok(denied, 'the browser must not be able to read it');
+  assert.match(denied, /permission denied/i);
+  // While the columns the page does read still work, so the grant was not
+  // replaced by accident.
+  const fine = await rows('select label, has_token from public.silo_mcp_connections limit 1');
+  assert.ok(Array.isArray(fine), 'the page must still read what it is granted');
 });

@@ -13033,6 +13033,15 @@ select 'MCP directory' as check_name,
            where conrelid = 'public.silo_mcp_catalog'::regclass
              and conname = 'silo_mcp_catalog_route_check')) = 0
       then 'MISSING — run 20261205090000 (the not_available sign-in route)'
+    -- A dynamically registered client is bound to the redirect it was
+    -- registered with, so a sign-in may reuse one only while that matches the
+    -- redirect SILO asks for. 20261205100000.
+    when (select count(*) from information_schema.columns
+           where table_schema = 'public' and table_name = 'silo_mcp_connections'
+             and column_name = 'oauth_redirect_uri') = 0
+      then 'MISSING — run 20261205100000_mcp_connection_redirect_uri.sql'
+    when has_column_privilege('authenticated', 'public.silo_mcp_connections', 'oauth_redirect_uri', 'select')
+      then 'BROKEN — oauth_redirect_uri is inside the browser''s column grant; it is an implementation detail of the registration and the page has no use for it'
     else 'ok'
   end as status;
 
