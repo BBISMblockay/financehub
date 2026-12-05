@@ -12776,12 +12776,6 @@ select 'Database-scheduled jobs' as check_name,
    then 'MISSING: silo_cron_jobs; migration 20261205020000 is not applied'
  when to_regprocedure('public.silo_cron_watchdog()') is null
    then 'MISSING: silo_cron_watchdog; nothing would report a job that stopped'
- -- The watchdog is in silo_cron_jobs like every other job, and its cron entry
- -- calls it directly rather than through silo_cron_call_once -- so unless it
- -- records its own run it finds ITSELF silent and bells every platform admin
- -- about the one job that is demonstrably working (20261205030000).
- when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%silo_cron_run_start(''silo_cron_watchdog'')%'
-   then 'BROKEN: silo_cron_watchdog does not record its own run; it will report itself as the silent job'
  when to_regclass('cron.job') is null
    then 'CRITICAL: pg_cron is not installed, so no scheduled job runs at all'
  when has_function_privilege('anon',
@@ -12792,6 +12786,16 @@ select 'Database-scheduled jobs' as check_name,
  when pg_get_functiondef(to_regprocedure('public.silo_cron_http(text, jsonb, jsonb)'))
       not like '%extensions.http(%'
    then 'CRITICAL: silo_cron_http no longer calls the http extension'
+ -- The watchdog is in silo_cron_jobs like every other job, and its cron entry
+ -- calls it directly rather than through silo_cron_call_once -- so unless it
+ -- records its own run it finds ITSELF silent and bells every platform admin
+ -- about the one job that is demonstrably working (20261205030000).
+ when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%silo_cron_run_start(''silo_cron_watchdog'')%'
+   then 'BROKEN: silo_cron_watchdog does not record its own run; it will report itself as the silent job'
+ -- ...and it skips itself in the lateness loop, which is the actual fix. If
+ -- that line goes, the cry-wolf bug is back on the next run.
+ when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%job_key <> ''silo_cron_watchdog''%'
+   then 'BROKEN: silo_cron_watchdog judges itself; it will bell every platform admin about its own silence'
  else coalesce((xpath('/row/s/text()', query_to_xml($dyn$
    select coalesce(
      (select 'CRITICAL: a job in the manifest has no cron entry: ' || string_agg(j.job_key, ', ')
@@ -12808,6 +12812,20 @@ select 'Database-scheduled jobs' as check_name,
      (select 'CRITICAL: a job the manifest expects is switched off in cron: ' || string_agg(j.job_key, ', ')
         from public.silo_cron_jobs j join cron.job c on c.jobname = j.job_key
        where j.is_active and not c.active),
+     -- The watchdog cannot witness its own silence, so THIS is what does: the
+     -- drift check runs this file against production daily (and on every push
+     -- under supabase/), so a watchdog that stopped turns a check red instead
+     -- of going quiet. Only once it has run at least once -- a database where
+     -- the scheduler has never ticked is not a fault.
+     (select 'BROKEN: silo_cron_watchdog last ran ' ||
+             round(extract(epoch from (now() - max(r.finished_at))) / 60)::text ||
+             ' minutes ago; nothing is watching the other jobs'
+        from public.silo_cron_runs r
+       where r.job_key = 'silo_cron_watchdog'
+         and r.outcome in ('ok', 'skipped')
+      having max(r.finished_at) < now() - make_interval(mins => coalesce(
+               (select j.overdue_minutes from public.silo_cron_jobs j
+                 where j.job_key = 'silo_cron_watchdog'), 180))),
      'ok') as s
  $dyn$, false, true, '')))[1]::text, 'ok')
  end as status;

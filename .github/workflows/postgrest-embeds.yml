@@ -1,0 +1,42 @@
+name: PostgREST embeds
+
+# PostgREST refuses an embed over a pair of tables joined by TWO foreign keys
+# (PGRST201) before the query reaches Postgres, and SILO's company-scoped
+# `(parent_id, company_entity_id)` twins make that pair ordinary. A bare embed
+# in `affiliate-payouts-scheduled` meant no Friday affiliate payout was ever
+# sent, for the whole life of the feature.
+#
+# This has a workflow of its own rather than a step inside "Sync logic tests",
+# because that suite's paths cover `supabase/functions/**` and `scripts/**` and
+# NOT the pages -- and the pages are where most embeds are written. A guard that
+# does not run on the files it guards is not a guard.
+
+on:
+  push:
+    branches: [main]
+    paths: &embed_paths
+      - 'v2/**'
+      - 'v3/**'
+      - 'pages/**'
+      - 'supabase/functions/**'
+      - 'scripts/**'
+      - '.github/workflows/postgrest-embeds.yml'
+  pull_request:
+    paths: *embed_paths
+
+concurrency:
+  # A dropped run costs nothing here: the check is a pure scan of the tree at
+  # the head commit, and the next push scans it again.
+  group: postgrest-embeds-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  embeds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: No PostgREST embed may be ambiguous
+        run: node --test scripts/tests/postgrest-ambiguous-embeds.test.mjs
