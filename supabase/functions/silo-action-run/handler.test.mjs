@@ -408,6 +408,34 @@ test('an address in the message SILO stored is allowed; one from nowhere is not'
   assert.equal(checkRecipients({ to: 'a@x.example', text: body }, { to: 'a@x.example', cc: [] }).ok, false);
 });
 
+test('the vendor must be in the TO field, not merely mentioned in the message', () => {
+  // A purchase-order message often names the vendor's own address in its
+  // text. Reading the recipient off every address in the draft therefore
+  // counted that mention as proof the vendor was being written to, so an
+  // email that left them out of `to` -- or carried them only as a cc --
+  // passed. Found by Blake reviewing 0c308c6.
+  const vendor = 'orders@factory.example';
+  const body = `Please confirm this order.\n\nReply to ${vendor} if anything is wrong.`;
+  const queued = { to: vendor, cc: [], body };
+  const ok = (args) => checkRecipients(args, queued).ok;
+
+  assert.equal(ok({ text: body }), false, 'named in the message only is not addressed');
+  assert.equal(ok({ subject: `For ${vendor}`, text: body }), false, 'nor in the subject');
+  assert.equal(ok({ cc: [vendor], text: body }), false, 'nor as a cc');
+  assert.equal(ok({ bcc: vendor, text: body }), false, 'nor as a bcc');
+  assert.equal(ok({ reply_to: vendor, text: body }), false, 'nor as a reply-to');
+  assert.equal(ok({ destination: vendor, text: body }), false,
+    'nor under a field name SILO cannot read as a To');
+
+  // The shapes a real provider takes for its To field all count.
+  assert.equal(ok({ to: vendor, text: body }), true);
+  assert.equal(ok({ to: [vendor], text: body }), true);
+  assert.equal(ok({ to: { email: vendor, name: 'Factory' }, text: body }), true);
+  assert.equal(ok({ to_email: vendor, text: body }), true);
+  assert.equal(ok({ recipients: [{ email: vendor }], text: body }), true);
+  assert.equal(ok({ message: { to: vendor, text: body } }), true, 'nested under the provider\'s own envelope');
+});
+
 test('placeholders are filled in place and never stored', () => {
   const args = { attachments: [{ filename: '{{po_pdf_filename}}', content_base64: PDF_BASE64 }] };
   assert.equal(hasPlaceholder(args), true);

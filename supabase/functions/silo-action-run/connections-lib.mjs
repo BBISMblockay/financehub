@@ -203,9 +203,16 @@ export function recipientEmailsIn(value, found = []) {
 // normalised name (to_email, toEmail and to-email are one key), because these
 // are judged more strictly than anything else in the draft and a spelling must
 // not be a way past that.
-const DELIVERY_KEYS = new Set([
+// The TO field alone, which is the one that has to carry the vendor: the same
+// names action-registry.mjs maps SILO's recipient onto, so a key the builder
+// filled is a key this recognises.
+const TO_KEYS = new Set([
   'to', 'toemail', 'toemails', 'toaddress', 'toaddresses', 'recipient', 'recipients',
   'emailto', 'sendto',
+]);
+
+const DELIVERY_KEYS = new Set([
+  ...TO_KEYS,
   'cc', 'ccemail', 'ccemails', 'ccaddress', 'ccaddresses', 'carboncopy',
   'bcc', 'bccemail', 'bccemails', 'bccaddress', 'bccaddresses', 'blindcopy',
   'replyto', 'replytoemail', 'replytoaddress', 'replyaddress',
@@ -255,6 +262,27 @@ export function deliveryEmailsIn(value, found = [], mode = 'delivery') {
   return found;
 }
 
+// The addresses in the TO field, and nowhere else. Separate from the walk
+// above because the two questions are opposite in direction: refusing an extra
+// recipient should count every field it cannot rule out, while PROVING the
+// vendor is being written to must count only the field that writes to them.
+// A text key, a cc, a bcc, a reply-to and a name this does not know are all
+// "not proof".
+export function toFieldEmailsIn(value, found = [], inside = false) {
+  if (typeof value === 'string') {
+    if (inside) for (const hit of value.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []) found.push(hit.toLowerCase());
+  } else if (Array.isArray(value)) {
+    for (const item of value) toFieldEmailsIn(item, found, inside);
+  } else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      const name = String(key).toLowerCase();
+      if (!inside && SENDER_KEYS.has(name)) continue;
+      toFieldEmailsIn(item, found, inside || TO_KEYS.has(name.replace(/[^a-z0-9]/g, '')));
+    }
+  }
+  return found;
+}
+
 // The arguments may address the recipient a person queued and the cc list
 // they chose, and nobody else. An argument set that reaches nobody is refused
 // too: a "sent" email addressed to no one would settle as done having gone
@@ -292,7 +320,12 @@ export function checkRecipients(args, { to, cc, body }) {
   if (delivered.length) {
     return { ok: false, reason: `the draft would deliver to ${delivered.join(', ')}, which nobody put on this purchase order in SILO` };
   }
-  if (!used.has(String(to || '').toLowerCase())) {
+  // And the vendor must be in the TO FIELD. Reading this off every address in
+  // the draft counted their address appearing in the MESSAGE TEXT as proof they
+  // were being written to -- so an email that left them out of `to` altogether,
+  // or carried them only as a cc, passed this check (found by Blake reviewing
+  // 0c308c6). The one field that writes to them is the one that counts.
+  if (!toFieldEmailsIn(args).includes(String(to || '').toLowerCase())) {
     return { ok: false, reason: 'the draft does not address the recipient this purchase order was queued to' };
   }
   return { ok: true };
