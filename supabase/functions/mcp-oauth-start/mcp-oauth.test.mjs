@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  CALLBACK_URL,
   CLIENT_DOCUMENT_URL,
   ConnectError,
   assertSafeUrl,
@@ -142,7 +143,10 @@ test('a server with only dynamic registration registers once, as a web applicati
   // Omitted, an OIDC server defaults to "web" and may then reject the redirect
   // SILO uses. Saying it is the difference between working and not.
   assert.equal(sent.application_type, 'web');
-  assert.deepEqual(sent.redirect_uris, ['https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback']);
+  // The registration names the SAME redirect the authorize request will ask
+  // for and the token exchange will present, which RFC 6749 4.1.3 requires --
+  // one constant, three uses.
+  assert.deepEqual(sent.redirect_uris, [CALLBACK_URL]);
 });
 
 test('a server that supports neither asks for the customer own client id, by name', async () => {
@@ -191,6 +195,30 @@ test('the authorize URL carries PKCE and binds the token to this one server', as
 test('a server that publishes no scopes is asked for none', () => {
   assert.equal(scopeFor({ scopesSupported: [] }), null);
   assert.equal(scopeFor({ scopesSupported: ['a', 'b'] }), 'a b');
+});
+
+test('the page a vendor returns to forwards the code and adds nothing', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, join } = await import('node:path');
+  const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  // The document names it, so it has to exist at exactly that path.
+  const path = new URL(CALLBACK_URL).pathname.replace(/^\//, '');
+  const page = readFileSync(join(root, path), 'utf8');
+
+  assert.match(page, /functions\/v1\/mcp-oauth-callback/, 'it must forward to the function');
+  assert.match(page, /window\.location\.search/, 'it must forward what the vendor sent');
+  assert.match(page, /location\.replace/, 'replace(), so the code does not stay in this tab history');
+  assert.match(page, /name="referrer" content="no-referrer"/, 'the code must not leave as a referrer');
+  assert.match(page, /name="robots" content="noindex"/);
+  // It must not decide anything. The page a person returns to is on the state
+  // row; a query parameter added here would be one a crafted link could set.
+  assert.ok(!/return_page|mcp_connected|mcp_error/.test(page), 'this page must add no parameter of its own');
+  // And it must hold no credential: it is public and served to anybody.
+  assert.ok(!/SUPABASE_SERVICE|service_role|anon_key|apikey/i.test(page), 'a public page must carry no key');
+  // Published where the site build copies it. The same lesson as the client
+  // document: a page at the repo root would not be served at all.
+  assert.ok(['pages', 'v2', 'v3', 'legal', 'oauth', 'assets'].includes(path.split('/')[0]));
 });
 
 // ---- what a slug may point at ----------------------------------------------
@@ -773,7 +801,18 @@ test('the published client document names itself, and the one redirect SILO uses
   const doc = JSON.parse(readFileSync(join(root, 'assets', 'mcp-client.json'), 'utf8'));
   assert.equal(doc.client_id, CLIENT_DOCUMENT_URL);
   assert.equal(doc.client_id, 'https://get-silo.com/assets/mcp-client.json');
-  assert.deepEqual(doc.redirect_uris, ['https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback']);
+  // THE REDIRECT MUST BE ON THE SAME HOST AS THE CLIENT ID. Four of the
+  // fifteen reachable client-document vendors refuse one that is not, Resend
+  // among them ("Redirect URI host must match the client_id host
+  // (get-silo.com)"), and Resend is SILO's own test sender. The spec has no
+  // such rule; they enforce one, so SILO satisfies it for every vendor rather
+  // than branching per vendor. Measured 2026-12-05.
+  assert.equal(doc.redirect_uris[0], CALLBACK_URL, 'the redirect SILO asks for must be the first one listed');
+  assert.equal(new URL(CALLBACK_URL).host, new URL(doc.client_id).host);
+  // The function's own URL stays listed, so a sign-in already in flight when
+  // this shipped still lands and so does a dynamic registration made against
+  // it.
+  assert.ok(doc.redirect_uris.includes('https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback'));
   assert.equal(doc.token_endpoint_auth_method, 'none');
   assert.ok(doc.grant_types.includes('refresh_token'), 'without this a sign-in cannot be renewed');
   // Not under a dot-directory: neither Jekyll nor the static host is

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- The address bar holds the vendor's one-time code: never send it on as a referrer. -->
+<meta name="referrer" content="no-referrer" />
+<meta name="robots" content="noindex" />
+<title>Finishing your connection — SILO</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: oklch(0.13 0.01 240); color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; padding: 24px; box-sizing: border-box; }
+  p { color: rgba(255,255,255,.7); font-size: 15px; margin: 0; text-align: center; }
+  a { color: #fff; }
+</style>
+</head>
+<body>
+  <!-- Where a connected server sends a person back after they approve SILO.
+       It only forwards: the code and the state go to the mcp-oauth-callback
+       function, which checks the state, exchanges the code, saves the
+       connection and returns the person to the page they started from.
+
+       WHY THIS PAGE EXISTS. SILO's client identity document is served at
+       get-silo.com, and its URL IS SILO's client id. Measured 2026-12-05:
+       four of the fifteen reachable client-document vendors -- Resend,
+       ShipStation, Canva and Mailchimp -- refuse a redirect that is not on
+       the SAME HOST as that client id. Resend says it outright: "Redirect
+       URI host must match the client_id host (get-silo.com)". The spec has
+       no such rule; they enforce one. So the redirect SILO asks for is this
+       page, on that host, for every vendor -- one redirect rather than a
+       branch per vendor.
+
+       Public on purpose: it loads no session and holds no secret, and the
+       code it forwards is useless without the PKCE verifier, which never
+       leaves the database. See
+       supabase/functions/mcp-oauth-start/mcp-oauth-lib.mjs (CALLBACK_URL). -->
+  <p id="msg">Finishing your connection…</p>
+  <script src="/pages/config.js"></script>
+  <script>
+    (function () {
+      var base = String((window.__SILO_CONFIG__ || {}).SUPABASE_URL || '').replace(/\/$/, '');
+      var q = window.location.search || '';
+      if (!base || !q) {
+        document.getElementById('msg').innerHTML = 'This page finishes a connection started from SILO. <a href="/v2/silo-chat.html">Back to Ask SILO</a>';
+        return;
+      }
+      // The query is forwarded WHOLE and unparsed: the function reads the
+      // code, the state and any error the vendor sent, and nothing here needs
+      // to know which is which. Nothing is added either -- the page the
+      // person returns to is on the state row, not in this URL, so a crafted
+      // link cannot choose it.
+      // replace(): the code never stays in this tab's history.
+      window.location.replace(base + '/functions/v1/mcp-oauth-callback' + q);
+    })();
+  </script>
+</body>
+</html>

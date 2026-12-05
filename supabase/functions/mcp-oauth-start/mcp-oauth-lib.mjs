@@ -23,12 +23,39 @@
 
 // SILO's client identity document. Its URL IS the client id: the authorization
 // server fetches it, checks that the document's own client_id matches the URL
-// exactly, and shows the person "SILO" on the consent screen. It lives at the
-// repo root so the static host serves it -- not under a dot-directory, which
-// neither Jekyll nor a static host is guaranteed to publish.
+// exactly, and shows the person "SILO" on the consent screen. It lives under
+// assets/, which the static site's build copies whole -- not at the repo root,
+// where the build copies only the files it names one by one, and not under a
+// dot-directory, which no static host is guaranteed to publish.
 export const CLIENT_DOCUMENT_URL = 'https://get-silo.com/assets/mcp-client.json';
 
-export const CALLBACK_URL =
+/**
+ * Where a vendor returns the person, and the redirect SILO asks for.
+ *
+ * ON THE SAME HOST AS THE CLIENT DOCUMENT, and that is the whole point.
+ * Measured 2026-12-05, after the document was finally served: of the fifteen
+ * client-document vendors reachable from here, eleven accepted a redirect on
+ * supabase.co and FOUR refused it outright, requiring the redirect's host to
+ * match the client id's. Resend says so in as many words -- "Redirect URI host
+ * must match the client_id host (get-silo.com)" -- and ShipStation, Canva and
+ * Mailchimp refuse the redirect too. The spec has no same-origin rule, and
+ * these four enforce one anyway; Resend is SILO's own test sender.
+ *
+ * So every sign-in returns to one page on get-silo.com, which forwards the
+ * code to the function below. One redirect for every vendor rather than a
+ * branch per vendor, which is the standing rule. The page holds no secret and
+ * loads no session: the code it forwards is useless without the PKCE verifier,
+ * which never leaves the database.
+ *
+ * The token exchange must present the SAME redirect_uri as the authorization
+ * request (RFC 6749 4.1.3), which is why one constant serves the authorize
+ * URL, the dynamic registration and the exchange.
+ */
+export const CALLBACK_URL = 'https://get-silo.com/oauth/mcp-callback.html';
+
+/** Where that page forwards to: the function that actually consumes the state
+ *  row and exchanges the code. Never sent to a vendor. */
+export const CALLBACK_FUNCTION_URL =
   'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback';
 
 /** The vendor said no, or said something SILO will not act on. The message is

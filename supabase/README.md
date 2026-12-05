@@ -5194,6 +5194,30 @@ is one the build actually publishes. Reading the file was never the gap;
 reading the BUILD was. **Nothing is registered anywhere, so changing the path
 costs nothing** — that is the whole point of a client identity document.
 
+**The redirect has to be on the same host as the client id.** Once the
+document was finally served, each client-document vendor was asked for an
+authorization URL from this container with a properly formed request. Eleven of
+the fifteen reachable ones accepted a redirect on `supabase.co` and went
+straight to their own login — Notion, Linear, Sentry, Twilio, Loops, Ramp,
+ClickUp, Shortcut, Vercel, Amplitude, Klaviyo. **Four refused**, and said why:
+Resend in as many words — *"Redirect URI host must match the client_id host
+(get-silo.com)"* — and ShipStation, Canva and Mailchimp refuse the redirect
+too. The spec has **no** same-origin rule on `redirect_uris`; these four
+enforce one regardless, and Resend is SILO's own test sender.
+
+So `CALLBACK_URL` is now `https://get-silo.com/oauth/mcp-callback.html`, on
+the same host as the document, for **every** vendor — one redirect rather than
+a branch per vendor, which is the standing rule. That page forwards the query
+whole to `mcp-oauth-callback` and does nothing else: it loads no session, holds
+no key, adds no parameter of its own (the page a person returns to is on the
+state row, so a crafted link cannot choose it), and uses `location.replace()`
+so the code does not stay in the tab's history. The code it forwards is useless
+without the PKCE verifier, which never leaves the database. The function's own
+URL stays listed in the document as a second redirect, so a sign-in in flight
+when this shipped still lands. **One constant serves the authorize URL, the
+dynamic registration and the token exchange**, because RFC 6749 4.1.3 requires
+the exchange to present the same redirect the authorization request used.
+
 **A third sign-in route: `not_available`.** Blake: *"our directory doesn't seem
 very dtc friendly yet. How do we curate a bit more and allow more tools"*, then
 *"Or not allow but list"*. A vendor a DTC brand expects to see — Recharge,

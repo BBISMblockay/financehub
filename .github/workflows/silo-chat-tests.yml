@@ -58,6 +58,7 @@ on:
       - 'supabase/migrations/20261205073000_mcp_directory_click_to_connect.sql'
       - 'supabase/migrations/20261205090000_mcp_directory_dtc_curation.sql'
       - 'assets/mcp-client.json'
+      - 'oauth/mcp-callback.html'
       - 'v2/mcp-connect.js'
       - 'scripts/tests/mcp-directory-database.test.mjs'
       # silo-chat ships a copy of this file (report-params-lib.mjs); the copy
