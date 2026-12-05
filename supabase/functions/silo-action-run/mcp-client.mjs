@@ -362,6 +362,7 @@ const URL_IN_TEXT = /https?:\/\/[^\s<>"')]+/;
 export function pickRecordProof({ text, structured } = {}, { marker = null } = {}) {
   const body = String(text || '');
   const blob = structured ? JSON.stringify(structured) : '';
+
   // CERTAIN, and only from a field meant to carry it: the server itself said
   // the write did not happen. The caller needs that difference, because an
   // unknown must not be retried and this may be.
@@ -369,29 +370,7 @@ export function pickRecordProof({ text, structured } = {}, { marker = null } = {
   if (stated) {
     return { ok: false, certain: true, reason: `the server's answer says ${stated}, so SILO did not record it as created` };
   }
-  // A marker SILO wrote into the record is the one thing that ties the id in
-  // this answer to the write SILO just made. Where there is one, it is
-  // required: without it this could be any record the server felt like
-  // mentioning.
-  const markerInText = Boolean(marker) && body.includes(marker);
-  const markerInBlob = Boolean(marker) && blob.includes(marker);
-  // A phrase about the operation not happening, read ONLY where no record
-  // carrying SILO's marker turns up. A server that says "validation failed"
-  // carries no marker either, which is why this is consulted on both of the
-  // no-record paths rather than once at the top.
-  const proseDenial = () => {
-    const phrase = TEXT_DENIES_RECORD.exec(body) || (blob ? TEXT_DENIES_RECORD.exec(blob) : null);
-    return phrase
-      ? { ok: false, certain: true, reason: `the server's answer says "${phrase[0]}", so SILO did not record it as created` }
-      : null;
-  };
-  if (marker && !markerInText && !markerInBlob) {
-    return proseDenial()
-      || { ok: false, reason: 'the answer does not carry the reference SILO put into that record, so SILO cannot tell which record it describes' };
-  }
 
-  let id = null;
-  let url = null;
   // THE SAME RECORD, not merely the same answer. A server may list several
   // records -- the one it created plus ones it matched, or a parent and its
   // children -- and taking the id off one while the marker sits on another
@@ -432,6 +411,40 @@ export function pickRecordProof({ text, structured } = {}, { marker = null } = {
   };
   walk(structured, 0);
 
+  const urlInText = body.match(URL_IN_TEXT);
+  const idFromText = idInText(body);
+  // Does this answer NAME a record at all? If it does, nothing in its prose
+  // can make non-creation certain: the words belong to the record, not to the
+  // operation. "Validation failed in auth flow" is a perfectly good issue
+  // title, and reading it as a refusal settles the action FAILED -- which is
+  // not an open state, so the next ask would create a duplicate (cycle 2).
+  const namesRecord = candidates.length > 0 || Boolean(urlInText) || Boolean(idFromText);
+
+  // A phrase about the operation not happening. Read from the TEXT only --
+  // structured fields say so in fields, which is what explicitDenial is for --
+  // and only where this answer names no record at all.
+  const proseDenial = () => {
+    if (namesRecord) return null;
+    const phrase = TEXT_DENIES_RECORD.exec(body);
+    return phrase
+      ? { ok: false, certain: true, reason: `the server's answer says "${phrase[0]}", so SILO did not record it as created` }
+      : null;
+  };
+
+  // A marker SILO wrote into the record is the one thing that ties the id in
+  // this answer to the write SILO just made. Where there is one, it is
+  // required: without it this could be any record the server felt like
+  // mentioning.
+  const markerInText = Boolean(marker) && body.includes(marker);
+  const markerInBlob = Boolean(marker) && blob.includes(marker);
+  if (marker && !markerInText && !markerInBlob) {
+    return proseDenial()
+      || { ok: false, reason: 'the answer does not carry the reference SILO put into that record, so SILO cannot tell which record it describes' };
+  }
+
+  let id = null;
+  let url = null;
+
   // The most specific record that carries the marker: deepest wins, because a
   // shallow node's subtree contains every record in the answer.
   const matching = candidates.filter(c => c.carriesMarker).sort((a, b) => b.depth - a.depth)[0] || null;
@@ -470,15 +483,13 @@ export function pickRecordProof({ text, structured } = {}, { marker = null } = {
     if (marker && !markerInText) {
       return { ok: false, reason: `the answer names no record carrying the reference ${marker}` };
     }
-    const inText = body.match(URL_IN_TEXT);
-    if (inText) url = inText[0];
-    if (!id) id = idInText(body);
+    if (urlInText) url = urlInText[0];
+    if (!id) id = idFromText;
   }
 
   if (!id && !url) {
-    // No record to point at. NOW a phrase about the operation not happening is
-    // worth reading, because there is nothing it could be describing but the
-    // operation itself.
+    // Nothing to point at, so a phrase about the operation not happening is
+    // worth reading: there is nothing else it could be describing.
     return proseDenial()
       || { ok: false, reason: 'the server did not say what it created or where to find it' };
   }

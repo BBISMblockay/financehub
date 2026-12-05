@@ -769,3 +769,71 @@ test('pickRecordProof: words in a record, fields from a server', () => {
   assert.equal(echo.ok, true);
   assert.equal(echo.externalUrl, 'https://t.example/ISSUE-7');
 });
+
+
+// ---- 9. the same mistake, one step further out --------------------------
+//
+// Review finding, cycle 2 (P1): the prose rule still ran against the
+// SERIALISED structured result, so a record named without SILO's marker whose
+// own title read "Validation failed in auth flow" was a CERTAIN failure. The
+// action settled failed, which is not an open state, so the next ask could
+// create a duplicate. An answer that NAMES a record can never make
+// non-creation certain -- the words belong to the record, not the operation.
+
+test('a record named without the marker is unknown, whatever its title says', async () => {
+  const fetchImpl = fetchStub({
+    created: {
+      content: [{ type: 'text', text: 'Done' }],
+      structuredContent: { issue: { id: 'ISSUE-7', title: 'Validation failed in auth flow' } },
+    },
+  });
+  const { handle, calls } = handler({ fetchImpl });
+  const res = await handle(request({ action_id: ACTION }));
+  const body = await res.json();
+
+  assert.equal(body.status, 'unknown', 'it may well have been created: SILO must look, not retry');
+  assert.equal(body.outcome, 'unknown');
+  assert.equal(body.recoverable, true);
+  assert.equal(calls.find((c) => c.name === 'silo_action_run_settle').args.p_outcome, 'unknown');
+  assert.ok(!calls.some((c) => c.name === 'silo_action_record_external'));
+});
+
+test('pickRecordProof: prose cannot deny an answer that names a record', () => {
+  const marker = 'SILO-DEADBEEF1234';
+  // Structured, no marker, a damning title: unknown, not failed.
+  const titled = pickRecordProof({
+    text: 'Done',
+    structured: { issue: { id: 'ISSUE-7', title: 'Validation failed in auth flow' } },
+  }, { marker });
+  assert.equal(titled.ok, false);
+  assert.ok(!titled.certain, 'a named record is never a certain refusal');
+
+  // The same in prose: an id and a URL, and the words beside them.
+  const prose = pickRecordProof({
+    text: 'Created ISSUE-7 https://t.example/ISSUE-7 — "could not create session" fixed',
+  }, { marker });
+  assert.equal(prose.ok, false);
+  assert.ok(!prose.certain);
+
+  // And with NO record anywhere, the same words are the operation's own.
+  const empty = pickRecordProof({ text: 'could not create the issue' }, { marker });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.certain, true);
+
+  // Prose inside a STRUCTURED field is not the operation speaking either: a
+  // server with fields to say so says so in them, and a free-text message is
+  // not one of them. Unknown, so SILO looks instead of retrying.
+  const message = pickRecordProof({
+    text: 'Done',
+    structured: { message: 'validation failed somewhere upstream' },
+  }, { marker });
+  assert.equal(message.ok, false);
+  assert.ok(!message.certain, 'a message field is not a denial field');
+
+  // A field still says so even where a record is named.
+  const field = pickRecordProof({
+    text: 'Done',
+    structured: { success: false, issue: { id: 'ISSUE-7' } },
+  }, { marker });
+  assert.equal(field.certain, true);
+});

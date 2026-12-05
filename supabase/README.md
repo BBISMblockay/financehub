@@ -5730,3 +5730,18 @@ about the operation not happening ("could not create", "not created",
 marker was found — a confirmed record beats a turn of phrase anywhere in the
 answer. Anything else unreadable stays `unknown`, which is the state that
 cannot become a second create.
+### Review cycle 2 (automation, on PR #1548)
+
+**P1: the same mistake, one step further out.** The prose rule still ran
+against the SERIALISED structured result on the missing-marker path, so a
+record named without SILO's marker whose own title read "Validation failed in
+auth flow" was still a certain failure — and `failed` is not an open state, so
+the next ask could create a duplicate.
+
+The rule now has two halves, and both must hold for a certain refusal: the
+answer must NAME no record at all (no id or link in any returned object, and
+none in the text), and the denial phrase must be in the TEXT — a server with
+fields to say so says so in them, and a free-text `message` is not one of them.
+An answer that names a record can never make non-creation certain, because the
+words belong to the record and not to the operation. Everything else is
+`unknown`, which is the one state that cannot become a second create.
