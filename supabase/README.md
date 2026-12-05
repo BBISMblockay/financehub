@@ -5255,10 +5255,16 @@ the row that person means. Adoption runs on exactly the terms of any other
 sign-in again -- the credential is replaced, and the allowlist, the enabled
 flag, the owner and the sharing stay the person's own choices.
 
-Two guards on it. The existing row must point at the **same host**: a label is
-a person's own word and two servers can wear it, so repointing a connection at
-another vendor's address because the names matched would move a credential
-somebody's calls already run through. And `is_actions_only` may be SET by
+Two guards on it. The existing row must point at the **same address, path
+included**: a label is a person's own word, so the names matching is no
+evidence at all. Review cycle 1 caught the host-only version of this guard
+being too loose -- one vendor can host an endpoint per account, so a hand-added
+`/account-a/mcp` and a catalog sign-in at `/account-b/mcp` share a host, and
+adopting across them would have moved already-enabled calls to the other
+account with nobody choosing it. The only differences forgiven are ones a URL
+cannot mean anything by: the host's case and a trailing slash. No equivalence
+between paths is built in, because reading `/sse` and `/mcp` as one server is a
+guess about a vendor's routing and guessing wrong here moves a credential. And `is_actions_only` may be SET by
 adopting and never cleared, because a connection is actions-only precisely
 because SILO holds that vendor's data natively, and a read tool must not arrive
 on it this way. The candidate is read with the owner the unique index keys on
@@ -5275,7 +5281,10 @@ redirect -- which is what a person reports as "it opened and then said no".
 `resolveClient` now asks the authorization endpoint first
 (`clientDocumentAccepted`), with a throwaway verifier and state so a leaked
 probe exchanges for nothing, following no redirect, and steps down the ladder
-on a 4xx.
+on a 4xx that is a verdict. A 408, 425 or 429 is the vendor declining to answer
+rather than judging what SILO sent -- review cycle 1 caught the first version
+of this reading a 429 as a refusal, and `refreshWasRefused` already counts one
+as a bad minute.
 
 The asymmetry is the one `refreshWasRefused` already follows: only the vendor
 saying no moves SILO off the advertised rung. A timeout, a reset, a 5xx or a

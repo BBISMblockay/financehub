@@ -13045,24 +13045,29 @@ select 'MCP directory' as check_name,
     else 'ok'
   end as status;
 
--- A directory tile that can only open a refusal. Eight vendors were re-probed
--- on 2026-12-05 with the redirect SILO's client document carries and each
--- answered that the address is not on an allowlist they keep; they are LISTED
--- rather than pressable. This is DATA, so it is checked here: a later seed or
--- a restored backup could hand one of them back to a sign-in, and the person
--- would reach a refusal nothing in SILO can see. 20261205110000.
+-- A directory row for a vendor that will not let SILO sign in. Ten were
+-- re-probed on 2026-12-05 AT THE AUTHORIZATION ENDPOINT -- for whichever
+-- client SILO would really use, a dynamically registered one included, which
+-- is what the sweep before it got wrong by stopping at a 201 from the
+-- registration endpoint -- and each refused. Blake: "Remove incompatibility
+-- ones", so they are out of the directory (`active = false`) rather than
+-- listed. This is DATA, so it is checked here: a later seed or a restored
+-- backup could put one back in front of somebody, and they would reach a
+-- refusal nothing in SILO can see. 20261205110000 and 20261205120000.
 select
   'mcp directory: vendors measured as refusing SILO' as check_name,
   case
     when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
     when (select count(*) from public.silo_mcp_catalog
-           where slug in ('shipstation','shippo','intercom','square','richpanel','omnisend','brevo','figma')
-             and sign_in_route <> 'not_available') > 0
-      then 'BROKEN — these refuse SILO''s redirect and must not be pressable: '
+           where slug in ('shipstation','shippo','intercom','square','richpanel',
+                          'omnisend','brevo','figma','canva','aftership')
+             and (active or sign_in_route <> 'not_available')) > 0
+      then 'BROKEN — these refuse SILO''s sign-in and must be out of the directory: '
            || (select string_agg(slug, ', ' order by slug) from public.silo_mcp_catalog
-                where slug in ('shipstation','shippo','intercom','square','richpanel','omnisend','brevo','figma')
-                  and sign_in_route <> 'not_available')
-           || ' — run 20261205110000_mcp_directory_sign_in_measured.sql'
+                where slug in ('shipstation','shippo','intercom','square','richpanel',
+                               'omnisend','brevo','figma','canva','aftership')
+                  and (active or sign_in_route <> 'not_available'))
+           || ' — run 20261205110000_mcp_directory_sign_in_measured.sql and 20261205120000_mcp_directory_incompatible_removed.sql'
     else 'ok'
   end as status;
 

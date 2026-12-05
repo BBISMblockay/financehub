@@ -15,6 +15,7 @@ import {
   ConnectError,
   assertSafeUrl,
   authServerMetadataUrls,
+  authorizeAccepts,
   authorizeUrl,
   discover,
   ensureFreshToken,
@@ -53,7 +54,7 @@ function fakeFetch(routes) {
     const hit = routes[asked]
       ?? routes[Object.keys(routes).find((key) => asked.startsWith(`${key}?`)) ?? ''];
     if (!hit) return { ok: false, status: 404, text: async () => 'not found' };
-    if (typeof hit === 'function') return hit(init);
+    if (typeof hit === 'function') return hit(init, asked);
     return { ok: true, status: 200, text: async () => JSON.stringify(hit) };
   };
   impl.calls = calls;
@@ -159,8 +160,12 @@ test('a server that accepts client documents gets SILO own identity, with no reg
 // because it happens in their browser.
 
 test('a client document the vendor REFUSES steps down to registration instead', async () => {
+  // The authorize endpoint refuses the DOCUMENT and accepts the registered
+  // client, which is the only shape in which stepping down helps anybody.
   const fetchImpl = fakeFetch({
-    'https://auth.example.com/authorize': () => ({ ok: false, status: 400, text: async () => 'Invalid redirect URI.' }),
+    'https://auth.example.com/authorize': (init, url) => (String(url).includes(encodeURIComponent(CLIENT_DOCUMENT_URL))
+      ? { ok: false, status: 400, text: async () => 'Invalid redirect URI.' }
+      : { ok: true, status: 302, text: async () => '' }),
     'https://auth.example.com/register': () => ({
       ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'registered-instead' }),
     }),
@@ -172,6 +177,65 @@ test('a client document the vendor REFUSES steps down to registration instead', 
   });
   assert.equal(client.route, 'dcr');
   assert.equal(client.clientId, 'registered-instead');
+});
+
+test('a vendor that registers SILO and then refuses the address says so, and sends nobody', async () => {
+  // Measured on Canva, 2026-12-05: the registration returns 201 and echoes
+  // SILO's redirect back, and the authorization endpoint refuses that same
+  // address for the client it has just issued. Registering is not permission.
+  const fetchImpl = fakeFetch({
+    'https://auth.example.com/authorize': () => ({ ok: false, status: 400, text: async () => 'Invalid redirect URI.' }),
+    'https://auth.example.com/register': () => ({
+      ok: true, status: 201, text: async () => JSON.stringify({
+        client_id: 'registered-then-refused',
+        redirect_uris: [CALLBACK_URL],
+      }),
+    }),
+  });
+  await assert.rejects(
+    () => resolveClient({
+      fetchImpl,
+      metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+      label: 'Canva',
+    }),
+    (error) => {
+      assert.ok(error instanceof ConnectError);
+      assert.equal(error.code, 'redirect_not_allowed');
+      assert.match(error.message, /Canva/);
+      assert.match(error.message, /paste its client id/, 'and names the one route left');
+      return true;
+    },
+  );
+});
+
+test('a client the customer supplied is asked about too, and the refusal says what to add', async () => {
+  // The one refusal a person can act on themselves: it is their own
+  // application, so the redirect is theirs to add.
+  await assert.rejects(
+    () => resolveClient({
+      fetchImpl: authorizeAnswering(400, 'redirect_uri mismatch'),
+      metadata: { ...META },
+      ownClientId: 'theirs',
+      label: 'Microsoft 365',
+    }),
+    (error) => {
+      assert.equal(error.code, 'redirect_not_registered');
+      assert.match(error.message, new RegExp(CALLBACK_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      return true;
+    },
+  );
+});
+
+test('a client the customer supplied that the vendor DOES accept is used', async () => {
+  const client = await resolveClient({
+    fetchImpl: authorizeAnswering(302),
+    metadata: { ...META },
+    ownClientId: 'theirs',
+    ownClientSecret: 'their-secret',
+    label: 'Example',
+  });
+  assert.equal(client.route, 'own_client');
+  assert.equal(client.clientId, 'theirs');
 });
 
 test('a refused client document with nowhere to step down to asks for their own client id', async () => {
@@ -255,22 +319,66 @@ test('a vendor answering 500 keeps the advertised rung', async () => {
   assert.equal(client.route, 'cimd');
 });
 
+test('a vendor that is rate limiting is having a bad minute, not refusing', async () => {
+  // Review cycle 1's P2. A 429 says the vendor would not answer, not that it
+  // rejected the document -- and refreshWasRefused already counts one as a bad
+  // minute. Downgrading on it would register a client nobody needed and pin
+  // the connection to the deprecated rung for its whole life.
+  for (const status of [408, 425, 429]) {
+    const fetchImpl = fakeFetch({
+      'https://auth.example.com/authorize': () => ({ ok: false, status, text: async () => 'slow down' }),
+      'https://auth.example.com/register': () => ({
+        ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'should-not-happen' }),
+      }),
+    });
+    const client = await resolveClient({
+      fetchImpl,
+      metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+      label: 'Example',
+    });
+    assert.equal(client.route, 'cimd', `${status} must not step down`);
+    assert.equal(client.clientId, CLIENT_DOCUMENT_URL);
+  }
+});
+
+test('a 400, a 401 and a 403 ARE verdicts, and do step down', async () => {
+  for (const status of [400, 401, 403]) {
+    const fetchImpl = fakeFetch({
+      'https://auth.example.com/authorize': (init, url) => (String(url).includes(encodeURIComponent(CLIENT_DOCUMENT_URL))
+        ? { ok: false, status, text: async () => 'no' }
+        : { ok: true, status: 302, text: async () => '' }),
+      'https://auth.example.com/register': () => ({
+        ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'registered-instead' }),
+      }),
+    });
+    const client = await resolveClient({
+      fetchImpl,
+      metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+      label: 'Example',
+    });
+    assert.equal(client.route, 'dcr', `${status} is the vendor judging what SILO sent`);
+  }
+});
+
 test('a vendor answering 200 to the probe keeps the advertised rung', async () => {
   const fetchImpl = authorizeAnswering(200, '<html>sign in</html>');
   const client = await resolveClient({ fetchImpl, metadata: { ...META, supportsCimd: true }, label: 'Example' });
   assert.equal(client.route, 'cimd');
 });
 
-test('a client id the customer supplied is never probed at all', async () => {
-  const fetchImpl = authorizeAnswering(400, 'Invalid redirect URI.');
+test('a client id the customer supplied is used in place of the document, never beside it', async () => {
+  const fetchImpl = authorizeAnswering(302);
   const client = await resolveClient({
     fetchImpl,
-    metadata: { ...META, supportsCimd: true },
+    metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
     ownClientId: 'theirs',
     label: 'Example',
   });
   assert.equal(client.route, 'own_client');
-  assert.equal(fetchImpl.calls.length, 0);
+  // Asked about, and nothing registered: the register endpoint is unrouted
+  // here, so a registration would have 404'd rather than passed quietly.
+  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(new URL(fetchImpl.calls[0].url).searchParams.get('client_id'), 'theirs');
 });
 
 test('a server with only dynamic registration registers once, as a web application', async () => {
@@ -278,6 +386,7 @@ test('a server with only dynamic registration registers once, as a web applicati
     'https://auth.example.com/register': () => ({
       ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'abc', client_secret: 'shh' }),
     }),
+    'https://auth.example.com/authorize': () => ({ ok: true, status: 302, text: async () => '' }),
   });
   const client = await resolveClient({
     fetchImpl,
@@ -286,7 +395,7 @@ test('a server with only dynamic registration registers once, as a web applicati
   });
   assert.equal(client.route, 'dcr');
   assert.equal(client.clientId, 'abc');
-  const sent = JSON.parse(fetchImpl.calls[0].init.body);
+  const sent = JSON.parse(fetchImpl.calls.find((c) => c.url.endsWith('/register')).init.body);
   // Omitted, an OIDC server defaults to "web" and may then reject the redirect
   // SILO uses. Saying it is the difference between working and not.
   assert.equal(sent.application_type, 'web');
@@ -309,7 +418,7 @@ test('a server that supports neither asks for the customer own client id, by nam
 });
 
 test('a client id the customer supplied wins over registering another one', async () => {
-  const fetchImpl = fakeFetch({});
+  const fetchImpl = authorizeAnswering(302);
   const client = await resolveClient({
     fetchImpl,
     metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
@@ -319,7 +428,6 @@ test('a client id the customer supplied wins over registering another one', asyn
   });
   assert.equal(client.route, 'own_client');
   assert.equal(client.clientId, 'theirs');
-  assert.equal(fetchImpl.calls.length, 0);
 });
 
 // ---- the authorize URL ------------------------------------------------------
