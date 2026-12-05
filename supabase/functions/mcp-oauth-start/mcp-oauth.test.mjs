@@ -336,9 +336,10 @@ test('a token inside the refresh window is stale; one outside it is not', () => 
  *  have told a CAS that matched from one that did not. This honours the
  *  predicates against a stored row, so a write that loses the race leaves the
  *  row alone and comes back with no rows, the way PostgREST does. */
-function fakeAdmin(row = null, { writeError = null } = {}) {
+function fakeAdmin(row = null, { writeError = null, writeErrorTimes = Infinity } = {}) {
   const store = row ? { ...row } : null;
   const updates = [];
+  let errorsLeft = writeError ? writeErrorTimes : 0;
   const build = () => {
     const preds = [];
     let patch = null;
@@ -348,7 +349,8 @@ function fakeAdmin(row = null, { writeError = null } = {}) {
       if (patch) {
         // A write that ERRORS is not a write that matched nothing: PostgREST
         // returns a null data AND an error, and the row is unchanged.
-        if (writeError) {
+        if (writeError && errorsLeft > 0) {
+          errorsLeft -= 1;
           updates.push({ preds: [...preds], patch, applied: false, errored: true });
           return { data: null, error: writeError };
         }
@@ -778,6 +780,8 @@ test('a rotation SILO could not save is reported, not returned as success', asyn
     { id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false },
     { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
   );
+  // Both the conditional write and the healing write fail here, which is the
+  // only case left where there is nothing to do but say so.
   await assert.rejects(
     () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
     (error) => {
@@ -806,43 +810,97 @@ test('a write failure with NO rotation is not turned into a failure for the pers
   assert.equal(admin.stored().refresh_token, 'r', 'the still-valid refresh token must be untouched');
 });
 
-test('a rotation that lands nowhere, with nothing usable stored, is reported too', async () => {
-  // A compare-and-swap MISS this time, not an error -- but the row the winner
-  // left is not usable (it was cleared into sign-in-again), so there is no
-  // credential to fall back on and ours was never persisted.
+test('a rotation that lands nowhere is HEALED, not left to die', async () => {
+  // A compare-and-swap MISS, and the row the winner left is not usable (it
+  // was cleared into sign-in-again). The pair the vendor just issued exists
+  // only in this request -- and the one still in the row was retired the
+  // moment the vendor answered. Throwing here would leave a dead token
+  // behind and make "try again" advice that cannot work, so the pair is
+  // written by id instead.
   const admin = fakeAdmin({
     id: 'c', auth_token: null, refresh_token: 'moved-on', needs_reauth: true,
   });
+  const token = await ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT });
+  assert.equal(token, 'new');
+  assert.equal(admin.stored().refresh_token, 'rotated', 'the live refresh token must be what is stored');
+  assert.equal(admin.stored().needs_reauth, false, 'and the connection must come back to life');
+  const healed = admin.updates.at(-1);
+  assert.deepEqual(healed.preds, [['id', 'c']], 'the healing write is by id: there is no race left to lose');
+});
+
+test('a rotation nothing at all will store is reported, so nobody is told to try again', async () => {
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'old', refresh_token: 'r', needs_reauth: false },
+    { writeError: { message: 'fixture: the database is down', code: 'PGRST000' } },
+  );
   await assert.rejects(
     () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(ROTATING), now: AT }),
     (error) => {
       assert.equal(error.code, 'token_not_saved');
+      assert.match(error.message, /nothing was done/);
       return true;
     },
   );
 });
 
-test('a failed CLEAR is not read as somebody else having won', async () => {
-  // The refusal is real whatever the write did. Before this, an errored clear
-  // fell into the "somebody else won" branch, which re-read the row -- and a
-  // row still holding a fresh-looking token would have been returned as a
-  // working credential after the vendor had just refused it.
+const REFUSED = {
+  'https://auth.example.com/token': () => ({
+    ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }),
+  }),
+};
+
+test('a failed CLEAR still reports an expired sign-in when nobody else has won', async () => {
+  // The row is unchanged -- same refresh token, same stale expiry, because
+  // that row is where `connection` was read from. Re-reading finds nothing
+  // usable, so the refusal stands.
   const admin = fakeAdmin(
-    { id: 'c', auth_token: 'old-but-fresh-looking', refresh_token: 'r', token_expires_at: '2026-12-05T02:00:00Z', needs_reauth: false },
+    { id: 'c', auth_token: 'old', refresh_token: 'r', token_expires_at: '2026-12-05T00:00:30Z', needs_reauth: false },
     { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
   );
   await assert.rejects(
-    () => ensureFreshToken({
-      admin,
-      connection: EXPIRING,
-      fetchImpl: fakeFetch({
-        'https://auth.example.com/token': () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }) }),
-      }),
-      now: AT,
-    }),
+    () => ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(REFUSED), now: AT }),
     (error) => {
       assert.equal(error.code, 'needs_reauth');
       return true;
     },
   );
+});
+
+test('a failed CLEAR does NOT report an expired sign-in when the credential is healthy', async () => {
+  // The race this recovery exists for, with the clear write failing on top:
+  // a rotating vendor, the winner has stored a fresh pair, and OUR refresh is
+  // refused because the token we held was retired. Gating the re-read on the
+  // write error -- which is what the previous commit did -- told the person
+  // to sign in again while a working credential sat in the row, and because
+  // the clear failed, nothing was marked either: the page would have shown
+  // the connection as fine while every action through it was refused.
+  const admin = fakeAdmin(
+    {
+      id: 'c',
+      auth_token: 'winners-token',
+      refresh_token: 'rotated-by-the-winner',
+      token_expires_at: '2026-12-05T01:00:00Z',
+      needs_reauth: false,
+    },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  const token = await ensureFreshToken({ admin, connection: EXPIRING, fetchImpl: fakeFetch(REFUSED), now: AT });
+  assert.equal(token, 'winners-token');
+  assert.equal(admin.stored().needs_reauth, false, 'a healthy connection must not be marked');
+});
+
+test('a mark that did not land is reported to its caller', async () => {
+  const admin = fakeAdmin(
+    { id: 'c', auth_token: 'tok', needs_reauth: false },
+    { writeError: { message: 'fixture: transient', code: 'PGRST000' } },
+  );
+  const landed = await markNeedsReauth({
+    admin, connection: { id: 'c', auth_token: 'tok' }, reason: '401', now: AT,
+  });
+  assert.equal(landed, false, 'swallowing this leaves the page showing a dead connection as healthy');
+
+  const ok = fakeAdmin({ id: 'c', auth_token: 'tok', needs_reauth: false });
+  assert.equal(await markNeedsReauth({
+    admin: ok, connection: { id: 'c', auth_token: 'tok' }, reason: '401', now: AT,
+  }), true);
 });

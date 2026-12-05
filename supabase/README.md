@@ -5250,12 +5250,20 @@ read `data` and ignored `error`, so a write that FAILED looked exactly like a
 write that lost the race — and where the vendor had rotated, the replacement
 refresh token existed nowhere but in a local variable, so the call returned
 success while the stored refresh token had just been retired. The next call
-would present the dead token and clear the connection. An error and a miss are
-now separated everywhere: a miss means somebody else holds a credential that
-works, so theirs is used; an error with a rotation refuses with
-`token_not_saved` (503, "nothing was done"), and an error WITHOUT a rotation
-returns the access token, because the stored refresh token was never retired
-and the next call simply refreshes again. `silo_mcp_oauth_states`
+would present the dead token and clear the connection. An error and a miss are now separated at
+both of `ensureFreshToken`'s writes, and a further review of that correction
+settled what each should do. Neither landing means the same question — does
+the row hold a credential that works? — so BOTH re-read, including after an
+error: gating the re-read on the error took the cycle-1 recovery away in
+exactly the race it exists for. Where the vendor did not rotate, nothing was
+lost and the access token is returned. Where it DID rotate, the token still in
+the row was retired the moment the vendor answered, so leaving it would make
+"try again" advice that cannot work: the pair is written by id instead (a
+heal, not a race — a miss reaches it only once what is stored has been judged
+unusable), and only if that also fails does it refuse with `token_not_saved`
+(503, "nothing was done"). `markNeedsReauth` carries the same
+compare-and-swap and now reports whether its write landed, because a mark that
+is swallowed leaves the page showing a dead connection as healthy. `silo_mcp_oauth_states`
 also gained **`return_page`** (a KEY, CHECKed to two values, never a path from a
 request): the module lives on Ask SILO but Integrations borrows it for "Add
 actions", and the callback used to send every sign-in to Integrations.

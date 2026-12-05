@@ -361,14 +361,18 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
       updated_at: now().toISOString(),
     }).eq('id', connection.id).eq('refresh_token', held).select('id');
 
-    // An ERROR is not a compare-and-swap miss. A write that failed says
-    // nothing about who holds the credential, so it must not be read as
-    // "somebody else won" -- the refusal above is real either way, and the
-    // next call will try the clear again.
-    if (!clearError && (!cleared || cleared.length === 0)) {
-      // Somebody else moved the credential on between our read and now. Our
-      // refusal is about a token that is no longer the stored one, so it says
-      // nothing about the connection: read what is there and use it.
+    // Either a miss OR an error means our clear did not land, and in both
+    // cases the question is the same: does the row hold a credential that
+    // works? Our refusal is about `held`, which may no longer be the stored
+    // token -- that is the whole reason cycle 1 added this recovery, and
+    // gating it on `clearError` took it away in exactly the race it exists
+    // for (a rotating vendor, the winner storing a fresh pair, our clear
+    // failing transiently): the person would be told to sign in again while a
+    // healthy credential sat in the row, and nothing would have been marked.
+    // Re-reading is strictly safer than not: where nobody won, the row still
+    // holds the stale token we read, rereadToken answers null, and the
+    // refusal below is reached anyway.
+    if (clearError || !cleared || cleared.length === 0) {
       const won = await rereadToken({ admin, connection, now });
       if (won) return won;
     }
@@ -401,35 +405,46 @@ export async function ensureFreshToken({ admin, connection, fetchImpl, now = () 
   // dead token and clear the connection into "sign in again". Returning the
   // access token here would hide that behind one call that happened to work.
   // Found in review 2026-12-05, cycle 2.
-  if (storeError) {
-    if (rotated) {
-      throw new ConnectError(
-        `${connection.label} was renewed but SILO could not save it, so nothing was done. Try again.`,
-        { status: 503, code: 'token_not_saved' },
-      );
+  if (storeError || !stored || stored.length === 0) {
+    // Our conditional write did not land. Where the credential did NOT
+    // rotate, nothing was lost that the next call will not redo: the stored
+    // refresh token was never retired, so this access token is still usable
+    // and a later refresh will renew it again.
+    if (!rotated) {
+      if (!storeError) {
+        // A clean miss: somebody else holds a credential, and where they do
+        // it is the live one.
+        const won = await rereadToken({ admin, connection, now });
+        if (won) return won;
+      }
+      return fresh;
     }
-    // The vendor did not rotate, so the stored refresh token is untouched and
-    // still valid: the only thing lost is this access token and its expiry,
-    // and the next call simply refreshes again.
-    return fresh;
-  }
 
-  if (!stored || stored.length === 0) {
-    // We lost the race. Both tokens are valid at the vendor where it does not
-    // rotate, and where it does, the winner's is the live one -- so prefer
-    // what is stored over what we hold, rather than overwriting it.
-    const won = await rereadToken({ admin, connection, now });
-    if (won) return won;
-    // Nothing stored is usable and our own write landed nowhere. Where the
-    // vendor rotated, the credential this request was issued exists only
-    // here, so reporting success would be reporting a token the next call
-    // cannot renew.
-    if (rotated) {
-      throw new ConnectError(
-        `${connection.label} was renewed but SILO could not save it, so nothing was done. Try again.`,
-        { status: 503, code: 'token_not_saved' },
-      );
+    // The vendor ROTATED, so the refresh token still in the row was retired
+    // the moment it answered us. Leaving it there would guarantee the next
+    // call fails -- "try again" would be advice that cannot work.
+    if (!storeError) {
+      const won = await rereadToken({ admin, connection, now });
+      if (won) return won;
     }
+    // Nothing usable is stored and the pair we were issued exists only here,
+    // so persist it by id rather than let the connection die holding a dead
+    // token. This is not a race we can lose any more: a miss got here only
+    // because what is stored was judged unusable, and an error has no winner
+    // behind it.
+    const { error: healError } = await admin.from('silo_mcp_connections').update({
+      auth_token: fresh,
+      refresh_token: tokenJson.refresh_token,
+      token_expires_at: expiryFrom(tokenJson, now()),
+      needs_reauth: false,
+      updated_at: now().toISOString(),
+    }).eq('id', connection.id);
+    if (!healError) return fresh;
+
+    throw new ConnectError(
+      `${connection.label} was renewed but SILO could not save it, so nothing was done. Try again.`,
+      { status: 503, code: 'token_not_saved' },
+    );
   }
   return fresh;
 }
@@ -465,5 +480,17 @@ export async function markNeedsReauth({ admin, connection, reason, now = () => n
     updated_at: now().toISOString(),
   }).eq('id', connection.id);
   if (connection?.auth_token) update = update.eq('auth_token', connection.auth_token);
-  await update;
+  const { error } = await update;
+  // A mark that did not land leaves the page showing a connection as healthy
+  // while every action through it is refused. Nothing here can fix that --
+  // the caller is already in a failure path -- but it must be visible rather
+  // than swallowed, and the caller is told so it can say so.
+  if (error) {
+    console.error('[mcp] could not mark a connection as needing a sign-in', {
+      connection: connection?.id,
+      message: String(error.message || error),
+    });
+    return false;
+  }
+  return true;
 }
