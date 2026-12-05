@@ -5056,3 +5056,53 @@ that drifted, and a job switched off in cron. Tests:
 `scripts/tests/silo-cron-dispatch.test.mjs` (9 checks, 4 mutations), the latter
 including the guard that none of the nine workflows has a `schedule:` of its own.
 
+## 20261205031000_ask_silo_actions_and_mcp_connections.sql — Ask SILO can do things
+
+A person approves an action in the chat and SILO **performs** it, through a system the workspace
+connected itself, with the workspace's own credential. Nothing here knows a vendor: the tool names,
+schemas and arguments are the connected server's own.
+
+**A connection belongs to a person, not a workspace.** `owner_user_id` is the person who connected the
+account; `is_shared` (generated: `owner_user_id is null`) marks the exception an admin configures on
+purpose — a shared orders@ mailbox, a read-only data server. The select policy and the view both scope
+to `owner_user_id is null or owner_user_id = auth.uid()`, and the runner re-checks ownership at the
+service-role read, because that read is the one RLS cannot cover. So a workspace admin manages
+connector policy without thereby being able to send from a colleague's mailbox, and two people in one
+workspace may each connect a mailbox called "Gmail" (label uniqueness is per owner).
+
+`silo_mcp_connections` holds one connected MCP server per row — label, `server_url` (an `https://`
+CHECK), `auth_kind`, `auth_token`, `tool_allowlist`, and `write_allowlist` (constrained
+`write_allowlist <@ tool_allowlist`: a tool marked as changing something must first be allowed at
+all). The table grants nothing to `anon` or `authenticated`, because `auth_token` is the customer's
+own credential; the browser reads `silo_mcp_connections_v` instead (`security_invoker`, exposes
+`has_token`, never the token) and writes through `silo_mcp_connection_save()` /
+`silo_mcp_connection_remove()`, where the token is write-only.
+
+**A policy is not a privilege.** The view is `security_invoker`, so the caller needs a grant on the
+base table or every read is a permission denied — which is what the first version shipped (found in
+review 2026-12-05). The grant is per COLUMN and `auth_token` is not among them, so the credential is
+unreadable by any browser role and `has_token` is a STORED generated column, which is why no read path
+mentions the token at all. The other three tables carry explicit grants matching their policies rather
+than relying on Supabase's default privileges.
+
+`silo_action_requests` is one row per suggestion — capability, title, the draft in `detail`, the
+record it belongs to, status, and `expires_at` (30 minutes). A partial unique index allows **one
+open action per target**, so suggestions cannot pile up. `silo_action_runs` is one row per
+**attempt**, unique per (action, `idempotency_key`): a retry reuses the key so the far side collapses
+it, and an attempt that never confirms stays `running` rather than being assumed sent.
+`silo_mcp_results` keeps what a connected system returned with its `source`, `tool_name` and `as_of`
+— **`as_of` NULL means the server did not say, and must not be coalesced to now.**
+
+Authority: `silo_action_approve()` is the caller's own call (it refuses a stale or already-answered
+request, records the approver, and for a purchase-order email checks
+`silo_api_may_set_po_status()`); everything that acts is `service_role` only —
+`silo_action_po_email_claim()` / `silo_action_po_email_mark_sent()` (first-party twins of the
+integration RPCs, same table, same single-use document token, distinguished by
+`claimed_by_app = 'ask_silo'` with a NULL grant so neither path can steal the other's claim) and
+`silo_action_run_start()` / `silo_action_run_settle()`. `silo_action_settle_local()` is the one
+settlement a browser may make, and only for a filing that happened inside SILO.
+
+**Deploys** `silo-action-run` (new) and `silo-chat`. Rollback:
+`update public.silo_mcp_connections set enabled = false;` — Ask SILO then offers no connected tool
+and proposes nothing. Verified by the `Ask SILO actions` check in `verify_v2_schema.sql` and by
+`supabase/functions/silo-action-run/handler.test.mjs` and `scripts/tests/ask-silo-actions.test.mjs`.

@@ -20275,4 +20275,14 @@ $c$select (select count(*) from v_po_header_summary
 -- own silence.
 \i migrations/20261205030000_cron_watchdog_records_itself.sql
 
+-- 20261205031000: Ask SILO can do things. A person approves an action in the
+-- chat and SILO performs it through a system the workspace connected itself
+-- (an MCP server they hold the credential for), then records what came back.
+-- Four tables: the connections and their tool allowlist, one action request
+-- per suggestion, one run per attempt, and the stored results. The
+-- purchase-order email twins are service_role only and go through the same
+-- single-use document token the integration path uses. REQUIRES the PO email
+-- integration RPCs (20261030050000 and later).
+\i migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

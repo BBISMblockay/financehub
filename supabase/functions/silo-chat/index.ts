@@ -183,6 +183,9 @@ import { buildReportsSection, normalizeReports, prepareReportRun, resolveReport,
 import { SiloReportParams } from './report-params-lib.mjs';
 import { checkIntegrationToken } from './integration-gate.mjs';
 import { buildSchemaSection } from './schema-map-lib.mjs';
+import {
+  buildConnectionsSection, checkRecipients, CONNECTION_TOOLS, hasPlaceholder, mayPropose, PDF_BASE64, resolveConnection,
+} from './connections-lib.mjs';
 
 const TOOLS = [
   {
@@ -795,6 +798,9 @@ const MAX_DIAGNOSTIC_BYTES = 120_000;
 // writes is missing from it.
 const WRITE_TOOLS = new Set([
   'save_note',
+  // Writes a row a PERSON then approves. It sends nothing itself -- but it is
+  // a write, and it must not land in a company the chat has since left.
+  'propose_po_email_send',
   'create_product_concept',
   'update_product_concept',
   'approve_product_concept',
@@ -1432,6 +1438,47 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       .is('archived_at', null)
       .order('title');
     const siloReports = normalizeReports(siloReportRows);
+    // The systems this workspace connected itself, and the tool schemas SILO
+    // stored the last time an admin checked each one. Read once per request
+    // for the same byte-identical-prompt reason as everything above, and from
+    // the VIEW -- the token lives in the table, which the browser and this
+    // function never read. silo-action-run is the one place that reads it.
+    // Acting outside SILO is off until a workspace is switched on
+    // (entities.meta.ask_silo_actions, read by silo_actions_enabled). Off, and
+    // this request carries no connections, so no connected tool and no
+    // purchase-order proposal is offered at all. The gate is enforced in the
+    // database and in silo-action-run as well; this is what keeps the model
+    // from being told about a door it cannot open.
+    const { data: actionsEnabled } = await callerClient.rpc('silo_actions_enabled', {});
+    const { data: connectionRows } = actionsEnabled === true
+      ? await callerClient
+        .from('silo_mcp_connections_v')
+        .select('id, label, server_url, tool_allowlist, write_allowlist, enabled, last_error, has_token')
+        .eq('enabled', true)
+        .order('label')
+      : { data: [] };
+    // The stored tool list per connection: newest first, one per connection.
+    // A connection nobody has checked yet simply has no schemas, which the
+    // section says plainly rather than inventing an argument shape.
+    const { data: toolListRows } = (connectionRows ?? []).length
+      ? await callerClient
+        .from('silo_mcp_results')
+        .select('connection_id, payload, as_of, created_at')
+        .eq('tool_name', 'tools/list')
+        .order('created_at', { ascending: false })
+        .limit(50)
+      : { data: [] };
+    const toolsByConnection = new Map<string, Array<Record<string, unknown>>>();
+    for (const row of (toolListRows ?? []) as Array<{ connection_id: string; payload?: { tools?: unknown } }>) {
+      if (!row?.connection_id || toolsByConnection.has(row.connection_id)) continue;
+      const tools = Array.isArray(row.payload?.tools) ? row.payload.tools as Array<Record<string, unknown>> : [];
+      toolsByConnection.set(row.connection_id, tools);
+    }
+    const connections = ((connectionRows ?? []) as Array<Record<string, unknown>>).map((row) => ({
+      ...row,
+      tools: toolsByConnection.get(String(row.id)) ?? [],
+    }));
+    const connectionsSection = buildConnectionsSection(connections);
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester
     // asked carried the concept tools and prompt block -- and a text
@@ -1517,10 +1564,20 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // !conceptsEnabled alone, which would put this line into every
       // ordinary question's prompt.
       showConceptHint: suggestConceptWorkflow,
+      // What this workspace connected. Offered only when there is something
+      // connected AND allowlisted, so an unconnected workspace's prompt is
+      // byte-for-byte what it was before this existed.
+      connectionsSection,
     });
     // run_silo_report is offered only when there is a report to run with it.
     const baseTools = siloReports.length ? TOOLS : TOOLS.filter((t) => t.name !== 'run_silo_report');
-    const tools = conceptsEnabled ? [...baseTools, ...PRODUCT_CONCEPT_TOOLS] : baseTools;
+    const conceptTools = conceptsEnabled ? [...baseTools, ...PRODUCT_CONCEPT_TOOLS] : baseTools;
+    // Connected-system tools follow the same rule as the concept tools: the
+    // AUTHORIZATION decides, never the wording of a question. No enabled,
+    // allowlisted connection means neither tool is declared at all, so no
+    // question can reach a connected system -- or propose a send -- in a
+    // workspace that has not connected one.
+    const tools = connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
 
     queriesRun = [];
     let sawTimeout = false;
@@ -1586,6 +1643,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // user cannot see WHICH page said it.
     const sources = new Map<string, { url: string; title: string | null }>();
     const sourcesPayload = () => (sources.size ? { sources: [...sources.values()] } : {});
+    // Actions this answer PROPOSED. One card per entry, rendered by the page
+    // with its own Approve: the answer text says what it is, this is what the
+    // page needs to show the card and call the runner. Nothing here has
+    // happened yet -- that is the point.
+    const proposedActions: Array<Record<string, unknown>> = [];
+    const actionsPayload = () => (proposedActions.length ? { proposed_actions: proposedActions } : {});
 
     // Everything about HOW this answer was put together that is worth keeping:
     // which relations were in front of the model from the start, which it had
@@ -1710,6 +1773,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         ...(audited ? {} : { audit_logged: false }),
         ...conceptsPayload(),
         ...sourcesPayload(),
+        ...actionsPayload(),
       });
     };
 
@@ -2202,6 +2266,153 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             // violation as an error here -- either way, tell the model so
             // it can relay a clear message instead of claiming success.
             resultContent = `Error: could not save note -- ${String((err as Error)?.message || err)}. This is likely a permissions issue (save_note needs Ask SILO management access -- exec/owner-tier, or a specific grant).`;
+          }
+        } else if (use.name === 'call_connected_tool') {
+          // Read from a connected system. SILO does the call itself, in
+          // silo-action-run, which is the ONE function that reads a
+          // connection's token -- the caller's own JWT is forwarded exactly
+          // as it is for page-inspect, so RLS decides which workspace's
+          // connection is in play and this function never holds a
+          // third-party credential.
+          const label = String(use.input?.connection || '').trim();
+          const toolName = String(use.input?.tool || '').trim();
+          const args = use.input?.arguments && typeof use.input.arguments === 'object' ? use.input.arguments : {};
+          try {
+            const callRes = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${jwt}`,
+                apikey: SUPABASE_ANON_KEY,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ mode: 'call', connection: label, tool: toolName, arguments: args }),
+            });
+            const read = await callRes.json().catch(() => ({}));
+            if (!callRes.ok || read?.ok === false) {
+              // Relay the real reason rather than retrying: a refusal here is
+              // an allowlist, a sign-in or the server itself, and none of
+              // those gets better by asking again.
+              resultContent = `Error: ${read?.error || `the connected system could not be read (HTTP ${callRes.status})`}`;
+            } else {
+              resultContent = JSON.stringify({
+                source: read.source,
+                tool: read.tool,
+                // When the payload was true, as the server stated it. Null
+                // means it did not say -- do NOT treat that as "now".
+                as_of: read.as_of ?? null,
+                text: read.text,
+                structured: read.structured ?? null,
+                stored_in_silo_as: read.stored_as ?? null,
+                note: 'This came from a connected system, not from SILO\'s own reconciled data. Say where a figure came from, and where the two disagree, say that rather than replacing SILO\'s figure.',
+              });
+            }
+          } catch (err) {
+            resultContent = `Error: the connected system could not be reached -- ${String((err as Error)?.message || err)}`;
+          }
+        } else if (use.name === 'propose_po_email_send') {
+          // Writes a card. Sends nothing. Everything checked here is checked
+          // again by the runner against SILO's own record before anything
+          // leaves -- this pass exists to fail with a message the model can
+          // act on, not to be the gate.
+          const poRef = String(use.input?.po || '').trim();
+          const label = String(use.input?.connection || '').trim();
+          const toolName = String(use.input?.tool || '').trim();
+          const args = use.input?.arguments && typeof use.input.arguments === 'object' ? use.input.arguments : null;
+          const connection = resolveConnection(connections, label);
+          const allowed = connection ? mayPropose(connection, toolName) : { ok: false, reason: `no connected system called "${label}" is switched on in this workspace` };
+          if (!connection || !allowed.ok) {
+            resultContent = `Error: ${allowed.reason}. Nothing was proposed.`;
+          } else if (!args) {
+            resultContent = 'Error: the sending tool\'s arguments are missing. Nothing was proposed.';
+          } else if (!hasPlaceholder(args)) {
+            resultContent = `Error: the draft has nowhere to attach the purchase order. Put the exact string ${PDF_BASE64} where the attachment\'s bytes belong. Nothing was proposed.`;
+          } else {
+            try {
+              // The queued email as a PERSON left it in SILO: the recipient,
+              // the cc list and the copy they saw. Read under the caller's
+              // RLS, by PO name or id -- never trusting the model's account
+              // of who it is addressed to.
+              const byId = /^[0-9a-f-]{36}$/i.test(poRef);
+              let query = queryClient
+                .from('po_vendor_emails')
+                .select('id, po_header_id, to_email, cc_emails, subject, body, status, po_headers!inner(id, po_name)')
+                .eq('status', 'queued')
+                .limit(2);
+              query = byId
+                ? query.eq('po_header_id', poRef)
+                : query.ilike('po_headers.po_name', `%${poRef.replace(/[%_]/g, '')}%`);
+              const { data: queued, error: queuedError } = await query;
+              if (queuedError) throw new Error(queuedError.message);
+              if (!queued?.length) {
+                resultContent = `Error: no purchase-order email is queued for "${poRef}". A person queues it in SILO first, on the Factories page or in PO Report. Nothing was proposed.`;
+              } else if (queued.length > 1) {
+                resultContent = `Error: "${poRef}" matches more than one queued purchase-order email. Ask which one. Nothing was proposed.`;
+              } else {
+                const email = queued[0] as {
+                  po_header_id: string; to_email: string; cc_emails: string[] | null; subject: string;
+                  po_headers?: { po_name?: string };
+                };
+                const recipients = { to: email.to_email, cc: email.cc_emails || [] };
+                const check = checkRecipients(args, recipients);
+                if (!check.ok) {
+                  resultContent = `Error: ${check.reason}. Address it to ${email.to_email}${recipients.cc.length ? ` and cc ${recipients.cc.join(', ')}` : ''} and nobody else. Nothing was proposed.`;
+                } else {
+                  const poName = email.po_headers?.po_name || poRef;
+                  // One open action per target is a unique index, and an
+                  // expired card still counts as open until something marks
+                  // it expired -- so a card nobody answered would block the
+                  // same PO being proposed again, forever. This commits that
+                  // expiry before the insert; the approve path cannot, because
+                  // it raises afterwards and takes its own update down with it.
+                  await callerClient.rpc('silo_action_expire_stale');
+                  const { data: proposed, error: proposeError } = await callerClient
+                    .from('silo_action_requests')
+                    .insert({
+                      company_entity_id: companyAtStart.companyId,
+                      capability: 'send_po_email',
+                      title: `Send ${poName} to ${email.to_email}`,
+                      detail: {
+                        tool_name: toolName,
+                        arguments: args,
+                        po_name: poName,
+                        to: email.to_email,
+                        cc: recipients.cc,
+                        subject: email.subject,
+                        connection_label: connection.label,
+                        note: String(use.input?.note || '').slice(0, 300) || null,
+                      },
+                      target_table: 'po_headers',
+                      target_id: email.po_header_id,
+                      connection_id: connection.id,
+                      requested_by: userData.user.id,
+                    })
+                    .select('id, expires_at')
+                    .maybeSingle();
+                  if (proposeError) throw new Error(proposeError.message);
+                  proposedActions.push({
+                    id: proposed?.id,
+                    capability: 'send_po_email',
+                    title: `Send ${poName} to ${email.to_email}`,
+                    po_name: poName,
+                    to: email.to_email,
+                    cc: recipients.cc,
+                    subject: email.subject,
+                    via: connection.label,
+                    expires_at: proposed?.expires_at ?? null,
+                  });
+                  resultContent = JSON.stringify({
+                    proposed: true,
+                    action_id: proposed?.id,
+                    // Say this plainly in the answer. The person has a card
+                    // with an Approve on it; promising it is sent would be
+                    // the one thing this design exists to prevent.
+                    next_step: `Nothing has been sent. ${poName} is waiting on the card above: it goes out from ${connection.label} when the person approves it, to ${email.to_email}${recipients.cc.length ? ` copying ${recipients.cc.join(', ')}` : ''}, with the PO attached. Tell them that in one line.`,
+                  });
+                }
+              }
+            } catch (err) {
+              resultContent = `Error: could not propose that send -- ${String((err as Error)?.message || err)}. Nothing was proposed.`;
+            }
           }
         } else if (use.name === 'view_ad_creative_image') {
           const adId = String(use.input?.ad_id || '').trim();

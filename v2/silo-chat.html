@@ -13,6 +13,7 @@
   <style>
     .ac-content { flex:1; min-height:0; display:flex; flex-direction:column; padding:12px 18px 18px; }
     .ac-card { flex:1; min-height:0; display:flex; flex-direction:column; }
+    .ac-card.is-dropping { outline:2px dashed var(--bcn-accent); outline-offset:-4px; }
     .ac-log { flex:1; min-height:0; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:14px; }
 
     .ac-msg { display:flex; gap:10px; max-width:760px; }
@@ -299,6 +300,21 @@
     .ac-pending-images {
       display:flex; flex-wrap:wrap; gap:8px; padding:10px 12px 0; border-top:1px solid var(--bcn-border);
     }
+    /* An action waiting on a person. Deliberately plain: a title, the facts
+       it will act on, and one button. No reasoning, no run log. */
+    .ac-action {
+      border:1px solid var(--bcn-border); border-left:2px solid var(--bcn-accent);
+      background:var(--bcn-surface); padding:11px 13px; margin:8px 0 0; max-width:640px;
+    }
+    .ac-action-title { font-weight:600; font-size:13.5px; }
+    .ac-action-facts { font-size:12.5px; color:var(--bcn-ink-2); margin-top:3px; }
+    .ac-action-facts .bcn-mono, .ac-action-facts code { font-family:var(--bcn-mono, monospace); }
+    .ac-action-acts { display:flex; gap:7px; align-items:center; margin-top:9px; flex-wrap:wrap; }
+    .ac-action-acts a.ac-save-btn { text-decoration:none; }
+    .ac-action-note { font-size:12px; color:var(--bcn-ink-3); margin-top:6px; }
+    .ac-action--done { border-left-color:var(--bcn-pos); }
+    .ac-action--failed { border-left-color:var(--bcn-neg); }
+    .ac-action.is-busy { opacity:.6; pointer-events:none; }
     .ac-img-chip { position:relative; width:52px; height:52px; flex-shrink:0; }
     .ac-img-chip img {
       width:100%; height:100%; object-fit:cover; border-radius:6px; border:1px solid var(--bcn-border); display:block;
@@ -640,6 +656,15 @@
   // Who this tab's conversation belongs to. Set once in boot(), before
   // anything is restored or sent.
   let identity = { userId: null, companyId: null };
+  // Can Ask SILO act outside SILO for this workspace? The flag is the
+  // workspace's own data (entities.meta.ask_silo_actions, read by
+  // silo_actions_enabled()), and it is off until a workspace is switched on.
+  // Off -- or unreadable -- and this page offers no PDF and starts no
+  // document reading; reference images are untouched either way. This is UX:
+  // the database and silo-action-run refuse it as well.
+  let actionsEnabled = false;
+  const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif';
+  const DOCUMENT_ACCEPT = IMAGE_ACCEPT + ',application/pdf';
   // Bumped by "New chat" (and by an identity change). A reply that comes back
   // carrying an older generation belongs to a conversation that no longer
   // exists and is dropped rather than appended to the new one.
@@ -806,11 +831,49 @@
     history.forEach((m, i) => {
       if (m.role === 'assistant') {
         const question = [...history.slice(0, i)].reverse().find(x => x.role === 'user')?.content || '';
-        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices });
+        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices, actions: m.actions });
       } else {
         renderMessage({ role: 'user', content: m.content, images: m.imageUrls });
       }
     });
+    settleRestoredActionCards();
+  }
+
+  // A restored card is drawn from what the page remembers, and the page may
+  // have been closed for an hour. The database decides: a proposal somebody
+  // approved, cancelled or let expire while this tab was away is settled in
+  // place rather than left offering a Send that would be refused.
+  async function settleRestoredActionCards() {
+    const ids = history.flatMap((m) => (Array.isArray(m.actions) ? m.actions : []))
+      .map((a) => a && a.id).filter(Boolean);
+    if (!ids.length) return;
+    try {
+      const { data, error } = await sb.from('silo_action_requests')
+        .select('id, status, expires_at').in('id', ids);
+      if (error) throw error;
+      const byId = new Map((data || []).map((r) => [r.id, r]));
+      for (const id of ids) {
+        const row = byId.get(id);
+        const expired = row && row.status === 'proposed' && row.expires_at && new Date(row.expires_at) <= new Date();
+        if (!row) {
+          settleCard(id, { kind: 'failed', title: 'No longer available.' });
+        } else if (row.status === 'done') {
+          settleCard(id, { kind: 'ok', title: 'Sent.', detail: 'Recorded in SILO.' });
+        } else if (row.status === 'running') {
+          settleCard(id, { kind: 'failed', title: 'Still running.', detail: 'SILO is waiting to hear how it ended.' });
+        } else if (expired || ['expired', 'cancelled', 'failed'].includes(row.status)) {
+          settleCard(id, {
+            kind: 'failed',
+            title: expired || row.status === 'expired' ? 'This offer expired.' : row.status === 'cancelled' ? 'Dismissed.' : 'Not sent.',
+            detail: expired || row.status === 'expired' ? 'Ask again and SILO will draft it afresh.' : '',
+          });
+        }
+      }
+    } catch {
+      // Unreadable status is not a verdict: the card stays as it was, and
+      // pressing Send goes through the runner, which checks the approval
+      // itself and refuses a stale one.
+    }
   }
 
   // Product Concepts: reference-image upload. Bucket mirrors
@@ -1042,7 +1105,26 @@
 
   // Delegated so it covers cards rendered now and cards replayed from a
   // restored session alike.
+  // Approving, or putting down, an action card.
   el('log').addEventListener('click', async (ev) => {
+    const approve = ev.target.closest('[data-approve]');
+    if (approve) {
+      const id = approve.dataset.approve;
+      const card = actionCardEl(id);
+      if (card?.dataset.capability === 'file_invoice_as_payment_request') await approveInvoiceFiling(id);
+      else await approveServerAction(id);
+      return;
+    }
+    const dismiss = ev.target.closest('[data-dismiss-action]');
+    if (dismiss) {
+      const id = dismiss.dataset.dismissAction;
+      // Putting it down is a decision too, and it is recorded: the row goes
+      // to 'cancelled' rather than being left open to expire.
+      try { await sb.from('silo_action_requests').update({ status: 'cancelled' }).eq('id', id); } catch { /* the row expires on its own */ }
+      settleCard(id, { kind: 'failed', title: 'Left alone.', detail: 'Nothing was sent or filed.' });
+      return;
+    }
+
     const btn = ev.target.closest('[data-ec-action]');
     if (!btn) return;
     const action = btn.dataset.ecAction;
@@ -1116,7 +1198,91 @@
     pill.dataset.level = lvl || '';
   }
 
-  function renderMessage({ role, content, queries, isError, retryable, saveCtx, images, concepts, sources, suggestWorkflow, credit, siloReports, successfulIndices }) {
+  // ---- Actions waiting on a person ---------------------------------------
+  // A card says what will happen, to what, and through whose account. It
+  // never shows how it was worked out, and it never claims anything has been
+  // done: that line only appears after the server confirms it.
+  function renderActionCard(action) {
+    if (!action || !action.id) return '';
+    const cc = Array.isArray(action.cc) ? action.cc.filter(Boolean) : [];
+    const facts = action.capability === 'send_po_email'
+      ? `Sent through ${esc(action.via || 'the connected mailbox')}, the mailbox this workspace connected, to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO`
+      : esc(action.facts || '');
+    const button = action.capability === 'send_po_email' ? 'Send it' : 'File it';
+    const secondary = action.capability === 'send_po_email'
+      ? '<a class="ac-save-btn" href="factories.html">Edit in SILO</a>'
+      : '';
+    return `<div class="ac-action" data-action-card="${esc(action.id)}" data-capability="${esc(action.capability || '')}">
+      <div class="ac-action-title">${esc(action.title || 'Waiting on you')}</div>
+      <div class="ac-action-facts">${facts}</div>
+      ${action.note ? `<div class="ac-action-note">${esc(action.note)}</div>` : ''}
+      <div class="ac-action-acts">
+        <button type="button" class="ac-save-btn" data-approve="${esc(action.id)}">${button}</button>
+        ${secondary}
+        <button type="button" class="ac-save-btn" data-dismiss-action="${esc(action.id)}">Not now</button>
+      </div>
+    </div>`;
+  }
+
+  function actionCardEl(id) { return document.querySelector(`[data-action-card="${CSS.escape(id)}"]`); }
+
+  function settleCard(id, { kind, title, detail }) {
+    const card = actionCardEl(id);
+    if (!card) return;
+    card.classList.remove('is-busy');
+    card.classList.add(kind === 'ok' ? 'ac-action--done' : 'ac-action--failed');
+    card.innerHTML = `<div class="ac-action-title">${esc(title)}</div>${detail ? `<div class="ac-action-facts">${esc(detail)}</div>` : ''}`;
+  }
+
+  // Approving a send: the runner does the work, as this person, through the
+  // workspace's own connection. Its answer is reported verbatim-in-meaning --
+  // including "SILO cannot say whether it went out", which is a real outcome
+  // and must never be rounded to either success or failure.
+  async function approveServerAction(id) {
+    const card = actionCardEl(id);
+    card?.classList.add('is-busy');
+    try {
+      const { data: s } = await sb.auth.getSession();
+      const token = s?.session?.access_token;
+      if (!token) throw new Error('Your session expired. Reload and ask again.');
+      const res = await fetch(`${FUNCTIONS_URL}/silo-action-run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ action_id: id }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok && out?.ok) {
+        settleCard(id, {
+          kind: 'ok',
+          title: 'Sent.',
+          detail: [out.via ? `From ${out.via}` : null, out.evidence ? `Reference ${out.evidence}` : null,
+            out.po_moved_to ? `PO moved to ${out.po_moved_to}` : out.note || null].filter(Boolean).join(' · '),
+        });
+        setStatus('Sent.', 'pos', 3000);
+      } else {
+        // "Not sent" only where the runner says so. A timeout, a connection
+        // that broke after the call went out, or an answer SILO could not
+        // read are all UNKNOWN, and a card that calls them failures invites a
+        // person to send the email a second time.
+        const unsure = ['timeout', 'unknown', 'unconfirmed', 'in_flight'].includes(out?.outcome);
+        const title = out?.outcome === 'sent_not_recorded' ? 'Sent, but not recorded in SILO.'
+          : unsure ? 'SILO cannot tell whether it went out.'
+            : 'Not sent.';
+        settleCard(id, { kind: 'failed', title, detail: out?.message || out?.error || `The runner answered ${res.status}.` });
+        setStatus(out?.message || out?.error || 'That could not be sent.', unsure ? 'warn' : 'neg', 8000);
+      }
+    } catch (error) {
+      // The browser never learns whether the runner got as far as sending, so
+      // this is a question, not a verdict.
+      settleCard(id, {
+        kind: 'failed',
+        title: 'SILO cannot tell whether it went out.',
+        detail: `${String(error?.message || error)}. Check the mailbox before trying again.`,
+      });
+    }
+  }
+
+  function renderMessage({ role, content, queries, isError, retryable, saveCtx, images, concepts, sources, suggestWorkflow, credit, siloReports, successfulIndices, actions }) {
     el('emptyState')?.remove();
     const wrap = document.createElement('div');
     wrap.className = `ac-msg ac-msg--${isError ? 'error' : role}`;
@@ -1191,6 +1357,9 @@
         ? `<div class="ac-retry-note">You can try again, or refresh the page if it keeps happening.<button type="button" class="ac-retry-btn">Try again</button></div>`
         : `<div class="ac-retry-note">If this keeps happening, refresh the page.</div>`;
     }
+    // Actions this answer proposed. Nothing has happened: each card is a
+    // person's decision, and the button is what performs it.
+    const actionsHtml = (Array.isArray(actions) ? actions : []).map(renderActionCard).join('');
     const conceptsHtml = Array.isArray(concepts) && concepts.length
       ? (window.SiloEvidenceCard?.renderAll?.(concepts, CONCEPT_SPEC) || '')
       : '';
@@ -1208,6 +1377,7 @@
       <div>
         ${imagesHtml}
         <div class="${bubble.cls}">${bubble.html}</div>
+        ${actionsHtml}
         ${conceptsHtml}
         ${suggestHtml}
         ${reportsHtml}
@@ -1629,13 +1799,18 @@
       // Same reasoning for the web sources behind a web_search-backed answer:
       // replay can only show what the entry carries.
       if (data.sources && data.sources.length) historyEntry.sources = data.sources;
+      // A card is the only way to send, so a reload must not eat it. The
+      // proposal lives in the database; what is stored here is the card, and
+      // restore asks the database which of them are still open before drawing
+      // any of them.
+      if (data.proposed_actions && data.proposed_actions.length) historyEntry.actions = data.proposed_actions;
       if (data.ai_credit) historyEntry.credit = data.ai_credit;
       if (data.silo_reports_used && data.silo_reports_used.length) historyEntry.siloReports = data.silo_reports_used;
       history.push(historyEntry);
       unansweredEntry = null;
       saveHistoryToSession();
       const question = [...history].reverse().find(m => m.role === 'user')?.content || '';
-      renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices });
+      renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices, actions: data.proposed_actions });
       if (data.ai_credit && data.ai_credit.status !== 'not_metered') refreshCreditPill();
       // The edge function only sends this when the audit INSERT was rejected.
       // It means this answer is not in the log, so a later "Try again" cannot
@@ -1823,15 +1998,156 @@
     renderPendingImages();
   });
 
+  // ---- A document dropped in the chat ------------------------------------
+  // SILO reads it HERE, on this device, with the same reader Request Manager
+  // uses -- no upload to a model, no AI charge, and the same suggestions a
+  // person would get on the form. Then it offers to open the real form with
+  // those fields already in it. It does not create a payment request behind
+  // anybody's back: the document still has to be attached and submitted on
+  // the page that owns that work, by a person.
+  const pendingInvoices = new Map();
+  function isInvoiceDocument(file) {
+    return file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
+  }
+
+  async function proposeInvoiceFiling(file) {
+    try {
+      setStatus('Reading that document on this device…', 'info', 4000);
+      const { readDocumentOnDevice } = await import('./payment-request2-reader-browser.js');
+      const read = await readDocumentOnDevice(file);
+      const suggestion = read?.suggestion || {};
+      const money = suggestion.amount_due != null
+        ? `${suggestion.currency || ''} ${suggestion.amount_due}`.trim()
+        : null;
+      const facts = [
+        suggestion.vendor_name ? `Payee ${suggestion.vendor_name}` : 'Payee not clear in the document',
+        suggestion.invoice_number ? `Invoice ${suggestion.invoice_number}` : null,
+        money ? `Amount ${money}` : 'Amount not clear',
+        suggestion.due_date ? `Due ${suggestion.due_date}` : null,
+      ].filter(Boolean).join(' · ');
+
+      // The proposal row: approved by a person, settled when the draft is
+      // actually saved, so the audit has no hole where a local action was.
+      const { data: proposed, error } = await sb.from('silo_action_requests').insert({
+        company_entity_id: identity.companyId,
+        capability: 'file_invoice_as_payment_request',
+        title: `Open a payment request for ${suggestion.vendor_name || file.name}`,
+        detail: { file_name: file.name, suggestion, warnings: suggestion.warnings || [] },
+        target_table: 'payment_requests',
+        requested_by: identity.userId,
+      }).select('id').maybeSingle();
+      if (error) throw new Error(error.message);
+
+      pendingInvoices.set(proposed.id, { file, suggestion });
+      renderMessage({
+        role: 'assistant',
+        content: `I read **${file.name}** on this device. ${
+          (suggestion.warnings || []).length
+            ? `${(suggestion.warnings || [])[0]} `
+            : ''
+        }Nothing is filed yet.`,
+        actions: [{
+          id: proposed.id,
+          capability: 'file_invoice_as_payment_request',
+          title: `Open a payment request for ${suggestion.vendor_name || file.name}`,
+          facts: `${facts} · the document goes with it · you submit it in Request Manager`,
+        }],
+      });
+      setStatus('', 'info', 1);
+    } catch (error) {
+      setStatus(`That document could not be read here: ${error?.message || error}. You can still start it in Request Manager.`, 'neg', 7000);
+    }
+  }
+
+  // Approving the filing: save the draft the real form resumes, with the
+  // document attached, then hand the person that form. The draft store is
+  // this device's, which is where Request Manager keeps drafts -- so this
+  // lands exactly where it would have had they started there.
+  async function approveInvoiceFiling(id) {
+    const pending = pendingInvoices.get(id);
+    const card = actionCardEl(id);
+    card?.classList.add('is-busy');
+    try {
+      if (!pending) throw new Error('That document is no longer on this page. Drop it again.');
+      const { error: approveError } = await sb.rpc('silo_action_approve', { p_id: id, p_detail: null });
+      if (approveError) throw new Error(approveError.message);
+
+      const [{ saveDraft }, core] = await Promise.all([
+        import('./payment-request2-drafts.js'),
+        import('./payment-request2-core.js'),
+      ]);
+      const fields = Object.fromEntries(core.FIELD_NAMES.map((k) => [k,
+        k === 'requester_email' ? (session?.user?.email || '') : k === 'currency' ? 'USD' : '']));
+      const applied = core.applySuggestions(fields, pending.suggestion);
+      const draft = {
+        id: crypto.randomUUID(), revision: 0, status: 'draft',
+        fields: applied.fields, files: [{ id: crypto.randomUUID(), name: pending.file.name, type: pending.file.type, blob: pending.file }],
+        poNames: [], primaryId: '', appliedPos: [], applied: applied.applied,
+        suggestion: pending.suggestion, reviewed: false,
+      };
+      draft.primaryId = draft.files[0].id;
+      await saveDraft(`${identity.companyId}:${identity.userId}`, draft);
+      await sb.rpc('silo_action_settle_local', {
+        p_id: id, p_outcome: 'ok', p_evidence: draft.id, p_result: { draft_id: draft.id, file_name: pending.file.name }, p_error: null,
+      });
+      pendingInvoices.delete(id);
+      settleCard(id, {
+        kind: 'ok',
+        title: 'Ready in Request Manager.',
+        detail: 'The fields are filled in and the document is attached. Check them and submit it there.',
+      });
+      const link = document.createElement('div');
+      link.className = 'ac-action-acts';
+      link.innerHTML = '<a class="ac-save-btn" href="purchase_request2.html">Open Request Manager</a>';
+      actionCardEl(id)?.appendChild(link);
+    } catch (error) {
+      try {
+        await sb.rpc('silo_action_settle_local', { p_id: id, p_outcome: 'error', p_evidence: null, p_result: null, p_error: String(error?.message || error).slice(0, 2000) });
+      } catch { /* the proposal expires on its own */ }
+      settleCard(id, { kind: 'failed', title: 'Not filed.', detail: String(error?.message || error) });
+    }
+  }
+
+  // What the picker offers, and what the attach button says it takes. Called
+  // once the flag has been read, so the file dialog cannot offer a PDF in a
+  // workspace where dropping one would go nowhere.
+  function applyAttachmentMode() {
+    const input = el('fileAttach');
+    if (!input) return;
+    input.setAttribute('accept', actionsEnabled ? DOCUMENT_ACCEPT : IMAGE_ACCEPT);
+    const btn = el('btnAttach');
+    if (btn) {
+      btn.title = actionsEnabled
+        ? 'Attach a reference image, or drop an invoice'
+        : 'Attach a reference image';
+    }
+  }
+
   el('btnAttach').addEventListener('click', () => el('fileAttach').click());
 
-  el('fileAttach').addEventListener('change', async () => {
-    const files = Array.from(el('fileAttach').files || []);
+  async function handleIncomingFiles(files) {
     if (!files.length) return;
     const attachBtn = el('btnAttach');
     attachBtn.classList.add('is-busy');
     try {
-      for (const file of files) {
+      // A dropped document is a document, not a reference image: it goes to
+      // the record it belongs to. One at a time, on purpose -- a person
+      // reviews one card, not a queue of them.
+      const documents = files.filter(isInvoiceDocument);
+      // Off, or a flag SILO could not read: the document is not read, not
+      // uploaded anywhere, and the person is pointed at the page that owns
+      // the work. Failing closed is the point -- the reader runs on this
+      // device, but what it opens is a payment request.
+      if (documents.length && !actionsEnabled) {
+        setStatus('SILO cannot read documents in this workspace yet. Start the payment request in Request Manager and attach the file there.', 'warn', 7000);
+      }
+      if (actionsEnabled) {
+        for (const file of documents.slice(0, 1)) await proposeInvoiceFiling(file);
+        if (documents.length > 1) {
+          setStatus('One document at a time -- the first is on a card above. Drop the next after you have dealt with it.', 'warn', 6000);
+        }
+      }
+      for (const file of files.filter((f) => !isInvoiceDocument(f))) {
         const path = `concepts/${crypto.randomUUID()}/${file.name}`;
         const { error } = await sb.storage.from(CONCEPT_IMAGE_BUCKET).upload(path, file, { upsert: false });
         if (error) { setStatus('Image upload failed: ' + error.message, 'neg', 4000); continue; }
@@ -1843,6 +2159,33 @@
       attachBtn.classList.remove('is-busy');
       el('fileAttach').value = '';
     }
+  }
+
+  el('fileAttach').addEventListener('change', async () => {
+    await handleIncomingFiles(Array.from(el('fileAttach').files || []));
+  });
+
+  // Dropping a file on the chat. Without a handler the browser OPENS the
+  // dropped file and the person loses the conversation, so the drop is always
+  // taken -- what happens to it is the same decision as the picker's, and a
+  // PDF in a workspace that is off is refused with the same line.
+  const dropTarget = document.querySelector('.ac-card') || document.body;
+  ['dragenter', 'dragover'].forEach((kind) => {
+    dropTarget.addEventListener(kind, (e) => {
+      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+      e.preventDefault();
+      dropTarget.classList.add('is-dropping');
+    });
+  });
+  ['dragleave', 'dragend'].forEach((kind) => {
+    dropTarget.addEventListener(kind, () => dropTarget.classList.remove('is-dropping'));
+  });
+  dropTarget.addEventListener('drop', async (e) => {
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
+    e.preventDefault();
+    dropTarget.classList.remove('is-dropping');
+    await handleIncomingFiles(files);
   });
 
   el('btnSend').addEventListener('click', () => sendMessage(el('input').value));
@@ -2446,6 +2789,14 @@
     const co = await window.__SILO_CONFIG__?.ensureActiveCompany?.(sb) || null;
     identity = { userId: user.id, companyId: co?.id || null };
     purgeForeignConversations();
+
+    // Fails closed: an error, a null, or anything that is not exactly true
+    // leaves actions off for this workspace.
+    try {
+      const { data: enabled, error: gateError } = await sb.rpc('silo_actions_enabled', {});
+      actionsEnabled = !gateError && enabled === true;
+    } catch { actionsEnabled = false; }
+    applyAttachmentMode();
 
     const { data: profile } = await sb.from('profiles').select('name, email, role').eq('id', user.id).single();
     // Same lightweight profile-role check review-templates.html uses for its
