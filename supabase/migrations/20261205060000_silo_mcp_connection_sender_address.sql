@@ -38,6 +38,20 @@ comment on column public.silo_mcp_connections.sender_address is
 -- cannot read it.
 grant select (sender_address) on public.silo_mcp_connections to authenticated;
 
+-- Another open change (#1540, the connections directory) rebuilds this same
+-- view with six columns of its own appended AFTER sender_address. Because
+-- `create or replace view` may only ADD columns at the end, this file's column
+-- list would then be DROPPING those six, and Postgres refuses the whole
+-- migration -- so a merge in that order would roll back. Running only when the
+-- column is not already exposed makes either order work, and it can never
+-- narrow the view: the branch is taken only while sender_address is absent.
+do $outer$
+begin
+  if to_regclass('public.silo_mcp_connections_v') is null
+     or position('sender_address' in
+          pg_get_viewdef('public.silo_mcp_connections_v'::regclass)) = 0 then
+    -- One statement per execute: PL/pgSQL's EXECUTE takes a single command.
+    execute $view$
 create or replace view public.silo_mcp_connections_v
 with (security_invoker = true) as
 select c.id,
@@ -65,9 +79,13 @@ select c.id,
   from public.silo_mcp_connections c
  where c.company_entity_id = public.active_company_id()
    and (c.owner_user_id is null or c.owner_user_id = auth.uid());
-
+$view$;
+    execute $cmt$
 comment on view public.silo_mcp_connections_v is
   'silo_mcp_connections without the token: what the Integrations page lists, plus the address it sends from. security_invoker, so the underlying table''s own RLS applies -- and the table grants nothing but an explicit column list to the browser, so this view is the only read path. 20261205060000.';
+$cmt$;
+  end if;
+end $outer$;
 
 grant select on public.silo_mcp_connections_v to authenticated;
 

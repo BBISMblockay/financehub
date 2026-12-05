@@ -550,4 +550,33 @@ await test('M: a workspace off the pilot cannot set a sending address', async ()
   assert.ok(refused && /actions_disabled/.test(refused), 'the pilot gate is asked here too');
 });
 
+// Another open change (#1540) rebuilds the same view with columns of its own
+// AFTER sender_address. `create or replace view` may only append, so this file
+// re-running against that wider view would be dropping them -- which is why
+// its view block is conditional. This proves the condition: a view that
+// already exposes sender_address is left exactly as it is, columns and all.
+await test('M: re-applying does not narrow a view another migration has widened', async () => {
+  await asSuper();
+  await db.exec(`drop view public.silo_mcp_connections_v;
+create view public.silo_mcp_connections_v with (security_invoker = true) as
+select c.id, c.company_entity_id, c.label, c.server_url, c.auth_kind, c.has_token,
+       c.owner_user_id, c.is_shared,
+       coalesce(c.owner_user_id = auth.uid(), false) as is_mine,
+       c.tool_allowlist, c.write_allowlist, c.enabled, c.last_ok_at, c.last_error,
+       c.last_checked_at, c.created_at, c.updated_at, c.sender_address,
+       'directory'::text as catalog_slug
+  from public.silo_mcp_connections c
+ where c.company_entity_id = public.active_company_id()
+   and (c.owner_user_id is null or c.owner_user_id = auth.uid());
+grant select on public.silo_mcp_connections_v to authenticated;`);
+
+  await db.exec(senderSql);
+
+  const def = await one(`select pg_get_viewdef('public.silo_mcp_connections_v'::regclass) as def`);
+  assert.ok(def.def.includes('catalog_slug'),
+    'the later migration\'s own column must survive this file re-running');
+  assert.ok(def.def.includes('sender_address'), 'and sender_address is still exposed');
+  assert.ok(def.def.includes('active_company_id'), 'and the tenant filter is still there');
+});
+
 await db.close();
