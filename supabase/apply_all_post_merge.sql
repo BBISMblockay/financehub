@@ -20285,4 +20285,8 @@ $c$select (select count(*) from v_po_header_summary
 -- integration RPCs (20261030050000 and later).
 \i migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql
 
+-- 20261205050000: the company-stamp backstop for the three action tables
+-- 20261205031000 created after its own attach call had already run.
+\i migrations/20261205050000_silo_action_tables_stamp_backstop.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
