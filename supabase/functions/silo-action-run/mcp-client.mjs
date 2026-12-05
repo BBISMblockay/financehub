@@ -172,9 +172,28 @@ const AFFIRMS_SEND = (node) => {
   return null;
 };
 
-export function pickSendProof({ structured } = {}) {
+// Some servers answer in PROSE and nothing else. Resend's hosted MCP is one:
+// its send-email returns a single text block, `Email sent successfully!
+// {"id":"..."}`, and sets no structuredContent at all. Refusing that outright
+// would mean no send through it could ever be recorded, so the text is read --
+// under the same rule, not a weaker one. The SAME result must say the message
+// was sent and carry the id to look it up by, and because prose has no field
+// names to lean on it is held to three conditions instead of two:
+//
+//   1. an explicit send phrase -- not the bare word "sent", which appears in
+//      "failed to send" and in a tool's own name;
+//   2. no word ANYWHERE in the text that denies a send (draft, queued,
+//      scheduled, failed...). In prose there is no telling which clause a
+//      word belongs to, so any of them refuses the whole thing;
+//   3. an id, from that same text.
+const TEXT_AFFIRMS_SEND = /(?:\bsent\s+successfully\b|\bsuccessfully\s+sent\b|\b(?:e-?mail|message|mail)\s+(?:has\s+been\s+|was\s+)?sent\b|\bdelivered\s+(?:to|successfully)\b)/i;
+const TEXT_DENIES_SEND = /\b(?:draft|drafted|queued|queueing|pending|scheduled|scheduling|not\s+sent|fail(?:ed|ure)?|error|rejected|bounced|cancell?ed|simulated|dry\s*run|unable|would\s+have)\b/i;
+const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+const RFC822_RE = /<[^\s<>@]+@[^\s<>@]+>/;
+
+export function pickSendProof({ text, structured } = {}) {
   if (!structured || typeof structured !== 'object') {
-    return { ok: false, reason: 'the server returned no structured result, only prose' };
+    return proofFromText(text);
   }
   const idIn = (node, depth = 0) => {
     if (!node || typeof node !== 'object' || depth > 4) return null;
@@ -233,6 +252,52 @@ export function pickSendProof({ structured } = {}) {
     return { ok: false, reason: 'the server said it sent the message but gave no message id in the same result to look it up by' };
   }
   return { ok: true, messageId: proof.slice(0, 500), affirmed };
+}
+
+// The prose channel, under the rule above. Exported for its own tests.
+export function proofFromText(text) {
+  const body = String(text || '').trim();
+  if (!body) {
+    return { ok: false, reason: 'the server returned nothing at all -- no structured result and no text' };
+  }
+  const denial = body.match(TEXT_DENIES_SEND);
+  if (denial) {
+    return { ok: false, reason: `the server's answer says "${denial[0]}", which is not a send` };
+  }
+  if (!TEXT_AFFIRMS_SEND.test(body)) {
+    return {
+      ok: false,
+      reason: 'the server returned no structured result, and its text never says the message was sent',
+    };
+  }
+  const id = idInText(body);
+  if (!id) {
+    return {
+      ok: false,
+      reason: 'the server said it sent the message but its answer carries no id to look the message up by',
+    };
+  }
+  return { ok: true, messageId: id.slice(0, 500), affirmed: 'the text says it sent, and carries an id' };
+}
+
+// An id out of prose: a JSON object embedded in the line first (that is what
+// the provider itself wrote), then a bare message id, then a UUID.
+function idInText(body) {
+  for (const blob of body.match(/\{[^{}]*\}/g) || []) {
+    let parsed;
+    try { parsed = JSON.parse(blob); } catch { continue; }
+    if (!parsed || typeof parsed !== 'object') continue;
+    for (const key of [...MESSAGE_ID_KEYS, 'id']) {
+      const value = parsed[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+      if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    }
+  }
+  const rfc = body.match(RFC822_RE);
+  if (rfc) return rfc[0];
+  const uuid = body.match(UUID_RE);
+  if (uuid) return uuid[0];
+  return null;
 }
 
 async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect' }) {

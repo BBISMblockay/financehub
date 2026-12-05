@@ -179,3 +179,22 @@ await test('acting outside SILO is off until a workspace is switched on, in data
   assert.match(chat, /rpc\('silo_actions_enabled'[\s\S]{0,400}?silo_mcp_connections_v/,
     'silo-chat must ask the gate before it reads connections');
 });
+
+await test('a send is confirmed by one result that both affirms and identifies it', () => {
+  const client = read('supabase/functions/silo-action-run/mcp-client.mjs');
+  // Structured: the affirmation and the id come from the same node.
+  assert.match(client, /const SENT_STATES = \['sent', 'delivered', 'accepted'\]/,
+    'only send-specific states affirm a send; ok/success/completed must not');
+  // Prose: an explicit phrase, an id, and no denying word anywhere.
+  assert.match(client, /TEXT_AFFIRMS_SEND/, 'a prose receipt needs an explicit send phrase');
+  assert.match(client, /TEXT_DENIES_SEND/, 'and any denying word in it refuses the answer');
+  const textPath = client.slice(client.indexOf('export function proofFromText'));
+  assert.ok(textPath.indexOf('TEXT_DENIES_SEND') < textPath.indexOf('TEXT_AFFIRMS_SEND'),
+    'the denial is checked FIRST, so "sent successfully, scheduled for Friday" cannot pass');
+  assert.match(textPath, /carries no id to look the message up by/,
+    'a claim with no id is not proof');
+  // A structured result is judged on itself; prose cannot rescue it.
+  const structured = client.slice(client.indexOf('export function pickSendProof'), client.indexOf('export function proofFromText'));
+  assert.match(structured, /if \(!structured \|\| typeof structured !== 'object'\) \{\s*\n\s*return proofFromText\(text\);/,
+    'the text is read only when there is no structured result at all');
+});

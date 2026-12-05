@@ -291,3 +291,54 @@ test('a mailbox that queued the message has not sent it', async () => {
     await mailbox.close();
   }
 });
+
+// A server that answers in PROSE ONLY, shaped exactly like Resend's hosted
+// MCP: one text block, `Email sent successfully! {"id":"..."}`, and no
+// structuredContent at all. Read from its source on 2026-12-05
+// (resend/resend-mcp, src/tools/emails.ts: `Email sent successfully!
+// ${JSON.stringify(response.data)}`, and the REST body is `{ id }`).
+test('a prose-only receipt in Resend’s shape records the send once', async () => {
+  const mailbox = await startMailbox(() => ({
+    result: { content: [{ type: 'text', text: 'Email sent successfully! {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}' }] },
+  }));
+  try {
+    const db = makeDatabase(mailbox.url);
+    const handle = run(db, fetchWithPdf(globalThis.fetch));
+
+    const body = await (await press(handle)).json();
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.equal(body.evidence, '49a3999c-0ce1-4ea6-ab68-afcd6dc2e794', 'the id out of the provider’s own line');
+    assert.equal(mailbox.sent.length, 1, 'exactly one email');
+    assert.ok(mailbox.sent[0].attachments[0].content_base64.length > 0, 'the PO travelled with it');
+    assert.equal(db.state.marked, 1, 'marked once');
+    assert.equal(db.state.po.status, 'Sent to Factory');
+
+    const second = await press(handle);
+    assert.ok(second.status >= 400, 'a replay is refused');
+    assert.equal(mailbox.sent.length, 1, 'and the mailbox is not asked again');
+    assert.equal(db.state.marked, 1);
+  } finally {
+    await mailbox.close();
+  }
+});
+
+test('a prose-only receipt that does not say it SENT leaves the PO alone', async () => {
+  for (const text of [
+    'Email failed to send: the domain is not verified',
+    '1 email(s) queued. {"id":"q-1"}',
+    'Draft saved. {"id":"d-1"}',
+    'Email sent successfully!',
+    'Email sent successfully! Scheduled for 2026-12-06. {"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}',
+  ]) {
+    const mailbox = await startMailbox(() => ({ result: { content: [{ type: 'text', text }] } }));
+    try {
+      const db = makeDatabase(mailbox.url);
+      const body = await (await press(run(db, fetchWithPdf(globalThis.fetch)))).json();
+      assert.ok(body.ok !== true, `must not count as a send: ${text}`);
+      assert.equal(db.state.marked, 0, `nothing marked for: ${text}`);
+      assert.equal(db.state.po.status, 'Draft');
+    } finally {
+      await mailbox.close();
+    }
+  }
+});
