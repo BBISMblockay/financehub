@@ -324,8 +324,6 @@
   <script>
     const SUPABASE_URL = window.__SILO_CONFIG__?.SUPABASE_URL || window.SUPABASE_URL || '';
     const SUPABASE_ANON_KEY = window.__SILO_CONFIG__?.SUPABASE_ANON_KEY || window.SUPABASE_ANON_KEY || '';
-    const REDIRECT_TO = window.__SILO_CONFIG__?.REDIRECT_TO || window.REDIRECT_TO || '';
-    const REQUIRE_AUTH = Boolean(window.__SILO_CONFIG__?.REQUIRE_AUTH || window.REQUIRE_AUTH || false);
 
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
       document.body.innerHTML = `<div class="cost-card" style="margin:24px;"><h2>Missing Supabase config</h2><p class="hint">Provide SUPABASE_URL and SUPABASE_ANON_KEY through config.js.</p></div>`;
@@ -1380,20 +1378,20 @@
 
     async function boot(){
       renderStatusOptions(); resetEditorForNew();
-      if(REQUIRE_AUTH){
-        try{
-          const { data, error } = await sb.auth.getSession();
-          if(error) throw error;
-          if(!data?.session){
-            const next = encodeURIComponent(location.pathname + location.search);
-            window.location.href = REDIRECT_TO || ('/pages/login.html?next=' + next);
-            return;
-          }
-        }catch(e){
-          console.error(e);
-          alert(e.message||'Auth check failed');
-          return;
-        }
+      // Unconditional. This guard used to sit behind a REQUIRE_AUTH flag that
+      // nothing ever set, so the page built itself for anyone with the URL,
+      // and its redirect preferred REDIRECT_TO -- which is where login sends
+      // you AFTER signing in (/v2/finance.html), not login. An auth check that
+      // cannot prove a session now goes to login as well: unprovable is not
+      // signed in, and the old alert() left the page sitting open behind it.
+      try{
+        const { data, error } = await sb.auth.getSession();
+        if(error) throw error;
+        if(!data?.session) return void (window.__SILO_CONFIG__?.gotoLogin?.() ?? (window.location.href='/pages/login.html'));
+      }catch(e){
+        console.error(e);
+        window.__SILO_CONFIG__?.gotoLogin?.() ?? (window.location.href='/pages/login.html');
+        return;
       }
       try{
         // What the vendor PDF says about THIS company. Non-fatal: a failure

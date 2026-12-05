@@ -31,7 +31,10 @@ test('home and shared config retain their explicit baselines', () => {
     // Deliberately changed 2026-12-01: COMPANY_CACHE_VERSION again, for
     // entities.meta.beta_integrations -- a tab that cached its company before the
     // workspace was opted in to an unlaunched integration kept hiding the card.
-    'pages/config.js': '1c4b4a2deca3ff5656e152c1aa26436ac7cb42cb3b3c50c2ea8176a92df773bb',
+    // Deliberately changed 2026-12-04: loginUrl()/gotoLogin(), so a signed-out
+    // visitor is sent to login carrying the page they asked for. 32 pages
+    // redirected to a bare /pages/login.html and lost the deep link.
+    'pages/config.js': 'bb76b663ff427d0a488ec09f158b4ff2460cb9c220d8c9eeb06036ad531171f3',
   };
   for (const [file, hash] of Object.entries(unchanged)) {
     const bytes = readFileSync(new URL('../' + file, import.meta.url));

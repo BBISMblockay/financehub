@@ -575,7 +575,7 @@
 
   async function boot(){
     const sess = await sb.auth.getSession();
-    if (!sess?.data?.session){ window.location.href='/pages/login.html'; return; }
+    if (!sess?.data?.session){ window.location.href=(window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
     const user = sess.data.session.user;
 
     if (window.SiloChrome){

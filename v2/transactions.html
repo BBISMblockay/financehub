@@ -5250,7 +5250,7 @@
   async function boot() {
     const keepReview=!dateBrowse && !!state.batch;
     const { data: { session } } = await sb.auth.getSession();
-    if (!session) { window.location.href = '/pages/login.html'; return; }
+    if (!session) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
 
     const previousCompany = _co?.id;
     _co = await window.__SILO_CONFIG__?.ensureActiveCompany?.(sb) || null;
