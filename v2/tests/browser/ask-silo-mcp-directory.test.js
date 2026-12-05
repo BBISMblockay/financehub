@@ -35,6 +35,8 @@ const CATALOG = [
   { slug: 'resend', name: 'Resend', category: 'Email', server_url: 'https://mcp.resend.com/mcp', sign_in_route: 'discover', mark_path: 'M2 4h20v16H2z', mark_hex: '000000', docs_url: null, sort: 10 },
   { slug: 'linear', name: 'Linear', category: 'Work', server_url: 'https://mcp.linear.app/mcp', sign_in_route: 'discover', mark_path: 'M3 12l9 9', mark_hex: '5E6AD2', docs_url: null, sort: 20 },
   { slug: 'gmail', name: 'Gmail', category: 'Email', server_url: 'https://mcp.example.com/gmail', sign_in_route: 'own_client', mark_path: '<script>x</script>', mark_hex: 'zzzz', docs_url: null, sort: 30 },
+  // Listed so a brand can see SILO knows it, with no server to sign in to.
+  { slug: 'recharge', name: 'Recharge', category: 'Work', server_url: null, sign_in_route: 'not_available', mark_path: null, mark_hex: '4B2E83', docs_url: null, sort: 40 },
 ];
 
 const CONNECTIONS = [
@@ -187,7 +189,66 @@ const CONNECTIONS = [
   r.ok('a server with no sign-in at all falls back to the paste form', await fb.evaluate(() =>
     !document.querySelector('[data-mcp-view="paste"]').hidden));
 
-  // ── 6. Escape closes it ────────────────────────────────────────────────
+  // ── 6. listed, and plainly not connectable ─────────────────────────────
+  //
+  // Blake, the first hour it was live: "Or not allow but list". The tile is
+  // there, says so, and cannot start anything.
+  starts.length = 0;
+  await fb.click('[data-mcp-view="paste"] [data-mcp-close]');
+  await fb.click('[data-mcp-open]');
+  await fb.waitForTimeout(250);
+  r.ok('a vendor with no server is still listed', await fb.evaluate(() =>
+    Array.from(document.querySelectorAll('.mcp-tile')).some((t) => /Recharge/.test(t.textContent))));
+  const soon = await fb.evaluate(() => {
+    const tile = Array.from(document.querySelectorAll('.mcp-tile')).find((t) => /Recharge/.test(t.textContent));
+    return {
+      disabled: tile.disabled,
+      pick: tile.getAttribute('data-mcp-pick'),
+      says: tile.textContent.trim(),
+      soonClass: tile.classList.contains('mcp-tile--soon'),
+    };
+  });
+  r.test('...and cannot be pressed', () => r.eq(soon.disabled, true));
+  r.test('...carries no slug to press', () => r.eq(soon.pick, null));
+  r.ok('...says so on the tile', /No sign-in yet/i.test(soon.says));
+  r.ok('...and is dimmed', soon.soonClass);
+  r.test('no sign-in was started for it', () => r.eq(starts.length, 0));
+
+  // ── 7. the press says something while it waits ─────────────────────────
+  //
+  // The defect Blake hit on the first day: starting a sign-in is several
+  // round trips to the vendor, nothing changed on the tile, and the failure
+  // line was rendered BEHIND this overlay -- so a slow vendor and a broken
+  // button looked identical.
+  const slow = await open(true);
+  await slow.waitForTimeout(700);
+  let release;
+  await slow.context().route('**/functions/v1/mcp-oauth-start', async (route) => {
+    await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The vendor did not answer.' }) });
+  });
+  await slow.click('#btnTools');
+  await slow.click('[data-mcp-open]');
+  await slow.waitForTimeout(250);
+  await slow.click('[data-mcp-pick="resend"]');
+  await slow.waitForTimeout(400);
+  r.ok('the tile shows it is working', await slow.evaluate(() =>
+    document.querySelector('[data-mcp-pick="resend"]').classList.contains('is-working')));
+  r.ok('...and says which vendor it is opening, inside the overlay', await slow.evaluate(() => {
+    const line = document.querySelector('[data-mcp-say]');
+    return !line.hidden && /Opening Resend/i.test(line.textContent);
+  }));
+  if (release) release();
+  await slow.waitForTimeout(600);
+  r.ok('a refusal is reported where the person is looking', await slow.evaluate(() => {
+    const line = document.querySelector('[data-mcp-say]');
+    return !line.hidden && /did not answer/i.test(line.textContent);
+  }));
+  r.ok('...and the tile is pressable again', await slow.evaluate(() =>
+    !document.querySelector('[data-mcp-pick="resend"]').classList.contains('is-working')));
+  await slow.close();
+
+  // ── 8. Escape closes it ────────────────────────────────────────────────
   await fb.keyboard.press('Escape');
   await fb.waitForTimeout(250);
   r.ok('Escape closes the overlay', !(await fb.evaluate(() =>

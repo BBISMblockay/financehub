@@ -376,7 +376,20 @@
                 border:1px solid var(--bcn-border); border-radius:var(--bcn-radius);
                 background:var(--bcn-surface); color:inherit; font:inherit; cursor:pointer;
                 text-align:left; min-width:0; }
-    .mcp-tile:hover { border-color:var(--bcn-accent-border); background:var(--bcn-accent-soft); }
+    .mcp-tile:hover:not([disabled]) { border-color:var(--bcn-accent-border); background:var(--bcn-accent-soft); }
+    /* Pressed and waiting on the vendor: starting a sign-in is several round
+       trips to somebody else's server, and a tile that does not change for
+       that long reads as a dead button. */
+    .mcp-tile.is-working { border-color:var(--bcn-accent-border); background:var(--bcn-accent-soft); cursor:progress; }
+    .mcp-tile.is-working .mcp-tile-t b::after { content:' …'; color:var(--bcn-ink-3); }
+    /* Listed, with no server to sign in to yet. */
+    .mcp-tile--soon { cursor:default; opacity:.55; }
+    /* The module's own status line. The page's status bar sits BEHIND this
+       overlay, so anything said there is invisible. */
+    .mcp-say { font-size:13px; margin:0 0 10px; padding:8px 10px; border-radius:var(--bcn-radius);
+               background:var(--bcn-sunken); border:1px solid var(--bcn-border); color:var(--bcn-ink-2); }
+    .mcp-say--neg { border-color:var(--bcn-neg); color:var(--bcn-neg); }
+    .mcp-say--pos { border-color:var(--bcn-pos); color:var(--bcn-pos); }
     .mcp-tile-t { min-width:0; }
     .mcp-tile-t b { display:block; font-size:13px; font-weight:600; white-space:nowrap;
                     overflow:hidden; text-overflow:ellipsis; }
@@ -552,6 +565,8 @@
       <button class="ac-notes-close" type="button" id="btnCloseTools">&#10005;</button>
     </div>
     <div class="ac-notes-body" id="mcpHost">
+
+      <div class="mcp-say" data-mcp-say hidden></div>
 
       <div data-mcp-view="list">
         <div class="mcp-head">

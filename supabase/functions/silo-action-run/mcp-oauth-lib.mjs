@@ -26,7 +26,7 @@
 // exactly, and shows the person "SILO" on the consent screen. It lives at the
 // repo root so the static host serves it -- not under a dot-directory, which
 // neither Jekyll nor a static host is guaranteed to publish.
-export const CLIENT_DOCUMENT_URL = 'https://get-silo.com/mcp-client.json';
+export const CLIENT_DOCUMENT_URL = 'https://get-silo.com/assets/mcp-client.json';
 
 export const CALLBACK_URL =
   'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback';

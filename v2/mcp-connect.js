@@ -70,6 +70,28 @@
     let rows = [];
     let catalog = [];
     let enabled = false;
+    // Which tile is waiting on the vendor, so a second press cannot start a
+    // second sign-in and the first one looks like it is doing something.
+    let working = null;
+
+    /**
+     * Say something where the person is looking.
+     *
+     * On the Ask SILO page this module lives inside an overlay, and the page's
+     * own status bar is BEHIND it: a message sent there is invisible, which is
+     * how a sign-in that could not start looked like a tile that does nothing
+     * (Blake, 2026-12-05, on the first day it was live). So the module says it
+     * in its own line when it has one, and falls back to the page's bar --
+     * which is right for Integrations, where this module is one button with no
+     * views of its own.
+     */
+    function say(message, kind, ms) {
+      const line = host && host.querySelector('[data-mcp-say]');
+      if (!line) { setStatus(message, kind, ms); return; }
+      line.textContent = message || '';
+      line.hidden = !message;
+      line.className = `mcp-say${kind ? ` mcp-say--${kind}` : ''}`;
+    }
 
     // ---- data ------------------------------------------------------------
 
@@ -99,29 +121,52 @@
     /** Hand the person to the vendor. The URL is built server-side from the
      *  catalog row, so nothing the page holds decides which host SILO talks
      *  to. */
-    async function startSignIn(body) {
-      const { data: { session } = {} } = await db.auth.getSession();
-      if (!session) { setStatus('Sign in again to connect a server.', 'neg'); return; }
+    /**
+     * Start a sign-in, and say so while it happens.
+     *
+     * Starting one is not instant: the function asks the vendor for its
+     * protected-resource document, then its authorization-server metadata,
+     * and registers SILO where the vendor wants that -- several round trips
+     * to somebody else's server before there is a URL to go to. Nothing used
+     * to change in the meantime, so a slow vendor was indistinguishable from
+     * a broken button and a fast one from a working app. The press now owns
+     * the tile until it resolves.
+     */
+    async function startSignIn(body, label) {
+      const name = label || 'that server';
+      say(`Opening ${name}…`, 'wait');
       const cfg = window.__SILO_CONFIG__ || {};
-      const res = await fetch(`${cfg.SUPABASE_URL}/functions/v1/mcp-oauth-start`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: cfg.SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({ ...body, from }),
-      });
+      let res;
       let payload = {};
-      try { payload = await res.json(); } catch { /* handled below */ }
+      try {
+        const { data: { session } = {} } = await db.auth.getSession();
+        if (!session) { say('Sign in to SILO again to connect a server.', 'neg', 8000); return; }
+        res = await fetch(`${cfg.SUPABASE_URL}/functions/v1/mcp-oauth-start`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: cfg.SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ ...body, from }),
+        });
+        try { payload = await res.json(); } catch { /* handled below */ }
+      } catch (error) {
+        // A thrown fetch -- offline, DNS, the request cut off -- used to
+        // become an unhandled rejection, so the press did nothing at all and
+        // said nothing either.
+        say(`SILO could not reach the sign-in service to open ${name}. Try again.`, 'neg', 8000);
+        return;
+      }
       if (!res.ok || !payload.url) {
         if (payload.code === 'needs_own_client') { openOwnClient(body, payload.error); return; }
         if (payload.code === 'no_oauth') { openPaste(payload.error); return; }
-        setStatus(payload.error || 'That sign-in could not be started.', 'neg');
+        say(payload.error || `${name} could not be opened for signing in.`, 'neg', 8000);
         return;
       }
       // Same tab: the vendor redirects back to this page, and a popup is the
       // thing most likely to be blocked on the one press that matters.
+      say(`Taking you to ${name}…`, 'wait');
       window.location.href = payload.url;
     }
 
@@ -175,11 +220,21 @@
       matches.forEach((c) => { if (!cats.includes(c.category)) cats.push(c.category); });
       grid.innerHTML = cats.map((cat) => `
         <div class="mcp-cat">${esc(cat)}</div>
-        <div class="mcp-tiles">${matches.filter((c) => c.category === cat).map((c) => `
-          <button type="button" class="mcp-tile" data-mcp-pick="${esc(c.slug)}">
+        <div class="mcp-tiles">${matches.filter((c) => c.category === cat).map((c) => {
+          // A vendor with no hosted server is LISTED and not pressable: a
+          // brand asking "is my stack here?" gets a true answer, which an
+          // absent tile does not give. Blake, 2026-12-05: "Or not allow but
+          // list". It is rendered as a disabled button rather than a div so
+          // the keyboard and a screen reader read it the same way the eye
+          // does, and it carries no data-mcp-pick at all.
+          const soon = c.sign_in_route === 'not_available';
+          const note = soon ? 'No sign-in yet' : (c.sign_in_route === 'own_client' ? 'Your IT sets it up' : '');
+          return `
+          <button type="button" class="mcp-tile${soon ? ' mcp-tile--soon' : ''}"${soon ? ' disabled' : ` data-mcp-pick="${esc(c.slug)}"`}>
             ${markHtml(c, 26)}
-            <span class="mcp-tile-t"><b>${esc(c.name)}</b>${c.sign_in_route === 'own_client' ? '<span>Your IT sets it up</span>' : ''}</span>
-          </button>`).join('')}</div>`).join('');
+            <span class="mcp-tile-t"><b>${esc(c.name)}</b>${note ? `<span>${esc(note)}</span>` : ''}</span>
+          </button>`;
+        }).join('')}</div>`).join('');
     }
 
     // ---- panels -----------------------------------------------------------
@@ -198,6 +253,7 @@
 
     function openPanel(id) {
       if (!hasViews()) return false;
+      say('');
       host.querySelectorAll('[data-mcp-view]').forEach((v) => {
         v.hidden = v.getAttribute('data-mcp-view') !== id;
       });
@@ -368,6 +424,34 @@
 
     // ---- wiring -----------------------------------------------------------
 
+    /**
+     * Hold a button for as long as the work behind it takes.
+     *
+     * The button goes busy, a second press on anything is ignored while one
+     * sign-in is in flight, and the state is released in a finally -- a press
+     * that threw used to leave the module silent AND the tile looking idle,
+     * so the only honest reading was that the button did nothing. Where the
+     * work ends in a redirect the release never matters, which is why it must
+     * not be the only thing that reports.
+     */
+    function press(button, key, work) {
+      if (working) return;
+      working = key;
+      button.classList.add('is-working');
+      button.setAttribute('aria-busy', 'true');
+      Promise.resolve()
+        .then(work)
+        .catch((error) => {
+          say('That did not finish. Try again.', 'neg', 8000);
+          console.error('[mcp] a press did not finish', error);
+        })
+        .finally(() => {
+          working = null;
+          button.classList.remove('is-working');
+          button.removeAttribute('aria-busy');
+        });
+    }
+
     function onClick(event) {
       const t = event.target.closest('[data-mcp-pick],[data-mcp-signin],[data-mcp-tools],[data-mcp-toggle],[data-mcp-remove],[data-mcp-save],[data-mcp-close-tools],[data-mcp-open],[data-mcp-paste],[data-mcp-close],[data-mcp-own-go],[data-mcp-paste-go]');
       if (!t || !host.contains(t)) return;
@@ -378,8 +462,12 @@
       if (d.mcpPick) {
         const entry = catalog.find((c) => c.slug === d.mcpPick);
         if (!entry) return;
+        if (entry.sign_in_route === 'not_available' || !entry.server_url) {
+          say(`${entry.name} has no server to sign in to yet.`, 'neg', 6000);
+          return;
+        }
         if (entry.sign_in_route === 'own_client') { openOwnClient({ slug: entry.slug }, null); return; }
-        startSignIn({ slug: entry.slug });
+        press(t, entry.slug, () => startSignIn({ slug: entry.slug }, entry.name));
         return;
       }
       if (d.mcpOwnGo !== undefined) {
@@ -393,7 +481,11 @@
         return;
       }
       if (d.mcpPasteGo !== undefined) { addByUrl(); return; }
-      if (d.mcpSignin) { startSignIn({ connection_id: d.mcpSignin }); return; }
+      if (d.mcpSignin) {
+        const row = rows.find((r) => r.id === d.mcpSignin);
+        press(t, d.mcpSignin, () => startSignIn({ connection_id: d.mcpSignin }, row?.label));
+        return;
+      }
       if (d.mcpTools) { openTools(d.mcpTools); return; }
       if (d.mcpCloseTools) { openTools(d.mcpCloseTools); return; }
       if (d.mcpToggle) { toggle(d.mcpToggle); return; }

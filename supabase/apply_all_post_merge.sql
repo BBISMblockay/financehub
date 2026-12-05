@@ -20307,4 +20307,10 @@ $c$select (select count(*) from v_po_header_summary
 -- person picks a vendor and signs in there instead of pasting a URL and a key.
 \i migrations/20261205073000_mcp_directory_click_to_connect.sql
 
+-- 20261205090000: the directory curated for a DTC brand -- a third sign-in
+-- route for a vendor that is LISTED with no hosted server yet, the groups
+-- re-ordered so what a brand runs on comes first, seven verified DTC vendors
+-- added, Redo marked natively covered, Typeform retired for having no server.
+\i migrations/20261205090000_mcp_directory_dtc_curation.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

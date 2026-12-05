@@ -36,6 +36,7 @@
 //   MCP_DIRECTORY_MUTATION=actionsread  an actions-only connection may hold a read tool
 //   MCP_DIRECTORY_MUTATION=anyonewrites anyone signed in may write the directory
 //   MCP_DIRECTORY_MUTATION=anyoneshares  the share check passes for an ordinary member
+//   MCP_DIRECTORY_MUTATION=soonurl      a listed-only row may carry a server address
 //
 // Run: node --test scripts/tests/mcp-directory-database.test.mjs
 import assert from 'node:assert/strict';
@@ -44,7 +45,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares'];
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -148,6 +149,24 @@ switch (MUT) {
 await db.exec(sql);
 await db.exec(sql);
 
+// The curation that followed it, which adds the 'not_available' route: a row
+// listed so a brand can see its stack is known, with NO server to sign in to.
+// Applied here because the pair is what production runs, and because the two
+// CHECKs it adds are the whole guarantee that a null server address can never
+// reach discovery.
+let curate = await readFile(new URL('../../supabase/migrations/20261205090000_mcp_directory_dtc_curation.sql', import.meta.url), 'utf8');
+const mutateCurate = (from, to) => {
+  assert.ok(curate.includes(from), `mutation ${MUT}: pattern not found in the curation migration`);
+  curate = curate.split(from).join(to);
+};
+switch (MUT) {
+  case 'soonurl':
+    mutateCurate("  check ((sign_in_route = 'not_available') = (server_url is null));", '  check (true);');
+    break;
+}
+await db.exec(curate);
+await db.exec(curate);
+
 await db.exec(`grant all on all tables in schema public to service_role;
 grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
 
@@ -204,7 +223,7 @@ await test('D: a sign-in in flight is the service role’s alone', async () => {
     (nonce, company_entity_id, user_id, catalog_slug, label, server_url, issuer, token_endpoint, client_id, code_verifier, registration_route)
     values ('nonce-1', $1, $2, 'test-plain', 'Test Plain', 'https://mcp.example.com/plain',
             'https://auth.example.com', 'https://auth.example.com/token',
-            'https://get-silo.com/mcp-client.json', 'verifier-1', 'cimd')`, [A, UA]);
+            'https://get-silo.com/assets/mcp-client.json', 'verifier-1', 'cimd')`, [A, UA]);
 
   await as(UA, A);
   const read = await fails('select code_verifier from public.silo_mcp_oauth_states');
@@ -314,4 +333,75 @@ await test('I: the share check names the person and the workspace, and is the se
   const denied = await fails('select public.silo_mcp_user_may_share($1, $2)', [UA, A]);
   assert.ok(denied, 'no browser role may ask about anybody’s authority');
   assert.match(denied, /permission denied|does not exist/i);
+});
+
+await test('J: a vendor listed without a server can hold no address, and one with a server must', async () => {
+  // Blake, the first hour the directory was live: "Or not allow but list". A
+  // DTC brand looking for Recharge or Attentive should be told SILO knows
+  // them, not shown a directory that looks like it has never heard of them.
+  // What makes that safe is that such a row cannot carry a server address: the
+  // sign-in reads the address from the catalog, so a marketing URL parked in
+  // that column would be a server SILO would actually go and talk to.
+  await asService();
+
+  const listed = await rows(
+    `select slug, server_url, sign_in_route from public.silo_mcp_catalog_v
+      where sign_in_route = 'not_available' order by slug`);
+  assert.ok(listed.length >= 5, 'the listed-only rows must reach the directory view');
+  for (const row of listed) {
+    assert.equal(row.server_url, null, `${row.slug} is listed only and must hold no server address`);
+  }
+
+  // The CHECK is both ways round, and that is the point: neither half alone
+  // keeps a null address out of the sign-in.
+  const withUrl = await fails(
+    `insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, sort)
+     values ('test-soon-url', 'Soon With URL', 'Commerce', 'https://mcp.example.com/soon', 'not_available', 950)`);
+  assert.ok(withUrl, 'a listed-only row must not be allowed a server address');
+  assert.match(withUrl, /silo_mcp_catalog_url_present/);
+
+  const withoutUrl = await fails(
+    `insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, sort)
+     values ('test-connectable-no-url', 'No URL', 'Commerce', null, 'discover', 951)`);
+  assert.ok(withoutUrl, 'a connectable row must not be allowed a null server address');
+  assert.match(withoutUrl, /silo_mcp_catalog_url_present/);
+
+  // And the route itself is still closed: a third value is now legal, a fourth
+  // is not.
+  const madeUp = await fails(
+    `insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, sort)
+     values ('test-bad-route', 'Bad Route', 'Commerce', 'https://mcp.example.com/x', 'whatever', 952)`);
+  assert.ok(madeUp, 'an unknown sign-in route must be refused');
+  assert.match(madeUp, /silo_mcp_catalog_route_check/);
+});
+
+await test('K: the curation leaves a DTC group first and the developer tools last', async () => {
+  // The order is data, so this asserts the SHAPE the data must keep: whatever
+  // leads the directory is something a brand runs its storefront on, and the
+  // developer tools are last. Nothing here names a vendor as required.
+  await as(UA, A);
+  const groups = await rows(
+    `select category, min(sort) as first from public.silo_mcp_catalog_v
+      where slug not like 'test-%' group by category order by first`);
+  assert.ok(groups.length >= 6, 'the directory must still be grouped');
+  assert.equal(groups[0].category, 'Marketing and messaging');
+  assert.equal(groups[groups.length - 1].category, 'Anything else');
+  const dev = groups.findIndex((g) => g.category === 'Developer tools');
+  assert.ok(dev > 0, 'the developer tools must be a group of their own');
+  assert.ok(dev >= groups.length - 2, 'and they must sit at the bottom');
+
+  // Typeform was retired, not deleted: the row stays as the record that it was
+  // checked and has no server.
+  const gone = await rows(`select slug from public.silo_mcp_catalog_v where slug = 'typeform'`);
+  assert.equal(gone.length, 0, 'a retired vendor must leave the directory');
+  await asService();
+  const kept = await one(`select active, verified_note from public.silo_mcp_catalog where slug = 'typeform'`);
+  assert.equal(kept.active, false);
+  assert.match(kept.verified_note, /302|no hosted server/i);
+
+  // Redo is natively synced, so it is reachable as a row but never a tile.
+  const redoTile = await rows(`select slug from public.silo_mcp_catalog_v where slug = 'redo'`);
+  assert.equal(redoTile.length, 0, 'a natively covered vendor must stay out of the directory');
+  const redo = await one(`select native_provider from public.silo_mcp_catalog where slug = 'redo'`);
+  assert.equal(redo.native_provider, 'redo');
 });
