@@ -331,6 +331,32 @@ test('checkRecipients allows exactly the queued recipient and its cc list', () =
   assert.equal(checkRecipients({ headers: { deep: [{ x: 'd@q.example' }] }, to: 'a@x.example' }, recipients).ok, false);
 });
 
+// The sender is not a recipient. Found on the first real send, 2026-12-05:
+// Resend refuses a send with no `from`, and every address in the draft was
+// being judged, so naming the sender made the proposal "reach somebody nobody
+// put on this purchase order" and no PO could go out through it at all.
+test('the sender address is not judged as a recipient', () => {
+  const recipients = { to: 'a@x.example', cc: ['b@y.example'] };
+  const ok = (args) => checkRecipients(args, recipients).ok;
+
+  assert.equal(ok({ from: 'po@sender.example', to: 'a@x.example' }), true);
+  assert.equal(ok({ sender: 'po@sender.example', to: 'a@x.example' }), true, 'whatever the provider calls it');
+  assert.equal(ok({ from_email: 'po@sender.example', to: 'a@x.example' }), true);
+  assert.equal(ok({ FROM: 'po@sender.example', to: 'a@x.example' }), true, 'case of the key does not matter');
+  // A provider that nests the sender as an object: name and address both skipped.
+  assert.equal(ok({ message: { from: { name: 'SILO', email: 'po@sender.example' } }, to: 'a@x.example' }), true);
+
+  // Everything else is exactly as strict as before.
+  assert.equal(ok({ from: 'po@sender.example', to: 'a@x.example', bcc: 'z@q.example' }), false, 'a bcc is still a recipient');
+  assert.equal(ok({ from: 'po@sender.example', to: 'a@x.example', reply_to: 'z@q.example' }),
+    false, 'a reply-to takes the conversation somewhere, so it stays judged');
+  assert.equal(ok({ from: 'po@sender.example' }), false, 'a sender alone addresses nobody');
+  assert.equal(ok({ from: 'po@sender.example', to: 'c@z.example' }), false, 'the wrong recipient is still refused');
+  // The skip is the VALUE of that key, not the whole object it sits in.
+  assert.equal(ok({ envelope: { from: 'po@sender.example', bcc: 'z@q.example' }, to: 'a@x.example' }),
+    false, 'a sibling of the sender key is still judged');
+});
+
 test('placeholders are filled in place and never stored', () => {
   const args = { attachments: [{ filename: '{{po_pdf_filename}}', content_base64: PDF_BASE64 }] };
   assert.equal(hasPlaceholder(args), true);
