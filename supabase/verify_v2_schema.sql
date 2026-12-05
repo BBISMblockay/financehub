@@ -13147,7 +13147,17 @@ select
     -- Only the runner records what happened outside SILO. A browser that
     -- could write these rows could claim SILO created anything.
     when has_table_privilege('authenticated', 'public.silo_action_external_records', 'insert')
-      then 'CRITICAL: the browser can insert silo_action_external_records and claim SILO created something outside it'
+      then 'CRITICAL: the browser can insert silo_action_external_records and claim SILO created something outside it — run 20261205160000_silo_action_records_revoke_browser_writes.sql'
+    when has_table_privilege('authenticated', 'public.silo_action_external_records', 'update')
+      then 'CRITICAL: the browser can update silo_action_external_records — run 20261205160000'
+    -- What an outside action may DO is this table's business, and it is read by
+    -- the page and written by migrations alone.
+    when has_table_privilege('authenticated', 'public.silo_action_capabilities', 'insert')
+      then 'CRITICAL: the browser can insert silo_action_capabilities and declare a capability of its own — run 20261205160000'
+    when has_table_privilege('authenticated', 'public.silo_action_capabilities', 'update')
+      then 'CRITICAL: the browser can update silo_action_capabilities and change which gate judges an action — run 20261205160000'
+    when not has_table_privilege('authenticated', 'public.silo_action_capabilities', 'select')
+      then 'BROKEN — the page cannot read the capability list'
     when has_table_privilege('anon', 'public.silo_action_external_records', 'select')
       then 'CRITICAL: anon can read silo_action_external_records'
     when has_function_privilege('authenticated',

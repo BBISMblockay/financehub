@@ -61,7 +61,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
 const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
-  'secondopenwhileunknown'];
+  'secondopenwhileunknown', 'keepbrowserwrites'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -268,6 +268,25 @@ await db.exec(senderSql);
 await db.exec(senderSql);
 await db.exec(contractSql);
 await db.exec(contractSql);
+
+// SUPABASE'S DEFAULT PRIVILEGES, emulated. On the real database every new
+// public table is granted to `authenticated` and `anon` by a default-privileges
+// rule PGlite has no equivalent of -- which is why the suite's "a browser may
+// not claim SILO created something" assertion passed for the wrong reason
+// until 20261205160000 was read off production. The tables the contract added
+// get those grants here, so the revoke below has something to take away and
+// the assertion is about the migration rather than about PGlite.
+await db.exec(`grant all on public.silo_action_external_records to authenticated, anon;
+grant all on public.silo_action_capabilities to authenticated, anon;`);
+
+let revokeSql = await readFile(new URL('../../supabase/migrations/20261205160000_silo_action_records_revoke_browser_writes.sql', import.meta.url), 'utf8');
+if (MUT === 'keepbrowserwrites') {
+  // The revoke itself, removed: the browser keeps the default grants and only
+  // RLS stands between it and a row claiming SILO created something.
+  revokeSql = revokeSql.split('revoke insert, update, delete, truncate on public.silo_action_external_records from authenticated;').join('');
+}
+await db.exec(revokeSql);
+await db.exec(revokeSql);
 
 // Supabase's service_role holds every table privilege; PGlite's does not, so
 // it is given them here. The browser roles are deliberately NOT given
@@ -937,6 +956,40 @@ await test('N: an unknown attempt blocks a second proposal for the same thing', 
     values ($1, 'create_tracker_issue', 'A genuinely new ask', 'launch_tasks', $2, $3) returning id`,
   [A, TARGET, UA]);
   assert.ok(allowed.id, 'a resolved attempt does not block the next one');
+});
+
+// The default grant Supabase puts on every new table, taken back off the two
+// that assert something about the world outside SILO. RLS already refused the
+// write -- neither table has a write policy -- but a default grant is one
+// policy away from being the only thing in the way, and the money tables in
+// this database (affiliate_autopay_runs, billing_usage_settings) do not keep
+// theirs either. 20261205160000, written after reading production.
+await test('N: the browser keeps SELECT on the new tables and nothing else', async () => {
+  await asSuper();
+  for (const table of ['public.silo_action_external_records', 'public.silo_action_capabilities']) {
+    for (const privilege of ['insert', 'update', 'delete']) {
+      const held = await one('select has_table_privilege($1, $2, $3) as yes', ['authenticated', table, privilege]);
+      assert.equal(held.yes, false, `authenticated must not hold ${privilege} on ${table}`);
+    }
+    const read = await one('select has_table_privilege($1, $2, $3) as yes', ['authenticated', table, 'select']);
+    assert.equal(read.yes, true, `the page reads ${table}`);
+    for (const privilege of ['select', 'insert']) {
+      const anon = await one('select has_table_privilege($1, $2, $3) as yes', ['anon', table, privilege]);
+      assert.equal(anon.yes, false, `anon must not hold ${privilege} on ${table}`);
+    }
+  }
+
+  // And the write a browser would actually attempt.
+  await as(UA, A);
+  const denied = await fails(`insert into public.silo_action_external_records
+    (company_entity_id, action_request_id, marker, external_id)
+    select $1, id, 'SILO-DEADBEEF1234', 'made-up' from public.silo_action_requests limit 1`, [A]);
+  assert.ok(denied && /permission denied/i.test(denied),
+    'refused by the GRANT now, not only by the absence of a policy');
+  const capability = await fails(`insert into public.silo_action_capabilities
+    (capability, noun, authority, proof_kind) values ('mine', 'mine', 'local_only', 'none')`);
+  assert.ok(capability && /permission denied/i.test(capability),
+    'nor may a browser declare a capability of its own');
 });
 
 await db.close();

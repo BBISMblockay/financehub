@@ -5745,3 +5745,31 @@ fields to say so says so in them, and a free-text `message` is not one of them.
 An answer that names a record can never make non-creation certain, because the
 words belong to the record and not to the operation. Everything else is
 `unknown`, which is the one state that cannot become a second create.
+
+
+## 20261205160000 — the browser's default write grant on the two new tables
+
+Read off production after `20261205150000` applied, not from a review: a new
+`public` table in Supabase arrives with `insert, update, delete` already
+granted to `anon` and `authenticated` by a default-privileges rule. Both tables
+the capability contract added assert something about the world OUTSIDE SILO —
+`silo_action_external_records` says a record exists in somebody else's system
+and carries its link, and `silo_action_capabilities` says what a capability is
+allowed to do and who may approve it.
+
+Nothing is exposed today: neither table has a write policy, so RLS refuses the
+write. But the grant means a future policy, or a view written over either
+table, would be the only thing in the way, and the money tables in this
+database do not keep theirs (`affiliate_autopay_runs`,
+`billing_usage_settings`). This takes the grant back, keeps `select` for
+`authenticated` (the Ask SILO card reads the capability list and the recovered
+link), and revokes everything from `anon`.
+
+Two things this exposed in the tests rather than in the database:
+`verify_v2_schema.sql` asserted the browser had no insert, which would have
+turned the drift run red on a correctly applied migration, and the database
+suite's "a browser may not claim SILO created something" check was passing for
+the wrong reason — PGlite has no default-privileges machinery, so there was
+never a grant for RLS to be the backstop to. The fixture now grants the two
+tables the way Supabase does, before applying the revoke, and a
+`keepbrowserwrites` mutation proves the revoke is what refuses.
