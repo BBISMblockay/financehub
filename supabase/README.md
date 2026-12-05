@@ -5615,6 +5615,42 @@ check in `verify_v2_schema.sql` and by
 mutation-proved).
 
 
+## 20261205235000 — the directory draws each vendor's own logo
+
+Blake, looking at the live directory: *"Would like to use these servers logos
+not just a letter for directory design."*
+
+The letters were never a design. 20261205073000 gave the catalog `mark_path`
+(one SVG path in a 24x24 box) and `mark_hex`, and the lettered square was the
+fallback for a row with no path. Every row shipped with a colour and NONE with
+a path, so the fallback was the whole directory.
+
+One path in one box is also the wrong shape for the job: a real mark is often
+several shapes in several colours. So a row may now name an image file **SILO
+ships and serves itself**, under `v2/mcp-logos/`. Held, never hot-linked:
+nothing on the page requests anything from a vendor, and a vendor redesigning
+or moving an asset changes nothing here.
+
+`icon_file` holds a **bare filename**, never a path or a URL — the page
+prepends the one directory it serves them from, and both the column's CHECK
+and the page's own test refuse anything with a slash, a colon or an extension
+other than `.svg`/`.png`. So neither a bad row, a restored backup nor a
+loosened constraint can aim a tile at another origin or outside what SILO
+serves. The order is logo, then `mark_path`, then letters, and a logo that
+fails to load falls back to the letters it would have had — one tile's look,
+nothing else.
+
+33 of the 34 listed vendors carry one, each taken from the vendor's own
+published asset or from the CC0 simple-icons set, and each rendered and looked
+at before it was committed. Recharge serves no icon that could be fetched, so
+its tile stays lettered: that is the fallback working, and it is left visible
+rather than papered over.
+
+`silo_mcp_catalog_v` is DROPPED and recreated rather than replaced, because
+`create or replace view` may only add columns at the END and a view another
+migration has already widened cannot be appended to at all. The grant is
+restated in the same migration, since dropping a view takes its grants with it.
+
 ## 20261205150000 — what an outside action may do becomes a row
 
 PR 1 of Blake's locked plan: prove a SECOND kind of outside write through the

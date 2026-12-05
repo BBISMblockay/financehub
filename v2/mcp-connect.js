@@ -20,17 +20,60 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  /** The vendor's mark, or its initials. The row carries ONE path in a 24x24
-   *  box and a colour; the element is built here, so a catalog row can never
-   *  put markup on the page. */
+  /** Where the vendor logos SILO serves itself live, relative to this page.
+   *  Every page that loads this module sits in the same directory. */
+  const LOGO_DIR = 'mcp-logos/';
+
+  /** A row names a BARE FILENAME and nothing else. Anything carrying a slash,
+   *  a colon, a backslash or a dot-dot is refused here as well as by the
+   *  column's own CHECK, so neither a bad row nor a loosened constraint can
+   *  point the tile at another origin, a parent directory or a data: URL. */
+  const LOGO_FILE = /^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$/;
+
+  /** The vendor's logo, its single-path mark, or its initials, in that order.
+   *  The element is built here either way, so a catalog row can never put
+   *  markup on the page: it supplies a filename or a path string, never HTML.
+   *  A logo that fails to load falls back to the lettered square, so a file
+   *  that goes missing costs the look of one tile and nothing else. */
   function markHtml(entry, size) {
     const px = size || 28;
     const hex = /^[0-9A-Fa-f]{6}$/.test(String(entry.mark_hex || '')) ? `#${entry.mark_hex}` : '#3A4454';
     const initials = String(entry.name || '?').split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase();
+    const box = `width:${px}px;height:${px}px`;
+
+    const file = String(entry.icon_file || '');
+    if (LOGO_FILE.test(file)) {
+      // No inline handler: the swap is done by the one delegated listener
+      // below, so nothing has to survive being escaped for an HTML attribute
+      // and a JavaScript string at the same time.
+      return `<span class="mcp-mark mcp-mark--logo" style="${box}">`
+        + `<img src="${esc(LOGO_DIR + file)}" alt="" aria-hidden="true"`
+        + ` data-mcp-letters="${esc(initials)}" data-mcp-hex="${esc(hex)}"></span>`;
+    }
+
     const inner = entry.mark_path && !/[<>]/.test(entry.mark_path)
       ? `<svg viewBox="0 0 24 24" width="${Math.round(px * 0.58)}" height="${Math.round(px * 0.58)}" fill="#fff" aria-hidden="true"><path d="${esc(entry.mark_path)}"/></svg>`
       : esc(initials);
-    return `<span class="mcp-mark" style="width:${px}px;height:${px}px;background:${hex}">${inner}</span>`;
+    return `<span class="mcp-mark" style="${box};background:${hex}">${inner}</span>`;
+  }
+
+  /** A logo that will not load becomes the lettered square it would have been
+   *  without a file. Registered once per host, in the CAPTURE phase, because
+   *  an <img> error does not bubble. */
+  function watchLogoFailures(host) {
+    host.addEventListener('error', (event) => {
+      const img = event.target;
+      if (!(img instanceof HTMLImageElement) || !img.dataset.mcpLetters) return;
+      const tile = img.closest('.mcp-mark');
+      if (!tile) return;
+      tile.classList.remove('mcp-mark--logo');
+      // Left on the tile on purpose: a logo that did not load is then visible
+      // as a logo that did not load, in the page and to a test, rather than
+      // being indistinguishable from a row that never named one.
+      tile.dataset.mcpLogo = 'failed';
+      tile.style.background = img.dataset.mcpHex || '#3A4454';
+      img.replaceWith(document.createTextNode(img.dataset.mcpLetters));
+    }, true);
   }
 
   function statePill(row) {
@@ -112,7 +155,7 @@
     async function loadCatalog() {
       const { data, error } = await db
         .from('silo_mcp_catalog_v')
-        .select('slug,name,category,server_url,sign_in_route,mark_path,mark_hex,docs_url,sort')
+        .select('slug,name,category,server_url,sign_in_route,mark_path,mark_hex,icon_file,docs_url,sort')
         .order('sort');
       if (error) throw error;
       catalog = data || [];
@@ -181,7 +224,7 @@
       }
       list.innerHTML = rows.map((row) => {
         const entry = catalog.find((c) => c.slug === row.catalog_slug)
-          || { name: row.label, mark_hex: null, mark_path: null };
+          || { name: row.label, mark_hex: null, mark_path: null, icon_file: null };
         const tools = (row.tool_allowlist || []).length;
         const writes = (row.write_allowlist || []).length;
         const counts = tools
@@ -535,6 +578,7 @@
         renderList();
         renderDirectory('');
         host.addEventListener('click', onClick);
+        watchLogoFailures(host);
         const search = host.querySelector('[data-mcp-search]');
         if (search) search.addEventListener('input', () => renderDirectory(search.value));
         reportRedirect();

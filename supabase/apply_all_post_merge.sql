@@ -20347,4 +20347,9 @@ $c$select (select count(*) from v_po_header_summary
 -- the one route out of unknown: a READ that finds SILO's own marker.
 \i migrations/20261205150000_silo_action_capability_contract.sql
 
+-- 20261205235000: the directory draws each vendor's own logo instead of its
+-- initials. A row names a bare filename SILO itself serves from v2/mcp-logos/,
+-- so nothing is hot-linked and a redesign at a vendor changes nothing here.
+\i migrations/20261205235000_mcp_directory_logo_files.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

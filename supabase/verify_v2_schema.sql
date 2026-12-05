@@ -13078,6 +13078,44 @@ select
     else 'ok'
   end as status;
 
+-- The directory draws each vendor's own logo from a file SILO serves itself
+-- (20261205235000). Two things must hold: the view has to carry the column,
+-- or the page reads nothing and every tile silently falls back to letters;
+-- and a stored value must be a BARE FILENAME, because the page prepends the
+-- directory it serves them from and anything else would aim the tile
+-- somewhere SILO does not control.
+select
+  'mcp directory: vendor logo files' as check_name,
+  case
+    when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
+    when not exists (
+           select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'silo_mcp_catalog'
+              and column_name = 'icon_file')
+      then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog.icon_file)'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.silo_mcp_catalog'::regclass
+             and conname = 'silo_mcp_catalog_icon_file_name') = 0
+      then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog_icon_file_name)'
+    when not exists (
+           select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'silo_mcp_catalog_v'
+              and column_name = 'icon_file')
+      then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog_v.icon_file)'
+    when (select count(*) from public.silo_mcp_catalog
+           where icon_file is not null
+             and icon_file !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$') > 0
+      then 'BROKEN — an icon_file is not a bare filename: '
+           || (select string_agg(slug, ', ' order by slug) from public.silo_mcp_catalog
+                where icon_file is not null
+                  and icon_file !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$')
+    -- How MANY vendors carry a logo is curation, not schema: a vendor added
+    -- later with none renders as letters by design, and a daily check has no
+    -- business going red over it. Coverage is asserted in the migration's own
+    -- test instead.
+    else 'ok'
+  end as status;
+
 -- same approved action sending the same email twice.
 
 -- The capability contract (20261205150000). A second kind of outside write is
