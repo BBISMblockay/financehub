@@ -13079,3 +13079,104 @@ select
   end as status;
 
 -- same approved action sending the same email twice.
+
+-- The capability contract (20261205150000). A second kind of outside write is
+-- a ROW in silo_action_capabilities plus a registry entry in the runner, not a
+-- branch in the shared approval path -- so the things that must hold are
+-- structural: the capability column is an FK (a capability nothing declares
+-- cannot be requested), 'unknown' is a settled outcome of its own, the record
+-- of what was created outside SILO is written only by the runner, and the only
+-- route out of 'unknown' is the recovery function.
+select
+  'ask silo actions: the capability contract' as check_name,
+  case
+    when to_regclass('public.silo_action_requests') is null
+      then 'skip — Ask SILO actions not present'
+    when to_regclass('public.silo_action_capabilities') is null
+      then 'MISSING — run 20261205150000_silo_action_capability_contract.sql'
+    when to_regclass('public.silo_action_external_records') is null
+      then 'MISSING — run 20261205150000 (silo_action_external_records)'
+    when not exists (select 1 from pg_constraint
+                      where conname = 'silo_action_requests_capability_fkey'
+                        and conrelid = to_regclass('public.silo_action_requests'))
+      then 'BROKEN — silo_action_requests.capability is not a foreign key, so an action could name a capability no row declares and the approval path would have no authority to check'
+    when exists (select 1 from pg_constraint
+                  where conname = 'silo_action_requests_capability_check'
+                    and conrelid = to_regclass('public.silo_action_requests'))
+      then 'BROKEN — the old capability CHECK is still there alongside the FK; the declared rows are the contract'
+    when to_regprocedure('public.silo_action_recover_unknown(uuid, text, text, text, text)') is null
+      then 'MISSING — run 20261205150000 (silo_action_recover_unknown)'
+    when to_regprocedure('public.silo_mcp_connection_set_tool_default(uuid, text, text, text)') is null
+      then 'MISSING — run 20261205150000 (silo_mcp_connection_set_tool_default)'
+    -- Which authorities exist is checked through the CONSTRAINT, not by
+    -- reading the rows: a plain reference to a table resolves when the
+    -- statement is planned, so a branch that never runs would still abort the
+    -- whole file on a production database where this migration has merged but
+    -- not yet applied -- and hide every other check in it.
+    when (select pg_get_constraintdef(oid) from pg_constraint
+           where conname = 'silo_action_capabilities_authority_check'
+             and conrelid = to_regclass('public.silo_action_capabilities')) is null
+      then 'BROKEN — silo_action_capabilities has no authority CHECK, so a row could declare an authority silo_action_approve does not check'
+    when (select pg_get_constraintdef(oid) from pg_constraint
+           where conname = 'silo_action_capabilities_authority_check'
+             and conrelid = to_regclass('public.silo_action_capabilities'))
+         not like '%po_status%task_edit%local_only%'
+      then 'CRITICAL: the authorities silo_action_capabilities allows are not the three silo_action_approve checks — '
+           || (select pg_get_constraintdef(oid) from pg_constraint
+                where conname = 'silo_action_capabilities_authority_check'
+                  and conrelid = to_regclass('public.silo_action_capabilities'))
+    when (select pg_get_constraintdef(oid) from pg_constraint
+           where conname = 'silo_action_capabilities_proof_check'
+             and conrelid = to_regclass('public.silo_action_capabilities')) is null
+      then 'BROKEN — silo_action_capabilities has no proof_kind CHECK — run 20261205150000'
+    -- 'unknown' is the state the whole generic-write path exists for: an
+    -- attempt whose result nobody knows is not a failure, and a row that
+    -- cannot tell those apart is eventually used to do the thing twice.
+    when position('unknown' in (select pg_get_constraintdef(oid) from pg_constraint
+                                 where conname = 'silo_action_runs_outcome_check'
+                                   and conrelid = to_regclass('public.silo_action_runs'))) = 0
+      then 'BROKEN — silo_action_runs cannot record an unknown outcome, so a lost provider reply would be stored as a failure and retried'
+    when position('unknown' in (select pg_get_constraintdef(oid) from pg_constraint
+                                 where conname = 'silo_action_requests_status_check'
+                                   and conrelid = to_regclass('public.silo_action_requests'))) = 0
+      then 'BROKEN — silo_action_requests has no unknown status — run 20261205150000'
+    when position('outcome_unknown' in pg_get_functiondef(to_regprocedure('public.silo_action_approve(uuid)'))) = 0
+      then 'CRITICAL: silo_action_approve does not refuse an action whose outcome is unknown, so replaying the approval could create the record a second time'
+    when position('authority_unknown' in pg_get_functiondef(to_regprocedure('public.silo_action_approve(uuid)'))) = 0
+      then 'CRITICAL: silo_action_approve does not fail closed on an authority it cannot check'
+    -- Only the runner records what happened outside SILO. A browser that
+    -- could write these rows could claim SILO created anything.
+    when has_table_privilege('authenticated', 'public.silo_action_external_records', 'insert')
+      then 'CRITICAL: the browser can insert silo_action_external_records and claim SILO created something outside it'
+    when has_table_privilege('anon', 'public.silo_action_external_records', 'select')
+      then 'CRITICAL: anon can read silo_action_external_records'
+    when has_function_privilege('authenticated',
+           'public.silo_action_recover_unknown(uuid, text, text, text, text)', 'execute')
+      then 'CRITICAL: the browser can call silo_action_recover_unknown and settle an unknown action as done without any read of the connected system'
+    when to_regprocedure('public.silo_action_record_external(uuid, text, text, text, boolean)') is null
+      then 'MISSING — run 20261205150000 (silo_action_record_external)'
+    when has_function_privilege('authenticated',
+           'public.silo_action_record_external(uuid, text, text, text, boolean)', 'execute')
+      then 'CRITICAL: the browser can call silo_action_record_external'
+    when not has_function_privilege('service_role',
+           'public.silo_action_recover_unknown(uuid, text, text, text, text)', 'execute')
+      then 'BROKEN — the runner cannot call silo_action_recover_unknown, so an unknown action can never be resolved'
+    -- The per-tool defaults are the generic home for a required argument SILO
+    -- must not invent. They are readable by the person who owns the
+    -- connection, which is exactly why a credential may not go in them.
+    when to_regclass('public.silo_mcp_connection_defaults_v') is null
+      then 'MISSING — run 20261205150000 (silo_mcp_connection_defaults_v)'
+    when not exists (select 1 from pg_class c
+                      where c.oid = to_regclass('public.silo_mcp_connection_defaults_v')
+                        and c.reloptions::text like '%security_invoker=true%')
+      then 'BROKEN — silo_mcp_connection_defaults_v is not security_invoker, so one workspace could read another''s tool defaults'
+    when position('auth_token' in pg_get_viewdef(to_regclass('public.silo_mcp_connection_defaults_v'))) > 0
+      then 'CRITICAL: silo_mcp_connection_defaults_v reads auth_token'
+    when position('not_a_credential_store' in
+           pg_get_functiondef(to_regprocedure('public.silo_mcp_connection_set_tool_default(uuid, text, text, text)'))) = 0
+      then 'CRITICAL: silo_mcp_connection_set_tool_default does not refuse a property whose name reads like a credential, and that column is readable by the person'
+    when position('tool_not_allowed' in
+           pg_get_functiondef(to_regprocedure('public.silo_mcp_connection_set_tool_default(uuid, text, text, text)'))) = 0
+      then 'BROKEN — a default can be stored for a tool this connection was never allowed to be asked for'
+    else 'ok'
+  end as status;

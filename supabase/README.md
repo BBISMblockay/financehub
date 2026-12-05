@@ -5613,3 +5613,62 @@ for the active company — Test Company today. Verified by the `MCP directory`
 check in `verify_v2_schema.sql` and by
 `supabase/functions/mcp-oauth-start/mcp-oauth.test.mjs` (25 checks, each
 mutation-proved).
+
+
+## 20261205150000 — what an outside action may do becomes a row
+
+PR 1 of Blake's locked plan: prove a SECOND kind of outside write through the
+same approval and execution path, without app-specific workflow code. Before
+this, four things in that path knew it was an email to a factory: an
+`if capability = 'send_po_email'` branch chose the authority check in
+`silo_action_approve`, a per-capability claim/mark pair settled the record in
+SILO, the draft builder was PO-shaped, and the proof reader wanted send
+wording. The contract replaces the first of those and the registry in
+`supabase/functions/silo-action-run/action-registry.mjs` the rest.
+
+**`silo_action_capabilities`** is the contract, one row per capability:
+`authority` (which gate judges it), `target_table`, `proof_kind`
+(`send` / `record` / `none`) and `needs_connection`. The `capability` CHECK on
+`silo_action_requests` becomes a foreign key to it — which is what that CHECK's
+own comment said it should become once a second capability existed — so a
+capability nothing declares cannot be requested at all.
+
+**The authority is a VALUE, not a function name.** A function name in a table
+would mean dynamic SQL inside `silo_action_approve`, the single door every
+outside action passes through. So the function reads the declared value through
+a fixed `CASE` and **fails closed** (`authority_unknown`) on anything it does
+not recognise: a new row can never grant itself to everybody, and
+`verify_v2_schema.sql` fails `CRITICAL` if the table's allowed authorities
+drift from the three the function checks.
+
+**`unknown` is a settled outcome of its own**, on both the run and the action,
+and that is the point of the whole PR. A provider that created the record and
+then lost the reply has not failed: "definitely did not happen" and "nobody
+knows" lead to opposite next steps, and a row that cannot tell them apart is
+eventually used to do the thing twice. So the runner classifies
+`certain = kind = 'refused' or phase = 'connect'` — a connect-phase failure
+means the `tools/call` never left SILO — and anything after the call went out
+settles `unknown`. Approving an unknown action again is refused BY NAME
+(`outcome_unknown`), before any claim and before any call.
+
+**The way out of unknown is a READ, never a retry.** SILO writes a marker of
+its own (`SILO ref SILO-…`) into the write's own text, so the record it may
+have created is findable: `silo_action_recover_unknown()` takes the marker and
+the real link a read found, records it in **`silo_action_external_records`**
+(`recovered = true`) and settles the action `done`. It refuses any action that
+is not `unknown`, refuses a recovery with nothing to point at, and is
+service_role only — a browser that could call it could mark anything done.
+
+**`silo_mcp_connections.tool_defaults`** is the generic home for a required
+argument SILO cannot derive and must not invent (a tracker's `teamId`): asked
+once in the chat, quoting the server's own property name, kept per tool.
+`silo_mcp_connection_set_tool_default()` refuses a property whose name reads
+like a credential, a tool the connection was never allowed, somebody else's
+connection, a shared connection for a non-admin and a workspace off the pilot
+flag. It is readable by its owner through `silo_mcp_connection_defaults_v`,
+and that is exactly why a sign-in may not go in it.
+
+Rollout is unchanged: everything is behind `silo_actions_enabled()`, Test
+Company only. Proved by `scripts/tests/ask-silo-actions-database.test.mjs`
+(28 checks on real PostgreSQL, seventeen named mutations each failing the
+suite) and the function suites beside the runner.

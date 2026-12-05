@@ -1373,12 +1373,26 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               apikey: SUPABASE_ANON_KEY,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ mode: 'draft', capability: actionIntent.capability, target: actionIntent.target }),
+            body: JSON.stringify({
+              mode: 'draft',
+              capability: actionIntent.capability,
+              target: actionIntent.target,
+              // Which connected system, where the message named one. The
+              // runner refuses a label no connection answers to, and this
+              // route then falls through to the ordinary answer.
+              ...(actionIntent.connection ? { inputs: { connection: actionIntent.connection } } : {}),
+            }),
           });
           const out = await routed.json().catch(() => ({}));
           if (routed.ok && out?.ok && out?.action) {
+            // One sentence per capability, and it says what has NOT happened
+            // first: a card is a proposal, and the commonest misreading of
+            // one is that SILO already acted.
+            const answer = out.action.capability === 'create_tracker_issue'
+              ? `Nothing has been created yet. ${out.action.what || 'That task'} is waiting on the card below: it would be created in ${out.action.via}, carrying the reference ${out.action.marker} so SILO can find it again.`
+              : `Nothing has been sent yet. ${out.action.po_name || 'That purchase order'} is waiting on the card below: it goes out from ${out.action.via}, to ${out.action.to}${(out.action.cc || []).length ? ` copying ${(out.action.cc || []).join(', ')}` : ''}, with the purchase order attached.`;
             return reply({
-              answer: `Nothing has been sent yet. ${out.action.po_name || 'That purchase order'} is waiting on the card below: it goes out from ${out.action.via}, to ${out.action.to}${(out.action.cc || []).length ? ` copying ${(out.action.cc || []).join(', ')}` : ''}, with the purchase order attached.`,
+              answer,
               proposed_actions: [out.action],
               queries_run: [],
               route: 'action',

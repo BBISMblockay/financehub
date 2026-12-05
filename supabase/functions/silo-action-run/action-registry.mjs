@@ -46,8 +46,19 @@ const CONTENT_NAMES = ['content', 'data', 'base64', 'contentbase64', 'bytes', 'b
 
 export const normalizeKey = (key) => String(key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-function slotFor(key) {
+// A capability may add names for ITS OWN slots, and only for its own build. A
+// tracker calls the description `description`; a mail server does not, and
+// adding that name to the shared list would hand a purchase order's body to a
+// mail property the recipient rail does not know as text -- which is exactly
+// the near-miss the comment above warns about. So extra names are passed in,
+// never merged into SLOT_NAMES.
+function slotFor(key, extra) {
   const normalized = normalizeKey(key);
+  if (extra) {
+    for (const [slot, names] of Object.entries(extra)) {
+      if (names.includes(normalized)) return slot;
+    }
+  }
   for (const [slot, names] of Object.entries(SLOT_NAMES)) {
     if (names.includes(normalized)) return slot;
   }
@@ -102,29 +113,67 @@ function buildAttachment(schema) {
   return { ok: false, reason: 'the sending tool does not publish an attachment shape SILO can put the purchase order into' };
 }
 
+// What a capability's write looks like, as slots rather than field names.
+// The email shape is what shipped; a record shape is the same machinery with
+// a different list, which is the whole point of the slots existing.
+export const WRITE_SHAPES = {
+  // A message that leaves the business: recipient, subject, body, document.
+  send: {
+    tool_noun: 'sending tool',
+    require: ['to', 'subject', 'body', 'attachments'],
+    values: (draft) => ({
+      to: draft.to ? [draft.to] : null,
+      cc: (draft.cc || []).length ? draft.cc : null,
+      subject: draft.subject || null,
+      body: draft.body || null,
+      sender: draft.sender || null,
+    }),
+  },
+  // A record created in somebody else's system: a name and a description, and
+  // nothing else. No attachment, no recipient -- a tool that publishes an
+  // attachment property is left alone rather than handed a document nobody
+  // asked to send.
+  record: {
+    tool_noun: 'tool',
+    require: ['subject', 'body'],
+    // A tracker's description is not called `body`. These names apply to THIS
+    // shape only; see slotFor.
+    extra_slot_names: { body: ['description', 'details', 'descriptionmarkdown', 'bodymarkdown'] },
+    values: (draft) => ({
+      subject: draft.subject || null,
+      body: draft.body || null,
+    }),
+  },
+};
+
 // The whole no-model step: SILO's draft, the server's published schema, one
 // set of arguments. `purpose` is the only free text SILO writes, and it says
 // what SILO is doing rather than anything about the people involved.
-export function buildToolArguments({ schema, draft, purpose }) {
+//
+// `shape` says which slots this capability's write needs (default: the email
+// shape, unchanged). `defaults` is what a person already answered for this
+// tool on this connection, so a required argument SILO cannot derive is asked
+// once and never again. Anything still required and unfillable comes back in
+// `needs`, so the caller can ask rather than guess.
+export function buildToolArguments({ schema, draft, purpose, shape = WRITE_SHAPES.send, defaults = null }) {
   const properties = schema?.properties;
+  const noun = shape.tool_noun || 'tool';
   if (!properties || typeof properties !== 'object') {
-    return { ok: false, reason: 'the sending tool does not publish what arguments it takes, so SILO cannot build the send without the AI' };
+    return { ok: false, reason: `the ${noun} does not publish what arguments it takes, so SILO cannot build the send without the AI` };
   }
   const required = new Set(Array.isArray(schema.required) ? schema.required.map(String) : []);
-  const values = {
-    to: draft.to ? [draft.to] : null,
-    cc: (draft.cc || []).length ? draft.cc : null,
-    subject: draft.subject || null,
-    body: draft.body || null,
-    sender: draft.sender || null,
-  };
+  const extra = shape.extra_slot_names || null;
+  const wantsAttachment = (shape.require || []).includes('attachments');
+  const values = shape.values(draft);
 
   const args = {};
   const filled = new Set();
   for (const [key, propertySchema] of Object.entries(properties)) {
-    const slot = slotFor(key);
+    const slot = slotFor(key, extra);
     if (!slot) continue;
     if (slot === 'attachments') {
+      // Only where this capability's write actually carries a document.
+      if (!wantsAttachment) continue;
       const built = buildAttachment(propertySchema);
       if (!built.ok) return built;
       args[key] = built.value;
@@ -135,34 +184,75 @@ export function buildToolArguments({ schema, draft, purpose }) {
     if (value === null || value === undefined) continue;
     const coerced = coerce(value, propertySchema);
     if (coerced === null) {
-      return { ok: false, reason: `the sending tool wants ${key} in a shape SILO cannot build without the AI` };
+      return { ok: false, reason: `the ${noun} wants ${key} in a shape SILO cannot build without the AI` };
     }
     args[key] = coerced;
     filled.add(slot);
   }
 
-  for (const slot of ['to', 'subject', 'body', 'attachments']) {
+  for (const slot of shape.require || []) {
     if (!filled.has(slot)) {
-      return { ok: false, reason: `the sending tool publishes no ${slot === 'body' ? 'message' : slot} argument SILO recognises, so SILO cannot build the send without the AI` };
+      return { ok: false, reason: `the ${noun} publishes no ${slot === 'body' ? 'message' : slot} argument SILO recognises, so SILO cannot build the send without the AI` };
     }
   }
   // A tool that publishes no sender argument needs none: the credential's own
   // account is the sender. So an unfilled sender slot is not a failure.
 
-  // Whatever else the server insists on. Free text gets what SILO is doing;
-  // anything else stops the build, because a guessed identifier is a send
-  // nobody asked for.
+  // Whatever else the server insists on. Free text gets what SILO is doing; a
+  // value a person already supplied for this tool is used; anything else stops
+  // the build, because a guessed identifier is a write nobody asked for.
+  const needs = [];
   for (const name of required) {
     if (name in args) continue;
     const propertySchema = properties[name];
+    const stored = defaults && typeof defaults === 'object' ? defaults[name] : undefined;
+    if (typeof stored === 'string' && stored.trim()) {
+      const coerced = coerce(stored.trim(), propertySchema);
+      if (coerced === null) {
+        return { ok: false, reason: `the ${noun} wants ${name} in a shape SILO cannot build without the AI` };
+      }
+      args[name] = coerced;
+      continue;
+    }
     if (isFreeText(name, propertySchema)) {
       args[name] = purpose;
       continue;
     }
-    return { ok: false, reason: `the sending tool requires ${name}, which SILO has no value for` };
+    needs.push({
+      property: name,
+      // The server's own words for it, where it published any. SILO never
+      // invents a description for somebody else's field.
+      description: typeof propertySchema?.description === 'string'
+        ? propertySchema.description.slice(0, 300) : null,
+      enum: Array.isArray(propertySchema?.enum) ? propertySchema.enum.slice(0, 20) : null,
+    });
+  }
+  if (needs.length) {
+    // The message is unchanged for the first unfillable argument, because that
+    // is what the page and the tests already say; `needs` is additional.
+    return { ok: false, reason: `the ${noun} requires ${needs[0].property}, which SILO has no value for`, needs };
   }
 
   return { ok: true, arguments: args };
+}
+
+// Put SILO's own marker into the write, so the record it creates can be found
+// again by reading if the reply is lost. It goes in the TEXT the capability
+// already sends -- never in an identifier, a recipient or a subject, and never
+// in a field SILO did not itself fill.
+export function withMarker(draft, marker) {
+  if (!marker) return draft;
+  const body = String(draft.body || '');
+  if (body.includes(marker)) return draft;
+  return { ...draft, body: `${body}${body ? '\n\n' : ''}SILO ref ${marker}` };
+}
+
+// A marker a person can read out and SILO can search for. Random, not derived
+// from the action id: the id is in URLs and logs, and a marker is a thing SILO
+// writes into somebody else's system.
+export function newMarker(randomBytes) {
+  const bytes = randomBytes || ((n) => crypto.getRandomValues(new Uint8Array(n)));
+  return `SILO-${[...bytes(6)].map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
 }
 
 // ---- the registry -------------------------------------------------------
@@ -213,7 +303,56 @@ export const CAPABILITY_REGISTRY = {
       },
     ],
   },
+
+  // The second kind of write, and the test of whether any of this is generic:
+  // a SILO task pushed into whatever tracker the workspace connected. There is
+  // no vendor here and no workflow of its own -- it declares a shape, a target
+  // and where an unfillable argument is kept, and the shared path does the
+  // rest.
+  create_tracker_issue: {
+    capability: 'create_tracker_issue',
+    noun: 'task in a connected tracker',
+    verb: 'Create',
+    needs_write_tool: true,
+    // A record, not a message: no recipient, no document, no sender.
+    shape: WRITE_SHAPES.record,
+    // The write carries a SILO marker, so a lost reply is recoverable.
+    marks_with_marker: true,
+    target: { table: 'launch_tasks' },
+    inputs: [],
+    // Where an argument the server requires and SILO cannot derive is kept,
+    // once a person has answered it. Generic: the property name comes from the
+    // server's own schema, never from here.
+    default_record: {
+      table: 'silo_mcp_connections',
+      column: 'tool_defaults',
+      rpc: 'silo_mcp_connection_set_tool_default',
+      id_field: 'connection_id',
+      label_field: 'connection_label',
+    },
+  },
 };
+
+// A required argument the server insists on, as a question for the chat. The
+// property name and any description are the SERVER's words; SILO adds only the
+// sentence saying it will remember the answer.
+export function needsAsInputs(capability, needs, context) {
+  const record = capability.default_record;
+  if (!record) return [];
+  return (needs || []).map(need => ({
+    key: `tool_default:${need.property}`,
+    kind: 'text',
+    question: `${context?.connection_label || 'That connected system'} needs ${need.property} for every ${capability.noun}`
+      + `${need.description ? ` (${need.description})` : ''}`
+      + `${need.enum ? `. One of: ${need.enum.join(', ')}` : ''}`
+      + '. What should SILO use? It will remember it for next time.',
+    save_to: {
+      record: record.table,
+      column: `${record.column}.${need.property}`,
+      label: context?.[record.label_field] || null,
+    },
+  }));
+}
 
 export const capabilityFor = (name) => CAPABILITY_REGISTRY[String(name || '').trim()] || null;
 

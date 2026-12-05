@@ -283,6 +283,81 @@ export function proofFromText(text) {
   return { ok: true, messageId: id.slice(0, 500), affirmed: 'the text says it sent, and carries an id' };
 }
 
+// ---- Proof that a RECORD now exists -------------------------------------
+//
+// The same job as pickSendProof, for a capability that creates something
+// rather than sending something, and it is a DIFFERENT question: no tracker
+// says "sent successfully", and the thing a person wants back is the link.
+//
+// What counts: an identifier, or a URL, for the record -- under a result that
+// does not say the write did not happen. A denial still disqualifies, for the
+// same reason it does for a send: a server that answers "validation failed,
+// here is the id of the thing you tried to attach it to" must not be read as
+// proof. And where SILO put a marker into the write, the marker must come back
+// in the result, or the id SILO is about to store may belong to another record
+// entirely.
+const RECORD_URL_KEYS = ['url', 'html_url', 'htmlUrl', 'web_url', 'webUrl', 'link', 'permalink', 'uri', 'browse_url'];
+const TEXT_DENIES_RECORD = /\b(?:fail(?:ed|ure)?|error|rejected|refused|invalid|unauthori[sz]ed|forbidden|not\s+(?:created|found|permitted)|could\s+not|unable|would\s+have|dry\s*run|simulated)\b/i;
+const URL_IN_TEXT = /https?:\/\/[^\s<>"')]+/;
+
+export function pickRecordProof({ text, structured } = {}, { marker = null } = {}) {
+  const body = String(text || '');
+  const blob = structured ? JSON.stringify(structured) : '';
+  const denial = TEXT_DENIES_RECORD.exec(body) || (blob ? TEXT_DENIES_RECORD.exec(blob) : null);
+  if (denial) {
+    // CERTAIN: the server itself said the write did not happen, so this is a
+    // failure and not an unknown. The caller needs the difference -- an
+    // unknown must not be retried, and this may be.
+    return { ok: false, certain: true, reason: `the server's answer says "${denial[0]}", so SILO did not record it as created` };
+  }
+  // A marker SILO wrote into the record is the one thing that ties the id in
+  // this answer to the write SILO just made. Where there is one, it is
+  // required: without it this could be any record the server felt like
+  // mentioning.
+  if (marker && !body.includes(marker) && !blob.includes(marker)) {
+    return { ok: false, reason: 'the answer does not carry the reference SILO put into that record, so SILO cannot tell which record it describes' };
+  }
+
+  let id = null;
+  let url = null;
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 4) return;
+    if (!Array.isArray(node)) {
+      for (const key of RECORD_URL_KEYS) {
+        const value = node[key];
+        if (!url && typeof value === 'string' && /^https?:\/\//i.test(value.trim())) url = value.trim();
+      }
+      for (const key of ['id', 'identifier', 'key', 'number', 'record_id', 'recordId', 'issue_id', 'issueId']) {
+        const value = node[key];
+        if (id) break;
+        if (typeof value === 'string' && value.trim()) id = value.trim();
+        else if (typeof value === 'number' && Number.isFinite(value)) id = String(value);
+      }
+    }
+    for (const value of Array.isArray(node) ? node : Object.values(node)) {
+      if (value && typeof value === 'object') walk(value, depth + 1);
+    }
+  };
+  walk(structured, 0);
+  if (!url) {
+    const inText = body.match(URL_IN_TEXT);
+    if (inText) url = inText[0];
+  }
+  if (!id) id = idInText(body);
+
+  if (!id && !url) {
+    return { ok: false, reason: 'the server did not say what it created or where to find it' };
+  }
+  return {
+    ok: true,
+    externalId: id ? id.slice(0, 200) : null,
+    externalUrl: url ? url.slice(0, 1000) : null,
+    // What goes in the run row: the link where there is one, because that is
+    // what a person actually opens.
+    evidence: (url || id).slice(0, 500),
+  };
+}
+
 // An id out of prose: a JSON object embedded in the line first (that is what
 // the provider itself wrote), then a bare message id, then a UUID.
 function idInText(body) {
