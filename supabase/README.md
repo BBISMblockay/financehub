@@ -5212,11 +5212,18 @@ whole to `mcp-oauth-callback` and does nothing else: it loads no session, holds
 no key, adds no parameter of its own (the page a person returns to is on the
 state row, so a crafted link cannot choose it), and uses `location.replace()`
 so the code does not stay in the tab's history. The code it forwards is useless
-without the PKCE verifier, which never leaves the database. The function's own
-URL stays listed in the document as a second redirect, so a sign-in in flight
-when this shipped still lands. **One constant serves the authorize URL, the
-dynamic registration and the token exchange**, because RFC 6749 4.1.3 requires
-the exchange to present the same redirect the authorization request used.
+without the PKCE verifier, which never leaves the database. **That is the only redirect the
+document lists**, and keeping a second one was its own defect: with the
+function's own URL still in the list, Resend refused the sign-in and quoted
+THAT url -- which the request did not contain -- back as the reason. It
+validates every entry in the list, not just the one a request asks for, so a
+second entry on another host does not sit there as a harmless fallback; it
+invalidates the whole document at such a vendor. Found by reading the refusal
+rather than assuming the first fix had worked. **One constant serves the
+authorize URL, the dynamic registration and the token exchange**, because RFC
+6749 4.1.3 requires the exchange to present the same redirect the
+authorization request used; dynamic registration happens on every sign-in, so
+nothing is registered against an older redirect.
 
 **A third sign-in route: `not_available`.** Blake: *"our directory doesn't seem
 very dtc friendly yet. How do we curate a bit more and allow more tools"*, then

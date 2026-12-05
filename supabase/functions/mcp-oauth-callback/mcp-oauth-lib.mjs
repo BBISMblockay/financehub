@@ -50,6 +50,14 @@ export const CLIENT_DOCUMENT_URL = 'https://get-silo.com/assets/mcp-client.json'
  * The token exchange must present the SAME redirect_uri as the authorization
  * request (RFC 6749 4.1.3), which is why one constant serves the authorize
  * URL, the dynamic registration and the exchange.
+ *
+ * AND IT IS THE ONLY REDIRECT THE DOCUMENT LISTS. Resend validates every
+ * entry in that list, not just the one a request asks for: with the function's
+ * own URL still listed as a second redirect it refused the sign-in and named
+ * THAT url -- a url the request did not contain -- in its error. So a second
+ * entry on another host does not sit there harmlessly as a fallback; it
+ * invalidates the whole document at such a vendor. Measured 2026-12-05 by
+ * reading the refusal rather than assuming one.
  */
 export const CALLBACK_URL = 'https://get-silo.com/oauth/mcp-callback.html';
 

@@ -809,10 +809,16 @@ test('the published client document names itself, and the one redirect SILO uses
   // than branching per vendor. Measured 2026-12-05.
   assert.equal(doc.redirect_uris[0], CALLBACK_URL, 'the redirect SILO asks for must be the first one listed');
   assert.equal(new URL(CALLBACK_URL).host, new URL(doc.client_id).host);
-  // The function's own URL stays listed, so a sign-in already in flight when
-  // this shipped still lands and so does a dynamic registration made against
-  // it.
-  assert.ok(doc.redirect_uris.includes('https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/mcp-oauth-callback'));
+  // AND IT IS THE ONLY ONE. Resend validates EVERY entry in this list, not
+  // just the one a request asks for: with the function's own URL still listed
+  // beside it, Resend refused the sign-in and quoted that url -- which the
+  // request did not contain -- back as the reason. A second entry on another
+  // host is not a harmless fallback; it invalidates the document. Found by
+  // reading the refusal, 2026-12-05.
+  assert.equal(doc.redirect_uris.length, 1, 'a redirect on another host invalidates the whole document at some vendors');
+  for (const uri of doc.redirect_uris) {
+    assert.equal(new URL(uri).host, new URL(doc.client_id).host, `${uri} is not on the client id's host`);
+  }
   assert.equal(doc.token_endpoint_auth_method, 'none');
   assert.ok(doc.grant_types.includes('refresh_token'), 'without this a sign-in cannot be renewed');
   // Not under a dot-directory: neither Jekyll nor the static host is
