@@ -199,11 +199,12 @@ export async function discover({ fetchImpl, serverUrl }) {
  *  ownClientId is what the customer supplied for a server that supports
  *  neither mechanism; without it such a server cannot be connected, and the
  *  refusal says so rather than failing later at the vendor. */
-export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClientSecret, label }) {
+export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClientSecret, label, scope }) {
   if (ownClientId) {
     return { route: 'own_client', clientId: ownClientId, clientSecret: ownClientSecret || null };
   }
-  if (metadata.supportsCimd) {
+  if (metadata.supportsCimd
+      && await clientDocumentAccepted({ fetchImpl, metadata, scope })) {
     return { route: 'cimd', clientId: CLIENT_DOCUMENT_URL, clientSecret: null };
   }
   if (metadata.registrationEndpoint) {
@@ -214,6 +215,62 @@ export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClien
     `${label} needs an application registered in your own ${label} account before SILO can sign in. Your IT can make one, then paste its client id here.`,
     { status: 409, code: 'needs_own_client' },
   );
+}
+
+/** Whether this server will actually ACCEPT SILO's client document, asked
+ *  before the person is sent anywhere.
+ *
+ *  Advertising client_id_metadata_document_supported is not a promise to
+ *  accept SILO's redirect, and the gap is not hypothetical: measured
+ *  2026-12-05, Canva advertises the document rung, refuses the redirect for
+ *  it ("Invalid redirect URI."), and accepts THE SAME redirect for a dynamic
+ *  registration. Taking the advertised rung on faith therefore sent the
+ *  person to a refusal they could do nothing about -- and SILO never saw it,
+ *  because it happens in their browser after the redirect, which is exactly
+ *  the failure a person reports as "it opened and then said no".
+ *
+ *  So ask the authorization endpoint first, with a throwaway verifier and
+ *  state so a leaked probe can be exchanged for nothing, and follow no
+ *  redirect: the point is the status, not the login page behind it. A 4xx is
+ *  the rung being closed to SILO, and resolveClient steps down to the next
+ *  one.
+ *
+ *  THE SAME ASYMMETRY GOVERNS THIS AS A REFRESH (see refreshWasRefused): only
+ *  the vendor saying no moves SILO off the advertised rung. A timeout, a
+ *  reset, a 5xx or a redirect this runtime reports opaquely all keep it,
+ *  because downgrading on a bad minute would register a client nobody needed
+ *  and pin the connection to the deprecated rung for the life of that
+ *  connection, while staying costs one failed sign-in the person can retry.
+ */
+export async function clientDocumentAccepted({ fetchImpl, metadata, scope, timeoutMs = 10000 }) {
+  let probe;
+  try {
+    probe = await authorizeUrl({
+      metadata,
+      clientId: CLIENT_DOCUMENT_URL,
+      verifier: randomToken(32),
+      nonce: randomToken(16),
+      scope,
+    });
+    assertSafeUrl(probe, 'sign-in address');
+  } catch {
+    return true;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(probe, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { accept: 'application/json, text/html' },
+      signal: controller.signal,
+    });
+    return !(res.status >= 400 && res.status < 500);
+  } catch {
+    return true;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** RFC 7591. application_type matters: omitted, an OIDC server defaults to

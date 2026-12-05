@@ -309,12 +309,19 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     }
   }
 
+  // The scope is settled before the client, because resolving the client asks
+  // the vendor whether it will accept SILO's document and must ask with the
+  // same scope the person's own sign-in will carry: a server may accept the
+  // request bare and refuse it scoped.
+  const scope = scopeFor(metadata);
+
   const client = await resolveClient({
     fetchImpl,
     metadata,
     ownClientId: storedClientId,
     ownClientSecret: storedClientSecret,
     label,
+    scope,
   });
 
   return {
@@ -327,7 +334,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     connectionId,
     metadata,
     client,
-    scope: scopeFor(metadata),
+    scope,
   };
 }
 

@@ -58,6 +58,7 @@ on:
       - 'supabase/migrations/20261205073000_mcp_directory_click_to_connect.sql'
       - 'supabase/migrations/20261205090000_mcp_directory_dtc_curation.sql'
       - 'supabase/migrations/20261205100000_mcp_connection_redirect_uri.sql'
+      - 'supabase/migrations/20261205110000_mcp_directory_sign_in_measured.sql'
       - 'assets/mcp-client.json'
       - 'oauth/mcp-callback.html'
       - 'v2/mcp-connect.js'

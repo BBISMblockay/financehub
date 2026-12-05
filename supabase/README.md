@@ -5237,6 +5237,72 @@ null -- a registration from before that column -- counts as NOT the current
 redirect. The column is outside the browser's grant: it is an implementation
 detail of the registration and the page has no use for it.
 
+## 20261205110000 — a route a vendor advertises is not a route it honours, and eight vendors honour none
+
+Two things the first live hour of the directory could not have shown, because
+both need a vendor to be ASKED rather than read.
+
+**A sign-in that completed, and a credential thrown away.** Blake pressed Sign
+in on Resend, finished at Resend's end, and SILO answered "already connected":
+the row it would have written collides with the hand-made one on
+`silo_mcp_connections_owner_label_unique` (workspace, owner,
+`lower(btrim(label))`), and PostgREST answered 409 a second after the
+authorization code arrived. A sign-in is an UPGRADE of a pasted key, which is
+the entire reason the directory exists, so the callback now ADOPTS the row it
+collided with. The collision IS the match: there is no second matching rule to
+get wrong and nothing to race, because whatever row the index objected to is
+the row that person means. Adoption runs on exactly the terms of any other
+sign-in again -- the credential is replaced, and the allowlist, the enabled
+flag, the owner and the sharing stay the person's own choices.
+
+Two guards on it. The existing row must point at the **same host**: a label is
+a person's own word and two servers can wear it, so repointing a connection at
+another vendor's address because the names matched would move a credential
+somebody's calls already run through. And `is_actions_only` may be SET by
+adopting and never cleared, because a connection is actions-only precisely
+because SILO holds that vendor's data natively, and a read tool must not arrive
+on it this way. The candidate is read with the owner the unique index keys on
+-- a shared connection has no owner -- so a colleague's connection is never
+adopted; an unreadable read refuses rather than guesses; and a save that failed
+for any other reason is still `save_failed`.
+
+**An advertised rung is not an honoured rung.** Canva advertises
+`client_id_metadata_document_supported`, refuses the redirect for it
+(*"Invalid redirect URI."*), and accepts THE SAME redirect for a dynamic
+registration. Taking the advertised rung on faith therefore sent the person to
+a refusal SILO never saw, because it happens in their browser after the
+redirect -- which is what a person reports as "it opened and then said no".
+`resolveClient` now asks the authorization endpoint first
+(`clientDocumentAccepted`), with a throwaway verifier and state so a leaked
+probe exchanges for nothing, following no redirect, and steps down the ladder
+on a 4xx.
+
+The asymmetry is the one `refreshWasRefused` already follows: only the vendor
+saying no moves SILO off the advertised rung. A timeout, a reset, a 5xx or a
+redirect the runtime reports opaquely all keep it, because downgrading on a bad
+minute would register a client nobody needed and pin that connection to the
+deprecated rung for its whole life, while staying costs one failed sign-in the
+person can retry.
+
+**And eight vendors honour no rung at all.** Every vendor in the catalog was
+re-probed on 2026-12-05 with the redirect the client document now carries, by
+attempting the real thing: the authorize request for the document rung, a
+registration for the other. ShipStation, Shippo, Intercom, Square, Richpanel,
+Omnisend, Brevo and Figma each answered that SILO's address is not on an
+allowlist they keep -- Brevo demands a `localhost` redirect, so a hosted
+application has no route there at all, and Figma answers a bare 403 with no
+OAuth error. Each needs SILO approved as a partner at that vendor, which is the
+developer-application path this project does not take.
+
+They move to `not_available` rather than being removed: a tile that can only
+open a refusal is worse than a row saying there is no sign-in yet, and the
+demand is the evidence for ever asking. The two-way CHECK means such a row
+holds no address, so the addresses live in the migration's own comment for the
+day one of them allows `get-silo.com`. `verify_v2_schema.sql` checks this as
+DATA as well as schema, because a later seed or a restored backup could hand
+one of them back to a sign-in and the person would reach a refusal nothing in
+SILO can see.
+
 **A third sign-in route: `not_available`.** Blake: *"our directory doesn't seem
 very dtc friendly yet. How do we curate a bit more and allow more tools"*, then
 *"Or not allow but list"*. A vendor a DTC brand expects to see — Recharge,

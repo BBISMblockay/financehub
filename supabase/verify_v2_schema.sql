@@ -13045,4 +13045,25 @@ select 'MCP directory' as check_name,
     else 'ok'
   end as status;
 
+-- A directory tile that can only open a refusal. Eight vendors were re-probed
+-- on 2026-12-05 with the redirect SILO's client document carries and each
+-- answered that the address is not on an allowlist they keep; they are LISTED
+-- rather than pressable. This is DATA, so it is checked here: a later seed or
+-- a restored backup could hand one of them back to a sign-in, and the person
+-- would reach a refusal nothing in SILO can see. 20261205110000.
+select
+  'mcp directory: vendors measured as refusing SILO' as check_name,
+  case
+    when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
+    when (select count(*) from public.silo_mcp_catalog
+           where slug in ('shipstation','shippo','intercom','square','richpanel','omnisend','brevo','figma')
+             and sign_in_route <> 'not_available') > 0
+      then 'BROKEN — these refuse SILO''s redirect and must not be pressable: '
+           || (select string_agg(slug, ', ' order by slug) from public.silo_mcp_catalog
+                where slug in ('shipstation','shippo','intercom','square','richpanel','omnisend','brevo','figma')
+                  and sign_in_route <> 'not_available')
+           || ' — run 20261205110000_mcp_directory_sign_in_measured.sql'
+    else 'ok'
+  end as status;
+
 -- same approved action sending the same email twice.

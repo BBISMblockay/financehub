@@ -20318,4 +20318,10 @@ $c$select (select count(*) from v_po_header_summary
 -- same redirect.
 \i migrations/20261205100000_mcp_connection_redirect_uri.sql
 
+-- 20261205110000: the eight vendors re-probed with SILO's current redirect and
+-- found to refuse it become LISTED-ONLY rows rather than tiles that can only
+-- open a refusal, and Canva's row records that it advertises one rung and
+-- honours another.
+\i migrations/20261205110000_mcp_directory_sign_in_measured.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
