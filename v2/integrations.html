@@ -997,7 +997,6 @@
                     </div>
                     <button class="bcn-btn bcn-btn--primary" id="btn-add-mcp">Add server</button>
                   </div>
-                  <div class="int-note">Add it, then press Check: SILO asks the server what it can do and you tick the tools it may use. A tool that sends or changes something is only ever used from a card you approve.</div>
                 </td>
               </tr>
             </tfoot>
@@ -4038,7 +4037,7 @@
       const tr = document.querySelector(`[data-mcp-row="${CSS.escape(id)}"]`);
       const slot = tr?.querySelector('.mcp-tools-slot');
       if (!slot) return;
-      if (!tools.length) { slot.hidden = false; slot.innerHTML = '<div class="int-note">That server listed no tools.</div>'; return; }
+      if (!tools.length) { slot.hidden = false; slot.innerHTML = '<div class="int-backfill-hint int-backfill-hint--warn">That server listed no tools.</div>'; return; }
       slot.hidden = false;
       slot.innerHTML = `<div style="margin-top:8px;display:grid;gap:4px;">${tools.map((tool, i) => `
         <label style="display:flex;align-items:flex-start;gap:6px;font-size:12.5px;">
