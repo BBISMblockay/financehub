@@ -4906,3 +4906,39 @@ keep correcting for refunds, the same rule as unticking a store.
 rows are to go too, `delete from public.affiliate_attributions where credit_source = 'link_visit';`
 (their ledger entries reverse on the next accrual). Verified by the `Affiliate link credit` check in
 `verify_v2_schema.sql` and by section P of `scripts/tests/affiliate-studio-database.test.mjs`.
+
+## 20261205030000_ask_silo_actions_and_mcp_connections.sql — Ask SILO can do things
+
+A person approves an action in the chat and SILO **performs** it, through a system the workspace
+connected itself, with the workspace's own credential. Nothing here knows a vendor: the tool names,
+schemas and arguments are the connected server's own.
+
+`silo_mcp_connections` holds one connected MCP server per row — label, `server_url` (an `https://`
+CHECK), `auth_kind`, `auth_token`, `tool_allowlist`, and `write_allowlist` (constrained
+`write_allowlist <@ tool_allowlist`: a tool marked as changing something must first be allowed at
+all). The table grants nothing to `anon` or `authenticated`, because `auth_token` is the customer's
+own credential; the browser reads `silo_mcp_connections_v` instead (`security_invoker`, exposes
+`has_token`, never the token) and writes through `silo_mcp_connection_save()` /
+`silo_mcp_connection_remove()`, where the token is write-only.
+
+`silo_action_requests` is one row per suggestion — capability, title, the draft in `detail`, the
+record it belongs to, status, and `expires_at` (30 minutes). A partial unique index allows **one
+open action per target**, so suggestions cannot pile up. `silo_action_runs` is one row per
+**attempt**, unique per (action, `idempotency_key`): a retry reuses the key so the far side collapses
+it, and an attempt that never confirms stays `running` rather than being assumed sent.
+`silo_mcp_results` keeps what a connected system returned with its `source`, `tool_name` and `as_of`
+— **`as_of` NULL means the server did not say, and must not be coalesced to now.**
+
+Authority: `silo_action_approve()` is the caller's own call (it refuses a stale or already-answered
+request, records the approver, and for a purchase-order email checks
+`silo_api_may_set_po_status()`); everything that acts is `service_role` only —
+`silo_action_po_email_claim()` / `silo_action_po_email_mark_sent()` (first-party twins of the
+integration RPCs, same table, same single-use document token, distinguished by
+`claimed_by_app = 'ask_silo'` with a NULL grant so neither path can steal the other's claim) and
+`silo_action_run_start()` / `silo_action_run_settle()`. `silo_action_settle_local()` is the one
+settlement a browser may make, and only for a filing that happened inside SILO.
+
+**Deploys** `silo-action-run` (new) and `silo-chat`. Rollback:
+`update public.silo_mcp_connections set enabled = false;` — Ask SILO then offers no connected tool
+and proposes nothing. Verified by the `Ask SILO actions` check in `verify_v2_schema.sql` and by
+`supabase/functions/silo-action-run/handler.test.mjs` and `scripts/tests/ask-silo-actions.test.mjs`.

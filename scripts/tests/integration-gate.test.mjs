@@ -132,6 +132,9 @@ const INJECTED = {
   'shopify-install-claim': 'handler.mjs',
   'card-categorize': 'prepare.ts',
   'windsor-broker': 'handler.mjs',
+  // Ask SILO's action runner (20261205030000): service-role reads of the
+  // connection token and the attempt row, after the caller is verified.
+  'silo-action-run': 'handler.mjs',
 };
 const PRE_AUTH = { 'report-email-deliver': 'handler.mjs' };
 const readFn = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');

@@ -1,0 +1,354 @@
+// silo-action-run: the rules that decide whether something leaves SILO.
+//
+// Every test here is a thing that must NOT happen: a send to an address nobody
+// chose, a send whose confirmation never came recorded as done, a write tool
+// nobody allowed, an approval by someone who is not the approver. The happy
+// path is one test; the refusals are the point.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createHandler } from './handler.mjs';
+import { checkRecipients, fillPlaceholders, hasPlaceholder, PDF_BASE64 } from './connections-lib.mjs';
+import { parseRpcBody, pickEvidence, resultSummary } from './mcp-client.mjs';
+
+const COMPANY = '11111111-1111-4111-8111-111111111111';
+const USER = '22222222-2222-4222-8222-222222222222';
+const ACTION = '33333333-3333-4333-8333-333333333333';
+const CONNECTION = '44444444-4444-4444-8444-444444444444';
+const PO = '55555555-5555-4555-8555-555555555555';
+const DRAFT = '66666666-6666-4666-8666-666666666666';
+const RUN = '77777777-7777-4777-8777-777777777777';
+
+const ENV = {
+  SUPABASE_URL: 'https://proj.supabase.co',
+  SUPABASE_ANON_KEY: 'anon-key',
+  SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+};
+
+const ACTION_ROW = {
+  id: ACTION,
+  company_entity_id: COMPANY,
+  capability: 'send_po_email',
+  title: 'Send PO 341',
+  detail: {
+    tool_name: 'send_email',
+    arguments: {
+      to: 'orders@factory.example',
+      cc: ['brett@buyer.example'],
+      subject: 'PO 341',
+      body: 'Attached.',
+      attachments: [{ filename: '{{po_pdf_filename}}', content_base64: PDF_BASE64 }],
+    },
+  },
+  target_id: PO,
+  connection_id: CONNECTION,
+  status: 'approved',
+  approved_by: USER,
+  attempts: 0,
+};
+
+const CONNECTION_ROW = {
+  id: CONNECTION,
+  label: 'Gmail',
+  server_url: 'https://mcp.example/mcp',
+  auth_kind: 'bearer',
+  auth_token: 'workspace-token',
+  tool_allowlist: ['send_email', 'search_messages'],
+  write_allowlist: ['send_email'],
+  enabled: true,
+  company_entity_id: COMPANY,
+};
+
+const CLAIM = {
+  draft_id: DRAFT,
+  po_header_id: PO,
+  to: 'orders@factory.example',
+  cc: ['brett@buyer.example'],
+  subject: 'PO 341',
+  body: 'Attached.',
+  attachment: { filename: 'PO-341.pdf', url_path: '/functions/v1/po-document?t=raw' },
+};
+
+// A fake Supabase client pair. The caller's reads come from `callerRows`; the
+// service role's from `adminRows`. Every rpc is recorded, which is how the
+// tests assert what was and was not written.
+function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = CLAIM, rpc = {}, approveError = null } = {}) {
+  const calls = [];
+  const make = (isAdmin) => ({
+    auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
+    rpc: async (name, args) => {
+      calls.push({ client: isAdmin ? 'admin' : 'caller', name, args });
+      if (name === 'silo_action_approve') return { data: { status: 'approved' }, error: approveError };
+      if (name === 'silo_action_po_email_claim') return rpc.claim ? rpc.claim(args) : { data: claim, error: null };
+      if (name === 'silo_action_run_start') return { data: RUN, error: null };
+      if (name === 'silo_action_run_settle') return { data: { run_id: RUN }, error: null };
+      if (name === 'silo_action_po_email_mark_sent') {
+        return rpc.markSent ? rpc.markSent(args) : { data: { po_moved_to: 'Sent to Factory' }, error: null };
+      }
+      return { data: null, error: null };
+    },
+    from: (table) => {
+      const row = table === 'silo_action_requests' ? actionRow
+        : table === 'silo_mcp_connections' ? connection
+          : null;
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        order: () => chain,
+        insert: () => ({ select: () => ({ maybeSingle: async () => ({ data: { id: 'stored' }, error: null }) }) }),
+        update: () => chain,
+        maybeSingle: async () => ({ data: row, error: null }),
+        then: undefined,
+      };
+      calls.push({ client: isAdmin ? 'admin' : 'caller', table });
+      return chain;
+    },
+  });
+  const caller = make(false);
+  const admin = make(true);
+  return {
+    calls,
+    makeClient: (_url, key) => (key === ENV.SUPABASE_SERVICE_ROLE_KEY ? admin : caller),
+  };
+}
+
+function fetchStub({ toolResult, status = 200, pdf = true, throws = null } = {}) {
+  return async (url, init) => {
+    if (String(url).includes('po-document')) {
+      return pdf
+        ? { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer, headers: { get: () => 'application/pdf' } }
+        : { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0), headers: { get: () => null } };
+    }
+    if (throws) throw throws;
+    const body = JSON.parse(init.body);
+    const result = body.method === 'initialize'
+      ? { protocolVersion: '2025-06-18', serverInfo: { name: 'fake' } }
+      : body.method === 'tools/call'
+        ? toolResult
+        : {};
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (name) => (name === 'content-type' ? 'application/json' : null) },
+      text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, result }),
+    };
+  };
+}
+
+const request = (body, auth = 'Bearer user.jwt') => new Request('https://fn/silo-action-run', {
+  method: 'POST',
+  headers: { Authorization: auth, 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+const PASS = { ok: true };
+const handler = (opts = {}, { checkIntegration = () => PASS, checkMfa = async () => PASS } = {}) => {
+  const { makeClient, calls } = clients(opts.clients || {});
+  return {
+    calls,
+    handle: createHandler({
+      makeClient,
+      env: (name) => ENV[name] || '',
+      fetchImpl: opts.fetchImpl || fetchStub({ toolResult: { content: [{ type: 'text', text: 'sent' }], structuredContent: { message_id: 'msg-1' } } }),
+      now: () => new Date('2026-12-05T00:00:00Z'),
+      checkIntegration,
+      checkMfa,
+    }),
+  };
+};
+
+test('a confirmed send is recorded, with the message id as evidence', async () => {
+  const { handle, calls } = handler();
+  const res = await handle(request({ action_id: ACTION }));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.evidence, 'msg-1');
+  const settle = calls.find((c) => c.name === 'silo_action_run_settle');
+  assert.equal(settle.args.p_outcome, 'ok');
+  assert.equal(settle.args.p_evidence, 'msg-1');
+  // Marked sent only AFTER the server confirmed.
+  const order = calls.filter((c) => c.name).map((c) => c.name);
+  assert.ok(order.indexOf('silo_action_po_email_mark_sent') < order.indexOf('silo_action_run_settle'));
+});
+
+test('the approval is recorded as the CALLER, before the service role appears', async () => {
+  const { handle, calls } = handler();
+  await handle(request({ action_id: ACTION }));
+  const approve = calls.find((c) => c.name === 'silo_action_approve');
+  assert.equal(approve.client, 'caller', 'the approval must carry the person’s own token');
+  const firstAdmin = calls.findIndex((c) => c.client === 'admin');
+  assert.ok(calls.indexOf(approve) < firstAdmin, 'the service role must not run before the approval');
+});
+
+test('a timeout is NOT a send and NOT a failure to retry: it says SILO cannot tell', async () => {
+  const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+  const { handle, calls } = handler({ fetchImpl: fetchStub({ throws: abort }) });
+  const res = await handle(request({ action_id: ACTION }));
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.outcome, 'timeout');
+  assert.match(body.message, /cannot say whether/i);
+  assert.equal(calls.find((c) => c.name === 'silo_action_run_settle').args.p_outcome, 'timeout');
+  assert.ok(!calls.some((c) => c.name === 'silo_action_po_email_mark_sent'), 'nothing is marked sent');
+});
+
+test('a send the server did not confirm is left waiting, never recorded as sent', async () => {
+  const { handle, calls } = handler({
+    fetchImpl: fetchStub({ toolResult: { content: [] } }),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const body = await res.json();
+  assert.equal(body.outcome, 'unconfirmed');
+  assert.ok(!calls.some((c) => c.name === 'silo_action_po_email_mark_sent'));
+});
+
+test('a send that went out but could not be recorded says so, and does not invite a resend', async () => {
+  const { handle } = handler({
+    clients: { rpc: { markSent: () => ({ data: null, error: { message: 'draft_moved' } }) } },
+  });
+  const body = await (await handle(request({ action_id: ACTION }))).json();
+  assert.equal(body.outcome, 'sent_not_recorded');
+  assert.match(body.message, /Do not send it again/);
+  assert.equal(body.evidence, 'msg-1');
+});
+
+test('an extra recipient stops the send, and the PO is never marked', async () => {
+  const sneaky = structuredClone(ACTION_ROW);
+  sneaky.detail.arguments.bcc = ['someone@else.example'];
+  const { handle, calls } = handler({ clients: { actionRow: sneaky } });
+  const res = await handle(request({ action_id: ACTION }));
+  assert.equal(res.status, 422);
+  assert.match((await res.json()).error, /someone@else\.example/);
+  assert.ok(!calls.some((c) => c.name === 'silo_action_run_start'), 'no attempt is even opened');
+});
+
+test('a tool nobody marked as sending is refused, however the action asks', async () => {
+  const action = structuredClone(ACTION_ROW);
+  action.detail.tool_name = 'search_messages';
+  const { handle } = handler({ clients: { actionRow: action } });
+  const res = await handle(request({ action_id: ACTION }));
+  assert.equal(res.status, 403);
+  assert.match((await res.json()).error, /not one of the tools/);
+});
+
+test('a switched-off connection, and one with no sign-in, both refuse', async () => {
+  for (const [patch, expected] of [[{ enabled: false }, /switched off/], [{ auth_token: null }, /signing in again/]]) {
+    const { handle } = handler({ clients: { connection: { ...CONNECTION_ROW, ...patch } } });
+    const res = await handle(request({ action_id: ACTION }));
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, expected);
+  }
+});
+
+test('only the person who approved it may run it', async () => {
+  const { handle } = handler({ clients: { actionRow: { ...ACTION_ROW, approved_by: 'someone-else' } } });
+  const res = await handle(request({ action_id: ACTION }));
+  assert.equal(res.status, 403);
+  assert.match((await res.json()).error, /approved an action/);
+});
+
+test('a draft with nowhere to attach the PO is refused', async () => {
+  const action = structuredClone(ACTION_ROW);
+  action.detail.arguments.attachments = [{ filename: 'PO.pdf', content_base64: 'hand-written' }];
+  const { handle } = handler({ clients: { actionRow: action } });
+  const res = await handle(request({ action_id: ACTION }));
+  assert.equal(res.status, 422);
+  assert.match((await res.json()).error, /nowhere to attach/);
+});
+
+test('an already-done action is a replay, not a second send', async () => {
+  const { handle, calls } = handler({ clients: { actionRow: { ...ACTION_ROW, status: 'done' } } });
+  const body = await (await handle(request({ action_id: ACTION }))).json();
+  assert.deepEqual([body.ok, body.replayed], [true, true]);
+  assert.ok(!calls.some((c) => c.name === 'silo_action_po_email_claim'));
+});
+
+test('both gates refuse before anything is read', async () => {
+  for (const gates of [
+    { checkIntegration: () => ({ ok: false, status: 403, code: 'integration_not_allowed', message: 'no' }) },
+    { checkMfa: async () => ({ ok: false, status: 403, code: 'mfa_required', message: 'code' }) },
+  ]) {
+    const { handle, calls } = handler({}, { checkIntegration: () => PASS, checkMfa: async () => PASS, ...gates });
+    const res = await handle(request({ action_id: ACTION }));
+    assert.equal(res.status, 403);
+    assert.ok(!calls.some((c) => c.client === 'admin'), 'nothing reads the connection token');
+  }
+});
+
+test('an unwired gate refuses rather than passing', async () => {
+  const { makeClient } = clients();
+  const handle = createHandler({ makeClient, env: (n) => ENV[n] || '', fetchImpl: fetchStub({}) });
+  const res = await handle(request({ action_id: ACTION }));
+  assert.equal(res.status, 503);
+});
+
+test('a read goes through the allowlist, and a write tool cannot be read-called', async () => {
+  const rows = [{ ...CONNECTION_ROW }];
+  const makeClient = (_url, key) => ({
+    auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
+    rpc: async () => ({ data: null, error: null }),
+    from: () => ({
+      select: function () { return this; },
+      eq: function () { return this; },
+      order: function () { return this; },
+      insert: () => ({ select: () => ({ maybeSingle: async () => ({ data: { id: 'stored' }, error: null }) }) }),
+      update: function () { return this; },
+      maybeSingle: async () => ({ data: key === ENV.SUPABASE_SERVICE_ROLE_KEY ? CONNECTION_ROW : rows[0], error: null }),
+      then: (resolve) => resolve({ data: rows, error: null }),
+    }),
+  });
+  const handle = createHandler({
+    makeClient,
+    env: (n) => ENV[n] || '',
+    fetchImpl: fetchStub({ toolResult: { content: [{ type: 'text', text: 'two messages' }], structuredContent: { as_of: '2026-12-04T10:00:00Z' } } }),
+    now: () => new Date('2026-12-05T00:00:00Z'),
+    checkIntegration: () => PASS,
+    checkMfa: async () => PASS,
+  });
+
+  const refused = await handle(request({ mode: 'call', connection: 'Gmail', tool: 'send_email' }));
+  assert.equal(refused.status, 403);
+  assert.match((await refused.json()).error, /changes something outside SILO/);
+
+  const allowed = await handle(request({ mode: 'call', connection: 'Gmail', tool: 'search_messages', arguments: { q: 'invoice' } }));
+  const body = await allowed.json();
+  assert.equal(allowed.status, 200);
+  // The server's own as_of is kept, not the time of the call.
+  assert.equal(body.as_of, '2026-12-04T10:00:00.000Z');
+});
+
+// ---- The pure rules, directly -------------------------------------------
+
+test('checkRecipients allows exactly the queued recipient and its cc list', () => {
+  const recipients = { to: 'a@x.example', cc: ['b@y.example'] };
+  assert.equal(checkRecipients({ to: 'a@x.example', cc: ['b@y.example'] }, recipients).ok, true);
+  assert.equal(checkRecipients({ to: 'a@x.example' }, recipients).ok, true, 'dropping a cc is allowed');
+  assert.equal(checkRecipients({ to: 'c@z.example' }, recipients).ok, false);
+  assert.equal(checkRecipients({ subject: 'hi' }, recipients).ok, false, 'addressed to nobody');
+  assert.equal(checkRecipients({ to: 'A@X.example' }, recipients).ok, true, 'case does not smuggle an address');
+  // An address hidden in a nested structure is still an address.
+  assert.equal(checkRecipients({ headers: { deep: [{ x: 'd@q.example' }] }, to: 'a@x.example' }, recipients).ok, false);
+});
+
+test('placeholders are filled in place and never stored', () => {
+  const args = { attachments: [{ filename: '{{po_pdf_filename}}', content_base64: PDF_BASE64 }] };
+  assert.equal(hasPlaceholder(args), true);
+  const filled = fillPlaceholders(args, { base64: 'QUJD', filename: 'PO-341.pdf' });
+  assert.deepEqual(filled.attachments[0], { filename: 'PO-341.pdf', content_base64: 'QUJD' });
+  assert.equal(args.attachments[0].content_base64, PDF_BASE64, 'the proposal itself is unchanged');
+  assert.equal(hasPlaceholder({ content_base64: 'something else' }), false);
+});
+
+test('an SSE body is read, and only the answer to our own id', () => {
+  const sse = 'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/x"}\n\n'
+    + 'event: message\ndata: {"jsonrpc":"2.0","id":"a-call","result":{"content":[{"type":"text","text":"ok"}]}}\n\n';
+  const message = parseRpcBody(sse, 'text/event-stream', 'a-call');
+  assert.equal(message.result.content[0].text, 'ok');
+  assert.equal(parseRpcBody('{"jsonrpc":"2.0","id":"a-call","result":{}}', 'application/json', 'a-call').id, 'a-call');
+});
+
+test('evidence prefers a structured id over prose, in a fixed order', () => {
+  assert.equal(pickEvidence(resultSummary({ content: [{ type: 'text', text: 'Sent!' }], structuredContent: { id: 'x', message_id: 'm' } })), 'm');
+  assert.equal(pickEvidence(resultSummary({ content: [{ type: 'text', text: 'Sent as 12345' }] })), 'Sent as 12345');
+  assert.equal(pickEvidence(resultSummary({ content: [] })), '', 'nothing to look up is empty, never invented');
+});

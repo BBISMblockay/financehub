@@ -789,12 +789,20 @@ test('a tester outside the workflow gets the hint, which offers no tools', () =>
   lacks(p, 'PRODUCT CONCEPTS (in testing');
 });
 test('the handler decides tools from authorization, never from selected guidance', () => {
-  has(SRC, 'const tools = conceptsEnabled ? [...baseTools, ...PRODUCT_CONCEPT_TOOLS] : baseTools;', 'index.ts');
+  has(SRC, 'const conceptTools = conceptsEnabled ? [...baseTools, ...PRODUCT_CONCEPT_TOOLS] : conceptTools;'
+    .replace('conceptTools;', 'baseTools;'), 'index.ts');
+  // The connected-system tools follow the same rule: they are declared when
+  // this workspace HAS an enabled, allowlisted connection (authorization) and
+  // never because of how a question was worded. connectionsSection is built
+  // from the connection rows alone -- see connections-lib.mjs.
+  has(SRC, 'const tools = connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;', 'index.ts');
   // The one other input to the tool list: whether there is a SILO report to run.
   has(SRC, "const baseTools = siloReports.length ? TOOLS : TOOLS.filter((t) => t.name !== 'run_silo_report');", 'index.ts');
   has(SRC, "const conceptsEnabled = activeWorkflow === 'product_concept' || actingOnConcept;", 'index.ts');
-  const toolsLine = SRC.split('\n').find((l) => l.includes('const tools = '));
-  assert(!/guidance/.test(toolsLine), 'the tools line reads the guidance selection');
+  for (const line of SRC.split('\n').filter((l) => /const (tools|conceptTools) = /.test(l))) {
+    assert(!/guidance/.test(line), 'a tool-list line reads the guidance selection');
+    assert(!/question|history/.test(line), 'a tool-list line reads the question');
+  }
   // selectGuidance only receives the flag the authorization check produced,
   // and where the question was asked (text, never a tool).
   has(SRC, 'const guidance = selectGuidance({ history, conceptsEnabled, workflow: activeWorkflow });', 'index.ts');

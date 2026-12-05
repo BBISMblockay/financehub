@@ -382,6 +382,10 @@ function buildSystemParts({
   guidance = [],
   conceptsEnabled = false,
   showConceptHint = false,
+  // The systems this workspace connected itself, built by
+  // connections-lib.mjs. Per-request like the schema slice, so it rides in
+  // the request block and never touches the cached core.
+  connectionsSection = '',
   now = new Date(),
 } = {}) {
   const brandNotes = notes.filter((n) => n.category === 'brand');
@@ -426,7 +430,8 @@ function buildSystemParts({
   return {
     core: CORE_PROMPT,
     request: (schemaSection + (reportsSection ? `\n\n${reportsSection}` : '') + dateBlock + brandBlock + strategyBlock + notesBlock
-      + guidanceBlock + conceptBlock).replace(/^\n+/, ''),
+      + guidanceBlock + conceptBlock
+      + (connectionsSection ? `\n\n${connectionsSection}` : '')).replace(/^\n+/, ''),
   };
 }
 

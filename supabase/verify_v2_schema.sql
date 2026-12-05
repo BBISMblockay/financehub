@@ -12619,3 +12619,67 @@ select 'Affiliate link credit' as check_name,
       then 'BROKEN — a link credit with no rep or no visit to prove it'
     else 'ok'
   end as status;
+
+-- Ask SILO can do things (20261205030000). A person approves an action in the
+-- chat and SILO performs it through a system the workspace connected itself.
+-- The risks this check exists for: the connection's token readable by the
+-- browser (it is the customer's own credential for their mailbox), a write
+-- tool callable without being on the write allowlist, an action marked done
+-- without a confirmation from the connected system, and two attempts of the
+-- same approved action sending the same email twice.
+select 'Ask SILO actions' as check_name,
+  case
+    when to_regclass('public.silo_mcp_connections') is null
+      then 'MISSING — run 20261205030000_ask_silo_actions_and_mcp_connections.sql'
+    when to_regclass('public.silo_action_requests') is null
+      then 'MISSING — run 20261205030000 (silo_action_requests)'
+    when to_regclass('public.silo_action_runs') is null
+      then 'MISSING — run 20261205030000 (silo_action_runs)'
+    when to_regclass('public.silo_mcp_results') is null
+      then 'MISSING — run 20261205030000 (silo_mcp_results)'
+    when has_table_privilege('authenticated', 'public.silo_mcp_connections', 'select')
+      then 'CRITICAL: the browser can read silo_mcp_connections, whose auth_token is the customer''s own credential — read it through silo_mcp_connections_v'
+    when has_table_privilege('anon', 'public.silo_mcp_connections', 'select')
+      then 'CRITICAL: anon can read silo_mcp_connections and its stored tokens'
+    when to_regclass('public.silo_mcp_connections_v') is null
+      then 'MISSING — run 20261205030000 (silo_mcp_connections_v)'
+    when (select count(*) from pg_class c
+           where c.oid = 'public.silo_mcp_connections_v'::regclass
+             and 'security_invoker=true' = any(c.reloptions)) = 0
+      then 'BROKEN — silo_mcp_connections_v is not security_invoker, so one workspace could read another''s connections'
+    when position('auth_token' in pg_get_viewdef('public.silo_mcp_connections_v'::regclass)) > 0
+      then 'CRITICAL: silo_mcp_connections_v exposes auth_token'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.silo_mcp_connections'::regclass
+             and position('write_allowlist <@ tool_allowlist' in pg_get_constraintdef(oid)) > 0) = 0
+      then 'BROKEN — a tool could be marked as changing something without being allowed at all, so the write check has nothing to stand on'
+    when (select count(*) from pg_constraint
+           where conrelid = 'public.silo_mcp_connections'::regclass
+             and position('https://' in pg_get_constraintdef(oid)) > 0) = 0
+      then 'BROKEN — a connection may point at a plain http server, which would send the workspace''s token in clear'
+    when has_function_privilege('authenticated',
+            'public.silo_action_po_email_claim(uuid,uuid,uuid,text)', 'execute')
+      then 'CRITICAL: the browser can claim a purchase-order email directly, bypassing the approval the runner checks'
+    when has_function_privilege('authenticated',
+            'public.silo_action_po_email_mark_sent(uuid,uuid,uuid,text,text)', 'execute')
+      then 'CRITICAL: the browser can mark a purchase-order email sent without anything having been sent'
+    when has_function_privilege('authenticated',
+            'public.silo_action_run_settle(uuid,text,text,text,jsonb,timestamptz)', 'execute')
+      then 'CRITICAL: the browser can settle an attempt as ok, which is what marks an outside send done'
+    when not has_function_privilege('authenticated', 'public.silo_action_approve(uuid,jsonb)', 'execute')
+      then 'BROKEN — nobody can approve an action; every card in the chat would refuse'
+    when to_regclass('public.silo_action_requests_one_open_per_target') is null
+      then 'BROKEN — the one-open-action-per-target index is gone, so suggestions can pile up on one record'
+    when to_regclass('public.silo_action_runs_key_unique') is null
+      then 'CRITICAL: two attempts of one approved action can carry the same idempotency key, so an email could go out twice'
+    when position('finished_at' in pg_get_functiondef(
+            'public.silo_action_run_settle(uuid,text,text,text,jsonb,timestamptz)'::regprocedure)) = 0
+      then 'BROKEN — settling an attempt does not record when it finished'
+    when exists (select 1 from public.silo_action_requests
+                  where status = 'done' and approved_by is null)
+      then 'BROKEN — an action was performed that nobody approved'
+    when exists (select 1 from public.silo_action_runs
+                  where outcome = 'ok' and evidence is null)
+      then 'BROKEN — an attempt settled ok with nothing from the connected system to show it acted'
+    else 'ok'
+  end as status;
