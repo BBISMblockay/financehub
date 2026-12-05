@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { CALLBACK_URL } from './mcp-oauth-lib.mjs';
-import { handleCallback } from './handler.mjs';
+import { handleCallback, sameEndpoint } from './handler.mjs';
 
 const APP = 'https://app.example';
 const STATE = {
@@ -104,7 +104,10 @@ const DUPLICATE = {
 const BY_HAND = {
   id: 'conn-by-hand',
   label: 'Orders inbox',
-  server_url: 'https://mcp.example.com/sse',
+  // The SAME address the catalog carries, which is Blake's real case: the
+  // hand-made Resend row and the catalog row both read
+  // https://mcp.resend.com/mcp.
+  server_url: 'https://mcp.example.com/mcp',
   is_actions_only: false,
 };
 
@@ -241,6 +244,40 @@ test('a name that matches a DIFFERENT vendor is refused, not repointed', async (
   const res = await run(admin);
   assert.match(res.headers.get('location'), /mcp_error=already_connected/);
   assert.equal(admin.writes.filter((w) => w.table === 'silo_mcp_connections' && w.op === 'update').length, 0);
+});
+
+test('a name that matches a different ACCOUNT on the same host is refused too', async () => {
+  // Review cycle 1's P1. One vendor can host an endpoint per account, so a
+  // shared host says nothing about which account is behind it: adopting
+  // across two would move already-enabled calls to the other account with
+  // nobody choosing it. The host-only guard this replaces allowed exactly
+  // that.
+  const admin = fakeAdmin({
+    state: { ...STATE, is_shared: false, server_url: 'https://mcp.example.com/account-b/mcp' },
+    insertError: DUPLICATE,
+    existing: [{ ...BY_HAND, server_url: 'https://mcp.example.com/account-a/mcp' }],
+  });
+  const res = await run(admin);
+  assert.match(res.headers.get('location'), /mcp_error=already_connected/);
+  assert.equal(admin.writes.filter((w) => w.table === 'silo_mcp_connections' && w.op === 'update').length, 0);
+});
+
+test('only what a URL cannot mean anything by is forgiven', () => {
+  // The host's case and a trailing slash carry no meaning. A query or a
+  // fragment can carry a tenant and a path can be the account, so neither is
+  // forgiven -- and no equivalence between paths is built in, because reading
+  // /sse and /mcp as one server is a guess about a vendor's routing, and
+  // guessing wrong here moves a credential.
+  assert.equal(sameEndpoint('https://MCP.Example.com/mcp/', 'https://mcp.example.com/mcp'), true);
+  assert.equal(sameEndpoint('https://mcp.example.com/mcp', 'https://mcp.example.com/mcp'), true);
+  assert.equal(sameEndpoint('https://mcp.example.com/sse', 'https://mcp.example.com/mcp'), false);
+  assert.equal(sameEndpoint('https://mcp.example.com/mcp?tenant=a', 'https://mcp.example.com/mcp?tenant=b'), false);
+  assert.equal(sameEndpoint('https://mcp.example.com/mcp#a', 'https://mcp.example.com/mcp#b'), false);
+  assert.equal(sameEndpoint('https://mcp.example.com/a/mcp', 'https://mcp.example.com/b/mcp'), false);
+  assert.equal(sameEndpoint('http://mcp.example.com/mcp', 'http://mcp.example.com/mcp'), false,
+    'a scheme assertSafeUrl would never have allowed matches nothing');
+  assert.equal(sameEndpoint(null, 'https://mcp.example.com/mcp'), false);
+  assert.equal(sameEndpoint('not a url', 'https://mcp.example.com/mcp'), false);
 });
 
 test('an actions-only connection cannot be relaxed by adopting it', async () => {

@@ -255,6 +255,45 @@ test('a vendor answering 500 keeps the advertised rung', async () => {
   assert.equal(client.route, 'cimd');
 });
 
+test('a vendor that is rate limiting is having a bad minute, not refusing', async () => {
+  // Review cycle 1's P2. A 429 says the vendor would not answer, not that it
+  // rejected the document -- and refreshWasRefused already counts one as a bad
+  // minute. Downgrading on it would register a client nobody needed and pin
+  // the connection to the deprecated rung for its whole life.
+  for (const status of [408, 425, 429]) {
+    const fetchImpl = fakeFetch({
+      'https://auth.example.com/authorize': () => ({ ok: false, status, text: async () => 'slow down' }),
+      'https://auth.example.com/register': () => ({
+        ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'should-not-happen' }),
+      }),
+    });
+    const client = await resolveClient({
+      fetchImpl,
+      metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+      label: 'Example',
+    });
+    assert.equal(client.route, 'cimd', `${status} must not step down`);
+    assert.equal(client.clientId, CLIENT_DOCUMENT_URL);
+  }
+});
+
+test('a 400, a 401 and a 403 ARE verdicts, and do step down', async () => {
+  for (const status of [400, 401, 403]) {
+    const fetchImpl = fakeFetch({
+      'https://auth.example.com/authorize': () => ({ ok: false, status, text: async () => 'no' }),
+      'https://auth.example.com/register': () => ({
+        ok: true, status: 201, text: async () => JSON.stringify({ client_id: 'registered-instead' }),
+      }),
+    });
+    const client = await resolveClient({
+      fetchImpl,
+      metadata: { ...META, supportsCimd: true, registrationEndpoint: 'https://auth.example.com/register' },
+      label: 'Example',
+    });
+    assert.equal(client.route, 'dcr', `${status} is the vendor judging what SILO sent`);
+  }
+});
+
 test('a vendor answering 200 to the probe keeps the advertised rung', async () => {
   const fetchImpl = authorizeAnswering(200, '<html>sign in</html>');
   const client = await resolveClient({ fetchImpl, metadata: { ...META, supportsCimd: true }, label: 'Example' });

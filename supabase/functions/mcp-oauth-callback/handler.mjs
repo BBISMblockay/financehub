@@ -50,11 +50,16 @@ export function redirectTo(appUrl, params, page) {
  *
  *  TWO GUARDS.
  *
- *  The row must point at the same host. A label is a person's own word and
- *  two different servers can wear it; repointing a connection at another
- *  vendor's address because the names matched would move a credential that
- *  somebody's calls already run through. Different host, and the plain
- *  refusal stands.
+ *  The row must point at the same ADDRESS, path included. Review cycle 1
+ *  found the host-only version of this guard too loose: one vendor can host
+ *  an endpoint per account, so a hand-added
+ *  `https://mcp.example.com/account-a/mcp` and a catalog sign-in at
+ *  `https://mcp.example.com/account-b/mcp` share a host, and adopting across
+ *  them would have moved already-enabled calls to the other account with
+ *  nobody choosing it. A label is a person's own word, so the names matching
+ *  is no evidence at all. Any other address, and the plain refusal stands --
+ *  which is simply what happened before adoption existed, so nothing a person
+ *  has today gets worse.
  *
  *  And actions-only never relaxes. A connection is actions-only because SILO
  *  holds that vendor's data natively, and adopting must not be a way for a
@@ -77,7 +82,7 @@ export async function adoptByLabel({ admin, state, row }) {
   if (error || !Array.isArray(data)) return null;
   const existing = data.find((r) => String(r.label || '').trim().toLowerCase() === wanted);
   if (!existing) return null;
-  if (!sameHost(existing.server_url, row.server_url)) return null;
+  if (!sameEndpoint(existing.server_url, row.server_url)) return null;
   const { error: updateError } = await admin
     .from('silo_mcp_connections')
     .update({ ...row, is_actions_only: existing.is_actions_only === true || row.is_actions_only === true })
@@ -87,12 +92,30 @@ export async function adoptByLabel({ admin, state, row }) {
   return existing.id;
 }
 
-/** Whether two addresses are the same vendor. Host only: a hand-made row may
- *  carry /sse where the catalog carries /mcp, or a trailing slash, and that
- *  is the same server. A different host is a different vendor, always. */
-export function sameHost(a, b) {
+/** Whether two addresses are the same endpoint.
+ *
+ *  Host AND path, because a vendor may host one endpoint per account and a
+ *  shared host says nothing about which account is behind it. The only
+ *  difference forgiven is one a URL cannot carry meaning in: the host's case,
+ *  and a trailing slash. A query or a fragment is NOT forgiven -- some servers
+ *  carry a tenant there -- and a scheme that is not https never matches,
+ *  because `assertSafeUrl` would not have let one through in the first place.
+ *
+ *  No equivalence between paths is built in. Reading /sse and /mcp as the same
+ *  server is a guess about a vendor's routing, and guessing wrong here moves a
+ *  credential; a person whose hand-made row used the other path gets the plain
+ *  refusal and can sign in under a new name. */
+export function sameEndpoint(a, b) {
+  const canonical = (raw) => {
+    const url = new URL(String(raw));
+    if (url.protocol !== 'https:') throw new Error('not https');
+    const path = url.pathname.endsWith('/') && url.pathname !== '/'
+      ? url.pathname.slice(0, -1)
+      : url.pathname;
+    return `${url.host.toLowerCase()}${path}${url.search}${url.hash}`;
+  };
   try {
-    return new URL(String(a)).host.toLowerCase() === new URL(String(b)).host.toLowerCase();
+    return canonical(a) === canonical(b);
   } catch {
     return false;
   }

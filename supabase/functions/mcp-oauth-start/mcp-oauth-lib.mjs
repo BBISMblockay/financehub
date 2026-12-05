@@ -241,7 +241,19 @@ export async function resolveClient({ fetchImpl, metadata, ownClientId, ownClien
  *  because downgrading on a bad minute would register a client nobody needed
  *  and pin the connection to the deprecated rung for the life of that
  *  connection, while staying costs one failed sign-in the person can retry.
+ *
+ *  AND NOT EVERY 4xx IS A VERDICT. Review cycle 1 caught the first version of
+ *  this reading a 429 as a refusal: rate limiting says the vendor would not
+ *  answer, not that it rejected the document, and `refreshWasRefused` already
+ *  counts a 429 as a bad minute. 408, 425 and 429 join it -- a timeout, a
+ *  replay to retry, and too many requests are all the vendor asking to be
+ *  asked again.
  */
+/** 4xx answers that are the vendor declining to answer rather than judging
+ *  what SILO sent: a request timeout, "retry with the same body", and rate
+ *  limiting. Kept beside the refresh's own transient list on purpose. */
+const REASKABLE_STATUSES = new Set([408, 425, 429]);
+
 export async function clientDocumentAccepted({ fetchImpl, metadata, scope, timeoutMs = 10000 }) {
   let probe;
   try {
@@ -265,6 +277,7 @@ export async function clientDocumentAccepted({ fetchImpl, metadata, scope, timeo
       headers: { accept: 'application/json, text/html' },
       signal: controller.signal,
     });
+    if (REASKABLE_STATUSES.has(res.status)) return true;
     return !(res.status >= 400 && res.status < 500);
   } catch {
     return true;
