@@ -71,12 +71,13 @@ const CLAIM = {
 // A fake Supabase client pair. The caller's reads come from `callerRows`; the
 // service role's from `adminRows`. Every rpc is recorded, which is how the
 // tests assert what was and was not written.
-function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = CLAIM, rpc = {}, approveError = null, runStart = { run_id: RUN, acquired: true, outcome: 'running' } } = {}) {
+function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = CLAIM, rpc = {}, approveError = null, runStart = { run_id: RUN, acquired: true, outcome: 'running' }, actionsEnabled = true, gateError = null } = {}) {
   const calls = [];
   const make = (isAdmin) => ({
     auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
     rpc: async (name, args) => {
       calls.push({ client: isAdmin ? 'admin' : 'caller', name, args });
+      if (name === 'silo_actions_enabled') return { data: actionsEnabled, error: gateError };
       if (name === 'silo_action_approve') return { data: { status: 'approved' }, error: approveError };
       if (name === 'silo_action_po_email_claim') return rpc.claim ? rpc.claim(args) : { data: claim, error: null };
       if (name === 'silo_action_run_start') return { data: runStart, error: null };
@@ -286,7 +287,7 @@ test('a read goes through the allowlist, and a write tool cannot be read-called'
   const rows = [{ ...CONNECTION_ROW }];
   const makeClient = (_url, key) => ({
     auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
-    rpc: async () => ({ data: null, error: null }),
+    rpc: async (name) => ({ data: name === 'silo_actions_enabled' ? true : null, error: null }),
     from: () => ({
       select: function () { return this; },
       eq: function () { return this; },
@@ -467,4 +468,35 @@ test('two people pressing Send once: only the attempt-holder calls the mailbox',
   const second = await (await done.handle(request({ action_id: ACTION }))).json();
   assert.equal(second.outcome, 'ok');
   assert.match(second.message, /did not send it again/);
+});
+
+// The pilot gate. Ask SILO acting outside SILO is off for every workspace
+// until that workspace's own row switches it on, and the gate is the server's,
+// not the page's: a workspace that is off is refused whichever mode it sends,
+// before the request body is even read.
+test('a workspace that is not switched on is refused, whatever it asks for', async () => {
+  for (const body of [
+    { action_id: ACTION },
+    { mode: 'probe', connection_id: CONNECTION },
+    { mode: 'call', connection_id: CONNECTION, tool: 'search_messages', arguments: {} },
+  ]) {
+    const { handle, calls } = handler({ clients: { actionsEnabled: false } });
+    const res = await handle(request(body));
+    const out = await res.json();
+    assert.equal(res.status, 403, `${body.mode || 'send'} must be refused`);
+    assert.equal(out.code, 'actions_disabled');
+    assert.ok(!calls.some((c) => c.client === 'admin'),
+      'nothing may touch the service role in a workspace that is off');
+    assert.ok(!calls.some((c) => c.name === 'silo_action_approve'),
+      'and nothing may be approved either');
+  }
+});
+
+test('a gate SILO cannot read is a refusal, not a yes', async () => {
+  for (const clientOpts of [{ actionsEnabled: null }, { gateError: { message: 'boom' } }]) {
+    const { handle, calls } = handler({ clients: clientOpts });
+    const res = await handle(request({ action_id: ACTION }));
+    assert.ok(res.status === 403 || res.status === 503, 'an unreadable gate fails closed');
+    assert.ok(!calls.some((c) => c.client === 'admin'), 'and nothing is attempted');
+  }
 });

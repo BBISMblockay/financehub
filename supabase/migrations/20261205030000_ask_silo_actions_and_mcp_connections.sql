@@ -50,6 +50,38 @@
 -- Nothing here is company-specific. Defaults are product behaviour; a
 -- workspace's own connections and limits are its rows.
 
+-- -- 0. Is this workspace in the pilot? --------------------------------------
+--
+-- Acting outside SILO is OFF everywhere until a workspace is deliberately
+-- switched on, and the switch is the workspace's own DATA, not a branch in
+-- code: entities.meta.ask_silo_actions, exactly like meta.nav_profile and
+-- meta.beta_integrations. Unset, absent or anything but an on-value means
+-- off, so a new workspace, and every workspace that exists today, is off.
+--
+-- Every path that sets up a connection, probes one, or runs an action asks
+-- this function FIRST -- the browser hiding a button is not a gate, and a
+-- workspace that calls the endpoint directly is refused here, in the
+-- database, under the caller's own session.
+create or replace function public.silo_actions_enabled(p_company uuid default null)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((
+    select lower(btrim(coalesce(e.meta->>'ask_silo_actions', ''))) in ('on', 'true', 'enabled')
+      from public.entities e
+     where e.id = coalesce(p_company, public.active_company_id())
+  ), false)
+$$;
+
+comment on function public.silo_actions_enabled(uuid) is
+  'Is Ask SILO allowed to act outside SILO for this workspace? Reads entities.meta.ask_silo_actions (''on''/''true''/''enabled''); anything else, including unset, is FALSE. Off everywhere until a workspace is switched on by data -- never a company named in code. Asked by connection setup, by approval, and by the runner before any outside call. 20261205030000.';
+
+revoke all on function public.silo_actions_enabled(uuid) from public, anon, silo_revoked;
+grant execute on function public.silo_actions_enabled(uuid) to authenticated, service_role;
+
 -- -- 1. Connected MCP servers -------------------------------------------------
 
 create table if not exists public.silo_mcp_connections (
@@ -240,6 +272,12 @@ begin
   if v_company is null then
     raise exception 'no_active_company: pick a workspace first' using errcode = 'check_violation';
   end if;
+  -- The pilot gate, before anything is written. A workspace that is not
+  -- switched on cannot connect a server even by calling this RPC directly.
+  if not public.silo_actions_enabled(v_company) then
+    raise exception 'actions_disabled: Ask SILO actions are not enabled for this workspace'
+      using errcode = 'insufficient_privilege';
+  end if;
   -- A shared connection is the workspace's, so only an admin may make one.
   -- Connecting your own account is not an admin act: it is the normal case.
   if v_shared and not public.is_admin_user() then
@@ -319,6 +357,10 @@ declare
 begin
   if v_company is null then
     raise exception 'no_active_company: pick a workspace first' using errcode = 'check_violation';
+  end if;
+  if not public.silo_actions_enabled(v_company) then
+    raise exception 'actions_disabled: Ask SILO actions are not enabled for this workspace'
+      using errcode = 'insufficient_privilege';
   end if;
   -- Your own, always. A shared one, if you are an admin. Somebody else's,
   -- never: removing it would take their account out from under them, and an
@@ -435,6 +477,7 @@ create policy silo_action_requests_insert on public.silo_action_requests
   for insert to authenticated
   with check (
     company_entity_id = public.active_company_id()
+    and public.silo_actions_enabled(company_entity_id)
     and requested_by = auth.uid()
     and status = 'proposed'
     and approved_by is null
@@ -575,6 +618,12 @@ begin
   if v_company is null or v_user is null then
     raise exception 'no_active_company: sign in and pick a workspace first' using errcode = 'check_violation';
   end if;
+  -- Approval is the moment something would happen outside SILO, so the pilot
+  -- gate is checked here too and not only where the card was proposed.
+  if not public.silo_actions_enabled(v_company) then
+    raise exception 'actions_disabled: Ask SILO actions are not enabled for this workspace'
+      using errcode = 'insufficient_privilege';
+  end if;
 
   select * into v_row
     from public.silo_action_requests
@@ -689,6 +738,14 @@ begin
   end if;
   if length(v_key) > 100 then
     raise exception 'invalid_idempotency_key: keep it under 100 characters' using errcode = 'check_violation';
+  end if;
+
+  -- The pilot gate again, at the last door before an outside call: the
+  -- runner checks it under the caller's own session, and this check holds
+  -- even if something reached here with the service role.
+  if not public.silo_actions_enabled(p_company) then
+    raise exception 'actions_disabled: Ask SILO actions are not enabled for this workspace'
+      using errcode = 'insufficient_privilege';
   end if;
 
   -- The caller says who it is acting for; this function decides whether that

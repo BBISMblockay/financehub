@@ -102,6 +102,9 @@ function makeDatabase(serverUrl) {
   const rpc = async (name, args) => {
     state.calls.push(name);
     switch (name) {
+      // The test workspace is switched on, exactly as a pilot workspace is.
+      case 'silo_actions_enabled':
+        return { data: true, error: null };
       case 'silo_action_approve':
         return { data: { id: ACTION, status: 'approved' }, error: null };
       case 'silo_action_po_email_claim': {

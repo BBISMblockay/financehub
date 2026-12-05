@@ -23,6 +23,8 @@
 //      edit, re-token or remove the other's
 //   K  a shared connection is an admin's deliberate act, scoped to its own
 //      workspace
+//   L  a workspace nobody switched on cannot connect a server, propose a
+//      card or approve one, even calling the RPCs directly
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   ASK_SILO_ACTIONS_MUTATION=nogrant     the column grant is dropped (the real defect)
@@ -34,6 +36,7 @@
 //   ASK_SILO_ACTIONS_MUTATION=sharedrun   two callers share one attempt row and both send
 //   ASK_SILO_ACTIONS_MUTATION=noexpiry    a stale offer is never closed, so the PO stays blocked
 //   ASK_SILO_ACTIONS_MUTATION=everyonesmailbox  one person's connected account is visible to the whole workspace
+//   ASK_SILO_ACTIONS_MUTATION=nogate      the pilot flag defaults ON, so an ordinary workspace could act
 //
 // Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
 import assert from 'node:assert/strict';
@@ -42,7 +45,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
-const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox'];
+const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -51,6 +54,8 @@ const B = '22222222-2222-2222-2222-222222222222';
 const UA = 'aaaaaaaa-0000-4000-8000-000000000001';   // member of A
 const UB = 'aaaaaaaa-0000-4000-8000-000000000002';   // member of B
 const UC = 'aaaaaaaa-0000-4000-8000-000000000003';   // a SECOND member of A
+const C = '33333333-3333-3333-3333-333333333333';   // a workspace nobody switched on
+const UD = 'aaaaaaaa-0000-4000-8000-000000000004';   // member of C
 const PO = 'cccccccc-0000-4000-8000-000000000001';
 
 const asSuper = () => db.exec('reset role;');
@@ -83,7 +88,7 @@ create function extensions.gen_random_bytes(n integer) returns bytea language sq
 create function extensions.digest(data text, kind text) returns bytea language sql as
   $$ select decode(md5(data), 'hex') $$;
 create table auth.users (id uuid primary key);
-insert into auth.users (id) values ('${UA}'), ('${UB}'), ('${UC}');
+insert into auth.users (id) values ('${UA}'), ('${UB}'), ('${UC}'), ('${UD}');
 create function auth.uid() returns uuid language sql stable as
   $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
 create function public.active_company_id() returns uuid language sql stable as
@@ -92,10 +97,16 @@ create function public.is_admin_user() returns boolean language sql stable as $$
 create function public.attach_stamp_company_entity_id_triggers() returns void language plpgsql as $$ begin return; end $$;
 create function public.refresh_chat_schema_catalog() returns void language plpgsql as $$ begin return; end $$;
 
-create table public.entities (id uuid primary key);
-insert into public.entities (id) values ('${A}'), ('${B}');
+-- The pilot flag lives in the workspace's own row (entities.meta), so a
+-- workspace that nobody switched on -- C here, and every workspace in
+-- production today -- is off.
+create table public.entities (id uuid primary key, meta jsonb);
+insert into public.entities (id, meta) values
+  ('${A}', '{"ask_silo_actions":"on"}'::jsonb),
+  ('${B}', '{"ask_silo_actions":"on"}'::jsonb),
+  ('${C}', '{}'::jsonb);
 create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true);
-insert into public.profiles values ('${UA}', '${A}', true), ('${UB}', '${B}', true), ('${UC}', '${A}', true);
+insert into public.profiles values ('${UA}', '${A}', true), ('${UB}', '${B}', true), ('${UC}', '${A}', true), ('${UD}', '${C}', true);
 
 -- The purchasing side the twins act on, with the live columns they read.
 create table public.po_headers (id uuid primary key, company_entity_id uuid not null, po_name text, status text);
@@ -151,6 +162,9 @@ switch (MUT) {
     mutate(`
    and (c.owner_user_id is null or c.owner_user_id = auth.uid());`, ';');
     break;
+  // The pilot gate, defaulted the wrong way: an unset flag reads as ON, and
+  // every workspace in production could act.
+  case 'nogate': mutate("in ('on', 'true', 'enabled')", "in ('on', 'true', 'enabled', '')"); break;
   case 'noevidence': mutate("  if v_evidence = '' then\n    raise exception 'evidence_required", "  if false then\n    raise exception 'evidence_required"); break;
 }
 
@@ -388,6 +402,52 @@ await test('K: a shared connection is an admin\u2019s deliberate act, and everyo
   await as(UB, B);
   const otherCompany = await rows('select id from public.silo_mcp_connections_v where id = $1', [shared.id]);
   assert.equal(otherCompany.length, 0, 'shared means this workspace, not every workspace');
+});
+
+await test('L: a workspace nobody switched on cannot act, however it asks', async () => {
+  // C is an ordinary workspace: no flag, so the gate says no. This is the
+  // pilot boundary, and it is the database that holds it -- not the page.
+  await as(UD, C);
+  const gate = await one('select public.silo_actions_enabled() as on');
+  assert.equal(gate.on, false, 'an unset flag is off');
+
+  const save = await fails(`select public.silo_mcp_connection_save(null, 'Mine', 'https://mcp.example.com/mail',
+    array['send_message'], array[]::text[], 'tok', true)`);
+  assert.ok(save && /actions_disabled/.test(save), 'setup is refused in a workspace that is off');
+
+  const propose = await fails(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, detail, target_id, requested_by, status, expires_at)
+    values ($1, 'send_po_email', 'Send PO', '{}'::jsonb, $2, $3, 'proposed', now() + interval '1 hour')`,
+  [C, PO, UD]);
+  assert.ok(propose && /row-level security|violates/i.test(propose),
+    'a card cannot even be proposed in a workspace that is off');
+
+  // An already-open card in a workspace that is then switched off cannot be
+  // approved: approval is the moment something would leave SILO.
+  await asService();
+  const open = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, detail, target_id, requested_by, status, expires_at)
+    values ($1, 'send_po_email', 'Send PO', '{}'::jsonb, $2, $3, 'proposed', now() + interval '1 hour')
+    returning id`, [C, PO, UD]);
+  await as(UD, C);
+  const approve = await fails('select public.silo_action_approve($1)', [open.id]);
+  assert.ok(approve && /actions_disabled/.test(approve), 'approval is refused too');
+
+  // And the service-role execution path refuses it at the last door.
+  await asService();
+  const claim = await fails(`select public.silo_action_po_email_claim($1, $2, $3, 'key-c')`, [UD, C, PO]);
+  assert.ok(claim && /actions_disabled/.test(claim), 'the claim the runner takes is refused as well');
+
+  // Switching the workspace on is a one-line update of its own row -- data,
+  // not code, and no company named anywhere.
+  await asSuper();
+  await db.query(`update public.entities set meta = coalesce(meta, '{}'::jsonb)
+    || jsonb_build_object('ask_silo_actions', 'on') where id = $1`, [C]);
+  await as(UD, C);
+  const now = await one('select public.silo_actions_enabled() as on');
+  assert.equal(now.on, true, 'and then the same workspace is in the pilot');
+  await asSuper();
+  await db.query(`update public.entities set meta = meta - 'ask_silo_actions' where id = $1`, [C]);
 });
 
 await db.close();

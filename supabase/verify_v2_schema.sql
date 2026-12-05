@@ -12848,6 +12848,19 @@ select 'Ask SILO actions' as check_name,
     when has_function_privilege('authenticated',
             'public.silo_action_run_settle(uuid,text,text,text,jsonb,timestamptz)', 'execute')
       then 'CRITICAL: the browser can settle an attempt as ok, which is what marks an outside send done'
+    when to_regprocedure('public.silo_actions_enabled(uuid)') is null
+      then 'CRITICAL: the pilot gate is gone, so acting outside SILO is no longer switched off by default'
+    when (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public'
+             and p.proname in ('silo_mcp_connection_save', 'silo_mcp_connection_remove',
+                               'silo_action_approve', 'silo_action_po_email_claim')
+             and position('silo_actions_enabled' in pg_get_functiondef(p.oid)) > 0) < 4
+      then 'CRITICAL: a setup, approval or execution path no longer asks whether this workspace is switched on'
+    when (select count(*) from pg_policy
+           where polrelid = 'public.silo_action_requests'::regclass
+             and polname = 'silo_action_requests_insert'
+             and position('silo_actions_enabled' in coalesce(pg_get_expr(polwithcheck, polrelid), '')) > 0) = 0
+      then 'CRITICAL: a card can be proposed in a workspace that is not in the pilot'
     when not has_function_privilege('authenticated', 'public.silo_action_approve(uuid,jsonb)', 'execute')
       then 'BROKEN — nobody can approve an action; every card in the chat would refuse'
     when to_regclass('public.silo_action_requests_one_open_per_target') is null

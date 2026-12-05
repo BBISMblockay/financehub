@@ -152,10 +152,13 @@ function makeClient({
   // SILO reports (silo_chat_saved_reports, source = 'system'). None by default,
   // so every older test sees exactly the request it always did.
   siloReports = [],
+  // Connected MCP servers this workspace holds. None by default.
+  connections = [],
   // Queued chat_run_readonly_query results, consumed in call order. A plain
   // array is reused for every call; an array of arrays is a script.
   rpcResults = null,
   rpcError = null,
+  siloActionsEnabled = true,
   // Insert errors that clear after the first attempt, so the "column is not
   // there yet" retry can be exercised.
   insertErrorOnce = null,
@@ -179,6 +182,7 @@ function makeClient({
       return { data: null, error: auditError };
     }
     if (b._table === 'silo_chat_schema_catalog') return { data: catalog, error: null };
+    if (b._table === 'silo_mcp_connections_v') return { data: connections, error: null };
     if (b._table === 'silo_chat_saved_reports') {
       state.reportReads.push({ eq: b._eq, is: b._is });
       return { data: siloReports, error: null };
@@ -242,6 +246,10 @@ function makeClient({
     auth: { getUser: async () => { globalThis.__silo_test_onRequestStart?.(); return { data: { user: currentUser }, error: null }; } },
     from: (table) => builder(table),
     rpc: async (name, args) => {
+      // The pilot gate is a different question from a report query: a test
+      // that scripts a failing query is not scripting a failing gate, and the
+      // gate must not consume a queued result or shift a call index.
+      if (name === 'silo_actions_enabled') return { data: siloActionsEnabled, error: null };
       state.rpcCalls.push({ name, args });
       // A function lets one test script a failure THEN a success, which is the
       // whole shape of a correction: the retry has to be able to work.
@@ -2728,6 +2736,38 @@ await test('a paused turn that also calls a client tool runs the tool as usual',
   eq(json.answer, 'Sales were $10.', 'answer');
 });
 
+
+// The pilot gate, from the chat side: a workspace that is not switched on is
+// never told it has tools that reach outside SILO, and its connections are not
+// even read. The gate itself is enforced in the database and in
+// silo-action-run; this is what stops a card being offered at all.
+const PILOT_CONNECTION = [{
+  id: '88888888-8888-4888-8888-888888888888',
+  label: 'Mailbox',
+  server_url: 'https://mcp.example/mcp',
+  tool_allowlist: ['send_email'],
+  write_allowlist: ['send_email'],
+  enabled: true,
+  has_token: true,
+  last_error: null,
+}];
+
+await test('a workspace in the pilot is offered its connected tools', async () => {
+  const model = installModel([say('Done.')]);
+  await ask(BASIC, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  const names = toolNamesOf(model.sent);
+  assert(names.includes('propose_po_email_send'), 'the pilot workspace can propose a send');
+});
+
+await test('a workspace that is not switched on is offered nothing that leaves SILO', async () => {
+  const model = installModel([say('Done.')]);
+  const { client } = await ask(BASIC, { connections: PILOT_CONNECTION, siloActionsEnabled: false });
+  const names = toolNamesOf(model.sent);
+  assert(!names.includes('propose_po_email_send'), 'no outside action may be offered');
+  assert(!systemOf(model.sent).includes('Mailbox'), 'and the connection is not described either');
+  assert(!client.__state.rpcCalls.some((c) => c.name === 'chat_run_readonly_query' && /silo_mcp/.test(c.args?.query || '')),
+    'nothing goes looking for connections');
+});
 
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);

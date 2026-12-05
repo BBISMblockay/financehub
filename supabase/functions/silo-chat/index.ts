@@ -1443,11 +1443,20 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // for the same byte-identical-prompt reason as everything above, and from
     // the VIEW -- the token lives in the table, which the browser and this
     // function never read. silo-action-run is the one place that reads it.
-    const { data: connectionRows } = await callerClient
-      .from('silo_mcp_connections_v')
-      .select('id, label, server_url, tool_allowlist, write_allowlist, enabled, last_error, has_token')
-      .eq('enabled', true)
-      .order('label');
+    // Acting outside SILO is off until a workspace is switched on
+    // (entities.meta.ask_silo_actions, read by silo_actions_enabled). Off, and
+    // this request carries no connections, so no connected tool and no
+    // purchase-order proposal is offered at all. The gate is enforced in the
+    // database and in silo-action-run as well; this is what keeps the model
+    // from being told about a door it cannot open.
+    const { data: actionsEnabled } = await callerClient.rpc('silo_actions_enabled', {});
+    const { data: connectionRows } = actionsEnabled === true
+      ? await callerClient
+        .from('silo_mcp_connections_v')
+        .select('id, label, server_url, tool_allowlist, write_allowlist, enabled, last_error, has_token')
+        .eq('enabled', true)
+        .order('label')
+      : { data: [] };
     // The stored tool list per connection: newest first, one per connection.
     // A connection nobody has checked yet simply has no schemas, which the
     // section says plainly rather than inventing an argument shape.

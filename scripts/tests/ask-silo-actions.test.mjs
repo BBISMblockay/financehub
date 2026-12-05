@@ -132,3 +132,50 @@ await test('a stored result keeps the time the far side gave it, or none at all'
   assert.match(sql, /must not be coalesced to it/,
     'the column comment is where the next person reads that rule');
 });
+
+await test('acting outside SILO is off until a workspace is switched on, in data', () => {
+  // The pilot gate. It is a flag in the workspace's OWN row, exactly like
+  // meta.nav_profile, so switching a workspace on is an update and never a
+  // company named in code.
+  assert.match(sql, /create or replace function public\.silo_actions_enabled\(p_company uuid default null\)/,
+    'the gate function is what every path asks');
+  assert.match(sql, /meta->>'ask_silo_actions'/,
+    'the flag is the workspace’s own data');
+  assert.match(sql, /in \('on', 'true', 'enabled'\)\s*\n?[\s\S]{0,200}?\), false\)/,
+    'anything other than an on-value, including unset, must read as OFF');
+  assert.doesNotMatch(sql, /ask_silo_actions[\s\S]{0,400}?default true/,
+    'the flag must not default on');
+
+  // Setup, approval and the execution claim each refuse a workspace that is
+  // not switched on, so calling the RPC directly is refused too.
+  const gated = (fn) => {
+    const start = sql.indexOf(`create or replace function public.${fn}(`);
+    assert.ok(start > 0, `${fn} is missing`);
+    const body = sql.slice(start, sql.indexOf('\n$$;', start));
+    assert.match(body, /if not public\.silo_actions_enabled\(/,
+      `${fn} must refuse a workspace that is not switched on`);
+    assert.match(body, /actions_disabled/, `${fn} must say why it refused`);
+  };
+  for (const fn of ['silo_mcp_connection_save', 'silo_mcp_connection_remove',
+    'silo_action_approve', 'silo_action_po_email_claim']) gated(fn);
+
+  // And a card cannot even be proposed in a workspace that is off.
+  const insertPolicy = sql.slice(sql.indexOf('create policy silo_action_requests_insert'));
+  assert.match(insertPolicy.slice(0, insertPolicy.indexOf(';')),
+    /public\.silo_actions_enabled\(company_entity_id\)/,
+    'the insert policy must carry the gate');
+
+  // The server is the gate, not the page: the runner asks before it parses
+  // the body, so probe, read and send are all refused together.
+  const runner = read('supabase/functions/silo-action-run/handler.mjs');
+  const gateAt = runner.indexOf("rpc('silo_actions_enabled'");
+  assert.ok(gateAt > 0, 'the runner must ask the gate itself');
+  assert.ok(gateAt < runner.indexOf('await req.json()'),
+    'the gate is asked before the request body is even read, so no mode can slip past it');
+  assert.match(runner, /actionsEnabled !== true[\s\S]{0,200}?actions_disabled/,
+    'anything other than an explicit yes is a refusal');
+  // The chat function offers no connected tool when the workspace is off.
+  const chat = read('supabase/functions/silo-chat/index.ts');
+  assert.match(chat, /rpc\('silo_actions_enabled'[\s\S]{0,400}?silo_mcp_connections_v/,
+    'silo-chat must ask the gate before it reads connections');
+});

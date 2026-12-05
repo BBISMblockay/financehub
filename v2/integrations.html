@@ -3947,6 +3947,17 @@
     // carries has_token and not the token.
     let _mcpRows = [];
     async function loadMcpConnections() {
+      // Off until this workspace is switched on in its own data
+      // (entities.meta.ask_silo_actions). The gate is enforced in the
+      // database and in silo-action-run; hiding the card is only so nobody
+      // is offered a setup that would be refused.
+      const { data: enabled } = await db.rpc('silo_actions_enabled', {});
+      if (enabled !== true) {
+        document.getElementById('mcp-card')?.setAttribute('hidden', '');
+        _mcpRows = [];
+        return;
+      }
+      document.getElementById('mcp-card')?.removeAttribute('hidden');
       const { data, error } = await db
         .from('silo_mcp_connections_v')
         .select('id, label, server_url, has_token, is_shared, is_mine, owner_user_id, tool_allowlist, write_allowlist, enabled, last_ok_at, last_error, last_checked_at')

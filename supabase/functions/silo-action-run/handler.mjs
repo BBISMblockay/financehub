@@ -82,6 +82,21 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       : { ok: false, status: 503, code: 'mfa_check_failed', message: 'Two-step login check is not configured.' };
     if (!mfa.ok) return reply({ error: mfa.message, code: mfa.code }, mfa.status);
 
+    // The pilot gate, before this function does ANY work -- probe, read or
+    // send. It is asked under the caller's own session, so it is the active
+    // workspace's own flag that answers, and a workspace that is not switched
+    // on is refused here even though it reached the endpoint directly. The
+    // database refuses it again inside the setup, approval and claim
+    // functions; this is the door, not the only lock.
+    const { data: actionsEnabled, error: gateError } = await caller.rpc('silo_actions_enabled', {});
+    if (gateError) {
+      console.error('[silo-action-run] gate check failed', { message: String(gateError?.message || gateError) });
+      return reply({ error: 'SILO could not check whether actions are enabled here.', code: 'actions_gate_failed' }, 503);
+    }
+    if (actionsEnabled !== true) {
+      return reply({ error: 'Ask SILO actions are not enabled for this workspace.', code: 'actions_disabled' }, 403);
+    }
+
     let body;
     try { body = await req.json(); } catch { return reply({ error: 'Send the action to run.' }, 400); }
 
