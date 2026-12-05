@@ -297,18 +297,77 @@ export function proofFromText(text) {
 // in the result, or the id SILO is about to store may belong to another record
 // entirely.
 const RECORD_URL_KEYS = ['url', 'html_url', 'htmlUrl', 'web_url', 'webUrl', 'link', 'permalink', 'uri', 'browse_url'];
-const TEXT_DENIES_RECORD = /\b(?:fail(?:ed|ure)?|error|rejected|refused|invalid|unauthori[sz]ed|forbidden|not\s+(?:created|found|permitted)|could\s+not|unable|would\s+have|dry\s*run|simulated)\b/i;
+
+// A DENIAL IS A FIELD, NOT A WORD. This used to search the whole serialised
+// payload for "error", "failed", "invalid" and the like -- which is text a
+// record legitimately contains: a tracker that successfully creates an issue
+// called "Fix login error" and echoes its own title would have been read as a
+// certain failure, the action settled as failed, and a later ask free to
+// create a second one (found in review, PR #1548). So a server now has to SAY
+// so, in a field meant for saying so.
+const FAILED_STATUS = /^(?:fail(?:ed|ure)?|error(?:ed)?|rejected|refused|denied|invalid|cancell?ed|not_created|notcreated)$/i;
+const DENIAL_KEYS = new Set(['iserror', 'error', 'errors', 'errormessage', 'error_message', 'errorcode', 'error_code', 'userErrors'.toLowerCase()]);
+const NEGATED_KEYS = new Set(['success', 'ok', 'created', 'succeeded', 'iscreated', 'is_created']);
+const STATUS_KEYS = new Set(['status', 'state', 'outcome', 'result_status', 'resultstatus']);
+
+function explicitDenial(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 4) return null;
+  if (Array.isArray(node)) {
+    for (const value of node) {
+      const found = explicitDenial(value, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const [key, value] of Object.entries(node)) {
+    const name = key.toLowerCase();
+    if (DENIAL_KEYS.has(name)) {
+      if (value === true) return `${key}: true`;
+      if (typeof value === 'string' && value.trim()) return `${key}: ${value.trim().slice(0, 120)}`;
+      if (Array.isArray(value) && value.length) return `${key} (${value.length})`;
+      if (value && typeof value === 'object' && Object.keys(value).length) {
+        const message = typeof value.message === 'string' ? value.message : null;
+        return message ? `${key}: ${message.slice(0, 120)}` : key;
+      }
+    }
+    if (NEGATED_KEYS.has(name) && value === false) return `${key}: false`;
+    if (STATUS_KEYS.has(name) && typeof value === 'string' && FAILED_STATUS.test(value.trim())) {
+      return `${key}: ${value.trim()}`;
+    }
+  }
+  for (const value of Object.values(node)) {
+    if (value && typeof value === 'object') {
+      const found = explicitDenial(value, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+// In PROSE there are no fields, so the only safe reading is a phrase about the
+// operation not happening -- "could not create", "not created", "validation
+// failed". A bare word is deliberately not here, and this is consulted ONLY
+// when no record carrying SILO's marker was found: a confirmed record beats a
+// turn of phrase anywhere in the answer.
+const TEXT_DENIES_RECORD = new RegExp([
+  String.raw`\b(?:could\s+not|couldn'?t|cannot|can'?t|unable\s+to|failed\s+to|did\s+not|didn'?t|was\s+not|were\s+not)\s+(?:\w+\s+){0,2}(?:creat\w*|add\w*|open\w*|filed?|record\w*|sav\w*|insert\w*)`,
+  String.raw`\bnot\s+created\b`,
+  String.raw`\bnothing\s+was\s+created\b`,
+  String.raw`\bvalidation\s+(?:failed|error)\b`,
+  String.raw`\bdry[\s-]*run\b`,
+  String.raw`\bsimulated\b`,
+].join('|'), 'i');
 const URL_IN_TEXT = /https?:\/\/[^\s<>"')]+/;
 
 export function pickRecordProof({ text, structured } = {}, { marker = null } = {}) {
   const body = String(text || '');
   const blob = structured ? JSON.stringify(structured) : '';
-  const denial = TEXT_DENIES_RECORD.exec(body) || (blob ? TEXT_DENIES_RECORD.exec(blob) : null);
-  if (denial) {
-    // CERTAIN: the server itself said the write did not happen, so this is a
-    // failure and not an unknown. The caller needs the difference -- an
-    // unknown must not be retried, and this may be.
-    return { ok: false, certain: true, reason: `the server's answer says "${denial[0]}", so SILO did not record it as created` };
+  // CERTAIN, and only from a field meant to carry it: the server itself said
+  // the write did not happen. The caller needs that difference, because an
+  // unknown must not be retried and this may be.
+  const stated = explicitDenial(structured);
+  if (stated) {
+    return { ok: false, certain: true, reason: `the server's answer says ${stated}, so SILO did not record it as created` };
   }
   // A marker SILO wrote into the record is the one thing that ties the id in
   // this answer to the write SILO just made. Where there is one, it is
@@ -316,8 +375,19 @@ export function pickRecordProof({ text, structured } = {}, { marker = null } = {
   // mentioning.
   const markerInText = Boolean(marker) && body.includes(marker);
   const markerInBlob = Boolean(marker) && blob.includes(marker);
+  // A phrase about the operation not happening, read ONLY where no record
+  // carrying SILO's marker turns up. A server that says "validation failed"
+  // carries no marker either, which is why this is consulted on both of the
+  // no-record paths rather than once at the top.
+  const proseDenial = () => {
+    const phrase = TEXT_DENIES_RECORD.exec(body) || (blob ? TEXT_DENIES_RECORD.exec(blob) : null);
+    return phrase
+      ? { ok: false, certain: true, reason: `the server's answer says "${phrase[0]}", so SILO did not record it as created` }
+      : null;
+  };
   if (marker && !markerInText && !markerInBlob) {
-    return { ok: false, reason: 'the answer does not carry the reference SILO put into that record, so SILO cannot tell which record it describes' };
+    return proseDenial()
+      || { ok: false, reason: 'the answer does not carry the reference SILO put into that record, so SILO cannot tell which record it describes' };
   }
 
   let id = null;
@@ -406,7 +476,11 @@ export function pickRecordProof({ text, structured } = {}, { marker = null } = {
   }
 
   if (!id && !url) {
-    return { ok: false, reason: 'the server did not say what it created or where to find it' };
+    // No record to point at. NOW a phrase about the operation not happening is
+    // worth reading, because there is nothing it could be describing but the
+    // operation itself.
+    return proseDenial()
+      || { ok: false, reason: 'the server did not say what it created or where to find it' };
   }
   return {
     ok: true,

@@ -688,3 +688,84 @@ test('a create SILO cannot record is not reported as fully recorded, and is not 
   assert.equal(settle.args.p_outcome, 'ok');
   assert.equal(creates(fetchImpl).length, 1, 'exactly one create');
 });
+
+
+// ---- 8. a record's own words are not a verdict --------------------------
+//
+// Review finding, cycle 1 (P1): proof searched the whole serialised payload
+// for "error", "failed", "invalid" and friends -- text a record legitimately
+// contains. A tracker that successfully creates "Fix login error" and echoes
+// its own title would have been read as a CERTAIN failure, the action settled
+// failed, and a later ask free to create a second one.
+
+test('an issue whose own title says "error" is still created', async () => {
+  const fetchImpl = fetchStub({
+    created: {
+      content: [{ type: 'text', text: 'Created issue "Fix login error"' }],
+      structuredContent: {
+        issue: {
+          id: 'ISSUE-7',
+          url: 'https://tracker.example/ISSUE-7',
+          title: 'Fix login error',
+          description: `Invalid tokens are rejected and the request failed\n\nSILO ref ${MARKER}`,
+        },
+      },
+    },
+  });
+  const { handle, calls } = handler({ fetchImpl });
+  const body = await (await handle(request({ action_id: ACTION }))).json();
+
+  assert.equal(body.ok, true, 'the record exists and carries SILO’s marker');
+  assert.equal(body.status, 'done');
+  assert.equal(body.external_url, 'https://tracker.example/ISSUE-7');
+  const settle = calls.find((c) => c.name === 'silo_action_run_settle');
+  assert.equal(settle.args.p_outcome, 'ok', 'not failed -- which would have left a second create possible');
+});
+
+test('a denial has to be a field, and a field is believed', async () => {
+  for (const structured of [
+    { error: 'title too long' },
+    { success: false, issue: { id: 'ISSUE-7', url: 'https://tracker.example/ISSUE-7' } },
+    { status: 'rejected' },
+    { data: { userErrors: [{ message: 'team not found' }] } },
+  ]) {
+    const fetchImpl = fetchStub({
+      created: { content: [{ type: 'text', text: `Something happened (${MARKER})` }], structuredContent: structured },
+    });
+    const { handle, calls } = handler({ fetchImpl });
+    const body = await (await handle(request({ action_id: ACTION }))).json();
+    assert.equal(body.status, 'failed', `${JSON.stringify(structured)} is the server saying no`);
+    assert.equal(body.outcome, 'error');
+    assert.ok(!calls.some((c) => c.name === 'silo_action_record_external'),
+      'a denied write records nothing, even where it names an id');
+  }
+});
+
+test('pickRecordProof: words in a record, fields from a server', () => {
+  const marker = 'SILO-DEADBEEF1234';
+  // The record's own text, which is not a verdict on anything.
+  const created = pickRecordProof({
+    text: 'Created',
+    structured: { issue: { id: 'A-1', url: 'https://x.example/A-1', title: `invalid login error ${marker}` } },
+  }, { marker });
+  assert.equal(created.ok, true);
+  assert.equal(created.externalId, 'A-1');
+
+  // The server's own field, which is.
+  const refused = pickRecordProof({
+    text: `ref ${marker}`,
+    structured: { ok: false, issue: { id: 'A-1', url: 'https://x.example/A-1' } },
+  }, { marker });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.certain, true);
+
+  // Prose with nothing to point at: a phrase about the operation still counts.
+  const prose = pickRecordProof({ text: 'validation failed: title too long' }, { marker });
+  assert.equal(prose.ok, false);
+  assert.equal(prose.certain, true);
+
+  // Prose that merely contains the word, with a marked record: not a denial.
+  const echo = pickRecordProof({ text: `Created ISSUE-7 https://t.example/ISSUE-7 "fix error" (${marker})` }, { marker });
+  assert.equal(echo.ok, true);
+  assert.equal(echo.externalUrl, 'https://t.example/ISSUE-7');
+});

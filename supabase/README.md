@@ -5710,3 +5710,23 @@ existing**, which is a read; what it finds becomes a clickable link to the
 record, and only `http(s)` is ever rendered as one. That state survives a
 reload, because the restored-card path reads the status and the external link
 rather than calling every `done` action "Sent."
+### Review cycle 1 (automation, on PR #1548)
+
+**P1: a record's own words are not a verdict.** `pickRecordProof` searched the
+whole serialised success payload for `error`, `failed`, `invalid` and the like
+before looking for the id, the link or the marker. That is text a record
+legitimately contains: a tracker that successfully creates an issue called "Fix
+login error" and echoes its own title would have been read as a CERTAIN
+failure, the action settled `failed` — and a `failed` action is not an open one,
+so the next ask for that task could create a second issue. Exactly the duplicate
+this PR exists to prevent, arrived at from the opposite direction.
+
+A denial is now a FIELD: `isError`, an `error`/`errors`/`userErrors` value with
+something in it, `success`/`ok`/`created` explicitly `false`, or a
+`status`/`state`/`outcome` that reads as failed. A server has to say so where
+saying so is what the field is for. Prose is still read, but only for a phrase
+about the operation not happening ("could not create", "not created",
+"validation failed", "dry run"), and only where no record carrying SILO's
+marker was found — a confirmed record beats a turn of phrase anywhere in the
+answer. Anything else unreadable stays `unknown`, which is the state that
+cannot become a second create.
