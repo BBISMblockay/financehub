@@ -20269,6 +20269,12 @@ $c$select (select count(*) from v_po_header_summary
 \i migrations/20261205020000_silo_cron_foundations.sql
 \i migrations/20261205021000_silo_cron_jobs.sql
 
+-- 20261205030000: the watchdog records its own run. Without it the one job
+-- that cannot be seen by the monitor is the monitor, and three hours after
+-- 20261205020000 landed it was about to bell every platform admin about its
+-- own silence.
+\i migrations/20261205030000_cron_watchdog_records_itself.sql
+
 -- 20261205031000: Ask SILO can do things. A person approves an action in the
 -- chat and SILO performs it through a system the workspace connected itself
 -- (an MCP server they hold the credential for), then records what came back.

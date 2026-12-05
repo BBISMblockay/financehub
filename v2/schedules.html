@@ -428,7 +428,7 @@
   let postedRecognized = null;
   async function loadPostedRecognition(accountId) {
     let q = sb.from('journal_adjustment_lines')
-      .select('posting_type, amount, journal_adjustments!inner(status, source_context)')
+      .select('posting_type, amount, journal_adjustments!journal_adjustment_lines_adjustment_id_fkey!inner(status, source_context)')
       .eq('qbo_account_id', accountId)
       .eq('journal_adjustments.status', 'posted')
       .like('journal_adjustments.source_context', 'schedules:prepaid:%');
