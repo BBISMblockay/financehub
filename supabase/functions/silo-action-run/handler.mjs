@@ -244,18 +244,28 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
 // the card the runner above then carries out.
 
 // The connections this person may use, with the tool schemas SILO stored the
-// last time each was checked. Same two reads silo-chat makes, for the same
-// reason: the token lives in the table, and the view is what anybody else
-// reads.
+// last time each was checked. Same reads silo-chat makes, for the same reason:
+// the token lives in the table, and the views are what anybody else reads.
 async function readConnections(caller) {
   const { data: rows, error } = await caller
     .from('silo_mcp_connections_v')
-    .select('id,label,tool_allowlist,write_allowlist,enabled,last_error,sender_address')
+    .select('id,label,tool_allowlist,write_allowlist,enabled,last_error')
     .eq('enabled', true)
     .order('label');
   if (error) throw new Refusal('Connections could not be read.', 502);
   const connections = rows || [];
   if (!connections.length) return [];
+
+  // The sending address is a view of its own, not a column on the one above:
+  // more than one change rebuilds that view, and `create or replace view` can
+  // only append, so two files appending to it collide on merge order. Its
+  // boundary is the same (security_invoker, this workspace, this person's
+  // connections). A read that fails leaves the address unknown, which asks the
+  // question rather than guessing an address to send from.
+  const { data: senderRows } = await caller
+    .from('silo_mcp_connection_senders_v')
+    .select('id,sender_address');
+  const senderById = new Map((senderRows || []).map(row => [row.id, row.sender_address || null]));
   const { data: toolRows } = await caller
     .from('silo_mcp_results')
     .select('connection_id,payload,created_at')
@@ -267,7 +277,11 @@ async function readConnections(caller) {
     if (!row?.connection_id || byConnection.has(row.connection_id)) continue;
     byConnection.set(row.connection_id, Array.isArray(row.payload?.tools) ? row.payload.tools : []);
   }
-  return connections.map(row => ({ ...row, tools: byConnection.get(row.id) || [] }));
+  return connections.map(row => ({
+    ...row,
+    sender_address: senderById.get(row.id) || null,
+    tools: byConnection.get(row.id) || [],
+  }));
 }
 
 // WHICH account a send goes through, decided without a model and without a

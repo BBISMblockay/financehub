@@ -494,12 +494,12 @@ await test('M: the address a connection sends from is asked once and kept, by it
   // is an input of the capability: asked in the chat, then kept here. After
   // this the send is built from the server's published schema, with no model.
   await as(UA, A);
-  const before = await one('select sender_address from public.silo_mcp_connections_v where id = $1', [saved.id]);
+  const before = await one('select sender_address from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
   assert.equal(before.sender_address, null, 'nothing is assumed');
 
   const set = await one('select public.silo_mcp_connection_set_sender($1, $2) as changed', [saved.id, 'Orders@Sender.Example']);
   assert.equal(set.changed, true);
-  const after = await one('select sender_address from public.silo_mcp_connections_v where id = $1', [saved.id]);
+  const after = await one('select sender_address from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
   assert.equal(after.sender_address, 'orders@sender.example', 'stored as one address, lower case');
   const again = await one('select public.silo_mcp_connection_set_sender($1, $2) as changed', [saved.id, 'orders@sender.example']);
   assert.equal(again.changed, false, 'setting the same address changes nothing');
@@ -550,20 +550,20 @@ await test('M: a workspace off the pilot cannot set a sending address', async ()
   assert.ok(refused && /actions_disabled/.test(refused), 'the pilot gate is asked here too');
 });
 
-// Another open change (#1540) rebuilds the same view with columns of its own
-// AFTER sender_address. `create or replace view` may only append, so this file
-// re-running against that wider view would be dropping them -- which is why
-// its view block is conditional. This proves the condition: a view that
-// already exposes sender_address is left exactly as it is, columns and all.
-await test('M: re-applying does not narrow a view another migration has widened', async () => {
+// Another open change (#1540) rebuilds silo_mcp_connections_v with columns of
+// its own. `create or replace view` may only APPEND, so two migrations both
+// appending to that one view collide on whichever merges second. This file
+// therefore does not touch it at all: the sending address has a view of its
+// own. That is what this proves -- a view somebody else has widened survives
+// this file re-running, in either order.
+await test('M: this file does not touch the shared connections view', async () => {
+  assert.ok(!senderSql.includes('view public.silo_mcp_connections_v'),
+    'the sending address must not be appended to a view another migration rebuilds');
+
   await asSuper();
   await db.exec(`drop view public.silo_mcp_connections_v;
 create view public.silo_mcp_connections_v with (security_invoker = true) as
-select c.id, c.company_entity_id, c.label, c.server_url, c.auth_kind, c.has_token,
-       c.owner_user_id, c.is_shared,
-       coalesce(c.owner_user_id = auth.uid(), false) as is_mine,
-       c.tool_allowlist, c.write_allowlist, c.enabled, c.last_ok_at, c.last_error,
-       c.last_checked_at, c.created_at, c.updated_at, c.sender_address,
+select c.id, c.company_entity_id, c.label, c.enabled,
        'directory'::text as catalog_slug
   from public.silo_mcp_connections c
  where c.company_entity_id = public.active_company_id()
@@ -573,10 +573,29 @@ grant select on public.silo_mcp_connections_v to authenticated;`);
   await db.exec(senderSql);
 
   const def = await one(`select pg_get_viewdef('public.silo_mcp_connections_v'::regclass) as def`);
-  assert.ok(def.def.includes('catalog_slug'),
-    'the later migration\'s own column must survive this file re-running');
-  assert.ok(def.def.includes('sender_address'), 'and sender_address is still exposed');
-  assert.ok(def.def.includes('active_company_id'), 'and the tenant filter is still there');
+  assert.ok(def.def.includes('catalog_slug'), "another migration's column must survive this file");
+  await as(UA, A);
+  const mine = await one('select sender_address from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(mine.sender_address, 'orders@sender.example', 'and the address is still readable from its own view');
+});
+
+// The sending address is readable only where the big view is: this workspace,
+// and this person's own connections.
+await test('M: the sender view is bounded like the connections view', async () => {
+  await asSuper();
+  const invoker = await one(`select 'security_invoker=true' = any(reloptions) as on
+    from pg_class where oid = 'public.silo_mcp_connection_senders_v'::regclass`);
+  assert.equal(invoker.on, true, 'security_invoker, or one workspace reads another');
+  const def = await one(`select pg_get_viewdef('public.silo_mcp_connection_senders_v'::regclass) as def`);
+  assert.ok(!def.def.includes('auth_token'), 'the credential is not in it');
+
+  await as(UB, B);
+  const theirs = await rows('select id from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(theirs.length, 0, 'another workspace sees nothing of it');
+
+  await as(UC, A);
+  const colleague = await rows('select id from public.silo_mcp_connection_senders_v where id = $1', [saved.id]);
+  assert.equal(colleague.length, 0, "and a colleague's own mailbox is not theirs to read");
 });
 
 await db.close();

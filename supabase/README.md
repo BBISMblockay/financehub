@@ -5139,8 +5139,9 @@ going quiet.
 
 ## 20261205060000 — the address a connected mailbox sends from
 
-One nullable column, `silo_mcp_connections.sender_address`, and one RPC to set
-it: `silo_mcp_connection_set_sender(p_id, p_address)`.
+One nullable column, `silo_mcp_connections.sender_address`, one view to read it
+(`silo_mcp_connection_senders_v`) and one RPC to set it:
+`silo_mcp_connection_set_sender(p_id, p_address)`.
 
 It exists because of what the first real send cost. A mail provider will only
 send from an address it has already verified for that account, and **nothing in
@@ -5152,12 +5153,17 @@ kept on the record that owns it, and after that a send is built from the
 server's published tool schema with no model in the path.
 
 It is not a credential — every delivered message carries it — but it sits on a
-table no browser role may read or write, so it is exposed through
-`silo_mcp_connections_v` (**appended** to the view's column list: `create or
-replace view` can add a column at the end and nothing else, and inserting one
-in the middle renames an existing column and Postgres refuses the file) and it
-needs its own per-column `select` grant, without which every read of that view
-is a permission denied. The RPC is `security definer` for the same reason the
+table no browser role may read or write, so it is read through a view and
+written through the RPC. **The view is its own, not a column on
+`silo_mcp_connections_v`**, and that is deliberate: `create or replace view`
+can only APPEND a column, so two migrations both appending to that one view
+collide on whichever merges second, and a view another change has already
+widened cannot be appended to from here at all. `silo_mcp_connection_senders_v`
+carries the id and the address and nothing else, with the same boundary as the
+big view — `security_invoker`, the active workspace, and only the connections
+the caller may use, because a colleague's mailbox is not theirs to read. The
+column still needs its own per-column `select` grant, without which every read
+of that view is a permission denied. The RPC is `security definer` for the same reason the
 save and remove functions beside it are, and it asks exactly what they ask: the
 pilot gate first, then that the connection is **yours** — nobody, admin
 included, changes which address a colleague's mailbox sends from — with a
@@ -5165,6 +5171,7 @@ shared connection reserved for an admin. It writes one column, reads nothing
 back, and returns whether the stored address changed.
 
 Verified by the `Ask SILO actions` check in `verify_v2_schema.sql` (the RPC's
-grants, its gate, the column grant, and that the view exposes it) and by
+grants, its gate, the column grant, and that the sender view exists, is
+`security_invoker`, filters by workspace and does not read the token) and by
 section M of `scripts/tests/ask-silo-actions-database.test.mjs`, whose
 `nosendergrant` and `anysender` mutations must fail the suite.

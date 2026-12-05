@@ -370,8 +370,18 @@ test('an address in the message SILO stored is allowed; one from nowhere is not'
   // The allowance is the STORED body, not whatever the arguments say: a draft
   // that writes its own text cannot thereby allow an address.
   assert.equal(ok({ to: 'a@x.example', text: 'write to z@q.example' }), false);
-  assert.equal(ok({ to: 'a@x.example', cc: ['brett@buyer.example'], text: body }), true,
-    'and an address in that message may be cc\'d, because it is already on the email');
+  // Appearing in the message is NOT permission to be delivered to. The same
+  // signature address moved into a delivery field would receive the purchase
+  // order, or collect the vendor's reply, with nobody having chosen it.
+  for (const field of ['cc', 'bcc', 'reply_to', 'replyTo', 'to']) {
+    assert.equal(ok({ to: 'a@x.example', [field]: 'brett@buyer.example', text: body }), false,
+      `an address from the message must not be delivered to through ${field}`);
+  }
+  assert.equal(ok({ to: 'a@x.example', recipients: ['brett@buyer.example'], text: body }), false,
+    'nor under another name for the same thing');
+  // What a person DID queue is deliverable, in a delivery field, as always.
+  assert.equal(checkRecipients({ to: 'a@x.example', cc: ['b@y.example'], text: body },
+    { to: 'a@x.example', cc: ['b@y.example'], body }).ok, true);
   // Without the stored body nothing changes: this is the behaviour every
   // other caller gets.
   assert.equal(checkRecipients({ to: 'a@x.example', text: body }, { to: 'a@x.example', cc: [] }).ok, false);

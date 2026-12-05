@@ -12,8 +12,8 @@
 -- that a send can be built with no model at all.
 --
 -- It is not a secret (it is on every email the provider delivers), but it
--- lives on a table no browser role may read or write, so it is exposed
--- through the same view as the rest and written through its own RPC.
+-- lives on a table no browser role may read or write, so it is read through
+-- a view of its own and written through its own RPC.
 
 alter table public.silo_mcp_connections
   add column if not exists sender_address text;
@@ -31,63 +31,41 @@ begin
 end $$;
 
 comment on column public.silo_mcp_connections.sender_address is
-  'The address this connection sends from, which the provider must already have verified for that account. SILO cannot derive it, so it is asked once in Ask SILO and kept here; after that a send is built from the server''s published schema with no model involved. Not a credential -- every delivered message carries it -- but it sits on a table no browser role reads, so it is exposed through silo_mcp_connections_v and written through silo_mcp_connection_set_sender(). 20261205060000.';
+  'The address this connection sends from, which the provider must already have verified for that account. SILO cannot derive it, so it is asked once in Ask SILO and kept here; after that a send is built from the server''s published schema with no model involved. Not a credential -- every delivered message carries it -- but it sits on a table no browser role reads, so it is read through silo_mcp_connection_senders_v and written through silo_mcp_connection_set_sender(). 20261205060000.';
 
 -- The column grant is per column on this table on purpose (the token is not
 -- among them), so a new column has to be granted explicitly or the view
 -- cannot read it.
 grant select (sender_address) on public.silo_mcp_connections to authenticated;
 
--- Another open change (#1540, the connections directory) rebuilds this same
--- view with six columns of its own appended AFTER sender_address. Because
--- `create or replace view` may only ADD columns at the end, this file's column
--- list would then be DROPPING those six, and Postgres refuses the whole
--- migration -- so a merge in that order would roll back. Running only when the
--- column is not already exposed makes either order work, and it can never
--- narrow the view: the branch is taken only while sender_address is absent.
-do $outer$
-begin
-  if to_regclass('public.silo_mcp_connections_v') is null
-     or position('sender_address' in
-          pg_get_viewdef('public.silo_mcp_connections_v'::regclass)) = 0 then
-    -- One statement per execute: PL/pgSQL's EXECUTE takes a single command.
-    execute $view$
-create or replace view public.silo_mcp_connections_v
+-- NOT exposed through silo_mcp_connections_v, and that is the point.
+--
+-- That view is a SHARED surface: another open change (#1540, the connections
+-- directory) rebuilds it with six columns of its own. `create or replace view`
+-- may only APPEND a column, so whichever of the two files runs second would be
+-- dropping the other's columns, Postgres would refuse it, and the merge would
+-- roll back -- for nothing but order. Guarding the replace only moves the
+-- problem: a view already widened WITHOUT sender_address cannot be appended to
+-- from here either.
+--
+-- So this column gets a view of its own, which nothing else owns and which
+-- applies in either order. It carries the same boundary as the big view:
+-- security_invoker, so the table's own RLS applies; filtered to the active
+-- workspace; and restricted to the connections this person may use, because a
+-- colleague's mailbox is not theirs to read. The token is not in it, and
+-- neither is anything else.
+create or replace view public.silo_mcp_connection_senders_v
 with (security_invoker = true) as
 select c.id,
-       c.company_entity_id,
-       c.label,
-       c.server_url,
-       c.auth_kind,
-       c.has_token,
-       c.owner_user_id,
-       c.is_shared,
-       coalesce(c.owner_user_id = auth.uid(), false) as is_mine,
-       c.tool_allowlist,
-       c.write_allowlist,
-       c.enabled,
-       c.last_ok_at,
-       c.last_error,
-       c.last_checked_at,
-       c.created_at,
-       c.updated_at,
-       -- APPENDED, not inserted: `create or replace view` can add a column at
-       -- the end and nothing else. Putting it in the middle renames an
-       -- existing column and Postgres refuses the whole file
-       -- ("cannot change name of view column"), which is how this was found.
        c.sender_address
   from public.silo_mcp_connections c
  where c.company_entity_id = public.active_company_id()
    and (c.owner_user_id is null or c.owner_user_id = auth.uid());
-$view$;
-    execute $cmt$
-comment on view public.silo_mcp_connections_v is
-  'silo_mcp_connections without the token: what the Integrations page lists, plus the address it sends from. security_invoker, so the underlying table''s own RLS applies -- and the table grants nothing but an explicit column list to the browser, so this view is the only read path. 20261205060000.';
-$cmt$;
-  end if;
-end $outer$;
 
-grant select on public.silo_mcp_connections_v to authenticated;
+comment on view public.silo_mcp_connection_senders_v is
+  'The address each connected server sends from, for the connections the caller may use in the active workspace. A view of its own rather than a column on silo_mcp_connections_v, because that view is rebuilt by more than one change and `create or replace view` can only append -- two files appending to it collide on merge order. security_invoker, so the table''s own RLS applies, and the stored token is not readable through it. 20261205060000.';
+
+grant select on public.silo_mcp_connection_senders_v to authenticated;
 
 -- Writing it. The table is unwritable from a browser (it holds a live
 -- third-party credential), so this is a definer RPC like the save and remove

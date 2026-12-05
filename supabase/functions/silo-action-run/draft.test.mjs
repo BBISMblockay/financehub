@@ -52,8 +52,11 @@ const CONNECTION_ROW = {
   write_allowlist: ['send-email'],
   enabled: true,
   last_error: null,
-  sender_address: 'po@sender.example',
 };
+
+// A view of its own, not a column on silo_mcp_connections_v: two migrations
+// appending to that one view collide on merge order.
+const SENDER_ROW = { id: CONNECTION, sender_address: 'po@sender.example' };
 
 const PO_ROW = { id: PO, po_name: 'PO 341', factory_id: FACTORY, company_entity_id: COMPANY };
 
@@ -149,6 +152,7 @@ function handlerFor(opts = {}) {
 
 const TABLES = {
   silo_mcp_connections_v: [CONNECTION_ROW],
+  silo_mcp_connection_senders_v: [SENDER_ROW],
   silo_mcp_results: [{ connection_id: CONNECTION, payload: { tools: [MAIL_TOOL] }, created_at: '2026-12-05T00:00:00Z' }],
   po_vendor_emails: [QUEUED_EMAIL],
   po_headers: [PO_ROW],
@@ -377,7 +381,7 @@ test('a save nobody has permission for is reported, and the send still stands', 
 
 test('the connection sender is saved through its RPC, never by writing the table', async () => {
   const { handle, writes } = handlerFor({
-    tables: { ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, sender_address: null }] },
+    tables: { ...TABLES, silo_mcp_connection_senders_v: [{ id: CONNECTION, sender_address: null }] },
     rpc: { silo_mcp_connection_set_sender: { data: true, error: null } },
   });
   const out = await (await handle(request({
@@ -392,7 +396,7 @@ test('the connection sender is saved through its RPC, never by writing the table
 
 test('a connection with no sender address asks for one when the tool needs it', async () => {
   const { handle } = handlerFor({
-    tables: { ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, sender_address: null }] },
+    tables: { ...TABLES, silo_mcp_connection_senders_v: [{ id: CONNECTION, sender_address: null }] },
   });
   const out = await (await handle(request({ mode: 'draft', target: PO }))).json();
   assert.deepEqual(out.needs_input.map(i => i.key), ['sender']);
