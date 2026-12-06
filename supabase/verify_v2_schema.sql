@@ -13316,26 +13316,48 @@ select
                       where p.polrelid = to_regclass('public.silo_chat_relation_use')
                         and position('active_company_id' in coalesce(pg_get_expr(p.polqual, p.polrelid), '')) > 0)
       then 'CRITICAL: silo_chat_relation_use is readable without a company filter'
-    when to_regprocedure('public.silo_chat_note_relation_use(text[])') is null
+    when to_regprocedure('public.silo_chat_note_relation_use(uuid, text[])') is null
       then 'MISSING — run 20261206043000 (silo_chat_note_relation_use)'
+    when to_regprocedure('public.silo_chat_note_relation_use(text[])') is not null
+      then 'CRITICAL: the old 1-argument silo_chat_note_relation_use still exists and records any name a browser sends it'
+    when not exists (select 1 from information_schema.tables
+                      where table_schema = 'public' and table_name = 'silo_chat_relation_use_requests')
+      then 'MISSING — run 20261206043000 (silo_chat_relation_use_requests)'
+    when exists (select 1 from pg_policy p
+                  where p.polrelid = to_regclass('public.silo_chat_relation_use_requests')
+                    and p.polcmd <> 'r')
+      then 'CRITICAL: silo_chat_relation_use_requests has a write policy, so a request could be un-claimed and counted again'
     when not has_function_privilege('authenticated',
-           'public.silo_chat_note_relation_use(text[])', 'execute')
+           'public.silo_chat_note_relation_use(uuid, text[])', 'execute')
       then 'BROKEN — Ask SILO cannot record which relations a workspace uses, so every question keeps paying for the complete map'
     when has_function_privilege('anon',
-           'public.silo_chat_note_relation_use(text[])', 'execute')
+           'public.silo_chat_note_relation_use(uuid, text[])', 'execute')
       then 'CRITICAL: anon can write silo_chat_relation_use'
     -- The company comes from the session, never from the caller's arguments.
     when position('active_company_id' in
-           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(text[])')), '')) = 0
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(uuid, text[])')), '')) = 0
       then 'CRITICAL: silo_chat_note_relation_use does not take the company from the session'
+    -- It is callable by every member, so it PROVES the write rather than
+    -- trusting it (review cycle 1, #1561). Three guards, each checked here
+    -- because losing any one of them lets a member displace the relations
+    -- their colleagues' questions are built from.
+    when position('l.created_by = auth.uid()' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(uuid, text[])')), '')) = 0
+      then 'CRITICAL: silo_chat_note_relation_use records against a request that is not the caller''s own'
+    when position('position(c.relname in v_queries)' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(uuid, text[])')), '')) = 0
+      then 'CRITICAL: silo_chat_note_relation_use records a relation the request never queried, so a member can inflate the map'
+    when position('silo_chat_relation_use_requests' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(uuid, text[])')), '')) = 0
+      then 'CRITICAL: silo_chat_note_relation_use does not claim the request, so one real request can be replayed to inflate a count'
     -- A name that is not a visible relation is dropped rather than stored, so
     -- the table cannot be used to park text, and a hidden (credential) table
     -- never reaches a prompt through it.
     when position('silo_chat_schema_catalog' in
-           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(text[])')), '')) = 0
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(uuid, text[])')), '')) = 0
       then 'CRITICAL: silo_chat_note_relation_use stores any text it is given, without checking it is a visible relation'
     when position('is_hidden = false' in
-           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(text[])')), '')) = 0
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_note_relation_use(uuid, text[])')), '')) = 0
       then 'CRITICAL: silo_chat_note_relation_use can record a hidden relation, which would then be rendered into a prompt'
     else 'ok'
   end as silo_chat_relation_use;

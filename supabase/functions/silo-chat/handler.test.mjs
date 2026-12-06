@@ -190,6 +190,9 @@ function makeClient({
     updates: [],
     rpcCalls: [],
     relationUseCalls: [],
+    // Call order, for the one ordering that matters: the record write reads the
+    // audit row, so it has to come after it.
+    order: [],
     reportReads: [],
     profileReads: 0,
     auditAttempts: 0,
@@ -201,6 +204,7 @@ function makeClient({
   const resolve = (b) => {
     if (b._table === 'silo_chat_audit_log' && b._op === 'insert') {
       state.auditAttempts++;
+      state.order.push('audit');
       if (insertErrorOnce && state.auditAttempts === 1) return { data: null, error: insertErrorOnce };
       return { data: null, error: auditError };
     }
@@ -283,6 +287,7 @@ function makeClient({
       // and it is captured separately so a test can assert on it.
       if (name === 'silo_chat_note_relation_use') {
         state.relationUseCalls.push(args);
+        state.order.push('relation-use');
         if (relationUseThrows) throw new Error('relation-use record unavailable');
         return { data: (args?.p_relnames || []).length, error: null };
       }
@@ -2283,7 +2288,23 @@ await test("the relations a question actually queried are recorded for the works
   const calls = client.__state.relationUseCalls;
   eq(calls.length, 1, 'expected exactly one record write per answered question');
   eq(calls[0].p_relnames, ['sales_by_day'], 'the wrong relations were recorded');
+  // The request id goes with them because the RPC proves the write: it reads
+  // THIS request's audit row and records only names that appear in the SQL it
+  // ran (review cycle 1). Without the id nothing can be checked.
+  eq(calls[0].p_request_id, REQUEST_ID, 'the request the names belong to was not passed');
 });
+
+await test('the record is written AFTER the audit row, because the audit row is its evidence', async () => {
+  // The RPC looks the request up in silo_chat_audit_log. Called first, it
+  // would find nothing and silently record nothing at all.
+  const model = installScriptedModel([sqlRound('select * from sales_by_day limit 1'), say('done')]);
+  const { client } = await ask(BASIC, { rpcResults: [{ net_sales: 1 }] });
+  assert(model.sent.length === 2, 'the scripted rounds did not run');
+  assert(client.__state.auditAttempts >= 1, 'no audit row was written');
+  eq(client.__state.order.filter((o) => o === 'audit' || o === 'relation-use'),
+    ['audit', 'relation-use'], 'the record was written before the audit row it reads');
+});
+
 
 await test('a question that ran no statement records nothing', async () => {
   // Otherwise the map would learn from questions that never read anything.

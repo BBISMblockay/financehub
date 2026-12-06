@@ -5896,10 +5896,17 @@ covered **76%**, and 60 covered **82%** — counting prior questions only.
 use count. It is read when the prompt is built and nowhere else, and it never
 decides what may be QUERIED — that stays RLS's job. Three bounds matter:
 
-- **No write policy at all.** A browser that could write this table could make
-  one workspace's map describe another's shape. The only write path is
-  `silo_chat_note_relation_use(text[])`, SECURITY DEFINER, which takes the
-  company from `active_company_id()` and never from its arguments.
+- **No write policy at all, and the one write path PROVES the write** (review
+  cycle 1, #1561). `silo_chat_note_relation_use(uuid, text[])` is SECURITY
+  DEFINER and callable by every member, so trusting its arguments would let one
+  member inflate a count and displace the relations their colleagues' questions
+  are built from. Instead: the request id must name an Ask SILO row of **their
+  own** in the company they are active in (`silo_chat_audit_log`, matched on
+  `request_id` + `created_by`); a relation is recorded only if its name appears
+  in the SQL **that request ran** (`queries_run`, stored verbatim); and each
+  request counts once, claimed through `silo_chat_relation_use_requests`, so a
+  real request id cannot be replayed. The company still comes from
+  `active_company_id()` and never from an argument.
 - **A name that is not a visible relation is dropped, not stored.** The insert
   joins `silo_chat_schema_catalog` on `is_hidden = false`, so the table cannot
   be used to park text and a hidden credential table can never be rendered into

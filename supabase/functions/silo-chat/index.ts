@@ -1010,17 +1010,32 @@ function buildDiagnostics(
 // schema-map-lib.mjs and 20261206043000). Best-effort by design: the record is
 // an optimisation, and a workspace whose record never grows keeps the complete
 // index, which is exactly the behaviour that existed before it. Written through
-// a definer RPC that stamps the company itself -- the table has no write policy
-// -- and only for an answer that was actually delivered, so a failed round does
-// not teach the map that a relation is in use.
+// a definer RPC that takes the company from the session, checks the names
+// against the SQL this very request ran, and counts a request once -- the
+// tables have no write policy at all -- and only for an answer that was
+// actually delivered, so a failed round does not teach the map that a relation
+// is in use.
 async function noteRelationUse(
   callerClient: ReturnType<typeof createClient>,
+  requestId: string | null,
   relnames: Iterable<string>,
 ): Promise<void> {
   try {
     const names = [...new Set([...relnames].map((n) => String(n || '').trim()).filter(Boolean))];
-    if (!names.length) return;
-    await callerClient.rpc('silo_chat_note_relation_use', { p_relnames: names });
+    // requestId is never absent in practice -- the handler mints one when the
+    // caller sends none or sends nonsense -- but without it nothing about this
+    // write could be checked, so it is a hard precondition rather than a
+    // best-effort.
+    if (!requestId || !names.length) return;
+    // The request id is passed because the RPC PROVES the write rather than
+    // trusting it (review cycle 1, #1561): it looks up this request's own
+    // audit row, records only names that appear in the SQL that request
+    // actually ran, and counts each request once. So the audit row has to be
+    // written first -- this call is deliberately after logAudit, not before.
+    await callerClient.rpc('silo_chat_note_relation_use', {
+      p_request_id: requestId,
+      p_relnames: names,
+    });
   } catch { /* an optimisation that cannot write must not break an answer */ }
 }
 
@@ -1988,7 +2003,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           partial_reason: opts.partial ?? null,
         }),
       });
-      await noteRelationUse(callerClient!, relationsQueried);
+      await noteRelationUse(callerClient!, requestId, relationsQueried);
       return reply({
         answer,
         queries_run: queriesRun,

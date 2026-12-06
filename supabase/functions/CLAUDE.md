@@ -67,7 +67,10 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   that workspace has actually queried (`silo_chat_relation_use`), not all 421 in the catalog, and
   `find_relations` reaches the rest as a tool result. A workspace with fewer than 12 relations on
   record keeps the complete index on purpose -- never narrow it further to save tokens without
-  replaying the audit log first. Brand and voice are company
+  replaying the audit log first. The recorder (`silo_chat_note_relation_use(uuid, text[])`) is
+  callable by every member and therefore PROVES each write against that request's own audit row --
+  it is not a second service-role path, and silo-chat still reads the service key in exactly one
+  place (AI credit). Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.
 - **Stripe:** every handler re-fetches the object from Stripe and syncs what came back. Never write a

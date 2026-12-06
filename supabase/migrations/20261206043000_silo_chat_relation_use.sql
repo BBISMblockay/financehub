@@ -20,38 +20,54 @@
 -- the prompt is built, so a renamed or dropped relation simply stops being
 -- rendered.
 --
--- Writes go only through silo_chat_note_relation_use() below, which stamps
--- active_company_id() itself. There is deliberately no insert/update/delete
--- policy for authenticated: a browser that could write this table could make
--- one workspace's map describe another's shape.
+-- WRITES ARE PROVED, NOT TRUSTED (review cycle 1, #1561). The first version
+-- of this migration let any signed-in member call the recorder with any
+-- visible relation name. That crossed no company boundary and could store no
+-- arbitrary text, but it did let one member inflate a count and so displace
+-- the relations their colleagues' questions are built from -- and this file
+-- claimed a browser could not write the map. Three things make that claim true
+-- instead:
+--
+--   1. the row must be an Ask SILO request OF THEIR OWN, in the company they
+--      are active in (silo_chat_audit_log, matched on request_id + created_by);
+--   2. a relation is recorded only if its name actually appears in the SQL
+--      THAT REQUEST RAN (queries_run, which stores the statement AS EXECUTED --
+--      the slow-shape rewrites only touch date expressions, never relation
+--      names, and a report's SQL goes through the same path), so a name can
+--      only be recorded by someone who really queried it;
+--   3. each request counts ONCE -- silo_chat_relation_use_requests is claimed
+--      with an insert, and a second call for the same request records nothing,
+--      so a real request_id cannot be replayed to inflate a count.
+--
+-- That is why it stays callable by `authenticated` rather than moving to the
+-- service role: the function is now the thing that checks, and silo-chat has
+-- exactly one service-role client (AI credit) on purpose.
 
-create table if not exists public.silo_chat_relation_use (
+create table if not exists public.silo_chat_relation_use_requests (
   company_entity_id uuid not null references public.entities(id) on delete cascade,
-  relname text not null,
-  uses bigint not null default 0,
-  first_used_at timestamptz not null default now(),
-  last_used_at timestamptz not null default now(),
-  primary key (company_entity_id, relname)
+  request_id uuid not null,
+  recorded_at timestamptz not null default now(),
+  primary key (company_entity_id, request_id)
 );
 
-comment on table public.silo_chat_relation_use is
-  'Which database relations each workspace''s Ask SILO questions actually query, and how often. Read when the system prompt is built, to carry only that workspace''s relations in the cached schema index instead of all of them. Written only by silo_chat_note_relation_use().';
+comment on table public.silo_chat_relation_use_requests is
+  'One row per Ask SILO request whose relations have been counted into silo_chat_relation_use. Exists so a request cannot be counted twice.';
 
-create index if not exists silo_chat_relation_use_company_uses_idx
-  on public.silo_chat_relation_use (company_entity_id, uses desc, relname);
+alter table public.silo_chat_relation_use_requests enable row level security;
 
-alter table public.silo_chat_relation_use enable row level security;
-
-drop policy if exists silo_chat_relation_use_select on public.silo_chat_relation_use;
-create policy silo_chat_relation_use_select on public.silo_chat_relation_use
+drop policy if exists silo_chat_relation_use_requests_select on public.silo_chat_relation_use_requests;
+create policy silo_chat_relation_use_requests_select on public.silo_chat_relation_use_requests
   for select to authenticated
   using (company_entity_id = public.active_company_id());
 
--- The only write path. SECURITY DEFINER because the table has no write
--- policy at all; the company comes from active_company_id(), never from the
--- caller, and a name that is not a visible relation in the catalog is
--- dropped rather than stored, so the table cannot be used to park text.
-create or replace function public.silo_chat_note_relation_use(p_relnames text[])
+-- The only write path for either table. SECURITY DEFINER because neither has a
+-- write policy at all; the company comes from active_company_id(), never from
+-- the caller.
+drop function if exists public.silo_chat_note_relation_use(text[]);
+create or replace function public.silo_chat_note_relation_use(
+  p_request_id uuid,
+  p_relnames text[]
+)
 returns integer
 language plpgsql
 security definer
@@ -59,9 +75,39 @@ set search_path = public
 as $$
 declare
   v_company uuid := public.active_company_id();
+  v_queries text;
+  v_claimed boolean := false;
   v_count integer := 0;
 begin
-  if v_company is null or p_relnames is null or array_length(p_relnames, 1) is null then
+  if v_company is null or p_request_id is null
+     or p_relnames is null or array_length(p_relnames, 1) is null then
+    return 0;
+  end if;
+
+  -- The caller's OWN request, in the company they are active in. The SQL that
+  -- request ran is what a relation name has to appear in, so this read is the
+  -- evidence and not just an authorisation check.
+  select array_to_string(coalesce(l.queries_run, '{}'::text[]), '
+')
+    into v_queries
+  from public.silo_chat_audit_log l
+  where l.request_id = p_request_id
+    and l.company_entity_id = v_company
+    and l.created_by = auth.uid()
+  order by l.created_at desc
+  limit 1;
+
+  if v_queries is null then
+    return 0;   -- no such request of theirs: nothing is recorded
+  end if;
+
+  -- Claim the request. A second call for the same one records nothing, so a
+  -- real request_id cannot be replayed to inflate a count.
+  insert into public.silo_chat_relation_use_requests (company_entity_id, request_id)
+  values (v_company, p_request_id)
+  on conflict (company_entity_id, request_id) do nothing;
+  v_claimed := found;
+  if not v_claimed then
     return 0;
   end if;
 
@@ -71,6 +117,7 @@ begin
     join public.silo_chat_schema_catalog c
       on c.relname = btrim(n.name)
      and c.is_hidden = false
+    where position(c.relname in v_queries) > 0
   ), upserted as (
     insert into public.silo_chat_relation_use as u (company_entity_id, relname, uses)
     select v_company, w.relname, 1 from wanted w
@@ -85,9 +132,9 @@ begin
 end;
 $$;
 
-revoke all on function public.silo_chat_note_relation_use(text[]) from public;
-revoke all on function public.silo_chat_note_relation_use(text[]) from anon;
-grant execute on function public.silo_chat_note_relation_use(text[]) to authenticated;
+revoke all on function public.silo_chat_note_relation_use(uuid, text[]) from public;
+revoke all on function public.silo_chat_note_relation_use(uuid, text[]) from anon;
+grant execute on function public.silo_chat_note_relation_use(uuid, text[]) to authenticated;
 
 -- BACKFILL from what Ask SILO already logged, so no workspace that has been
 -- using it starts from an empty map. diagnostics->queries[*]->scope->relations
