@@ -1593,12 +1593,22 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       });
     // The real record's link, from the row the runner wrote when the outside
     // system answered -- not from anything the model or the page asserted.
-    const { data: externalRows } = recentActionRows.length
+    //
+    // Asked for THESE actions by id, not for the workspace's newest rows.
+    // This table's SELECT policy is company-scoped while the actions above are
+    // this person's own, so a workspace where coworkers recorded enough newer
+    // actions would have pushed this person's link out of any fixed window --
+    // and the prompt would then name an action it could give no link for,
+    // which is the one thing these sections exist to do (review, #1555).
+    const recentActionIds = recentActionRows
+      .map((row) => String((row as { id?: string }).id ?? ''))
+      .filter(Boolean);
+    const { data: externalRows } = recentActionIds.length
       ? await callerClient
         .from('silo_action_external_records')
         .select('action_request_id, external_url')
+        .in('action_request_id', recentActionIds)
         .order('recorded_at', { ascending: false })
-        .limit(50)
       : { data: [] };
     const urlByAction = new Map<string, string>();
     for (const row of (externalRows ?? []) as Array<{ action_request_id?: string; external_url?: string | null }>) {

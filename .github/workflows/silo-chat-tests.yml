@@ -214,7 +214,7 @@ jobs:
       - name: The click-to-connect guards, removed, must break it
         run: |
           set -u
-          for m in nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden; do
+          for m in nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl; do
             if MCP_DIRECTORY_MUTATION="$m" node --test scripts/tests/mcp-directory-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
