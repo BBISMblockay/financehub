@@ -49,7 +49,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl'];
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -269,6 +269,31 @@ switch (MUT) {
 }
 await db.exec(refused2);
 await db.exec(refused2);
+
+// And the twelve apps the 2026-12-06 sweep measured as working, Stripe among
+// them. Every row here is a row: no column, no route, no page change.
+let twelve = await readFile(new URL('../../supabase/migrations/20261206071500_mcp_directory_twelve_more_apps.sql', import.meta.url), 'utf8');
+const mutateTwelve = (from, to) => {
+  assert.ok(twelve.includes(from), `mutation ${MUT}: pattern not found in the twelve-apps migration`);
+  twelve = twelve.split(from).join(to);
+};
+switch (MUT) {
+  case 'stripestilllisted':
+    // Stripe given its address back but left on the listed-only route. The
+    // two-way CHECK from 20261205090000 refuses that while the migration is
+    // still being applied, so this mutation fails the suite at apply time
+    // rather than at an assertion -- which is the guard working one layer
+    // earlier than the test, not the mutation missing.
+    mutateTwelve("       sign_in_route = 'discover',\n", '');
+    break;
+  case 'newrowlogoless':
+    // A new vendor added with no logo, which is exactly the lettered tile
+    // Blake asked to be rid of -- and nothing but a test would say so.
+    mutateTwelve("'5265FF', 'mercury.svg'", "'5265FF', null");
+    break;
+}
+await db.exec(twelve);
+await db.exec(twelve);
 
 await db.exec(`grant all on all tables in schema public to service_role;
 grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
@@ -736,4 +761,62 @@ await test('P: Expensify registered SILO and refused it anyway, and the row says
   assert.match(dbx.verified_note, /pre-registered MCP\s+trusted partners/);
   assert.match(dbx.verified_note, /Confirmed with curl/,
     'a 403 to a probe is not a verdict until it is checked another way');
+});
+
+await test('Q: the twelve apps measured on 2026-12-06 are in the directory and pressable', async () => {
+  // Blake: "Add capable connectors to library", trimmed to what a Shopify
+  // brand runs on. A row only belongs here if a person pressing Sign in
+  // lands on that vendor's own login -- which is measured by FOLLOWING the
+  // authorize URL, not by the vendor advertising a mechanism and not by a
+  // registration succeeding (Canva and Expensify both did that and refused).
+  const ADDED = ['mercury', 'wise', 'mollie', 'avalara', 'attio', 'wix',
+                 'basecamp', 'monday', 'airtable', 'miro', 'calcom'];
+  await as(UA, A);
+  const seen = await rows(
+    `select slug, sign_in_route, server_url, icon_file, category
+       from public.silo_mcp_catalog_v where slug = any($1) order by slug`, [ADDED]);
+  assert.equal(seen.length, ADDED.length,
+    `every added vendor must reach the directory, got ${seen.map((r) => r.slug).join(', ')}`);
+  for (const row of seen) {
+    assert.equal(row.sign_in_route, 'discover', `${row.slug} is pressable`);
+    assert.match(row.server_url, /^https:\/\//, `${row.slug} carries its own https address`);
+    assert.ok(row.icon_file, `${row.slug} carries a logo, not letters`);
+  }
+  // Placed in the groups the directory already has, so the page gains rows
+  // and not a new shape.
+  const known = new Set(['Money and books', 'Customers and support', 'Site and data', 'Work and files']);
+  for (const row of seen) assert.ok(known.has(row.category), `${row.slug}: ${row.category} is an existing group`);
+});
+
+await test('Q: Stripe comes back from listed-only, and keeps its history', async () => {
+  // 20261205090000 listed it as having "a server but no open registration".
+  // It registers now. The row is UPDATED rather than re-inserted, so the slug
+  // and the record of the earlier check survive the change.
+  await as(UA, A);
+  const tile = await one(
+    `select sign_in_route, server_url, icon_file from public.silo_mcp_catalog_v where slug = 'stripe'`);
+  assert.ok(tile, 'Stripe is in the directory');
+  // verified_note is not a tile field -- the page never shows it -- so the
+  // record of the earlier check is read from the table itself.
+  await asService();
+  const row = { ...tile, ...(await one(
+    `select verified_note, verified_at from public.silo_mcp_catalog where slug = 'stripe'`)) };
+  assert.equal(row.sign_in_route, 'discover');
+  assert.equal(row.server_url, 'https://mcp.stripe.com');
+  assert.equal(row.icon_file, 'stripe.svg');
+  assert.match(row.verified_note, /2026-12-06/, 'the note records the day it was re-probed');
+  assert.match(row.verified_note, /not connectable on 2026-12-05|no open registration/,
+    'and keeps why it was listed-only before');
+});
+
+await test('Q: the entry function hands each new vendor its own address', async () => {
+  // The address a sign-in uses comes from the catalog under the caller's own
+  // rights, never from the page. A row that cannot be handed over is a tile
+  // that cannot be pressed, whatever the directory shows.
+  await as(UA, A);
+  for (const slug of ['stripe', 'mercury', 'airtable', 'calcom']) {
+    const entry = await one('select * from public.silo_mcp_catalog_entry($1)', [slug]);
+    assert.ok(entry, `${slug} is handed to a sign-in`);
+    assert.match(entry.server_url, /^https:\/\//, `${slug} hands over its https address`);
+  }
 });
