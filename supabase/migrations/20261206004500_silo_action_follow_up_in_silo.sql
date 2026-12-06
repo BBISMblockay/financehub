@@ -91,32 +91,105 @@ update public.silo_action_capabilities
 -- the note of what changed in SILO goes through a definer function that can
 -- only ever merge the one key, only on a done action, and only in the caller's
 -- own active company.
+--
+-- REVIEW FINDING, #1554 cycle 1, and the reason this function is not a thin
+-- setter: it is SECURITY DEFINER and granted to authenticated, so if it merely
+-- wrote what it was handed, ANY member who can see a done action could call it
+-- directly and stamp 'the task was marked done' onto it while the task itself
+-- never moved -- and on reload the card suppresses the question and reports a
+-- change that did not happen. A note that can be written independently of the
+-- write it describes is a forged record. So the note PROVES ITSELF:
+--
+--   * the column is not an argument at all -- it is the capability's own
+--     declaration, which only a migration can write;
+--   * the value must be one that declaration OFFERS;
+--   * the action's target row must ACTUALLY CARRY that value right now, read
+--     from the row itself, which is the part a caller who cannot update the
+--     row can never satisfy;
+--   * a note already there is never overwritten, so one person's record of
+--     what they changed cannot be replaced by another's.
+--
+-- The signature is (uuid, text): the earlier (uuid, text, text) took the
+-- column from its caller and is dropped, so a stale grant cannot outlive it.
+drop function if exists public.silo_action_note_follow_up(uuid, text, text);
+
 create or replace function public.silo_action_note_follow_up(
   p_action_id uuid,
-  p_column text,
   p_value text
-) returns void
+) returns boolean
 language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  v_action public.silo_action_requests;
+  v_cap public.silo_action_capabilities;
+  v_column text;
+  v_current text;
 begin
-  update public.silo_action_requests
-     set detail = coalesce(detail, '{}'::jsonb) || jsonb_build_object(
-           'follow_up_applied', jsonb_build_object(
-             'column', p_column, 'value', p_value, 'at', now(), 'by', auth.uid()))
+  select * into v_action from public.silo_action_requests
    where id = p_action_id
      and status = 'done'
      and company_entity_id = public.active_company_id();
+  if not found then
+    return false;
+  end if;
+
+  -- Already noted: whoever got there first owns that record.
+  if v_action.detail ? 'follow_up_applied' then
+    return false;
+  end if;
+
+  select * into v_cap from public.silo_action_capabilities
+   where capability = v_action.capability;
+  if not found or v_cap.follow_up is null then
+    return false;
+  end if;
+
+  v_column := v_cap.follow_up->>'column';
+  if v_column is null
+     or not exists (
+       select 1 from jsonb_array_elements(v_cap.follow_up->'options') o
+        where o->>'value' = p_value
+     )
+     or v_action.target_id is null
+     or v_action.target_table is distinct from v_cap.target_table then
+    return false;
+  end if;
+
+  -- THE PROOF. The row the action acts on has to hold the value being claimed.
+  -- A caller with no UPDATE on that row cannot make this true, so they cannot
+  -- write the note. (A legitimate change that is overwritten by somebody else
+  -- between the update and this read also fails here: the apply function still
+  -- reports the change it made, and nothing false is recorded.)
+  begin
+    execute format('select (%I)::text from public.%I where id = $1', v_column, v_cap.target_table)
+      into v_current using v_action.target_id;
+  exception when others then
+    return false;
+  end;
+  if v_current is distinct from p_value then
+    return false;
+  end if;
+
+  update public.silo_action_requests
+     set detail = coalesce(detail, '{}'::jsonb) || jsonb_build_object(
+           'follow_up_applied', jsonb_build_object(
+             'column', v_column, 'value', p_value, 'at', now(), 'by', auth.uid()))
+   where id = p_action_id
+     and status = 'done'
+     and company_entity_id = public.active_company_id()
+     and not (coalesce(detail, '{}'::jsonb) ? 'follow_up_applied');
+  return true;
 end;
 $$;
 
-comment on function public.silo_action_note_follow_up(uuid, text, text) is
-  'Merges the follow_up_applied note onto a DONE action in the caller''s own active company, and can change nothing else. Definer because a settled action is deliberately not writable by the browser. 20261206004500.';
+comment on function public.silo_action_note_follow_up(uuid, text) is
+  'Merges the follow_up_applied note onto a DONE action in the caller''s own active company, and only where the action''s target row ACTUALLY carries an offered value for the capability''s declared column -- so the note cannot be written independently of the change it describes (review, #1554). Never overwrites a note already there. Definer because a settled action is deliberately not writable by the browser. 20261206004500.';
 
-revoke all on function public.silo_action_note_follow_up(uuid, text, text) from public;
-revoke all on function public.silo_action_note_follow_up(uuid, text, text) from anon;
-grant execute on function public.silo_action_note_follow_up(uuid, text, text) to authenticated;
+revoke all on function public.silo_action_note_follow_up(uuid, text) from public;
+revoke all on function public.silo_action_note_follow_up(uuid, text) from anon;
+grant execute on function public.silo_action_note_follow_up(uuid, text) to authenticated;
 
 -- ONE DECLARED CHANGE, ON THE ACTION'S OWN TARGET, AS THE CALLER.
 create or replace function public.silo_action_apply_follow_up(
@@ -235,7 +308,7 @@ begin
   -- A settled action is not writable by the browser -- deliberately -- so this
   -- goes through a definer helper that can touch ONE key and nothing else.
   if v_changed > 0 then
-    perform public.silo_action_note_follow_up(p_action_id, v_column, p_value);
+    perform public.silo_action_note_follow_up(p_action_id, p_value);
   end if;
 
   return jsonb_build_object(

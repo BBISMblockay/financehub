@@ -5836,9 +5836,14 @@ The identifiers go through `format('%I')` after a catalog check and the value is
 always bound as a parameter.
 
 One oddity worth keeping: the note of what changed goes through
-`silo_action_note_follow_up(uuid, text, text)`, a narrow SECURITY DEFINER
+`silo_action_note_follow_up(uuid, text)`, a narrow SECURITY DEFINER
 helper, because a settled action is deliberately NOT writable by the browser —
 its arguments are the record of what a person approved. That helper can only
 ever merge `follow_up_applied`, only on a `done` action, and only in the
-caller's own active company.
+caller's own active company. It is granted to every member, so it does not take
+the note on trust (review, #1554): the column comes from the capability's own
+declaration rather than from the caller, the value must be one that declaration
+offers, the action's target row must ACTUALLY carry that value when the note is
+written, and a note already there is never overwritten. A member who cannot
+update the target row therefore cannot forge a record that it changed.
 

@@ -155,7 +155,7 @@ insert into public.launch_tasks (id, company_entity_id, task_title, is_private, 
   values ('dddddddd-0000-4000-8000-000000000002', '${A}', 'Private one', true, '${UC}');
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
   select ('dddddddd-0000-4000-8000-0000000000' || lpad(n::text, 2, '0'))::uuid, '${A}', 'Spare ' || n, '${UA}'
-    from generate_series(3, 19) n;
+    from generate_series(3, 32) n;
 `);
 
 let sql = await readFile(new URL('../../supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql', import.meta.url), 'utf8');
@@ -320,6 +320,11 @@ if (MUT === 'followupnotdone') {
   // The change offered whatever the outcome, so an unknown could be recorded
   // in SILO as if it had happened.
   followUpSql = followUpSql.replace("if v_action.status <> 'done' then", "if false then");
+}
+if (MUT === 'forgednote') {
+  // The note taken on trust: the proof that the target row actually carries
+  // the value is removed, which is the forgeable-record defect review found.
+  followUpSql = followUpSql.replace('if v_current is distinct from p_value then', 'if false then');
 }
 if (MUT === 'anyvalue') {
   // Any value accepted, not only the ones the capability row offers.
@@ -1119,6 +1124,58 @@ await test('N: another workspace cannot change this one\'s record', async () => 
   assert.equal(still.status, 'open');
   assert.equal(still.completed_at, null, 'and no completion stamp either');
   await db.query('update public.launch_tasks set company_entity_id = $1 where id = $2', [A, target]);
+});
+
+await test('N: the note cannot be written without the change it describes (review, #1554)', async () => {
+  // silo_action_note_follow_up is SECURITY DEFINER and granted to every
+  // member, so a member who can SEE a done action but cannot change its target
+  // row used to be able to call it directly and stamp "the task was marked
+  // done" onto the action -- after which the card suppressed the question and
+  // reported a change that never happened.
+  const target = 'dddddddd-0000-4000-8000-000000000031';
+  await asSuper();
+  const action = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the thirty-first', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+  // The task itself belongs to the OTHER workspace, so A's member can see the
+  // action and cannot touch the row -- exactly the reviewer's scenario.
+  await db.query('update public.launch_tasks set company_entity_id = $1, status = $2 where id = $3', [B, 'open', target]);
+
+  await as(UA, A);
+  const noted = await one('select public.silo_action_note_follow_up($1, $2) as ok', [action.id, 'done']);
+  assert.equal(noted.ok, false, 'the note was written for a change that did not happen');
+
+  await asSuper();
+  const after = await one(`select detail ? 'follow_up_applied' as has_note from public.silo_action_requests where id = $1`, [action.id]);
+  assert.equal(after.has_note, false, 'a forged note reached the action record');
+  const task = await one('select status from public.launch_tasks where id = $1', [target]);
+  assert.equal(task.status, 'open', 'and the task is untouched, as it must be');
+  await db.query('update public.launch_tasks set company_entity_id = $1 where id = $2', [A, target]);
+});
+
+await test('N: a value nobody offered cannot be noted, and a note is never overwritten', async () => {
+  const target = 'dddddddd-0000-4000-8000-000000000032';
+  await asSuper();
+  const action = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the thirty-second', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+
+  await as(UA, A);
+  // Undeclared value: refused even though this caller CAN change the row.
+  const madeUp = await one('select public.silo_action_note_follow_up($1, $2) as ok', [action.id, 'archived']);
+  assert.equal(madeUp.ok, false, 'a value the capability never offered was noted');
+
+  // The real path, then a second attempt at a different story about it.
+  const applied = await one('select public.silo_action_apply_follow_up($1, $2) as r', [action.id, 'in_progress']);
+  assert.equal(applied.r.changed, true);
+  const second = await one('select public.silo_action_note_follow_up($1, $2) as ok', [action.id, 'done']);
+  assert.equal(second.ok, false, 'an existing note was overwritten');
+
+  await asSuper();
+  const recorded = await one(`select detail->'follow_up_applied' as applied from public.silo_action_requests where id = $1`, [action.id]);
+  assert.equal(recorded.applied.value, 'in_progress', 'the note still says what actually happened');
 });
 
 await test('N: a declaration cannot point at the tenant, the identity or the audit trail', async () => {

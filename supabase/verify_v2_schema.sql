@@ -13246,7 +13246,7 @@ select
       then 'MISSING — run 20261206004500 (silo_action_capabilities.follow_up)'
     when to_regprocedure('public.silo_action_apply_follow_up(uuid, text)') is null
       then 'MISSING — run 20261206004500 (silo_action_apply_follow_up)'
-    when to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)') is null
+    when to_regprocedure('public.silo_action_note_follow_up(uuid, text)') is null
       then 'MISSING — run 20261206004500 (silo_action_note_follow_up)'
     when not has_function_privilege('authenticated',
            'public.silo_action_apply_follow_up(uuid, text)', 'execute')
@@ -13255,7 +13255,7 @@ select
            'public.silo_action_apply_follow_up(uuid, text)', 'execute')
       then 'CRITICAL: anon can call silo_action_apply_follow_up'
     when has_function_privilege('anon',
-           'public.silo_action_note_follow_up(uuid, text, text)', 'execute')
+           'public.silo_action_note_follow_up(uuid, text)', 'execute')
       then 'CRITICAL: anon can call silo_action_note_follow_up'
     when position('security_invoker' in
            coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) = 0
@@ -13275,7 +13275,15 @@ select
            coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) = 0
       then 'CRITICAL: silo_action_apply_follow_up writes a table that carries no company_entity_id, so RLS has nothing to judge'
     when position('follow_up_applied' in
-           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)')), '')) = 0
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_note_follow_up(uuid, text)')), '')) = 0
       then 'BROKEN — silo_action_note_follow_up no longer records what changed in SILO'
+    -- The note is SECURITY DEFINER and callable by every member, so it has to
+    -- prove the change rather than take it on trust (review, #1554): it reads
+    -- the target row's current value and refuses unless it matches.
+    when position('v_current is distinct from p_value' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_note_follow_up(uuid, text)')), '')) = 0
+      then 'CRITICAL: silo_action_note_follow_up writes the note without checking the target row, so any member can forge it'
+    when to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)') is not null
+      then 'CRITICAL: the old 3-argument silo_action_note_follow_up still exists and takes its column from the caller'
     else 'ok'
   end as status;
