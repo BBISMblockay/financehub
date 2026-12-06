@@ -224,6 +224,23 @@ await test('the handler reads this through the CALLER, so RLS decides what they 
   assert.equal(block.split('callerClient').length - 1, 3, 'every one of the three reads goes through the caller\'s own token');
 });
 
+await test('the links are asked for BY ACTION ID, not as the workspace\'s newest rows', () => {
+  // Review finding on #1555: silo_action_external_records is company-scoped
+  // while the actions above are this person's own, so a fixed window of the
+  // newest rows loses this person's link as soon as coworkers record enough
+  // newer ones -- and the prompt then names an action it cannot link to.
+  const source = fs.readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+  const from = source.indexOf("from('silo_action_external_records')");
+  assert.ok(from > 0, 'the external-record read moved -- re-point this pin');
+  const read = source.slice(from, from + 400);
+  const stop = read.indexOf(';');
+  const stmt = read.slice(0, stop > 0 ? stop : 400);
+  assert.ok(stmt.includes(".in('action_request_id'"),
+    'the link read must be filtered to the selected actions');
+  assert.ok(!/\.limit\(/.test(stmt),
+    'a row limit on an id-filtered read can only drop a link that was asked for by id');
+});
+
 await test('the record is the asking person\'s own actions, not the workspace\'s', () => {
   // Per-user connections: another person's mailbox or tracker write is not
   // this conversation's business, even inside one workspace.

@@ -20359,4 +20359,10 @@ $c$select (select count(*) from v_po_header_summary
 -- so nothing is hot-linked and a redesign at a vendor changes nothing here.
 \i migrations/20261205235000_mcp_directory_logo_files.sql
 
+-- 20261206010000: Dropbox and Expensify, re-measured through the real sign-in
+-- path, refuse SILO -- Dropbox at registration ("only pre-registered MCP
+-- trusted partners"), Expensify by echoing the redirect back and then
+-- refusing it at authorize. Out of the directory rather than dimmed in it.
+\i migrations/20261206010000_mcp_directory_dropbox_expensify_removed.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

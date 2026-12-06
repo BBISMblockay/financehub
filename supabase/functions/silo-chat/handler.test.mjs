@@ -115,13 +115,27 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     .replace("from './integration-gate.mjs';", `from ${JSON.stringify(INTEGRATION_GATE_URL)};`)
     .replace("from './schema-map-lib.mjs';", `from ${JSON.stringify(SCHEMA_MAP_LIB_URL)};`)
     .replace("} from './connections-lib.mjs';", `} from ${JSON.stringify(CONNECTIONS_LIB_URL)};`)
-    .replace("from './action-intent-lib.mjs';", `from ${JSON.stringify(ACTION_INTENT_LIB_URL)};`);
+    .replace("from './action-intent-lib.mjs';", `from ${JSON.stringify(ACTION_INTENT_LIB_URL)};`)
+    // CATCH-ALL, and the reason this exists: every local import above is
+    // rewritten by name, so adding ONE new `./x-lib.mjs` import to index.ts
+    // turned this suite red on a resolver error 40 lines from its cause
+    // (`actions-prompt-lib.mjs`, 2026-12-06). Name-by-name rewrites are kept
+    // because the markers below prove they applied; this rewrites whatever
+    // else is left, so a new lib no longer has to remember this file.
+    .replace(
+      /from '\.\/([A-Za-z0-9._-]+\.mjs)';/g,
+      (_m, file) => `from ${JSON.stringify(pathToFileURL(join(HERE, file)).href)};`,
+    );
   // A silently-unapplied rewrite would load a file that still imports npm:,
   // which fails with a confusing resolver error 40 lines away from the cause.
   for (const marker of ["globalThis.__silo_test_createClient", SEO_LIB_URL, EVIDENCE_LIB_URL, BUDGET_LIB_URL, PROMPT_LIB_URL, PROVIDER_LIB_URL, QUERY_SHAPE_LIB_URL, KEEPALIVE_LIB_URL, CREDIT_LIB_URL, REPORTS_LIB_URL, REPORT_PARAMS_LIB_URL, INTEGRATION_GATE_URL, SCHEMA_MAP_LIB_URL, CONNECTIONS_LIB_URL, ACTION_INTENT_LIB_URL, 'Buffer.from(bytes)']) {
     if (!rewritten.includes(marker)) {
       throw new Error(`harness rewrite failed: index.ts no longer matches the expected import for ${marker}`);
     }
+  }
+  const unrewritten = rewritten.match(/from '(\.\/[^']+|npm:[^']+|jsr:[^']+)';/);
+  if (unrewritten) {
+    throw new Error(`harness rewrite failed: ${unrewritten[1]} is still imported by path and node cannot resolve it`);
   }
   writeFileSync(harnessPath, rewritten);
 }
@@ -139,7 +153,7 @@ if (typeof capturedHandler !== 'function') {
 const USER = { id: '11111111-1111-4111-8111-111111111111', email: 'nobody@example.com' };
 // Product Concepts is available to every caller; this fixture is just an
 // arbitrary named actor kept for the tests that want one on the record.
-const CONCEPT_TESTER = { id: USER.id, email: 'blake@baseballism.com' };
+const CONCEPT_TESTER = { id: USER.id, email: 'someone@example.com' };
 let currentUser = USER;
 const COMPANY_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const COMPANY_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -218,9 +232,11 @@ function makeClient({
       _payload: null,
       _eq: [],
       _is: [],
+      _in: [],
       select() { return b; },
       eq(col, val) { b._eq.push([col, val]); return b; },
       is(col, val) { b._is.push([col, val]); return b; },
+      in(col, vals) { b._in.push([col, Array.isArray(vals) ? [...vals] : vals]); return b; },
       ilike() { return b; },
       order() { return b; },
       limit() { return b; },
