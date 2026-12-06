@@ -32,10 +32,11 @@ const finished = page => page.waitForFunction(() => document.getElementById('wor
   assert.ok(!queries.some(q => ['insert','update','delete','upsert'].includes(q._op)));
   assert.deepEqual(await page.evaluate(() => window.__INVOKES__ || []),[]);
   const nav = page.locator('[data-accounting-suite]');
-  // The five close tabs are on the row and the periodic and reference pages
-  // open from More (2026-11-16). Every destination is still exactly one link
-  // to its own page, so no page can go missing from the strip.
-  assert.equal(await nav.locator('.accounting-suite-links a').count(),5);
+  // The close tabs are on the row and the periodic and reference pages open
+  // from More (2026-11-16). Every destination is still exactly one link to its
+  // own page, so no page can go missing from the strip. Six since Margin
+  // joined the row (2026-12-06).
+  assert.equal(await nav.locator('.accounting-suite-links a').count(),6);
   assert.equal(await nav.locator('details.accounting-suite-more').count(),1,'the More tab');
   assert.equal(await nav.locator('[aria-current="page"]').getAttribute('href'),'/v2/accounting.html');
   const onRow = ['transactions.html','invoicing.html','silo-books.html','accounting-month-end.html'];

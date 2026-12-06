@@ -37,11 +37,12 @@ const mountNav=(active)=>{
 test('all accounting destinations are one click away and the current page is identified',()=>{
   for(const active of ['finance/card-coding','finance/accounting-export','finance/qbo-reports','finance/schedules','finance/fixed-assets','finance/cash-forecast']){
     const m=mountNav(active);
-    // 8, not 7: Invoicing joined ACCOUNTING_PAGES and this count was not
-    // updated with it, so the suite had been red on main. Kept as a literal
-    // rather than pages().length -- the point is that every destination is one
-    // click away, and comparing the list to itself would assert nothing.
-    assert.equal(m.links.length,11);assert.equal(m.links.filter(l=>l.attributes['aria-current']==='page').length,1);
+    // 12, not 11: Margin joined ACCOUNTING_PAGES (2026-12-06). Kept as a
+    // literal rather than pages().length -- the point is that every
+    // destination is one click away, and comparing the list to itself would
+    // assert nothing. Invoicing had joined without this count being updated
+    // once before, and the suite was red on main until it was.
+    assert.equal(m.links.length,12);assert.equal(m.links.filter(l=>l.attributes['aria-current']==='page').length,1);
     assert.ok(m.links.every(l=>l.href.startsWith('/v2/')));
     const first=m.nav;m.remount();assert.equal(first,m.nav);
     assert.equal(m.window.SiloAccounting.contains('inventory/overview'),false);
@@ -64,13 +65,15 @@ test('every destination draws an icon and keeps its label as the accessible name
   assert.equal(drawings.size,links.length,'two destinations share an icon');
 });
 test('the close tabs are on the row and the rest sit under More',()=>{
-  // Five close tabs visible, the periodic and reference pages inside a "More"
+  // The close tabs visible, the periodic and reference pages inside a "More"
   // disclosure, Books & setup at the far right (Blake, 2026-11-16: bring the
   // More dropdown back as a menu tab). Every destination is still a real link
-  // to its own page -- nothing is merged and no URL moved.
+  // to its own page -- nothing is merged and no URL moved. Margin joined the
+  // row on 2026-12-06 ("probably just in finance or reports"), which is the
+  // whole reason it is PRIMARY: a tab left out of that list lands in More.
   const {nav,setup}=mountNav('finance/card-coding');
   assert.deepEqual(nav.children[0].children.map(l=>l.dataset.label),
-    ['Overview','Bank activity','Invoices','Financial reports','Month-end']);
+    ['Overview','Bank activity','Invoices','Financial reports','Month-end','Margin']);
   const more=nav.children[1];
   assert.equal(more.tag,'details');
   assert.equal(more.children[0].textContent,'More');
