@@ -61,7 +61,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
 const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
-  'secondopenwhileunknown', 'keepbrowserwrites'];
+  'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -143,14 +143,19 @@ create function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p
 -- columns its gate reads.
 create table public.launch_tasks (id uuid primary key, company_entity_id uuid not null,
   task_title text, notes text, is_private boolean default false,
-  created_by uuid, assigned_to uuid, assigned_to_user_id uuid);
+  created_by uuid, assigned_to uuid, assigned_to_user_id uuid,
+  -- The columns the follow-up change touches, as production has them: the one
+  -- it is declared to set, the completion stamp it only sets for the declared
+  -- finished value, and the timestamp every task surface sorts by.
+  status text not null default 'open', completed_at timestamptz, completed_by uuid,
+  updated_at timestamptz not null default now());
 insert into public.launch_tasks (id, company_entity_id, task_title, notes, created_by)
   values ('dddddddd-0000-4000-8000-000000000001', '${A}', 'Pack samples', 'Pack them', '${UA}');
 insert into public.launch_tasks (id, company_entity_id, task_title, is_private, created_by)
   values ('dddddddd-0000-4000-8000-000000000002', '${A}', 'Private one', true, '${UC}');
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
-  select ('dddddddd-0000-4000-8000-00000000000' || n)::uuid, '${A}', 'Spare ' || n, '${UA}'
-    from generate_series(3, 9) n;
+  select ('dddddddd-0000-4000-8000-0000000000' || lpad(n::text, 2, '0'))::uuid, '${A}', 'Spare ' || n, '${UA}'
+    from generate_series(3, 32) n;
 `);
 
 let sql = await readFile(new URL('../../supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql', import.meta.url), 'utf8');
@@ -293,7 +298,40 @@ await db.exec(revokeSql);
 // anything: what authenticated may touch has to come from the migration, which
 // is the whole point of the first test.
 await db.exec(`grant all on all tables in schema public to service_role;
-grant usage on schema public, extensions to service_role, authenticated, anon;`);
+grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
+
+// The task table as a TENANT table, which is what makes the follow-up change
+// judged rather than waved through: the function runs as the caller, so RLS is
+// the only thing standing between somebody and another workspace's record.
+await db.exec(`alter table public.launch_tasks enable row level security;
+grant select, update on public.launch_tasks to authenticated;
+drop policy if exists launch_tasks_rw on public.launch_tasks;
+create policy launch_tasks_rw on public.launch_tasks for all to authenticated
+  using (company_entity_id = public.active_company_id())
+  with check (company_entity_id = public.active_company_id());`);
+
+let followUpSql = await readFile(new URL('../../supabase/migrations/20261206004500_silo_action_follow_up_in_silo.sql', import.meta.url), 'utf8');
+if (MUT === 'anycolumn') {
+  // The protected-column refusal removed: a declaration could then point at
+  // the tenant column itself.
+  followUpSql = followUpSql.replace(/  if v_column in \('id', 'company_entity_id'[\s\S]*?end if;\n/, '');
+}
+if (MUT === 'followupnotdone') {
+  // The change offered whatever the outcome, so an unknown could be recorded
+  // in SILO as if it had happened.
+  followUpSql = followUpSql.replace("if v_action.status <> 'done' then", "if false then");
+}
+if (MUT === 'forgednote') {
+  // The note taken on trust: the proof that the target row actually carries
+  // the value is removed, which is the forgeable-record defect review found.
+  followUpSql = followUpSql.replace('if v_current is distinct from p_value then', 'if false then');
+}
+if (MUT === 'anyvalue') {
+  // Any value accepted, not only the ones the capability row offers.
+  followUpSql = followUpSql.replace(/  if not exists \(\n    select 1 from jsonb_array_elements\(v_cap.follow_up->'options'\) o\n     where o->>'value' = p_value\n  \) then/, '  if false then');
+}
+await db.exec(followUpSql);
+await db.exec(followUpSql);
 
 // One connection per company, saved through the RPC the page uses.
 await as(UA, A);
@@ -990,6 +1028,204 @@ await test('N: the browser keeps SELECT on the new tables and nothing else', asy
     (capability, noun, authority, proof_kind) values ('mine', 'mine', 'local_only', 'none')`);
   assert.ok(capability && /permission denied/i.test(capability),
     'nor may a browser declare a capability of its own');
+});
+
+// THE FOLLOW-UP CHANGE IN SILO (20261206004500). Blake, on the first live
+// tracker issue: "Ask silo should have asked if something to change on task in
+// silo. Then if user said yes make the change." Generalised at his direction --
+// the record is whatever the action already acts on, not tasks and POs.
+await test('N: the capability declares what may change, and only that changes', async () => {
+  await asSuper();
+  const declared = await one(`select follow_up from public.silo_action_capabilities where capability = 'create_tracker_issue'`);
+  assert.equal(declared.follow_up.column, 'status');
+  assert.ok(declared.follow_up.ask.length > 0, 'there is a question to put to the person');
+  assert.deepEqual(declared.follow_up.options.map(o => o.value), ['in_progress', 'done']);
+  // The email already moves the purchase order as part of the send.
+  const po = await one(`select follow_up from public.silo_action_capabilities where capability = 'send_po_email'`);
+  assert.equal(po.follow_up, null);
+});
+
+await test('N: a yes makes the change, and SILO records it against the write', async () => {
+  const target = 'dddddddd-0000-4000-8000-000000000015';
+  await asSuper();
+  const action = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the fifth', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+
+  await as(UA, A);
+  const out = await one('select public.silo_action_apply_follow_up($1, $2) as r', [action.id, 'done']);
+  assert.equal(out.r.changed, true);
+  assert.equal(out.r.table, 'launch_tasks');
+  assert.equal(out.r.column, 'status');
+
+  await asSuper();
+  const task = await one('select status, completed_at, updated_at from public.launch_tasks where id = $1', [target]);
+  assert.equal(task.status, 'done');
+  assert.ok(task.completed_at, 'the declared finished value stamps the completion');
+  // And the change sits with the write that prompted it, so the card survives
+  // a reload and the record of it is not only in the task.
+  const recorded = await one(`select detail->'follow_up_applied' as applied from public.silo_action_requests where id = $1`, [action.id]);
+  assert.equal(recorded.applied.value, 'done');
+  assert.equal(recorded.applied.column, 'status');
+});
+
+await test('N: a value nobody offered, an action that is not done, and a capability that offers nothing', async () => {
+  const target = 'dddddddd-0000-4000-8000-000000000016';
+  await asSuper();
+  const done = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the sixth', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+  const unknown = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the seventh', 'launch_tasks', 'dddddddd-0000-4000-8000-000000000017', 'unknown', $2, $2, now(), now()) returning id`,
+    [A, UA]);
+
+  await as(UA, A);
+  // A value that is not on the card is not a change SILO makes, however it is
+  // asked for.
+  const madeUp = await fails('select public.silo_action_apply_follow_up($1, $2)', [done.id, 'archived']);
+  assert.ok(madeUp && /value_not_offered/.test(madeUp), madeUp || 'a value nobody offered was accepted');
+
+  // AND NOT AFTER AN UNKNOWN. Recording a change in SILO would assert the
+  // outside write happened, which is the one thing nobody knows.
+  const notDone = await fails('select public.silo_action_apply_follow_up($1, $2)', [unknown.id, 'done']);
+  assert.ok(notDone && /action_not_done/.test(notDone), notDone || 'an unknown outcome was allowed to change SILO');
+
+  await asSuper();
+  const untouched = await one('select status from public.launch_tasks where id = $1', [target]);
+  assert.equal(untouched.status, 'open', 'nothing changed on either refusal');
+});
+
+await test('N: another workspace cannot change this one\'s record', async () => {
+  const target = 'dddddddd-0000-4000-8000-000000000018';
+  await asSuper();
+  const action = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the eighth', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+
+  // B's member cannot even see the action, so there is nothing to change.
+  await as(UB, B);
+  const unseen = await fails('select public.silo_action_apply_follow_up($1, $2)', [action.id, 'done']);
+  assert.ok(unseen && /action_not_found/.test(unseen), unseen || 'another workspace reached this action');
+
+  // And where the action IS visible but the ROW is not, the update is refused
+  // by RLS, which does not error -- it changes nothing. That has to be
+  // reported as not changed, never as success.
+  await asSuper();
+  await db.query('update public.launch_tasks set company_entity_id = $1 where id = $2', [B, target]);
+  await as(UA, A);
+  const refused = await one('select public.silo_action_apply_follow_up($1, $2) as r', [action.id, 'done']);
+  assert.equal(refused.r.changed, false, 'zero rows is not a success');
+  await asSuper();
+  const still = await one('select status, completed_at from public.launch_tasks where id = $1', [target]);
+  assert.equal(still.status, 'open');
+  assert.equal(still.completed_at, null, 'and no completion stamp either');
+  await db.query('update public.launch_tasks set company_entity_id = $1 where id = $2', [A, target]);
+});
+
+await test('N: the note cannot be written without the change it describes (review, #1554)', async () => {
+  // silo_action_note_follow_up is SECURITY DEFINER and granted to every
+  // member, so a member who can SEE a done action but cannot change its target
+  // row used to be able to call it directly and stamp "the task was marked
+  // done" onto the action -- after which the card suppressed the question and
+  // reported a change that never happened.
+  const target = 'dddddddd-0000-4000-8000-000000000031';
+  await asSuper();
+  const action = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the thirty-first', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+  // The task itself belongs to the OTHER workspace, so A's member can see the
+  // action and cannot touch the row -- exactly the reviewer's scenario.
+  await db.query('update public.launch_tasks set company_entity_id = $1, status = $2 where id = $3', [B, 'open', target]);
+
+  await as(UA, A);
+  const noted = await one('select public.silo_action_note_follow_up($1, $2) as ok', [action.id, 'done']);
+  assert.equal(noted.ok, false, 'the note was written for a change that did not happen');
+
+  await asSuper();
+  const after = await one(`select detail ? 'follow_up_applied' as has_note from public.silo_action_requests where id = $1`, [action.id]);
+  assert.equal(after.has_note, false, 'a forged note reached the action record');
+  const task = await one('select status from public.launch_tasks where id = $1', [target]);
+  assert.equal(task.status, 'open', 'and the task is untouched, as it must be');
+  await db.query('update public.launch_tasks set company_entity_id = $1 where id = $2', [A, target]);
+});
+
+await test('N: a value nobody offered cannot be noted, and a note is never overwritten', async () => {
+  const target = 'dddddddd-0000-4000-8000-000000000032';
+  await asSuper();
+  const action = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the thirty-second', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+
+  await as(UA, A);
+  // Undeclared value: refused even though this caller CAN change the row.
+  const madeUp = await one('select public.silo_action_note_follow_up($1, $2) as ok', [action.id, 'archived']);
+  assert.equal(madeUp.ok, false, 'a value the capability never offered was noted');
+
+  // The real path, then a second attempt at a different story about it.
+  const applied = await one('select public.silo_action_apply_follow_up($1, $2) as r', [action.id, 'in_progress']);
+  assert.equal(applied.r.changed, true);
+  const second = await one('select public.silo_action_note_follow_up($1, $2) as ok', [action.id, 'done']);
+  assert.equal(second.ok, false, 'an existing note was overwritten');
+
+  await asSuper();
+  const recorded = await one(`select detail->'follow_up_applied' as applied from public.silo_action_requests where id = $1`, [action.id]);
+  assert.equal(recorded.applied.value, 'in_progress', 'the note still says what actually happened');
+});
+
+await test('N: a declaration cannot point at the tenant, the identity or the audit trail', async () => {
+  const target = 'dddddddd-0000-4000-8000-000000000019';
+  await asSuper();
+  const action = await one(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, target_table, target_id, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'create_tracker_issue', 'Create the ninth', 'launch_tasks', $2, 'done', $3, $3, now(), now()) returning id`,
+    [A, target, UA]);
+
+  for (const column of ['company_entity_id', 'id', 'created_by']) {
+    await asSuper();
+    await db.query(`update public.silo_action_capabilities
+         set follow_up = jsonb_build_object('ask', 'Change it?', 'column', $1::text,
+               'options', jsonb_build_array(jsonb_build_object('value', $2::text, 'label', 'Do it')))
+       where capability = 'create_tracker_issue'`, [column, B]);
+    await as(UA, A);
+    const refused = await fails('select public.silo_action_apply_follow_up($1, $2)', [action.id, B]);
+    assert.ok(refused && /column_protected/.test(refused), `${column}: ${refused || 'was allowed'}`);
+  }
+
+  // A column that does not exist at all refuses rather than running.
+  await asSuper();
+  await db.query(`update public.silo_action_capabilities
+       set follow_up = jsonb_build_object('ask', 'Change it?', 'column', 'not_a_column',
+             'options', jsonb_build_array(jsonb_build_object('value', 'x', 'label', 'Do it')))
+     where capability = 'create_tracker_issue'`);
+  await as(UA, A);
+  const missing = await fails('select public.silo_action_apply_follow_up($1, $2)', [action.id, 'x']);
+  assert.ok(missing && /follow_up_unknown/.test(missing), missing || 'a column that does not exist was written');
+
+  // Put the real declaration back for anything that follows.
+  await asSuper();
+  await db.query(`update public.silo_action_capabilities
+       set follow_up = jsonb_build_object('ask', 'Anything to change on the task in SILO?',
+             'column', 'status', 'done_value', 'done',
+             'options', jsonb_build_array(
+               jsonb_build_object('value', 'in_progress', 'label', 'Mark it in progress'),
+               jsonb_build_object('value', 'done', 'label', 'Mark it done')))
+     where capability = 'create_tracker_issue'`);
+});
+
+await test('N: the browser may not declare a follow-up of its own', async () => {
+  await as(UA, A);
+  const denied = await fails(`update public.silo_action_capabilities
+      set follow_up = jsonb_build_object('ask', 'Mine?', 'column', 'status',
+            'options', jsonb_build_array(jsonb_build_object('value', 'done', 'label', 'Mine')))
+    where capability = 'create_tracker_issue'`);
+  assert.ok(denied && /permission denied/i.test(denied),
+    'what may change is written by migration only');
 });
 
 await db.close();

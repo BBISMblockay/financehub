@@ -120,7 +120,9 @@ const r = createReporter('ask-silo-waiting-work');
 
   const log = await on.textContent('#log');
   r.ok('the card is in the conversation', /Send PO 341 to orders@factory\.example/.test(log));
-  r.ok('and it says plainly that nothing has gone out', /Nothing has been sent/i.test(log));
+  // The sentence is the capability's own since 2026-12-05 (a tracker issue is
+  // not "sent"), so this asserts the PO capability's wording, not a shared one.
+  r.ok('and it says plainly that nothing has gone out', /Nothing has gone out yet/i.test(log));
   r.ok('the card waits for a person', await on.$('[data-approve]') !== null);
   await on.close();
 
@@ -135,7 +137,7 @@ const r = createReporter('ask-silo-waiting-work');
   r.ok('no send card is offered yet', await ask.$('[data-approve]') === null);
   const askText = await ask.textContent('#log');
   r.ok('the question is the one the registry wrote', /has no email address in SILO/.test(askText));
-  r.ok('and it offers to keep it on the record that owns it', /save on Pilot Test Vendor/i.test(askText));
+  r.ok('and it offers to keep it on the record that owns it', /save it on Pilot Test Vendor/i.test(askText));
   r.ok('sending once without keeping it is also offered', /just this once/i.test(askText));
 
   await ask.fill('[data-ask-input="to"]', 'orders@factory.example');
