@@ -377,7 +377,15 @@ const MODULE_TEXT = { marketing: MARKETING_GUIDANCE, seo: SEO_GUIDANCE, affiliat
  *  @returns {{ core: string, request: string }} */
 function buildSystemParts({
   notes = [],
+  // The map, in its two halves. `schemaCardsSection` changes with every
+  // question; `schemaIndexSection` is the same text for every question in a
+  // workspace. They are kept apart because they are CACHED DIFFERENTLY --
+  // see buildSystemBlocks. `schemaSection` is still accepted whole, for the
+  // evals and anything else that has one string, and is then treated as
+  // question-specific, exactly as it was before.
   schemaSection = '',
+  schemaCardsSection = '',
+  schemaIndexSection = '',
   reportsSection = '',
   guidance = [],
   conceptsEnabled = false,
@@ -433,13 +441,19 @@ function buildSystemParts({
     ? `\n\n${PRODUCT_CONCEPT_GUIDANCE}`
     : showConceptHint ? `\n\n${CONCEPT_MODE_HINT}` : '';
 
-  return {
-    core: CORE_PROMPT,
-    request: (schemaSection + (reportsSection ? `\n\n${reportsSection}` : '') + dateBlock + brandBlock + strategyBlock + notesBlock
-      + guidanceBlock + conceptBlock
-      + (connectionsSection ? `\n\n${connectionsSection}` : '')
-      + (actionsSection ? `\n\n${actionsSection}` : '')).replace(/^\n+/, ''),
-  };
+  // WHAT CHANGES WITH THE QUESTION, AND WHAT DOES NOT. Everything in
+  // `workspace` is the same text for every question this workspace asks until
+  // the workspace itself changes -- its schema, its reports, what it has been
+  // taught, what it has connected. Everything in `request` depends on this
+  // question or this person.
+  const workspace = ((schemaIndexSection ? `\n\n${schemaIndexSection}` : '')
+    + (reportsSection ? `\n\n${reportsSection}` : '')
+    + brandBlock + strategyBlock + notesBlock
+    + (connectionsSection ? `\n\n${connectionsSection}` : '')).replace(/^\n+/, '');
+  const request = ((schemaSection || schemaCardsSection) + dateBlock
+    + guidanceBlock + conceptBlock
+    + (actionsSection ? `\n\n${actionsSection}` : '')).replace(/^\n+/, '');
+  return { core: CORE_PROMPT, workspace, request };
 }
 
 /** The static core: identical bytes for every request, every user and every
@@ -449,8 +463,8 @@ export const CORE_PROMPT = CORE_BEFORE_SCHEMA + '\n\n' + CORE_AFTER_SCHEMA;
 
 /** One string, for the evals and anything else that wants the whole prompt. */
 export function buildSystemPrompt(opts = {}) {
-  const { core, request } = buildSystemParts(opts);
-  return core + '\n\n' + request;
+  const { core, workspace, request } = buildSystemParts(opts);
+  return [core, workspace, request].filter(Boolean).join('\n\n');
 }
 
 /** CROSS-USER CACHING (2026-09-27, sized for 10-15 users). The system prompt
@@ -470,9 +484,25 @@ export function buildSystemPrompt(opts = {}) {
  *  must come before shorter ones, which this order satisfies. Measure it in
  *  diagnostics.context.model_usage (cache_read on a request's FIRST call). */
 export function buildSystemBlocks(opts = {}) {
-  const { core, request } = buildSystemParts(opts);
-  return [
-    { type: 'text', text: core, cache_control: { type: 'ephemeral', ttl: '1h' } },
-    { type: 'text', text: request, cache_control: { type: 'ephemeral' } },
-  ];
+  const { core, workspace, request } = buildSystemParts(opts);
+  const blocks = [{ type: 'text', text: core, cache_control: { type: 'ephemeral', ttl: '1h' } }];
+  // THE WORKSPACE BLOCK, and why it is its own block (2026-12-06). Measured on
+  // production: a typed question wrote ~70,000 tokens of cache and read back
+  // only the 17,630 of the core, on EVERY question -- two consecutive
+  // questions a minute apart both paid it. The reason was not that the text
+  // was per-question; it was that the per-question part and the per-workspace
+  // part shared one block, and a block is cached as a whole. The database map
+  // alone is 147,033 characters for 485 relations, rewritten each time.
+  //
+  // Splitting it changes nothing the model reads -- same words, same order --
+  // and turns ~40,000 tokens of write into a read at a tenth of the price.
+  // The block holds only what is identical for every question this workspace
+  // asks: the map's index, its reports, what it has been taught, what it has
+  // connected. Anything that depends on the QUESTION or the PERSON (the
+  // ranked cards, today's date, the guidance modules, the concept block, this
+  // person's own action record) stays in the request block, or the workspace
+  // block would change per question and cache nothing.
+  if (workspace) blocks.push({ type: 'text', text: workspace, cache_control: { type: 'ephemeral', ttl: '1h' } });
+  blocks.push({ type: 'text', text: request, cache_control: { type: 'ephemeral' } });
+  return blocks;
 }

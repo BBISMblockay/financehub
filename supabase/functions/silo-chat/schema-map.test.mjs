@@ -61,7 +61,7 @@ const CATALOG = [LAUNCH_CALENDAR, PO_LINES, ...FILLERS];
 /** The index-line block only, so a detail card's own column list cannot
  *  satisfy an assertion meant for the index. */
 function indexBlock(text) {
-  const marker = 'Everything else available';
+  const marker = 'Everything available in this workspace';
   const at = text.indexOf(marker);
   assert(at >= 0, 'the map has no index section');
   return text.slice(at);
@@ -128,10 +128,20 @@ test('a question matching nothing is topped up from the core relations', () => {
     `core relations missing from a no-match question: ${detailRelations}`);
 });
 
-test('a detail relation is NOT repeated in the index', () => {
-  const { text, detailRelations } = buildSchemaSection('what is in launch_calendar', CATALOG);
-  assert(detailRelations.includes('launch_calendar'), 'precondition');
-  assert(!indexBlock(text).includes('- launch_calendar ('), 'a carded relation should not also be indexed');
+test('a detail relation IS repeated in the index, so the index never depends on the question', () => {
+  // This reverses a deliberate earlier choice, for a reason measured on
+  // production (2026-12-06): leaving the carded relations OUT made the index
+  // text depend on the question, and a text that changes with the question
+  // cannot be cached across questions -- so all 147,033 characters of it were
+  // rewritten, and recharged, on every typed question. Eight duplicated index
+  // lines cost a few hundred characters; the dependency cost ~40,000 tokens
+  // per question.
+  const a = buildSchemaSection('what is in launch_calendar', CATALOG);
+  const b = buildSchemaSection('how are widgets doing', CATALOG);
+  assert(a.detailRelations.includes('launch_calendar'), 'precondition');
+  assert(indexBlock(a.text).includes('- launch_calendar ('), 'a carded relation must still be indexed');
+  assert(a.indexText === b.indexText, 'two different questions must produce the SAME index, or it cannot be cached');
+  assert(a.cardsText !== b.cardsText, 'the cards are what still vary with the question');
 });
 
 test('detail cards still carry types; index lines still do not', () => {
