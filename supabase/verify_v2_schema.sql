@@ -13067,14 +13067,16 @@ select
     when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
     when (select count(*) from public.silo_mcp_catalog
            where slug in ('shipstation','shippo','intercom','square','richpanel',
-                          'omnisend','brevo','figma','canva','aftership')
+                          'omnisend','brevo','figma','canva','aftership',
+                          'dropbox','expensify')
              and (active or sign_in_route <> 'not_available')) > 0
       then 'BROKEN — these refuse SILO''s sign-in and must be out of the directory: '
            || (select string_agg(slug, ', ' order by slug) from public.silo_mcp_catalog
                 where slug in ('shipstation','shippo','intercom','square','richpanel',
-                               'omnisend','brevo','figma','canva','aftership')
+                               'omnisend','brevo','figma','canva','aftership',
+                               'dropbox','expensify')
                   and (active or sign_in_route <> 'not_available'))
-           || ' — run 20261205110000_mcp_directory_sign_in_measured.sql and 20261205120000_mcp_directory_incompatible_removed.sql'
+           || ' — run 20261205110000_mcp_directory_sign_in_measured.sql, 20261205120000_mcp_directory_incompatible_removed.sql and 20261206010000_mcp_directory_dropbox_expensify_removed.sql'
     else 'ok'
   end as status;
 

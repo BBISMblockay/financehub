@@ -20365,5 +20365,10 @@ $c$select (select count(*) from v_po_header_summary
 -- so a new spot in SILO is a row rather than a branch. The write runs as the
 -- caller, so RLS decides.
 \i migrations/20261206004500_silo_action_follow_up_in_silo.sql
+-- 20261206010000: Dropbox and Expensify, re-measured through the real sign-in
+-- path, refuse SILO -- Dropbox at registration ("only pre-registered MCP
+-- trusted partners"), Expensify by echoing the redirect back and then
+-- refusing it at authorize. Out of the directory rather than dimmed in it.
+\i migrations/20261206010000_mcp_directory_dropbox_expensify_removed.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
