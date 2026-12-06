@@ -22,6 +22,7 @@
   <script src="integration-guides.js"></script>
   <script src="integration-bootstrap.js"></script>
   <script src="integration-enrolment.js"></script>
+  <script src="finance-dialog.js"></script>
   <style>
     /* ── Page layout (scrollable within silo-main shell) ── */
     #silo-app .silo-main {
@@ -43,34 +44,42 @@
       scrollbar-gutter: stable;
     }
 
-    /* ── Summary band ── */
+    /* ── Summary band ──
+       It reads as Beacon's own KPI band: one dark strip, figures in IBM Plex
+       Mono. Same ids, same three tiles -- the markup and the script that
+       fills them are untouched. */
     .int-summary-band {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px;
       margin-bottom: 24px;
+      background: var(--bcn-band);
+      border-radius: 4px;
+      padding: 14px 16px;
+      gap: 24px;
     }
     .int-summary-tile {
       display: flex;
       align-items: center;
       gap: 12px;
-      padding: 14px 16px;
-      background: var(--bcn-surface, #fff);
-      border: 1px solid var(--bcn-border, #e5e7eb);
-      border-radius: 12px;
+      padding: 0;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
     }
+    .int-summary-band .int-summary-value { color: var(--bcn-band-ink, #fff); }
+    .int-summary-band .int-summary-label { color: var(--bcn-band-ink-2, #9aa3af); }
     .int-summary-icon {
       flex-shrink: 0;
       width: 38px;
-      height: 38px;
-      border-radius: 10px;
+      height: 34px;
+      border-radius: 4px;
       display: grid;
       place-items: center;
     }
     .int-summary-icon svg { width: 18px; height: 18px; }
-    .int-summary-icon--pos  { background: #dcfce7; color: #16a34a; }
-    .int-summary-icon--warn { background: #fef3c7; color: #d97706; }
-    .int-summary-icon--info { background: #dbeafe; color: #2563eb; }
+    .int-summary-icon--pos  { background: var(--bcn-pos-soft); color: var(--bcn-pos); }
+    .int-summary-icon--warn { background: var(--bcn-sunken); color: var(--bcn-warn); }
+    .int-summary-icon--info { background: var(--bcn-accent-soft); color: var(--bcn-accent); }
     .int-summary-value {
       font-size: 22px;
       font-weight: 700;
@@ -88,37 +97,43 @@
     .int-card {
       background: var(--bcn-surface, #fff);
       border: 1px solid var(--bcn-border, #e5e7eb);
-      border-radius: 12px;
-      margin-bottom: 20px;
+      border-radius: 4px;
+      margin-bottom: 12px;
       overflow: hidden;
     }
+    /* One line: the mark, the name, and the action. The sentence that used to
+       sit under each heading is gone -- a SILO page does not explain itself
+       (Blake, 2026-12-04), and a header that cannot wrap is a header that can
+       be read at a glance. */
     .int-card-header {
       display: flex;
-      align-items: flex-start;
-      gap: 12px;
-      padding: 16px 18px;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--bcn-border, #e5e7eb);
     }
+    .int-card--collapsed .int-card-header { border-bottom: 0; }
     .int-card-icon {
       flex-shrink: 0;
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
+      width: 28px;
+      height: 28px;
+      border-radius: 4px;
       display: grid;
       place-items: center;
       color: #fff;
     }
-    .int-card-icon svg { width: 17px; height: 17px; }
+    .int-card-icon svg { width: 15px; height: 15px; }
     .int-card-icon--shopify { background: #95bf47; }
     .int-card-icon--ads     { background: #2563eb; }
     .int-card-icon--redo    { background: #ef4444; }
     /* Klaviyo's own wordmark on white, per their brand guidelines; wider than
        the square glyph tiles, same height. */
-    .int-card-icon--klaviyo { background: #fff; border: 1px solid var(--bcn-border); width: auto; padding: 0 9px; }
+    .int-card-icon--klaviyo { background: var(--bcn-surface); border: 1px solid var(--bcn-border); width: auto; padding: 0 9px; }
     .int-card-icon--klaviyo img { display: block; height: 16px; width: auto; }
     /* Google Ads, GA4, Search Console and Meta ship full-colour brand marks,
        so their tile is white with a border rather than a coloured square:
        a multi-colour glyph on a blue tile reads as a rendering fault. */
-    .int-card-icon--brand   { background: #fff; border: 1px solid var(--bcn-border); }
+    .int-card-icon--brand   { background: var(--bcn-surface); border: 1px solid var(--bcn-border); }
     .int-card-icon--brand svg { width: 19px; height: 19px; }
     .int-card-icon--tiktok  { background: #000; }
     .int-card-icon--amazon  { background: #232f3e; }
@@ -146,15 +161,15 @@
       max-width: 760px;
     }
     .int-card-header-text p a { color: var(--bcn-accent, #2563eb); }
-    .int-card-body { padding: 0 18px 18px; }
-    .int-backfill-banner-slot { padding: 0 18px; }
+    .int-card-body { padding: 0; }
+    .int-backfill-banner-slot { padding: 12px 14px 0; }
 
     /* ── Card collapse ── */
     .int-card-collapse-btn {
       flex-shrink: 0;
       width: 28px;
       height: 28px;
-      border-radius: 7px;
+      border-radius: var(--bcn-radius-sm);
       display: grid;
       place-items: center;
       border: 1px solid transparent;
@@ -163,7 +178,7 @@
       cursor: pointer;
       margin-left: auto;
     }
-    .int-card-collapse-btn:hover { background: var(--bcn-surface-2, #f3f4f6); color: var(--bcn-ink-2); }
+    .int-card-collapse-btn:hover { background: var(--bcn-sunken); color: var(--bcn-ink-2); }
     .int-card-collapse-btn svg { width: 15px; height: 15px; transition: transform 0.15s; }
     .int-card--collapsed .int-card-collapse-btn svg { transform: rotate(-90deg); }
     .int-card--collapsed .int-card-body,
@@ -183,10 +198,12 @@
     }
 
     /* ── Store table ── */
+    /* The table IS the card body now: one frame around the section, not a
+       second frame inside it. */
     .int-table-wrap {
       background: var(--bcn-surface, #fff);
-      border: 1px solid var(--bcn-border, #e5e7eb);
-      border-radius: 10px;
+      border: 0;
+      border-radius: 0;
       overflow-x: auto;
       overflow-y: visible;
     }
@@ -210,9 +227,9 @@
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--bcn-ink-3);
-      padding: 9px 12px;
+      padding: 8px 14px;
       text-align: left;
-      background: var(--bcn-surface-2, #f9fafb);
+      background: var(--bcn-sunken);
       border-bottom: 1px solid var(--bcn-border, #e5e7eb);
       white-space: nowrap;
       position: sticky;
@@ -225,9 +242,9 @@
       transition: background 0.1s;
     }
     .int-table tbody tr:last-child { border-bottom: none; }
-    .int-table tbody tr:hover { background: #fafafa; }
+    .int-table tbody tr:hover { background: var(--bcn-sunken); }
     .int-table td {
-      padding: 12px;
+      padding: 9px 14px;
       vertical-align: middle;
       white-space: nowrap;
     }
@@ -237,12 +254,12 @@
       width: 8px; height: 8px;
       border-radius: 50%;
       display: inline-block;
-      background: #d1d5db;
+      background: var(--bcn-border-strong);
       flex-shrink: 0;
       box-shadow: 0 0 0 3px transparent;
     }
-    .int-dot--ok  { background: #22c55e; box-shadow: 0 0 0 3px #dcfce7; }
-    .int-dot--err { background: #ef4444; box-shadow: 0 0 0 3px #fee2e2; }
+    .int-dot--ok  { background: var(--bcn-pos); box-shadow: 0 0 0 3px var(--bcn-pos-soft); }
+    .int-dot--err { background: var(--bcn-neg); box-shadow: 0 0 0 3px var(--bcn-neg-soft); }
 
     /* platform label (ad platforms table) — real brand mark + name */
     .int-platform-label { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
@@ -262,13 +279,13 @@
       font-weight: 600;
       padding: 3px 9px;
       border-radius: 99px;
-      background: var(--bcn-surface-2, #f3f4f6);
+      background: var(--bcn-sunken);
       color: var(--bcn-ink-2);
       white-space: nowrap;
     }
-    .int-pill--pos { background: #dcfce7; color: #166534; }
-    .int-pill--neg { background: #fee2e2; color: #991b1b; }
-    .int-pill--accent { background: #dbeafe; color: #1d4ed8; }
+    .int-pill--pos { background: var(--bcn-pos-soft); color: var(--bcn-pos); }
+    .int-pill--neg { background: var(--bcn-neg-soft); color: var(--bcn-neg); }
+    .int-pill--accent { background: var(--bcn-accent-soft); color: var(--bcn-accent); }
 
     /* nightly toggle — restyle the existing checkbox into a track/thumb
        switch purely with CSS; markup + onchange handler untouched */
@@ -286,7 +303,7 @@
       width: 34px;
       height: 20px;
       border-radius: 99px;
-      background: #d1d5db;
+      background: var(--bcn-border-strong);
       position: relative;
       cursor: pointer;
       flex-shrink: 0;
@@ -312,8 +329,8 @@
       padding: 2px 6px;
       border-radius: 99px;
     }
-    .int-nightly-badge--on  { background: #dcfce7; color: #166534; }
-    .int-nightly-badge--off { background: #f3f4f6; color: #9ca3af; }
+    .int-nightly-badge--on  { background: var(--bcn-pos-soft); color: var(--bcn-pos); }
+    .int-nightly-badge--off { background: var(--bcn-sunken); color: var(--bcn-ink-3); }
 
     /* buttons */
     .int-btn {
@@ -322,7 +339,7 @@
       justify-content: center;
       height: 27px;
       padding: 0 10px;
-      border-radius: 6px;
+      border-radius: var(--bcn-radius);
       font-size: 11px;
       font-weight: 600;
       cursor: pointer;
@@ -332,15 +349,15 @@
       white-space: nowrap;
       font-family: inherit;
     }
-    .int-btn--ghost { border-color: #bfdbfe; color: var(--bcn-accent, #2563eb); background: #fff; }
-    .int-btn--ghost:hover { background: #eff6ff; }
-    .int-btn--ghost:disabled { opacity: 0.4; cursor: default; background: #fff; }
+    .int-btn--ghost { border-color: var(--bcn-accent-border); color: var(--bcn-accent); background: var(--bcn-surface); }
+    .int-btn--ghost:hover { background: var(--bcn-accent-soft); }
+    .int-btn--ghost:disabled { opacity: 0.4; cursor: default; background: var(--bcn-surface); }
     .int-btn--primary { background: var(--bcn-accent, #2563eb); color: #fff; border-color: var(--bcn-accent, #2563eb); }
     .int-btn--primary:hover { opacity: 0.88; }
-    .int-btn--danger { background: none; color: #dc2626; border-color: transparent; }
-    .int-btn--danger:hover { background: #fef2f2; border-color: #fecaca; }
-    .int-btn--warn { background: #fffbeb; color: #92400e; border-color: #fde68a; }
-    .int-btn--warn:hover { background: #fef3c7; }
+    .int-btn--danger { background: none; color: var(--bcn-neg); border-color: transparent; }
+    .int-btn--danger:hover { background: var(--bcn-neg-soft); border-color: var(--bcn-neg-border); }
+    .int-btn--warn { background: var(--bcn-sunken); color: var(--bcn-warn); border-color: var(--bcn-border); }
+    .int-btn--warn:hover { border-color: var(--bcn-warn); }
     .int-btn-group { display: flex; gap: 4px; align-items: center; }
 
     /* Real brand marks on the "Connect X" buttons, via ::before rather than
@@ -376,7 +393,7 @@
       color: var(--bcn-ink-3);
       white-space: nowrap;
     }
-    .int-sync-status--ok { color: #166534; }
+    .int-sync-status--ok { color: var(--bcn-pos); }
     .int-sync-status--running { color: var(--bcn-accent, #2563eb); }
 
     /* progress bar row (spans full table width) — restyled to read as a
@@ -389,8 +406,8 @@
     .int-progress {
       display: none;
       padding: 12px 14px;
-      background: var(--bcn-surface-2, #f8f9fa);
-      border-radius: 8px;
+      background: var(--bcn-sunken);
+      border-radius: var(--bcn-radius);
       border: 1px solid var(--bcn-border, #e5e7eb);
       font-size: 11px;
       font-family: 'IBM Plex Mono', monospace;
@@ -406,14 +423,14 @@
       color: var(--bcn-ink-2);
       margin-bottom: 6px;
     }
-    .int-progress-bar { height: 4px; background: #e5e7eb; border-radius: 2px; margin-top: 8px; overflow: hidden; }
+    .int-progress-bar { height: 4px; background: var(--bcn-border); border-radius: 2px; margin-top: 8px; overflow: hidden; }
     .int-progress-bar > span { display: block; height: 100%; background: var(--bcn-accent, #2563eb); transition: width 0.25s ease; }
 
     /* location mapper row */
     .int-loc-tr td { padding: 0; white-space: normal; }
     .int-loc-panel {
       padding: 14px 16px;
-      background: var(--bcn-surface-2, #f9fafb);
+      background: var(--bcn-sunken);
       border-top: 1px solid var(--bcn-border, #e5e7eb);
     }
     .int-loc-panel:not([hidden]) {
@@ -437,38 +454,38 @@
     .int-loc-shopify-meta { font-size: 10px; color: var(--bcn-ink-3); font-family: 'IBM Plex Mono', monospace; margin-top: 2px; }
     .int-loc-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
     .int-loc-fields .bcn-field, .int-loc-fields select.bcn-field { font-size: 11px; height: 28px; padding: 0 8px; }
-    .int-loc-mapped { color: #166534; font-size: 11px; font-family: 'IBM Plex Mono', monospace; }
-    .int-loc-unmapped { color: #92400e; font-size: 11px; }
+    .int-loc-mapped { color: var(--bcn-pos); font-size: 11px; font-family: 'IBM Plex Mono', monospace; }
+    .int-loc-unmapped { color: var(--bcn-warn); font-size: 11px; }
 
     /* scope warning */
     .int-scope-warn {
       padding: 8px 10px;
-      background: #fffbeb;
-      border: 1px solid #fde68a;
-      border-radius: 6px;
+      background: var(--bcn-sunken);
+      border: 1px solid var(--bcn-warn);
+      border-radius: var(--bcn-radius);
       font-size: 11px;
-      color: #92400e;
+      color: var(--bcn-ink);
       line-height: 1.4;
       white-space: normal;
     }
     .int-backfill-hint {
       margin-top: 6px;
       padding: 6px 8px;
-      border-radius: 5px;
+      border-radius: var(--bcn-radius-sm);
       font-size: 11px;
       line-height: 1.45;
       white-space: normal;
       font-family: 'Plus Jakarta Sans', sans-serif;
     }
     .int-backfill-hint--info {
-      background: #eff6ff;
-      border: 1px solid #bfdbfe;
-      color: #1e40af;
+      background: var(--bcn-accent-soft);
+      border: 1px solid var(--bcn-accent-border);
+      color: var(--bcn-accent);
     }
     .int-backfill-hint--warn {
-      background: #fffbeb;
-      border: 1px solid #fde68a;
-      color: #92400e;
+      background: var(--bcn-sunken);
+      border: 1px solid var(--bcn-warn);
+      color: var(--bcn-ink);
     }
     /* The first-connect progress bar. It reuses .int-progress-bar, the same
        track the Shopify history import already draws, so the two imports look
@@ -490,21 +507,21 @@
     .int-backfill-banner {
       margin-bottom: 12px;
       padding: 10px 14px;
-      border-radius: 8px;
+      border-radius: var(--bcn-radius);
       font-size: 12px;
       line-height: 1.5;
       display: none;
     }
     .int-backfill-banner.active { display: block; }
     .int-backfill-banner--info {
-      background: #eff6ff;
-      border: 1px solid #bfdbfe;
-      color: #1e3a8a;
+      background: var(--bcn-accent-soft);
+      border: 1px solid var(--bcn-accent-border);
+      color: var(--bcn-accent);
     }
     .int-backfill-banner--warn {
-      background: #fffbeb;
-      border: 1px solid #fde68a;
-      color: #92400e;
+      background: var(--bcn-sunken);
+      border: 1px solid var(--bcn-warn);
+      color: var(--bcn-ink);
     }
     .int-onboarding-note {
       font-size: 12px;
@@ -538,14 +555,19 @@
     .int-add-form .form-row .bcn-field-group { flex: 1; margin-bottom: 0; }
 
     .test-result {
-      display: none; padding: 7px 10px; border-radius: 5px;
+      display: none; padding: 7px 10px; border-radius: var(--bcn-radius-sm);
       font-size: 11px; font-family: 'IBM Plex Mono', monospace; margin-top: 8px;
     }
-    .test-result.ok  { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; display: block; }
-    .test-result.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; display: block; }
-    .test-result.warn { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; display: block; }
+    .test-result.ok  { background: var(--bcn-pos-soft); color: var(--bcn-pos); border: 1px solid var(--bcn-pos-border); display: block; }
+    .test-result.err { background: var(--bcn-neg-soft); color: var(--bcn-neg); border: 1px solid var(--bcn-neg-border); display: block; }
+    .test-result.warn { background: var(--bcn-sunken); color: var(--bcn-ink); border: 1px solid var(--bcn-warn); display: block; }
 
-    .empty-state { padding: 32px; text-align: center; color: var(--bcn-ink-3); font-size: 13px; }
+    /* The table scrolls sideways on a narrow screen, so an empty state
+       centred on the TABLE's width sits off-screen. Pinned to the left edge
+       of the scroller, it is centred on what the person can actually see. */
+    .empty-state { padding: 32px; text-align: center; color: var(--bcn-ink-3); font-size: 13px;
+      position: sticky; left: 0; margin: 0; box-sizing: border-box;
+      width: 100%; max-width: calc(100vw - 48px); }
     /* Five ad-platform cards, most of them empty for most companies: a
        32px empty state in each turns the page into scrolling. */
     .int-card[data-ad-card] .empty-state { padding: 16px; }
@@ -573,13 +595,13 @@
     .int-last-sync { display: none; }
     /* Account picker: after Connect, and on Choose, the reachable
        properties / accounts / sites as buttons instead of a list to copy. */
-    dialog.int-picker { border:1px solid var(--bcn-border); border-radius:10px; padding:0; width:min(560px, 94vw); max-height:85vh; }
+    dialog.int-picker { border:1px solid var(--bcn-border); border-radius:var(--bcn-radius); padding:0; width:min(560px, 94vw); max-height:85vh; }
     dialog.int-picker::backdrop { background:rgba(0,0,0,.35); }
     .int-picker-body { padding:16px 18px; display:flex; flex-direction:column; gap:10px; }
     .int-picker-list { display:flex; flex-direction:column; gap:6px; max-height:52vh; overflow:auto; }
     .int-picker-opt { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; padding:10px 12px;
-      border:1px solid var(--bcn-border); border-radius:8px; background:#fff; cursor:pointer; font:inherit; color:var(--bcn-ink); }
-    .int-picker-opt:hover:not(:disabled) { border-color:var(--bcn-accent); background:#eff6ff; }
+      border:1px solid var(--bcn-border); border-radius:var(--bcn-radius); background:var(--bcn-surface); cursor:pointer; font:inherit; color:var(--bcn-ink); }
+    .int-picker-opt:hover:not(:disabled) { border-color:var(--bcn-accent); background:var(--bcn-accent-soft); }
     .int-picker-opt:disabled { opacity:.55; cursor:not-allowed; }
     .int-picker-opt small { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); }
     .int-picker-note { font-size:12px; color:var(--bcn-ink-3); }
@@ -643,7 +665,6 @@
             <span class="int-card-icon int-card-icon--shopify" aria-hidden="true"><svg viewBox="0 0 24 24" fill="#fff"><path d="M15.337 23.979l7.216-1.561s-2.604-17.613-2.625-17.73c-.018-.116-.114-.192-.211-.192s-1.929-.136-1.929-.136-1.275-1.274-1.439-1.411c-.045-.037-.075-.057-.121-.074l-.914 21.104h.023zM11.71 11.305s-.81-.424-1.774-.424c-1.447 0-1.504.906-1.504 1.141 0 1.232 3.24 1.715 3.24 4.629 0 2.295-1.44 3.76-3.406 3.76-2.354 0-3.54-1.465-3.54-1.465l.646-2.086s1.245 1.066 2.28 1.066c.675 0 .975-.545.975-.932 0-1.619-2.654-1.694-2.654-4.359-.034-2.237 1.571-4.416 4.827-4.416 1.257 0 1.875.361 1.875.361l-.945 2.715-.02.01zM11.17.83c.136 0 .271.038.405.135-.984.465-2.064 1.639-2.508 3.992-.656.213-1.293.405-1.889.578C7.697 3.75 8.951.84 11.17.84V.83zm1.235 2.949v.135c-.754.232-1.583.484-2.394.736.466-1.777 1.333-2.645 2.085-2.971.193.501.309 1.176.309 2.1zm.539-2.234c.694.074 1.141.867 1.429 1.755-.349.114-.735.231-1.158.366v-.252c0-.752-.096-1.371-.271-1.871v.002zm2.992 1.289c-.02 0-.06.021-.078.021s-.289.075-.714.21c-.423-1.233-1.176-2.37-2.508-2.37h-.115C12.135.209 11.669 0 11.265 0 8.159 0 6.675 3.877 6.21 5.846c-1.194.365-2.063.636-2.16.674-.675.213-.694.232-.772.87-.075.462-1.83 14.063-1.83 14.063L15.009 24l.927-21.166z"/></svg></span>
             <div class="int-card-header-text">
               <h2>Shopify stores</h2>
-              <p>Connect → map locations → enable sync. Keep this tab open during history import; use Resume if progress stops.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="shopify" aria-label="Collapse Shopify stores">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -771,7 +792,6 @@
             <span class="int-card-icon int-card-icon--brand" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.76h3.57c2.08-1.92 3.27-4.74 3.27-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.76c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23z"/><path fill="#FBBC05" d="M5.84 14.11a6.6 6.6 0 0 1 0-4.22V7.05H2.18a11 11 0 0 0 0 9.9l3.66-2.84z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1a11 11 0 0 0-9.82 6.05l3.66 2.84c.87-2.6 3.3-4.51 6.16-4.51z"/></svg></span>
             <div class="int-card-header-text">
               <h2>Google</h2>
-              <p>Google Ads spend and conversions, GA4 sessions and users, and Search Console's organic clicks and positions. Each is its own sign-in; connect only the ones you use.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="google" aria-label="Collapse Google">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -801,7 +821,6 @@
                     <button class="bcn-btn bcn-btn--ghost int-brand-btn int-brand-btn--ga4" id="btn-connect-ga4">Connect GA4 →</button>
                     <button class="bcn-btn bcn-btn--ghost int-brand-btn int-brand-btn--search-console" id="btn-connect-search-console">Connect Search Console →</button>
                   </div>
-                  <div class="int-muted" style="padding-bottom:10px;">Each button is its own Google sign-in. SILO reads only.</div>
                 </td>
               </tr>
             </tfoot>
@@ -815,7 +834,6 @@
             <span class="int-card-icon int-card-icon--brand" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="#0467DF" d="M6.915 4.03c-1.968 0-3.683 1.28-4.871 3.113C.704 9.208 0 11.883 0 14.449c0 .706.07 1.369.21 1.973a6.624 6.624 0 0 0 .265.86 5.297 5.297 0 0 0 .371.761c.696 1.159 1.818 1.927 3.593 1.927 1.497 0 2.633-.671 3.965-2.444.76-1.012 1.144-1.626 2.663-4.32l.756-1.339.186-.325c.061.1.121.196.183.3l2.152 3.595c.724 1.21 1.665 2.556 2.47 3.314 1.046.987 1.992 1.22 3.06 1.22 1.075 0 1.876-.355 2.455-.843a3.743 3.743 0 0 0 .81-.973c.542-.939.861-2.127.861-3.745 0-2.72-.681-5.357-2.084-7.45-1.282-1.912-2.957-2.93-4.716-2.93-1.047 0-2.088.467-3.053 1.308-.652.57-1.257 1.29-1.82 2.05-.69-.875-1.335-1.547-1.958-2.056-1.182-.966-2.315-1.303-3.454-1.303zm10.16 2.053c1.147 0 2.188.758 2.992 1.999 1.132 1.748 1.647 4.195 1.647 6.4 0 1.548-.368 2.9-1.839 2.9-.58 0-1.027-.23-1.664-1.004-.496-.601-1.343-1.878-2.832-4.358l-.617-1.028a44.908 44.908 0 0 0-1.255-1.98c.07-.109.141-.224.211-.327 1.12-1.667 2.118-2.602 3.358-2.602zm-10.201.553c1.265 0 2.058.791 2.675 1.446.307.327.737.871 1.234 1.579l-1.02 1.566c-.757 1.163-1.882 3.017-2.837 4.338-1.191 1.649-1.81 1.817-2.486 1.817-.524 0-1.038-.237-1.383-.794-.263-.426-.464-1.13-.464-2.046 0-2.221.63-4.535 1.66-6.088.454-.687.964-1.226 1.533-1.533a2.264 2.264 0 0 1 1.088-.285z"/></svg></span>
             <div class="int-card-header-text">
               <h2>Meta Ads</h2>
-              <p>Daily campaign performance from Facebook and Instagram ads, plus optional organic Page and Instagram insights.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="meta_ads" aria-label="Collapse Meta Ads">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -842,7 +860,6 @@
                   <div class="form-row" style="padding:10px 0;gap:12px;align-items:center;flex-wrap:wrap;">
                     <button class="bcn-btn bcn-btn--ghost int-brand-btn int-brand-btn--meta" id="btn-connect-meta">Connect Meta →</button>
                   </div>
-                  <div class="int-muted" style="padding-bottom:10px;">SILO reads only. It never posts, edits or spends.</div>
                 </td>
               </tr>
             </tfoot>
@@ -856,7 +873,6 @@
             <span class="int-card-icon int-card-icon--tiktok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="#fff"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg></span>
             <div class="int-card-header-text">
               <h2>TikTok Ads</h2>
-              <p>Daily campaign performance — spend, impressions, clicks and purchases — read straight from your TikTok ad account.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="tiktok_ads" aria-label="Collapse TikTok Ads">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -883,7 +899,6 @@
                   <div class="form-row" style="padding:10px 0;gap:12px;align-items:center;flex-wrap:wrap;">
                     <button class="bcn-btn bcn-btn--ghost int-brand-btn int-brand-btn--tiktok" id="btn-connect-tiktok">Connect TikTok Ads →</button>
                   </div>
-                  <div class="int-muted" style="padding-bottom:10px;">SILO reads only. It never posts, edits or spends.</div>
                 </td>
               </tr>
             </tfoot>
@@ -897,7 +912,6 @@
             <span class="int-card-icon int-card-icon--amazon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="#FF9900"><path d="M.045 18.02c.072-.116.187-.124.348-.022 3.636 2.11 7.594 3.166 11.87 3.166 2.852 0 5.668-.533 8.447-1.595l.315-.14c.138-.06.234-.1.293-.13.226-.088.39-.046.52.127.12.174.09.336-.12.48-.256.19-.6.41-1.006.654-1.244.743-2.64 1.316-4.185 1.726a17.571 17.571 0 0 1-4.513.615c-2.052 0-3.993-.356-5.82-1.07-1.83-.714-3.467-1.72-4.91-3.015-.08-.073-.122-.146-.122-.22 0-.045.015-.09.045-.135zm7.3-6.46c0-1.034.254-1.917.762-2.65.51-.73 1.21-1.282 2.104-1.654.822-.342 1.838-.588 3.043-.733.41-.04 1.082-.093 2.015-.163v-.39c0-.98-.106-1.637-.318-1.97-.317-.455-.82-.68-1.51-.68h-.193c-.506.047-.943.21-1.31.483-.37.274-.606.654-.71 1.14-.06.31-.212.487-.456.53l-2.63-.33c-.264-.06-.396-.198-.396-.41 0-.045.007-.095.022-.15.26-1.353.89-2.356 1.894-3.014C12.165.436 13.34.07 14.683 0h.567c1.72 0 3.063.447 4.032 1.34.146.15.28.31.4.48.123.17.22.325.293.46.07.137.136.33.192.576.058.247.1.418.126.513.025.096.045.29.06.584.013.293.02.46.02.503v4.77c0 .34.05.65.15.93.098.28.195.48.29.602l.467.596c.08.116.12.22.12.313 0 .102-.052.192-.154.27-1.066.927-1.645 1.43-1.74 1.504-.16.127-.354.14-.584.045a5.49 5.49 0 0 1-.43-.407l-.252-.283a9.165 9.165 0 0 1-.272-.345l-.254-.356c-.694.76-1.376 1.235-2.046 1.428-.42.127-.94.19-1.56.19-.953 0-1.737-.294-2.35-.883-.615-.59-.922-1.425-.922-2.51zm3.967-.47c0 .483.12.87.36 1.16.24.29.564.436.973.436.036 0 .088-.006.154-.017.067-.012.11-.018.133-.018.52-.138.92-.472 1.206-1.004.14-.235.244-.49.313-.768.07-.277.106-.502.112-.675.007-.173.01-.46.01-.86v-.65c-.89 0-1.565.056-2.027.168-1.354.332-2.03 1.08-2.03 2.24zm9.457 5.14c.03-.06.075-.116.135-.17.374-.25.733-.42 1.076-.51.566-.148 1.118-.23 1.657-.247.146-.01.286 0 .42.034.675.06 1.08.172 1.215.337.06.08.09.18.09.3v.117c0 .39-.106.853-.317 1.386-.21.532-.504.962-.88 1.288-.057.048-.106.07-.148.07-.03 0-.06-.01-.09-.028-.08-.038-.1-.11-.06-.215.49-1.15.735-1.952.735-2.404 0-.142-.027-.248-.08-.315-.134-.157-.51-.236-1.126-.236-.223 0-.484.014-.782.042-.325.04-.624.08-.896.12-.078 0-.13-.013-.157-.04-.026-.025-.033-.05-.02-.072 0-.01.004-.022.012-.036z"/></svg></span>
             <div class="int-card-header-text">
               <h2>Amazon Ads</h2>
-              <p>Daily campaign performance across Sponsored Products, Brands and Display — spend, impressions, clicks, purchases and sales — read straight from your Amazon advertising account.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="amazon_ads" aria-label="Collapse Amazon Ads">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -924,7 +938,7 @@
                   <div class="form-row" style="padding:10px 0;gap:12px;align-items:center;flex-wrap:wrap;">
                     <button class="bcn-btn bcn-btn--ghost int-brand-btn int-brand-btn--amazon" id="btn-connect-amazon">Connect Amazon Ads →</button>
                   </div>
-                  <div class="int-muted" style="padding-bottom:10px;">SILO reads only. It never posts, edits or spends. Amazon keeps 95 days of reporting, so that is how far back the first import reaches, and its figures arrive a few minutes after each request rather than instantly — the nightly sync is what keeps them current.</div>
+                  <div class="int-muted" style="padding-bottom:10px;">Amazon keeps 95 days of reporting, so that is how far back the first import reaches, and its figures arrive a few minutes after each request rather than instantly — the nightly sync is what keeps them current.</div>
                 </td>
               </tr>
             </tfoot>
@@ -938,7 +952,6 @@
             <span class="int-card-icon int-card-icon--ads" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11v3a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1z"/><path d="M17 8a5 5 0 0 1 0 8"/><path d="M20 5a9 9 0 0 1 0 14"/></svg></span>
             <div class="int-card-header-text">
               <h2>Other ad platforms</h2>
-              <p>Connections whose platform has no card of its own yet.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="other-platforms" aria-label="Collapse other ad platforms">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -968,7 +981,6 @@
             <span class="int-card-icon int-card-icon--redo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 1 2.64 6.36"/><path d="M3 21v-6h6"/></svg></span>
             <div class="int-card-header-text">
               <h2>Redo Returns & Marketing</h2>
-              <p>Connect, then copy webhook URL + secret into Redo (Return event).</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="redo" aria-label="Collapse Redo returns">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -1009,7 +1021,6 @@
             <span class="int-card-icon int-card-icon--klaviyo" aria-hidden="true"><img src="../assets/brands/klaviyo-logo.png" alt="" width="54" height="16" /></span>
             <div class="int-card-header-text">
               <h2>Klaviyo</h2>
-              <p>Email &amp; SMS campaigns and flows, read straight from Klaviyo.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="klaviyo" aria-label="Collapse Klaviyo">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -1066,7 +1077,6 @@
             <span class="int-card-icon int-card-icon--qbo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="#fff"><path d="M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0zm.642 4.1335c.9554 0 1.7296.776 1.7296 1.7332v9.0667h1.6c1.614 0 2.9275-1.3156 2.9275-2.933 0-1.6173-1.3136-2.9333-2.9276-2.9333h-.6654V7.3334h.6654c2.5722 0 4.6577 2.0897 4.6577 4.667 0 2.5774-2.0855 4.6666-4.6577 4.6666H12.642zM7.9837 7.333h3.3291v12.533c-.9555 0-1.73-.7759-1.73-1.7332V9.0662H7.9837c-1.6146 0-2.9277 1.316-2.9277 2.9334 0 1.6175 1.3131 2.9333 2.9277 2.9333h.6654v1.7332h-.6654c-2.5725 0-4.6577-2.0892-4.6577-4.6665 0-2.5771 2.0852-4.6666 4.6577-4.6666Z"/></svg></span>
             <div class="int-card-header-text">
               <h2>QuickBooks Online</h2>
-              <p>Connect your financial reporting, make journal adjustments & more.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="qbo" aria-label="Collapse QuickBooks Online">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -1106,7 +1116,6 @@
             <span class="int-card-icon int-card-icon--stripe" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 7H9.5a2.5 2.5 0 0 0 0 5h5a2.5 2.5 0 0 1 0 5H7"/><path d="M12 3v18"/></svg></span>
             <div class="int-card-header-text">
               <h2>Stripe</h2>
-              <p><strong>Customer payments</strong> use your connected Stripe account, so funds settle directly to your business. <strong>SILO billing</strong> is your workspace subscription. Manage each from its own page.</p>
             </div>
             <button type="button" class="int-card-collapse-btn" data-card="stripe" aria-label="Collapse Stripe">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
@@ -1142,6 +1151,25 @@
 
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     const FUNCTIONS_URL = SUPABASE_URL.replace('/rest/v1', '') + '/functions/v1';
+
+    // Every decision on this page goes through Beacon's own dialog, never the
+    // browser's. One difference matters and is handled here rather than at
+    // twelve call sites: confirm() is SYNCHRONOUS, so a second click could not
+    // arrive while it was open, and an awaited dialog can be opened twice --
+    // which on the history import would mean two imports racing past the
+    // _backfillBusy guard that is only set after the question is answered.
+    // While a question is open, another one is refused rather than queued.
+    let _askOpen = false;
+    async function confirmStep(title, message, { label = 'Continue' } = {}) {
+      if (_askOpen) return false;
+      if (!window.SiloFinanceDialog) return false;
+      _askOpen = true;
+      try {
+        return !!(await window.SiloFinanceDialog.ask({ title, message, label }));
+      } finally {
+        _askOpen = false;
+      }
+    }
 
     function setStatus(msg, type = 'info', ms = 0) {
       const el = document.getElementById('status');
@@ -2406,19 +2434,22 @@
       const conn = (_summaryState.shopify || []).find((r) => r.id === connectionId);
       const granted = Array.isArray(conn?.scopes_granted) ? conn.scopes_granted : [];
       const capped = historyDays > 60 && granted.length && !granted.includes('read_all_orders');
-      if (capped && !confirm(
+      if (capped && !await confirmStep(
+        'This store can only return 60 days',
         `This store's app does not have read_all_orders, so Shopify will only return the last 60 days of orders — not ${historyDays}.\n\n`
         + `${(window.SiloIntegrationGuides?.allOrdersRemedy?.(conn?.auth_method)?.text) || 'Add read_all_orders to the store\'s app, then Re-test.'} Do this before importing.\n\n`
         + 'Import the last 60 days anyway?',
+        { label: 'Import 60 days' },
       )) return;
       // Accepting the fallback means importing 60 days, so 60 is what gets
       // sent. It used to send the original 365 or 730, which the server then
       // planned -- and a plan is a plan of which days to rebuild.
       if (capped) historyDays = 60;
-      if (!confirm(
-        `Import ${historyDays} days of sales from Shopify?\n\n`
-        + 'Runs in this browser — keep the tab open until Last import shows complete.\n'
+      if (!await confirmStep(
+        `Import ${historyDays} days of sales?`,
+        'Runs in this browser — keep the tab open until Last import shows complete.\n'
         + 'If import pauses, click Resume and repeat until done.',
+        { label: 'Start import' },
       )) return;
 
       _backfillBusy = true;
@@ -2492,7 +2523,8 @@
       const extra = mode === 'server'
         ? '\n\nThis import is running on the server: it stops after the window it is currently fetching, so progress already imported is kept.'
         : '';
-      if (!confirm(`Cancel the in-progress sales import?${extra}`)) return;
+      if (!await confirmStep('Cancel the import?', `The sales import now running will stop.${extra}`,
+        { label: 'Cancel import' })) return;
       try {
         await syncRun({ action: 'cancel_history_backfill', connection_id: connectionId });
         setStatus('Import cancelled', 'info', 4000);
@@ -2531,7 +2563,9 @@
         loadConnections();
         return;
       }
-      if (!confirm(`Start the first import for ${name}?\n\nIts nightly sync is switched on and the history import is queued on the server.`)) return;
+      if (!await confirmStep(`Start the first import for ${name}?`,
+        'Its nightly sync is switched on and the history import is queued on the server.',
+        { label: 'Start import' })) return;
       setStatus('Starting the first import…', 'info');
 
       // Enable with the CONDITIONS IN THE STATEMENT, not around it. The page
@@ -2686,7 +2720,7 @@
           Sales at unmapped locations fall back to the connection's default location code;
           without one they are labelled with the Shopify store's name.
           Map them here, then re-run a sales import to update existing rows.
-        </div>` : `<div class="int-scope-warn" style="margin-bottom:8px;background:#f0fdf4;border-color:#bbf7d0;color:#166534;">
+        </div>` : `<div class="int-scope-warn" style="margin-bottom:8px;background:var(--bcn-pos-soft);border-color:var(--bcn-pos-border);color:var(--bcn-pos);">
           All locations mapped. Re-run sales import if you changed mappings on existing data.
         </div>`}
         <table class="int-loc-table">
@@ -2734,7 +2768,7 @@
         }
         box.innerHTML = bits.join('<br>');
         if (data.configured && un === 0) {
-          box.style.background = '#f0fdf4'; box.style.borderColor = '#bbf7d0'; box.style.color = '#166534';
+          box.style.background = 'var(--bcn-pos-soft)'; box.style.borderColor = 'var(--bcn-pos-border)'; box.style.color = 'var(--bcn-pos)';
         } else {
           box.style.background = ''; box.style.borderColor = ''; box.style.color = '';
         }
@@ -2954,7 +2988,9 @@
     }
 
     async function clearLocationMapping(connectionId, shopifyLocId) {
-      if (!confirm('Remove Shopify mapping from this SILO location?')) return;
+      if (!await confirmStep('Remove this location mapping?',
+        'The SILO location keeps its name and history; it stops being matched to the Shopify location.',
+        { label: 'Remove mapping' })) return;
       setStatus('Clearing mapping…', 'info');
       try {
         const { error } = await db
@@ -2972,7 +3008,8 @@
 
     // ── Remove connection ──────────────────────────────────────────
     async function removeConnection(id) {
-      if (!confirm('Remove this Shopify connection? This cannot be undone.')) return;
+      if (!await confirmStep('Remove this Shopify connection?',
+        'This cannot be undone. SILO stops syncing this store.', { label: 'Remove connection' })) return;
       const { error } = await db.from('shopify_connections').delete().eq('id', id);
       if (error) { setStatus('Delete failed: ' + error.message, 'neg'); return; }
       loadConnections();
@@ -3506,7 +3543,9 @@
     }
 
     async function removeAdConnection(id) {
-      if (!confirm('Remove this ad platform connection? This cannot be undone.')) return;
+      if (!await confirmStep('Remove this ad platform connection?',
+        'This cannot be undone. Spend already imported stays where it is.',
+        { label: 'Remove connection' })) return;
       const { error } = await db.from('ad_platform_connections').delete().eq('id', id);
       if (error) { setStatus('Delete failed: ' + error.message, 'neg'); return; }
       loadAdConnections();
@@ -4064,13 +4103,16 @@
     }
 
     async function regenerateRedoSecret() {
-      if (!confirm('Regenerate the webhook secret? You will need to paste the new value into Redo\'s dashboard, or events will stop being accepted until you do.')) return;
+      if (!await confirmStep('Regenerate the webhook secret?',
+        'You will need to paste the new value into Redo\'s dashboard, or events will stop being accepted until you do.',
+        { label: 'Regenerate' })) return;
       await updateRedoConnection({ webhook_secret: randomSecret() });
       setStatus('✓ New secret generated — update it in Redo\'s dashboard now.', 'pos', 10000);
     }
 
     async function removeRedoConnection() {
-      if (!confirm('Remove the Redo connection? Events from Redo will be rejected until reconnected.')) return;
+      if (!await confirmStep('Remove the Redo connection?',
+        'Events from Redo will be rejected until it is reconnected.', { label: 'Remove connection' })) return;
       const { error } = await db.from('redo_connections').delete().eq('company_entity_id', _co.id);
       if (error) { setStatus('Delete failed: ' + error.message, 'neg'); return; }
       loadRedoConnection();
@@ -4433,7 +4475,9 @@
       // delete both target exactly this row.
       const targetId = _summaryState.klaviyo?.id;
       if (!targetId) { setStatus('No Klaviyo connection to remove.', 'info', 6000); return; }
-      if (!confirm('Remove the Klaviyo connection? SILO\u2019s access is withdrawn in Klaviyo too, and the nightly sync stops. Numbers already imported stay where they are.')) return;
+      if (!await confirmStep('Remove the Klaviyo connection?',
+        'SILO\u2019s access is withdrawn in Klaviyo too, and the nightly sync stops. Numbers already imported stay where they are.',
+        { label: 'Remove connection' })) return;
       setStatus('Removing the Klaviyo connection\u2026', 'info', 4000);
       // Before the delete: the refresh token the revoke needs is on this row.
       const revoke = await revokeKlaviyoGrant(targetId);
@@ -4806,7 +4850,8 @@
       // The server picks the environment from the keys it holds; confirm before
       // sending someone at their real books.
       if (body.environment === 'production'
-        && !confirm('SILO is configured with PRODUCTION QuickBooks keys. Connecting reads your real chart of accounts. Nothing is written. Continue?')) return;
+        && !await confirmStep('These are production QuickBooks keys',
+          'Connecting reads your real chart of accounts. Nothing is written.')) return;
 
       window.location.href = body.url;
     }
@@ -4841,7 +4886,9 @@
 
     async function removeQboConnection() {
       if (!_qboRow) return;
-      if (!confirm('Disconnect QuickBooks? The stored chart of accounts is deleted with it, and any Shopify journal mapping that points at a QBO account will fall back to its account name.')) return;
+      if (!await confirmStep('Disconnect QuickBooks?',
+        'The stored chart of accounts is deleted with it, and any Shopify journal mapping that points at a QBO account falls back to its account name.',
+        { label: 'Disconnect' })) return;
       const { error } = await db.from('quickbooks_connections').delete().eq('id', _qboRow.id);
       if (error) { setStatus('Disconnect failed: ' + error.message, 'neg'); return; }
       _qboRow = null;
