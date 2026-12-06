@@ -133,7 +133,7 @@ jobs:
       - name: Each drafted-split guarantee, removed one at a time, must break it
         run: |
           set -u
-          for m in substring fallthrough redraft valuealways crosstenant nocap wholepo; do
+          for m in substring fallthrough redraft valuealways crosstenant nocap wholepo poweightforship; do
             echo "--- $m ---"
             if DRAFT_MUTATION="$m" node scripts/tests/landed-cost-drafts-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guarantee it removes is untested"
@@ -150,7 +150,7 @@ jobs:
       - name: Each drafted-split behaviour, removed one at a time, must break it
         run: |
           set -u
-          for m in cardalways halfsplit valueonly nofilter readfail; do
+          for m in cardalways halfsplit valueonly nofilter dropship readfail; do
             echo "--- $m ---"
             if PO_DRAFT_MUTATION="$m" node v2/tests/browser/po-costing-drafts.test.js; then
               echo "::error::mutation $m did not fail the suite -- the behaviour it removes is untested"

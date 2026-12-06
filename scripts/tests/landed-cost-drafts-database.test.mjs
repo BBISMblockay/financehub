@@ -33,6 +33,7 @@ process.on('unhandledRejection', (error) => { console.error('\nFAILED:', error?.
 //   DRAFT_MUTATION=crosstenant   a draft may reach another company's PO
 //   DRAFT_MUTATION=nocap         the candidate list is unbounded
 //   DRAFT_MUTATION=wholepo       a container match drafts the whole PO instead
+//   DRAFT_MUTATION=poweightforship a container target is weighed on the whole PO
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -68,6 +69,10 @@ if (mutation === 'crosstenant') {
 }
 if (mutation === 'nocap') {
   mutate('  where rn <= 8', '  where rn <= 100000');
+}
+if (mutation === 'poweightforship') {
+  mutate('coalesce(case when t.shipment_id is null then w.units else sw.units end, 0)::numeric',
+         'coalesce(w.units, 0)::numeric');
 }
 if (mutation === 'wholepo') {
   mutate("  select bill_id, 'ship_ref', po_header_id, po_name, shipment_id, shipment_label, reason, match_strength",
@@ -214,6 +219,14 @@ await db.exec(`
     ('${SH.s1a}','${PO.s1}','In Transit','FCVX577', null, '${CO_A}'),
     ('${SH.s2a}','${PO.s2}','In Transit','FCVX577', null, '${CO_A}');
 
+  -- What actually travelled in each container. ShipCo-1 sent 100 of its 500
+  -- units; ShipCo-2's line has qty null, which means the whole line. A draft
+  -- weighed on the PO instead would call these two equal.
+  insert into public.incoming_shipment_lines(shipment_id, po_line_id, qty, company_entity_id)
+  select '${SH.s1a}'::uuid, pl.id, 100, '${CO_A}'::uuid from public.po_lines pl where pl.po_header_id = '${PO.s1}'
+  union all
+  select '${SH.s2a}'::uuid, pl.id, null, '${CO_A}'::uuid from public.po_lines pl where pl.po_header_id = '${PO.s2}';
+
   insert into public.payment_requests(request_type, invoice_number, vendor_name, amount_due, notes_comments, company_entity_id) values
     ('inventory_freight','INV-NAMES','Forwarder', 1000.00,
      'Air Freight: CapCo-90, CapCo-95, CapCo-96', '${CO_A}'),
@@ -278,6 +291,20 @@ await test('a carrier reference reaches the container, punctuation and case igno
   assert.deepEqual(rows.map((r) => r.shipment_id).sort(), [SH.s1a, SH.s2a].sort(),
     'the target is the container, so the freight lands on the units that travelled');
   assert.ok(rows.every((r) => r.shipment_label === 'FCVX577'));
+});
+
+await test('a container target is weighed on what travelled in it, not on the whole PO', async () => {
+  // ShipCo-1 and ShipCo-2 each hold 500 units; 100 of ShipCo-1's travelled in
+  // this container and all of ShipCo-2's did. Weighed on the purchase orders
+  // the two look equal, and the freight card would promise a half share that
+  // the allocation dialog -- which reads the container's own lines -- then
+  // pre-fills as a sixth. The card and the dialog must weigh the same units.
+  const rows = await draftFor('INV-REF');
+  const byPo = Object.fromEntries(rows.map((r) => [r.po_name, r]));
+  assert.equal(n(byPo['ShipCo-1'].units), 100, 'only what was in the container');
+  assert.equal(n(byPo['ShipCo-2'].units), 500, 'qty null on a shipment line means the whole line');
+  assert.equal(n(byPo['ShipCo-1'].line_value), 200, '100 units at $2');
+  assert.equal(n(byPo['ShipCo-2'].line_value), 1000);
 });
 
 await test('the strongest rung answers alone', async () => {

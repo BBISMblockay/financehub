@@ -242,12 +242,28 @@ weights as (
   from public.po_lines pl
   where pl.po_header_id in (select po_header_id from reached)
   group by pl.po_header_id
+),
+-- A target that names a CONTAINER is weighed on what travelled in that
+-- container, never on the whole purchase order. A PO with 100 units of which
+-- 10 shipped would otherwise be weighed at 100 against another PO's 20, and
+-- the dialog -- which reads the container's own lines -- would then pre-fill a
+-- different number from the one the card promised. `qty` null on a shipment
+-- line means the whole PO line, the same reading the page uses.
+ship_weights as (
+  select isl.shipment_id,
+         sum(coalesce(isl.qty, pl.qty, 0))::numeric as units,
+         sum(coalesce(isl.qty, pl.qty, 0) * coalesce(pl.unit_cost, 0))::numeric as line_value,
+         count(*) filter (where pl.unit_cost is null)::int as uncosted_lines
+  from public.incoming_shipment_lines isl
+  join public.po_lines pl on pl.id = isl.po_line_id
+  where isl.shipment_id in (select shipment_id from by_ref)
+  group by isl.shipment_id
 )
 select t.bill_id, t.rung, t.po_header_id, t.po_name, t.shipment_id, t.shipment_label,
        t.reason,
-       coalesce(w.units, 0)::numeric,
-       coalesce(w.line_value, 0)::numeric,
-       coalesce(w.uncosted_lines, 0),
+       coalesce(case when t.shipment_id is null then w.units else sw.units end, 0)::numeric,
+       coalesce(case when t.shipment_id is null then w.line_value else sw.line_value end, 0)::numeric,
+       coalesce(case when t.shipment_id is null then w.uncosted_lines else sw.uncosted_lines end, 0),
        t.match_strength
 from (
   select bill_id, 'po_name'::text as rung, po_header_id, po_name,
@@ -261,6 +277,7 @@ from (
   from by_product
 ) t
 left join weights w on w.po_header_id = t.po_header_id
+left join ship_weights sw on sw.shipment_id = t.shipment_id
 order by t.bill_id, t.match_strength desc, t.po_name;
 $$;
 

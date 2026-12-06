@@ -27,6 +27,7 @@
  *   PO_DRAFT_MUTATION=valueonly   the units fallback is ignored
  *   PO_DRAFT_MUTATION=nofilter    "SILO can place" does not filter
  *   PO_DRAFT_MUTATION=readfail    an unreadable draft is reported as no match
+ *   PO_DRAFT_MUTATION=dropship    a container draft loses its container in the dialog
  *
  * Run: node v2/tests/browser/po-costing-drafts.test.js
  */
@@ -48,6 +49,9 @@ const MUTATIONS = {
   nofilter: ['/po-costing.html',
     "if (wiz.draftOnly && draftOf(b)?.state !== 'drafted') return false;",
     'if (false) return false;'],
+  dropship: ['/po-costing.html',
+    'shipmentId: r.shipment_id || null,',
+    'shipmentId: null,'],
   readfail: ['/po-costing.html',
     "        console.error('drafts:', err);\n        drafts = null;",
     "        console.error('drafts:', err);\n        drafts = { targets: [], summary: new Map(), bills: new Map() };"],
@@ -265,6 +269,55 @@ const bills = [
   r.ok('the uncosted PO still takes a share', moneyOf(wear[4]) > 0);
   r.eq(cents(units.rows.reduce((s, cells) => s + moneyOf(cells[4]), 0)), BILL_4,
     'and the units split still totals the bill');
+
+  // ── B2. a container bill: the card and the dialog weigh the SAME units ──
+  // The failure this guards is invisible on a one-container PO. PO p1 holds
+  // 1,000 units and sent 100 in this container; p3 holds 1,000 and sent all of
+  // them. Weighed on the purchase orders the two look equal, so the card would
+  // promise half the bill and the dialog -- which reads the container's own
+  // lines -- would pre-fill a fourteenth of it.
+  const shipFixture = {
+    ...fixture,
+    incoming_shipments: [
+      { id: 's1', po_header_id: 'p1', shipment_status: 'In Transit', ship_date: '2026-11-05', eta: null, received_date: null, container_ref: 'FCVX577', carrier: 'Ocean', booking_id: null },
+      { id: 's3', po_header_id: 'p3', shipment_status: 'In Transit', ship_date: '2026-11-05', eta: null, received_date: null, container_ref: 'FCVX577', carrier: 'Ocean', booking_id: null },
+    ],
+    // qty null on a shipment line means the whole PO line.
+    incoming_shipment_lines: [
+      { shipment_id: 's1', po_line_id: 'l1', qty: 100 },
+      { shipment_id: 's3', po_line_id: 'l3', qty: null },
+    ],
+    v_landed_cost_bill_balance: bills.concat([
+      { bill_id: 'b6', source: 'payment_request', kind: 'freight', vendor_name: 'Ocean Line', bill_ref: 'OL-55', bill_date: '2026-11-22', amount: 1200, allocated: 0, remaining: 1200, allocation_count: 0, po_names: null, allocation_state: 'unallocated', notes: 'FCVX577' },
+    ]),
+  };
+  const page4 = await suite.open('/v2/po-costing.html?po_id=p1', shipFixture, {
+    rpc: {
+      landed_cost_draft_targets: () => [
+        { bill_id: 'b6', rung: 'ship_ref', po_header_id: 'p1', po_name: 'CapCo-96', shipment_id: 's1', shipment_label: 'FCVX577', reason: 'the bill names FCVX577', units: 100, line_value: 931.5, uncosted_lines: 0, match_strength: 2 },
+        { bill_id: 'b6', rung: 'ship_ref', po_header_id: 'p3', po_name: 'CapCo-95', shipment_id: 's3', shipment_label: 'FCVX577', reason: 'the bill names FCVX577', units: 1000, line_value: 6525, uncosted_lines: 0, match_strength: 2 },
+      ],
+      landed_cost_draft_summary: () => [
+        { bill_id: 'b6', rung: 'ship_ref', target_count: 2, po_count: 2, basis: 'value', state: 'drafted' },
+      ],
+      silo_allocate_landed_cost_bill: () => null,
+    },
+    ready: () => !!document.querySelector('#freightDraft .lcb-draft-row'),
+  });
+  await page4.click('[data-phase-tab="freight"]');
+  const promised = moneyOf(await page4.$eval('#freightDraft .lcb-draft-meta strong', (el) => el.textContent));
+  r.eq(cents(promised), cents(1200 * 931.5 / 7456.5),
+    'the card weighs this PO on the units that travelled in the container');
+  await page4.click('[data-review-draft="b6"]');
+  await page4.waitForFunction(() => document.querySelector('.cs-split-table tbody tr'));
+  const ship = await page4.evaluate(() => [...document.querySelectorAll('.cs-split-table tbody tr')]
+    .map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+  const here = ship.find((cells) => cells[0] === 'CapCo-96');
+  r.ok('the dialog names the container, not the whole PO', /FCVX577/.test(here[1]));
+  r.eq(moneyOf(here[2]), 100, 'and weighs it on the container units');
+  r.eq(moneyOf(here[4]), promised, 'the dialog pre-fills exactly what the card promised');
+  r.eq(cents(ship.reduce((s2, cells) => s2 + moneyOf(cells[4]), 0)), 1200,
+    'and the two shares still total the bill');
 
   // ── G. an unreadable draft changes nothing ──────────────────────────────
   const page3 = await suite.open('/v2/po-costing.html?po_id=p1', fixture, {
