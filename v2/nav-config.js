@@ -50,6 +50,11 @@
   const ACCOUNTING_PAGES = [
     ['finance/accounting-home','Overview','accounting.html'],
     ['finance/month-end','Month-end','accounting-month-end.html'],
+    // Margin (2026-12-06, Blake: "probably just in finance or reports"). It is
+    // where a sold product's margin is read and the cost behind it is settled,
+    // so it belongs with the money pages rather than beside the PO costing
+    // screen that only ever sees what was bought.
+    ['finance/product-margin','Margin','product-margin.html'],
     ['finance/card-coding','Transactions','transactions.html'],
     ['finance/invoicing','Invoicing','invoicing.html'],
     ['finance/accounting-export','Shopify journal','accounting-export.html'],

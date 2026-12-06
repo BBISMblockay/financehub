@@ -23,6 +23,7 @@
     'finance/fixed-assets': '<path d="M3 8l9-4 9 4-9 4-9-4z"/><path d="M3 12l9 4 9-4"/><path d="M3 16l9 4 9-4"/>',
     'finance/books': '<path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H11v16H5.5A2.5 2.5 0 0 0 3 21.5z"/><path d="M21 5.5A2.5 2.5 0 0 0 18.5 3H13v16h5.5a2.5 2.5 0 0 1 2.5 2.5z"/>',
     'finance/cash-forecast': '<path d="M3 17l5-5 4 3 6-7"/><polyline points="14 8 18 8 18 12"/><line x1="3" y1="21" x2="21" y2="21"/>',
+    'finance/product-margin': '<path d="M4 20 20 4"/><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/>',
   };
   const FALLBACK = '<path d="M14 3H6v18h12V7z"/><polyline points="14 3 14 7 18 7"/>';
   const svg = (id) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"'
@@ -110,6 +111,10 @@
     'finance/invoicing',
     'finance/qbo-reports',
     'finance/month-end',
+    // Margin is primary rather than a dropdown entry: it is a headline number,
+    // not a reference page, and a tab added to ACCOUNTING_PAGES without this
+    // line lands in "More" where nobody looks.
+    'finance/product-margin',
   ];
   // Anything added to ACCOUNTING_PAGES later lands in the dropdown rather
   // than disappearing: secondary is "not primary and not Books & setup", not

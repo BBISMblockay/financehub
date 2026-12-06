@@ -227,6 +227,14 @@ on:
       - 'v2/shopify-install.html'
       - 'v2/shopify-install.js'
       - 'scripts/tests/shopify-auth.test.mjs'
+      # Product cost of record and margin (product-cost-margin-database.test.mjs,
+      # shopify-variant-costs.test.mjs). The cost pass rides the catalog sync,
+      # and the margin RPCs are read by one page, so both the sync core and the
+      # migration have to trigger these.
+      - 'scripts/tests/product-cost-margin-database.test.mjs'
+      - 'scripts/tests/shopify-variant-costs.test.mjs'
+      - 'supabase/migrations/*product_cost_and_margin.sql'
+      - 'v2/product-margin.html'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -744,6 +752,13 @@ jobs:
       # failing the run or touching the rest of that store's sync.
       - name: Shopify customers consent sync
         run: node --test scripts/tests/shopify-customers-sync.test.mjs
+
+      # Shopify's own per-variant cost (20261206050000). Cost is the one field
+      # here where a blank and a zero mean opposite things, and a cost SILO has
+      # stored must be CLEARED when the merchant unsets it rather than left
+      # answering for a price Shopify no longer holds.
+      - name: Shopify variant unit costs
+        run: node scripts/tests/shopify-variant-costs.test.mjs
 
       # 20261013220000 keys order facts per company: every order-fact upsert
       # goes through upsertOrderFact (per-company key, old key only while the
@@ -3774,6 +3789,22 @@ jobs:
           for m in authenticated-only all-roles ignore-grant any-overload ignore-table-grant public-is-anon; do
             if POLICY_REACHABLE_MUTATION="$m" node scripts/tests/policy-browser-reachable.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- that part of the check is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Product cost of record and margin (20261206050000): the priority order
+      # resolves a cost and NEVER imputes one, a pick goes stale rather than
+      # quiet, uncosted SKUs stay out of the totals, landed cost only claims
+      # freight it carries, and the pick gate is po_costing_can_write() -- plus
+      # the tenant boundary, which is explicit in the RPCs and not RLS alone.
+      - name: Execute product cost and margin regressions
+        run: |
+          node scripts/tests/product-cost-margin-database.test.mjs
+          for m in zerocost nostale freightlie countall opengate crosstenant; do
+            if PRODUCT_COST_DB_MUTATION="$m" node scripts/tests/product-cost-margin-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
             echo "$m failed the suite, as it must"

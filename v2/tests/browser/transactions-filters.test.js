@@ -619,11 +619,12 @@ const TABLES = {
     });
 
     await check('the close tabs are visible and the rest open from More', async () => {
-      // Five close tabs on the row, the periodic and reference pages one click
+      // The close tabs on the row, the periodic and reference pages one click
       // away inside the disclosure (Blake, 2026-11-16), Books & setup at the
       // far right. Every destination is still a real link to a real page.
+      // Margin joined the row on 2026-12-06.
       r.eq(await page.$$eval('.accounting-suite-links a', links=>links.map(a=>a.textContent.trim())),
-        ['Overview','Bank activity','Invoices','Financial reports','Month-end']);
+        ['Overview','Bank activity','Invoices','Financial reports','Month-end','Margin']);
       r.eq(await page.$$eval('.accounting-suite-menu a', links=>links.map(a=>a.textContent.trim())),
         ['Shopify journal','QuickBooks sync','Schedules','Fixed assets','Cash forecast']);
       r.eq(await page.$eval('.accounting-suite-more summary', n=>n.textContent.trim()), 'More');

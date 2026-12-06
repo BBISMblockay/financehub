@@ -13287,6 +13287,50 @@ select
       then 'CRITICAL: silo_action_note_follow_up writes the note without checking the target row, so any member can forge it'
     when to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)') is not null
       then 'CRITICAL: the old 3-argument silo_action_note_follow_up still exists and takes its column from the caller'
+    -- 20261206050000 — product margin. The failure mode these guard is a
+    -- page that looks complete: a cost that falls through to a zero, a pick
+    -- that keeps answering after the number under it moved, or a margin whose
+    -- denominator includes revenue it has no cost for.
+    when to_regclass('public.product_cost_decisions') is null
+      then 'MISSING — run 20261206050000 (product_cost_decisions)'
+    when to_regclass('public.product_cost_pushes') is null
+      then 'MISSING — run 20261206050000 (product_cost_pushes)'
+    when not exists (select 1 from information_schema.columns c
+                      where c.table_schema = 'public' and c.table_name = 'shopify_product_skus'
+                        and c.column_name = 'unit_cost')
+      then 'MISSING — run 20261206050000 (shopify_product_skus.unit_cost)'
+    when to_regclass('public.v_product_cost') is null
+      then 'MISSING — run 20261206050000 (v_product_cost)'
+    when to_regprocedure('public.product_margin_rows(date,date,text,text,text,int,int,text[])') is null
+      then 'MISSING — run 20261206050000 (product_margin_rows)'
+    when to_regprocedure('public.product_margin_summary(date,date,text[])') is null
+      then 'MISSING — run 20261206050000 (product_margin_summary)'
+    when to_regprocedure('public.set_product_cost(text,text,numeric,boolean,text)') is null
+      then 'MISSING — run 20261206050000 (set_product_cost)'
+    when not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                      where n.nspname = 'public' and c.relname = 'v_product_cost'
+                        and 'security_invoker=true' = any (c.reloptions))
+      then 'CRITICAL: v_product_cost is not security_invoker, so it would show one company its own costs beside another''s'
+    when position('decision_stale' in pg_get_viewdef(to_regclass('public.v_product_cost'))) = 0
+      then 'BROKEN — v_product_cost no longer marks a pick stale when the cost under it moved'
+    when position('freight_included' in pg_get_viewdef(to_regclass('public.v_product_cost'))) = 0
+      then 'BROKEN — v_product_cost no longer says whether freight is in the landed number'
+    when position('active_company_id' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_summary(date,date,text[])')), '')) = 0
+      then 'CRITICAL: product_margin_summary does not filter sales by company'
+    when position('filter (where j.cost_unit is not null)' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_summary(date,date,text[])')), '')) = 0
+      then 'BROKEN — margin is being totalled over revenue that has no cost'
+    when not exists (select 1 from pg_policy
+                      where polrelid = 'public.product_cost_decisions'::regclass
+                        and polcmd = 'a'
+                        and position('po_costing_can_write' in pg_get_expr(polwithcheck, polrelid)) > 0)
+      then 'CRITICAL: a cost pick can be written without purchasing or finance authority'
+    when has_table_privilege('anon', 'public.product_cost_decisions', 'select')
+      then 'CRITICAL: anon can read this company''s cost decisions'
+    when has_function_privilege('anon',
+           'public.set_product_cost(text,text,numeric,boolean,text)', 'execute')
+      then 'CRITICAL: anon can call set_product_cost'
     else 'ok'
   end as status;
 

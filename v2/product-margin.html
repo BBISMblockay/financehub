@@ -1,0 +1,609 @@
+<!doctype html>
+<!-- Product margin.
+     Every SKU sold in the period, the cost SILO used for it, and the margin
+     that follows. The point of the page is the cost: four candidates per SKU
+     (landed, factory, Shopify, SILO catalog), the one in use labelled, and a
+     pick when they disagree.
+
+     A SKU with no cost shows a dash and is counted separately. It is never
+     estimated from a sibling, an average or a product type, and the totals
+     say how much revenue has no cost -- that number is the headline KPI,
+     because a margin you cannot trace is worth less than knowing you cannot
+     trace it. -->
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SILO · Margin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="beacon.css" />
+  <link rel="stylesheet" href="silo-brand.css" />
+  <style>
+    .pm-body { display:grid; grid-template-columns:minmax(0,1fr) 352px; flex:1; min-height:0; }
+    .pm-body:has(.pm-rail[hidden]) { grid-template-columns:minmax(0,1fr); }
+    #pmTable { min-width:1060px; }
+    /* Beacon styles table.bcn-table with element+class, so an override needs
+       the element selector too. Two pixels a side is the difference between
+       the status pill fitting and the table scrolling sideways. */
+    table#pmTable.bcn-table th, table#pmTable.bcn-table td { padding-left:8px; padding-right:8px; }
+    #pmTable th:nth-child(2), #pmTable td:nth-child(2) { width:24%; min-width:168px; }
+    /* Basis can carry a qualifier beside the pill; it wraps under rather
+       than running over the next column. The flex box is a span INSIDE the
+       cell -- a display:flex on the td itself takes the cell out of the row
+       and the column's borders stop lining up. */
+    .pm-basis { display:flex; flex-wrap:wrap; gap:4px; align-items:flex-start; }
+    #pmTable th:nth-child(11), #pmTable td:nth-child(11) { white-space:nowrap; }
+    #pmTable td { vertical-align:top; }
+    .pm-bulk[hidden] { display:none; }
+    .pm-rail[hidden] { display:none; }
+    @media (max-width:1180px) {
+      .pm-body { grid-template-columns:1fr; }
+      .pm-rail { border-left:none; border-top:1px solid var(--bcn-border); }
+    }
+    .pm-scroll { overflow:auto; min-width:0; min-height:0; }
+    #pmTable th { position:sticky; top:0; z-index:2; }
+    .pm-sku { display:block; font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); margin-top:1px; }
+    .pm-dash { color:var(--bcn-ink-4); }
+    tr.pm-row { cursor:pointer; }
+    tr.pm-row[aria-selected="true"] { background:var(--bcn-accent-soft); box-shadow:inset 2px 0 0 var(--bcn-accent); }
+
+    .pm-rail { border-left:1px solid var(--bcn-border); background:var(--bcn-surface);
+      overflow:auto; min-width:0; display:flex; flex-direction:column; }
+    .pm-rail-h { padding:12px 14px; border-bottom:1px solid var(--bcn-border); background:var(--bcn-sunken); }
+    .pm-rail-t { font-weight:700; font-size:13px; }
+    .pm-rail-s { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); margin-top:2px; word-break:break-all; }
+    .pm-sec { padding:12px 14px; border-bottom:1px solid var(--bcn-border); }
+    .pm-sec h4 { margin:0 0 8px; font-size:9.5px; text-transform:uppercase; letter-spacing:.08em;
+      color:var(--bcn-ink-3); font-weight:700; }
+    .pm-cand { display:grid; grid-template-columns:16px minmax(0,1fr) auto; gap:9px; align-items:start;
+      padding:8px; border:1px solid var(--bcn-border); border-radius:var(--bcn-radius); margin-bottom:6px;
+      width:100%; text-align:left; background:var(--bcn-surface); color:var(--bcn-ink); font:inherit; cursor:pointer; }
+    .pm-cand:disabled { cursor:default; opacity:.6; }
+    .pm-cand[aria-pressed="true"] { border-color:var(--bcn-accent); background:var(--bcn-accent-soft); }
+    .pm-rd { width:14px; height:14px; border-radius:50%; border:1px solid var(--bcn-border-strong);
+      margin-top:2px; background:var(--bcn-surface); }
+    .pm-cand[aria-pressed="true"] .pm-rd { border:4px solid var(--bcn-accent); background:#fff; }
+    .pm-cand-n { font-weight:600; font-size:12px; display:block; }
+    .pm-cand-m { color:var(--bcn-ink-3); font-size:11px; margin-top:2px; line-height:1.35; display:block; }
+    .pm-cand-a { font-family:var(--bcn-mono); font-weight:600; font-size:13px; }
+    .pm-act { display:flex; gap:9px; align-items:center; padding:12px 14px; flex-wrap:wrap; }
+    .pm-toggle { display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--bcn-ink-2); cursor:pointer; }
+    .pm-note { font-size:11px; color:var(--bcn-ink-3); line-height:1.5; margin:0; }
+    .pm-hist { font-size:11.5px; color:var(--bcn-ink-2); line-height:1.55; margin:0; }
+    .pm-hist b { color:var(--bcn-ink); }
+    .pm-manual { width:92px; }
+
+    .pm-bulk { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:9px 16px;
+      border-top:1px solid var(--bcn-border); background:var(--bcn-sunken); font-size:12px; }
+    .pm-foot { font-size:11.5px; color:var(--bcn-ink-3); padding:8px 16px 18px; line-height:1.5; }
+    .pm-chip-n { font-family:var(--bcn-mono); font-weight:600; }
+    .pm-kpi-sub { font-size:10.5px; color:var(--bcn-band-ink-2); margin-top:2px; }
+    .pm-kpi-trust .bcn-kpi-value { color:var(--bcn-warn); }
+    .bcn-filter-bar.pm-chips { height:auto; padding:9px 16px; gap:8px; flex-wrap:wrap; }
+    .pm-chips .bcn-pill { cursor:pointer; font-family:var(--bcn-font); }
+    .pm-chips .bcn-pill[aria-pressed="true"] { background:var(--bcn-accent); color:#fff; border-color:var(--bcn-accent); }
+    .bcn-pill--warn { background:var(--bcn-warn-soft,oklch(0.97 0.06 75)); color:oklch(0.45 0.12 75);
+      border-color:var(--bcn-warn-border,oklch(0.88 0.10 75)); }
+  </style>
+  <link rel="stylesheet" href="accounting-suite.css?v=1fd0aab8e88a" />
+  <link rel="stylesheet" href="beacon-mirrors-unified.css" />
+  <link rel="stylesheet" href="v2-mobile.css" />
+  <script src="../pages/config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
+  <script src="v2-shell.js" defer></script>
+  <script src="nav-config.js"></script>
+  <script src="avatar.js"></script>
+  <script src="accounting-suite.js?v=4a96822ecbfd"></script>
+  <script src="silo-chrome.js"></script>
+</head>
+<body>
+<div class="silo-app" id="silo-app">
+  <main class="silo-main">
+    <header class="bcn-header">
+      <div style="flex:1;min-width:0;">
+        <div class="bcn-header-title"><h1>Margin</h1></div>
+      </div>
+      <div class="bcn-header-actions">
+        <select id="pmShop" class="bcn-field" aria-label="Store"><option value="">All stores</option></select>
+        <select id="pmPeriod" class="bcn-field" aria-label="Period">
+          <option value="30">Last 30 days</option>
+          <option value="90" selected>Last 90 days</option>
+          <option value="mtd">This month</option>
+          <option value="365">Last 12 months</option>
+        </select>
+        <select id="pmSort" class="bcn-field" aria-label="Sort">
+          <option value="net_sales">Sort: net sales</option>
+          <option value="margin_pct">Sort: margin %</option>
+          <option value="margin">Sort: margin $</option>
+          <option value="units">Sort: units</option>
+          <option value="gap">Sort: cost gap</option>
+        </select>
+        <button id="pmExport" class="bcn-btn bcn-btn--ghost" type="button">Export</button>
+        <button id="pmReload" class="bcn-btn bcn-btn--dark" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div class="bcn-status" id="status" hidden></div>
+
+    <div class="bcn-kpi-band" id="pmKpis">
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Net sales</div><div class="bcn-kpi-value bcn-mono" id="kNet">—</div><div class="pm-kpi-sub bcn-mono" id="kNetS">&nbsp;</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Cost of goods</div><div class="bcn-kpi-value bcn-mono" id="kCogs">—</div><div class="pm-kpi-sub bcn-mono" id="kCogsS">&nbsp;</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Margin</div><div class="bcn-kpi-value bcn-mono" id="kMargin">—</div><div class="pm-kpi-sub bcn-mono" id="kMarginS">&nbsp;</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Margin %</div><div class="bcn-kpi-value bcn-mono" id="kPct">—</div><div class="pm-kpi-sub bcn-mono" id="kPctS">&nbsp;</div></div>
+      <div class="bcn-kpi pm-kpi-trust"><div class="bcn-kpi-label">Costed revenue</div><div class="bcn-kpi-value bcn-mono" id="kTrust">—</div><div class="pm-kpi-sub bcn-mono" id="kTrustS">&nbsp;</div></div>
+    </div>
+
+    <div class="bcn-filter-bar pm-chips">
+      <button class="bcn-pill" data-filter="all" aria-pressed="true" type="button">All <span class="pm-chip-n" id="nAll">—</span></button>
+      <button class="bcn-pill" data-filter="no_cost" aria-pressed="false" type="button">No cost <span class="pm-chip-n" id="nNoCost">—</span></button>
+      <button class="bcn-pill" data-filter="disagree" aria-pressed="false" type="button">Costs disagree <span class="pm-chip-n" id="nDisagree">—</span></button>
+      <button class="bcn-pill" data-filter="stale" aria-pressed="false" type="button">Cost changed since pick <span class="pm-chip-n" id="nStale">—</span></button>
+      <button class="bcn-pill" data-filter="chosen" aria-pressed="false" type="button">Chosen <span class="pm-chip-n" id="nChosen">—</span></button>
+      <button class="bcn-pill" data-filter="negative" aria-pressed="false" type="button">Negative margin <span class="pm-chip-n" id="nNegative">—</span></button>
+      <input id="pmSearch" class="bcn-field" type="search" placeholder="Search product or SKU" style="flex:1;min-width:160px" />
+    </div>
+
+    <div class="pm-body">
+      <div class="pm-scroll">
+        <table class="bcn-table" id="pmTable">
+          <thead>
+            <tr>
+              <th style="width:28px"><input type="checkbox" id="pmAll" aria-label="Select all shown" /></th>
+              <th>Product</th>
+              <th class="bcn-num">Units</th>
+              <th class="bcn-num">Net sales</th>
+              <th class="bcn-num">Cost used</th>
+              <th>Basis</th>
+              <th class="bcn-num">Shopify cost</th>
+              <th class="bcn-num">COGS</th>
+              <th class="bcn-num">Margin</th>
+              <th class="bcn-num">Margin %</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="pmRows"></tbody>
+          <tfoot id="pmFoot"></tfoot>
+        </table>
+        <div style="padding:10px 16px"><button id="pmMore" class="bcn-btn bcn-btn--ghost" type="button" hidden>Load more</button></div>
+        <p class="pm-foot" id="pmFootNote"></p>
+      </div>
+
+      <aside class="pm-rail" id="pmRail" hidden>
+        <div class="pm-rail-h">
+          <div class="pm-rail-t" id="rlTitle">—</div>
+          <div class="pm-rail-s" id="rlSku">—</div>
+        </div>
+        <div class="pm-sec">
+          <h4>Cost candidates</h4>
+          <div id="rlCands"></div>
+          <label class="pm-cand" style="cursor:default">
+            <span class="pm-rd" aria-hidden="true"></span>
+            <span><span class="pm-cand-n">Type a cost</span><span class="pm-cand-m">Recorded as entered by you</span></span>
+            <input type="number" step="0.01" min="0" class="bcn-field pm-manual" id="rlManual" placeholder="0.00" aria-label="Type a cost" />
+          </label>
+        </div>
+        <div class="pm-act">
+          <button id="rlUse" class="bcn-btn bcn-btn--primary" type="button">Use this cost</button>
+          <label class="pm-toggle"><input type="checkbox" id="rlPush" checked /> Push to Shopify</label>
+        </div>
+        <div class="pm-sec" id="rlPushSec" hidden>
+          <h4>Shopify push</h4>
+          <p class="pm-note" id="rlPushNote"></p>
+        </div>
+        <div class="pm-sec">
+          <h4>History</h4>
+          <p class="pm-hist" id="rlHist">No pick on this SKU yet.</p>
+        </div>
+      </aside>
+    </div>
+
+    <div class="pm-bulk" id="pmBulk" hidden>
+      <b id="pmSelN">0 selected</b>
+      <button class="bcn-btn" type="button" data-bulk="landed">Use landed cost</button>
+      <button class="bcn-btn" type="button" data-bulk="shopify">Use Shopify cost</button>
+      <button class="bcn-btn" type="button" data-bulk="fob">Use factory cost</button>
+      <span style="flex:1"></span>
+      <label class="pm-toggle"><input type="checkbox" id="pmBulkPush" checked /> Push picks to Shopify</label>
+      <button class="bcn-btn bcn-btn--primary" type="button" id="pmBulkApply">Apply</button>
+    </div>
+  </main>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const cfg = window.__SILO_CONFIG__ || {};
+  const PAGE = 200;
+
+  let db = null, user = null, company = null;
+  const state = {
+    from: null, to: null, shop: '', period: '90', sort: 'net_sales',
+    filter: 'all', search: '', rows: [], offset: 0, done: false,
+    summary: null, selected: new Set(), active: null, pick: null, loading: false,
+  };
+
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const num = (n) => (n == null ? null : Number(n));
+  const money0 = (n) => (n == null ? null : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }));
+  const money2 = (n) => (n == null ? null : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const kmoney = (n) => {
+    if (n == null) return '—';
+    const v = Math.abs(Number(n)), sign = Number(n) < 0 ? '-' : '';
+    if (v >= 1e6) return `${sign}$${(v / 1e6).toFixed(2)}M`;
+    if (v >= 1000) return `${sign}$${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k`;
+    return `${sign}$${v.toFixed(0)}`;
+  };
+  const dash = (txt) => (txt == null ? '<span class="pm-dash">—</span>' : esc(txt));
+  const iso = (d) => d.toISOString().slice(0, 10);
+
+  function setStatus(msg, tone = 'info', ms = 0) {
+    const s = el('status');
+    s.className = 'bcn-status bcn-status--' + tone;
+    s.textContent = msg; s.hidden = false;
+    if (ms) { clearTimeout(setStatus._t); setStatus._t = setTimeout(() => { s.hidden = true; }, ms); }
+  }
+
+  /* ---- period ---------------------------------------------------------- */
+  function periodRange(key) {
+    const now = new Date();
+    const to = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    if (key === 'mtd') {
+      return [iso(new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), 1))), iso(to)];
+    }
+    const days = Number(key) || 90;
+    const from = new Date(to.getTime() - days * 86400000);
+    return [iso(from), iso(to)];
+  }
+
+  /* ---- boot ------------------------------------------------------------ */
+  document.addEventListener('DOMContentLoaded', boot);
+
+  async function boot() {
+    if (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY) { setStatus('Missing Supabase config.', 'neg'); return; }
+    db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+    const { data: sess } = await db.auth.getSession();
+    if (!sess?.session) { window.location.href = (cfg.loginUrl?.() || '/pages/login.html'); return; }
+    user = sess.session.user || null;
+    // ensureActiveCompany, not getActiveCompany: a bookmarked tab holds a
+    // valid auth session and an empty per-tab company cache, and every read
+    // below is company-scoped.
+    company = await cfg.ensureActiveCompany?.(db) || null;
+
+    try {
+      window.SiloChrome?.mount({
+        appEl: '#silo-app', active: 'finance/product-margin',
+        user: { email: user?.email, role: '' },
+        crumbs: ['Finance', 'Margin'],
+        supabaseClient: db,
+      });
+    } catch (e) { console.warn('chrome did not mount', e); }
+
+    [state.from, state.to] = periodRange(state.period);
+    wire();
+    await loadShops();
+    await loadAll();
+  }
+
+  function wire() {
+    el('pmPeriod').addEventListener('change', () => {
+      state.period = el('pmPeriod').value;
+      [state.from, state.to] = periodRange(state.period);
+      loadShops(); loadAll();
+    });
+    el('pmShop').addEventListener('change', () => { state.shop = el('pmShop').value; loadAll(); });
+    el('pmSort').addEventListener('change', () => { state.sort = el('pmSort').value; loadRows(true); });
+    el('pmReload').addEventListener('click', () => loadAll());
+    el('pmExport').addEventListener('click', exportCsv);
+    el('pmMore').addEventListener('click', () => loadRows(false));
+    el('pmAll').addEventListener('change', () => {
+      state.selected = el('pmAll').checked ? new Set(state.rows.map((r) => r.sku)) : new Set();
+      render();
+    });
+    let t = null;
+    el('pmSearch').addEventListener('input', () => {
+      clearTimeout(t);
+      t = setTimeout(() => { state.search = el('pmSearch').value.trim(); loadRows(true); }, 280);
+    });
+    document.querySelectorAll('[data-filter]').forEach((b) => b.addEventListener('click', () => {
+      state.filter = b.dataset.filter;
+      document.querySelectorAll('[data-filter]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      loadRows(true);
+    }));
+    el('rlUse').addEventListener('click', applyPick);
+    el('rlManual').addEventListener('input', () => {
+      if (el('rlManual').value !== '') selectCandidate('manual');
+    });
+    document.querySelectorAll('[data-bulk]').forEach((b) => b.addEventListener('click', () => {
+      document.querySelectorAll('[data-bulk]').forEach((x) => x.classList.toggle('bcn-btn--primary', x === b));
+      el('pmBulkApply').dataset.source = b.dataset.bulk;
+    }));
+    el('pmBulkApply').addEventListener('click', applyBulk);
+  }
+
+  /* ---- reads ----------------------------------------------------------- */
+  async function loadShops() {
+    const { data, error } = await db.rpc('product_margin_shops', { p_from: state.from, p_to: state.to });
+    if (error) return;                       // the filter is a convenience, not the page
+    const sel = el('pmShop'), current = state.shop;
+    sel.innerHTML = '<option value="">All stores</option>'
+      + (data || []).filter((r) => r.shop_domain)
+        .map((r) => `<option value="${esc(r.shop_domain)}">${esc(r.shop_domain)}</option>`).join('');
+    sel.value = current;
+    if (sel.value !== current) { state.shop = ''; sel.value = ''; }
+  }
+
+  async function loadAll() {
+    await Promise.all([loadSummary(), loadRows(true)]);
+  }
+
+  function shopArg() { return state.shop ? [state.shop] : null; }
+
+  async function loadSummary() {
+    const { data, error } = await db.rpc('product_margin_summary', {
+      p_from: state.from, p_to: state.to, p_shop_domains: shopArg(),
+    });
+    if (error) { setStatus('Could not read the margin summary: ' + error.message, 'neg'); return; }
+    state.summary = (Array.isArray(data) ? data[0] : data) || null;
+    renderKpis();
+  }
+
+  async function loadRows(reset) {
+    if (state.loading) return;
+    state.loading = true;
+    if (reset) { state.offset = 0; state.rows = []; state.done = false; state.selected = new Set(); }
+    const { data, error } = await db.rpc('product_margin_rows', {
+      p_from: state.from, p_to: state.to, p_filter: state.filter,
+      p_search: state.search || null, p_sort: state.sort,
+      p_limit: PAGE, p_offset: state.offset, p_shop_domains: shopArg(),
+    });
+    state.loading = false;
+    if (error) { setStatus('Could not read margin: ' + error.message, 'neg'); return; }
+    const rows = data || [];
+    state.rows = state.rows.concat(rows);
+    state.offset += rows.length;
+    state.done = rows.length < PAGE;
+    render();
+  }
+
+  /* ---- render ---------------------------------------------------------- */
+  function renderKpis() {
+    const s = state.summary;
+    const set = (id, v) => { el(id).textContent = v; };
+    if (!s) { ['kNet', 'kCogs', 'kMargin', 'kPct', 'kTrust'].forEach((id) => set(id, '—')); return; }
+    set('kNet', kmoney(s.net_sales));
+    set('kNetS', `${Number(s.skus_sold || 0).toLocaleString()} SKUs sold`);
+    set('kCogs', kmoney(s.cogs));
+    set('kCogsS', `on the ${Number(s.costed_skus || 0).toLocaleString()} costed SKUs`);
+    set('kMargin', kmoney(s.margin));
+    set('kMarginS', `of ${kmoney(s.costed_net_sales)} counted`);
+    set('kPct', s.margin_pct == null ? '—' : `${Number(s.margin_pct).toFixed(1)}%`);
+    set('kPctS', 'counted base only');
+    set('kTrust', s.costed_pct == null ? '—' : `${Number(s.costed_pct).toFixed(1)}%`);
+    const uncosted = Number(s.net_sales || 0) - Number(s.costed_net_sales || 0);
+    set('kTrustS', `${kmoney(uncosted)} has no cost`);
+
+    const n = (id, v) => { el(id).textContent = Number(v || 0).toLocaleString(); };
+    n('nAll', s.skus_sold); n('nNoCost', s.no_cost_skus); n('nDisagree', s.disagree_skus);
+    n('nStale', s.stale_skus); n('nChosen', s.chosen_skus); n('nNegative', s.negative_skus);
+
+    el('pmFootNote').textContent = s.costed_skus
+      ? `Totals count only the ${Number(s.costed_skus).toLocaleString()} SKUs that have a cost `
+        + `(${kmoney(s.costed_net_sales)} of ${kmoney(s.net_sales)} net sales). SKUs without a cost are listed and never estimated. `
+        + 'Cost of record applied to units sold — not ledger COGS.'
+      : 'No SKU sold in this period has a cost yet, so there is no margin to total.';
+  }
+
+  const BASIS = {
+    landed: ['Landed', 'bcn-pill--pos'], fob: ['FOB', 'bcn-pill--accent'],
+    shopify: ['Shopify', ''], silo: ['SILO', ''], manual: ['Typed', ''], none: ['No cost', 'bcn-pill--neg'],
+  };
+
+  function statusPill(r) {
+    if (r.cost_unit == null) return ['No cost', 'bcn-pill--neg'];
+    if (r.decision_stale) return ['Cost changed', 'bcn-pill--warn'];
+    if (r.cost_is_chosen) return ['Chosen', 'bcn-pill--dark'];
+    if (r.agreement === 'disagree') return ['Costs disagree', 'bcn-pill--warn'];
+    if (r.agreement === 'agree') return ['Agree', ''];
+    return ['Single source', ''];
+  }
+
+  function render() {
+    const body = state.rows.map((r) => {
+      const [bl, bc] = BASIS[r.cost_source] || BASIS.none;
+      const [sl, sc] = statusPill(r);
+      const pct = r.margin_pct == null ? null : Number(r.margin_pct);
+      const negCls = (v) => (v != null && Number(v) < 0 ? ' style="color:var(--bcn-neg)"' : '');
+      return `<tr class="pm-row" data-sku="${esc(r.sku)}" aria-selected="${state.active === r.sku}">
+        <td><input type="checkbox" data-pick="${esc(r.sku)}" ${state.selected.has(r.sku) ? 'checked' : ''} aria-label="Select ${esc(r.sku)}" /></td>
+        <td><span style="font-weight:600">${esc(r.product_title || r.sku)}</span><span class="pm-sku">${esc(r.sku)}</span></td>
+        <td class="bcn-num">${Number(r.units || 0).toLocaleString()}</td>
+        <td class="bcn-num">${dash(money0(r.net_sales))}</td>
+        <td class="bcn-num">${dash(money2(r.cost_unit))}</td>
+        <td><span class="pm-basis"><span class="bcn-pill ${bc}">${esc(bl)}</span>${r.cost_source === 'landed' && !r.freight_included ? '<span class="bcn-pill" title="No freight or duty allocated to this PO yet">no freight</span>' : ''}</span></td>
+        <td class="bcn-num">${dash(money2(r.shopify_unit))}</td>
+        <td class="bcn-num">${dash(money0(r.cogs))}</td>
+        <td class="bcn-num"${negCls(r.margin)}>${dash(money0(r.margin))}</td>
+        <td class="bcn-num"${negCls(pct)}>${pct == null ? '<span class="pm-dash">—</span>' : pct.toFixed(1) + '%'}</td>
+        <td><span class="bcn-pill ${sc}">${esc(sl)}</span></td>
+      </tr>`;
+    }).join('');
+    el('pmRows').innerHTML = body || `<tr><td colspan="11" style="padding:18px;color:var(--bcn-ink-3)">Nothing sold in this period under this filter.</td></tr>`;
+
+    const s = state.summary;
+    el('pmFoot').innerHTML = s ? `<tr>
+      <td colspan="3">Totals — ${Number(s.skus_sold || 0).toLocaleString()} SKUs</td>
+      <td class="bcn-num">${esc(money0(s.net_sales) || '—')}</td>
+      <td></td><td></td><td></td>
+      <td class="bcn-num">${esc(money0(s.cogs) || '—')}</td>
+      <td class="bcn-num">${esc(money0(s.margin) || '—')}</td>
+      <td class="bcn-num">${s.margin_pct == null ? '—' : Number(s.margin_pct).toFixed(1) + '%'}</td>
+      <td></td></tr>` : '';
+
+    el('pmMore').hidden = state.done || !state.rows.length;
+    el('pmBulk').hidden = state.selected.size === 0;
+    el('pmSelN').textContent = `${state.selected.size} selected`;
+
+    el('pmRows').querySelectorAll('tr.pm-row').forEach((tr) => {
+      tr.addEventListener('click', (ev) => {
+        if (ev.target && ev.target.matches('input[data-pick]')) return;
+        openRail(tr.dataset.sku);
+      });
+    });
+    el('pmRows').querySelectorAll('input[data-pick]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.selected.add(cb.dataset.pick); else state.selected.delete(cb.dataset.pick);
+        el('pmBulk').hidden = state.selected.size === 0;
+        el('pmSelN').textContent = `${state.selected.size} selected`;
+      });
+    });
+  }
+
+  /* ---- the rail: four candidates, one pick ----------------------------- */
+  const CANDS = [
+    ['landed', 'Landed cost'],
+    ['fob', 'Factory (FOB)'],
+    ['shopify', 'Shopify cost'],
+    ['silo', 'SILO catalog cost'],
+  ];
+
+  function candMeta(r, key) {
+    if (key === 'landed') {
+      if (r.landed_unit == null) return 'Not costed on a PO yet';
+      return (r.freight_included ? 'Freight and duty allocated' : 'No freight allocated yet, so this is the factory price');
+    }
+    if (key === 'fob') return r.fob_unit == null ? 'No PO line with a cost' : 'Factory price on the latest PO line';
+    if (key === 'shopify') return r.shopify_unit == null ? 'Not set in Shopify, or not read yet' : 'Read from Shopify';
+    return r.silo_unit == null ? 'Not set' : 'Kept by hand in the SILO catalog';
+  }
+
+  function openRail(sku) {
+    const r = state.rows.find((x) => x.sku === sku);
+    if (!r) return;
+    state.active = sku;
+    state.pick = r.cost_source && r.cost_source !== 'none' ? r.cost_source : null;
+    el('pmRail').hidden = false;
+    el('rlTitle').textContent = r.product_title || r.sku;
+    el('rlSku').textContent = r.sku;
+    el('rlManual').value = '';
+    el('rlCands').innerHTML = CANDS.map(([key, label]) => {
+      const v = r[`${key}_unit`];
+      return `<button class="pm-cand" type="button" data-cand="${key}" ${v == null ? 'disabled' : ''}
+        aria-pressed="${state.pick === key}">
+        <span class="pm-rd"></span>
+        <span><span class="pm-cand-n">${esc(label)}</span><span class="pm-cand-m">${esc(candMeta(r, key))}</span></span>
+        <span class="pm-cand-a">${v == null ? '—' : esc(money2(v))}</span>
+      </button>`;
+    }).join('');
+    el('rlCands').querySelectorAll('[data-cand]').forEach((b) => b.addEventListener('click', () => selectCandidate(b.dataset.cand)));
+    renderHistory(sku);
+    renderPushState(sku);
+    render();
+  }
+
+  function selectCandidate(key) {
+    state.pick = key;
+    el('rlCands').querySelectorAll('[data-cand]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cand === key)));
+    if (key !== 'manual') el('rlManual').value = '';
+  }
+
+  async function renderHistory(sku) {
+    const { data, error } = await db.from('product_cost_decisions')
+      .select('cost_source,unit_cost,decided_at,note')
+      .eq('sku', sku).order('decided_at', { ascending: false }).limit(5);
+    if (error) { el('rlHist').textContent = 'History unavailable.'; return; }
+    el('rlHist').innerHTML = (data && data.length)
+      ? data.map((d) => `<b>${new Date(d.decided_at).toLocaleDateString()}</b> · ${esc((BASIS[d.cost_source] || ['cost'])[0].toLowerCase())} ${esc(money2(d.unit_cost))}${d.note ? ' · ' + esc(d.note) : ''}`).join('<br />')
+      : 'No pick on this SKU yet.';
+  }
+
+  async function renderPushState(sku) {
+    const { data } = await db.from('product_cost_pushes')
+      .select('state,reason,requested_at').eq('sku', sku)
+      .order('requested_at', { ascending: false }).limit(1);
+    const row = data && data[0];
+    el('rlPushSec').hidden = !row;
+    if (row) {
+      el('rlPushNote').textContent = row.state === 'sent'
+        ? 'Sent to Shopify.'
+        : `Queued. ${row.reason || 'Waiting.'} Nothing else waits on it.`;
+    }
+  }
+
+  async function applyPick() {
+    const r = state.rows.find((x) => x.sku === state.active);
+    if (!r) return;
+    const manual = el('rlManual').value.trim();
+    const source = manual !== '' ? 'manual' : state.pick;
+    if (!source) { setStatus('Pick a cost first.', 'info', 2600); return; }
+    el('rlUse').disabled = true;
+    const { error } = await db.rpc('set_product_cost', {
+      p_sku: r.sku, p_source: source,
+      p_unit: manual !== '' ? Number(manual) : null,
+      p_push: el('rlPush').checked, p_note: null,
+    });
+    el('rlUse').disabled = false;
+    if (error) { setStatus('Could not save that cost: ' + error.message, 'neg'); return; }
+    setStatus(`Cost set for ${r.sku}.`, 'pos', 2600);
+    await refreshAfterWrite();
+  }
+
+  async function applyBulk() {
+    const source = el('pmBulkApply').dataset.source;
+    if (!source) { setStatus('Pick which cost to use.', 'info', 2600); return; }
+    const skus = [...state.selected];
+    if (!skus.length) return;
+    el('pmBulkApply').disabled = true;
+    let ok = 0; const failed = [];
+    for (const sku of skus) {
+      // One call per SKU: a SKU with no cost of that kind is refused by name
+      // and the rest still go through, rather than the whole batch failing on
+      // the first gap.
+      const { error } = await db.rpc('set_product_cost', {
+        p_sku: sku, p_source: source, p_unit: null,
+        p_push: el('pmBulkPush').checked, p_note: null,
+      });
+      if (error) failed.push(sku); else ok += 1;
+    }
+    el('pmBulkApply').disabled = false;
+    setStatus(failed.length
+      ? `${ok} set. ${failed.length} had no ${source} cost and were left alone.`
+      : `${ok} set.`, failed.length ? 'info' : 'pos', 4200);
+    state.selected = new Set();
+    await refreshAfterWrite();
+  }
+
+  async function refreshAfterWrite() {
+    const active = state.active;
+    await Promise.all([loadSummary(), loadRows(true)]);
+    if (active && state.rows.some((r) => r.sku === active)) openRail(active);
+  }
+
+  /* ---- export ---------------------------------------------------------- */
+  function exportCsv() {
+    if (!state.rows.length) { setStatus('Nothing to export.', 'info', 2200); return; }
+    const head = ['sku', 'product', 'units', 'net_sales', 'cost_used', 'basis', 'freight_included',
+      'landed', 'fob', 'shopify', 'silo', 'cogs', 'margin', 'margin_pct', 'agreement', 'chosen'];
+    const cell = (v) => (v == null ? '' : `"${String(v).replace(/"/g, '""')}"`);
+    const csv = [head.join(',')].concat(state.rows.map((r) => [
+      r.sku, r.product_title, r.units, r.net_sales, r.cost_unit, r.cost_source, r.freight_included,
+      r.landed_unit, r.fob_unit, r.shopify_unit, r.silo_unit, r.cogs, r.margin,
+      r.margin_pct == null ? '' : Number(r.margin_pct).toFixed(2), r.agreement, r.cost_is_chosen,
+    ].map(cell).join(','))).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `margin-${state.from}-to-${state.to}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // Exposed for the browser suite: the page's own state, not a second
+  // implementation of it.
+  window.__PM__ = state;
+})();
+</script>
+</body>
+</html>
