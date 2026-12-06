@@ -36,6 +36,8 @@
 //   MCP_DIRECTORY_MUTATION=actionsread  an actions-only connection may hold a read tool
 //   MCP_DIRECTORY_MUTATION=logopath     a catalog row may name a path, not just a filename
 //   MCP_DIRECTORY_MUTATION=logohidden   the logo column never reaches the page's view
+//   MCP_DIRECTORY_MUTATION=refuserlisted a vendor that refuses SILO stays in the directory
+//   MCP_DIRECTORY_MUTATION=refuserurl   ...and keeps an address a sign-in would reach
 //   MCP_DIRECTORY_MUTATION=anyonewrites anyone signed in may write the directory
 //   MCP_DIRECTORY_MUTATION=anyoneshares  the share check passes for an ordinary member
 //   MCP_DIRECTORY_MUTATION=soonurl      a listed-only row may carry a server address
@@ -47,7 +49,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden'];
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -246,6 +248,27 @@ switch (MUT) {
 }
 await db.exec(logos);
 await db.exec(logos);
+
+// And two more vendors measured as refusing SILO, out of the directory.
+let refused2 = await readFile(new URL('../../supabase/migrations/20261206010000_mcp_directory_dropbox_expensify_removed.sql', import.meta.url), 'utf8');
+const mutateRefused2 = (from, to) => {
+  assert.ok(refused2.includes(from), `mutation ${MUT}: pattern not found in the second removal migration`);
+  refused2 = refused2.split(from).join(to);
+};
+switch (MUT) {
+  case 'refuserlisted':
+    // Left in the directory: a tile that can only open a refusal, which is
+    // the thing Blake asked to stop seeing.
+    mutateRefused2('   set active = false,', '   set active = active,');
+    break;
+  case 'refuserurl':
+    // Out of the directory but still carrying an address the start function
+    // would go and talk to.
+    mutateRefused2("   and sign_in_route <> 'not_available';", '   and false;');
+    break;
+}
+await db.exec(refused2);
+await db.exec(refused2);
 
 await db.exec(`grant all on all tables in schema public to service_role;
 grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
@@ -662,4 +685,55 @@ await test('O: the schema check still answers on a database the migration has no
   } finally {
     await before.close();
   }
+});
+
+await test('P: Dropbox and Expensify refuse SILO, so they are out of the directory', async () => {
+  // Blake, after the logos went live: "Logos look better still some alla nkt
+  // letting us in". Both were among the five left UNCLASSIFIED on 2026-12-05
+  // because the probe itself was blocked; re-run through the real sign-in
+  // path they answered for themselves.
+  const refused = ['dropbox', 'expensify'];
+  await asService();
+  const stored = await rows(
+    `select slug, active, sign_in_route, server_url, verified_note from public.silo_mcp_catalog
+      where slug = any($1) order by slug`, [refused]);
+  assert.equal(stored.length, refused.length, 'the rows stay on file as the record of what was measured');
+  for (const row of stored) {
+    assert.equal(row.active, false, `${row.slug} must be out of the directory`);
+    assert.equal(row.sign_in_route, 'not_available', `${row.slug} must not be pressable`);
+    assert.equal(row.server_url, null, `${row.slug} must hold no address a sign-in could reach`);
+    assert.ok(row.verified_note && /2026-12-06/.test(row.verified_note),
+      `${row.slug} must say what was measured, in the vendor's own words`);
+  }
+
+  await as(UA, A);
+  const seen = await rows('select slug from public.silo_mcp_catalog_v where slug = any($1)', [refused]);
+  assert.deepEqual(seen, [], 'and neither reaches the page at all');
+});
+
+await test('P: the entry function will not hand either of them to a sign-in', async () => {
+  // The page is not the boundary: the start function reads the address from
+  // the catalog, so the refusal has to hold in the database too.
+  await as(UA, A);
+  for (const slug of ['dropbox', 'expensify']) {
+    const entry = await rows('select * from public.silo_mcp_catalog_entry($1)', [slug]);
+    for (const row of entry) {
+      assert.equal(row.server_url, null, `${slug} must offer no address`);
+      assert.equal(row.sign_in_route, 'not_available', `${slug} must not be pressable`);
+    }
+  }
+});
+
+await test('P: Expensify registered SILO and refused it anyway, and the row says so', async () => {
+  // The distinction that cost this project four PRs: a successful
+  // registration is not permission. Expensify echoes SILO's redirect back at
+  // 200 and then answers 400 at authorize for the client it just issued.
+  await asService();
+  const row = await one('select verified_note from public.silo_mcp_catalog where slug = $1', ['expensify']);
+  assert.match(row.verified_note, /ECHOES SILO's redirect back/);
+  assert.match(row.verified_note, /redirect_uri host is not permitted/);
+  const dbx = await one('select verified_note from public.silo_mcp_catalog where slug = $1', ['dropbox']);
+  assert.match(dbx.verified_note, /pre-registered MCP\s+trusted partners/);
+  assert.match(dbx.verified_note, /Confirmed with curl/,
+    'a 403 to a probe is not a verdict until it is checked another way');
 });

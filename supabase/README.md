@@ -5615,6 +5615,35 @@ check in `verify_v2_schema.sql` and by
 mutation-proved).
 
 
+## 20261206010000 — Dropbox and Expensify answer for themselves
+
+Blake, once the logos were live and he pressed around the directory: *"Logos
+look better still some alla nkt letting us in"*.
+
+So every pressable row went through the **real sign-in path** again — the same
+`discover()` and `resolveClient()` a press runs — and then the authorize URL
+each one produced was followed to see what the person would actually land on.
+**23 of the 25 reach a login or a consent screen**, one of which greets SILO by
+name. Two refuse:
+
+- **Dropbox** — `POST /oauth2/register` → `403`, *"Dynamic client registration
+  is not supported. Only pre-registered MCP trusted partners are allowed."* No
+  CIMD either. Served by Dropbox's own host with a Dropbox trace id, and
+  re-checked with `curl`: a verdict, not a blocked probe.
+- **Expensify** — `POST /oauth/register` → `200`, **echoing SILO's redirect
+  back**, then `GET /oauth/authorize` for that very client → `400`
+  *"redirect_uri host is not permitted"*. The Canva shape exactly.
+
+Both were among the five left **unclassified** on 2026-12-05, when the probe
+itself was being blocked rather than SILO being refused. A blocked probe is
+still not a verdict — the difference is that this time they answered.
+
+Both need SILO approved as a partner, which is the developer-application path
+this project does not take, so a tile for either can only ever open a refusal.
+Out of the directory rather than dimmed in it (Blake, 2026-12-05: *"Remove
+incompatibility ones"*). The rows stay on file as the record of what was
+measured, each keeping its address in prose.
+
 ## 20261205235000 — the directory draws each vendor's own logo
 
 Blake, looking at the live directory: *"Would like to use these servers logos
