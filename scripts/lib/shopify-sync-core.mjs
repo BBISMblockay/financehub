@@ -2434,6 +2434,17 @@ export async function runCatalogSync(supabase, connection, { batchId } = {}) {
     'company_entity_id,shop_domain,shopify_variant_id',
   );
 
+  // Shopify's OWN cost per variant (InventoryItem.unitCost), which SILO had
+  // nowhere to keep until 20261206050000. It is the broadest cost most brands
+  // have: product margin could be computed for 42.3% of revenue without it.
+  //
+  // This is a SEPARATE, FAIL-SOFT pass, not a step of the catalog sync proper.
+  // Reading unitCost needs read_inventory on top of read_products, and a shop
+  // that has not granted it must still get its catalog -- so a missing scope
+  // is a skip with the scope named, and a transport error is recorded and
+  // swallowed. Catalog sync has never depended on cost and still does not.
+  const costOutcome = await syncVariantUnitCosts(supabase, connection, { granted, now });
+
   return {
     job_type: 'catalog_sync',
     batch_id: batchId,
@@ -2441,7 +2452,114 @@ export async function runCatalogSync(supabase, connection, { batchId } = {}) {
     products_master_rows_upserted: upserted,
     variants_seen: mappingRows.length,
     product_sku_rows_upserted: mappingUpserted,
+    variant_costs: costOutcome,
   };
+}
+
+/** Which scopes the variant-cost pass is missing.
+ *
+ *  Deliberately NOT a JOB_SCOPES entry: that table is copied into four other
+ *  files (the edge functions and v2/shopify-scopes.js) and this pass runs in
+ *  exactly one of them, so adding a key there would be four files of drift
+ *  for one caller. unitCost hangs off InventoryItem, so read_inventory is the
+ *  gate; read_products is already required for catalog_sync to have run. */
+export function variantCostScopesMissing(granted) {
+  const set = new Set(granted || []);
+  return ['read_products', 'read_inventory'].filter((s) => !set.has(s));
+}
+
+/** One row per variant that Shopify holds a unit cost for.
+ *
+ *  Pure and exported so the properties that matter can be asserted without a
+ *  network: that a variant with NO cost in Shopify is dropped rather than
+ *  written as zero (NULL means not set, never free), that the row carries
+ *  enough identity to stand on its own if the mapping upsert never saw this
+ *  variant, and that ids are numeric on both sides of the join. */
+export function buildVariantCostRows(nodes, { companyEntityId, shopDomain, now }) {
+  return (nodes ?? [])
+    // An amount of '' is not 0: Shopify returns unitCost.amount as a decimal
+    // STRING, and Number('') is 0, which would put a 100% margin on a product
+    // whose cost nobody has ever entered.
+    .filter((n) => n?.id != null && String(n?.inventoryItem?.unitCost?.amount ?? '').trim() !== '')
+    .map((n) => ({
+      company_entity_id: companyEntityId,
+      shop_domain: shopDomain,
+      shopify_variant_id: shopifyNumericId(n.id),
+      shopify_product_id: n.product?.id != null ? shopifyNumericId(n.product.id) : null,
+      sku: n.sku || null,
+      unit_cost: Number(n.inventoryItem.unitCost.amount),
+      unit_cost_currency: n.inventoryItem.unitCost.currencyCode || null,
+      unit_cost_seen_at: now,
+      last_seen_at: now,
+    }))
+    // A variant whose cost does not parse as a number is not a cost.
+    .filter((r) => Number.isFinite(r.unit_cost) && r.unit_cost >= 0);
+}
+
+const VARIANT_COST_PAGE_SIZE = 250;
+const VARIANT_COST_MAX_PAGES = 400;   // 100k variants; the largest shop here is 74k
+
+/** Read every variant's unit cost from the Admin GraphQL API and store it.
+ *  Never throws: the catalog sync's own result is not at stake. */
+export async function syncVariantUnitCosts(supabase, connection, {
+  granted = null,
+  now = new Date().toISOString(),
+  gql = shopifyGraphql,
+  pageSize = VARIANT_COST_PAGE_SIZE,
+  maxPages = VARIANT_COST_MAX_PAGES,
+} = {}) {
+  const missing = variantCostScopesMissing(granted ?? grantedScopes(connection));
+  if (missing.length) return { skipped: true, missing };
+
+  try {
+    const rows = [];
+    let cursor = null;
+    let pages = 0;
+    let truncated = false;
+
+    for (;;) {
+      const data = await gql(connection, `
+        query VariantUnitCosts($first: Int!, $cursor: String) {
+          productVariants(first: $first, after: $cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              sku
+              product { id }
+              inventoryItem { unitCost { amount currencyCode } }
+            }
+          }
+        }
+      `, { first: pageSize, cursor });
+
+      const page = data?.productVariants;
+      rows.push(...buildVariantCostRows(page?.nodes || [], {
+        companyEntityId: connection.company_entity_id,
+        shopDomain: connection.shop_domain,
+        now,
+      }));
+
+      pages += 1;
+      if (!page?.pageInfo?.hasNextPage) break;
+      if (pages >= maxPages) { truncated = true; break; }
+      cursor = page.pageInfo.endCursor;
+    }
+
+    const upsertedCosts = rows.length
+      ? await upsertInChunks(
+          supabase,
+          'shopify_product_skus',
+          rows,
+          'company_entity_id,shop_domain,shopify_variant_id',
+        )
+      : 0;
+
+    return { pages, variants_with_cost: rows.length, rows_upserted: upsertedCosts, truncated };
+  } catch (err) {
+    // Recorded, not raised. A shop whose cost read fails still gets its
+    // catalog, and the next run tries again.
+    return { failed: true, error: String(err?.message || err) };
+  }
 }
 
 export async function runIncrementalSales(supabase, connection, {

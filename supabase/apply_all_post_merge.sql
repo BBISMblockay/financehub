@@ -20371,4 +20371,12 @@ $c$select (select count(*) from v_po_header_summary
 -- refusing it at authorize. Out of the directory rather than dimmed in it.
 \i migrations/20261206010000_mcp_directory_dropbox_expensify_removed.sql
 
+-- 20261206050000: product margin you can trust. Four candidate costs per SKU
+-- (landed, factory, Shopify's own, the SILO catalog), resolved in the
+-- workspace's own priority order unless a person picked one; a pick records
+-- what it was decided against and goes stale when a candidate moves. Margin is
+-- reported against that cost of record, and a SKU with no cost is listed and
+-- left OUT of the totals rather than imputed.
+\i migrations/20261206050000_product_cost_and_margin.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
