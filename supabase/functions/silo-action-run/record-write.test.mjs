@@ -922,6 +922,22 @@ await test('10: a field name mentioned in passing is not a requirement', async (
   assert.match(out.message, /Nothing was created/);
 });
 
+await test('10: a sentence about a field that WAS sent does not swallow the question', async () => {
+  // Review cycle 1 on PR #1551, and it is the dangerous direction: the window
+  // around `title` reached back across the full stop to "is required", so a
+  // field that was sent looked demanded and vetoed the one question the person
+  // could answer. The clause is the unit.
+  const { handle } = handler({
+    clients: { actionRow: OPTIONAL_TEAM_ROW },
+    fetchImpl: refusedWith('Error: team is required. Title was provided.'),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.ok(Array.isArray(out.needs_input) && out.needs_input.length === 1,
+    'the missing field is still asked for');
+  assert.equal(out.needs_input[0].key, 'tool_default:team');
+});
+
 await test('10: a name SILO invented is never asked for', async () => {
   // The refusal names something the server never published for that tool.
   const { handle } = handler({

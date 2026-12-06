@@ -399,19 +399,18 @@ export function missingArgumentFromRefusal({ message, properties, args }) {
     .map(name => String(name || '').trim())
     .filter(name => name.length > 1);
   const sent = args && typeof args === 'object' ? args : {};
-  // Is this property named where the requirement is? The words that make it a
-  // requirement have to sit NEAR the name -- within one clause either side --
-  // so a field mentioned elsewhere in the sentence is not turned into one.
+  // THE CLAUSE IS THE UNIT, not a span of characters either side of the name.
+  // A window of 48 characters reached across a full stop, so
+  // "team is required. Title was provided." read as a demand for `title` --
+  // and since `title` WAS sent, the veto below then threw away the one
+  // question the person could actually answer (review cycle 1 on PR #1551).
+  // A requirement counts only where the name and the words sit in the SAME
+  // clause.
+  const clauses = text.split(/[.;!?\n]+|\bbut\b/).map(part => part.trim()).filter(Boolean);
   const demanded = (name) => {
     const normalized = name.toLowerCase();
-    const boundary = new RegExp(`(^|[^a-z0-9_])${normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9_])`, 'g');
-    let hit;
-    while ((hit = boundary.exec(text)) !== null) {
-      const from = Math.max(0, hit.index - 48);
-      const to = Math.min(text.length, hit.index + normalized.length + 48);
-      if (REQUIRED_PHRASE.test(text.slice(from, to))) return true;
-    }
-    return false;
+    const boundary = new RegExp(`(^|[^a-z0-9_])${normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9_])`);
+    return clauses.some(clause => boundary.test(clause) && REQUIRED_PHRASE.test(clause));
   };
   // AN ARGUMENT THE CALL CARRIED, named in the refusal, settles it: the server
   // is objecting to a VALUE, and asking for a different field would send the
