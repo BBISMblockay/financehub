@@ -61,7 +61,9 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   carry `client_id`, so only the anon-key case is live, and that is unchanged from today.
 - Email sender comes from `SILO_MAIL_FROM` (fallback `SILO <noreply@silo-baseballism.com>`).
 - **Ask SILO (`silo-chat`):** prompt text lives in `prompt-lib.mjs`. `CORE_PROMPT` is cached and must
-  stay byte-identical per request; never put per-request content in it. Brand and voice are company
+  stay byte-identical per request; never put per-request content in it. The prompt is sent as THREE cached
+  blocks (core 1 h, workspace 1 h, request 5 min): anything that varies by question or by PERSON belongs in
+  the request block, and anything identical for every question a workspace asks belongs in the workspace one. Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.
 - **Stripe:** every handler re-fetches the object from Stripe and syncs what came back. Never write a
