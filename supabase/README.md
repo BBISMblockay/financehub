@@ -5617,6 +5617,44 @@ check in `verify_v2_schema.sql` and by
 mutation-proved).
 
 
+## 20261206071500 — twelve more apps, and Stripe comes back
+
+Blake: *"Add capable connectors to library"*, then — once the sweep came back
+— only the ones a Shopify brand actually runs on.
+
+108 candidate endpoints were swept for a live MCP server, and every one that
+answered went through SILO's own `discover()` and `resolveClient()` with the
+authorize URL **followed** to the end. 23 vendors let SILO in. Twelve are in
+this migration: **Mercury, Wise, Mollie, Avalara** (money), **Attio**
+(customers), **Wix** (site), **Basecamp, monday.com, Airtable, Miro, Cal.com**
+(work), and **Stripe**. The developer tools that also passed (MongoDB, Neon,
+Supabase, Grafana, Honeycomb, LaunchDarkly, Retool, PostHog), the hiring ones
+(Greenhouse, Workable, Culture Amp) and Mixpanel are deliberately left out:
+they work, they are not what this directory is for.
+
+**Stripe changed its mind.** `20261205090000` listed it as `not_available`
+with *"a server but no open registration"*. Re-probed it registers
+dynamically, and the authorize endpoint sends the person to the Stripe
+dashboard login. Its row is UPDATED rather than re-inserted, so the slug and
+the record of the earlier check survive — a listed-only row is not a verdict
+for all time either.
+
+Refusing, and so not here: **Xero** (advertises CIMD, the authorize endpoint
+refuses it, `/register` 403 — it worked on 2026-12-05, so a vendor can close),
+New Relic, Datadog, Braze, Make, Recurly (register-then-refuse, the Canva
+shape), HubSpot, Slack, Box, DocuSign, Chargebee, Smartsheet, ShipHero,
+Sendcloud, Render, Squarespace and GitHub Copilot (all want an app approved
+first). Faire, Hex, Airbyte, Pipedream and Intuit blocked the probe rather
+than SILO, so they are unjudged, not refused.
+
+Rows only — no column, no route, no page change. Each row names a logo file
+SILO ships in `v2/mcp-logos/`, and the suite fails if a file is named that is
+not there, or shipped that no row asks for. Verified by the
+`mcp directory: the 2026-12-06 apps` check in `verify_v2_schema.sql` and by
+the three `Q:` assertions in
+`scripts/tests/mcp-directory-database.test.mjs`, with two mutations
+(`stripestilllisted`, `newrowlogoless`).
+
 ## 20261206010000 — Dropbox and Expensify answer for themselves
 
 Blake, once the logos were live and he pressed around the directory: *"Logos
