@@ -68,6 +68,39 @@ export const SCHEMA_CORE_RELS = [
 /** Longest first-sentence summary kept on an index line. */
 export const MAX_INDEX_SUMMARY_CHARS = 140;
 
+/** WHAT THE INDEX CARRIES, AND WHY IT IS NOT EVERYTHING (measured 2026-12-06).
+ *
+ *  The index above renders EVERY non-hidden relation: 421 of them on
+ *  production, 135,621 characters, and the bulk of an 83,511-token cached
+ *  prefix. It is written at the 1-hour cache rate the first time a workspace
+ *  asks in an hour, which is most of what made that question cost ~90c.
+ *
+ *  Replayed over the 644 logged questions that ran SQL (6 workspaces, 7,606
+ *  relation uses): only 162 distinct relations have EVER been queried. The
+ *  eight ranked cards alone would have covered every relation a question used
+ *  in 31% of them -- so the cards are not a substitute for the index, which is
+ *  why this file renders both. But the cards PLUS the relations that same
+ *  workspace had used BEFORE that question covered 76% at 40 relations and
+ *  82% at 60, counting only prior questions.
+ *
+ *  So when a workspace has a history of its own, the index is built from that
+ *  history instead of from the whole catalog, and `findRelations` (the
+ *  find_relations tool) is how the model reaches the rest. A workspace with
+ *  too little history keeps the complete index: a thin index plus a model that
+ *  does not know what it is missing is how a question gets answered from the
+ *  wrong table, and no cost saving is worth that.
+ */
+export const LEAN_INDEX_RELATION_LIMIT = 60;
+
+/** Below this many distinct relations in a workspace's own record, the index
+ *  stays complete. Chosen from the replay: the smallest workspace that was
+ *  well served by its own history had used 10, and 12 keeps a brand-new
+ *  workspace on the full map through its first several questions. */
+export const LEAN_INDEX_MIN_RELATIONS = 12;
+
+/** Most one-line entries returned by one find_relations call. */
+export const MAX_FIND_RESULTS = 12;
+
 const columnNames = (r) =>
   (r.columns || []).map((c) => String((c && c.name) || '')).filter(Boolean);
 
@@ -79,7 +112,7 @@ const columnNames = (r) =>
  *                description?: string|null, keywords?: string[]|null}>} rows
  * @returns {{ text: string, detailRelations: string[] }}
  */
-export function buildSchemaSection(question, rows) {
+export function buildSchemaSection(question, rows, indexOpts = {}) {
   if (!rows || !rows.length) {
     // Catalog unavailable (fetch failed / table empty) -- degrade to
     // discovery guidance rather than breaking chat.
@@ -148,8 +181,8 @@ Most relevant to this question, with full columns:
     // Kept here as one `text` as well, so anything that wants the whole map
     // still gets exactly what it got before.
     cardsText: CARDS_HEADER + detail.map(card).join('\n\n'),
-    indexText: buildSchemaIndex(rows),
-    text: CARDS_HEADER + detail.map(card).join('\n\n') + '\n\n' + buildSchemaIndex(rows),
+    indexText: buildSchemaIndex(rows, indexOpts),
+    text: CARDS_HEADER + detail.map(card).join('\n\n') + '\n\n' + buildSchemaIndex(rows, indexOpts),
     detailRelations: detail.map((r) => r.relname),
   };
 }
@@ -168,8 +201,18 @@ Most relevant to this question, with full columns:
  *  @param {Array<{relname: string, relkind: string, columns?: {name: string, type: string}[],
  *                 description?: string|null}>} rows
  *  @returns {string} */
-export function buildSchemaIndex(rows) {
+export function buildSchemaIndex(rows, { include } = {}) {
   if (!rows || !rows.length) return '';
+  // `include` narrows the index to the relations a workspace's own questions
+  // have used (see LEAN_INDEX_RELATION_LIMIT). A name in `include` that is not
+  // in the catalog is simply absent -- the catalog, not this list, decides what
+  // exists -- and an `include` that matches nothing falls back to the complete
+  // index rather than sending a map with no tables in it.
+  const asked = include ? (include instanceof Set ? include : new Set(include)) : null;
+  const wanted = asked && asked.size ? asked : null;
+  const shown = wanted ? rows.filter((r) => wanted.has(r.relname)) : rows;
+  const partial = Boolean(wanted) && shown.length > 0 && shown.length < rows.length;
+  const list = partial ? shown : rows;
   const indexLine = (r) => {
     const firstSentence = ((r.description || '').split('. ')[0] || '').trim();
     const short = firstSentence.length > MAX_INDEX_SUMMARY_CHARS
@@ -180,6 +223,62 @@ export function buildSchemaIndex(rows) {
       cols.length ? cols.join(', ') : '(none recorded)'
     }`;
   };
-  return `Everything available in this workspace's database, each with its EXACT column names. Use these names verbatim -- if a name you expected is not in the list, it does not exist, and the right move is to read the list rather than try a variant. What a name list does NOT give you is the column's type, its curated business meaning, or how far back it actually goes, and those are what decide whether a figure means what it looks like. So before you draw a conclusion from one of these, or join it to something else, call describe_relations for its full card:
-${rows.map(indexLine).join('\n')}`;
+  const completeHeader = `Everything available in this workspace's database, each with its EXACT column names. Use these names verbatim -- if a name you expected is not in the list, it does not exist, and the right move is to read the list rather than try a variant. What a name list does NOT give you is the column's type, its curated business meaning, or how far back it actually goes, and those are what decide whether a figure means what it looks like. So before you draw a conclusion from one of these, or join it to something else, call describe_relations for its full card:`;
+  // The partial header has one job the complete one never needed: stop the
+  // model treating "not in this list" as "does not exist". That inference is
+  // correct for the complete index and WRONG here, and it is the only way a
+  // shorter index can produce a worse answer rather than a cheaper one.
+  const partialHeader = `The relations this workspace's own questions actually use, each with its EXACT column names. Use these names verbatim. THIS LIST IS NOT THE WHOLE DATABASE -- it is what has been queried here before, and the database has many more tables and views. So a name missing from this list means only that nobody here has asked for it yet, NEVER that it does not exist: when the question needs something this list does not cover, call find_relations with the words of the question (it searches every relation's name, keywords, description and columns) and then describe_relations for what it returns. Do not guess a table name and do not conclude that SILO holds no such data because it is absent here. What a name list does NOT give you is the column's type, its curated business meaning, or how far back it actually goes, and those are what decide whether a figure means what it looks like. So before you draw a conclusion from one of these, or join it to something else, call describe_relations for its full card:`;
+  return `${partial ? partialHeader : completeHeader}
+${list.map(indexLine).join('\n')}`;
+}
+
+/** Search the WHOLE catalog for relations matching a question's words, for the
+ *  find_relations tool. This is the other half of a partial index: the index
+ *  says what this workspace works with, and this reaches everything else
+ *  without touching the cached prefix (the match arrives as a tool result).
+ *
+ *  Scoring is deliberately broader than the card ranker's -- it also matches
+ *  COLUMN names, because the thing a question names ("refunds", "landed cost")
+ *  is often a column rather than a table.
+ *
+ *  @param {Array<object>} rows the full catalog
+ *  @param {string[]|string} terms words from the question
+ *  @param {number} limit
+ *  @returns {{ relname: string, relkind: string, summary: string, columns: string[] }[]} */
+export function findRelations(rows, terms, limit = MAX_FIND_RESULTS) {
+  const list = Array.isArray(rows) ? rows : [];
+  const words = (Array.isArray(terms) ? terms : String(terms || '').split(/[^A-Za-z0-9_]+/))
+    .map((t) => String(t || '').trim().toLowerCase())
+    .filter((t) => t.length >= 3);
+  if (!list.length || !words.length) return [];
+  const scored = list.map((r) => {
+    const name = String(r.relname || '').toLowerCase();
+    const desc = String(r.description || '').toLowerCase();
+    const kws = (r.keywords || []).map((k) => String(k || '').toLowerCase());
+    const cols = columnNames(r).map((c) => c.toLowerCase());
+    let score = 0;
+    for (const t of words) {
+      if (name.includes(t)) score += 5;
+      if (kws.some((k) => k.includes(t) || t.includes(k))) score += 3;
+      if (desc.includes(t)) score += 1;
+      if (cols.some((c) => c.includes(t))) score += 2;
+    }
+    return { r, score };
+  });
+  return scored
+    .filter((s) => s.score > 0)
+    .sort((a, b) => b.score - a.score || a.r.relname.localeCompare(b.r.relname))
+    .slice(0, Math.max(1, limit))
+    .map(({ r }) => {
+      const firstSentence = ((r.description || '').split('. ')[0] || '').trim();
+      return {
+        relname: r.relname,
+        relkind: r.relkind,
+        summary: firstSentence.length > MAX_INDEX_SUMMARY_CHARS
+          ? `${firstSentence.slice(0, MAX_INDEX_SUMMARY_CHARS - 3)}...`
+          : firstSentence,
+        columns: columnNames(r),
+      };
+    });
 }

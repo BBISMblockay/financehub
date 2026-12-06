@@ -5876,3 +5876,40 @@ offers, the action's target row must ACTUALLY carry that value when the note is
 written, and a note already there is never overwritten. A member who cannot
 update the target row therefore cannot forge a record that it changed.
 
+
+## 20261206043000 — Ask SILO's schema map carries the workspace, not the catalog
+
+Blake, on a measured 90c question: "90 cents is insane." The cached workspace
+block carried an index line, with every column name, for every non-hidden
+relation in the catalog — 421 relations and 135,621 characters on production —
+and it was written at the 1-hour cache rate the first time a workspace asked in
+an hour.
+
+Replayed over the 644 logged questions that ran SQL (6 workspaces, 7,606
+relation uses): only **162 distinct relations have ever been queried**. The
+eight ranked cards alone would have covered every relation a question used in
+just **31%** of questions, so the index cannot simply be deleted. The cards
+plus the 40 relations that same workspace had used **before** that question
+covered **76%**, and 60 covered **82%** — counting prior questions only.
+
+`silo_chat_relation_use` is that record: one row per (company, relation) with a
+use count. It is read when the prompt is built and nowhere else, and it never
+decides what may be QUERIED — that stays RLS's job. Three bounds matter:
+
+- **No write policy at all.** A browser that could write this table could make
+  one workspace's map describe another's shape. The only write path is
+  `silo_chat_note_relation_use(text[])`, SECURITY DEFINER, which takes the
+  company from `active_company_id()` and never from its arguments.
+- **A name that is not a visible relation is dropped, not stored.** The insert
+  joins `silo_chat_schema_catalog` on `is_hidden = false`, so the table cannot
+  be used to park text and a hidden credential table can never be rendered into
+  a prompt through it.
+- **Too little history keeps the complete map** (`LEAN_INDEX_MIN_RELATIONS`, 12).
+  A short index plus a model that cannot tell "absent from the list" from "does
+  not exist" answers from the wrong table, and no saving is worth that. The
+  partial index says so in its own header, and `find_relations` searches the
+  whole catalog — by column name too — without touching the cached prefix.
+
+The backfill in the migration reads the relation lists Ask SILO already logged
+in `silo_chat_audit_log.diagnostics`, so no workspace that has been using it
+starts from an empty map.
