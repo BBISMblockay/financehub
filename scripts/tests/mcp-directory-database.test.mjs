@@ -225,6 +225,13 @@ const mutateLogos = (from, to) => {
   logos = logos.split(from).join(to);
 };
 switch (MUT) {
+  // THIS MIGRATION RECREATES silo_mcp_catalog_v, so a mutation that cuts a
+  // filter out of 20261205073000 has it put straight back here and stops
+  // proving anything -- the trap PR #1539 already paid for once. Every
+  // mutation touching this view has to cut it from BOTH files.
+  case 'nativetile':
+    mutateLogos('   and c.native_provider is null\n', '');
+    break;
   case 'logopath':
     // A row allowed to name a path instead of a bare filename, which would
     // let a catalog row aim a tile outside what SILO serves.
