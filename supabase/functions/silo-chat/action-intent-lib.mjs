@@ -82,3 +82,15 @@ function matchPoSend(text) {
 
   return { capability: 'send_po_email', target: refs[0] };
 }
+
+// WHAT A PERSON HAS TO TYPE for this matcher to answer -- one example per
+// shape above, kept HERE rather than in the prompt, because the wording that
+// works is a property of these regexes and nothing else. The prompt quotes
+// them (actions-prompt-lib.mjs) so the chat can tell someone how to ask
+// instead of telling them SILO cannot do it. A new shape adds its example in
+// the same commit as its regex, or the chat describes a door that is not
+// there.
+export const ACTION_INTENT_EXAMPLES = {
+  send_po_email: 'send PO 341',
+  create_tracker_issue: 'create task PACK-12 in <connected system>',
+};

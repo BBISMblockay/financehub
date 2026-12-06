@@ -115,6 +115,14 @@ jobs:
       - name: Run evidence-scope assertions
         run: node supabase/functions/silo-chat/evidence-scope.test.mjs
 
+      # What the chat is told about its OWN ability to act, and about what SILO
+      # already carried out. The core prompt used to say it could change
+      # nothing outside the conversation -- true of the model, false of SILO
+      # since actions shipped -- so the chat denied a write its own card had
+      # just performed, in front of the person who approved it (2026-12-06).
+      - name: Run outside-action prompt assertions
+        run: node --test supabase/functions/silo-chat/actions-prompt.test.mjs
+
       # The browser's half of delivery (v2/silo-chat.html): one waiting window
       # rather than three, and an in-flight request id that survives a reload.
       # Source-text assertions -- stated as such in the file -- because the
@@ -206,7 +214,7 @@ jobs:
       - name: The click-to-connect guards, removed, must break it
         run: |
           set -u
-          for m in nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden; do
+          for m in nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl; do
             if MCP_DIRECTORY_MUTATION="$m" node --test scripts/tests/mcp-directory-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

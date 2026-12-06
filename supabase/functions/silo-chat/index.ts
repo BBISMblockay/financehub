@@ -186,7 +186,8 @@ import { buildSchemaSection } from './schema-map-lib.mjs';
 import {
   buildConnectionsSection, checkRecipients, CONNECTION_TOOLS, hasPlaceholder, mayPropose, PDF_BASE64, resolveConnection,
 } from './connections-lib.mjs';
-import { matchActionIntent } from './action-intent-lib.mjs';
+import { ACTION_INTENT_EXAMPLES, matchActionIntent } from './action-intent-lib.mjs';
+import { buildActionsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
 
 const TOOLS = [
   {
@@ -1552,6 +1553,83 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       tools: toolsByConnection.get(String(row.id)) ?? [],
     }));
     const connectionsSection = buildConnectionsSection(connections);
+
+    // WHAT SILO CAN DO OUTSIDE ITSELF, AND WHAT IT ALREADY DID. The chat used
+    // to be told, flatly, that it could change nothing outside this
+    // conversation -- true of the model, false of SILO since actions shipped --
+    // and the action route does not pass through the model, so it had no memory
+    // of a write it had just put on a card. It therefore denied both the
+    // capability and the write (Blake, 2026-12-06: "it created card allowed me
+    // to approve and sent to linear but it's claiming it did not").
+    //
+    // Both reads are under the CALLER's own token, so RLS decides what they
+    // see, and the record is the caller's OWN actions: another person's
+    // mailbox or tracker write is not this conversation's business
+    // (per-user connections).
+    const { data: capabilityRows } = actionsEnabled === true
+      ? await callerClient
+        .from('silo_action_capabilities')
+        .select('capability, noun, needs_connection, active')
+        .eq('active', true)
+        .order('capability')
+      : { data: [] };
+    // The caller's OWN recent actions, newest first. The age cut is applied
+    // here rather than in the query so this stays the three verbs every other
+    // read on this path uses (select/eq/order/limit) -- and because the cut is
+    // about what is still worth telling the model, not about what it may see.
+    const sinceActions = Date.now() - RECENT_ACTION_HOURS * 3600 * 1000;
+    const { data: actionRowsRaw } = (capabilityRows ?? []).length
+      ? await callerClient
+        .from('silo_action_requests')
+        .select('id, capability, title, status, settled_at, requested_at, connection_id')
+        .eq('requested_by', userData.user.id)
+        .order('requested_at', { ascending: false })
+        .limit(RECENT_ACTION_LIMIT)
+      : { data: [] };
+    const recentActionRows = ((actionRowsRaw ?? []) as Array<{ requested_at?: string }>)
+      .filter((row) => {
+        const at = Date.parse(String(row?.requested_at ?? ''));
+        return Number.isFinite(at) ? at >= sinceActions : false;
+      });
+    // The real record's link, from the row the runner wrote when the outside
+    // system answered -- not from anything the model or the page asserted.
+    //
+    // Asked for THESE actions by id, not for the workspace's newest rows.
+    // This table's SELECT policy is company-scoped while the actions above are
+    // this person's own, so a workspace where coworkers recorded enough newer
+    // actions would have pushed this person's link out of any fixed window --
+    // and the prompt would then name an action it could give no link for,
+    // which is the one thing these sections exist to do (review, #1555).
+    const recentActionIds = recentActionRows
+      .map((row) => String((row as { id?: string }).id ?? ''))
+      .filter(Boolean);
+    const { data: externalRows } = recentActionIds.length
+      ? await callerClient
+        .from('silo_action_external_records')
+        .select('action_request_id, external_url')
+        .in('action_request_id', recentActionIds)
+        .order('recorded_at', { ascending: false })
+      : { data: [] };
+    const urlByAction = new Map<string, string>();
+    for (const row of (externalRows ?? []) as Array<{ action_request_id?: string; external_url?: string | null }>) {
+      if (row?.action_request_id && row.external_url && !urlByAction.has(row.action_request_id)) {
+        urlByAction.set(row.action_request_id, String(row.external_url));
+      }
+    }
+    const labelByConnection = new Map<string, string>(
+      ((connectionRows ?? []) as Array<{ id?: string; label?: string }>)
+        .map((row) => [String(row.id), String(row.label ?? '')]),
+    );
+    const actionsSection = buildActionsSection({
+      capabilities: (capabilityRows ?? []) as Array<Record<string, unknown>>,
+      recent: ((recentActionRows ?? []) as Array<Record<string, unknown>>).map((row) => ({
+        ...row,
+        via: labelByConnection.get(String(row.connection_id ?? '')) || null,
+        external_url: urlByAction.get(String(row.id ?? '')) || null,
+      })),
+      examples: ACTION_INTENT_EXAMPLES,
+      connectionLabels: ((connectionRows ?? []) as Array<{ label?: string }>).map((row) => String(row.label ?? '')).filter(Boolean),
+    });
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester
     // asked carried the concept tools and prompt block -- and a text
@@ -1641,6 +1719,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // connected AND allowlisted, so an unconnected workspace's prompt is
       // byte-for-byte what it was before this existed.
       connectionsSection,
+      // What SILO can do outside itself here, and SILO's own record of what it
+      // already carried out for this person. Empty for a workspace with no
+      // outside actions, so its prompt is byte-for-byte what it was.
+      actionsSection,
     });
     // run_silo_report is offered only when there is a report to run with it.
     const baseTools = siloReports.length ? TOOLS : TOOLS.filter((t) => t.name !== 'run_silo_report');
