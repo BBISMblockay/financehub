@@ -408,7 +408,9 @@ function buildSystemParts({
 
   // The model has no other grounding for "today" -- without this it guesses,
   // and guesses wrong. Changes the cache key only when the day rolls over.
-  const dateBlock = `\n\nToday's date is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })} (${now.toISOString().slice(0, 10)}, UTC). Use this as "today" for any relative-date reasoning (most recent Black Friday, days since launch, this year's seasonality window, etc.) -- never assume or infer the current date from training data or conversation content.`;
+  const dateBlock = `\n\nToday's date is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })} (${now.toISOString().slice(0, 10)}, UTC). Use this as "today" for any relative-date reasoning (most recent Black Friday, days since launch, this year's seasonality window, etc.) -- never assume or infer the current date from training data or conversation content.
+
+WHEN THE PERIOD ASKED FOR HAS NO ROWS, SAY SO BEFORE YOU ANSWER ANYTHING ELSE. Data that stops earlier than today is ordinary, not an error. Lead with the boundary ("this workspace's sales end 20 Jun 2025, so there are none this month"), then offer the nearest period that has data, named as the different period it is. Never answer a period nobody asked about as though it were the one they did.`;
 
   const brandBlock = brandNotes.length
     ? `\n\nBrand context (taught by this company's execs -- ground tone and any brand-voice-flavored answers in this):\n${
@@ -502,7 +504,23 @@ export function buildSystemBlocks(opts = {}) {
   // ranked cards, today's date, the guidance modules, the concept block, this
   // person's own action record) stays in the request block, or the workspace
   // block would change per question and cache nothing.
-  if (workspace) blocks.push({ type: 'text', text: workspace, cache_control: { type: 'ephemeral', ttl: '1h' } });
+  //
+  // ITS TTL IS FIVE MINUTES, NOT AN HOUR, and that was measured rather than
+  // reasoned (2026-12-06, two live questions 13 minutes apart). The split
+  // works: the second question wrote 3,700 tokens and read 83,511 back. But a
+  // one-hour cache WRITE costs 4.00 per million against the five-minute
+  // 2.50, so the first question of each hour paid ~90c billed where the old
+  // layout charged a flat ~39c, and break-even was the THIRD question in an
+  // hour -- a workspace that asks one thing an hour was worse off than before
+  // the split. At five minutes that first question is ~45c, a follow-up
+  // inside the window still reads the block back, and no question costs more
+  // than it did before this work started. Blake: "90 cents is insane".
+  //
+  // This is a CAP, not the fix. The fix is that a question needs ~87,000
+  // tokens of context at all, two thirds of it a database map the question
+  // mostly does not use. Raise this back to '1h' only with a measurement
+  // showing workspaces really do ask three or more questions an hour.
+  if (workspace) blocks.push({ type: 'text', text: workspace, cache_control: { type: 'ephemeral' } });
   blocks.push({ type: 'text', text: request, cache_control: { type: 'ephemeral' } });
   return blocks;
 }

@@ -2138,7 +2138,7 @@ await test('the system prompt is sent as three blocks: the shared core (1h), thi
   const sys = model.sent[0].system;
   eq(sys.length, 3, 'block count');
   eq(sys[0].cache_control, { type: 'ephemeral', ttl: '1h' }, 'core cache_control');
-  eq(sys[1].cache_control, { type: 'ephemeral', ttl: '1h' }, 'workspace cache_control');
+  eq(sys[1].cache_control, { type: 'ephemeral' }, 'workspace cache_control');
   eq(sys[2].cache_control, { type: 'ephemeral' }, 'request cache_control');
   assert(sys[0].text.startsWith('You are the SILO data assistant'), 'core is not first');
   assert(!sys[0].text.includes("Today's date is"), 'the date leaked into the shared core');

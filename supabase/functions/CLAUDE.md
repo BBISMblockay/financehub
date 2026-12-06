@@ -62,7 +62,7 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
 - Email sender comes from `SILO_MAIL_FROM` (fallback `SILO <noreply@silo-baseballism.com>`).
 - **Ask SILO (`silo-chat`):** prompt text lives in `prompt-lib.mjs`. `CORE_PROMPT` is cached and must
   stay byte-identical per request; never put per-request content in it. The prompt is sent as THREE cached
-  blocks (core 1 h, workspace 1 h, request 5 min): anything that varies by question or by PERSON belongs in
+  blocks (core 1 h, workspace 5 min, request 5 min -- the workspace block's TTL was measured down from 1 h because the hour write rate is 1.6x): anything that varies by question or by PERSON belongs in
   the request block, and anything identical for every question a workspace asks belongs in the workspace one. Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.
