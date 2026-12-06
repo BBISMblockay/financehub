@@ -13340,6 +13340,10 @@ select
 select
   'product margin' as check_name,
   case
+    -- 20261206050000 — product margin. The failure mode these guard is a
+    -- page that looks complete: a cost that falls through to a zero, a pick
+    -- that keeps answering after the number under it moved, or a margin whose
+    -- denominator includes revenue it has no cost for.
     when to_regclass('public.product_cost_decisions') is null
       then 'MISSING — run 20261206050000 (product_cost_decisions)'
     when to_regclass('public.product_cost_pushes') is null
