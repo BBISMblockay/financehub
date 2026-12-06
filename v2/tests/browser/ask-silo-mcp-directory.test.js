@@ -32,11 +32,11 @@ const r = createReporter('ask-silo-mcp-directory');
 // The last one carries markup in mark_path on purpose: the database CHECK
 // refuses it, and the page must refuse it a second time.
 const CATALOG = [
-  { slug: 'resend', name: 'Resend', category: 'Email', server_url: 'https://mcp.resend.com/mcp', sign_in_route: 'discover', mark_path: 'M2 4h20v16H2z', mark_hex: '000000', docs_url: null, sort: 10 },
-  { slug: 'linear', name: 'Linear', category: 'Work', server_url: 'https://mcp.linear.app/mcp', sign_in_route: 'discover', mark_path: 'M3 12l9 9', mark_hex: '5E6AD2', docs_url: null, sort: 20 },
-  { slug: 'gmail', name: 'Gmail', category: 'Email', server_url: 'https://mcp.example.com/gmail', sign_in_route: 'own_client', mark_path: '<script>x</script>', mark_hex: 'zzzz', docs_url: null, sort: 30 },
+  { slug: 'resend', name: 'Resend', category: 'Email', server_url: 'https://mcp.resend.com/mcp', sign_in_route: 'discover', mark_path: 'M2 4h20v16H2z', mark_hex: '000000', icon_file: 'resend.svg', docs_url: null, sort: 10 },
+  { slug: 'linear', name: 'Linear', category: 'Work', server_url: 'https://mcp.linear.app/mcp', sign_in_route: 'discover', mark_path: 'M3 12l9 9', mark_hex: '5E6AD2', icon_file: '../mcp-connect.js', docs_url: null, sort: 20 },
+  { slug: 'gmail', name: 'Gmail', category: 'Email', server_url: 'https://mcp.example.com/gmail', sign_in_route: 'own_client', mark_path: '<script>x</script>', mark_hex: 'zzzz', icon_file: 'https://evil.example/x.svg', docs_url: null, sort: 30 },
   // Listed so a brand can see SILO knows it, with no server to sign in to.
-  { slug: 'recharge', name: 'Recharge', category: 'Work', server_url: null, sign_in_route: 'not_available', mark_path: null, mark_hex: '4B2E83', docs_url: null, sort: 40 },
+  { slug: 'recharge', name: 'Recharge', category: 'Work', server_url: null, sign_in_route: 'not_available', mark_path: null, mark_hex: '4B2E83', icon_file: null, docs_url: null, sort: 40 },
 ];
 
 const CONNECTIONS = [
@@ -119,11 +119,40 @@ const CONNECTIONS = [
   r.ok('the by-URL escape is at the bottom, not a tile',
     await on.isVisible('[data-mcp-view="directory"] [data-mcp-paste]'));
 
+  // Blake, on the lettered directory: "Would like to use these servers logos
+  // not just a letter for directory design." A row names a FILE SILO serves,
+  // and the page prepends the one directory it serves them from.
+  r.ok('a vendor with a logo draws that logo', await on.evaluate(() => {
+    const img = document.querySelector('[data-mcp-pick="resend"] .mcp-mark img');
+    return !!img && img.getAttribute('src') === 'mcp-logos/resend.svg';
+  }));
+  r.ok('...and the real file behind it loads', await on.evaluate(() => {
+    const img = document.querySelector('[data-mcp-pick="resend"] .mcp-mark img');
+    return !!img && img.complete && img.naturalWidth > 0;
+  }));
+  r.ok('a logo sits on a plain tile, not on the brand colour', await on.evaluate(() =>
+    document.querySelector('[data-mcp-pick="resend"] .mcp-mark').classList.contains('mcp-mark--logo')));
+
+  // A row that names anything but a bare filename is refused by the page as
+  // well as by the column: no request may leave for another origin, and no
+  // tile may reach outside the directory SILO serves.
+  // Nothing is drawn AND nothing was attempted: a tile that tried and failed
+  // carries data-mcp-logo="failed", so "no image on the page" cannot be the
+  // fallback quietly cleaning up after a request that did leave.
+  r.ok('a row naming a path neither draws nor fetches an image', await on.evaluate(() => {
+    const tile = document.querySelector('[data-mcp-pick="linear"] .mcp-mark');
+    return !tile.querySelector('img') && tile.dataset.mcpLogo !== 'failed';
+  }));
+  r.ok('a row naming another origin neither draws nor fetches an image', await on.evaluate(() => {
+    const tile = document.querySelector('[data-mcp-pick="gmail"] .mcp-mark');
+    return !tile.querySelector('img') && tile.dataset.mcpLogo !== 'failed';
+  }));
+
   // A mark is BUILT by the page: an <svg> with a path attribute, never the
   // row's text put into the document.
   r.ok('a mark is an svg path the page built', await on.evaluate(() => {
-    const svg = document.querySelector('[data-mcp-pick="resend"] svg path');
-    return !!svg && svg.getAttribute('d') === 'M2 4h20v16H2z';
+    const svg = document.querySelector('[data-mcp-pick="linear"] svg path');
+    return !!svg && svg.getAttribute('d') === 'M3 12l9 9';
   }));
   r.ok('a row carrying markup draws no element from it', await on.evaluate(() => {
     const tile = document.querySelector('[data-mcp-pick="gmail"]');

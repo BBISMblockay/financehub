@@ -13078,6 +13078,53 @@ select
     else 'ok'
   end as status;
 
+-- The directory draws each vendor's own logo from a file SILO serves itself
+-- (20261205235000). Two things must hold: the view has to carry the column,
+-- or the page reads nothing and every tile silently falls back to letters;
+-- and a stored value must be a BARE FILENAME, because the page prepends the
+-- directory it serves them from and anything else would aim the tile
+-- somewhere SILO does not control.
+select
+  'mcp directory: vendor logo files' as check_name,
+  case
+    when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
+    when not exists (
+           select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'silo_mcp_catalog'
+              and column_name = 'icon_file')
+      then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog.icon_file)'
+    when (select count(*) from pg_constraint
+           where conrelid = to_regclass('public.silo_mcp_catalog')
+             and conname = 'silo_mcp_catalog_icon_file_name') = 0
+      then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog_icon_file_name)'
+    when not exists (
+           select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'silo_mcp_catalog_v'
+              and column_name = 'icon_file')
+      then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog_v.icon_file)'
+    -- READ THROUGH to_jsonb, NOT as a column. A column name is resolved when
+    -- the statement is PLANNED, so `where icon_file ...` in a branch that
+    -- never runs still aborts the whole statement on a database where the
+    -- migration has not applied yet -- and this file's one production run is
+    -- the drift check, whose push-triggered run races the apply and meets
+    -- exactly that state. An aborted statement reports nothing, so the branch
+    -- above could never deliver its MISSING and every other check in the same
+    -- statement would be lost with it. Same trap as a '...'::regclass literal,
+    -- from the other side.
+    when (select count(*) from public.silo_mcp_catalog c
+           where to_jsonb(c) ->> 'icon_file' is not null
+             and to_jsonb(c) ->> 'icon_file' !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$') > 0
+      then 'BROKEN — an icon_file is not a bare filename: '
+           || (select string_agg(c.slug, ', ' order by c.slug) from public.silo_mcp_catalog c
+                where to_jsonb(c) ->> 'icon_file' is not null
+                  and to_jsonb(c) ->> 'icon_file' !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$')
+    -- How MANY vendors carry a logo is curation, not schema: a vendor added
+    -- later with none renders as letters by design, and a daily check has no
+    -- business going red over it. Coverage is asserted in the migration's own
+    -- test instead.
+    else 'ok'
+  end as status;
+
 -- same approved action sending the same email twice.
 
 -- The capability contract (20261205150000). A second kind of outside write is

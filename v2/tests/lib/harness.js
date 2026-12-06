@@ -54,6 +54,7 @@ const MIME = {
   '.css': 'text/css',
   '.json': 'application/json',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
 };
 
 function chromiumPath() {

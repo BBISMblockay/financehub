@@ -20354,4 +20354,9 @@ $c$select (select count(*) from v_po_header_summary
 -- taken back so a future policy is not the only thing in the way.
 \i migrations/20261205160000_silo_action_records_revoke_browser_writes.sql
 
+-- 20261205235000: the directory draws each vendor's own logo instead of its
+-- initials. A row names a bare filename SILO itself serves from v2/mcp-logos/,
+-- so nothing is hot-linked and a redesign at a vendor changes nothing here.
+\i migrations/20261205235000_mcp_directory_logo_files.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
