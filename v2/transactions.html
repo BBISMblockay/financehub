@@ -423,6 +423,7 @@
                     <option value="entity">Needs entity (AR/AP)</option>
                     <option value="vendor">Needs vendor (payable)</option>
                     <option value="customer">Needs customer (receivable)</option>
+                    <option value="match">Needs match confirmed</option>
                     <option value="conflict">Card vs merchant</option>
                     <option value="low">Low confidence</option>
                     <option value="ai">AI-suggested</option>
@@ -738,7 +739,7 @@
 <script src="coding-suggestions.js?v=08bc45603fb5"></script>
 <script src="transactions-tiles.js?v=c1e35fda3cad"></script>
 <script src="card-splits.js?v=36d70b144fb9"></script>
-<script src="transaction-filters.js?v=a8673de28371"></script>
+<script src="transaction-filters.js?v=e2b4f82408e1"></script>
 <script>
 (function () {
   'use strict';
@@ -2133,9 +2134,12 @@
     typeLabel: (v) => TREATMENTS[v] || v,
     statusLabel: (v) => ({ uncoded: 'Needs categorizing', pending: 'Pending at bank',
       treatment: 'Needs transaction type', entity: 'Needs entity', vendor: 'Needs vendor',
-      customer: 'Needs customer', conflict: 'Card vs merchant',
+      customer: 'Needs customer', match: 'Needs match confirmed', conflict: 'Card vs merchant',
       low: 'Low confidence', ai: 'AI-suggested', excluded: 'Excluded' }[v] || v),
     isBankPending: (t) => t.origin === 'plaid' && t.provider_status === 'pending',
+    // Both kinds of waiting row: the one with a single offer to confirm and
+    // the one with several, which has to be opened and picked.
+    hasMatchOffer: (t) => !!proposalFor(t),
   });
 
   function codingRows() {
@@ -2651,7 +2655,7 @@
   function renderFilterSegments(rows) {
     const ctx = filterCtx();
     const counts = { all: rows.length, uncoded: 0, pending: 0, treatment: 0, entity: 0, vendor: 0, customer: 0,
-      conflict: 0, low: 0, ai: 0, excluded: 0 };
+      match: 0, conflict: 0, low: 0, ai: 0, excluded: 0 };
     for (const t of rows) {
       if (t.status === 'uncoded' && !ctx.isBankPending(t)) counts.uncoded++;
       if (ctx.isBankPending(t)) counts.pending++;
@@ -2662,6 +2666,7 @@
         if (issues.has('vendor')) counts.vendor++;
         if (issues.has('customer')) counts.customer++;
       }
+      if (ctx.hasMatchOffer(t)) counts.match++;
       if (t.coding_conflict) counts.conflict++;
       if (t.status !== 'excluded' && (t.confidence ?? 1) < 0.6) counts.low++;
       if (t.coding_source === 'ai' || readySuggestion(t)) counts.ai++;
@@ -2671,11 +2676,11 @@
     const segments = [
       ['all', 'All'], ['uncoded', 'Needs categorizing'], ['pending', 'Pending at bank'],
       ['treatment', 'Needs type'], ['vendor', 'Needs vendor'], ['customer', 'Needs customer'],
-      ['entity', 'Needs entity'], ['conflict', 'Conflicts'],
+      ['entity', 'Needs entity'], ['match', 'Needs match'], ['conflict', 'Conflicts'],
       ['ai', 'AI'], ['low', 'Low confidence'], ['excluded', 'Excluded'],
     ].filter(([value]) => {
       if (value === 'pending') return counts.pending || filters.status === 'pending';
-      if (['treatment', 'entity', 'vendor', 'customer'].includes(value)) return counts[value] || filters.status === value;
+      if (['treatment', 'entity', 'vendor', 'customer', 'match'].includes(value)) return counts[value] || filters.status === value;
       return true;
     });
     el('codeFilterSegments').innerHTML = segments.map(([value, label]) =>
@@ -2741,11 +2746,13 @@
         + (viewingBank()
           ? ' — confirming codes this row to the account it paid and keeps that account\u2019s own row out of its entry, so it is recorded once.'
           : ' — confirming keeps this row out of the entry and codes the payment on the bank side, so it is recorded once.')
+        + ` <button class="bcn-btn" type="button" data-paydown-filter>Show them</button>`
         + ` <button class="bcn-btn bcn-btn--primary" type="button" data-paydown-confirm>Confirm ${ready.length === 1 ? 'it' : `all ${ready.length}`}</button></div>`);
     }
     if (ambiguous.length) {
       parts.push(`<div>${ambiguous.length} other ${viewingBank() ? 'payment' : 'paydown'}${ambiguous.length === 1 ? ' has' : 's have'} more than one row of the same amount`
-        + ' — open the row to pick which one paid it.</div>');
+        + ' — open the row to pick which one paid it.'
+        + ` <button class="bcn-btn" type="button" data-paydown-filter>Show them</button></div>`);
     }
     box.innerHTML = parts.join('');
     box.hidden = false;
@@ -2781,6 +2788,14 @@
   }
 
   el('codePaydowns').addEventListener('click', async (e) => {
+    // Same move as the blockers box: put the queue in front of the person
+    // rather than leaving them to find the rows the banner counted.
+    if (e.target.closest('[data-paydown-filter]')) {
+      filters.status = 'match';
+      el('codeFilter').value = 'match';
+      state.selected.clear(); saveFilters(); renderCoding();
+      return;
+    }
     const go = e.target.closest('[data-paydown-confirm]');
     if (!go || !requireEditable()) return;
     await confirmMatches(confirmableRows(reviewDateRows()), go);

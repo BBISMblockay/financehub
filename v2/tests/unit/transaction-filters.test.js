@@ -516,4 +516,21 @@ r.test('vendor and customer filters call the page predicates', () => {
   r.eq(ids(F.apply(list, filterPos({ status: 'entity' }), arApCtx)), ['ap', 'ar']);
 });
 
+console.log('\n── the paydown confirm queue ──');
+
+r.test('the match filter calls the page predicate, and falls back to nothing', () => {
+  const waiting = txn({ id: 'paydown' });
+  const list = [waiting, txn({ id: 'ok' })];
+  const offerCtx = Object.assign({}, ctx, { hasMatchOffer: (t) => t.id === 'paydown' });
+  r.eq(ids(F.apply(list, filterPos({ status: 'match' }), offerCtx)), ['paydown']);
+  // Which rows have an offer is the page's answer; with no predicate supplied
+  // the queue must show nothing rather than every row.
+  r.eq(ids(F.apply(list, filterPos({ status: 'match' }), ctx)), []);
+});
+
+r.test('match is a real status, so a saved position survives a reload', () => {
+  r.eq(F.normalize({ status: 'match' }).status, 'match');
+  r.eq(F.STATUSES.includes('match'), true);
+});
+
 process.exit(r.summary().fail ? 1 : 0);

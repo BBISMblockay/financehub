@@ -35,13 +35,14 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) 
 
 const EXPOSE = ['accountingStateLine', 'paymentMatchSection', 'renderPaydownOffers', 'confirmableRows', 'ensureProposals',
   'applyMatchToRow', 'proposalCache', 'proposalAsked', 'matchCache', 'reviewDateRows',
-  'matchCell', 'matchArgs', 'viewingBank', 'paydownCandidate', 'onPaymentMatchClick'].join(', ');
+  'matchCell', 'matchArgs', 'viewingBank', 'paydownCandidate', 'onPaymentMatchClick',
+  'renderFilterSegments', 'codingRows', 'filters'].join(', ');
 
 function harness({ rows = [], batch = null, sources = [], proposals = [], options = [], rpcError = null, linkResult = {} } = {}) {
   const nodes = new Map();
   const node = (id) => {
     if (!nodes.has(id)) nodes.set(id, { id, innerHTML: '', textContent: '', hidden: false, disabled: false,
-      value: '', listeners: {}, classList: { add() {}, remove() {}, toggle() {} }, querySelector: () => null,
+      value: '', dataset: {}, listeners: {}, classList: { add() {}, remove() {}, toggle() {} }, querySelector: () => null,
       querySelectorAll: () => [], addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
       setAttribute() {}, insertAdjacentHTML() {}, append() {} });
     return nodes.get(id);
@@ -69,7 +70,7 @@ function harness({ rows = [], batch = null, sources = [], proposals = [], option
     SiloBankFeeds: { canEditBatch: (b) => !!b && ['draft', 'categorized'].includes(b.status), isAvailable: () => true,
       isBankPending: () => false, isRemovedByBank: () => false, wasPendingWhenRemoved: () => false,
       eligibleForAi: () => true, mount: () => ({}) },
-    SiloCodingSuggestions: { ago: () => 'just now' },
+    SiloCodingSuggestions: { ago: () => 'just now', counts: () => ({ ready: 0, judgment: 0, failed: 0 }) },
     SiloReclass: { current: () => null, load: async () => new Map(), section: () => '' },
     SiloFinanceDialog: { ask: async () => false },
     SiloTransactionsTiles: { mount: () => ({}) },
@@ -273,4 +274,54 @@ test('the row itself carries the offer, and a matched row does not read as unuse
   const dupe = paydown({ id: 'p9', status: 'excluded', exclude_reason: 'Duplicate' });
   h.api.matchCache.set('p9', null);
   assert.match(h.api.accountingStateLine(dupe), /^Excluded/);
+});
+
+/* Counting rows in a banner and leaving the person to find them is the thing
+   Blake could not do: "it's hard to isolate needed confirms". The queue tab
+   and Show them are the same move the Needs vendor banner already makes. */
+test('the rows waiting on a confirm are a queue of their own, reachable from the strip', () => {
+  const rows = [paydown(), paydown({ id: 'p2', amount: -100 }), paydown({ id: 'p3', amount: -7 }),
+    paydown({ id: 'spend', amount: 42.5 })];
+  const h = harness({ rows, batch: BATCH, sources: [CARD] });
+  for (const id of ['p1', 'p2', 'p3', 'spend']) h.api.matchCache.set(id, null);
+  h.api.proposalCache.set('p1', offer());
+  h.api.proposalCache.set('p3', offer({ transaction_id: 'p3', candidate_count: 3, other_transaction_id: null }));
+
+  h.api.renderFilterSegments(rows);
+  const tabs = h.node('codeFilterSegments').innerHTML;
+  assert.match(tabs, /data-code-filter="match"[^>]*>Needs match <span>2<\/span>/,
+    'both kinds of waiting row are counted: the one to confirm and the one to pick');
+
+  h.api.filters.status = 'match';
+  // Spread first: an array made inside the vm has its own Array prototype,
+  // which assert/strict's deepEqual counts as a difference.
+  assert.deepEqual([...h.api.codingRows()].map((t) => t.id), ['p1', 'p3'],
+    'and the table shows exactly those rows');
+
+  h.api.renderPaydownOffers(rows);
+  const strip = h.node('codePaydowns').innerHTML;
+  assert.equal((strip.match(/data-paydown-filter/g) || []).length, 2,
+    'Show them sits on the line that can be confirmed AND on the line that must be opened');
+
+  // Through the page's own listener, so the wiring is what runs.
+  h.api.filters.status = 'all';
+  const press = h.node('codePaydowns').listeners.click[0];
+  press({ target: { closest: (sel) => (sel === '[data-paydown-filter]' ? {} : null) } });
+  assert.equal(h.api.filters.status, 'match', 'pressing Show them puts the person in the queue');
+  assert.equal(h.node('codeFilter').value, 'match', 'and the control that holds the position agrees');
+});
+
+test('a row with nothing waiting is not in the queue, so the tab goes away', () => {
+  const rows = [paydown(), paydown({ id: 'p2', amount: -100 })];
+  const h = harness({ rows, batch: BATCH, sources: [CARD] });
+  for (const id of ['p1', 'p2']) h.api.matchCache.set(id, null);
+  h.api.renderFilterSegments(rows);
+  assert.doesNotMatch(h.node('codeFilterSegments').innerHTML, /data-code-filter="match"/,
+    'an empty queue is not a tab to read past');
+
+  // A row already matched is answered, not waiting.
+  h.api.proposalCache.set('p1', offer());
+  h.api.matchCache.set('p1', { id: 'm1', note: 'Matched' });
+  h.api.renderFilterSegments(rows);
+  assert.doesNotMatch(h.node('codeFilterSegments').innerHTML, /data-code-filter="match"/);
 });
