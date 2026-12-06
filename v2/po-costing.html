@@ -101,6 +101,16 @@
     .lcb-row-meta { font-size:10px; color:var(--bcn-ink-3,#94a3b8); }
     .lcb-row-nums { display:flex; flex-direction:column; align-items:flex-end; gap:1px; flex:0 0 auto; }
     .lcb-row-nums .bcn-mono { font-size:12px; font-weight:700; }
+    .lcb-draft { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; }
+    .lcb-draft-row {
+      display:flex; flex-direction:column; gap:6px; padding:10px 11px;
+      border:1px solid var(--bcn-accent-border,#bfdbfe); border-radius:8px;
+      background:var(--bcn-accent-soft,#eff6ff);
+    }
+    .lcb-draft-main { display:flex; align-items:baseline; gap:7px; flex-wrap:wrap; min-width:0; }
+    .lcb-draft-title { font-size:12px; font-weight:700; color:var(--bcn-ink,#0f172a); }
+    .lcb-draft-meta { font-size:11px; line-height:1.45; color:var(--bcn-ink-2,#475569); }
+    .lcb-draft-row .bcn-btn { align-self:flex-start; }
 
     /* ── The bill bank, inside the dialog ────────────────── */
     .cs-bill-list { display:flex; flex-direction:column; gap:4px; margin-bottom:12px; max-height:320px; overflow-y:auto; }
@@ -129,6 +139,11 @@
     .cs-bill-state--partial { color:var(--bcn-warn,#d97706); }
     .cs-bill-state--allocated { color:var(--bcn-ink-3,#94a3b8); }
     .cs-bill-state--over { color:var(--bcn-neg,#dc2626); }
+    .cs-draft-state { font-size:10px; font-weight:700; font-family:var(--bcn-mono,monospace); }
+    .cs-draft-state--drafted { color:var(--bcn-accent,#3b82f6); }
+    .cs-draft-state--needs_choice { color:var(--bcn-warn,#d97706); }
+    .cs-draft-state--none { color:var(--bcn-ink-3,#94a3b8); }
+    .cs-draft-head { font-size:11px; color:var(--bcn-ink-2,#475569); margin:0 0 8px; }
     .cs-po-chip {
       border:1px solid var(--bcn-line,#e2e8f0); border-radius:999px; background:var(--bcn-surface,#fff);
       padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer; font-family:var(--bcn-mono,monospace);
@@ -388,6 +403,7 @@
                 <span class="lcb-summary-amount bcn-mono" id="freightAllocatedTotal">$0</span>
                 <span class="lcb-summary-note" id="freightAllocatedNote">No bills allocated yet.</span>
               </div>
+              <div class="lcb-draft" id="freightDraft" hidden></div>
               <div class="lcb-list" id="freightBillList"></div>
               <p class="cost-hint" id="freightShareNote" hidden></p>
 
@@ -498,6 +514,10 @@
     let authUser = null;
     let poRows = [];
     let ctx = null;
+    // What SILO can say about where the unallocated bills belong. Read once,
+    // fail-soft: a draft that could not be read leaves the page exactly as it
+    // was before drafts existed.
+    let drafts = null;
     let lineOverrides = {};
     let activeTab = 'fob';
 
@@ -754,6 +774,7 @@
           share.dataset.state = 'error';
           share.hidden = false;
         }
+        renderFreightDraft();
         return;
       }
 
@@ -794,6 +815,77 @@
         share.dataset.state = 'error';
         share.hidden = false;
       }
+      renderFreightDraft();
+    }
+
+    // A drafted split, where freight already lives. It writes nothing: it says
+    // which bill names this PO, what would land here, and opens the same
+    // allocation dialog on its last step with the split already filled in.
+    // A bill with any allocation is never drafted, so this can only appear
+    // for money that is currently on no PO at all.
+    function draftsForPo(poId) {
+      if (!poId || !drafts) return [];
+      const mine = (drafts.targets || []).filter(t => t.po_header_id === poId);
+      const seen = [];
+      mine.forEach(t => { if (!seen.includes(t.bill_id)) seen.push(t.bill_id); });
+      return seen.map(billId => {
+        const sum = drafts.summary.get(billId);
+        const bill = drafts.bills ? drafts.bills.get(billId) : null;
+        if (!sum || !bill || sum.state !== 'drafted') return null;
+        const rows = (drafts.targets || []).filter(t => t.bill_id === billId);
+        const shares = Lib.draftSplit(rows, bill.remaining, sum.basis);
+        let here = 0;
+        let units = 0;
+        rows.forEach((r, i) => {
+          if (r.po_header_id !== poId) return;
+          here += Lib.num(shares[i]);
+          units += Lib.num(r.units);
+        });
+        if (!(here > 0)) return null;
+        const names = [...new Set(rows.map(r => r.po_name).filter(Boolean))];
+        return { billId, bill, sum, rows, here, units, names, reason: rows[0]?.reason || '' };
+      }).filter(Boolean);
+    }
+
+    function renderFreightDraft() {
+      const el = document.getElementById('freightDraft');
+      if (!el) return;
+      const list = draftsForPo(ctx?.header?.id);
+      // Said out loud, because "no draft" and "the drafts could not be read"
+      // look identical on screen and are not the same thing.
+      el.dataset.drafts = !drafts ? 'unread' : (list.length ? 'drafted' : 'none');
+      if (!list.length) { el.hidden = true; el.innerHTML = ''; return; }
+      el.hidden = false;
+      el.innerHTML = list.map(d => {
+        const others = d.names.filter(n => n !== ctx?.header?.po_name);
+        const where = d.names.length > 1
+          ? `${esc(d.reason)} · split by ${d.sum.basis === 'units' ? 'units' : 'factory value'} across ${d.names.length} POs${others.length ? ' (' + esc(others.slice(0, 4).join(', ')) + (others.length > 4 ? ', …' : '') + ')' : ''}`
+          : esc(d.reason);
+        const perUnit = d.units ? ` · $${(d.here / d.units).toFixed(4)} a unit` : '';
+        return `
+        <div class="lcb-draft-row">
+          <span class="lcb-draft-main">
+            <span class="bcn-pill bcn-pill--accent">Drafted</span>
+            <span class="lcb-draft-title">${esc([d.bill.vendor_name, d.bill.bill_ref].filter(Boolean).join(' · ') || 'Freight bill')} — <span class="bcn-mono">${money(d.bill.remaining)}</span></span>
+          </span>
+          <span class="lcb-draft-meta">${where}, so <strong>${money(d.here)}</strong> lands here${perUnit}.</span>
+          <button type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono" data-review-draft="${esc(d.billId)}">REVIEW SPLIT</button>
+        </div>`;
+      }).join('');
+      el.querySelectorAll('[data-review-draft]').forEach(btn => {
+        btn.onclick = () => { reviewDraft(btn.getAttribute('data-review-draft')); };
+      });
+    }
+
+    async function loadDraftsSoft() {
+      try {
+        drafts = await Lib.loadDrafts(db, _co?.id);
+      } catch (err) {
+        console.error('drafts:', err);
+        drafts = null;
+      }
+      renderFreightDraft();
+      if (!document.getElementById('csOverlay')?.hidden && wiz.step === 1) renderWizStep();
     }
 
     function fillFormFromCtx() {
@@ -971,8 +1063,9 @@
 
     const targetKey = (poId, shipmentId) => poId + '|' + (shipmentId || '');
 
-    function openWiz() {
+    function openWiz(opts) {
       if (!ctx) return;
+      const o = (opts && typeof opts === 'object' && !opts.type) ? opts : {};
       wiz.step = 1;
       wiz.bill = null;
       wiz.search = '';
@@ -980,11 +1073,61 @@
       wiz.method = 'value';
       wiz.paidForBefore = [];
       wiz.busy = false;
+      wiz.fromDraft = false;
+      wiz.draftOnly = false;
       document.getElementById('csOverlay').hidden = false;
       document.body.style.overflow = 'hidden';
       wizUpdateStepDots(1);
       renderWizStep();
-      loadBank();
+      if (!o.skipBank) loadBank();
+    }
+
+    // REVIEW SPLIT, from the freight card or from the bank. The dialog that
+    // already exists, opened on its last step with the draft filled in -- so
+    // confirming goes through the same guard, as the person, and a draft on
+    // its own still writes nothing.
+    async function reviewDraft(billId) {
+      if (!ctx) return;
+      openWiz({ skipBank: true });
+      await loadBank();
+      const bill = (wiz.bank || []).find(b => b.bill_id === billId) || null;
+      if (!bill) { wiz.step = 1; renderWizStep(); return; }
+      wiz.bill = bill;
+      const seeded = await seedTargetsFromDraft(billId);
+      if (!seeded) { await seedTargets(); wizGoTo(2); return; }
+      wizGoTo(3);
+    }
+
+    /** The draft's targets, as the dialog's own targets. Units and factory
+     *  value are re-read through loadTargetWeights rather than trusted from
+     *  the draft, so the split the person confirms is weighed by the same
+     *  code every other split on this page is weighed by. */
+    async function seedTargetsFromDraft(billId) {
+      const rows = (drafts?.targets || []).filter(t => t.bill_id === billId);
+      const sum = drafts?.summary?.get(billId);
+      if (!rows.length || !sum) return false;
+      wiz.targets = new Map();
+      wiz.paidForBefore = [];
+      rows.forEach(r => {
+        wiz.targets.set(targetKey(r.po_header_id, r.shipment_id), {
+          poId: r.po_header_id,
+          poName: r.po_name || 'PO',
+          shipmentId: r.shipment_id || null,
+          shipmentLabel: r.shipment_id ? (r.shipment_label || 'Container') : 'Whole PO',
+          units: Lib.num(r.units),
+          value: Lib.num(r.line_value),
+          amount: 0,
+          picked: true,
+          reason: r.reason || '',
+        });
+      });
+      wiz.method = sum.basis === 'units' ? 'units' : 'value';
+      wiz.fromDraft = true;
+      wiz.draftReason = rows[0]?.reason || '';
+      wiz.draftBasis = sum.basis;
+      await loadTargetWeights();
+      autoSplit();
+      return true;
     }
 
     function closeWiz() {
@@ -1035,6 +1178,22 @@
       return [b.vendor_name, b.bill_ref].filter(Boolean).join(' · ') || 'Freight bill';
     }
 
+    // What SILO can say about a bill nobody has allocated. An allocated bill
+    // says nothing: it is already placed, and a draft must never look like it
+    // could move money that a person has already put somewhere.
+    function draftStateHtml(sum, bill) {
+      if (!drafts || !bill || Lib.num(bill.allocated) > 0.004) return '';
+      if (!sum) {
+        return Lib.num(bill.remaining) > 0.004
+          ? '<span class="cs-draft-state cs-draft-state--none">nothing to go on</span>'
+          : '';
+      }
+      const pos = sum.po_count === 1 ? '1 PO' : `${sum.po_count} POs`;
+      return sum.state === 'drafted'
+        ? `<span class="cs-draft-state cs-draft-state--drafted">drafted · ${esc(pos)}</span>`
+        : `<span class="cs-draft-state cs-draft-state--needs_choice">needs a choice · ${esc(pos)}</span>`;
+    }
+
     function wizStepBill(body, foot) {
       if (wiz.bank === null) {
         body.innerHTML = `<p class="cost-hint" data-state="error">Could not read the freight bills. Close this and try again; nothing has been changed.</p>`;
@@ -1043,7 +1202,10 @@
         return;
       }
       const q = wiz.search.trim().toLowerCase();
+      const draftOf = (b) => (drafts?.summary?.get(b.bill_id)) || null;
+      const placeable = (wiz.bank || []).filter(b => draftOf(b)?.state === 'drafted');
       const rows = (wiz.bank || []).filter(b => {
+        if (wiz.draftOnly && draftOf(b)?.state !== 'drafted') return false;
         if (!q) return true;
         return [b.vendor_name, b.bill_ref, b.po_names, b.notes].filter(Boolean)
           .join(' ').toLowerCase().includes(q);
@@ -1062,6 +1224,10 @@
           <input id="csBillSearch" class="bcn-field bcn-field--mono" type="search" placeholder="Carrier, invoice number, PO…" autocomplete="off" value="${esc(wiz.search)}" />
         </div>
         <div class="cs-section-label">${open.length} bill${open.length === 1 ? '' : 's'} with ${money(openTotal)} left to allocate</div>
+        ${placeable.length ? `<div class="cs-method-btns" style="margin-bottom:8px;">
+          <button type="button" class="cs-method-btn${wiz.draftOnly ? '' : ' is-sel'}" data-draft-filter="all">All ${(wiz.bank || []).length}</button>
+          <button type="button" class="cs-method-btn${wiz.draftOnly ? ' is-sel' : ''}" data-draft-filter="drafted">SILO can place ${placeable.length}</button>
+        </div>` : ''}
         <div class="cs-bill-list">
           ${rows.length ? rows.map(b => `
             <button type="button" class="cs-bill-row${wiz.bill && wiz.bill.bill_id === b.bill_id ? ' is-sel' : ''}" data-bill="${esc(b.bill_id)}">
@@ -1075,6 +1241,7 @@
                   b.allocation_state === 'allocated' ? 'fully allocated'
                   : b.allocation_state === 'over' ? money(b.remaining) + ' over'
                   : money(b.remaining) + ' left'}</span>
+                ${draftStateHtml(draftOf(b), b)}
               </span>
             </button>`).join('')
             : '<p class="cost-hint">No freight bills yet. They appear here as soon as a freight payment request is raised in Request Manager — or enter this one by hand below.</p>'}
@@ -1082,10 +1249,27 @@
       foot.innerHTML = `
         <button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" id="csCancel">CANCEL</button>
         <button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" id="csByHand">ENTER A BILL BY HAND</button>
-        <button type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono" id="csNext" ${wiz.bill ? '' : 'disabled'}>NEXT</button>`;
+        <button type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono" id="csNext" ${wiz.bill ? '' : 'disabled'}>${
+          wiz.bill && draftOf(wiz.bill)?.state === 'drafted' ? 'REVIEW SPLIT' : 'NEXT'}</button>`;
       document.getElementById('csCancel').onclick = closeWiz;
       document.getElementById('csByHand').onclick = () => wizGoTo(0);
-      document.getElementById('csNext').onclick = () => { if (wiz.bill) { seedTargets(); wizGoTo(2); } };
+      document.getElementById('csNext').onclick = async () => {
+        if (!wiz.bill) return;
+        // A bill SILO can place skips the "where does it go" step: the draft
+        // already names them, and step 3 is where they can be changed.
+        if (draftOf(wiz.bill)?.state === 'drafted' && await seedTargetsFromDraft(wiz.bill.bill_id)) {
+          wizGoTo(3);
+          return;
+        }
+        seedTargets();
+        wizGoTo(2);
+      };
+      body.querySelectorAll('[data-draft-filter]').forEach(btn => {
+        btn.onclick = () => {
+          wiz.draftOnly = btn.getAttribute('data-draft-filter') === 'drafted';
+          renderWizStep();
+        };
+      });
       const search = document.getElementById('csBillSearch');
       search.addEventListener('input', () => { wiz.search = search.value; const at = search.selectionStart; renderWizStep();
         const again = document.getElementById('csBillSearch'); if (again) { again.focus(); again.setSelectionRange(at, at); } });
@@ -1403,6 +1587,7 @@
 
       body.innerHTML = `
         <div class="cs-section-label">${esc(billLabel(wiz.bill))} · ${money(cap)}</div>
+        ${wiz.fromDraft ? `<p class="cs-draft-head">SILO's draft — ${esc(wiz.draftReason || 'matched to these purchase orders')}. Split by ${wiz.draftBasis === 'units' ? 'units' : 'factory value'}. Nothing is written until you allocate.</p>` : ''}
         <div class="cs-method-btns" style="margin-bottom:10px;">
           ${methodBtn('value', 'By factory value')}
           ${methodBtn('units', 'Per unit')}
@@ -1414,7 +1599,9 @@
             ${picked.map(t => `
               <tr>
                 <td class="bcn-th-left">${esc(t.poName)}</td>
-                <td class="bcn-th-left cs-bill-meta">${esc(t.shipmentLabel)}</td>
+                <td class="bcn-th-left cs-bill-meta">${wiz.fromDraft && t.reason
+                  ? (t.shipmentId ? esc(t.shipmentLabel) + ' · ' : '') + esc(t.reason)
+                  : esc(t.shipmentLabel)}</td>
                 <td class="bcn-num">${t.units ? t.units.toLocaleString() : '—'}</td>
                 <td class="bcn-num">${money(t.value)}</td>
                 <td class="bcn-num">${wiz.method === 'manual'
@@ -1527,6 +1714,8 @@
       // The PO reloads from the database rather than from what this dialog
       // believed, so the page shows what was actually recorded.
       await openPo(ctx.header.id);
+      // This bill is now allocated, so it is no longer drafted anywhere.
+      loadDraftsSoft();
       const spread = `Allocated ${money(splitTotal())} of ${billLabel(wiz.bill)} across ${rows.length} line${rows.length === 1 ? '' : 's'}.`;
       if (stale.length) {
         els.status.textContent = spread + ` ${stale.length} other purchase order${stale.length === 1 ? '' : 's'} on this bill could not be recosted just now — open ${stale.length === 1 ? 'it' : 'them'} and save to bring the line costs up to date.`;
@@ -1608,6 +1797,9 @@
       btnExpand?.addEventListener('click', () => setWorkflowCollapsed(false));
 
       await loadPos();
+      // Fail-soft and off the critical path: the page is usable before the
+      // drafts arrive, and stays usable if they never do.
+      loadDraftsSoft();
 
       const poId = new URLSearchParams(location.search).get('po_id');
       if (poId) await openPo(poId);

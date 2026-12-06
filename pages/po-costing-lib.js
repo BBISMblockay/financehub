@@ -522,6 +522,53 @@
     return o.onlyOpen ? rows.filter(r => num(r.remaining) > 0.004) : rows;
   }
 
+  /** What SILO can say about where the unallocated bills belong.
+   *
+   *  Two reads, both of the same database function, so the bank list and the
+   *  dialog can never disagree about a bill: the summary is that function
+   *  grouped. A failure is reported as "no drafts", never as "nothing to go
+   *  on" -- a draft that could not be read is not a bill with no match. */
+  async function loadDrafts(db, companyId) {
+    const [targets, summary] = await Promise.all([
+      db.rpc('landed_cost_draft_targets', { p_bill_id: null }),
+      db.rpc('landed_cost_draft_summary'),
+    ]);
+    if (targets.error) throw targets.error;
+    if (summary.error) throw summary.error;
+    const byBill = new Map();
+    (summary.data || []).forEach((r) => byBill.set(r.bill_id, r));
+    // The bill itself -- what it is for and what is left on it -- so the
+    // freight card can say what would land here without the dialog, and the
+    // amount shown there is the same balance the dialog will spend.
+    const bills = new Map();
+    const ids = [...byBill.keys()];
+    if (ids.length) {
+      let bq = db.from('v_landed_cost_bill_balance')
+        .select('bill_id, vendor_name, bill_ref, bill_date, kind, amount, allocated, remaining, allocation_state')
+        .in('bill_id', ids);
+      if (companyId) bq = bq.eq('company_entity_id', companyId);
+      const { data, error } = await bq;
+      if (error) throw error;
+      (data || []).forEach((r) => bills.set(r.bill_id, r));
+    }
+    return { targets: targets.data || [], summary: byBill, bills };
+  }
+
+  /** The share each drafted target would take of a bill, to the cent.
+   *
+   *  The same allocateToCents the dialog uses, so what the freight card
+   *  promises is what the dialog then fills in -- a suggestion that changes
+   *  when you open it is worse than none. `basis` is 'value' or 'units';
+   *  units is what the summary falls back to when a purchase order in the set
+   *  has a line with no cost, because a value split would weigh that whole
+   *  purchase order at nothing. */
+  function draftSplit(rows, billAmount, basis) {
+    const list = rows || [];
+    if (!list.length) return [];
+    const weights = list.map((r) => num(basis === 'units' ? r.units : r.line_value));
+    return allocateToCents(num(billAmount), weights);
+  }
+
   /** The PO's shipments and their lines, so an allocation naming a container
    *  can reach that container's units and nothing else. */
   async function loadPoShipments(db, poId, companyId) {
@@ -862,6 +909,8 @@
     loadLandedCostAllocations,
     loadPoShipmentsForPicker,
     loadBillBank,
+    loadDrafts,
+    draftSplit,
     computeMultiSplit,
     computeFreightSplit,
     fetchPriorCostsBySku,
