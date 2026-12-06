@@ -171,11 +171,34 @@ test('a long first sentence is truncated, and the cap is honoured', () => {
 
 test('an empty catalog degrades to discovery guidance, not a broken prompt', () => {
   for (const rows of [[], null, undefined]) {
-    const { text, detailRelations } = buildSchemaSection('anything', rows);
+    const { text, cardsText, indexText, detailRelations } = buildSchemaSection('anything', rows);
     assert(text.includes('Schema map unavailable'), 'missing the degraded path');
     assert(text.includes('never guess a column name'), 'the degraded path lost its instruction');
     assert(detailRelations.length === 0, 'the degraded path should name no detail relations');
+    // The halves the cache split made callers read. A caller that reads only
+    // these got NEITHER the map nor this fallback during a catalog failure,
+    // and a model with no map and no instruction guesses column names
+    // (review, #1557).
+    assert(String(cardsText).includes('Schema map unavailable'),
+      'the per-request half lost the degraded path');
+    // And not in the index half: that block is cached for the whole workspace
+    // for an hour, so a transient failure must not outlive the request.
+    assert(indexText === '', 'a transient failure must not reach the hour-cached block');
   }
+});
+
+test('the degraded path still reaches the model through the real prompt assembly', async () => {
+  const { buildSystemBlocks } = await import('./prompt-lib.mjs');
+  const slice = buildSchemaSection('anything', []);
+  const blocks = buildSystemBlocks({
+    schemaCardsSection: slice.cardsText,
+    schemaIndexSection: slice.indexText,
+  });
+  const whole = blocks.map((b) => b.text).join('\n');
+  assert(whole.includes('never guess a column name'),
+    'the assembled prompt lost the discovery instruction a catalog failure depends on');
+  assert(blocks[blocks.length - 1].text.includes('Schema map unavailable'),
+    'the fallback belongs in the per-request block');
 });
 
 test('a missing question is not a crash', () => {

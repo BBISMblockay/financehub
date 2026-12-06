@@ -83,8 +83,20 @@ export function buildSchemaSection(question, rows) {
   if (!rows || !rows.length) {
     // Catalog unavailable (fetch failed / table empty) -- degrade to
     // discovery guidance rather than breaking chat.
+    //
+    // It is carried as `cardsText`, which is the PER-REQUEST half, and not as
+    // `indexText`: this is a transient fact about one request, and the index
+    // block is cached for the whole workspace for an hour, which would keep
+    // "the map is unavailable" alive long after the catalog came back.
+    // Returned in BOTH shapes because the split (2026-12-06) made callers read
+    // the halves, and a caller reading only those got neither the map nor this
+    // fallback during a catalog failure -- so the model was left to guess
+    // column names, the one thing this text exists to prevent (review, #1557).
+    const unavailable = '\n\nSchema map unavailable for this request -- discover table and column names via information_schema before querying; never guess a column name.';
     return {
-      text: '\n\nSchema map unavailable for this request -- discover table and column names via information_schema before querying; never guess a column name.',
+      cardsText: unavailable,
+      indexText: '',
+      text: unavailable,
       detailRelations: [],
     };
   }
