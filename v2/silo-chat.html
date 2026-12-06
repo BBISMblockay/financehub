@@ -1020,7 +1020,7 @@
     if (!ids.length) return;
     try {
       const { data, error } = await sb.from('silo_action_requests')
-        .select('id, status, expires_at, capability').in('id', ids);
+        .select('id, status, expires_at, capability, detail').in('id', ids);
       if (error) throw error;
       // The link of anything already created outside SILO, so a card restored
       // in a new tab can still be opened rather than just described.
@@ -1031,6 +1031,17 @@
         links = new Map((records || []).map((r) => [r.action_request_id, r.external_url]));
       } catch { /* the card simply has no link */ }
       const byId = new Map((data || []).map((r) => [r.id, r]));
+      // A follow-up this person already answered is not asked again, and what
+      // they chose is shown instead.
+      const applied = new Map();
+      for (const row of data || []) {
+        const note = row && row.detail && row.detail.follow_up_applied;
+        if (note && typeof note.value === 'string') {
+          const offer = FOLLOW_UPS.get(row.capability);
+          const chosen = (offer?.options || []).find((o) => o.value === note.value);
+          applied.set(row.id, chosen ? chosen.label : note.value);
+        }
+      }
       for (const id of ids) {
         const row = byId.get(id);
         const verbs = ACTION_VERBS[row?.capability] || ACTION_VERBS.send_po_email;
@@ -1042,8 +1053,13 @@
           settleCard(id, {
             kind: 'ok',
             title: verbs.done,
-            detail: 'Recorded in SILO.',
+            detail: applied.get(id)
+              ? `Recorded in SILO. ${applied.get(id)} in SILO.`
+              : 'Recorded in SILO.',
             link: links.get(id) || null,
+            // Still unanswered after a reload, so still asked. Answered once,
+            // it is not asked again.
+            followUp: applied.get(id) ? null : FOLLOW_UPS.get(row.capability) || null,
           });
         } else if (row.status === 'unknown') {
           // The state this whole path exists for, and it survives a reload:
@@ -1316,6 +1332,19 @@
       await findExistingRecord(recover.dataset.recoverAction);
       return;
     }
+    const followUp = ev.target.closest('[data-follow-up]');
+    if (followUp) {
+      await applyFollowUp(followUp.dataset.followUp, followUp.dataset.followValue);
+      return;
+    }
+    const followLeave = ev.target.closest('[data-follow-leave]');
+    if (followLeave) {
+      // Nothing is changed and nothing is recorded: the question goes.
+      const id = followLeave.dataset.followLeave;
+      actionCardEl(id)?.querySelector(`[data-follow-acts="${CSS.escape(id)}"]`)?.remove();
+      actionCardEl(id)?.querySelector(`[data-follow-ask="${CSS.escape(id)}"]`)?.remove();
+      return;
+    }
     const askSend = ev.target.closest('[data-ask-send]');
     if (askSend) {
       const card = askSend.closest('[data-ask-card]');
@@ -1424,6 +1453,28 @@
     create_tracker_issue: { press: 'Create it', done: 'Created.', noun: 'issue', verb: 'create', pending: 'Nothing has been created yet.' },
     file_invoice_as_payment_request: { press: 'File it', done: 'Filed.', noun: 'payment request', verb: 'file', pending: 'Nothing has been filed yet.' },
   };
+
+  // WHAT SILO OFFERS TO CHANGE ON ITS OWN RECORD once an outside write
+  // succeeded, read from the capability rows rather than written here: the
+  // question, the column and the options are data (20261206004500), so a new
+  // spot in SILO is a row and not a change to this page.
+  const FOLLOW_UPS = new Map();
+  async function loadFollowUps() {
+    try {
+      const { data } = await sb.from('silo_action_capabilities').select('capability, follow_up');
+      for (const row of data || []) {
+        const f = row && row.follow_up;
+        if (!f || !Array.isArray(f.options) || !f.options.length || !f.ask) continue;
+        FOLLOW_UPS.set(row.capability, {
+          ask: String(f.ask),
+          options: f.options
+            .filter((o) => o && typeof o.value === 'string' && o.value)
+            .map((o) => ({ value: String(o.value), label: String(o.label || o.value) }))
+            .slice(0, 6),
+        });
+      }
+    } catch { /* no offer is made, and the write still stands */ }
+  }
 
   function renderActionCard(action) {
     if (!action || !action.id) return '';
@@ -1592,7 +1643,7 @@
     }
   }
 
-  function settleCard(id, { kind, title, detail, link, recover }) {
+  function settleCard(id, { kind, title, detail, link, recover, followUp }) {
     const card = actionCardEl(id);
     if (!card) return;
     card.classList.remove('is-busy');
@@ -1609,9 +1660,20 @@
     const recoverHtml = recover
       ? `<div class="ac-action-acts"><button type="button" class="ac-save-btn" data-recover-action="${esc(id)}">Find existing</button></div>`
       : '';
+    // The write happened outside SILO; this asks what should change INSIDE it.
+    // Only after a success, because a change here would otherwise assert
+    // something SILO does not know happened.
+    const offer = kind === 'ok' && followUp && Array.isArray(followUp.options) && followUp.options.length
+      ? followUp : null;
+    const followUpHtml = offer
+      ? `<div class="ac-action-facts" data-follow-ask="${esc(id)}">${esc(offer.ask)}</div>`
+        + `<div class="ac-action-acts" data-follow-acts="${esc(id)}">`
+        + offer.options.map((o) => `<button type="button" class="ac-save-btn" data-follow-up="${esc(id)}" data-follow-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')
+        + `<button type="button" class="ac-save-btn" data-follow-leave="${esc(id)}">Leave it</button></div>`
+      : '';
     card.innerHTML = `<div class="ac-action-title">${esc(title)}</div>`
       + (detail ? `<div class="ac-action-facts">${esc(detail)}</div>` : '')
-      + linkHtml + recoverHtml;
+      + linkHtml + recoverHtml + followUpHtml;
   }
 
   // Approving a send: the runner does the work, as this person, through the
@@ -1638,6 +1700,10 @@
         const unrecorded = out.recorded === false;
         settleCard(id, {
           kind: 'ok',
+          // What SILO offers to change on its own record now that the outside
+          // write is done. Never offered where SILO could not record the
+          // write itself: the question would rest on something unproven.
+          followUp: unrecorded ? null : FOLLOW_UPS.get(card?.dataset.capability) || null,
           title: unrecorded ? `${verbs.done.replace(/\.$/, '')}, but SILO could not save the link.` : verbs.done,
           detail: [out.via ? `From ${out.via}` : null,
             out.evidence ? `Reference ${out.evidence}` : null,
@@ -1698,6 +1764,36 @@
   // connected system for the reference SILO put in the record, and the one
   // thing it can change in SILO is an action that is already unknown. There is
   // deliberately no second Create on this path.
+  // A YES ON THAT QUESTION. The change happens in SILO, under this person's
+  // own rights -- the database function refuses a value nobody offered, an
+  // action that is not done, and a row RLS says they may not touch. Zero rows
+  // changed is reported as not changed, never as success.
+  async function applyFollowUp(id, value) {
+    const card = actionCardEl(id);
+    const acts = card?.querySelector(`[data-follow-acts="${CSS.escape(id)}"]`);
+    const label = acts?.querySelector(`[data-follow-value="${CSS.escape(value)}"]`)?.textContent || value;
+    if (acts) acts.classList.add('is-busy');
+    try {
+      const { data, error } = await sb.rpc('silo_action_apply_follow_up', { p_action_id: id, p_value: value });
+      if (error) throw error;
+      if (data && data.changed === true) {
+        acts?.remove();
+        const ask = card?.querySelector(`[data-follow-ask="${CSS.escape(id)}"]`);
+        if (ask) ask.textContent = `${label} in SILO.`;
+        setStatus(`${label} in SILO.`, 'pos', 3000);
+      } else {
+        // The write was refused by RLS, which changes nothing and does not
+        // error. Saying "done" here would be a claim about a row that still
+        // says otherwise.
+        if (acts) acts.classList.remove('is-busy');
+        setStatus('SILO did not change that record -- you may not have permission to edit it.', 'neg', 8000);
+      }
+    } catch (error) {
+      if (acts) acts.classList.remove('is-busy');
+      setStatus(`That could not be changed in SILO: ${String(error?.message || error)}`, 'neg', 8000);
+    }
+  }
+
   async function findExistingRecord(id) {
     const card = actionCardEl(id);
     card?.classList.add('is-busy');
@@ -3316,6 +3412,10 @@
     // The Tools overlay, after the same gate: its button appears only where
     // this workspace may act outside SILO at all.
     mountTools();
+    // What each capability offers to change on SILO's own record, read once.
+    // It is only ever used after a successful write, so a failed read costs
+    // the question and nothing else.
+    if (actionsEnabled) await loadFollowUps();
     // Offered, not required: a strip that cannot be read simply does not
     // appear, and typing the same request still works.
     loadWaitingWork();

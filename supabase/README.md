@@ -5838,3 +5838,41 @@ the wrong reason — PGlite has no default-privileges machinery, so there was
 never a grant for RLS to be the backstop to. The fixture now grants the two
 tables the way Supabase does, before applying the revoke, and a
 `keepbrowserwrites` mutation proves the revoke is what refuses.
+
+## 20261206004500 — after an outside write, what changes in SILO
+
+Blake, on the first live tracker issue: "Ask silo should have asked if something
+to change on task in silo. Then if user said yes make the change." The create
+had left the SILO task exactly as it was — the only record that the work had
+moved outside was the action's external-record row, which nothing but the Ask
+SILO card reads.
+
+`silo_action_capabilities.follow_up` declares the question, the column and the
+values a person may choose. It cannot name a table: the row changed is always
+the one the action already acts on (`target_table` / `target_id`), so this adds
+no reach the action did not have, and a new spot in SILO is a row rather than a
+branch in the page. `create_tracker_issue` declares status / in_progress / done;
+`send_po_email` and `file_invoice_as_payment_request` declare nothing, because
+the send already moves the purchase order.
+
+`silo_action_apply_follow_up(uuid, text)` is SECURITY INVOKER, so RLS decides
+whether that row may be changed, and an RLS-refused UPDATE changes zero rows
+without erroring — the row count is what the answer reports, never the attempt.
+It refuses, by name: an action that is not `done`, a value the capability never
+offered, a table or column the catalog does not have, a protected column
+(identity, tenant, audit), and a target table carrying no `company_entity_id`.
+The identifiers go through `format('%I')` after a catalog check and the value is
+always bound as a parameter.
+
+One oddity worth keeping: the note of what changed goes through
+`silo_action_note_follow_up(uuid, text)`, a narrow SECURITY DEFINER
+helper, because a settled action is deliberately NOT writable by the browser —
+its arguments are the record of what a person approved. That helper can only
+ever merge `follow_up_applied`, only on a `done` action, and only in the
+caller's own active company. It is granted to every member, so it does not take
+the note on trust (review, #1554): the column comes from the capability's own
+declaration rather than from the caller, the value must be one that declaration
+offers, the action's target row must ACTUALLY carry that value when the note is
+written, and a note already there is never overwritten. A member who cannot
+update the target row therefore cannot forge a record that it changed.
+
