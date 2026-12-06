@@ -5876,3 +5876,60 @@ offers, the action's target row must ACTUALLY carry that value when the note is
 written, and a note already there is never overwritten. A member who cannot
 update the target row therefore cannot forge a record that it changed.
 
+
+## 20261206043000 — Ask SILO's schema map carries the workspace, not the catalog
+
+Blake, on a measured 90c question: "90 cents is insane." The cached workspace
+block carried an index line, with every column name, for every non-hidden
+relation in the catalog — 421 relations and 135,621 characters on production —
+and it was written at the 1-hour cache rate the first time a workspace asked in
+an hour.
+
+Replayed over the 644 logged questions that ran SQL (6 workspaces, 7,606
+relation uses): only **162 distinct relations have ever been queried**. The
+eight ranked cards alone would have covered every relation a question used in
+just **31%** of questions, so the index cannot simply be deleted. The cards
+plus the 40 relations that same workspace had used **before** that question
+covered **76%**, and 60 covered **82%** — counting prior questions only.
+
+`silo_chat_relation_use` is that record: one row per (company, relation) with a
+use count. It is read when the prompt is built and nowhere else, and it never
+decides what may be QUERIED — that stays RLS's job. Three bounds matter:
+
+- **No write policy at all, and the one write path PROVES the write** (review
+  cycle 1, #1561). `silo_chat_note_relation_use(uuid, text[])` is SECURITY
+  DEFINER and callable by every member, so trusting its arguments would let one
+  member inflate a count and displace the relations their colleagues' questions
+  are built from. Instead: the request id must name an Ask SILO row of **their
+  own** in the company they are active in (`silo_chat_audit_log`, matched on
+  `request_id` + `created_by`); a relation is recorded only if its name appears
+  in the SQL **that request ran** (`queries_run`, stored verbatim); and each
+  request counts once, claimed through `silo_chat_relation_use_requests`, so a
+  real request id cannot be replayed. The company still comes from
+  `active_company_id()` and never from an argument.
+- **A name that is not a visible relation is dropped, not stored.** The insert
+  joins `silo_chat_schema_catalog` on `is_hidden = false`, so the table cannot
+  be used to park text and a hidden credential table can never be rendered into
+  a prompt through it.
+- **Too little history keeps the complete map** (`LEAN_INDEX_MIN_RELATIONS`, 12).
+  A short index plus a model that cannot tell "absent from the list" from "does
+  not exist" answers from the wrong table, and no saving is worth that. The
+  partial index says so in its own header, and `find_relations` searches the
+  whole catalog — by column name too — without touching the cached prefix.
+
+The backfill in the migration reads the relation lists Ask SILO already logged
+in `silo_chat_audit_log.diagnostics`, so no workspace that has been using it
+starts from an empty map.
+
+**Both tables carry an explicit `grant select ... to authenticated` and have
+every write privilege revoked from `anon` and `authenticated`.** A policy is not
+a privilege: silo-chat reads this with the CALLER's token through PostgREST, so
+without the grant every read is permission denied, the record reads as empty,
+and the complete index is sent forever while looking exactly like success.
+
+`scripts/tests/ask-silo-schema-map-database.test.mjs` APPLIES this migration on
+real PostgreSQL (PGlite), twice, the way `apply_all_post_merge.sql` re-runs a
+file. It exists because review cycle 2 of #1561 found an edit that had deleted
+the `silo_chat_relation_use` table while leaving the backfill that inserts into
+it: every source-level test passed, and the first thing that would have noticed
+was the merge. Six mutations are pinned in CI.

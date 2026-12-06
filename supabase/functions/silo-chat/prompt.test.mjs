@@ -622,6 +622,18 @@ test('the core and the workspace are cached for an hour, the request for the def
   eq(blocks[1].cache_control, { type: 'ephemeral', ttl: '1h' }, 'workspace cache_control');
   eq(blocks[2].cache_control, { type: 'ephemeral' }, 'request cache_control');
 });
+test('an empty period is named before any other answer', () => {
+  // Blake, on an answer that silently reported June 2025 for "this month"
+  // because the workspace's sales stop there: "Answer only show8nf June 2025
+  // is not good". The date reached the prompt correctly; the manners did not.
+  const text = assemble([user('Top 5 products by revenue this month?')]).text;
+  if (!/HAS NO ROWS, SAY SO BEFORE YOU ANSWER ANYTHING ELSE/.test(text)) {
+    throw new Error('the empty-period rule is not in the prompt');
+  }
+  if (!/Never answer a period nobody asked about as though it were the one they did/.test(text)) {
+    throw new Error('the rule no longer forbids silently answering a different period');
+  }
+});
 test('the one-string form is exactly the blocks joined', () => {
   const h = [user('How did the Sonic launch do on Meta ads?')];
   const blocks = blocksFor(h);
@@ -1053,13 +1065,27 @@ test('prompt sizes', () => {
   // version: what SILO can do here, and what it already did, are per-request
   // sections (actions-prompt-lib.mjs) that only a workspace with outside
   // actions pays for, and are not counted by this ceiling.
-  assert(sizes.ORDINARY < 4600, `ordinary prompt regrew to ${sizes.ORDINARY} words`);
-  assert(sizes.MARKETING < 5100, `marketing prompt regrew to ${sizes.MARKETING} words`);
+  // Raised 4,600 -> 4,700 on 2026-12-06, +73 words: the rule that an empty
+  // period is NAMED before anything else is answered. Blake asked for this
+  // month's top products in a workspace whose sales stop in June 2025 and got
+  // June 2025 back without being told ("Answer only show8nf June 2025 is not
+  // good"). It sits beside today's date, in the per-request block, because it
+  // is about relative-date reasoning and because a stale feed is ordinary.
+  assert(sizes.ORDINARY < 4700, `ordinary prompt regrew to ${sizes.ORDINARY} words`);
+  assert(sizes.MARKETING < 5200, `marketing prompt regrew to ${sizes.MARKETING} words`);
   // SEO carries the full core plus its own module; after the store/channel
   // rules it sits ~2% above the pre-split base (6,844). SEO is the one request
   // type the split was never expected to shrink much.
-  assert(sizes.SEO < 7200, `SEO prompt regrew to ${sizes.SEO} words`);
-  assert(sizes.CONCEPT < 8800, `concept prompt regrew to ${sizes.CONCEPT} words`);
+  // Raised 7,200 -> 7,300 on 2026-12-06, +53 words: the find_relations tool
+  // line. Every variant grew by it, because it is in the always-sent core --
+  // which is the right place for it. The index that block describes is no
+  // longer guaranteed to list every relation, and a model that cannot tell
+  // "absent from the list" from "does not exist" answers from the wrong table
+  // or denies that SILO holds the data. 53 words in the core is the cheapest
+  // part of this change: the index it replaces was ~135,000 characters.
+  assert(sizes.SEO < 7300, `SEO prompt regrew to ${sizes.SEO} words`);
+  // 8,800 -> 8,900 for the same +53 core words, and for the same reason.
+  assert(sizes.CONCEPT < 8900, `concept prompt regrew to ${sizes.CONCEPT} words`);
 });
 
 console.log(`\n${run - failures}/${run} passed`);

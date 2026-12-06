@@ -29,6 +29,15 @@ most carry a decision that looks like a bug and is not.
    migration this workflow refuses (`CONCURRENTLY`, `VACUUM`, or its own transaction control). If one was applied directly with
    that approval, open the PR in the same session -- the later merge skips it.
 7. `20260922170000` must stay the LAST include in `apply_all_post_merge.sql`.
+8. **Nothing in CI applied a migration until 2026-12-06.** A path-triggered
+   "Migration versions" check reads file NAMES. So a migration whose objects do
+   not line up -- a backfill that inserts into a table an edit deleted, a grant
+   left off a table the browser must read -- passes every source-level test and
+   fails at the merge, where the apply rolls back. A migration with behaviour
+   worth trusting gets a `scripts/tests/*-database.test.mjs` that APPLIES it on
+   PGlite (twice, as `apply_all_post_merge.sql` re-runs it) and asserts what it
+   is for: `ask-silo-actions-database.test.mjs` and
+   `ask-silo-schema-map-database.test.mjs` are the two patterns to copy.
 
 ## Rules that have each caused a real incident
 - **Views: `security_invoker = true` by default.** Use `security_invoker = false` ONLY for a wrapper

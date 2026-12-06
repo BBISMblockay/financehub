@@ -20371,4 +20371,12 @@ $c$select (select count(*) from v_po_header_summary
 -- refusing it at authorize. Out of the directory rather than dimmed in it.
 \i migrations/20261206010000_mcp_directory_dropbox_expensify_removed.sql
 
+-- 20261206043000: Ask SILO's cached schema map carries the relations a
+-- workspace's own questions have queried, not all 421 in the catalog. The
+-- record is written only through silo_chat_note_relation_use(), which takes the
+-- company from the session, records only names that appear in the SQL that very
+-- request ran, and counts each request once; a workspace with too little
+-- history keeps the complete map.
+\i migrations/20261206043000_silo_chat_relation_use.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

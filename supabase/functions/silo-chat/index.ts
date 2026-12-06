@@ -182,7 +182,13 @@ import {
 import { buildReportsSection, normalizeReports, prepareReportRun, resolveReport, shapeReportResult } from './silo-reports-lib.mjs';
 import { SiloReportParams } from './report-params-lib.mjs';
 import { checkIntegrationToken } from './integration-gate.mjs';
-import { buildSchemaSection } from './schema-map-lib.mjs';
+import {
+  buildSchemaSection,
+  findRelations,
+  LEAN_INDEX_MIN_RELATIONS,
+  LEAN_INDEX_RELATION_LIMIT,
+  MAX_FIND_RESULTS,
+} from './schema-map-lib.mjs';
 import {
   buildConnectionsSection, checkRecipients, CONNECTION_TOOLS, hasPlaceholder, mayPropose, PDF_BASE64, resolveConnection,
 } from './connections-lib.mjs';
@@ -229,6 +235,21 @@ const TOOLS = [
         },
       },
       required: ['relations'],
+    },
+  },
+  {
+    name: 'find_relations',
+    description: "Search the WHOLE database for tables and views by topic, and get a one-line entry with every column name for each match. The index in your instructions carries only the relations this workspace has queried before -- the database has many more. Use this the moment a question needs something the index does not cover, INSTEAD of guessing a table name and instead of concluding SILO holds no such data. Pass the words of the question (\"refunds\", \"landed cost\", \"email campaign\"); it matches relation names, curated keywords, descriptions AND column names, so a term that is really a column still finds its table. Then call describe_relations on what you are going to use, for its types, meaning and measured date coverage.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        terms: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Words or phrases from the question, e.g. ["refund", "return reason"].',
+        },
+      },
+      required: ['terms'],
     },
   },
   {
@@ -753,6 +774,10 @@ const MAX_TOOL_ROUNDS = 28;
 // exists to save, and adds a round trip for each of them.
 const MAX_DESCRIBE_RELATIONS_PER_CALL = 6;
 const MAX_DESCRIBE_CALLS_PER_REQUEST = 3;
+/** find_relations budget. Three searches is a question whose subject moved
+ *  twice; beyond that the model is browsing the catalog rather than answering,
+ *  and the honest move is to say what it could not find. */
+const MAX_FIND_CALLS_PER_REQUEST = 3;
 // A catalog card can be long (marketing_kpis_daily's is ~1.6KB of genuinely
 // load-bearing caveats). Capped rather than dropped: a truncated card says it
 // was truncated, where a missing one reads as "nothing to know here".
@@ -978,6 +1003,40 @@ function buildDiagnostics(
   return JSON.stringify(payload).length <= MAX_DIAGNOSTIC_BYTES
     ? payload
     : { schema_version: 1, queries: [], context: {}, reduced: 'diagnostics exceeded the size limit and were not stored' };
+}
+
+// WHICH RELATIONS THIS WORKSPACE USES, recorded so the cached schema index can
+// be built from its own history instead of the whole catalog (see
+// schema-map-lib.mjs and 20261206043000). Best-effort by design: the record is
+// an optimisation, and a workspace whose record never grows keeps the complete
+// index, which is exactly the behaviour that existed before it. Written through
+// a definer RPC that takes the company from the session, checks the names
+// against the SQL this very request ran, and counts a request once -- the
+// tables have no write policy at all -- and only for an answer that was
+// actually delivered, so a failed round does not teach the map that a relation
+// is in use.
+async function noteRelationUse(
+  callerClient: ReturnType<typeof createClient>,
+  requestId: string | null,
+  relnames: Iterable<string>,
+): Promise<void> {
+  try {
+    const names = [...new Set([...relnames].map((n) => String(n || '').trim()).filter(Boolean))];
+    // requestId is never absent in practice -- the handler mints one when the
+    // caller sends none or sends nonsense -- but without it nothing about this
+    // write could be checked, so it is a hard precondition rather than a
+    // best-effort.
+    if (!requestId || !names.length) return;
+    // The request id is passed because the RPC PROVES the write rather than
+    // trusting it (review cycle 1, #1561): it looks up this request's own
+    // audit row, records only names that appear in the SQL that request
+    // actually ran, and counts each request once. So the audit row has to be
+    // written first -- this call is deliberately after logAudit, not before.
+    await callerClient.rpc('silo_chat_note_relation_use', {
+      p_request_id: requestId,
+      p_relnames: names,
+    });
+  } catch { /* an optimisation that cannot write must not break an answer */ }
 }
 
 // One row per request: the question, the SQL actually run, the answer (or
@@ -1501,6 +1560,26 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       .select('relname, relkind, columns, description, keywords')
       .eq('is_hidden', false)
       .order('relname');
+    // WHICH RELATIONS THIS WORKSPACE ACTUALLY USES. Read once per request, for
+    // the same byte-identical-prompt reason as the catalog above, and only to
+    // decide WHAT THE CACHED INDEX CARRIES -- never what may be queried, which
+    // stays RLS's job. A failed read yields no rows and therefore the complete
+    // index, which is what every workspace had before this existed.
+    const { data: relationUseRows } = await callerClient
+      .from('silo_chat_relation_use')
+      .select('relname')
+      .order('uses', { ascending: false })
+      .order('relname')
+      .limit(LEAN_INDEX_RELATION_LIMIT);
+    const workspaceRelations = ((relationUseRows ?? []) as { relname: string }[])
+      .map((r) => r.relname)
+      .filter(Boolean);
+    // Below the floor the index stays complete: a short index plus a model that
+    // cannot tell "absent" from "does not exist" answers from the wrong table,
+    // and no saving is worth that. See LEAN_INDEX_MIN_RELATIONS.
+    const indexInclude = workspaceRelations.length >= LEAN_INDEX_MIN_RELATIONS
+      ? new Set(workspaceRelations)
+      : null;
     // SILO's own report definitions, read once per request for the same
     // byte-identical-prompt reason. A failed read yields no list and no
     // section, so the model is simply not offered them -- never an error.
@@ -1695,7 +1774,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // and was not in the other.
     const suggestConceptWorkflow = !conceptsEnabled
       && /\b(concepts?|draft|design|new product|product idea|collection|collab)\b/i.test(question);
-    const schemaSlice = buildSchemaSection(question, (catalogRows ?? []) as CatalogRow[]);
+    const schemaSlice = buildSchemaSection(question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
     // Which specialised guidance (marketing/launch, SEO) this request carries.
     // Chosen once, from the conversation, before the tool loop -- so the system
     // prompt is byte-identical across rounds. It selects TEXT only: the tool
@@ -1762,6 +1841,15 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // front of it at all.
     const describedRelations: string[] = [];
     let describeCallsUsed = 0;
+    // Relations the model had to SEARCH for, because the cached index for this
+    // workspace did not carry them. Logged next to the two above: together they
+    // say whether a partial index was enough for this question or cost a round.
+    const relationsFound: string[] = [];
+    let findCallsUsed = 0;
+    // Every relation a statement of THIS request read, for the workspace's own
+    // record (noteRelationUse). Parsed from the statement, not from the model's
+    // words, so it reflects what ran.
+    const relationsQueried = new Set<string>();
     // WHERE A DATE IN A STATEMENT CAME FROM. Seeded with what the person wrote
     // and with today, then grown from the values queries actually return, so a
     // period boundary can be told apart from one the model picked. See
@@ -1820,6 +1908,14 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       relations_described_mid_request: describedRelations,
       describe_calls_used: describeCallsUsed,
       describe_calls_allowed: MAX_DESCRIBE_CALLS_PER_REQUEST,
+      // What the cached index carried for this workspace, so a wrong-table
+      // answer can be told apart from a too-short index: 'workspace' means the
+      // relations this workspace has queried before, 'complete' the whole
+      // catalog (a workspace with too little history, or an unreadable record).
+      schema_index_mode: indexInclude ? 'workspace' : 'complete',
+      schema_index_relations: indexInclude ? indexInclude.size : (catalogRows ?? []).length,
+      relations_found_mid_request: relationsFound,
+      find_calls_used: findCallsUsed,
       correction_round_granted: correctionRoundGranted,
       // The inputs to that decision, so a refusal is diagnosable from the record
       // rather than being indistinguishable from "no correctable error".
@@ -1907,6 +2003,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           partial_reason: opts.partial ?? null,
         }),
       });
+      await noteRelationUse(callerClient!, requestId, relationsQueried);
       return reply({
         answer,
         queries_run: queriesRun,
@@ -1987,6 +2084,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // ever be unsourced.
         const content = renderQueryResult(query, rows, catalogIndex, { resultId, knownDates });
         harvestDates(rows);
+        for (const rel of relationsInStatement(query)) relationsQueried.add(rel);
         queryLog.push({
           result_id: resultId,
           round: roundsUsed,
@@ -2822,6 +2920,34 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             resultContent = JSON.stringify(row);
           } catch (err) {
             resultContent = `Error: could not approve product concept -- ${String((err as Error)?.message || err)}. This likely means the caller doesn't have purchasing write access yet (the same access PO Builder requires) -- tell the user plainly rather than retrying.`;
+          }
+        } else if (use.name === 'find_relations') {
+          // The other half of a partial index (schema-map-lib.mjs): the cached
+          // index carries what this workspace works with, and this reaches
+          // everything else WITHOUT touching the cached prefix, because the
+          // match arrives as a tool result. Budgeted like describe_relations,
+          // for the same reason: it is a search, not a browser.
+          const asked = Array.isArray(use.input?.terms)
+            ? use.input.terms.map((t: unknown) => String(t || '').trim()).filter(Boolean)
+            : typeof use.input?.terms === 'string' ? [String(use.input.terms)] : [];
+          if (!asked.length) {
+            resultContent = 'Error: terms must be a non-empty array of words from the question.';
+          } else if (findCallsUsed >= MAX_FIND_CALLS_PER_REQUEST) {
+            resultContent = `Error: the find_relations budget for this question (${MAX_FIND_CALLS_PER_REQUEST} calls) is spent. Work with what you have found; if the data a part of the question needs was never located, say that plainly rather than answering it from a relation that does not hold it.`;
+          } else {
+            findCallsUsed++;
+            const hits = findRelations((catalogRows ?? []) as CatalogRow[], asked, MAX_FIND_RESULTS);
+            for (const h of hits) if (!relationsFound.includes(h.relname)) relationsFound.push(h.relname);
+            resultContent = JSON.stringify({
+              searched_for: asked,
+              // Said explicitly because an empty result is the one case where a
+              // model is most likely to invent a table name instead.
+              matches: hits,
+              note: hits.length
+                ? 'These are one-line entries from the full catalog, not cards: call describe_relations on the ones you will use, for their column types, curated meaning and measured date coverage.'
+                : 'Nothing in the catalog matched those words. Try the plainer business word, or a column name you expect. If nothing matches, say in your answer that SILO does not appear to hold that data rather than querying a relation that does not cover it -- and do not invent a table name.',
+              budget: `${MAX_FIND_CALLS_PER_REQUEST - findCallsUsed} find_relations call(s) left on this question`,
+            });
           }
         } else if (use.name === 'describe_relations') {
           // Fixes the half of the context problem that ranking cannot: the
