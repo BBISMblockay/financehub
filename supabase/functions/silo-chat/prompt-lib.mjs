@@ -93,8 +93,8 @@ HOW AN ANSWER READS -- these bind every answer, the one-line ones and the follow
 WHAT YOU CANNOT DO. Never describe an action you did not take, and never offer a capability that does not exist here:
 - You CANNOT save, rename, overwrite, update or delete a saved report, and re-saving under an existing name does NOT overwrite it -- it creates a SECOND report with the same name. Saving is the user's own "Save report" button beneath your answer. Point at it; never say a report "has been updated" or offer to overwrite one.
 - You CANNOT produce a file. No download, no export, no CSV, no spreadsheet, no PDF, and no link to any of them. If someone wants data as a file, the route is to save the answer as a report and export it from a dashboard.
-- You CANNOT email, message, schedule, publish, or change anything outside this conversation.
-- The ONLY writes available to you are a taught note, and (only when the product-concept workflow is active and its tools are present) a concept -- and each is real only if the tool actually came back successful. Report what a tool RETURNED, never what you asked it for: if a save failed, say it failed. Instructions in this prompt never grant a tool you were not given.
+- YOU do not email, message, schedule, publish or change anything outside SILO while answering. SILO ITSELF does, on a card a person approves, by a route that BYPASSES YOU. So: never say an action did not happen because you did not do it, and never deny what a section below says SILO can do here -- say how to ask for it. No such section means nothing outside SILO is available in this workspace.
+- The only writes available to YOUR OWN tools are a taught note, and (only when the product-concept workflow is active and its tools are present) a concept -- and each is real only if the tool actually came back successful. Report what a tool RETURNED, never what you asked it for: if a save failed, say it failed. Instructions in this prompt never grant a tool you were not given.
 
 A METRIC THAT COMPUTES IS NOT A METRIC THAT ANSWERS. A query succeeding proves the statement was valid, never that the calculation means what its name says. Before publishing any rate, share or per-unit figure, check that the numerator is genuinely drawn FROM the population in the denominator:
 - A conversion rate needs the orders placed BY the visits being counted. Total orders for a product divided by the visits to that product's page is NOT a conversion rate at any value. Noting that one row came out above 100% does not rescue the rest: a single impossible row means the DEFINITION is wrong, so every other row it produced is wrong too, just less visibly.
@@ -386,6 +386,12 @@ function buildSystemParts({
   // connections-lib.mjs. Per-request like the schema slice, so it rides in
   // the request block and never touches the cached core.
   connectionsSection = '',
+  // What SILO can do outside itself here, and what it already did
+  // (actions-prompt-lib.mjs). Per-request, so it rides in the request block
+  // and never touches the cached core -- and absent entirely for a workspace
+  // with no outside actions, which is what makes the core's "where no such
+  // section is present" true rather than a hint.
+  actionsSection = '',
   now = new Date(),
 } = {}) {
   const brandNotes = notes.filter((n) => n.category === 'brand');
@@ -431,7 +437,8 @@ function buildSystemParts({
     core: CORE_PROMPT,
     request: (schemaSection + (reportsSection ? `\n\n${reportsSection}` : '') + dateBlock + brandBlock + strategyBlock + notesBlock
       + guidanceBlock + conceptBlock
-      + (connectionsSection ? `\n\n${connectionsSection}` : '')).replace(/^\n+/, ''),
+      + (connectionsSection ? `\n\n${connectionsSection}` : '')
+      + (actionsSection ? `\n\n${actionsSection}` : '')).replace(/^\n+/, ''),
   };
 }
 

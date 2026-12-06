@@ -1009,7 +1009,15 @@ test('prompt sizes', () => {
   // The list of SILO reports (and run_silo_report's description) is
   // per-request -- built from the database, ~1k words for 21 reports -- and is
   // not counted here.
-  assert(sizes.ORDINARY < 4500, `ordinary prompt regrew to ${sizes.ORDINARY} words`);
+  // Raised 4,500 -> 4,600 on 2026-12-06, +64 words: the core used to say the
+  // chat cannot "change anything outside this conversation", which is true of
+  // the MODEL and false of SILO since outside actions shipped -- so the chat
+  // denied a write its own card had just performed, in front of the person who
+  // approved it (Blake, 2026-12-06). The correction is deliberately the short
+  // version: what SILO can do here, and what it already did, are per-request
+  // sections (actions-prompt-lib.mjs) that only a workspace with outside
+  // actions pays for, and are not counted by this ceiling.
+  assert(sizes.ORDINARY < 4600, `ordinary prompt regrew to ${sizes.ORDINARY} words`);
   assert(sizes.MARKETING < 5100, `marketing prompt regrew to ${sizes.MARKETING} words`);
   // SEO carries the full core plus its own module; after the store/channel
   // rules it sits ~2% above the pre-split base (6,844). SEO is the one request
