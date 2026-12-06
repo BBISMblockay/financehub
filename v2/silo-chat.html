@@ -106,7 +106,18 @@
       background:color-mix(in oklab, var(--bcn-accent) 8%, var(--bcn-surface));
     }
     .ac-mode-bar span { flex:1; min-width:0; }
-    #btnConceptMode.is-on { border-color:var(--bcn-accent); color:var(--bcn-accent); }
+
+    /* An icon beside each header action's label (Blake 2026-12-06: "add icons
+       next to others"), done the way integrations.html does it -- a page-local
+       span around an inline feather-style svg that inherits currentColor, so
+       the ghost button's own hover and focus states still do the work and no
+       new Beacon class or token is invented. Safe as a CHILD here, unlike the
+       connect buttons there, because none of these four labels is swapped at
+       runtime: an icon put in ::before would survive a textContent swap, and a
+       child would not. */
+    .bcn-header-actions .bcn-btn { display:inline-flex; align-items:center; gap:6px; }
+    .ac-btn-ico { display:inline-flex; width:14px; height:14px; flex:none; }
+    .ac-btn-ico svg { width:100%; height:100%; display:block; }
 
     .ac-answer-actions { margin-top:6px; }
     .ac-save-btn {
@@ -490,12 +501,10 @@
       </div>
       <div class="bcn-header-actions">
         <a id="creditPill" class="bcn-pill ac-credit-pill" href="/v2/billing.html" hidden title="Workspace AI credit — opens Billing"></a>
-        <button id="btnSaved" class="bcn-btn bcn-btn--ghost">Saved reports</button>
-        <button id="btnNotes" class="bcn-btn bcn-btn--ghost">Training</button>
-        <button id="btnTools" class="bcn-btn bcn-btn--ghost" type="button" hidden>Tools</button>
-        <button id="btnConceptMode" class="bcn-btn bcn-btn--ghost" type="button">New concept</button>
-        <a id="btnConcepts" class="bcn-btn bcn-btn--ghost" href="/v3/product-workflow.html">Product Studio</a>
-        <button id="btnNewChat" class="bcn-btn bcn-btn--ghost">New chat</button>
+        <button id="btnSaved" class="bcn-btn bcn-btn--ghost"><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span>Saved reports</button>
+        <button id="btnNotes" class="bcn-btn bcn-btn--ghost"><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>Training</button>
+        <button id="btnTools" class="bcn-btn bcn-btn--ghost" type="button" hidden><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></span>Tools</button>
+        <button id="btnNewChat" class="bcn-btn bcn-btn--ghost"><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="10" y1="10" x2="14" y2="10"/></svg></span>New chat</button>
       </div>
     </header>
 
@@ -933,6 +942,9 @@
         bar.querySelector('span').innerHTML = `<strong>${esc(w.label)}</strong> — ${esc(w.blurb)}`;
       }
     }
+    // The header button that used to carry this state is gone; the banner is
+    // the whole indication now. Kept tolerant rather than deleted, because a
+    // tab opened before this change still has the old markup in it.
     const btn = el('btnConceptMode');
     if (btn) btn.classList.toggle('is-on', activeWorkflow === 'product_concept');
   }
@@ -2875,10 +2887,13 @@
     if (e.key === 'Enter') { e.preventDefault(); confirmSave(); }
     if (e.key === 'Escape') closeSaveDialog();
   });
-  el('btnConceptMode').addEventListener('click', () => {
-    setWorkflow(activeWorkflow === 'product_concept' ? null : 'product_concept');
-    if (activeWorkflow) el('input').focus();
-  });
+  // The header no longer carries a "New concept" button (Blake 2026-12-06:
+  // "Product stuidio and new concept should remove from ask silo tabs"), so
+  // nothing here turns the mode on. It is still REACHABLE and still exits
+  // cleanly: the offer under an answer that reads like a drafting request
+  // starts it (#btnStartConceptFlow, which the server gates), a mode left on
+  // in this tab is restored from sessionStorage with its banner, and Exit
+  // turns it off. setWorkflow already tolerates the absent button.
   el('btnExitConceptMode').addEventListener('click', () => setWorkflow(null));
 
   el('btnNewChat').addEventListener('click', () => {
