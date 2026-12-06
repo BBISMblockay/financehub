@@ -37,8 +37,8 @@ import {
   checkRecipients, fillPlaceholders, hasPlaceholder, mayCall, PDF_BASE64, resolveConnection, resultAsOf,
 } from './connections-lib.mjs';
 import {
-  buildToolArguments, capabilityFor, missingInputs, needsAsInputs, newMarker,
-  toolTakesSender, withMarker, WRITE_SHAPES,
+  buildToolArguments, capabilityFor, missingArgumentFromRefusal, missingInputs, needsAsInputs,
+  newMarker, toolTakesSender, withMarker, WRITE_SHAPES,
 } from './action-registry.mjs';
 
 const CORS = {
@@ -863,6 +863,12 @@ async function draftTrackerIssue({ capability, targetRef, inputs, saveInputs, no
         marker,
         note,
         built_by: 'silo',
+        // THE ARGUMENT NAMES THIS SERVER PUBLISHED for that tool, as names and
+        // nothing else. The approved arguments are frozen, so a refusal cannot
+        // rebuild them -- but it can say which of the server's OWN fields the
+        // refusal is about, and only a name in this list is ever turned into a
+        // question. It is read on the refusal path in runRecordWrite.
+        tool_properties: Object.keys(writing.schema?.properties || {}).slice(0, 200),
       },
       target_table: capability.target.table,
       target_id: task.id,
@@ -1272,12 +1278,38 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId }) {
       p_result: { via: connection.label, tool: toolName, marker },
       p_as_of: now().toISOString(),
     });
+    // A REFUSAL THAT NAMES ONE OF THE SERVER'S OWN ARGUMENTS is a question,
+    // not a dead end: Linear publishes `team` as optional and then refuses the
+    // create without it, and nothing in SILO can fix that for the person. The
+    // action stays failed -- nothing was created, so asking again is safe --
+    // and the answer is kept on the connection, so the next draft carries it.
+    const missing = verdict.certain && verdict.kind === 'refused'
+      ? missingArgumentFromRefusal({
+        message,
+        properties: Array.isArray(detail.tool_properties) ? detail.tool_properties : [],
+        args,
+      })
+      : null;
+    const capability = capabilityFor(action.capability);
+    const asks = missing && capability
+      ? needsAsInputs(capability, [{ property: missing, description: null, enum: null }], {
+        connection_id: connection.id,
+        connection_label: connection.label,
+      })
+      : [];
     return reply({
       ok: false,
       status: verdict.certain ? 'failed' : 'unknown',
       action_id: action.id,
       outcome: verdict.outcome,
       marker,
+      ...(asks.length ? {
+        needs_input: asks,
+        capability: action.capability,
+        target: action.target_id,
+        what: detail.task_title || null,
+        via: connection.label,
+      } : {}),
       // The sentence a person acts on. An unknown names the marker, because
       // that is how they -- or SILO's own recovery -- find the record if the
       // far side did make one.

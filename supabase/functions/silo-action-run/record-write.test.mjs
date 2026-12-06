@@ -837,3 +837,148 @@ test('pickRecordProof: prose cannot deny an answer that names a record', () => {
   }, { marker });
   assert.equal(field.certain, true);
 });
+
+// 10. A SERVER THAT REQUIRES MORE THAN ITS SCHEMA SAYS.
+//
+// `required` is what a server chooses to declare. Linear publishes `team` as
+// an optional property of its issue create and then answers "team is required
+// when creating an issue" -- so the write fails for a reason only the server
+// knows and nothing in SILO can fix. That refusal has to become the question
+// SILO already asks for a missing argument.
+
+const OPTIONAL_TEAM_ROW = {
+  ...ACTION_ROW,
+  detail: {
+    ...ACTION_ROW.detail,
+    arguments: { title: 'Pack samples', description: `Pack the samples\n\nSILO ref ${MARKER}` },
+    task_title: 'Pack samples',
+    // What the server published for that tool, which is the only list a
+    // refusal is ever read against.
+    tool_properties: ['title', 'description', 'team', 'teamId', 'priority'],
+  },
+};
+
+const refusedWith = (text) => fetchStub({
+  created: { content: [{ type: 'text', text }], isError: true },
+});
+
+await test('10: a refusal that names the server\'s own argument is a question, not a dead end', async () => {
+  const { handle, calls, fetchImpl } = handler({
+    clients: { actionRow: OPTIONAL_TEAM_ROW },
+    fetchImpl: refusedWith('Error: team is required when creating an issue'),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const out = await res.json();
+
+  // Nothing was created, and the card says so.
+  assert.equal(out.status, 'failed');
+  assert.equal(out.outcome, 'refused');
+  assert.equal(fetchImpl.seen.filter(c => c.method === 'tools/call').length, 1, 'exactly one create was attempted');
+  assert.ok(!calls.some(c => c.name === 'silo_action_record_external'), 'nothing was recorded as created');
+
+  // And the server's own field comes back as the question, under the server's
+  // own property name, with somewhere to keep the answer.
+  assert.ok(Array.isArray(out.needs_input) && out.needs_input.length === 1, 'one question');
+  const ask = out.needs_input[0];
+  assert.equal(ask.key, 'tool_default:team');
+  assert.match(ask.question, /Tracker needs team/);
+  assert.match(ask.question, /remember it for next time/);
+  assert.equal(ask.save_to.record, 'silo_mcp_connections');
+  assert.equal(ask.save_to.column, 'tool_defaults.team');
+  // Enough for the page to ask and come back with the answer attached.
+  assert.equal(out.capability, 'create_tracker_issue');
+  assert.equal(out.target, TASK);
+  assert.equal(out.what, 'Pack samples');
+});
+
+await test('10: an argument that WAS sent and still refused is not a question', async () => {
+  // teamId is in the approved arguments, and the server publishes it. A
+  // server complaining about it is saying the VALUE is wrong, and asking for
+  // it again would be a loop.
+  const { handle } = handler({
+    clients: {
+      actionRow: {
+        ...ACTION_ROW,
+        detail: { ...ACTION_ROW.detail, tool_properties: ['title', 'description', 'team', 'teamId'] },
+      },
+    },
+    fetchImpl: refusedWith('Error: teamId is required and must be a valid team'),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.equal(out.status, 'failed');
+  assert.ok(!out.needs_input, 'no question for an argument the call carried');
+});
+
+await test('10: a field name mentioned in passing is not a requirement', async () => {
+  const { handle } = handler({
+    clients: { actionRow: OPTIONAL_TEAM_ROW },
+    fetchImpl: refusedWith('Error: your team does not have permission to create issues in this project'),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.equal(out.status, 'failed');
+  assert.ok(!out.needs_input, 'a refusal about permission is not a missing input');
+  assert.match(out.message, /Nothing was created/);
+});
+
+await test('10: a sentence about a field that WAS sent does not swallow the question', async () => {
+  // Review cycle 1 on PR #1551, and it is the dangerous direction: the window
+  // around `title` reached back across the full stop to "is required", so a
+  // field that was sent looked demanded and vetoed the one question the person
+  // could answer. The clause is the unit.
+  const { handle } = handler({
+    clients: { actionRow: OPTIONAL_TEAM_ROW },
+    fetchImpl: refusedWith('Error: team is required. Title was provided.'),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.ok(Array.isArray(out.needs_input) && out.needs_input.length === 1,
+    'the missing field is still asked for');
+  assert.equal(out.needs_input[0].key, 'tool_default:team');
+});
+
+await test('10: a name SILO invented is never asked for', async () => {
+  // The refusal names something the server never published for that tool.
+  const { handle } = handler({
+    clients: { actionRow: OPTIONAL_TEAM_ROW },
+    fetchImpl: refusedWith('Error: workspaceSecret is required'),
+  });
+  const res = await handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.ok(!out.needs_input, 'only a property the server itself publishes');
+});
+
+await test('10: an answer already given is used wherever the server publishes the argument', async () => {
+  const schema = {
+    type: 'object',
+    // `team` is NOT required here, which is the whole point.
+    required: ['title'],
+    properties: {
+      title: { type: 'string' },
+      description: { type: 'string' },
+      team: { type: 'string' },
+    },
+  };
+  const built = buildToolArguments({
+    schema,
+    draft: { subject: 'Pack samples', body: 'Pack the samples' },
+    purpose: 'probe',
+    shape: WRITE_SHAPES.record,
+    defaults: { team: 'ENG' },
+  });
+  assert.equal(built.ok, true);
+  assert.equal(built.arguments.team, 'ENG', 'the stored answer is sent');
+
+  // Still nothing invented: a default for a property this server does not
+  // publish is left out rather than guessed into the call.
+  const other = buildToolArguments({
+    schema,
+    draft: { subject: 'Pack samples', body: 'Pack the samples' },
+    purpose: 'probe',
+    shape: WRITE_SHAPES.record,
+    defaults: { team: 'ENG', projectId: 'PRJ-1' },
+  });
+  assert.equal(other.ok, true);
+  assert.ok(!('projectId' in other.arguments), 'a property the server never published is not sent');
+});
