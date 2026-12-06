@@ -40,7 +40,7 @@
   const NO_MERCHANT = '__none__';
   const NO_ACCOUNT = '__none__';
 
-  const STATUSES = ['all', 'uncoded', 'pending', 'treatment', 'entity', 'vendor', 'customer', 'conflict', 'low', 'ai', 'excluded'];
+  const STATUSES = ['all', 'uncoded', 'pending', 'treatment', 'entity', 'vendor', 'customer', 'match', 'conflict', 'low', 'ai', 'excluded'];
   const DIRECTIONS = ['any', 'out', 'in'];
   const AMOUNT_MODES = ['any', 'exact', 'range'];
 
@@ -239,6 +239,12 @@
     }
     if (status === 'customer') {
       return row.status !== 'excluded' && !!(ctx && typeof ctx.rowNeedsCustomer === 'function' && ctx.rowNeedsCustomer(row));
+    }
+    // Which rows have an offsetting payment waiting to be confirmed is an
+    // answer the database gave the page, so the page supplies the test; with
+    // none supplied nothing matches.
+    if (status === 'match') {
+      return !!(ctx && typeof ctx.hasMatchOffer === 'function' && ctx.hasMatchOffer(row));
     }
     if (status === 'excluded') return row.status === 'excluded';
     if (status === 'conflict') return !!row.coding_conflict;
