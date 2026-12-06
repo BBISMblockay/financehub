@@ -559,9 +559,14 @@ console.log('\n-- the static core is one cacheable block shared by every request
 // request's first call back into a full-price, rate-limit-counted read.
 const blocksFor = (history, opts = {}) => buildSystemBlocks({
   notes: opts.notes || [], schemaSection: opts.schema || SCHEMA,
+  schemaIndexSection: opts.index || '', reportsSection: opts.reports || '',
+  connectionsSection: opts.connections || '',
   guidance: selectGuidance({ history, conceptsEnabled: !!opts.concepts }),
   conceptsEnabled: !!opts.concepts, showConceptHint: !!opts.hint, now: opts.now || NOW,
 });
+// The last block is always this request's own; the middle one, when there is
+// one, is the workspace's.
+const lastBlock = (blocks) => blocks[blocks.length - 1];
 test('the first block is identical across questions, guidance, concept mode, notes, schema and dates', () => {
   const variants = [
     blocksFor([user('What did we sell last week?')]),
@@ -574,22 +579,53 @@ test('the first block is identical across questions, guidance, concept mode, not
   eq(variants[0][0].text, CORE_PROMPT, 'first block is not the core');
 });
 test('nothing per-request is in the first block', () => {
-  const [core, rest] = blocksFor([user('Which collection pages should we improve for search?')],
+  const blocks = blocksFor([user('Which collection pages should we improve for search?')],
     { concepts: true, notes: [{ category: 'general', note: 'NOTE-MARKER' }] });
+  const core = blocks[0];
+  const rest = blocks.slice(1).map((b) => b.text).join('\n\n');
   for (const marker of ['Database map (fixture)', "Today's date is", 'NOTE-MARKER', 'SEO, SEARCH AND SITE TRAFFIC', 'MARKETING, ADVERTISING AND LAUNCHES', 'PRODUCT CONCEPTS:']) {
     lacks(core.text, marker, 'core block');
-    has(rest.text, marker, 'request block');
+    has(rest, marker, 'the blocks after the core');
   }
 });
-test('the core is cached for an hour and the request block for the default five minutes, in that order', () => {
-  const [core, rest] = blocksFor([user('What did we sell last week?')]);
-  eq(core.cache_control, { type: 'ephemeral', ttl: '1h' }, 'core cache_control');
-  eq(rest.cache_control, { type: 'ephemeral' }, 'request cache_control');
+test('what depends on the QUESTION is in the last block, and what depends on the workspace is not', () => {
+  // This is the whole cache split (2026-12-06): a workspace block that carried
+  // anything question-shaped would change per question and cache nothing.
+  const blocks = blocksFor([user('Which collection pages should we improve for search?')],
+    { concepts: true, notes: [{ category: 'general', note: 'NOTE-MARKER' }],
+      index: 'INDEX-MARKER', reports: 'REPORTS-MARKER', connections: 'CONNECTIONS-MARKER' });
+  eq(blocks.length, 3, 'core, workspace, request');
+  for (const marker of ['Database map (fixture)', "Today's date is", 'SEO, SEARCH AND SITE TRAFFIC', 'PRODUCT CONCEPTS:']) {
+    has(lastBlock(blocks).text, marker, 'request block');
+    lacks(blocks[1].text, marker, 'workspace block');
+  }
+  for (const marker of ['INDEX-MARKER', 'REPORTS-MARKER', 'CONNECTIONS-MARKER', 'NOTE-MARKER']) {
+    has(blocks[1].text, marker, 'workspace block');
+    lacks(lastBlock(blocks).text, marker, 'request block');
+  }
 });
-test('the one-string form is exactly the two blocks joined', () => {
+test('two different questions in one workspace produce the SAME workspace block', () => {
+  const opts = { index: 'INDEX-MARKER', reports: 'REPORTS-MARKER', notes: [{ category: 'brand', note: 'Playful.' }] };
+  const a = blocksFor([user('What did we sell last week?')], opts);
+  const b = blocksFor([user('Which collection pages should we improve for Google search?')],
+    { ...opts, schema: '\n\nDatabase map (other slice)' });
+  eq(a[1].text, b[1].text, 'the workspace block differs between questions, so it would never be read from cache');
+  if (lastBlock(a).text === lastBlock(b).text) throw new Error('the request blocks should still differ');
+});
+test('a workspace with nothing of its own gets no second block at all', () => {
+  const blocks = blocksFor([user('What did we sell last week?')]);
+  eq(blocks.length, 2, 'core and request only');
+});
+test('the core and the workspace are cached for an hour, the request for the default five minutes, longest first', () => {
+  const blocks = blocksFor([user('What did we sell last week?')], { index: 'INDEX-MARKER' });
+  eq(blocks[0].cache_control, { type: 'ephemeral', ttl: '1h' }, 'core cache_control');
+  eq(blocks[1].cache_control, { type: 'ephemeral', ttl: '1h' }, 'workspace cache_control');
+  eq(blocks[2].cache_control, { type: 'ephemeral' }, 'request cache_control');
+});
+test('the one-string form is exactly the blocks joined', () => {
   const h = [user('How did the Sonic launch do on Meta ads?')];
-  const [core, rest] = blocksFor(h);
-  eq(assemble(h).text, core.text + '\n\n' + rest.text, 'buildSystemPrompt and buildSystemBlocks disagree');
+  const blocks = blocksFor(h);
+  eq(assemble(h).text, blocks.map((b) => b.text).join('\n\n'), 'buildSystemPrompt and buildSystemBlocks disagree');
 });
 
 console.log('\n-- stale data assertions are gone, and nothing replaced them with new ones --');
