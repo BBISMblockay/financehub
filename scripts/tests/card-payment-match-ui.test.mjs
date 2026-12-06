@@ -325,3 +325,22 @@ test('a row with nothing waiting is not in the queue, so the tab goes away', () 
   h.api.renderFilterSegments(rows);
   assert.doesNotMatch(h.node('codeFilterSegments').innerHTML, /data-code-filter="match"/);
 });
+
+/* The offers arrive after the first draw. If only the strip were redrawn,
+   the tab would stay hidden on load and a saved Needs match position would
+   show an empty table until something else happened to redraw. */
+test('the queue appears on its own once the answer arrives, with no click', async () => {
+  const rows = [paydown(), paydown({ id: 'p2', amount: -100 })];
+  const h = harness({ rows, batch: BATCH, sources: [CARD], proposals: [offer()] });
+  assert.doesNotMatch(h.node('codeFilterSegments').innerHTML, /data-code-filter="match"/,
+    'nothing is known before the call answers');
+
+  h.api.filters.status = 'match';
+  h.api.ensureProposals(rows);
+  await settle();
+
+  assert.match(h.node('codeFilterSegments').innerHTML, /data-code-filter="match"[^>]*>Needs match <span>1<\/span>/,
+    'the tab is drawn from the answer itself');
+  assert.deepEqual([...h.api.codingRows()].map((t) => t.id), ['p1'],
+    'and the saved position has its row rather than an empty table');
+});

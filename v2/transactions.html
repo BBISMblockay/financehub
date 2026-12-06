@@ -2402,7 +2402,11 @@
         const byId = new Map();
         for (const m of data || []) { byId.set(m.card_transaction_id, m); byId.set(m.bank_transaction_id, m); }
         for (const id of ids) matchCache.set(id, byId.get(id) || null);
-        renderPaydownOffers(reviewDateRows());
+        /* A full redraw, not just the strip: the answer also decides the row
+           cell, the Needs match count and which rows that queue holds. Both
+           ensure* calls inside renderCoding are guarded by their own asked /
+           loading sets, so this redraws without asking again. */
+        renderCoding();
         if (expandedTransaction) renderTxnDetailDrawer();
       }, () => { for (const id of want) matchLoading.delete(id); });
   }
@@ -2426,7 +2430,11 @@
         if (error) { for (const id of want) proposalAsked.delete(id); return; }
         const byId = new Map((data || []).map((p) => [p.transaction_id, p]));
         for (const id of want) proposalCache.set(id, byId.get(id) || null);
-        renderPaydownOffers(reviewDateRows());
+        // Same reason as ensureMatches above: the offers decide the queue, so
+        // the whole table and its tabs are drawn from the answer, not just
+        // the strip -- otherwise a saved Needs match position shows nothing
+        // until something else happens to redraw.
+        renderCoding();
         if (expandedTransaction) renderTxnDetailDrawer();
       }, () => { for (const id of want) proposalAsked.delete(id); });
   }
