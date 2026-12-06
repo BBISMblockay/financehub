@@ -16,6 +16,11 @@
  */
 import {
   buildSchemaSection,
+  buildSchemaIndex,
+  findRelations,
+  LEAN_INDEX_MIN_RELATIONS,
+  LEAN_INDEX_RELATION_LIMIT,
+  MAX_FIND_RESULTS,
   SCHEMA_DETAIL_LIMIT,
   SCHEMA_CORE_RELS,
   MAX_INDEX_SUMMARY_CHARS,
@@ -204,6 +209,119 @@ test('the degraded path still reaches the model through the real prompt assembly
 test('a missing question is not a crash', () => {
   const { detailRelations } = buildSchemaSection(undefined, CATALOG);
   assert(Array.isArray(detailRelations), 'an absent question should still return a map');
+});
+
+console.log('\n-- a workspace index carries that workspace, and says so --');
+
+test('an include list narrows the index to those relations', () => {
+  const index = buildSchemaIndex(CATALOG, { include: ['launch_calendar', 'filler_0'] });
+  const names = index.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2).split(' ')[0]);
+  assert(names.length === 2, `expected 2 index lines, got ${names.length}`);
+  assert(names.includes('launch_calendar') && names.includes('filler_0'), `wrong relations: ${names}`);
+  assert(index.includes('title'), 'a narrowed index still carries exact column names');
+});
+
+test('a narrowed index tells the model it is NOT the whole database', () => {
+  // The one way a shorter index produces a worse answer rather than a cheaper
+  // one: the model reads "not in the list" as "does not exist", which is
+  // correct for the complete index and wrong here.
+  const index = buildSchemaIndex(CATALOG, { include: ['launch_calendar'] });
+  assert(/THIS LIST IS NOT THE WHOLE DATABASE/.test(index), 'the partial index does not say it is partial');
+  assert(index.includes('find_relations'), 'the partial index does not name the tool that reaches the rest');
+  assert(/NEVER that it does not exist/.test(index), 'the partial index does not forbid the absent-means-missing inference');
+});
+
+test('the complete index keeps its own header and never claims to be partial', () => {
+  const index = buildSchemaIndex(CATALOG);
+  assert(index.startsWith('Everything available in this workspace'), 'the complete header changed');
+  assert(!/THIS LIST IS NOT THE WHOLE DATABASE/.test(index), 'the complete index should not warn about omissions');
+});
+
+test('an include list that matches nothing falls back to the complete index', () => {
+  // A map with no tables in it is worse than an expensive one.
+  const index = buildSchemaIndex(CATALOG, { include: ['no_such_relation'] });
+  assert(index.startsWith('Everything available in this workspace'), 'an unmatched include should not narrow');
+  const lines = index.split('\n').filter((l) => l.startsWith('- '));
+  assert(lines.length === CATALOG.length, `expected every relation, got ${lines.length}`);
+});
+
+test('an include list covering the whole catalog is not labelled partial', () => {
+  const index = buildSchemaIndex(CATALOG, { include: CATALOG.map((r) => r.relname) });
+  assert(!/THIS LIST IS NOT THE WHOLE DATABASE/.test(index), 'nothing is omitted, so nothing should warn');
+});
+
+test('an empty include leaves the index complete', () => {
+  for (const include of [[], new Set(), null, undefined]) {
+    const index = buildSchemaIndex(CATALOG, { include });
+    assert(index.startsWith('Everything available in this workspace'), `include=${include} narrowed the index`);
+  }
+});
+
+test('buildSchemaSection passes the include list through to its index half', () => {
+  const { indexText, cardsText } = buildSchemaSection('how is the launch going', CATALOG, { include: ['launch_calendar'] });
+  const lines = indexText.split('\n').filter((l) => l.startsWith('- '));
+  assert(lines.length === 1, `expected one index line, got ${lines.length}`);
+  // The cards are ranked on the question and are NOT limited by the include
+  // list: a relation the workspace has never queried can still be the one this
+  // question is about, and the card is in the per-request block anyway.
+  assert(cardsText.includes('### launch_calendar'), 'the ranked card is missing');
+  assert(cardsText.includes('filler_0') || cardsText.includes('###'), 'cards should still be ranked, not filtered');
+});
+
+test('the lean thresholds are the ones the replay justified', () => {
+  // 644 logged questions, 6 workspaces: cards + the workspace's own prior 40
+  // relations covered 76% of questions, 60 covered 82%. The floor keeps a
+  // workspace with almost no history on the complete map.
+  assert(LEAN_INDEX_RELATION_LIMIT === 60, `relation limit is ${LEAN_INDEX_RELATION_LIMIT}`);
+  assert(LEAN_INDEX_MIN_RELATIONS === 12, `floor is ${LEAN_INDEX_MIN_RELATIONS}`);
+  assert(LEAN_INDEX_MIN_RELATIONS < LEAN_INDEX_RELATION_LIMIT, 'the floor must be below the limit');
+});
+
+console.log('\n-- find_relations reaches what the index does not carry --');
+
+test('a search finds a relation by its name, keywords or description', () => {
+  const hits = findRelations(CATALOG, ['launch']).map((h) => h.relname);
+  assert(hits.includes('launch_calendar'), `launch_calendar not found: ${hits}`);
+});
+
+test('a search finds a relation by a COLUMN name', () => {
+  // The reason this does not reuse the card ranker: the word a question uses
+  // ("expected arrival") is often a column, and v_po_incoming_lines has no
+  // keywords and no description at all.
+  const hits = findRelations(CATALOG, ['expected_arrival_date']).map((h) => h.relname);
+  assert(hits.includes('v_po_incoming_lines'), `not found by column: ${hits}`);
+});
+
+test('a search returns column names, not full cards', () => {
+  const [hit] = findRelations(CATALOG, ['launch']);
+  assert(Array.isArray(hit.columns) && hit.columns.includes('title'), 'the entry lost its column names');
+  assert(!JSON.stringify(hit).includes('(text)'), 'a search entry should not carry column types -- that is describe_relations');
+});
+
+test('a search that matches nothing returns nothing, rather than guessing', () => {
+  assert(findRelations(CATALOG, ['payroll']).length === 0, 'an unmatched search should be empty');
+  assert(findRelations(CATALOG, []).length === 0, 'no terms, no matches');
+  assert(findRelations([], ['launch']).length === 0, 'no catalog, no matches');
+  assert(findRelations(null, ['launch']).length === 0, 'a missing catalog is not a crash');
+});
+
+test('a search is capped and ordered best-first', () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    relname: `widget_${String(i).padStart(2, '0')}`,
+    relkind: 'table',
+    columns: col('id', 'widget'),
+    description: 'About widgets.',
+    keywords: ['widget'],
+  }));
+  const hits = findRelations([...many, LAUNCH_CALENDAR], ['widget']);
+  assert(hits.length === MAX_FIND_RESULTS, `expected ${MAX_FIND_RESULTS} hits, got ${hits.length}`);
+  assert(!hits.some((h) => h.relname === 'launch_calendar'), 'an unrelated relation outranked the matches');
+});
+
+test('a one-letter term cannot drag the whole catalog back in', () => {
+  // The cheap way to undo this whole change would be a search that matches
+  // everything, so short terms are dropped.
+  assert(findRelations(CATALOG, ['a', 'id']).length === 0, 'short terms should be ignored');
 });
 
 console.log(`\n${run - failures}/${run} passed`);

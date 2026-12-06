@@ -170,6 +170,12 @@ function makeClient({
   siloReports = [],
   // Connected MCP servers this workspace holds. None by default.
   connections = [],
+  // silo_chat_relation_use: which relations this workspace's own questions
+  // have queried. Empty by default, so every older test sees the COMPLETE
+  // schema index it always did.
+  relationUse = [],
+  // Make the record write fail, to prove an answer never depends on it.
+  relationUseThrows = false,
   // Queued chat_run_readonly_query results, consumed in call order. A plain
   // array is reused for every call; an array of arrays is a script.
   rpcResults = null,
@@ -183,6 +189,10 @@ function makeClient({
     inserts: [],
     updates: [],
     rpcCalls: [],
+    relationUseCalls: [],
+    // Call order, for the one ordering that matters: the record write reads the
+    // audit row, so it has to come after it.
+    order: [],
     reportReads: [],
     profileReads: 0,
     auditAttempts: 0,
@@ -194,11 +204,15 @@ function makeClient({
   const resolve = (b) => {
     if (b._table === 'silo_chat_audit_log' && b._op === 'insert') {
       state.auditAttempts++;
+      state.order.push('audit');
       if (insertErrorOnce && state.auditAttempts === 1) return { data: null, error: insertErrorOnce };
       return { data: null, error: auditError };
     }
     if (b._table === 'silo_chat_schema_catalog') return { data: catalog, error: null };
     if (b._table === 'silo_mcp_connections_v') return { data: connections, error: null };
+    if (b._table === 'silo_chat_relation_use') {
+      return { data: relationUse.map((relname) => ({ relname })), error: null };
+    }
     if (b._table === 'silo_chat_saved_reports') {
       state.reportReads.push({ eq: b._eq, is: b._is });
       return { data: siloReports, error: null };
@@ -268,6 +282,15 @@ function makeClient({
       // that scripts a failing query is not scripting a failing gate, and the
       // gate must not consume a queued result or shift a call index.
       if (name === 'silo_actions_enabled') return { data: siloActionsEnabled, error: null };
+      // Recording which relations a workspace uses is not a report query
+      // either: it must not consume a queued result or shift a call index,
+      // and it is captured separately so a test can assert on it.
+      if (name === 'silo_chat_note_relation_use') {
+        state.relationUseCalls.push(args);
+        state.order.push('relation-use');
+        if (relationUseThrows) throw new Error('relation-use record unavailable');
+        return { data: (args?.p_relnames || []).length, error: null };
+      }
       state.rpcCalls.push({ name, args });
       // A function lets one test script a failure THEN a success, which is the
       // whole shape of a correction: the retry has to be able to work.
@@ -2146,6 +2169,159 @@ await test('the system prompt is sent as three blocks: the shared core (1h), thi
   // change per question, and a block that changes is never read from cache.
   assert(!sys[1].text.includes("Today's date is"), 'the date leaked into the workspace block');
   assert(sys[2].text.includes("Today's date is"), 'the date is not in this request block');
+});
+
+// THE CACHED INDEX CARRIES THIS WORKSPACE, NOT THE WHOLE CATALOG (2026-12-06).
+// Replayed over the 644 logged questions that ran SQL: only 162 distinct
+// relations have ever been queried, and the workspace's own prior 60 plus the
+// ranked cards covered 82% of questions. The map was 421 relations and 135,621
+// characters, written at the 1-hour cache rate -- most of a 90c question.
+
+const RELATION_RECORD = [
+  'sales_by_day', 'launch_calendar',
+  // Names a workspace used that this catalog does not have. The catalog, not
+  // this record, decides what exists: these must simply not be rendered.
+  ...Array.from({ length: 10 }, (_, i) => `retired_relation_${i}`),
+];
+const indexHeadOf = (sent) => {
+  const text = systemOf(sent);
+  const at = Math.max(text.indexOf('Everything available in this workspace'),
+    text.indexOf("The relations this workspace's own questions actually use"));
+  assert(at >= 0, 'the prompt carries no schema index at all');
+  return text.slice(at);
+};
+
+await test("a workspace with a record of its own gets an index of only its own relations", async () => {
+  const model = installScriptedModel([say('ok')]);
+  const { client } = await ask(BASIC, { relationUse: RELATION_RECORD });
+  const index = indexHeadOf(model.sent);
+  const listed = index.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2).split(' ')[0]);
+  eq(listed.sort(), ['launch_calendar', 'sales_by_day'], 'the index listed the wrong relations');
+  assert(!index.includes('retired_relation_0'), 'a name not in the catalog was rendered as a relation');
+  assert(index.includes('THIS LIST IS NOT THE WHOLE DATABASE'), 'a partial index did not say so');
+  assert(index.includes('find_relations'), 'a partial index did not name the way to reach the rest');
+  const ctx = auditRow(client).diagnostics.context;
+  eq(ctx.schema_index_mode, 'workspace', 'recorded index mode');
+  eq(ctx.schema_index_relations, RELATION_RECORD.length, 'recorded index size');
+});
+
+await test('a workspace with too little record keeps the complete index', async () => {
+  // A short index plus a model that cannot tell "absent" from "does not exist"
+  // answers from the wrong table. Cheapness is not worth that.
+  const model = installScriptedModel([say('ok')]);
+  const { client } = await ask(BASIC, { relationUse: ['sales_by_day', 'launch_calendar'] });
+  const index = indexHeadOf(model.sent);
+  assert(index.startsWith('Everything available in this workspace'), 'the index was narrowed below the floor');
+  assert(index.includes('meta_ad_performance_daily'), 'the complete index lost a relation');
+  eq(auditRow(client).diagnostics.context.schema_index_mode, 'complete', 'recorded index mode');
+});
+
+await test('a workspace with no record at all is exactly what it was before this existed', async () => {
+  const model = installScriptedModel([say('ok')]);
+  const { client } = await ask(BASIC);
+  assert(indexHeadOf(model.sent).startsWith('Everything available in this workspace'), 'index mode changed for a new workspace');
+  eq(auditRow(client).diagnostics.context.schema_index_mode, 'complete', 'recorded index mode');
+});
+
+await test('the workspace index is byte-identical across the rounds of one request', async () => {
+  // It is a cache block: a block that changes mid-request is written twice.
+  const model = installScriptedModel([toolRound(1), say('done')]);
+  await ask(BASIC, { relationUse: RELATION_RECORD });
+  for (const later of model.sent.slice(1)) {
+    eq(later.system, model.sent[0].system, 'the system prompt changed between rounds');
+  }
+});
+
+await test('find_relations searches the whole catalog, including by column name', async () => {
+  const model = installScriptedModel([
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-f', name: 'find_relations', input: { terms: ['creative'] } }] },
+    say('done'),
+  ]);
+  const { client } = await ask(BASIC, { relationUse: RELATION_RECORD });
+  const payload = JSON.parse(toolResultsSeen(model.sent).pop());
+  const names = payload.matches.map((m) => m.relname);
+  assert(names.includes('meta_ad_creatives'), `the search did not find the relation: ${names}`);
+  assert(payload.matches.every((m) => Array.isArray(m.columns)), 'a match carries no column names');
+  assert(/describe_relations/.test(payload.note), 'the result does not point at the full card');
+  const ctx = auditRow(client).diagnostics.context;
+  eq(ctx.find_calls_used, 1, 'recorded find calls');
+  assert(ctx.relations_found_mid_request.includes('meta_ad_creatives'), 'the found relation was not recorded');
+});
+
+await test('a find_relations search that matches nothing says so instead of inviting a guess', async () => {
+  const model = installScriptedModel([
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-f', name: 'find_relations', input: { terms: ['payroll'] } }] },
+    say('done'),
+  ]);
+  await ask(BASIC, { relationUse: RELATION_RECORD });
+  const payload = JSON.parse(toolResultsSeen(model.sent).pop());
+  eq(payload.matches, [], 'expected no matches');
+  assert(/do not invent a table name/.test(payload.note), 'an empty search result does not forbid inventing a name');
+});
+
+await test('find_relations has a budget, and spending it is an instruction, not silence', async () => {
+  const searchRound = (i) => ({
+    stop_reason: 'tool_use',
+    content: [{ type: 'tool_use', id: `tu-f${i}`, name: 'find_relations', input: { terms: ['sales'] } }],
+  });
+  const model = installScriptedModel([searchRound(1), searchRound(2), searchRound(3), searchRound(4), say('done')]);
+  const { client } = await ask(BASIC, { relationUse: RELATION_RECORD });
+  const results = toolResultsSeen(model.sent);
+  assert(/budget for this question \(3 calls\) is spent/.test(results[3]), `the fourth search was not refused: ${results[3]}`);
+  assert(/say that plainly/.test(results[3]), 'the refusal does not say what to do instead');
+  eq(auditRow(client).diagnostics.context.find_calls_used, 3, 'recorded find calls');
+});
+
+await test('an empty terms list is an error, not an empty search', async () => {
+  const model = installScriptedModel([
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-f', name: 'find_relations', input: { terms: [] } }] },
+    say('done'),
+  ]);
+  await ask(BASIC);
+  assert(/Error: terms must be a non-empty array/.test(toolResultsSeen(model.sent).pop()), 'an empty search was accepted');
+});
+
+await test("the relations a question actually queried are recorded for the workspace", async () => {
+  const model = installScriptedModel([sqlRound('select * from sales_by_day limit 1'), say('done')]);
+  const { client } = await ask(BASIC, { rpcResults: [{ net_sales: 1 }] });
+  assert(model.sent.length === 2, 'the scripted rounds did not run');
+  const calls = client.__state.relationUseCalls;
+  eq(calls.length, 1, 'expected exactly one record write per answered question');
+  eq(calls[0].p_relnames, ['sales_by_day'], 'the wrong relations were recorded');
+  // The request id goes with them because the RPC proves the write: it reads
+  // THIS request's audit row and records only names that appear in the SQL it
+  // ran (review cycle 1). Without the id nothing can be checked.
+  eq(calls[0].p_request_id, REQUEST_ID, 'the request the names belong to was not passed');
+});
+
+await test('the record is written AFTER the audit row, because the audit row is its evidence', async () => {
+  // The RPC looks the request up in silo_chat_audit_log. Called first, it
+  // would find nothing and silently record nothing at all.
+  const model = installScriptedModel([sqlRound('select * from sales_by_day limit 1'), say('done')]);
+  const { client } = await ask(BASIC, { rpcResults: [{ net_sales: 1 }] });
+  assert(model.sent.length === 2, 'the scripted rounds did not run');
+  assert(client.__state.auditAttempts >= 1, 'no audit row was written');
+  eq(client.__state.order.filter((o) => o === 'audit' || o === 'relation-use'),
+    ['audit', 'relation-use'], 'the record was written before the audit row it reads');
+});
+
+
+await test('a question that ran no statement records nothing', async () => {
+  // Otherwise the map would learn from questions that never read anything.
+  const { client } = await ask(BASIC);
+  eq(client.__state.relationUseCalls.length, 0, 'a record was written with nothing to record');
+});
+
+await test('a failed write of the record never costs the answer', async () => {
+  const model = installScriptedModel([sqlRound('select * from sales_by_day limit 1'), say('the number is $10')]);
+  const { json } = await ask(BASIC, {
+    rpcResults: [{ net_sales: 1 }],
+    // Every RPC fails EXCEPT the query itself, which is what the fake's
+    // rpcError hook cannot distinguish -- so fail only the record write.
+    relationUseThrows: true,
+  });
+  assert(model.sent.length === 2, 'the scripted rounds did not run');
+  eq(json.answer, 'the number is $10', 'a failed record write changed the answer');
 });
 
 await test('two different requests send a byte-identical first block', async () => {
