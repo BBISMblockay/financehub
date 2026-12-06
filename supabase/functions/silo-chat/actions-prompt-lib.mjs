@@ -1,0 +1,112 @@
+// WHAT SILO CAN DO OUTSIDE ITSELF, AND WHAT IT ALREADY DID -- told to the
+// model, because otherwise it denies both.
+//
+// Blake, 2026-12-06, after the first live tracker issue: "Arguing with ask
+// silo about it's write capabilities. It's saying it didn't create something
+// but it created card allowed me to approve and sent to linear but it's
+// claiming it did not."
+//
+// He is right, and the chat was behaving exactly as instructed. Two facts
+// about this product that the prompt did not carry:
+//
+//   1. The action route does not go through the model. A plainly-worded
+//      request is matched deterministically (action-intent-lib.mjs), the
+//      arguments are built from the connected server's own published schema
+//      (action-registry.mjs), and SILO makes the call once a person approves
+//      the card. That is why an outside write costs no model time at all --
+//      and why the model has no memory of one happening.
+//   2. The core prompt said, flatly, that it cannot change anything outside
+//      this conversation. True of the MODEL. False of SILO since actions
+//      shipped. So the model denied a capability the workspace has, and then
+//      denied a write it could see in front of it.
+//
+// Both sections here are DATA: the capability rows this workspace has, and
+// SILO's own record of what it carried out. Nothing in this file knows a
+// vendor or a company, and a new capability is a row plus an example phrase
+// next to the matcher that reads it -- not a change here.
+
+/** How long back the record of carried-out actions reaches. Long enough to
+ *  cover "did you create that earlier?" across a reload and a lunch break,
+ *  short enough that it stays a handful of lines. */
+export const RECENT_ACTION_HOURS = 168;
+
+/** At most this many lines. Newest first, so the ones a person is most likely
+ *  to be asking about survive the cut. */
+export const RECENT_ACTION_LIMIT = 8;
+
+const clean = (value, max = 120) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/** How SILO's own record reads, per status. The wording matters: "unknown" is
+ *  a settled outcome of its own here (the call went out and the reply was
+ *  lost), and a model that rounds it to either "done" or "did not happen"
+ *  turns a careful state into a false statement. */
+const STATUS_LINE = {
+  done: 'DONE -- this happened',
+  failed: 'FAILED -- nothing was created or sent',
+  unknown: 'OUTCOME UNKNOWN -- the call went out and SILO never got a reply, so nobody knows; do not assert either way',
+  cancelled: 'CANCELLED by the person before anything went out',
+  pending: 'WAITING for a person to approve it on the card -- nothing has happened yet',
+  approved: 'APPROVED and running now -- not finished',
+  running: 'RUNNING now -- not finished',
+};
+
+/** The two action sections of one request's system prompt, or '' where this
+ *  workspace has no outside actions at all.
+ *
+ *  @param {{
+ *    capabilities?: Array<{ capability?: string, noun?: string|null, needs_connection?: boolean|null }>,
+ *    recent?: Array<{ capability?: string, title?: string|null, status?: string|null,
+ *                     settled_at?: string|null, requested_at?: string|null,
+ *                     via?: string|null, external_url?: string|null }>,
+ *    examples?: Record<string, string>,
+ *    connectionLabels?: string[],
+ *  }} [input]
+ *  @returns {string} */
+export function buildActionsSection({ capabilities = [], recent = [], examples = {}, connectionLabels = [] } = {}) {
+  const live = (Array.isArray(capabilities) ? capabilities : [])
+    .filter((row) => row && row.capability && row.active !== false);
+  if (!live.length) return '';
+
+  const lines = [
+    '## What SILO can do outside itself in this workspace',
+    'These are real and switched on. SILO performs them on a card a person approves: the call is built from the',
+    'connected server\'s own published tool schema and made by SILO, NOT by you -- you neither make these calls nor',
+    'see them happen. So never tell someone SILO cannot do one of these, and never offer to do one yourself.',
+    'A person asks in plain words and the card appears; if their wording is not matched they get an ordinary answer,',
+    'so the useful reply is the phrasing that works, not a refusal.',
+  ];
+  for (const row of live) {
+    const noun = clean(row.noun, 60) || clean(row.capability, 60);
+    const example = typeof examples[row.capability] === 'string' && examples[row.capability]
+      ? ` A person asks for it like this: "${clean(examples[row.capability], 90)}".`
+      : '';
+    const needs = row.needs_connection === true
+      ? ' Needs one of this workspace\'s connected systems, named in the request.'
+      : ' Stays inside SILO.';
+    lines.push(`- ${noun}.${needs}${example}`);
+  }
+  if (connectionLabels.length) {
+    lines.push(`Connected systems a person can name: ${connectionLabels.map((l) => clean(l, 40)).filter(Boolean).join(', ')}.`);
+  }
+
+  const record = (Array.isArray(recent) ? recent : []).slice(0, RECENT_ACTION_LIMIT);
+  lines.push('', '## What SILO has already carried out for this person');
+  if (!record.length) {
+    lines.push('SILO has no record of an outside action for them in the last week.',
+      'If they say one happened, do not contradict them and do not confirm it either: say you have no record of it,',
+      'and point them at the card in the chat it was approved from.');
+  } else {
+    lines.push('SILO\'s OWN RECORD, newest first. These are facts, and they are the only evidence you have about what',
+      'happened -- the route that performs them bypasses you, so your memory of this conversation is NOT evidence.',
+      'Asked whether something was created, sent or filed: answer from these lines, name the link where there is one,',
+      'and if it is not here say you have no record of it rather than that SILO cannot do it.');
+    for (const row of record) {
+      const when = clean(row.settled_at || row.requested_at, 25).replace('T', ' ').slice(0, 16);
+      const status = STATUS_LINE[clean(row.status, 20)] || `status ${clean(row.status, 20) || 'unrecorded'}`;
+      const via = clean(row.via, 40) ? ` via ${clean(row.via, 40)}` : '';
+      const link = clean(row.external_url, 300) ? ` -- ${clean(row.external_url, 300)}` : '';
+      lines.push(`- ${status}. ${clean(row.title, 120) || clean(row.capability, 60)}${via}${when ? ` (${when} UTC)` : ''}${link}`);
+    }
+  }
+  return lines.join('\n');
+}
