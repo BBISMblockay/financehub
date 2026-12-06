@@ -12053,7 +12053,14 @@ with withheld(table_name, column_name) as (
     -- token mints new access tokens, and the client secret is SILO's identity
     -- at a server that issued one. Both are the service role's alone.
     ('silo_mcp_connections','refresh_token'),
-    ('silo_mcp_connections','oauth_client_secret')
+    ('silo_mcp_connections','oauth_client_secret'),
+    -- Not secrets, but not the browser's either: how SILO identifies itself
+    -- at a vendor and where that vendor sends the person back. The page
+    -- reads silo_mcp_connections_v, which carries what it needs to draw a
+    -- row, so granting these would widen the table for nothing.
+    ('silo_mcp_connections','oauth_client_id'),
+    ('silo_mcp_connections','oauth_redirect_uri'),
+    ('silo_mcp_connections','oauth_token_endpoint')
 ), granted as (
   select p.table_name, p.column_name
     from information_schema.column_privileges p
@@ -12986,7 +12993,10 @@ select 'MCP directory' as check_name,
       then 'CRITICAL: anon can read in-flight sign-ins'
     when to_regclass('public.silo_mcp_catalog_v') is null
       then 'MISSING — run 20261205073000 (silo_mcp_catalog_v)'
-    when position('native_provider is null' in pg_get_viewdef('public.silo_mcp_catalog_v'::regclass)) = 0
+    -- pg_get_viewdef prints keywords in upper case, so the stored text reads
+    -- `native_provider IS NULL` however the migration spelled it. Matched
+    -- case-insensitively, or this reads a guard that is there as missing.
+    when position('native_provider is null' in lower(pg_get_viewdef(to_regclass('public.silo_mcp_catalog_v')))) = 0
       then 'BROKEN — the directory no longer withholds a vendor SILO already syncs, so a connected server could become a second source for data a native integration owns'
     when not has_table_privilege('authenticated', 'public.silo_mcp_catalog_v', 'select')
       then 'BROKEN — the Ask SILO tools overlay cannot read the directory'
@@ -13320,10 +13330,16 @@ select
       then 'CRITICAL: silo_action_note_follow_up writes the note without checking the target row, so any member can forge it'
     when to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)') is not null
       then 'CRITICAL: the old 3-argument silo_action_note_follow_up still exists and takes its column from the caller'
-    -- 20261206050000 — product margin. The failure mode these guard is a
-    -- page that looks complete: a cost that falls through to a zero, a pick
-    -- that keeps answering after the number under it moved, or a margin whose
-    -- denominator includes revenue it has no cost for.
+    else 'ok'
+  end as status;
+
+-- Product margin (20261206050000). Its own statement, and its own name: a
+-- margin fault reported under the capability contract's name sends the
+-- reader to the wrong migration, and a fixture that builds one of the two
+-- fails on the other's MISSING branches.
+select
+  'product margin' as check_name,
+  case
     when to_regclass('public.product_cost_decisions') is null
       then 'MISSING — run 20261206050000 (product_cost_decisions)'
     when to_regclass('public.product_cost_pushes') is null
@@ -13355,7 +13371,7 @@ select
            coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_summary(date,date,text[])')), '')) = 0
       then 'BROKEN — margin is being totalled over revenue that has no cost'
     when not exists (select 1 from pg_policy
-                      where polrelid = 'public.product_cost_decisions'::regclass
+                      where polrelid = to_regclass('public.product_cost_decisions')
                         and polcmd = 'a'
                         and position('po_costing_can_write' in pg_get_expr(polwithcheck, polrelid)) > 0)
       then 'CRITICAL: a cost pick can be written without purchasing or finance authority'
