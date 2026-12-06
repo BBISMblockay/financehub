@@ -13127,6 +13127,39 @@ select
     else 'ok'
   end as status;
 
+-- The twelve apps measured as working on 2026-12-06 (20261206071500), Stripe
+-- among them. Each was checked by FOLLOWING its authorize URL to the vendor's
+-- own login; a row that is missing, listed-only or addressless here means the
+-- migration did not apply, not that the vendor changed its mind -- a vendor
+-- changing its mind is a migration of its own, the way Stripe's was.
+-- icon_file is read through to_jsonb for the plan-time reason above.
+select
+  'mcp directory: the 2026-12-06 apps' as check_name,
+  case
+    when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
+    when (select count(*) from public.silo_mcp_catalog
+           where slug in ('mercury','wise','mollie','avalara','attio','wix',
+                          'basecamp','monday','airtable','miro','calcom','stripe')) < 12
+      then 'MISSING — run 20261206071500_mcp_directory_twelve_more_apps.sql'
+    when (select count(*) from public.silo_mcp_catalog c
+           where c.slug in ('mercury','wise','mollie','avalara','attio','wix',
+                            'basecamp','monday','airtable','miro','calcom','stripe')
+             and (not c.active
+                  or c.sign_in_route <> 'discover'
+                  or c.server_url is null
+                  or to_jsonb(c) ->> 'icon_file' is null)) > 0
+      then 'BROKEN — these were measured as working and must be pressable with a logo: '
+           || (select string_agg(c.slug, ', ' order by c.slug) from public.silo_mcp_catalog c
+                where c.slug in ('mercury','wise','mollie','avalara','attio','wix',
+                                 'basecamp','monday','airtable','miro','calcom','stripe')
+                  and (not c.active
+                       or c.sign_in_route <> 'discover'
+                       or c.server_url is null
+                       or to_jsonb(c) ->> 'icon_file' is null))
+           || ' — run 20261206071500_mcp_directory_twelve_more_apps.sql'
+    else 'ok'
+  end as status;
+
 -- same approved action sending the same email twice.
 
 -- The capability contract (20261205150000). A second kind of outside write is
@@ -13334,7 +13367,7 @@ select
     else 'ok'
   end as status;
 
--- ── Drafted freight splits (20261206071500) ─────────────────────────────────
+-- ── Drafted freight splits (20261206083000) ─────────────────────────────────
 -- Where an unallocated bill belongs, read off the bill's own text. The whole
 -- feature is read-only, so what can go wrong is not a bad write: it is a draft
 -- that looks decided. A rung falling through to a weaker one, a bill somebody
@@ -13343,13 +13376,13 @@ select
 select 'Drafted freight splits' as check_name,
   case
     when to_regprocedure('public.landed_cost_draft_targets(uuid)') is null
-      then 'MISSING — run 20261206071500 (landed_cost_draft_targets)'
+      then 'MISSING — run 20261206083000 (landed_cost_draft_targets)'
     when to_regprocedure('public.landed_cost_draft_summary()') is null
-      then 'MISSING — run 20261206071500 (landed_cost_draft_summary)'
+      then 'MISSING — run 20261206083000 (landed_cost_draft_summary)'
     when to_regprocedure('public.landed_cost_bill_text(uuid)') is null
-      then 'MISSING — run 20261206071500 (landed_cost_bill_text)'
+      then 'MISSING — run 20261206083000 (landed_cost_bill_text)'
     when to_regprocedure('public.landed_cost_regex_literal(text)') is null
-      then 'MISSING — run 20261206071500 (landed_cost_regex_literal)'
+      then 'MISSING — run 20261206083000 (landed_cost_regex_literal)'
     -- SECURITY INVOKER is the tenant boundary here: these functions read
     -- po_headers, po_lines and the bills through the caller's own RLS.
     when exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace

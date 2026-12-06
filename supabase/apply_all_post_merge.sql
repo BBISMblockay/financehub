@@ -20385,13 +20385,19 @@ $c$select (select count(*) from v_po_header_summary
 -- reported against that cost of record, and a SKU with no cost is listed and
 -- left OUT of the totals rather than imputed.
 \i migrations/20261206050000_product_cost_and_margin.sql
--- 20261206071500: drafted freight splits. For a freight or duty bill nobody
+-- 20261206071500: twelve more apps a brand can sign in to with one click
+-- (Mercury, Wise, Mollie, Avalara, Attio, Wix, Basecamp, monday.com, Airtable,
+-- Miro, Cal.com) and Stripe back from listed-only. Every row was measured by
+-- following its authorize URL to the vendor's own login; rows only, no column
+-- and no page change.
+\i migrations/20261206071500_mcp_directory_twelve_more_apps.sql
+-- 20261206083000: drafted freight splits. For a freight or duty bill nobody
 -- has allocated, where it belongs read off the bill's own text -- the purchase
 -- orders it names, the carrier reference it carries, the products it lists --
 -- strongest rung only, with the split basis falling back to units where a
 -- purchase order in the set has a line with no cost. Read-only: four stable
 -- SECURITY INVOKER functions, no new table, and nothing is written until a
 -- person confirms the split through the allocation guard that already exists.
-\i migrations/20261206071500_landed_cost_drafted_splits.sql
+\i migrations/20261206083000_landed_cost_drafted_splits.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

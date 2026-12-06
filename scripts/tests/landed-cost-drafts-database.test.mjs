@@ -1,7 +1,7 @@
 process.on('uncaughtException', (error) => { console.error('\nFAILED:', error.message); process.exit(1); });
 process.on('unhandledRejection', (error) => { console.error('\nFAILED:', error?.message || error); process.exit(1); });
 
-// 20261206071500_landed_cost_drafted_splits.sql against a real PostgreSQL.
+// 20261206083000_landed_cost_drafted_splits.sql against a real PostgreSQL.
 //
 // The bank (20261128040000) made freight a set of bills spent across POs and
 // containers, and left the spending to a person. Measured on production
@@ -39,7 +39,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const root = new URL('../../', import.meta.url);
 const BANK = 'supabase/migrations/20261128040000_landed_cost_bill_bank.sql';
-const DRAFTS = 'supabase/migrations/20261206071500_landed_cost_drafted_splits.sql';
+const DRAFTS = 'supabase/migrations/20261206083000_landed_cost_drafted_splits.sql';
 const bank = await readFile(new URL(BANK, root), 'utf8');
 let drafts = await readFile(new URL(DRAFTS, root), 'utf8');
 

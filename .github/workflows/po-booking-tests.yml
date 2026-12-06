@@ -123,7 +123,7 @@ jobs:
             fi
           done
 
-      # 20261206071500: where an unallocated bill belongs, read off what the
+      # 20261206083000: where an unallocated bill belongs, read off what the
       # bill itself says -- the POs it names, the carrier reference it carries,
       # the products it lists -- strongest rung only, never falling through to
       # a weaker one, and never writing anything.
