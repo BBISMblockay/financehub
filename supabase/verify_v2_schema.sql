@@ -13094,7 +13094,7 @@ select
               and column_name = 'icon_file')
       then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog.icon_file)'
     when (select count(*) from pg_constraint
-           where conrelid = 'public.silo_mcp_catalog'::regclass
+           where conrelid = to_regclass('public.silo_mcp_catalog')
              and conname = 'silo_mcp_catalog_icon_file_name') = 0
       then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog_icon_file_name)'
     when not exists (
@@ -13102,13 +13102,22 @@ select
             where table_schema = 'public' and table_name = 'silo_mcp_catalog_v'
               and column_name = 'icon_file')
       then 'MISSING — run 20261205235000_mcp_directory_logo_files.sql (silo_mcp_catalog_v.icon_file)'
-    when (select count(*) from public.silo_mcp_catalog
-           where icon_file is not null
-             and icon_file !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$') > 0
+    -- READ THROUGH to_jsonb, NOT as a column. A column name is resolved when
+    -- the statement is PLANNED, so `where icon_file ...` in a branch that
+    -- never runs still aborts the whole statement on a database where the
+    -- migration has not applied yet -- and this file's one production run is
+    -- the drift check, whose push-triggered run races the apply and meets
+    -- exactly that state. An aborted statement reports nothing, so the branch
+    -- above could never deliver its MISSING and every other check in the same
+    -- statement would be lost with it. Same trap as a '...'::regclass literal,
+    -- from the other side.
+    when (select count(*) from public.silo_mcp_catalog c
+           where to_jsonb(c) ->> 'icon_file' is not null
+             and to_jsonb(c) ->> 'icon_file' !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$') > 0
       then 'BROKEN — an icon_file is not a bare filename: '
-           || (select string_agg(slug, ', ' order by slug) from public.silo_mcp_catalog
-                where icon_file is not null
-                  and icon_file !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$')
+           || (select string_agg(c.slug, ', ' order by c.slug) from public.silo_mcp_catalog c
+                where to_jsonb(c) ->> 'icon_file' is not null
+                  and to_jsonb(c) ->> 'icon_file' !~ '^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$')
     -- How MANY vendors carry a logo is curation, not schema: a vendor added
     -- later with none renders as letters by design, and a daily check has no
     -- business going red over it. Coverage is asserted in the migration's own
@@ -13185,7 +13194,17 @@ select
     -- Only the runner records what happened outside SILO. A browser that
     -- could write these rows could claim SILO created anything.
     when has_table_privilege('authenticated', 'public.silo_action_external_records', 'insert')
-      then 'CRITICAL: the browser can insert silo_action_external_records and claim SILO created something outside it'
+      then 'CRITICAL: the browser can insert silo_action_external_records and claim SILO created something outside it — run 20261205160000_silo_action_records_revoke_browser_writes.sql'
+    when has_table_privilege('authenticated', 'public.silo_action_external_records', 'update')
+      then 'CRITICAL: the browser can update silo_action_external_records — run 20261205160000'
+    -- What an outside action may DO is this table's business, and it is read by
+    -- the page and written by migrations alone.
+    when has_table_privilege('authenticated', 'public.silo_action_capabilities', 'insert')
+      then 'CRITICAL: the browser can insert silo_action_capabilities and declare a capability of its own — run 20261205160000'
+    when has_table_privilege('authenticated', 'public.silo_action_capabilities', 'update')
+      then 'CRITICAL: the browser can update silo_action_capabilities and change which gate judges an action — run 20261205160000'
+    when not has_table_privilege('authenticated', 'public.silo_action_capabilities', 'select')
+      then 'BROKEN — the page cannot read the capability list'
     when has_table_privilege('anon', 'public.silo_action_external_records', 'select')
       then 'CRITICAL: anon can read silo_action_external_records'
     when has_function_privilege('authenticated',

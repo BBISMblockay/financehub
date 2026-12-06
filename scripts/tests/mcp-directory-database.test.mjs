@@ -623,3 +623,36 @@ await test('O: a row cannot aim a tile anywhere but at a file SILO serves', asyn
       `${bad} must be refused by the column's own constraint`);
   }
 });
+
+await test('O: the schema check still answers on a database the migration has not reached', async () => {
+  // Found by review cycle 1 on #1550. A COLUMN NAME is resolved when the
+  // statement is planned, so `where icon_file ...` in a branch that never runs
+  // still aborts the whole statement where the column does not exist yet --
+  // and verify_v2_schema.sql's one production run is the drift check, whose
+  // push-triggered run races the apply and meets exactly that state. An
+  // aborted statement reports nothing at all, so the MISSING it should have
+  // said is lost, and so is every other check in the same statement.
+  const file = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const start = file.indexOf("  'mcp directory: vendor logo files' as check_name");
+  assert.ok(start > 0, 'the logo check must still be in verify_v2_schema.sql under that name');
+  const statement = 'select\n' + file.slice(start, file.indexOf(';', start) + 1);
+
+  const before = new PGlite();
+  try {
+    // The catalog as it stands BEFORE 20261205235000: the table and the view,
+    // and no icon_file anywhere.
+    await before.exec(`
+      create table public.silo_mcp_catalog (
+        slug text primary key, name text, active boolean default true,
+        native_provider text, mark_path text, mark_hex text);
+      create view public.silo_mcp_catalog_v as
+        select c.slug, c.name, c.mark_path, c.mark_hex from public.silo_mcp_catalog c where c.active;
+      insert into public.silo_mcp_catalog (slug, name) values ('notion', 'Notion');`);
+    const answer = (await before.query(statement)).rows[0];
+    assert.match(answer.status, /^MISSING/,
+      'it must SAY the migration is owed, not abort the statement');
+    assert.match(answer.status, /20261205235000/, 'and name the migration to run');
+  } finally {
+    await before.close();
+  }
+});
