@@ -773,6 +773,38 @@ async function startSuite(options = {}) {
         page.__dialogs.push(d.message());
         if (opts.dialogAction === 'dismiss') await d.dismiss(); else await d.accept();
       });
+      // Pages that ask through Beacon's own dialog (finance-dialog.js) raise
+      // no browser dialog at all, so the listener above never sees them and
+      // the promise the page is awaiting would hang for the whole test. The
+      // same opt-in answers those: a <dialog class="bcn-card"> carrying a
+      // form[method=dialog] is pressed on its primary button for 'accept'
+      // and its Cancel for 'dismiss', and its text is recorded in the page
+      // at window.__BCN_DIALOGS__ in the order it appeared. A dialog the
+      // page declares in its own HTML is left alone -- only one created and
+      // appended after load is answered.
+      await page.addInitScript(({ action }) => {
+        window.__BCN_DIALOGS__ = [];
+        const answer = (el) => {
+          const form = el.querySelector('form[method="dialog"]');
+          if (!form) return;
+          window.__BCN_DIALOGS__.push((el.textContent || '').trim());
+          const btn = action === 'dismiss'
+            ? form.querySelector('button[type="button"]')
+            : form.querySelector('button[type="submit"]');
+          if (btn) btn.click(); else el.close();
+        };
+        const start = () => new MutationObserver((records) => {
+          records.forEach((rec) => {
+            rec.addedNodes.forEach((node) => {
+              if (node.nodeType === 1 && node.tagName === 'DIALOG' && node.classList.contains('bcn-card')) {
+                setTimeout(() => answer(node), 0);
+              }
+            });
+          });
+        }).observe(document.body, { childList: true });
+        if (document.body) start();
+        else document.addEventListener('DOMContentLoaded', start, { once: true });
+      }, { action: opts.dialogAction });
     }
     // Function fixtures cannot cross the addInitScript boundary, so RPC
     // fixtures are passed as source and rebuilt inside the page.

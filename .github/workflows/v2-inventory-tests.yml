@@ -512,6 +512,20 @@ jobs:
             fi
           done
 
+      # The page asks through Beacon's dialog, never the browser's, and a
+      # second press while one ask stands is refused rather than queued --
+      # confirm() was synchronous, an awaited dialog is not. Plus the
+      # redesign itself: Beacon's radius, no card that explains itself, and
+      # a summary band that paints Beacon's band in both themes.
+      - name: Integrations redesign and its ask (mutations)
+        run: |
+          set -u
+          for m in no-guard browser-ask fat-radius no-band explainer; do
+            if INT_REDESIGN_MUTATION="$m" node v2/tests/browser/integrations-redesign.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
       # A connect starts its first import NOW, for every provider, and the
       # page draws a real bar for it: server stage counts and the running
       # stage's own numbers, with NO percentage where nothing was measured.
