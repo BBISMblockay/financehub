@@ -40,16 +40,33 @@ const node = (id, sku, amount, product = '555') => ({
   inventoryItem: amount == null ? { unitCost: null } : { unitCost: { amount, currencyCode: 'USD' } },
 });
 
-// A fake upsert that records what it was handed. The real one is PostgREST.
-function fakeSupabase(recorder) {
+// A fake PostgREST that records what it was handed and keeps the one piece of
+// state the pass reads back: which variants currently carry a cost. `stored` is
+// a Map of variant id -> unit_cost (null meaning the column is NULL), so a
+// second run sees what the first one wrote.
+function fakeSupabase(recorder, stored = new Map()) {
   return {
+    stored,
     from(table) {
-      return {
+      const q = {
+        _filters: {},
+        select() { return q; },
+        eq(col, val) { q._filters[col] = val; return q; },
+        not(col, op, val) { q._filters[`not:${col}`] = [op, val]; return q; },
+        range(from, to) {
+          recorder.push({ table, read: { ...q._filters }, range: [from, to] });
+          const ids = [...stored.entries()]
+            .filter(([, cost]) => cost !== null && cost !== undefined)
+            .map(([id]) => ({ shopify_variant_id: id }));
+          return { data: ids.slice(from, to + 1), error: null };
+        },
         upsert(rows, opts) {
           recorder.push({ table, rows, opts });
+          for (const r of rows) stored.set(String(r.shopify_variant_id), r.unit_cost);
           return { select: () => ({ data: rows, error: null }), data: rows, error: null };
         },
       };
+      return q;
     },
   };
 }
@@ -113,8 +130,9 @@ await t('it pages to the end', async () => {
   assert.equal(out.variants_with_cost, 3);
   assert.equal(out.truncated, false);
   assert.deepEqual(seenCursors, [null, 'c1', 'c2']);
-  assert.equal(calls[0].table, 'shopify_product_skus');
-  assert.equal(calls[0].opts.onConflict, 'company_entity_id,shop_domain,shopify_variant_id');
+  const upsert = calls.find((c) => c.rows);
+  assert.equal(upsert.table, 'shopify_product_skus');
+  assert.equal(upsert.opts.onConflict, 'company_entity_id,shop_domain,shopify_variant_id');
 });
 
 await t('a page ceiling truncates loudly rather than looping forever', async () => {
@@ -144,7 +162,60 @@ await t('nothing is written when the shop holds no costs at all', async () => {
   });
   assert.equal(out.variants_with_cost, 0);
   assert.equal(out.rows_upserted, 0);
+  assert.ok(!calls.some((c) => c.rows), 'nothing was upserted');
+});
+
+await t('a cost the merchant clears in Shopify is cleared in SILO, over two runs', async () => {
+  const calls = [];
+  const db = fakeSupabase(calls);
+  const run = (amount) => syncVariantUnitCosts(db, conn, {
+    granted: ['read_products', 'read_inventory'],
+    now: NOW,
+    gql: () => ({ productVariants: { pageInfo: { hasNextPage: false }, nodes: [node(1, 'A', amount)] } }),
+  });
+
+  const first = await run('12.00');
+  assert.equal(first.variants_with_cost, 1);
+  assert.equal(first.costs_cleared, 0);
+  assert.equal(db.stored.get('1'), 12);
+
+  // The merchant empties the cost field. Shopify returns the variant with an
+  // unset cost, which is NOT the same as not returning it.
+  const second = await run(null);
+  assert.equal(second.variants_with_cost, 0, 'no cost was read');
+  assert.equal(second.costs_cleared, 1, 'the stale one was cleared');
+  const clearing = calls.filter((c) => c.rows).at(-1);
+  assert.equal(clearing.rows.length, 1);
+  assert.equal(clearing.rows[0].unit_cost, null, 'written as NULL, so v_product_cost_shopify drops it');
+  assert.equal(clearing.rows[0].unit_cost_currency, null);
+  assert.equal(clearing.rows[0].unit_cost_seen_at, NOW, 'and when SILO last looked is recorded');
+  assert.equal(db.stored.get('1'), null);
+
+  // A third run has nothing left to clear, so it writes nothing at all.
+  const third = await run(null);
+  assert.equal(third.costs_cleared, 0);
+  assert.equal(third.rows_upserted, 0);
+});
+
+await t('a variant nobody ever costed is not written, even as a NULL', async () => {
+  const calls = [];
+  const rows = buildVariantCostRows([node(1, 'A', null), node(2, 'B', null)], {
+    companyEntityId: CO, shopDomain: conn.shop_domain, now: NOW,
+    storedCostIds: new Set(['2']),
+  });
+  assert.deepEqual(rows.map((r) => r.sku), ['B'], 'only the one SILO holds a cost for');
+  assert.equal(rows[0].unit_cost, null);
   assert.equal(calls.length, 0);
+});
+
+await t('an unparseable cost is left alone rather than read as cleared', () => {
+  // A cost SILO holds is only cleared on evidence that Shopify holds none.
+  // 'n/a' is not that evidence: it is an answer nobody can read.
+  const rows = buildVariantCostRows([node(1, 'A', 'n/a')], {
+    companyEntityId: CO, shopDomain: conn.shop_domain, now: NOW,
+    storedCostIds: new Set(['1']),
+  });
+  assert.deepEqual(rows, [], 'nothing is written, so the stored cost stands');
 });
 
 console.log(`\n  shopify-variant-costs: ${passed}/${passed + fail.length} passed`);

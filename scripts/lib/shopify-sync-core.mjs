@@ -2468,35 +2468,62 @@ export function variantCostScopesMissing(granted) {
   return ['read_products', 'read_inventory'].filter((s) => !set.has(s));
 }
 
-/** One row per variant that Shopify holds a unit cost for.
+/** One row per variant whose unit cost SILO should write: the cost Shopify
+ *  holds, or an explicit NULL where SILO holds a cost and Shopify no longer
+ *  does.
  *
  *  Pure and exported so the properties that matter can be asserted without a
- *  network: that a variant with NO cost in Shopify is dropped rather than
- *  written as zero (NULL means not set, never free), that the row carries
- *  enough identity to stand on its own if the mapping upsert never saw this
- *  variant, and that ids are numeric on both sides of the join. */
-export function buildVariantCostRows(nodes, { companyEntityId, shopDomain, now }) {
+ *  network: that a variant with NO cost in Shopify is never written as zero
+ *  (NULL means not set, never free), that a cost SILO already stored is
+ *  CLEARED when the merchant unsets it rather than left answering for a price
+ *  Shopify no longer holds, that a variant nobody has ever costed is not
+ *  written at all, that the row carries enough identity to stand on its own if
+ *  the mapping upsert never saw this variant, and that ids are numeric on both
+ *  sides of the join.
+ *
+ *  `storedCostIds` is the set of this shop's variant ids that currently carry
+ *  a cost in SILO (as strings). Without it nothing is cleared, which is the
+ *  safe direction: a stale candidate is visible on the page, an invented NULL
+ *  is not. */
+export function buildVariantCostRows(nodes, { companyEntityId, shopDomain, now, storedCostIds = null }) {
+  const stored = storedCostIds instanceof Set
+    ? storedCostIds
+    : new Set((storedCostIds ?? []).map((id) => String(id)));
+
   return (nodes ?? [])
-    // An amount of '' is not 0: Shopify returns unitCost.amount as a decimal
-    // STRING, and Number('') is 0, which would put a 100% margin on a product
-    // whose cost nobody has ever entered.
-    .filter((n) => n?.id != null && String(n?.inventoryItem?.unitCost?.amount ?? '').trim() !== '')
-    .map((n) => ({
-      company_entity_id: companyEntityId,
-      shop_domain: shopDomain,
-      shopify_variant_id: shopifyNumericId(n.id),
-      shopify_product_id: n.product?.id != null ? shopifyNumericId(n.product.id) : null,
-      sku: n.sku || null,
-      unit_cost: Number(n.inventoryItem.unitCost.amount),
-      unit_cost_currency: n.inventoryItem.unitCost.currencyCode || null,
-      unit_cost_seen_at: now,
-      last_seen_at: now,
-    }))
-    // A variant whose cost does not parse as a number is not a cost.
-    .filter((r) => Number.isFinite(r.unit_cost) && r.unit_cost >= 0);
+    .filter((n) => n?.id != null)
+    .map((n) => {
+      // An amount of '' is not 0: Shopify returns unitCost.amount as a decimal
+      // STRING, and Number('') is 0, which would put a 100% margin on a
+      // product whose cost nobody has ever entered.
+      const raw = String(n?.inventoryItem?.unitCost?.amount ?? '').trim();
+      const amount = raw === '' ? null : Number(raw);
+      // A variant whose cost does not parse as a number is not a cost, and is
+      // not evidence that the merchant cleared one either: leave it alone.
+      if (raw !== '' && !(Number.isFinite(amount) && amount >= 0)) return null;
+
+      const variantId = shopifyNumericId(n.id);
+      // Nothing to write for a variant Shopify has no cost for and SILO has
+      // never stored one for.
+      if (amount === null && !stored.has(String(variantId))) return null;
+
+      return {
+        company_entity_id: companyEntityId,
+        shop_domain: shopDomain,
+        shopify_variant_id: variantId,
+        shopify_product_id: n.product?.id != null ? shopifyNumericId(n.product.id) : null,
+        sku: n.sku || null,
+        unit_cost: amount,
+        unit_cost_currency: amount === null ? null : (n.inventoryItem.unitCost.currencyCode || null),
+        unit_cost_seen_at: now,
+        last_seen_at: now,
+      };
+    })
+    .filter((r) => r !== null);
 }
 
 const VARIANT_COST_PAGE_SIZE = 250;
+const STORED_COST_PAGE_SIZE = 1000;
 const VARIANT_COST_MAX_PAGES = 400;   // 100k variants; the largest shop here is 74k
 
 /** Read every variant's unit cost from the Admin GraphQL API and store it.
@@ -2512,6 +2539,25 @@ export async function syncVariantUnitCosts(supabase, connection, {
   if (missing.length) return { skipped: true, missing };
 
   try {
+    // The variants SILO already holds a cost for, so a cost the merchant has
+    // since cleared can be cleared here too instead of answering forever.
+    // Only costed rows are read, which is a small set next to the catalog.
+    const storedCostIds = new Set();
+    for (let from = 0; ; from += STORED_COST_PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from('shopify_product_skus')
+        .select('shopify_variant_id')
+        .eq('company_entity_id', connection.company_entity_id)
+        .eq('shop_domain', connection.shop_domain)
+        .not('unit_cost', 'is', null)
+        .range(from, from + STORED_COST_PAGE_SIZE - 1);
+      if (error) throw error;
+      for (const r of data || []) {
+        if (r?.shopify_variant_id != null) storedCostIds.add(String(r.shopify_variant_id));
+      }
+      if (!data || data.length < STORED_COST_PAGE_SIZE) break;
+    }
+
     const rows = [];
     let cursor = null;
     let pages = 0;
@@ -2537,6 +2583,7 @@ export async function syncVariantUnitCosts(supabase, connection, {
         companyEntityId: connection.company_entity_id,
         shopDomain: connection.shop_domain,
         now,
+        storedCostIds,
       }));
 
       pages += 1;
@@ -2554,7 +2601,14 @@ export async function syncVariantUnitCosts(supabase, connection, {
         )
       : 0;
 
-    return { pages, variants_with_cost: rows.length, rows_upserted: upsertedCosts, truncated };
+    const cleared = rows.filter((r) => r.unit_cost === null).length;
+    return {
+      pages,
+      variants_with_cost: rows.length - cleared,
+      costs_cleared: cleared,
+      rows_upserted: upsertedCosts,
+      truncated,
+    };
   } catch (err) {
     // Recorded, not raised. A shop whose cost read fails still gets its
     // catalog, and the next run tries again.
