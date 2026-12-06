@@ -43,6 +43,39 @@
 -- service role: the function is now the thing that checks, and silo-chat has
 -- exactly one service-role client (AI credit) on purpose.
 
+create table if not exists public.silo_chat_relation_use (
+  company_entity_id uuid not null references public.entities(id) on delete cascade,
+  relname text not null,
+  uses bigint not null default 0,
+  first_used_at timestamptz not null default now(),
+  last_used_at timestamptz not null default now(),
+  primary key (company_entity_id, relname)
+);
+
+comment on table public.silo_chat_relation_use is
+  'Which database relations each workspace''s Ask SILO questions actually query, and how often. Read when the system prompt is built, to carry only that workspace''s relations in the cached schema index instead of all of them. Written only by silo_chat_note_relation_use().';
+
+create index if not exists silo_chat_relation_use_company_uses_idx
+  on public.silo_chat_relation_use (company_entity_id, uses desc, relname);
+
+alter table public.silo_chat_relation_use enable row level security;
+
+drop policy if exists silo_chat_relation_use_select on public.silo_chat_relation_use;
+create policy silo_chat_relation_use_select on public.silo_chat_relation_use
+  for select to authenticated
+  using (company_entity_id = public.active_company_id());
+
+-- A POLICY IS NOT A PRIVILEGE. Supabase's default privileges may or may not
+-- have granted this table to the browser roles, and silo-chat reads it with
+-- the CALLER's token through PostgREST -- so without an explicit select grant
+-- every read is permission denied, the record reads as empty, and the complete
+-- index is sent forever while looking exactly like success. That is the defect
+-- class #1532 shipped. Writes are taken away from both roles explicitly as
+-- well: RLS already refuses them for want of a policy, and this says so in
+-- privileges too.
+revoke all on table public.silo_chat_relation_use from anon, authenticated;
+grant select on table public.silo_chat_relation_use to authenticated;
+
 create table if not exists public.silo_chat_relation_use_requests (
   company_entity_id uuid not null references public.entities(id) on delete cascade,
   request_id uuid not null,
@@ -59,6 +92,9 @@ drop policy if exists silo_chat_relation_use_requests_select on public.silo_chat
 create policy silo_chat_relation_use_requests_select on public.silo_chat_relation_use_requests
   for select to authenticated
   using (company_entity_id = public.active_company_id());
+
+revoke all on table public.silo_chat_relation_use_requests from anon, authenticated;
+grant select on table public.silo_chat_relation_use_requests to authenticated;
 
 -- The only write path for either table. SECURITY DEFINER because neither has a
 -- write policy at all; the company comes from active_company_id(), never from

@@ -5920,3 +5920,16 @@ decides what may be QUERIED — that stays RLS's job. Three bounds matter:
 The backfill in the migration reads the relation lists Ask SILO already logged
 in `silo_chat_audit_log.diagnostics`, so no workspace that has been using it
 starts from an empty map.
+
+**Both tables carry an explicit `grant select ... to authenticated` and have
+every write privilege revoked from `anon` and `authenticated`.** A policy is not
+a privilege: silo-chat reads this with the CALLER's token through PostgREST, so
+without the grant every read is permission denied, the record reads as empty,
+and the complete index is sent forever while looking exactly like success.
+
+`scripts/tests/ask-silo-schema-map-database.test.mjs` APPLIES this migration on
+real PostgreSQL (PGlite), twice, the way `apply_all_post_merge.sql` re-runs a
+file. It exists because review cycle 2 of #1561 found an edit that had deleted
+the `silo_chat_relation_use` table while leaving the backfill that inserts into
+it: every source-level test passed, and the first thing that would have noticed
+was the merge. Six mutations are pinned in CI.
