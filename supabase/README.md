@@ -5615,6 +5615,42 @@ check in `verify_v2_schema.sql` and by
 mutation-proved).
 
 
+## 20261205235000 — the directory draws each vendor's own logo
+
+Blake, looking at the live directory: *"Would like to use these servers logos
+not just a letter for directory design."*
+
+The letters were never a design. 20261205073000 gave the catalog `mark_path`
+(one SVG path in a 24x24 box) and `mark_hex`, and the lettered square was the
+fallback for a row with no path. Every row shipped with a colour and NONE with
+a path, so the fallback was the whole directory.
+
+One path in one box is also the wrong shape for the job: a real mark is often
+several shapes in several colours. So a row may now name an image file **SILO
+ships and serves itself**, under `v2/mcp-logos/`. Held, never hot-linked:
+nothing on the page requests anything from a vendor, and a vendor redesigning
+or moving an asset changes nothing here.
+
+`icon_file` holds a **bare filename**, never a path or a URL — the page
+prepends the one directory it serves them from, and both the column's CHECK
+and the page's own test refuse anything with a slash, a colon or an extension
+other than `.svg`/`.png`. So neither a bad row, a restored backup nor a
+loosened constraint can aim a tile at another origin or outside what SILO
+serves. The order is logo, then `mark_path`, then letters, and a logo that
+fails to load falls back to the letters it would have had — one tile's look,
+nothing else.
+
+33 of the 34 listed vendors carry one, each taken from the vendor's own
+published asset or from the CC0 simple-icons set, and each rendered and looked
+at before it was committed. Recharge serves no icon that could be fetched, so
+its tile stays lettered: that is the fallback working, and it is left visible
+rather than papered over.
+
+`silo_mcp_catalog_v` is DROPPED and recreated rather than replaced, because
+`create or replace view` may only add columns at the END and a view another
+migration has already widened cannot be appended to at all. The grant is
+restated in the same migration, since dropping a view takes its grants with it.
+
 ## 20261205150000 — what an outside action may do becomes a row
 
 PR 1 of Blake's locked plan: prove a SECOND kind of outside write through the
@@ -5745,3 +5781,31 @@ fields to say so says so in them, and a free-text `message` is not one of them.
 An answer that names a record can never make non-creation certain, because the
 words belong to the record and not to the operation. Everything else is
 `unknown`, which is the one state that cannot become a second create.
+
+
+## 20261205160000 — the browser's default write grant on the two new tables
+
+Read off production after `20261205150000` applied, not from a review: a new
+`public` table in Supabase arrives with `insert, update, delete` already
+granted to `anon` and `authenticated` by a default-privileges rule. Both tables
+the capability contract added assert something about the world OUTSIDE SILO —
+`silo_action_external_records` says a record exists in somebody else's system
+and carries its link, and `silo_action_capabilities` says what a capability is
+allowed to do and who may approve it.
+
+Nothing is exposed today: neither table has a write policy, so RLS refuses the
+write. But the grant means a future policy, or a view written over either
+table, would be the only thing in the way, and the money tables in this
+database do not keep theirs (`affiliate_autopay_runs`,
+`billing_usage_settings`). This takes the grant back, keeps `select` for
+`authenticated` (the Ask SILO card reads the capability list and the recovered
+link), and revokes everything from `anon`.
+
+Two things this exposed in the tests rather than in the database:
+`verify_v2_schema.sql` asserted the browser had no insert, which would have
+turned the drift run red on a correctly applied migration, and the database
+suite's "a browser may not claim SILO created something" check was passing for
+the wrong reason — PGlite has no default-privileges machinery, so there was
+never a grant for RLS to be the backstop to. The fixture now grants the two
+tables the way Supabase does, before applying the revoke, and a
+`keepbrowserwrites` mutation proves the revoke is what refuses.

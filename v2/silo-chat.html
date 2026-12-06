@@ -356,7 +356,12 @@
     .mcp-dim { color:var(--bcn-ink-3); font-size:12px; }
     .mcp-empty { padding:28px 0; text-align:center; color:var(--bcn-ink-3); }
     .mcp-mark { display:inline-grid; place-items:center; border-radius:6px; color:#fff;
-                font-weight:700; font-size:11px; letter-spacing:-.02em; flex:0 0 auto; }
+                font-weight:700; font-size:11px; letter-spacing:-.02em; flex:0 0 auto;
+                overflow:hidden; }
+    /* A real logo sits on a plain tile, not on the brand colour: the mark
+       carries its own colours and a coloured square behind it fights them. */
+    .mcp-mark--logo { background:#fff; box-shadow:inset 0 0 0 1px var(--bcn-border); }
+    .mcp-mark img { width:76%; height:76%; object-fit:contain; display:block; }
     .mcp-row { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1.3fr) auto auto;
                gap:12px; align-items:center; padding:11px 0;
                border-bottom:1px solid var(--bcn-border); }

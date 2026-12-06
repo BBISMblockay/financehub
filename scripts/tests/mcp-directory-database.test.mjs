@@ -34,6 +34,8 @@
 //   MCP_DIRECTORY_MUTATION=statepeek    the sign-in-in-flight table is granted to the browser
 //   MCP_DIRECTORY_MUTATION=markup       a catalog row may carry markup
 //   MCP_DIRECTORY_MUTATION=actionsread  an actions-only connection may hold a read tool
+//   MCP_DIRECTORY_MUTATION=logopath     a catalog row may name a path, not just a filename
+//   MCP_DIRECTORY_MUTATION=logohidden   the logo column never reaches the page's view
 //   MCP_DIRECTORY_MUTATION=anyonewrites anyone signed in may write the directory
 //   MCP_DIRECTORY_MUTATION=anyoneshares  the share check passes for an ordinary member
 //   MCP_DIRECTORY_MUTATION=soonurl      a listed-only row may carry a server address
@@ -45,7 +47,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable'];
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -215,6 +217,28 @@ switch (MUT) {
 }
 await db.exec(removed);
 await db.exec(removed);
+
+// And the logos: each vendor's own mark, as a file SILO itself serves.
+let logos = await readFile(new URL('../../supabase/migrations/20261205235000_mcp_directory_logo_files.sql', import.meta.url), 'utf8');
+const mutateLogos = (from, to) => {
+  assert.ok(logos.includes(from), `mutation ${MUT}: pattern not found in the logo migration`);
+  logos = logos.split(from).join(to);
+};
+switch (MUT) {
+  case 'logopath':
+    // A row allowed to name a path instead of a bare filename, which would
+    // let a catalog row aim a tile outside what SILO serves.
+    mutateLogos("check (icon_file is null or icon_file ~ '^[a-z0-9][a-z0-9-]{0,48}\\.(svg|png)$')",
+                'check (icon_file is null or length(icon_file) < 200)');
+    break;
+  case 'logohidden':
+    // The column added but never exposed, so the page reads nothing and every
+    // tile quietly falls back to the letters this change exists to remove.
+    mutateLogos('       c.icon_file,\n', '');
+    break;
+}
+await db.exec(logos);
+await db.exec(logos);
 
 await db.exec(`grant all on all tables in schema public to service_role;
 grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
@@ -544,4 +568,91 @@ await test('N: Canva registered SILO and refused it anyway, and the row says so'
   const canva = await one('select verified_note from public.silo_mcp_catalog where slug = $1', ['canva']);
   assert.match(canva.verified_note, /echoes SILO's redirect back/);
   assert.match(canva.verified_note, /authorize then answers 400/);
+});
+
+await test('O: every listed vendor carries a logo file, and the page can read it', async () => {
+  // Blake, on the live directory: "Would like to use these servers logos not
+  // just a letter for directory design." The letters were never a design --
+  // they are the fallback for a row with no mark, and every row had none.
+  await as(UA, A);
+  const all = await rows('select slug, icon_file from public.silo_mcp_catalog_v order by slug');
+  // The fixture adds synthetic rows of its own; they are not vendors.
+  const listed = all.filter((r) => !r.slug.startsWith('test-'));
+  assert.ok(listed.length > 20, 'the directory should still be the whole directory');
+  const without = listed.filter((r) => !r.icon_file).map((r) => r.slug);
+  assert.ok(without.length <= 1,
+    `at most one listed vendor may still be lettered, found: ${without.join(', ')}`);
+  for (const row of listed) {
+    if (!row.icon_file) continue;
+    assert.match(row.icon_file, /^[a-z0-9][a-z0-9-]{0,48}\.(svg|png)$/,
+      `${row.slug}: a row names a bare filename, never a path or a URL`);
+  }
+});
+
+await test('O: the file every row names is one SILO actually ships', async () => {
+  // A filename the page cannot resolve is a broken image, and the row would
+  // look correct in the database while the tile fell back to letters. The
+  // test that catches that has to read the repository, not the database.
+  const { readdirSync } = await import('node:fs');
+  const dir = new URL('../../v2/mcp-logos/', import.meta.url);
+  const shipped = new Set(readdirSync(dir));
+  await asService();
+  const named = await rows(
+    'select slug, icon_file from public.silo_mcp_catalog where icon_file is not null order by slug');
+  assert.ok(named.length >= 30, 'the migration should have named a logo for nearly every vendor');
+  for (const row of named) {
+    assert.ok(shipped.has(row.icon_file),
+      `${row.slug} names ${row.icon_file}, which is not in v2/mcp-logos/`);
+  }
+  // And nothing ships that no row asks for: an orphan file is dead weight in
+  // every deploy and a sign the two halves drifted apart.
+  const wanted = new Set(named.map((r) => r.icon_file));
+  const orphans = [...shipped].filter((f) => !wanted.has(f));
+  assert.deepEqual(orphans, [], 'every file in v2/mcp-logos/ must be named by a catalog row');
+});
+
+await test('O: a row cannot aim a tile anywhere but at a file SILO serves', async () => {
+  // The CHECK is the guard that survives a bad seed, a restored backup, or a
+  // person editing the catalog by hand.
+  await asService();
+  for (const bad of ['../../etc/passwd.svg', '/absolute.svg', 'https://evil.example/x.svg',
+                     'Notion.SVG', 'notion.svg?x=1', 'notion.js']) {
+    await assert.rejects(
+      () => db.query('update public.silo_mcp_catalog set icon_file = $1 where slug = $2', [bad, 'notion']),
+      /icon_file_name/,
+      `${bad} must be refused by the column's own constraint`);
+  }
+});
+
+await test('O: the schema check still answers on a database the migration has not reached', async () => {
+  // Found by review cycle 1 on #1550. A COLUMN NAME is resolved when the
+  // statement is planned, so `where icon_file ...` in a branch that never runs
+  // still aborts the whole statement where the column does not exist yet --
+  // and verify_v2_schema.sql's one production run is the drift check, whose
+  // push-triggered run races the apply and meets exactly that state. An
+  // aborted statement reports nothing at all, so the MISSING it should have
+  // said is lost, and so is every other check in the same statement.
+  const file = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const start = file.indexOf("  'mcp directory: vendor logo files' as check_name");
+  assert.ok(start > 0, 'the logo check must still be in verify_v2_schema.sql under that name');
+  const statement = 'select\n' + file.slice(start, file.indexOf(';', start) + 1);
+
+  const before = new PGlite();
+  try {
+    // The catalog as it stands BEFORE 20261205235000: the table and the view,
+    // and no icon_file anywhere.
+    await before.exec(`
+      create table public.silo_mcp_catalog (
+        slug text primary key, name text, active boolean default true,
+        native_provider text, mark_path text, mark_hex text);
+      create view public.silo_mcp_catalog_v as
+        select c.slug, c.name, c.mark_path, c.mark_hex from public.silo_mcp_catalog c where c.active;
+      insert into public.silo_mcp_catalog (slug, name) values ('notion', 'Notion');`);
+    const answer = (await before.query(statement)).rows[0];
+    assert.match(answer.status, /^MISSING/,
+      'it must SAY the migration is owed, not abort the statement');
+    assert.match(answer.status, /20261205235000/, 'and name the migration to run');
+  } finally {
+    await before.close();
+  }
 });
