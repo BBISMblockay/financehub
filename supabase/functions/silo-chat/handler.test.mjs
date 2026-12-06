@@ -2110,15 +2110,26 @@ function installScriptedModel(steps) {
 }
 const withUsage = (body, usage) => ({ ...body, usage });
 
-await test('the system prompt is sent as two blocks: the shared core (1h) then this request (5m)', async () => {
+await test('the system prompt is sent as three blocks: the shared core (1h), this workspace (1h), this request (5m)', async () => {
+  // The middle block is the 2026-12-06 cache split. Measured on production: a
+  // typed question wrote ~70,000 tokens of cache and read back only the
+  // core's 17,630 -- every question, because the database map (147,033
+  // characters for 485 relations) shared a block with the per-question part
+  // and a block is cached whole. Same words to the model, in the same order;
+  // what changes is which of them are rewritten each time.
   const model = installScriptedModel([say('ok')]);
   await ask(BASIC);
   const sys = model.sent[0].system;
-  eq(sys.length, 2, 'block count');
+  eq(sys.length, 3, 'block count');
   eq(sys[0].cache_control, { type: 'ephemeral', ttl: '1h' }, 'core cache_control');
-  eq(sys[1].cache_control, { type: 'ephemeral' }, 'request cache_control');
+  eq(sys[1].cache_control, { type: 'ephemeral', ttl: '1h' }, 'workspace cache_control');
+  eq(sys[2].cache_control, { type: 'ephemeral' }, 'request cache_control');
   assert(sys[0].text.startsWith('You are the SILO data assistant'), 'core is not first');
   assert(!sys[0].text.includes("Today's date is"), 'the date leaked into the shared core');
+  // Anything that moves with the question would make the workspace block
+  // change per question, and a block that changes is never read from cache.
+  assert(!sys[1].text.includes("Today's date is"), 'the date leaked into the workspace block');
+  assert(sys[2].text.includes("Today's date is"), 'the date is not in this request block');
 });
 
 await test('two different requests send a byte-identical first block', async () => {

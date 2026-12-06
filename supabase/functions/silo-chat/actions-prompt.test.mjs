@@ -164,10 +164,12 @@ await test('a very long link or title is cut rather than paid for forever', () =
 // ── 5. where it sits in the prompt, and what the core now says ─────────────
 await test('the section rides in the per-request block, never in the cached core', () => {
   const section = buildActionsSection({ capabilities: CAPS, recent: [DONE] });
-  const blocks = buildSystemBlocks({ actionsSection: section });
+  const blocks = buildSystemBlocks({ actionsSection: section, schemaIndexSection: 'INDEX' });
+  const last = blocks[blocks.length - 1];
   assert.equal(blocks[0].text, CORE_PROMPT, 'the cached core must stay byte-identical');
-  assert.ok(!blocks[0].text.includes('Pack samples'));
-  assert.ok(blocks[1].text.includes('Pack samples'));
+  assert.ok(!blocks.slice(0, -1).some((b) => b.text.includes('Pack samples')),
+    'this person\'s own record must not ride in a block cached for the whole workspace');
+  assert.ok(last.text.includes('Pack samples'));
   assert.equal(blocks[0].cache_control.ttl, '1h');
 });
 

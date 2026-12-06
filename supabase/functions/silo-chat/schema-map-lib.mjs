@@ -120,11 +120,44 @@ export function buildSchemaSection(question, rows) {
       r.description ? `\n${r.description}` : ''
     }`;
 
-  // The index line. Column names first, because they are what the 282 measured
-  // failures were about; the curated first sentence follows when there is one.
-  // A relation whose catalog row has no columns at all still renders -- it
-  // exists and the model should know it does -- but it says so, rather than
-  // implying an empty table.
+  const CARDS_HEADER = `\n\nDatabase map (auto-generated from the live schema -- the table/view names and column names below are EXACT; trust them over memory, and never guess a column that isn't listed):
+
+Most relevant to this question, with full columns:
+
+`;
+  return {
+    // The two halves are built separately because they have DIFFERENT
+    // LIFETIMES, and that is worth real money. The index is the same text for
+    // every question in a workspace -- it changes only when the schema does --
+    // while the cards change with every question. Sent as one string they were
+    // re-cached together on every request: ~70,000 tokens written per typed
+    // question, of which the index was about two thirds (measured on
+    // production 2026-12-06: 485 relations, 8,110 columns, 147,033 characters).
+    // Kept here as one `text` as well, so anything that wants the whole map
+    // still gets exactly what it got before.
+    cardsText: CARDS_HEADER + detail.map(card).join('\n\n'),
+    indexText: buildSchemaIndex(rows),
+    text: CARDS_HEADER + detail.map(card).join('\n\n') + '\n\n' + buildSchemaIndex(rows),
+    detailRelations: detail.map((r) => r.relname),
+  };
+}
+
+/** EVERY relation, with its exact column names: the company-static half of the
+ *  map, byte-identical for every question until the schema itself changes,
+ *  which is what lets it be cached and READ rather than rewritten per request.
+ *
+ *  It deliberately includes the relations that also get a full card this
+ *  request. Excluding them -- which is what the single-string version did --
+ *  made this text depend on the question, and a text that changes with the
+ *  question cannot be cached across questions. Eight duplicated index lines
+ *  cost a few hundred characters; the dependency cost about 40,000 tokens a
+ *  question.
+ *
+ *  @param {Array<{relname: string, relkind: string, columns?: {name: string, type: string}[],
+ *                 description?: string|null}>} rows
+ *  @returns {string} */
+export function buildSchemaIndex(rows) {
+  if (!rows || !rows.length) return '';
   const indexLine = (r) => {
     const firstSentence = ((r.description || '').split('. ')[0] || '').trim();
     const short = firstSentence.length > MAX_INDEX_SUMMARY_CHARS
@@ -135,16 +168,6 @@ export function buildSchemaSection(question, rows) {
       cols.length ? cols.join(', ') : '(none recorded)'
     }`;
   };
-
-  return {
-    text: `\n\nDatabase map (auto-generated from the live schema -- the table/view names and column names below are EXACT; trust them over memory, and never guess a column that isn't listed):
-
-Most relevant to this question, with full columns:
-
-${detail.map(card).join('\n\n')}
-
-Everything else available, each with its EXACT column names. Use these names verbatim -- if a name you expected is not in the list, it does not exist, and the right move is to read the list rather than try a variant. What a name list does NOT give you is the column's type, its curated business meaning, or how far back it actually goes, and those are what decide whether a figure means what it looks like. So before you draw a conclusion from one of these, or join it to something else, call describe_relations for its full card:
-${rows.filter((r) => !detailNames.has(r.relname)).map(indexLine).join('\n')}`,
-    detailRelations: detail.map((r) => r.relname),
-  };
+  return `Everything available in this workspace's database, each with its EXACT column names. Use these names verbatim -- if a name you expected is not in the list, it does not exist, and the right move is to read the list rather than try a variant. What a name list does NOT give you is the column's type, its curated business meaning, or how far back it actually goes, and those are what decide whether a figure means what it looks like. So before you draw a conclusion from one of these, or join it to something else, call describe_relations for its full card:
+${rows.map(indexLine).join('\n')}`;
 }

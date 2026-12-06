@@ -1694,7 +1694,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const guidance = selectGuidance({ history, conceptsEnabled, workflow: activeWorkflow });
     const systemPrompt = buildSystemBlocks({
       notes: (notes ?? []) as Note[],
-      schemaSection: schemaSlice.text,
+      // The map in its two halves: the ranked cards belong to THIS question,
+      // the index belongs to the workspace and is cached rather than rewritten
+      // (2026-12-06 -- it was ~40,000 tokens of the ~70,000 a typed question
+      // was paying to write, every time).
+      schemaCardsSection: schemaSlice.cardsText,
+      schemaIndexSection: schemaSlice.indexText,
       reportsSection: buildReportsSection(siloReports),
       guidance,
       conceptsEnabled,
