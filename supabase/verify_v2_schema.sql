@@ -13235,5 +13235,47 @@ select
     when position('tool_not_allowed' in
            pg_get_functiondef(to_regprocedure('public.silo_mcp_connection_set_tool_default(uuid, text, text, text)'))) = 0
       then 'BROKEN — a default can be stored for a tool this connection was never allowed to be asked for'
+    -- What SILO offers to change on its OWN record once the outside write
+    -- landed. The declaration is data, so these checks are about the bounds on
+    -- it: the write runs as the caller, only on the action's own target row,
+    -- only for a value the capability offers, and never on an identity, tenant
+    -- or audit column.
+    when not exists (select 1 from information_schema.columns c
+                      where c.table_schema = 'public' and c.table_name = 'silo_action_capabilities'
+                        and c.column_name = 'follow_up')
+      then 'MISSING — run 20261206004500 (silo_action_capabilities.follow_up)'
+    when to_regprocedure('public.silo_action_apply_follow_up(uuid, text)') is null
+      then 'MISSING — run 20261206004500 (silo_action_apply_follow_up)'
+    when to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)') is null
+      then 'MISSING — run 20261206004500 (silo_action_note_follow_up)'
+    when not has_function_privilege('authenticated',
+           'public.silo_action_apply_follow_up(uuid, text)', 'execute')
+      then 'BROKEN — the page cannot apply the change SILO offers after an outside write'
+    when has_function_privilege('anon',
+           'public.silo_action_apply_follow_up(uuid, text)', 'execute')
+      then 'CRITICAL: anon can call silo_action_apply_follow_up'
+    when has_function_privilege('anon',
+           'public.silo_action_note_follow_up(uuid, text, text)', 'execute')
+      then 'CRITICAL: anon can call silo_action_note_follow_up'
+    when position('security_invoker' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) = 0
+         and position('SECURITY DEFINER' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) > 0
+      then 'CRITICAL: silo_action_apply_follow_up is SECURITY DEFINER, so it would write a row RLS says this person may not touch'
+    when position('column_protected' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) = 0
+      then 'CRITICAL: silo_action_apply_follow_up does not refuse an identity, tenant or audit column, so a declaration could move a row between workspaces'
+    when position('value_not_offered' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) = 0
+      then 'CRITICAL: silo_action_apply_follow_up writes a value the capability never offered'
+    when position('action_not_done' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) = 0
+      then 'CRITICAL: silo_action_apply_follow_up changes a SILO record for an action that is not recorded as done'
+    when position('target_not_scoped' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_apply_follow_up(uuid, text)')), '')) = 0
+      then 'CRITICAL: silo_action_apply_follow_up writes a table that carries no company_entity_id, so RLS has nothing to judge'
+    when position('follow_up_applied' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)')), '')) = 0
+      then 'BROKEN — silo_action_note_follow_up no longer records what changed in SILO'
     else 'ok'
   end as status;

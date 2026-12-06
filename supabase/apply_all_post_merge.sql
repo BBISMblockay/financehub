@@ -20359,4 +20359,11 @@ $c$select (select count(*) from v_po_header_summary
 -- so nothing is hot-linked and a redesign at a vendor changes nothing here.
 \i migrations/20261205235000_mcp_directory_logo_files.sql
 
+-- 20261206004500: after an outside write lands, what changes in SILO is ASKED
+-- and then done. What a capability offers to change is DATA (the question, the
+-- column, the values), and the row changed is always the action's own target,
+-- so a new spot in SILO is a row rather than a branch. The write runs as the
+-- caller, so RLS decides.
+\i migrations/20261206004500_silo_action_follow_up_in_silo.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
