@@ -35,9 +35,18 @@ export function mountOverview(root,journeysRoot,{report,records=null,journeyErro
   const rows=channelTeamwork(report,analysis,spend).filter(r=>r.orders||r.touched||r.started||r.assisted||r.spend?.cents),items=findings(report,rows,analysis,money),paths=analysis?pathRevenue(report,analysis.paths):[];
   const share=multiChannelShare(report),pct=share.total?Math.round(share.multi/share.total*100):0;
   // "Where spend comes from" was a five-column table inside the explainer. Its one column that
-  // was not already here -- why this figure is what it is, which is how an inferred marketplace
-  // link was disclosed -- rides on the cell itself.
-  const spendCell=r=>{if(GAPS.includes(r.channel))return '';if(!r.spend||r.spend.status==='none')return '<span class="attr-context">Not tracked</span>';if(r.spend.cents==null)return `<span class="attr-context" title="${esc(spendNote(r.spend))}">${r.spend.status==='currency'?'Currency unknown':'Not synced'}</span>`;return `<span title="${esc(spendNote(r.spend))}">${money(r.spend.cents)}</span>${r.spend.status!=='complete'?` <span class="bcn-pill" title="${esc(spendNote(r.spend))}">${r.spend.status==='unverified'?'unconfirmed':r.spend.status==='incomplete'?'part-counted':'partial'}</span>`:''}${r.spend.kind==='Sending cost'?'<small class="attr-cell-note">sending cost</small>':''}`;};
+  // was not already here -- why this figure is what it is -- rides on the cell itself.
+  //
+  // Two of those qualifications CHANGE WHAT THE FIGURE MEANS and so are written out, not left to
+  // a `title`: a hover tooltip reaches neither a touch screen nor a keyboard, and an inferred
+  // link ("SILO matched this ad platform to this sales channel by the channel's own name") would
+  // otherwise read as a link the company configured. The full sentence stays on the title.
+  const cellNote=spend=>[
+    spend.inferred?'matched by name':null,
+    spend.assumed?`assumed ${spend.assumed}`:null,
+    spend.kind==='Sending cost'?'sending cost':null,
+  ].filter(Boolean).join(' \u00b7 ');
+  const spendCell=r=>{if(GAPS.includes(r.channel))return '';if(!r.spend||r.spend.status==='none')return '<span class="attr-context">Not tracked</span>';if(r.spend.cents==null)return `<span class="attr-context" title="${esc(spendNote(r.spend))}">${r.spend.status==='currency'?'Currency unknown':'Not synced'}</span>${cellNote(r.spend)?`<small class="attr-cell-note">${esc(cellNote(r.spend))}</small>`:''}`;return `<span title="${esc(spendNote(r.spend))}">${money(r.spend.cents)}</span>${r.spend.status!=='complete'?` <span class="bcn-pill" title="${esc(spendNote(r.spend))}">${r.spend.status==='unverified'?'unconfirmed':r.spend.status==='incomplete'?'part-counted':'partial'}</span>`:''}${cellNote(r.spend)?`<small class="attr-cell-note">${esc(cellNote(r.spend))}</small>`:''}`;};
   const total=spendTotal(spend);
 
   // ---- Channels: one table, one toggle ----------------------------------------------------

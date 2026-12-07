@@ -80,6 +80,11 @@ jobs:
           run spendprovenance v2/silo-attribution-overview-ui.js \
             's|<span title="${esc(spendNote(r.spend))}">${money(r.spend.cents)}</span>|${money(r.spend.cents)}|' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # The same disclosure reduced to a tooltip: hover reaches neither a touch screen nor
+          # a keyboard, so a `title` alone is not a disclosure.
+          run spendnotehoveronly v2/silo-attribution-overview-ui.js \
+            "s/spend.inferred?'matched by name':null,/null,/" \
+            v2/tests/browser/silo-attribution-overview.test.js
           run ordertab v2/silo-attribution-report.js \
             "s/const TABS=\['channels','journeys','orders'\];/const TABS=['channels','journeys'];/" \
             v2/tests/browser/silo-attribution-overview.test.js

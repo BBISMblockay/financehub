@@ -216,7 +216,17 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // table did not -- why a figure is what it is -- rides on the spend cell itself.
   const scorecard=await page.locator('.attr-scorecard').innerText();
   assert.match(scorecard,/Amazon/,'the marketplace channel carries its own ad spend');
-  assert.match(await page.locator('.attr-scorecard tbody tr',{hasText:'Amazon'}).locator('[title]').first().getAttribute('title'),/Matched to this sales channel by name/,'and the page still says the link was inferred');
+  const amazon=page.locator('.attr-scorecard tbody tr',{hasText:'Amazon'});
+  assert.match(await amazon.locator('[title]').first().getAttribute('title'),/Matched to this sales channel by name/,'the whole sentence is still there');
+  // VISIBLE, not a tooltip: `title` reaches neither a touch screen nor a keyboard, and this
+  // qualification changes what the figure means (review of #1572). innerText excludes
+  // attributes, so matching it is the proof.
+  assert.match(await amazon.innerText(),/matched by name/,'an inferred link is written out, not hovered for');
+  assert.ok(await amazon.locator('.attr-cell-note').first().isVisible());
+  await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
+  assert.match(await amazon.innerText(),/matched by name/,'and on a phone too');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.setViewportSize({width:1440,height:1050});await page.waitForTimeout(150);
   assert.ok(!/Faire/.test(scorecard),'a channel no ad platform answers to is not invented as a spend source');
   assert.equal(await page.locator('#spend').innerText(),'$402.50','Amazon spend joins the marketing total');
 
