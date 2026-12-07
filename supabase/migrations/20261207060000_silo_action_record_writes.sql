@@ -128,7 +128,41 @@ alter table public.silo_action_capabilities
   drop constraint if exists silo_action_capabilities_authority_check;
 alter table public.silo_action_capabilities
   add constraint silo_action_capabilities_authority_check
-    check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit'));
+    check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write'));
+
+
+-- ---------------------------------------------------------------------------
+-- 2b. Who may approve a card that calls a connected tool
+-- ---------------------------------------------------------------------------
+-- A tool card names no SILO record, so there is nothing in SILO to judge. What
+-- there is, is the CONNECTION: it belongs to somebody, it is switched on, and
+-- the tool was put in its write list by an admin. Approving one is therefore
+-- allowed to the person whose connection it is, or to anyone in the workspace
+-- where the connection was deliberately shared -- the same boundary
+-- silo_mcp_connections_v draws for reading it.
+create or replace function public.silo_action_may_call_connection_tool(
+  p_user uuid,
+  p_company uuid,
+  p_connection uuid
+) returns boolean
+language sql
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.silo_mcp_connections c
+     where c.id = p_connection
+       and c.company_entity_id = p_company
+       and c.enabled
+       and (c.owner_user_id = p_user or c.owner_user_id is null)
+  );
+$$;
+
+comment on function public.silo_action_may_call_connection_tool(uuid, uuid, uuid) is
+  'Whether a named person may approve a card that calls a tool on a connected system: the connection is this workspace''s, switched on, and either theirs or one shared with the whole workspace. Which TOOL may be called is the connection''s own write list, checked by the runner. 20261207060000.';
+
+revoke all on function public.silo_action_may_call_connection_tool(uuid, uuid, uuid) from public, anon;
+grant execute on function public.silo_action_may_call_connection_tool(uuid, uuid, uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 3. The write
@@ -515,6 +549,9 @@ begin
             when 'po_status'  then public.silo_api_may_set_po_status(v_user, v_company, v_row.target_id)
             when 'task_edit'  then public.silo_action_may_create_tracker_issue(v_user, v_company, v_row.target_id)
             when 'payment_request_edit' then public.silo_action_may_edit_payment_request(v_user, v_company, v_row.target_id)
+            -- A tool card names no SILO record, so what is judged is the
+            -- CONNECTION it would act through.
+            when 'connection_write' then public.silo_action_may_call_connection_tool(v_user, v_company, v_row.connection_id)
             when 'local_only' then true
             else null
           end;
@@ -543,4 +580,43 @@ end;
 $function$;
 
 comment on function public.silo_action_approve(uuid, jsonb) is
-  'A person approves one open action in Ask SILO: records who and when, keeps any edit they made, refuses a stale, already-answered or unknown-outcome proposal, and is the only route from ''proposed'' towards running. The authority checked is the one the capability row declares, and a capability whose authority this function does not recognise is refused. 20261207060000 added payment_request_edit.';
+  'A person approves one open action in Ask SILO: records who and when, keeps any edit they made, refuses a stale, already-answered or unknown-outcome proposal, and is the only route from ''proposed'' towards running. The authority checked is the one the capability row declares, and a capability whose authority this function does not recognise is refused. 20261207060000 added payment_request_edit and connection_write.';
+
+-- ---------------------------------------------------------------------------
+-- 6. A card for ANY tool a workspace switched on
+-- ---------------------------------------------------------------------------
+-- Blake, 2026-12-07: "Yeah cards for all tools and connectors." Until now a
+-- card needed a capability that named a SILO record, which is why there were
+-- exactly two kinds and no others -- a tool an admin had switched on could be
+-- CALLED while answering but never proposed.
+--
+-- This capability names no target table. It carries the connection, the tool
+-- and the arguments, and the approve path judges the connection rather than a
+-- record, which is what lets a card exist with nothing in SILO behind it. What
+-- it may call is unchanged and is not declared here: the tool must be in that
+-- connection's own write list, which an admin sets in Integrations, and the
+-- runner refuses anything else.
+insert into public.silo_action_capabilities
+  (capability, noun, authority, target_table, proof_kind, needs_connection)
+values
+  ('call_connected_tool', 'action on a connected system', 'connection_write', null, 'record', true)
+on conflict (capability) do update
+   set noun = excluded.noun,
+       authority = excluded.authority,
+       target_table = excluded.target_table,
+       proof_kind = excluded.proof_kind,
+       needs_connection = excluded.needs_connection,
+       active = true;
+
+-- One open card per (connection, tool, arguments). The existing one-open rule
+-- is keyed on target_id and skips a row that has none, so without this a tool
+-- card could be proposed twice and approved twice -- two records at the far
+-- side for one ask. The digest is over the arguments the card will actually
+-- send, so changing one of them is a different card and is allowed.
+create unique index if not exists silo_action_requests_one_open_per_tool
+  on public.silo_action_requests (
+    company_entity_id, capability, connection_id,
+    (detail->>'tool'), md5(coalesce(detail->>'arguments', '')))
+  where status in ('proposed', 'approved', 'running', 'unknown')
+    and target_id is null
+    and connection_id is not null;

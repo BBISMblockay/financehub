@@ -62,7 +62,8 @@ const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
 const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
   'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue',
-  'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone'];
+  'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
+  'toolcardanyone', 'toolcardtwice'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -411,6 +412,17 @@ if (MUT === 'recordanycompany') {
   // The options stop being this workspace's own, so one company is offered
   // another's steps.
   recordSql = recordSql.replace('where company_entity_id = active_company_id()%s', 'where ($$x$$ = $$x$$)%s');
+}
+if (MUT === 'toolcardanyone') {
+  // The connection stops being judged, so anyone in the workspace could
+  // approve a card acting through somebody else's connected account.
+  recordSql = recordSql.replace('and (c.owner_user_id = p_user or c.owner_user_id is null)', '');
+}
+if (MUT === 'toolcardtwice') {
+  // The one-open rule for tool cards removed, so one ask can be approved
+  // twice and create two records at the far side.
+  recordSql = recordSql.replace('create unique index if not exists silo_action_requests_one_open_per_tool',
+    'create index if not exists silo_action_requests_one_open_per_tool');
 }
 if (MUT === 'recordclaimsdone') {
   // A refused write reported as done: the row count stops deciding.
@@ -809,8 +821,9 @@ await test('N: a capability is a row, and an action cannot name one that is not 
   const caps = await rows('select capability, authority, proof_kind from public.silo_action_capabilities order by capability');
   assert.deepEqual(caps.map(r => r.capability).sort(),
     ['create_tracker_issue', 'file_invoice_as_payment_request', 'send_po_email',
-      // 20261207060000: the three SILO records a chat card may move.
-      'set_payment_request_state', 'set_po_status', 'set_task_stage'].sort());
+      // 20261207060000: a card for any switched-on tool, and the three SILO
+      // records a chat card may move.
+      'call_connected_tool', 'set_payment_request_state', 'set_po_status', 'set_task_stage'].sort());
   assert.equal(caps.find(r => r.capability === 'send_po_email').authority, 'po_status',
     'the capability that shipped keeps the authority it shipped with');
 
@@ -861,7 +874,7 @@ await test('N: a capability whose authority nobody checks is refused, not waved 
   await db.exec(`delete from public.silo_action_requests where capability = 'mystery_write';
     delete from public.silo_action_capabilities where capability = 'mystery_write';
     alter table public.silo_action_capabilities add constraint silo_action_capabilities_authority_check
-      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit'))`);
+      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write'))`);
 });
 
 // The state the whole PR exists for: an attempt whose outcome nobody knows is
@@ -1442,6 +1455,51 @@ await test('O: approving money is not one of the values a card may set', async (
   // Blake, 2026-12-07: approving money stays on the page that owns it.
   assert.deepEqual(offered, ['draft', 'submitted', 'on_hold']);
   assert.ok(!offered.some(v => /approv|paid/i.test(v)));
+});
+
+await test('O: a tool card is judged on its CONNECTION, not on a SILO record', async () => {
+  // Blake, 2026-12-07: "Yeah cards for all tools and connectors." A card with
+  // nothing in SILO behind it is the whole point, so the approve path must not
+  // demand a target -- and must still judge something.
+  await as(UA, A);
+  const row = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Create an item', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"x"}'), $3)
+    returning id`, [A, saved.id, UA]);
+  const ok = await one('select public.silo_action_approve($1) as r', [row.id]);
+  assert.equal(ok.r.status, 'approved', 'the owner of the connection may approve it');
+
+  // Somebody else in the same workspace may not approve a card that would act
+  // through a mailbox or tracker that is not theirs.
+  const second = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Create another', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"y"}'), $3)
+    returning id`, [A, saved.id, UA]);
+  await as(UC, A);
+  const denied = await fails('select public.silo_action_approve($1)', [second.id]);
+  assert.ok(denied && /not_permitted/.test(denied),
+    'a connection belongs to a person, and approving through it is theirs');
+});
+
+await test('O: the same tool with the same arguments cannot be proposed twice', async () => {
+  await as(UA, A);
+  const insert = `insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Same again', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"same"}'), $3)`;
+  await db.query(insert, [A, saved.id, UA]);
+  const again = await fails(insert, [A, saved.id, UA]);
+  assert.ok(again && /one_open_per_tool|duplicate key/i.test(again),
+    'two open cards for one ask is two records at the far side');
+
+  // A different argument is a different ask, and is allowed.
+  await db.query(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Different', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"other"}'), $3)`,
+  [A, saved.id, UA]);
 });
 
 await test('O: the browser may not declare what a card can change', async () => {
