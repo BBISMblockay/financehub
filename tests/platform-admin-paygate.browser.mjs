@@ -32,12 +32,21 @@ const UNGATED = '22222222-2222-4222-8222-222222222222';
 
 // The gated one ends at NOON, which is the whole point of check 2: a date box
 // cannot hold that, so an untouched box must not be sent back.
+//
+// THE DAY IS RELATIVE TO THE RUN, and that is not a style choice. This fixture
+// held a fixed instant of 20:00 UTC on 2026-12-07, and at that minute the suite
+// went red on main -- "a gated workspace shows how long it has left" -- with
+// nothing whatever wrong in the page: the trial had simply ended, and an ended
+// trial does not show days left. It passed at 19:56 and failed at 20:01. A
+// fixture instant the clock can walk past is a test with an expiry date on it.
+const TRIAL_ENDS_AT = `${new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10)}T12:00:00Z`;
+
 const COMPANIES = [
   { entity_id: GATED, title: 'Review Workspace', entity_key: 'review-workspace',
     created_at: '2026-11-30T19:32:56Z', member_count: 2, active_member_count: 2, owner_admin_count: 1,
     business_timezone: 'America/Los_Angeles', default_currency: 'USD',
     subscription_status: null, plan_key: null, last_sync_at: '2026-11-30T20:35:05Z',
-    gate_has_row: true, gate_required: true, gate_trial_ends_at: '2026-12-07T20:00:00Z',
+    gate_has_row: true, gate_required: true, gate_trial_ends_at: TRIAL_ENDS_AT,
     gate_note: 'first note' },
   { entity_id: UNGATED, title: 'Older Tenant', entity_key: 'older-tenant',
     created_at: '2026-01-02T00:00:00Z', member_count: 20, active_member_count: 18, owner_admin_count: 1,
@@ -160,7 +169,7 @@ try {
   assert.equal(calls[0].args.p_note, 'second note');
   const kept = await page.evaluate((id) =>
     globalThis.__gateFixture.companies.find((c) => c.entity_id === id).gate_trial_ends_at, GATED);
-  assert.equal(kept, '2026-12-07T20:00:00Z', 'the stored instant, to the minute, is untouched');
+  assert.equal(kept, TRIAL_ENDS_AT, 'the stored instant, to the minute, is untouched');
   pass('editing the note leaves the trial deadline exactly where it was');
 
   // ── 3. Clearing the note must clear it ────────────────────────────────────
