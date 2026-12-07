@@ -1351,10 +1351,29 @@
       if (card) await submitAskCard(card, askSend.dataset.askSend === 'save');
       return;
     }
+    const pick = ev.target.closest('[data-pick-connection]');
+    if (pick) {
+      const card = pick.closest('[data-pick-card]');
+      if (card) {
+        const label = pick.dataset.pickConnection;
+        card.remove();
+        try {
+          await startWaitingAction({
+            capability: card.dataset.capability,
+            target: card.dataset.target,
+            inputs: { connection: label },
+          });
+        } catch (error) {
+          renderMessage({ role: 'assistant', content: String(error?.message || error) });
+        }
+      }
+      return;
+    }
     const askDismiss = ev.target.closest('[data-ask-dismiss]');
     if (askDismiss) {
       // Nothing was written, so there is nothing to record: the card goes.
       askDismiss.closest('[data-ask-card]')?.remove();
+      askDismiss.closest('[data-pick-card]')?.remove();
       return;
     }
     const dismiss = ev.target.closest('[data-dismiss-action]');
@@ -1615,6 +1634,27 @@
       <div class="ac-action-acts">
         <button type="button" class="ac-save-btn" data-ask-send="once">Just this once</button>
         <button type="button" class="ac-save-btn" data-ask-send="save">${esc(saveLabel)}</button>
+        <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
+      </div>`;
+    el('log').appendChild(wrap);
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+
+  // More than one connected system could carry out the same ask. The runner
+  // has already decided which ones fit, so this is a pick and not a question:
+  // buttons, named with the connection's own label, each of which re-runs the
+  // SAME draft with that system chosen. Asking a person to retype a name SILO
+  // already knows is how the choice gets abandoned rather than made.
+  function renderChooseConnection(ask) {
+    const id = `pick-${crypto.randomUUID()}`;
+    const wrap = document.createElement('div');
+    wrap.className = 'ac-action';
+    wrap.dataset.pickCard = id;
+    wrap.dataset.capability = ask.capability;
+    wrap.dataset.target = ask.target;
+    wrap.innerHTML = `<div class="ac-action-title">Which one should SILO use?</div>
+      <div class="ac-action-acts">
+        ${ask.choices.map((label) => `<button type="button" class="ac-save-btn" data-pick-connection="${esc(label)}">${esc(label)}</button>`).join('')}
         <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
       </div>`;
     el('log').appendChild(wrap);
@@ -2371,6 +2411,9 @@
       // answer back, and the send is built from it.
       if (data.needs_input && Array.isArray(data.needs_input.inputs) && data.needs_input.inputs.length) {
         renderNeedsInput(data.needs_input);
+      }
+      if (data.choose_connection && Array.isArray(data.choose_connection.choices) && data.choose_connection.choices.length > 1) {
+        renderChooseConnection(data.choose_connection);
       }
       if (data.ai_credit && data.ai_credit.status !== 'not_metered') refreshCreditPill();
       // The edge function only sends this when the audit INSERT was rejected.

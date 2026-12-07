@@ -74,7 +74,15 @@ const JSON_HEADERS = { ...CORS, 'content-type': 'application/json' };
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 
 class Refusal extends Error {
-  constructor(message, status = 400) { super(message); this.status = status; }
+  // `choices` are the connection labels a person may pick between, where the
+  // refusal IS a choice. They travel with it so the page can offer buttons;
+  // asking somebody to retype a name SILO already knows is how a choice gets
+  // abandoned instead of made.
+  constructor(message, status = 400, choices = null) {
+    super(message);
+    this.status = status;
+    this.choices = Array.isArray(choices) && choices.length ? choices : null;
+  }
 }
 
 // The gates are INJECTED the way meta-oauth-start injects them, so a test can
@@ -145,7 +153,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           caller, admin, fetchImpl, now, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] probe failed', { message: String(error?.message || error) });
         return reply({ error: 'That connection could not be checked.' }, 500);
       }
@@ -171,7 +179,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           caller, admin, fetchImpl, now, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] read failed', { message: String(error?.message || error) });
         return reply({ error: 'That connected system could not be read.' }, 500);
       }
@@ -186,7 +194,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       try {
         return await listWaitingWork({ caller, admin, limit: Number(body?.limit) || 5 });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] waiting failed', { message: String(error?.message || error) });
         return reply({ error: 'SILO could not read what is waiting to go out.' }, 500);
       }
@@ -212,7 +220,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           caller, admin, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] draft failed', { message: String(error?.message || error) });
         return reply({ error: 'SILO could not prepare that. Nothing was proposed.' }, 500);
       }
@@ -229,7 +237,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           actionId: recoverId, caller, admin, fetchImpl, now, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] recover failed', { message: String(error?.message || error) });
         return reply({ error: 'SILO could not look for that. Nothing was changed.' }, 500);
       }
@@ -279,7 +287,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         userId: identity.user.id,
       });
     } catch (error) {
-      if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+      if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
       console.error('[silo-action-run] failed', { action_id: actionId, message: String(error?.message || error) });
       return reply({ error: 'That action could not be run. Nothing was recorded as done.' }, 500);
     }
@@ -379,28 +387,44 @@ export function resolveWriteTool(connections, { label, shape = WRITE_SHAPES.send
       // the tool: that is the question the draft asks. A missing slot is.
       const fits = fit.ok || Boolean(fit.needs);
       if (!fits) rejected.push(`${connection.label}/${name}`);
-      candidates.push({ connection, tool: name, schema, fits });
+      candidates.push({ connection, tool: name, schema, fits, why: fit.ok ? null : fit.reason || null });
     }
   }
-  // Fit NARROWS the choice; it does not veto it. Where nothing fits, the
-  // candidates stand and the build below refuses with the precise reason --
-  // "this tool publishes no attachment shape" tells a person what to do, and
-  // "nothing is switched on" does not.
+  // Fit NARROWS the choice, and where NOTHING fits there is no choice to
+  // offer. Live, 2026-12-07: a workspace with a tracker on two connections and
+  // no mailbox was told "more than one connected system could send this
+  // (Linear, monday.com). Say which one" -- neither can send anything, so the
+  // question was a choice between two wrong answers, and the thing a person
+  // could actually act on (no sending tool is switched on) was never said.
   const fitting = candidates.filter(entry => entry.fits);
-  const usable = fitting.length ? fitting : candidates;
-  if (!usable.length) {
+  if (!fitting.length) {
+    // One candidate gets its own precise reason, because "this tool publishes
+    // no attachment shape" tells a person what to do and "nothing is switched
+    // on" does not.
+    const only = candidates.length === 1 ? candidates[0] : null;
+    if (only?.why) {
+      return { ok: false, reason: `${only.connection.label} cannot carry that: ${only.why}` };
+    }
     return {
       ok: false,
       reason: shape === WRITE_SHAPES.send
-        ? 'no connected mailbox in this workspace has a sending tool switched on'
+        ? `no connected mailbox in this workspace has a sending tool switched on${rejected.length ? ` (tried ${rejected.join(', ')})` : ''}`
         : `no connected system in this workspace has a tool switched on that SILO can use for that${rejected.length ? ` (tried ${rejected.join(', ')})` : ''}`,
     };
   }
-  const labels = [...new Set(usable.map(entry => entry.connection.label))];
+  const labels = [...new Set(fitting.map(entry => entry.connection.label))];
   if (labels.length > 1) {
-    return { ok: false, reason: `more than one connected system could send this (${labels.join(', ')}). Say which one.`, ambiguous: true };
+    // The labels travel with the refusal so the page can offer them as
+    // buttons. Asking a person to retype a name SILO already knows is how the
+    // choice got abandoned rather than made.
+    return {
+      ok: false,
+      reason: `more than one connected system could do this (${labels.join(', ')}). Say which one.`,
+      ambiguous: true,
+      choices: labels,
+    };
   }
-  const { connection, tool, schema } = usable[0];
+  const { connection, tool, schema } = fitting[0];
   return { ok: true, connection, tool, schema };
 }
 
@@ -505,7 +529,7 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
 
   const connections = await readConnections(caller);
   const sending = resolveSendingTool(connections, { label: inputs?.connection });
-  if (!sending.ok) throw new Refusal(`${sending.reason}.`, sending.ambiguous ? 409 : 409);
+  if (!sending.ok) throw new Refusal(`${sending.reason}.`, 409, sending.choices);
 
   // SILO's own canonical draft. A queued row is what a PERSON wrote and
   // edited, so it wins over a fresh draft; without one, the database composes
@@ -782,7 +806,7 @@ async function draftTrackerIssue({ capability, targetRef, inputs, saveInputs, no
 
   const connections = await readConnections(caller);
   const writing = resolveWriteTool(connections, { label: inputs?.connection, shape: capability.shape });
-  if (!writing.ok) throw new Refusal(`${writing.reason}.`, 409);
+  if (!writing.ok) throw new Refusal(`${writing.reason}.`, 409, writing.choices);
 
   // One open proposal per task is the database's rule; this is the same check
   // in front of it, so a second card is refused with a sentence rather than a

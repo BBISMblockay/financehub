@@ -262,3 +262,17 @@ await test('an inactive capability is not even fetched', () => {
   assert.ok(i > 0);
   assert.ok(source.slice(i, i + 220).includes(".eq('active', true)"));
 });
+
+// Live, 2026-12-07: asked to create a task in a connected system in a sentence
+// the matcher does not take, the model answered "a card for this should now
+// appear for you to approve". Nothing had raised one, and the person went
+// looking for a card that could not come. The model is never the thing that
+// raises a card, and the prompt has to say so rather than describe the card
+// appearing as if it were watching it happen.
+await test('the model is told it cannot raise a card, and never to promise one', () => {
+  const out = buildActionsSection({ capabilities: CAPS, examples: ACTION_INTENT_EXAMPLES });
+  assert.match(out, /YOU CANNOT RAISE A CARD/);
+  assert.ok(!/and the card appears/i.test(out),
+    'a sentence that describes the card appearing is read as a promise it will');
+  assert.match(out, /NEVER say that a card will appear/i);
+});

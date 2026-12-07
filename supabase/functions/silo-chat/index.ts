@@ -1202,6 +1202,23 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               route: 'action',
             }, 200);
           }
+          // A refusal that IS a choice is answered here, not handed to the
+          // model. The runner has already worked out which connected systems
+          // could do this; sending that to a model costs a full answer and
+          // comes back as prose asking the person to retype a name SILO
+          // already knows.
+          if (!routed.ok && Array.isArray(out?.choices) && out.choices.length) {
+            return reply({
+              answer: `Nothing has happened yet. More than one connected system could do that (${out.choices.join(', ')}) -- choose one below.`,
+              choose_connection: {
+                capability: actionIntent.capability,
+                target: actionIntent.target,
+                choices: out.choices,
+              },
+              queries_run: [],
+              route: 'action',
+            }, 200);
+          }
           if (routed.ok && out?.ok && Array.isArray(out?.needs_input) && out.needs_input.length) {
             return reply({
               answer: out.needs_input.map((input: { question?: string }) => String(input.question || '')).filter(Boolean).join(' '),
