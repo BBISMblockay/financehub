@@ -13410,6 +13410,67 @@ select
     else 'ok'
   end as status;
 
+-- Cost above price (20261207183000). Its own statement and its own name: a
+-- refused cost reported under the margin check's name sends the reader to the
+-- wrong migration. What these guard is the opposite failure mode to the one
+-- above -- not a page that looks complete, but a page that quietly builds a
+-- margin on a number that cannot be a cost.
+select
+  'cost above price' as check_name,
+  case
+    when not exists (select 1 from information_schema.columns c
+                      where c.table_schema = 'public' and c.table_name = 'company_settings'
+                        and c.column_name = 'product_cost_max_price_ratio')
+      then 'MISSING — run 20261207183000 (company_settings.product_cost_max_price_ratio)'
+    when to_regprocedure('public.product_cost_default_max_price_ratio()') is null
+      then 'MISSING — run 20261207183000 (product_cost_default_max_price_ratio)'
+    when to_regclass('public.product_price_ref') is null
+      then 'MISSING — run 20261207183000 (product_price_ref)'
+    when to_regprocedure('public.refresh_product_price_ref(uuid,integer)') is null
+      then 'MISSING — run 20261207183000 (refresh_product_price_ref)'
+    when not exists (select 1 from information_schema.columns c
+                      where c.table_schema = 'public' and c.table_name = 'v_product_cost'
+                        and c.column_name = 'rejected_sources')
+      then 'MISSING — run 20261207183000 (v_product_cost.rejected_sources)'
+    when not exists (select 1 from information_schema.columns c
+                      where c.table_schema = 'public' and c.table_name = 'v_product_cost'
+                        and c.column_name = 'cost_above_price')
+      then 'MISSING — run 20261207183000 (v_product_cost.cost_above_price)'
+    when not exists (select 1 from pg_class
+                      where oid = to_regclass('public.product_price_ref') and relrowsecurity)
+      then 'CRITICAL: product_price_ref has no row level security, so one company could read another''s prices'
+    when has_table_privilege('authenticated', 'public.product_price_ref', 'insert')
+      then 'CRITICAL: a signed-in caller can write the prices the cost guard judges against'
+    when has_function_privilege('authenticated', 'public.refresh_product_price_ref(uuid,integer)', 'execute')
+      then 'CRITICAL: a signed-in caller can run the cross-tenant price refresh'
+    -- The ceiling itself. Without this expression every candidate is accepted
+    -- again, which is exactly the state that read COGS at 94% of revenue.
+    when position('ticket_unit * c.max_ratio' in pg_get_viewdef(to_regclass('public.v_product_cost'))) = 0
+      then 'BROKEN — v_product_cost no longer refuses a cost at or above the selling price'
+    -- GROSS, not net: judged after discounts, a clearance sale would lose its
+    -- real cost and its real loss.
+    when position('total_gross_sales' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.refresh_product_price_ref(uuid,integer)')), '')) = 0
+      then 'BROKEN — the ticket price is no longer taken before discounts'
+    -- The nightly refresh is deliberately NOT checked by reading
+    -- silo_cron_jobs: a plain table reference in this file resolves at PLAN
+    -- time and would abort every check in it between a merge and its apply.
+    -- That the migration defines the job through the watched manifest is
+    -- asserted in scripts/tests/cost-above-price-database.test.mjs instead,
+    -- and a job that stops running is the cron watchdog's own alarm.
+    when to_regprocedure('public.product_margin_summary(date,date,text[])') is not null
+     and position('above_price_skus' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_summary(date,date,text[])')), '')) = 0
+      then 'MISSING — run 20261207183000 (product_margin_summary.above_price_skus)'
+    when to_regprocedure('public.product_margin_rows(date,date,text,text,text,int,int,text[])') is not null
+     and position('above_price' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_rows(date,date,text,text,text,int,int,text[])')), '')) = 0
+      then 'MISSING — run 20261207183000 (product_margin_rows above_price filter)'
+    when has_table_privilege('anon', 'public.v_product_price_ref', 'select')
+      then 'CRITICAL: anon can read this company''s selling prices'
+    else 'ok'
+  end as status;
+
 -- ── Drafted freight splits (20261206083000) ─────────────────────────────────
 -- Where an unallocated bill belongs, read off the bill's own text. The whole
 -- feature is read-only, so what can go wrong is not a bad write: it is a draft

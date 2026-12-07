@@ -20419,5 +20419,15 @@ $c$select (select count(*) from v_po_header_summary
 -- The write runs as the caller and reports the row count, so an RLS refusal
 -- settles as failed rather than reading as done.
 \i migrations/20261207060000_silo_action_record_writes.sql
+-- 20261207183000: a candidate cost at or above the SKU's own ticket price is
+-- refused. Measured the day before: one workspace's Shopify Cost per item
+-- field holds a near-retail number, and COGS read 94% of costed revenue on it.
+-- The ticket price is gross sales over units from SILO's own sales table, kept
+-- in product_price_ref and refreshed nightly because computing it live cost 7
+-- to 14 seconds; gross, so a discounted sale keeps its real loss; the
+-- threshold is a workspace setting;
+-- resolution falls through to the next plausible source, else NO cost; and a
+-- person's pick still wins, marked.
+\i migrations/20261207183000_cost_above_price_guard.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
