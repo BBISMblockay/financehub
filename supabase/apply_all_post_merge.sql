@@ -20448,4 +20448,11 @@ $c$select (select count(*) from v_po_header_summary
 -- could only refuse.
 \i migrations/20261207193000_silo_action_undo_race.sql
 
+-- 20261207203000: SILO's own record of what a card did belongs to the server.
+-- 20261207180000 granted the browser the six columns a proposal fills in and
+-- left Supabase's schema default standing, so `anon` and `authenticated` held
+-- table-wide INSERT and UPDATE on the card tables, `was` and `becomes` with
+-- them. RLS refused every one of those writes; this takes the grants away.
+\i migrations/20261207203000_silo_action_targets_grants.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
