@@ -13170,7 +13170,7 @@ select
     else 'ok'
   end as status;
 
--- monday.com's address (20261207041500). The directory held
+-- monday.com's address (20261207043000). The directory held
 -- https://mcp.monday.com/sse, which is monday's WEB LOGIN -- a GET redirects
 -- to /users/sign_in and it sends no WWW-Authenticate at all -- so a sign-in
 -- that worked produced a connection every call was refused on. The MCP
@@ -13189,7 +13189,7 @@ select
       then 'BROKEN — monday points at '
            || coalesce((select server_url from public.silo_mcp_catalog where slug = 'monday'), 'nothing')
            || ', not at the MCP resource https://mcp.monday.com/mcp'
-           || ' — run 20261207041500_monday_mcp_endpoint.sql'
+           || ' — run 20261207043000_monday_mcp_endpoint.sql'
     else 'ok'
   end as status;
 
@@ -13527,3 +13527,55 @@ select
       then 'CRITICAL: silo_chat_note_relation_use can record a hidden relation, which would then be rendered into a prompt'
     else 'ok'
   end as silo_chat_relation_use;
+
+-- Ask SILO prompt keep-alive (20261207041500). This one guards SPEND, not
+-- just shape: the candidate window is the difference between a 1.7c cache read
+-- and a 33c cache write, and the run log is the only record of which it was.
+-- to_regclass/to_regprocedure throughout, never a ::regclass literal -- a
+-- regclass CAST is resolved when the statement is PARSED, so a missing object
+-- would abort this whole file with 42P01 instead of printing MISSING.
+select
+  case
+    when to_regclass('public.silo_chat_prompt_warm_runs') is null
+      then 'MISSING — run 20261207041500 (silo_chat_prompt_warm_runs)'
+    when not (select relrowsecurity from pg_class
+               where oid = to_regclass('public.silo_chat_prompt_warm_runs'))
+      then 'CRITICAL: silo_chat_prompt_warm_runs has no row-level security, so one workspace reads another''s activity'
+    when exists (select 1 from pg_policy p
+                  where p.polrelid = to_regclass('public.silo_chat_prompt_warm_runs')
+                    and p.polcmd <> 'r')
+      then 'CRITICAL: silo_chat_prompt_warm_runs has a write policy, so a browser could forge the record of what SILO spent'
+    when not exists (select 1 from pg_policy p
+                      where p.polrelid = to_regclass('public.silo_chat_prompt_warm_runs')
+                        and position('active_company_id' in coalesce(pg_get_expr(p.polqual, p.polrelid), '')) > 0)
+      then 'CRITICAL: silo_chat_prompt_warm_runs is readable without a company filter'
+    when not has_table_privilege('authenticated', to_regclass('public.silo_chat_prompt_warm_runs'), 'select')
+      then 'BROKEN — the keep-alive''s own record is unreadable, so nothing can show whether it read the cache or paid to write it'
+    when has_table_privilege('authenticated', to_regclass('public.silo_chat_prompt_warm_runs'), 'insert')
+      then 'CRITICAL: a member can insert silo_chat_prompt_warm_runs'
+    when to_regprocedure('public.silo_chat_prompt_warm_candidates()') is null
+      then 'MISSING — run 20261207041500 (silo_chat_prompt_warm_candidates)'
+    when has_function_privilege('authenticated', 'public.silo_chat_prompt_warm_candidates()', 'execute')
+      then 'CRITICAL: a member can call silo_chat_prompt_warm_candidates, which reads every company''s activity'
+    when has_function_privilege('anon', 'public.silo_chat_prompt_warm_candidates()', 'execute')
+      then 'CRITICAL: anon can call silo_chat_prompt_warm_candidates'
+    when not has_function_privilege('service_role', 'public.silo_chat_prompt_warm_candidates()', 'execute')
+      then 'BROKEN — the scheduler cannot ask which workspaces to warm, so every first question keeps paying the write'
+    -- THE WINDOW IS THE BUDGET. Below 45 minutes the entry is alive and the
+    -- read buys nothing; past 58 it has expired and the keep-alive pays the
+    -- full write on spec. Both bounds are asserted because losing either one
+    -- multiplies the bill without changing a single answer.
+    when position('45 minutes' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_prompt_warm_candidates()')), '')) = 0
+      then 'CRITICAL: the keep-alive window has lost its lower bound, so every tick warms an already-warm workspace'
+    when position('58 minutes' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_prompt_warm_candidates()')), '')) = 0
+      then 'CRITICAL: the keep-alive window has lost its upper bound, so it pays the full cache write on spec'
+    when position('3 hours' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_prompt_warm_candidates()')), '')) = 0
+      then 'CRITICAL: the keep-alive no longer stops after the last question, so a workspace nobody uses warms forever'
+    when position('ask_silo_prompt_warm' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.silo_chat_prompt_warm_candidates()')), '')) = 0
+      then 'CRITICAL: a workspace can no longer be taken out of the keep-alive in data'
+    else 'ok'
+  end as silo_chat_prompt_warm;

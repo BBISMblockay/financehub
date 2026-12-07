@@ -27,6 +27,9 @@
  *
  * Run: node supabase/functions/silo-chat/handler.test.mjs
  */
+import { buildWarmPrefix } from '../silo-chat-prompt-warm/handler.mjs';
+import { cachedPrefixBlocks, promptPrefixSha256 } from './prompt-cache-lib.mjs';
+import { normalizeReports } from './silo-reports-lib.mjs';
 import { CATALOG_FIXTURE, COMBINED_SPEND_SQL, COMBINED_SPEND_ROWS, PER_PLATFORM_SQL, PER_PLATFORM_ROWS } from './evidence-fixtures.mjs';
 import {
   correctionRoundFits, modelCallTimeoutMs, finalAnswerTimeoutMs,
@@ -3062,6 +3065,97 @@ await test('a workspace that is not switched on gets no free route either', asyn
     { connections: PILOT_CONNECTION, siloActionsEnabled: false });
   eq(calls.route.length, 0, 'the runner is not asked at all');
   assert(calls.model >= 1, 'the question is answered as an ordinary one');
+});
+
+console.log('\n-- the keep-alive warms the EXACT bytes a question sends (2026-12-07) --');
+
+// Why this is here rather than in the keep-alive's own suite: the keep-alive
+// (supabase/functions/silo-chat-prompt-warm) builds the cached prefix from its
+// OWN reads, in its own function, with no question in front of it. If what it
+// builds differs from what this handler sends by a single byte, it writes a
+// cache entry no question will ever read -- it reports success, the next
+// question still pays the full ~33c write, and nothing says so. The runtime
+// guard against that is the fingerprint every answered question records; this
+// test is what proves the fingerprint can ever match, by running the real
+// handler and the real keep-alive builder over the same workspace and
+// comparing the hashes.
+async function questionPrefix(clientOpts) {
+  const model = installScriptedModel([say('ok')]);
+  const { client } = await ask(convo('What did we sell last week?'), clientOpts);
+  const body = model.sent[0];
+  return {
+    sha: await promptPrefixSha256({ tools: body.tools, blocks: body.system }),
+    recorded: auditRow(client).diagnostics.context.prompt_prefix_sha256,
+    body,
+  };
+}
+const warmSha = ({ relationUse = [], siloReports = [] }) => promptPrefixSha256(buildWarmPrefix({
+  notes: [],
+  catalogRows: CATALOG_FIXTURE,
+  workspaceRelations: relationUse,
+  siloReports: normalizeReports(siloReports),
+}));
+
+// Twelve is LEAN_INDEX_MIN_RELATIONS: at or above it the workspace block
+// carries only the relations this workspace has queried, below it the whole
+// catalog. Both shapes have to agree across the two paths, because a workspace
+// crosses that line as it is used.
+// Two of the fixture's own relations plus ten this workspace queries that are
+// not in the fixture catalog -- so the count crosses the line AND the index
+// that comes out is genuinely narrower than the full catalog.
+const TWELVE_RELATIONS = [
+  ...CATALOG_FIXTURE.slice(0, 2).map((r) => r.relname),
+  'sales_by_day', 'orders', 'order_lines', 'products', 'inventory_on_hand',
+  'purchase_orders', 'affiliates', 'ad_spend_daily', 'ledger_entries', 'tasks',
+];
+
+await test('a workspace with no reports and the complete index: same fingerprint', async () => {
+  const q = await questionPrefix({});
+  eq(q.recorded, q.sha, 'the recorded fingerprint is not the prefix that was sent');
+  eq(await warmSha({}), q.sha, 'the keep-alive would warm a different prefix');
+});
+
+await test('...with reports offered, which also changes the tool list', async () => {
+  const q = await questionPrefix({ siloReports: REPORTS });
+  eq(q.recorded, q.sha, 'the recorded fingerprint is not the prefix that was sent');
+  eq(await warmSha({ siloReports: REPORTS }), q.sha, 'the keep-alive would warm a different prefix');
+});
+
+await test('...and with the lean index this workspace has earned', async () => {
+  const q = await questionPrefix({ relationUse: TWELVE_RELATIONS, siloReports: REPORTS });
+  eq(q.recorded, q.sha, 'the recorded fingerprint is not the prefix that was sent');
+  eq(await warmSha({ relationUse: TWELVE_RELATIONS, siloReports: REPORTS }), q.sha,
+    'the keep-alive would warm a different prefix');
+});
+
+// A keep-alive that replayed a DIFFERENT workspace's prefix, or the same
+// workspace before it earned its lean index, must not match -- otherwise the
+// comparison proves nothing.
+await test('a prefix built from different inputs does NOT match', async () => {
+  const q = await questionPrefix({ relationUse: TWELVE_RELATIONS, siloReports: REPORTS });
+  assert(await warmSha({ siloReports: REPORTS }) !== q.sha, 'the index is not in the fingerprint');
+  assert(await warmSha({ relationUse: TWELVE_RELATIONS }) !== q.sha, 'the reports are not in the fingerprint');
+});
+
+// The hour-long entry is written on the FIRST call and read on every later
+// round of the same question. If a later round's prefix drifted, the handler
+// would be paying to write a second entry mid-question.
+await test('every round of one question sends the same cached prefix', async () => {
+  const model = installScriptedModel([sqlRound('select * from sales_by_day limit 1'), say('done')]);
+  await ask(BASIC, { rpcResults: [{ net_sales: 1 }] });
+  assert(model.sent.length === 2, 'the scripted rounds did not run');
+  const shas = await Promise.all(model.sent.map((b) => promptPrefixSha256({ tools: b.tools, blocks: b.system })));
+  eq(shas[1], shas[0], 'a later tool round sent a different cached prefix');
+});
+
+// The request block is 5-minute cached and carries the date, so it must NOT be
+// in the fingerprint -- if it were, no keep-alive could ever match.
+await test('the fingerprint covers the hour-long blocks only', async () => {
+  const q = await questionPrefix({});
+  eq(cachedPrefixBlocks(q.body.system).length, 2, 'hour-long blocks in the request');
+  assert(q.body.system.length === 3, `expected three system blocks, got ${q.body.system.length}`);
+  assert(!cachedPrefixBlocks(q.body.system).some((b) => /Today's date is/.test(b.text)),
+    'the per-request block is inside the cached prefix');
 });
 
 console.log(`\n${run - failures}/${run} passed`);

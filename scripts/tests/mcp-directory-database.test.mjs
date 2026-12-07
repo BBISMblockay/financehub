@@ -298,7 +298,7 @@ await db.exec(twelve);
 // monday's address, corrected: the twelve-apps migration stored the web
 // login, not the MCP server, so a sign-in that worked was refused on every
 // call afterwards.
-let monday = await readFile(new URL('../../supabase/migrations/20261207041500_monday_mcp_endpoint.sql', import.meta.url), 'utf8');
+let monday = await readFile(new URL('../../supabase/migrations/20261207043000_monday_mcp_endpoint.sql', import.meta.url), 'utf8');
 if (MUT === 'mondaysse') {
   const from = "set server_url = 'https://mcp.monday.com/mcp',";
   assert.ok(monday.includes(from), `mutation ${MUT}: pattern not found in the monday migration`);
