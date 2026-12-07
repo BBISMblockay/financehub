@@ -4,7 +4,7 @@
 // other three tabs answer "who earns what", "which path", "which order"; this one answers
 // "what does a journey look like at all". Every figure comes from journeyMap(), which is a
 // cut of the journeys the page already decoded -- no new query, no second model.
-import {journeyMap,colorScale,BUCKETS} from './silo-attribution-journey-map.js';
+import {journeyMap,colorScale} from './silo-attribution-journey-map.js';
 import {duration} from './silo-attribution-overview-ui.js';
 import {platformMark} from './silo-attribution-visuals.js';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -89,17 +89,6 @@ function flowSvg(map,color,money,crossOnly,width){
   </svg>`;
 }
 
-function lanes(map,color){
-  if(!map.lanes.length)return '';
-  return `<div class="attr-lanes">
-   <span class="attr-lane-head">Channel</span><span class="attr-lane-head">Share of orders, by how long before the order the channel was last seen</span><span class="attr-lane-head attr-lane-med">Median</span>
-   ${map.lanes.map(l=>{const peak=Math.max(...l.buckets)||1;return `<span class="attr-lane-name">${platformMark(l.channel)}${esc(l.channel)}</span>
-    <span class="attr-lane-bar">${l.buckets.map((n,i)=>`<i style="background:${color(l.channel)};opacity:${n?(0.2+0.8*(n/peak)).toFixed(2):0}" title="${esc(l.channel)} · ${esc(BUCKETS[i].label)} before the order · ${num(n)} order${n===1?'':'s'}"></i>`).join('')}</span>
-    <span class="attr-lane-med bcn-mono">${esc(duration(l.medianMs))}</span>`;}).join('')}
-   <span></span><span class="attr-lane-axis">${BUCKETS.map(b=>`<i>${esc(b.label)}</i>`).join('')}</span><span></span>
-  </div>`;
-}
-
 function matrix(map,money){
   const {rows,cols,cells}=map.matrix;
   const at=(r,c)=>cells.find(x=>x.start===r&&x.close===c);
@@ -132,7 +121,7 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
   }
   const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);
   const color=colorScale(map.channels);
-  let crossOnly=false;
+  let crossOnly=false,flowOpen=false;
 
   const stat=(label,value,note)=>`<div class="bcn-kpi"><div class="bcn-kpi-label">${esc(label)}</div><div class="bcn-kpi-value">${esc(value)}</div>${note?`<div class="attr-kpi-note">${esc(note)}</div>`:''}</div>`;
   const strip=`<section class="bcn-kpi-band attr-journey-kpis">
@@ -144,19 +133,23 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
 
   const card=(title,lead,body,extra='')=>`<section class="bcn-card attr-map-card"><div class="bcn-card-body">
    <div class="attr-view-head"><div class="attr-lead"><span class="attr-lead-text"><strong>${title}</strong> ${lead}</span></div>${extra}</div>${body}</div></section>`;
+  // The flow is the big picture and is folded away by default, so the Overview opens on the
+  // numbers. `<details>` because it must still be in the DOM when shut, and because the browser
+  // gives it a keyboard-reachable disclosure for free.
+  const foldedCard=(title,lead,body,extra='')=>`<section class="bcn-card attr-map-card"><div class="bcn-card-body">
+   <details class="attr-fold" id="flowfold"${flowOpen?' open':''}><summary class="attr-fold-head"><span class="attr-lead-text"><strong>${title}</strong> ${lead}</span></summary>
+   <div class="attr-fold-body"><div class="attr-view-head">${extra}</div>${body}</div></details></div></section>`;
 
   // The drawing width is the card's own inner width, in CSS pixels, so the picture is the
   // same size on a laptop and on a 32-inch monitor rather than being stretched to fill it.
   const flowWidth=()=>Math.max(560,Math.min(1100,(root.clientWidth||900)-44));
+  let lastWidth=flowWidth();
   function draw(){
     root.innerHTML=strip
-     +card('Where orders start and who closes them',
+     +foldedCard('Where orders start and who closes them',
         `${num(map.eligible)} of ${num(map.total)} orders have a full visit history. Straight bands never left their channel; the curves are handoffs.`,
         `<div id="flowbox">${flowSvg(map,color,money,crossOnly,flowWidth())}</div>`,
         `<div class="bcn-tabs attr-credit" id="flowmode" role="group" aria-label="Which journeys to show"><button class="bcn-tab${crossOnly?'':' bcn-tab--active'}" data-mode="all" aria-pressed="${!crossOnly}">All journeys</button><button class="bcn-tab${crossOnly?' bcn-tab--active':''}" data-mode="cross" aria-pressed="${crossOnly}">Handoffs only</button></div>`)
-     +card('How long before the order each channel is seen',
-        `Channels run quickest to slowest. The median is how long before the order that channel was last seen.`,
-        lanes(map,color))
      +card('Which channel hands off to which',
         `Down the side is the channel that started the order, across the top is the one that closed it. Shaded down each column; press a number for those orders.`,
         matrix(map,money))
@@ -169,15 +162,27 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
       const button=event.target.closest('[data-mode]');if(!button)return;
       crossOnly=button.dataset.mode==='cross';draw();
     };
+    const fold=root.querySelector('#flowfold');
+    if(fold)fold.addEventListener('toggle',()=>{
+      flowOpen=fold.open;
+      // A shut `<details>` has no layout, so the width measured while it was shut is not the
+      // width it opens at. Redraw at the real one.
+      if(!flowOpen)return;
+      const next=flowWidth();
+      if(Math.abs(next-lastWidth)<1)return;
+      lastWidth=next;
+      const box=root.querySelector('#flowbox');
+      if(box)box.innerHTML=flowSvg(map,color,money,crossOnly,next);
+    });
   }
   draw();
   // Only the flow is laid out in pixels, so only it has to be redrawn when the window changes.
-  let resizeTimer=null,lastWidth=flowWidth();
+  let resizeTimer=null;
   const onResize=()=>{
     clearTimeout(resizeTimer);
     resizeTimer=setTimeout(()=>{
       const next=flowWidth();
-      if(Math.abs(next-lastWidth)<24)return;
+      if(Math.abs(next-lastWidth)<24||!flowOpen)return;
       lastWidth=next;
       const box=root.querySelector('#flowbox');
       if(box)box.innerHTML=flowSvg(map,color,money,crossOnly,next);

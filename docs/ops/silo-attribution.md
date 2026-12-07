@@ -2,6 +2,13 @@
 
 ## Overview tab: the journey as a picture (2026-12-07, additive)
 
+**Folded down the same day, on Blake's reading of it:** *"keep top, fold it in tho"*, *"remove:
+How long before the order each channel is seen"*, *"promote [which] channel hands off to higher
+up"*. So the flow is a `<details>` that opens SHUT at the top of the tab, the handoff matrix is
+the first thing you can read, and the time-to-order LANES CARD is gone. The lane arithmetic
+stays in `journeyMap()` because the two callouts -- quickest and slowest channel to close -- are
+computed from it, and those were the part Blake asked for in the first place.
+
 Blake: *"now we need a visual representation of overall customer journey, give
 ideas, different than our last visual"*, then *"this would be additive for visual
 not replace anything on page yet"*. Four ideas were mocked up
