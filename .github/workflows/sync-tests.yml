@@ -3337,6 +3337,13 @@ jobs:
       # database owner passes. verify_v2_schema.sql now asks that of every
       # policy on every table; this runs that check against a PostgreSQL that
       # HAS the fault, so the check is proved by what it catches.
+      # Joining a program without a person in the middle. Real PostgreSQL,
+      # because every interesting case is a REFUSAL by a function a public
+      # form reaches, and a refusal that does not happen looks exactly like a
+      # success in a mock.
+      - name: Affiliate join automation database (real PostgreSQL)
+        run: node scripts/tests/affiliate-join-automation-database.test.mjs
+
       - name: RLS policies the browser can satisfy (real PostgreSQL)
         run: node scripts/tests/policy-browser-reachable.test.mjs
 
@@ -3744,13 +3751,6 @@ jobs:
       # see a CHECK constraint.
       - name: Affiliate auto-pay database (real PostgreSQL)
         run: node scripts/tests/affiliate-autopay-database.test.mjs
-
-      # Joining a program without a person in the middle. Real PostgreSQL,
-      # because every interesting case is a REFUSAL by a function a public
-      # form reaches, and a refusal that does not happen looks exactly like a
-      # success in a mock.
-      - name: Affiliate join automation database (real PostgreSQL)
-        run: node scripts/tests/affiliate-join-automation-database.test.mjs
 
       - name: Notification bell database (real PostgreSQL)
         run: node scripts/tests/notification-bell-database.test.mjs
