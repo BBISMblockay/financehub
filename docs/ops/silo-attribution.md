@@ -49,6 +49,11 @@ proportionally when the channels will not otherwise fit. A redraw is debounced a
 only fires when the window's width actually moves by more than 24px. Stretching a
 fixed box to the card inflated every node, label and ribbon on a wide monitor.
 
+Scaling it the OTHER way is the same fault: the layout has a 560px floor (two
+label gutters and the ribbons do not fit in less), so on a phone the card is
+narrower than the drawing and a `max-width` would shrink the 13px nodes and 12px
+labels. `#flowbox` scrolls sideways instead and the drawing keeps its own size.
+
 The flow's nodes are `.attr-mapnode`. `.attr-node` is the journey dialog's round
 44px step marker, and a CSS `width`/`height` beats an SVG element's own `width`
 attribute -- sharing the name drew every 13px node at 44px.

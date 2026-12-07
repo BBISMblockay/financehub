@@ -137,4 +137,9 @@ jobs:
           run stretchedflow v2/silo-attribution-journey-map-ui.js \
             's|<svg class="attr-flowmap" width="${L.width}" height="${L.height}"|<svg class="attr-flowmap" style="width:100%"|' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # Scaling the other way is the same fault: a max-width shrinks the 13px nodes and the
+          # 12px labels on a phone, where the card is narrower than the layout's 560px floor.
+          run shrunkflow v2/silo-attribution.css \
+            's|^.attr-flowmap{display:block;overflow:visible|.attr-flowmap{display:block;max-width:100%;overflow:visible|' \
+            v2/tests/browser/silo-attribution-overview.test.js
           exit $fail

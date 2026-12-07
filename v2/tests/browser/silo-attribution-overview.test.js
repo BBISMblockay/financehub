@@ -121,6 +121,32 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.equal(sizing.drawn,sizing.asked,'the flow is drawn at the width it asked for, not stretched');
   assert.ok(sizing.height<=560,`and its height is capped (${sizing.height})`);
   assert.equal(sizing.nodeDrawn,sizing.nodeAttr,'a node is its own width, not a class collision\'s 44px');
+  // And it is not scaled the other way either. The layout has a 560px floor, so on a phone the
+  // card is narrower than the drawing: the box must SCROLL rather than shrink a 13px node.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(250);   // the redraw is debounced
+  const narrow=await page.evaluate(()=>{
+    const svg=document.querySelector('.attr-flowmap');
+    const node=svg.querySelector('rect[height]');
+    const box=document.getElementById('flowbox');
+    return {
+      drawn:svg.getBoundingClientRect().width,
+      asked:Number(svg.getAttribute('width')),
+      nodeAttr:Number(node.getAttribute('width')),
+      nodeDrawn:node.getBoundingClientRect().width,
+      boxWidth:box.clientWidth,
+      scrolls:box.scrollWidth>box.clientWidth+1,
+      overflowX:getComputedStyle(box).overflowX,
+    };
+  });
+  assert.ok(narrow.boxWidth<narrow.asked,`the phone card is narrower than the drawing (${narrow.boxWidth} < ${narrow.asked})`);
+  assert.equal(narrow.drawn,narrow.asked,'the flow keeps its own width on a phone, it is not shrunk to fit');
+  assert.equal(narrow.nodeDrawn,narrow.nodeAttr,'and a node is still its declared width on a phone');
+  assert.equal(narrow.overflowX,'auto');
+  assert.ok(narrow.scrolls,'the flow box scrolls sideways instead');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'and the page itself does not overflow');
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(250);
   // Time to order: quickest to slowest, each median measured from the channel LAST being seen.
   assert.deepEqual(await page.locator('.attr-lane-name').allInnerTexts(),['Google Ads','Redo SMS','Meta Ads']);
   assert.deepEqual(await page.locator('.attr-lanes .attr-lane-med').allInnerTexts(),['MEDIAN','1.0 days','2.0 days','4.0 days']);
