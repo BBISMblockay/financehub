@@ -93,7 +93,14 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   choice), reads those rows in a total order, filters the cancel on `status = 'proposed'`, and leaves
   the approver check to the database. Unlike `matchActionIntent`, these patterns match a CLOSED list
   of phrases rather than a shape with a free-text slot, which is why they carry no word blacklist --
-  do not add one, and do not relax the anchors.
+  do not add one, and do not relax the anchors. A ONE-WORD message one edit (or one transposition)
+  away from a LONG verdict counts too, because a live typo ("approe") cost a round on the first day.
+  Three things keep that safe and each is pinned: the whole message must be that one word; every word
+  in `FUZZY_APPROVE`/`FUZZY_DECLINE` is six letters or more, which is what keeps "go", "no", "ok" and
+  "yes" exact (a test fails if a short word is ever added); and the route still needs exactly one card.
+  The prompt also states how a card is settled and that no button is called Approve -- each card's
+  button carries its own verb -- because the model invented "the Approve button" for a card reading
+  "Do it".
   Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.
