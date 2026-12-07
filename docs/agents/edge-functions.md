@@ -97,7 +97,7 @@ Emails send via Resend (`RESEND_API_KEY` edge-function secret — separate key f
 
 Keeps an active workspace's Ask SILO prompt cache alive, so the next question
 READS the cached prefix (~1.7c) instead of paying to write it (~33c). Started by
-Supabase Cron every 10 minutes (`silo_chat_prompt_warm`), and in
+Supabase Cron every 5 minutes (`silo_chat_prompt_warm`), and in
 `NO_JWT_FUNCTIONS` because `silo_cron_http` sends only `x-silo-cron-key` and no
 Authorization bearer — which is also why this is a separate function rather than
 a branch inside `silo-chat`, which must stay JWT-verified.
@@ -131,8 +131,10 @@ a branch inside `silo-chat`, which must stay JWT-verified.
   different cache entries — nothing to serialise), each call capped at 12s and
   by whatever remains of the 20s, and a candidate with less than 3s of budget
   left is recorded `deferred` rather than billed for a call that would be
-  aborted. The window is 13 minutes wide and a tick comes every 10, so the next
-  one has that workspace again.
+  aborted. A deferral is NOT a touch, so its retry has to land inside the same
+  13-minute window — which is why the tick is every 5 minutes and not 10: at 10
+  a candidate first seen at 52 minutes came back at 62, past the window, and the
+  next question paid the cold write (review cycle 2).
 - Changing `silo-chat/tools-lib.mjs` or `prompt-cache-lib.mjs` means deploying
   BOTH functions (the shared-import rule): a half-deploy does not break the
   answer path, it makes every keep-alive a free mismatch.

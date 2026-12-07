@@ -45,7 +45,8 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.PROMPT_WARM_MUTATION || '';
-const MUTS = ['anywindow', 'latewindow', 'nostale', 'ignoreoff', 'crosscompany', 'authexec', 'browserwrites'];
+const MUTS = ['anywindow', 'latewindow', 'nostale', 'ignoreoff', 'crosscompany', 'authexec',
+  'browserwrites', 'slowtick', 'deferredtouch'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -165,6 +166,17 @@ if (MUT === 'crosscompany') {
   mutate('where l.company_entity_id = a.company_entity_id\n               and l.created_at > now()',
     'where l.created_at > now()');
 }
+if (MUT === 'slowtick') {
+  // A ten-minute tick cannot look twice inside a 13-minute window, so a
+  // deferred candidate first seen at 52 minutes is next seen at 62 -- gone.
+  mutate("'*/5 * * * *'", "'*/10 * * * *'");
+}
+if (MUT === 'deferredtouch') {
+  // Counting a deferral as a keep-alive would restart the window from a run
+  // that sent nothing, so the workspace waits another 45 minutes with a cache
+  // that expires in 8.
+  mutate("and r.outcome in ('warmed', 'warmed_cold')", "and r.outcome in ('warmed', 'warmed_cold', 'deferred')");
+}
 if (MUT === 'authexec') {
   mutate('revoke all on function public.silo_chat_prompt_warm_candidates() from public, anon, authenticated;', '');
 }
@@ -204,7 +216,10 @@ test('A the file applies twice and the run log is read-only to a member', async 
     where schemaname = 'public' and indexname = 'silo_chat_prompt_warm_runs_company_ran_idx'`);
   assert.match(idx.indexdef, /company_entity_id, ran_at DESC/, 'the newest run per company is indexed');
   const job = await one("select schedule, overdue_minutes from public.silo_cron_jobs_defined where job_key = 'silo_chat_prompt_warm'");
-  assert.equal(job.schedule, '*/10 * * * *', 'the tick is every ten minutes, so the window cannot be missed');
+  // Five, not ten, and the reason is test D2 below: a deferral has to be
+  // retried inside the SAME 13-minute window, because that window is the only
+  // one this workspace's cache entry has.
+  assert.equal(job.schedule, '*/5 * * * *', 'the tick is every five minutes, so the window holds more than one look');
 });
 
 test('B the candidate list is the scheduler\'s alone', async () => {
@@ -234,6 +249,37 @@ test('D a keep-alive chains off the previous keep-alive', async () => {
   await question(A, UA, 100, 'sha-a');   // the question is older than the window
   await warmRun(A, 50);                  // but a keep-alive 50 minutes ago is not
   assert.ok(await candidateFor(A), 'the session keeps its cache without a question every hour');
+});
+
+// Review cycle 2 of #1569: the handler defers a candidate whose call its 20s
+// budget cannot see through, and the fix is only real if the retry lands inside
+// the same window. Two things make that true, and both are asserted here: a
+// deferred run is NOT a touch, and the tick is every five minutes (check A).
+test('D2 a deferred candidate is seen again inside the same window', async () => {
+  await clearActivity();
+  // First seen at 52 minutes, deferred there. At a ten-minute cadence the next
+  // look was at 62 -- past 58, cache expired, the next question pays the write.
+  await question(A, UA, 52, 'sha-a');
+  await warmRun(A, 52, 'deferred');
+  const again = await candidateFor(A);
+  assert.ok(again, 'a deferred workspace was dropped, so it loses its only cheap read');
+  assert.ok(Math.abs(Number(again.last_touch_at && (Date.now() - new Date(again.last_touch_at)) / 60000) - 52) < 2,
+    'a deferral must not count as a touch, or the window would restart from it');
+  // And five minutes later it is still admitted: 57 is inside 45-58.
+  await clearActivity();
+  await question(A, UA, 57, 'sha-a');
+  await warmRun(A, 57, 'deferred');
+  assert.ok(await candidateFor(A), 'the five-minute retry fell outside the window');
+
+  // The other half of "not a touch": a deferral must never EXTEND the chain
+  // either. This workspace's last question was 70 minutes ago, so its entry is
+  // already gone; a deferral 52 minutes ago sent nothing and cannot stand in
+  // for a read, and warming now would pay the 33c write it exists to avoid.
+  await clearActivity();
+  await question(A, UA, 70, 'sha-a');
+  await warmRun(A, 52, 'deferred');
+  assert.equal(await candidateFor(A), null,
+    'a run that sent nothing was treated as a keep-alive, so this warm would pay the write');
 });
 
 test('E three hours after the last question the chain stops', async () => {

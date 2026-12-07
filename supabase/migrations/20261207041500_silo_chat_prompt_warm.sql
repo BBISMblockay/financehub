@@ -35,8 +35,9 @@ create table if not exists public.silo_chat_prompt_warm_runs (
   -- 'prefix_mismatch' what we built is not what questions here are using, so
   --                   nothing was sent. The honest failure, and it is free.
   -- 'deferred'        the run's 20s budget could not see a call through, so
-  --                   none was started: the next tick has this workspace
-  --                   again, well inside its window. Free.
+  --                   none was started. The tick is every 5 minutes and this
+  --                   is NOT a touch, so the next look is at +5 and still
+  --                   inside the same 13-minute window. Free.
   -- 'no_prefix'       nothing to warm (no questions on record, unreadable map)
   -- 'provider_error'  the model API refused or could not be reached
   outcome text not null check (outcome in ('warmed', 'warmed_cold', 'prefix_mismatch', 'deferred', 'no_prefix', 'provider_error')),
@@ -142,14 +143,20 @@ $$;
 revoke all on function public.silo_chat_prompt_warm_candidates() from public, anon, authenticated;
 grant execute on function public.silo_chat_prompt_warm_candidates() to service_role;
 
--- Every ten minutes, so the 45-58 minute window is never missed: a wider tick
--- would let an entry expire before the keep-alive reached it, which turns a
--- 1.7c read into a 33c write. The tick itself costs nothing when no workspace
--- is in the window -- the function returns no candidates and sends no request.
+-- Every FIVE minutes. A wider tick would let an entry expire before the
+-- keep-alive reached it, which turns a 1.7c read into a 33c write, and the
+-- 13-minute window has to hold more than one look: the function defers a
+-- candidate it cannot see a call through (its 20s budget), and `deferred` is
+-- deliberately NOT a touch above, so the retry has to land inside the SAME
+-- window or that workspace loses its only cheap read. At ten minutes a
+-- workspace first seen at 52 minutes came back at 62 -- past the window, cache
+-- expired, next question pays the cold write (review cycle 2 of #1569). At
+-- five, 52 comes back at 57. The tick itself costs nothing when no workspace
+-- is in the window: the function returns no candidates and sends no request.
 select public.silo_cron_define(
   'silo_chat_prompt_warm',
   'Keeps an active workspace''s Ask SILO prompt cache alive, so the next question reads the cached prefix instead of paying to write it',
-  '*/10 * * * *',
+  '*/5 * * * *',
   $$select public.silo_cron_call_once('silo_chat_prompt_warm', 'silo-chat-prompt-warm', '{}'::jsonb)$$,
   60
 );

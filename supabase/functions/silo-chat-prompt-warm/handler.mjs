@@ -66,8 +66,11 @@ export const WARM_CONCURRENCY = MAX_WORKSPACES_PER_RUN;
 /** A candidate needs at least this much of the budget left to be worth
  *  starting: a call begun with less would be aborted mid-flight, which is a
  *  request billed for nothing. With less than this, the candidate is recorded
- *  as deferred and the next tick (ten minutes, inside a thirteen-minute
- *  window) picks it up. */
+ *  as deferred, and because a deferral is not a touch and the tick is every
+ *  five minutes, the next look is still inside the same thirteen-minute
+ *  window. A ten-minute cadence was not: a candidate first seen at 52 minutes
+ *  came back at 62, past the window, so its cache expired and the next
+ *  question paid the cold write (review cycle 2 of #1569). */
 export const MIN_CALL_MS = 3000;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
@@ -201,8 +204,9 @@ export function createPromptWarmHandler({
       }
 
       // Starting a call that the budget cannot see through would bill a request
-      // and abort it. The window is thirteen minutes wide and a tick comes
-      // every ten, so the next one has this workspace again.
+      // and abort it. A deferral is not a touch and the tick is every five
+      // minutes, so the next look is still inside this workspace's own
+      // 45-58 minute window -- which is the only window its cache has.
       const remaining = deadline - now();
       if (remaining < minCallMs) {
         await record('deferred', { prefix_sha256: sha, detail: { remaining_ms: Math.max(0, remaining) } });

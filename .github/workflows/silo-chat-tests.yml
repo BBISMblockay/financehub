@@ -303,7 +303,7 @@ jobs:
       - name: The keep-alive's guards, removed, must break it
         run: |
           set -u
-          for m in anywindow latewindow nostale ignoreoff crosscompany authexec browserwrites; do
+          for m in anywindow latewindow nostale ignoreoff crosscompany authexec browserwrites slowtick deferredtouch; do
             if PROMPT_WARM_MUTATION="$m" node --test scripts/tests/ask-silo-prompt-warm-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
