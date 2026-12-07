@@ -222,8 +222,78 @@ export function matchCardVerdict(message) {
   if (!text) return null;
   if (APPROVE.test(text)) return { verdict: 'approve' };
   if (DECLINE.test(text)) return { verdict: 'cancel' };
-  return null;
+  // A single word one typo away from one of the long verdicts (below).
+  return matchTypedVerdict(text);
 }
 
 // Exported for that test, and for nothing else.
 export const CARD_VERDICT_PATTERNS = { APPROVE, DECLINE };
+
+// A TYPO IS STILL A VERDICT. Live, 2026-12-07, on the first real test of this
+// route: Blake typed "approe". The anchored patterns refused it, the message
+// went to the model, it cost a round, and the model answered with an apology
+// about a button that does not exist. One slip of a finger should not do that.
+//
+// So a SINGLE WORD that is one edit away from one of these settles the card
+// too. Three things keep that safe, and they are why this is a list rather
+// than a looser pattern:
+//   1. one word only, so "approve the other one" is untouched;
+//   2. every word in the list is SIX letters or more, which is what keeps the
+//      short verdicts exact: "go", "no", "ok" and "yes" have dozens of
+//      ordinary words one edit away, so they are deliberately not here and a
+//      test fails if anyone adds a short one;
+//   3. the caller still requires exactly ONE card of this person's own to be
+//      waiting, and the database still re-checks the approver.
+export const FUZZY_APPROVE = ['approve', 'approved', 'confirm', 'confirmed'];
+export const FUZZY_DECLINE = ['cancel', 'cancelled', 'canceled', 'discard', 'nevermind'];
+
+// Distance of 2 or more is never a typo worth acting on, so this stops as soon
+// as it knows -- and never allocates a matrix for a word it has already ruled
+// out on length.
+function oneEditApart(a, b) {
+  if (a === b) return false;              // handled by the exact patterns
+  // Two letters the wrong way round is the commonest typo of all ("confrim",
+  // "cnacel"), and plain edit distance scores it as two, so it is checked on
+  // its own rather than by loosening the distance to 2 -- which would admit
+  // words that are nothing like a verdict.
+  if (a.length === b.length) {
+    for (let k = 0; k < a.length - 1; k += 1) {
+      if (a[k] === b[k]) continue;
+      const swapped = a.slice(0, k) + a[k + 1] + a[k] + a.slice(k + 2);
+      return swapped === b || sameLengthOneSubstitution(a, b);
+    }
+  }
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i += 1; j += 1; continue; }
+    edits += 1;
+    if (edits > 1) return false;
+    if (a.length === b.length) { i += 1; j += 1; }       // substitution
+    else if (a.length > b.length) i += 1;                 // deletion from a
+    else j += 1;                                          // insertion into a
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+function sameLengthOneSubstitution(a, b) {
+  let edits = 0;
+  for (let k = 0; k < a.length; k += 1) {
+    if (a[k] !== b[k] && (edits += 1) > 1) return false;
+  }
+  return edits === 1;
+}
+
+export function matchTypedVerdict(message) {
+  const text = String(message || '').trim().replace(/[.!]+$/, '');
+  // ONE WORD, and the whole message. "please aprove" is a sentence, and a
+  // sentence can carry something else; the exact patterns above are what read
+  // those, and they do not guess.
+  if (!/^[a-z]{1,16}$/i.test(text)) return null;
+  const word = text.toLowerCase();
+  if (FUZZY_APPROVE.some((w) => oneEditApart(word, w))) return { verdict: 'approve' };
+  if (FUZZY_DECLINE.some((w) => oneEditApart(word, w))) return { verdict: 'cancel' };
+  return null;
+}

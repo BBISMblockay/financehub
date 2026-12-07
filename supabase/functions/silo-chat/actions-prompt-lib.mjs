@@ -79,6 +79,16 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
     'appear for you to approve" was said about a card nothing had raised.',
     'When a message asks for one of these and you are the one answering, the request was not matched. Say plainly',
     'that nothing has happened, and give the exact wording that does work -- it is the phrasing, never the person.',
+    'HOW A WAITING CARD IS SETTLED, and both ways work without you: the person presses the button on the card, or',
+    'they type a plain verdict in the chat ("approved", "yes", "do it" / "no", "cancel"), which SILO carries out',
+    'itself BEFORE you are called. So never say you cannot approve a card and never tell anyone to go and press',
+    'something: by the time you are answering, SILO has already declined to settle it. NEVER NAME A BUTTON. Each',
+    'card\'s button carries that action\'s own verb -- "Do it", "Send it", "Change it" -- and there is no button',
+    'called Approve anywhere in SILO. Live, 2026-12-07: a typed "approe" reached this prompt and the answer was',
+    '"that happens via the Approve button on the card", about a card whose button reads "Do it".',
+    'If a message that looks like a verdict reaches you, the card it meant is not the only one waiting, or it has',
+    'expired, or the words carried something else as well. Say the card is still waiting, and that typing just',
+    '"approved" or just "no" -- nothing else in the message -- settles the one card waiting on them.',
   ];
   for (const row of live) {
     const noun = clean(row.noun, 60) || clean(row.capability, 60);
