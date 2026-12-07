@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   matchActionIntent, matchCardVerdict, CARD_VERDICT_PATTERNS, FUZZY_APPROVE, FUZZY_DECLINE,
+  REAL_WORD_NEIGHBOURS,
 } from './action-intent-lib.mjs';
 
 test('a plain send of one purchase order is matched', () => {
@@ -224,6 +225,46 @@ test('an ordinary word is not a typo of a verdict', () => {
     'approval', 'conforms', 'discount',
   ]) {
     assert.equal(matchCardVerdict(message), null, message);
+  }
+});
+
+// REVIEW FINDING, cycle 1 of PR #1595, and it was real: "conform" is one
+// letter from "confirm", so the loose path approved a waiting card for anyone
+// who typed an ordinary word. These three tests are the fix's whole guarantee.
+test('an ordinary English word one edit from a verdict settles nothing', () => {
+  for (const message of REAL_WORD_NEIGHBOURS) {
+    assert.equal(matchCardVerdict(message), null, message);
+  }
+  // Named individually too, so deleting an entry from the generated list
+  // cannot quietly delete its test with it.
+  for (const message of ['conform', 'conformed', 'cancer', 'discord', 'chancel', 'approver']) {
+    assert.equal(matchCardVerdict(message), null, message);
+    assert.equal(matchCardVerdict(message.toUpperCase()), null, message);
+  }
+});
+
+test('the refusal list is complete only for THIS vocabulary', () => {
+  // REAL_WORD_NEIGHBOURS was generated from these exact nine words. If this
+  // assertion fails, the vocabulary changed and the list must be regenerated
+  // (the recipe is in the comment above it) -- a new word brings its own
+  // ordinary-English neighbours with it.
+  assert.deepEqual(
+    [...FUZZY_APPROVE, ...FUZZY_DECLINE].slice().sort(),
+    ['approve', 'approved', 'cancel', 'canceled', 'cancelled', 'confirm', 'confirmed',
+      'discard', 'nevermind'],
+  );
+  for (const word of REAL_WORD_NEIGHBOURS) {
+    assert.ok(!FUZZY_APPROVE.includes(word) && !FUZZY_DECLINE.includes(word), word);
+  }
+});
+
+test('a real typo is still forgiven', () => {
+  // The point of the route. Each of these is a misspelling, not a word.
+  for (const message of ['approe', 'aprove', 'approvee', 'aprpove', 'confrim', 'cnfirm']) {
+    assert.deepEqual(matchCardVerdict(message), { verdict: 'approve' }, message);
+  }
+  for (const message of ['cancl', 'cnacel', 'discrd', 'nevermnd']) {
+    assert.deepEqual(matchCardVerdict(message), { verdict: 'cancel' }, message);
   }
 });
 
