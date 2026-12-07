@@ -37,8 +37,21 @@ Three rules this tab is built on, each pinned by a mutation in
 - **A node is never drawn below 12px.** A channel beside one hundreds of times its
   size is otherwise a hairline whose label sits on its neighbour's.
 
-Colours come from each channel's position in the report's own sorted channel list,
-so no company name is ever a branch in the code.
+A channel's colour is an FNV-1a hash of its NAME -- the hue from one hash, one of
+three shades from another. Never its position in the report's channel list, which
+is a different list for a different date range, so the same channel changed colour
+between two reloads. Never a company or channel name written in the code either.
+
+The flow is laid out in REAL PIXELS, not in a `viewBox` stretched to the card:
+`flowLayout` is given the width the card measures, the SVG carries that `width` and
+an explicit `height` capped at 560px, and gaps and node heights are tightened
+proportionally when the channels will not otherwise fit. A redraw is debounced and
+only fires when the window's width actually moves by more than 24px. Stretching a
+fixed box to the card inflated every node, label and ribbon on a wide monitor.
+
+The flow's nodes are `.attr-mapnode`. `.attr-node` is the journey dialog's round
+44px step marker, and a CSS `width`/`height` beats an SVG element's own `width`
+attribute -- sharing the name drew every 13px node at 44px.
 
 ## Streamlined to three tabs (2026-12-07)
 

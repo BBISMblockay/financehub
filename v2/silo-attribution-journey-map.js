@@ -92,11 +92,31 @@ export function journeyMap(report,analysis){
   };
 }
 
-// Colour by position in the report's own sorted channel list: deterministic for a given
-// report, never a name baked into code, and no two channels share a colour until there are
-// more channels than swatches.
-export const SWATCHES=['#2563eb','#0d9488','#9333ea','#c026d3','#16a34a','#ea580c','#ca8a04','#e11d48','#0891b2','#7c3aed','#65a30d','#db2777'];
-export function colorScale(channels){
-  const index=new Map(channels.map((c,i)=>[c,i]));
-  return channel=>SWATCHES[(index.get(channel)??0)%SWATCHES.length];
+// A channel's colour is a function of its NAME and nothing else. Keyed by position in this
+// report's channel list, every colour moved whenever that list changed -- a different date
+// range, or one channel appearing or disappearing, repainted the whole picture, which reads
+// as the page being unreliable. Hashing the name keeps a channel the same colour in every
+// period, every tab and every workspace, and still puts no company's name in code.
+//
+// The cost is deliberate: with more channels than swatches two names can land on the same
+// colour. That is why every node, lane and cell is LABELLED, and why no reading here depends
+// on telling two colours apart. Resolving collisions by probing was tried and reverted -- it
+// makes a colour depend on which OTHER channels happen to be in the period, which is the
+// instability this exists to remove.
+// Hue comes from the name's own hash rather than from a fixed list of swatches: a list short
+// enough to be distinct is short enough for two channels to land on the same entry, and
+// resolving that by probing would make a colour depend on which OTHER channels are in the
+// period -- the instability this exists to remove. Lightness is pulled down through the
+// yellow-green band, where a mid lightness washes out on white.
+const fnv=(text,seed)=>{let h=seed>>>0;for(const ch of String(text)){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)>>>0;}return h;};
+export const channelHue=channel=>fnv(channel,2166136261)%360;
+// A second, independent hash picks one of three shades, so two names that happen to land on
+// a near hue are still told apart. Lightness is pulled down through the yellow-green band,
+// where a mid lightness washes out on white, and up through the blues, where it goes muddy.
+export function channelColor(channel){
+  const hue=channelHue(channel);
+  const base=hue>=40&&hue<=170?38:hue>=200&&hue<=280?52:46;
+  const tier=fnv(channel,2654435761)%3;
+  return `hsl(${hue} ${[72,58,64][tier]}% ${base+[0,9,-6][tier]}%)`;
 }
+export const colorScale=()=>channelColor;

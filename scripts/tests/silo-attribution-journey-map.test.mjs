@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {allocate} from '../../v2/silo-attribution-model.js';
 import {analyzeJourneys} from '../../v2/silo-attribution-overview.js';
-import {journeyMap,bucketIndex,laneFloor,colorScale,BUCKETS} from '../../v2/silo-attribution-journey-map.js';
+import {journeyMap,bucketIndex,laneFloor,colorScale,channelColor,channelHue,BUCKETS} from '../../v2/silo-attribution-journey-map.js';
 import {flowLayout} from '../../v2/silo-attribution-journey-map-ui.js';
 
 const company='00000000-0000-0000-0000-000000000001',store='00000000-0000-0000-0000-000000000002';
@@ -138,11 +138,34 @@ test('time buckets cover every gap with no overlap',()=>{
   assert.throws(()=>bucketIndex(-1),/Invalid time/);
 });
 
-test('colours are stable for a report and never collide inside one palette',()=>{
+test('a channel keeps its colour whatever else is in the period',()=>{
   const channels=['Amazon','Google Ads','Meta Ads','Redo SMS'];
   const color=colorScale(channels);
-  assert.equal(color('Meta Ads'),colorScale(channels)('Meta Ads'),'same report, same colour');
-  assert.equal(new Set(channels.map(color)).size,channels.length);
+  // The complaint this answers: a 7-day report and a 30-day report see different channels, and
+  // the whole picture repainted, because the colour used to be the position in this list.
+  for(const other of [
+    ['Meta Ads'],
+    ['Amazon','Google Ads','Meta Ads','Redo SMS','TikTok Ads','Direct','Referral','Paid — Other'],
+    ['Meta Ads','Redo SMS'],
+    [...channels].reverse(),
+    [],
+  ]){
+    const shifted=colorScale(other);
+    for(const channel of channels)
+      assert.equal(shifted(channel),color(channel),`${channel} keeps its colour beside ${other.length} others`);
+  }
+  assert.equal(color('Meta Ads'),channelColor('Meta Ads'),'and it is the colour its own name alone gives');
+  // Sixteen real channel names, all legible and none identical: the hue space is the name's,
+  // not a short list two names can land on together.
+  const real=['Meta Ads','Organic Search','Redo Email','Google Ads','Redo SMS','Referral',
+    'Meta Social — Unspecified','Paid — Other','Google Organic Shopping','Email — Other',
+    'TikTok Ads','Other Tagged','SMS — Other','Search — Unspecified','Attentive Email','Attentive SMS'];
+  assert.equal(new Set(real.map(channelColor)).size,real.length,'no two of them share a colour');
+  // Two names CAN land on a near hue -- that is the price of a colour that depends on nothing
+  // but the name -- so a second hash gives each a shade, and every node, lane and cell carries
+  // its name in text. Nothing here is read by colour alone.
+  assert.ok(real.every(c=>/^hsl\(\d+ \d+% \d+%\)$/.test(channelColor(c))));
+  assert.ok(new Set(real.map(channelHue)).size>=real.length-2,'hues are spread, not bunched');
 });
 
 test('the flow lays every node out inside the box, and handoffs-only drops the straight bands',()=>{
@@ -176,6 +199,26 @@ test('the flow lays every node out inside the box, and handoffs-only drops the s
   assert.ok(cross.links.every(l=>l.start!==l.close),'no straight bands left');
   assert.equal(cross.links.reduce((t,l)=>t+l.count,0),2,'only the two handoffs');
   assert.ok(flowLayout(journeyMap(report,analysis),{crossOnly:true}).nodes.length>0);
+
+  // The picture is laid out in the pixels it is drawn at and is never stretched to the window:
+  // the box it asks for is the width it was given, and its height is capped however many
+  // channels there are. Drawn from a fixed 1000-unit box at 100% width, every node and label
+  // inflated with the screen, which is what a wide monitor made of the first version.
+  for(const width of [640,900,1400]){
+    const sized=flowLayout(map,{width});
+    assert.equal(sized.width,width,'it draws at the width it is given');
+    assert.ok(sized.height<=560,`height is capped, not ${sized.height}`);
+    assert.ok(sized.rightX>sized.leftX+sized.nodeW+80,'and the two columns stay apart');
+    assert.ok(sized.rightX+sized.nodeW<width,'with room for the closing labels');
+  }
+  // A workspace with many channels must not grow the picture off the screen: Baseballism's own
+  // 30-day read has sixteen, and the first version made that about a thousand pixels tall.
+  const thirty={eligible:300,matrix:{rows:[],cols:[],cells:Array.from({length:30},(_,i)=>
+    ({start:'Channel '+i,close:'Channel '+i,count:10,net_cents:1000,orderIds:[]}))}};
+  const crowded=flowLayout(thirty,{width:900});
+  assert.ok(crowded.height<=560,`thirty channels still fit in one screen, not ${crowded.height}px`);
+  assert.equal(crowded.nodes.filter(n=>n.side==='start').length,30,'and all of them are drawn');
+  for(const n of crowded.nodes)assert.ok(n.y+n.h<=crowded.height+0.01,`${n.channel} stays inside the capped box`);
 
   const none=flowLayout({matrix:{cells:[{start:'A',close:'A',count:1,net_cents:1,orderIds:['1']}],rows:[],cols:[]},eligible:1},{crossOnly:true});
   assert.equal(none.empty,true,'nothing to draw says so rather than dividing by zero');

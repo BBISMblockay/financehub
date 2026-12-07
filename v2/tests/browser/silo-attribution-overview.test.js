@@ -103,6 +103,24 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.deepEqual(await page.locator('.attr-flowmap .attr-node-label').allTextContents(),['Meta Ads','Google Ads'],'one node a side');
   assert.deepEqual(await page.locator('.attr-flowmap .attr-node-count').allTextContents(),['7','7']);
   assert.match(await page.locator('.attr-map-card').first().innerText(),/7 of 8 orders have a full visit history/);
+  // The picture is drawn at the size it asks for. `.attr-node` already belonged to the journey
+  // dialog's 44px round step markers, and CSS width/height beat an SVG element's own
+  // attributes, so every node in the flow came out 44x44 whatever the data said; and a
+  // 1000-unit box at width:100% inflated the whole drawing on a wide screen.
+  const sizing=await page.evaluate(()=>{
+    const svg=document.querySelector('.attr-flowmap');
+    const node=svg.querySelector('rect[height]');
+    return {
+      drawn:svg.getBoundingClientRect().width,
+      asked:Number(svg.getAttribute('width')),
+      height:Number(svg.getAttribute('height')),
+      nodeAttr:Number(node.getAttribute('width')),
+      nodeDrawn:node.getBoundingClientRect().width,
+    };
+  });
+  assert.equal(sizing.drawn,sizing.asked,'the flow is drawn at the width it asked for, not stretched');
+  assert.ok(sizing.height<=560,`and its height is capped (${sizing.height})`);
+  assert.equal(sizing.nodeDrawn,sizing.nodeAttr,'a node is its own width, not a class collision\'s 44px');
   // Time to order: quickest to slowest, each median measured from the channel LAST being seen.
   assert.deepEqual(await page.locator('.attr-lane-name').allInnerTexts(),['Google Ads','Redo SMS','Meta Ads']);
   assert.deepEqual(await page.locator('.attr-lanes .attr-lane-med').allInnerTexts(),['MEDIAN','1.0 days','2.0 days','4.0 days']);

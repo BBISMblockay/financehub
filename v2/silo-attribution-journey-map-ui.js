@@ -13,7 +13,12 @@ const num=n=>Number(n||0).toLocaleString('en-US');
 // A left column of start nodes, a right column of close nodes, one ribbon per observed
 // start->close pair. A node too small to carry its own label still has to be clickable and
 // readable, which is what `minH` and the one-line label are for.
-export function flowLayout(map,{width=1000,gap=10,minH=12,nodeW=13,padTop=34,padBottom=12,crossOnly=false}={}){
+export const LABEL_GUTTER=190;
+// `width` and the height this returns are PIXELS, measured from the card, not an arbitrary
+// viewBox the browser then scales. A 1000-unit box drawn at 100% width is 2.5x on a wide
+// screen: every node, every label and every ribbon inflates with the window, which is what
+// this costs if it is ever reintroduced.
+export function flowLayout(map,{width=900,gap=10,minH=12,nodeW=13,padTop=34,padBottom=12,crossOnly=false,maxHeight=560,rowHeight=28}={}){
   const cells=map.matrix.cells.filter(c=>!crossOnly||c.start!==c.close);
   const tot=side=>{const m=new Map();for(const c of cells)m.set(c[side],(m.get(c[side])||0)+c.count);return m;};
   const left=tot('start'),right=tot('close');
@@ -22,7 +27,15 @@ export function flowLayout(map,{width=1000,gap=10,minH=12,nodeW=13,padTop=34,pad
   if(!cells.length)return {nodes:[],links:[],width,height:120,empty:true};
   const sum=[...left.values()].reduce((a,b)=>a+b,0);
   const rows=Math.max(lOrder.length,rOrder.length);
-  const height=Math.max(260,padTop+padBottom+rows*46);
+  let height=Math.min(maxHeight,Math.max(240,padTop+padBottom+rows*rowHeight));
+  // A workspace with many channels tightens the spacing rather than growing the picture off
+  // the screen; only when even the tightest spacing will not fit does the box get taller.
+  const need=(m,g)=>rows*m+(rows-1)*g;
+  if(need(minH,gap)>height-padTop-padBottom){
+    const scale=(height-padTop-padBottom)/need(minH,gap);
+    gap=Math.max(3,gap*scale);minH=Math.max(6,minH*scale);
+    if(need(minH,gap)>height-padTop-padBottom)height=padTop+padBottom+need(minH,gap);
+  }
   // Scale so the taller column fills the box once every node has at least `minH`.
   const fit=side=>{const list=side==='l'?lOrder:rOrder,m=side==='l'?left:right;
     const space=height-padTop-padBottom-gap*(list.length-1);
@@ -35,7 +48,8 @@ export function flowLayout(map,{width=1000,gap=10,minH=12,nodeW=13,padTop=34,pad
   const h=(c,m,k)=>Math.max(minH,m.get(c)*k);
   const place=(list,m,k)=>{const out=new Map();let y=padTop;for(const c of list){out.set(c,y);y+=h(c,m,k)+gap;}return out;};
   const lY=place(lOrder,left,kL),rY=place(rOrder,right,kR);
-  const leftX=190,rightX=width-190-nodeW;
+  const gutter=Math.min(LABEL_GUTTER,Math.max(96,(width-nodeW*2-80)/2));
+  const leftX=gutter,rightX=width-gutter-nodeW;
 
   const lCur=new Map(lY),rCur=new Map(rY);
   const links=[];
@@ -52,8 +66,8 @@ export function flowLayout(map,{width=1000,gap=10,minH=12,nodeW=13,padTop=34,pad
   return {nodes,links,width,height,leftX,rightX,nodeW,empty:false};
 }
 
-function flowSvg(map,color,money,crossOnly){
-  const L=flowLayout(map,{crossOnly});
+function flowSvg(map,color,money,crossOnly,width){
+  const L=flowLayout(map,{crossOnly,width});
   if(L.empty)return '<p class="attr-context">No handoffs between channels in this period.</p>';
   const ribbon=l=>{
     const x0=L.leftX+L.nodeW,x1=L.rightX,cx=(x0+x1)/2;
@@ -67,11 +81,11 @@ function flowSvg(map,color,money,crossOnly){
     if(n.h>=30)return `<text class="attr-node-label" x="${x}" y="${cy-1}"${anchor}>${esc(n.channel)}</text><text class="attr-node-count bcn-mono" x="${x}" y="${cy+14}"${anchor}>${num(n.count)}</text>`;
     return `<text class="attr-node-label" x="${x}" y="${cy+4}"${anchor}>${esc(n.channel)} <tspan class="attr-node-count bcn-mono">${num(n.count)}</tspan></text>`;
   };
-  return `<svg class="attr-flowmap" viewBox="0 0 ${L.width} ${L.height}" role="img" aria-label="Orders flowing from the channel that started the journey to the channel that closed the sale">
+  return `<svg class="attr-flowmap" width="${L.width}" height="${L.height}" viewBox="0 0 ${L.width} ${L.height}" role="img" aria-label="Orders flowing from the channel that started the journey to the channel that closed the sale">
   <text class="attr-axis" x="${L.leftX+L.nodeW}" y="16" text-anchor="end">Started the journey</text>
   <text class="attr-axis" x="${L.rightX}" y="16">Closed the sale</text>
   ${[...L.links].sort((a,b)=>b.count-a.count).map(ribbon).join('')}
-  ${L.nodes.map(n=>`<rect class="attr-node" x="${n.x}" y="${n.y}" width="${L.nodeW}" height="${n.h}" rx="2" fill="${color(n.channel)}"><title>${esc(n.channel)} · ${num(n.count)} orders ${n.side==='start'?'started':'closed'}</title></rect>${label(n)}`).join('')}
+  ${L.nodes.map(n=>`<rect class="attr-mapnode" x="${n.x}" y="${n.y}" width="${L.nodeW}" height="${n.h}" rx="2" fill="${color(n.channel)}"><title>${esc(n.channel)} · ${num(n.count)} orders ${n.side==='start'?'started':'closed'}</title></rect>${label(n)}`).join('')}
   </svg>`;
 }
 
@@ -131,11 +145,14 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
   const card=(title,lead,body,extra='')=>`<section class="bcn-card attr-map-card"><div class="bcn-card-body">
    <div class="attr-view-head"><div class="attr-lead"><span class="attr-lead-text"><strong>${title}</strong> ${lead}</span></div>${extra}</div>${body}</div></section>`;
 
+  // The drawing width is the card's own inner width, in CSS pixels, so the picture is the
+  // same size on a laptop and on a 32-inch monitor rather than being stretched to fill it.
+  const flowWidth=()=>Math.max(560,Math.min(1100,(root.clientWidth||900)-44));
   function draw(){
     root.innerHTML=strip
      +card('Where orders start and who closes them',
         `${num(map.eligible)} of ${num(map.total)} orders have a full visit history. Straight bands never left their channel; the curves are handoffs.`,
-        `<div id="flowbox">${flowSvg(map,color,money,crossOnly)}</div>`,
+        `<div id="flowbox">${flowSvg(map,color,money,crossOnly,flowWidth())}</div>`,
         `<div class="bcn-tabs attr-credit" id="flowmode" role="group" aria-label="Which journeys to show"><button class="bcn-tab${crossOnly?'':' bcn-tab--active'}" data-mode="all" aria-pressed="${!crossOnly}">All journeys</button><button class="bcn-tab${crossOnly?' bcn-tab--active':''}" data-mode="cross" aria-pressed="${crossOnly}">Handoffs only</button></div>`)
      +card('How long before the order each channel is seen',
         `Channels run quickest to slowest. The median is how long before the order that channel was last seen.`,
@@ -154,6 +171,19 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
     };
   }
   draw();
+  // Only the flow is laid out in pixels, so only it has to be redrawn when the window changes.
+  let resizeTimer=null,lastWidth=flowWidth();
+  const onResize=()=>{
+    clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(()=>{
+      const next=flowWidth();
+      if(Math.abs(next-lastWidth)<24)return;
+      lastWidth=next;
+      const box=root.querySelector('#flowbox');
+      if(box)box.innerHTML=flowSvg(map,color,money,crossOnly,next);
+    },150);
+  };
+  root.ownerDocument.defaultView.addEventListener('resize',onResize);
 
   const openCell=el=>{
     const {start,close}=el.dataset;
