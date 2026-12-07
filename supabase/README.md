@@ -2,6 +2,14 @@
 
 **Merging app PRs does not update your database.** Paste these scripts into **Supabase Dashboard → SQL → New query → Run**.
 
+> **FROZEN: new entries go in `supabase/README.d/`, one file per change.**
+> Everything below stays as it is and is still where to look for anything older
+> than 2026-12-07. A change writes one new dated file in that directory instead
+> of appending here, because 14 of the 25 merges to 2026-12-07 appended to the
+> end of this file and two such PRs conflict every time. Conventions:
+> [`README.d/README.md`](README.d/README.md). Why, measured:
+> [`scripts/lib/shared-file-fragments.mjs`](../scripts/lib/shared-file-fragments.mjs).
+
 ## Quick start (recommended)
 
 | Step | File | What it does |
@@ -6230,3 +6238,8 @@ text — the fifth occurrence of the later-migration-restores trap.
 
 Applied with `apply_all_post_merge.sql`; checked by the
 `ask silo actions: history and batch cards` block in `verify_v2_schema.sql`.
+
+---
+
+**FROZEN: new entries go in `supabase/README.d/`, one file per change.** Do not
+append below this line — see [`README.d/README.md`](README.d/README.md).

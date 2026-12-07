@@ -160,6 +160,18 @@ on:
       - 'supabase/migrations/*silo_dashboards.sql'
       - 'supabase/migrations/*saved_report_archive.sql'
       - 'supabase/apply_all_post_merge.sql'
+      # The four shared files are frozen and changes arrive as fragments
+      # (scripts/lib/shared-file-fragments.mjs). check-shared-fragments.mjs is
+      # what keeps the convention from decaying, and it reads all of these.
+      - 'scripts/check-shared-fragments.mjs'
+      - 'scripts/build-post-merge.mjs'
+      - 'scripts/verify-schema-remote.mjs'
+      - 'docs/ops/CHANGELOG.md'
+      - 'docs/ops/changelog.d/**'
+      - 'supabase/post_merge.d/**'
+      - 'supabase/verify_v2_schema.d/**'
+      - 'supabase/README.md'
+      - 'supabase/README.d/**'
       - 'v3/js/report-params.js'
       # report-email-deliver ships verbatim copies of
       # scripts/lib/report-email-deliver-core.mjs and of silo-chat's
@@ -645,6 +657,28 @@ jobs:
         with:
           node-version: '22'
       # Bare checkout on purpose, same stance as the v3 unit job.
+
+      # The four files that carried almost every merge conflict in this repo
+      # are frozen, and a change writes one fragment instead of appending. A
+      # convention nothing checks decays: this fails on a missing sentinel, a
+      # misnamed fragment, an include that does not resolve to a migration, or
+      # a write statement in a verify fragment -- the last of which would make
+      # the scheduled production check exit 2 and stop entirely.
+      - name: Shared files stay frozen and every fragment is well formed
+        run: node scripts/check-shared-fragments.mjs
+      - name: The frozen-file guards, removed, must break it
+        run: |
+          set -u
+          for m in nosentinel noreadme badname badinclude writestatement noheading; do
+            if SHARED_FRAGMENTS_MUTATION="$m" node scripts/check-shared-fragments.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the check -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the check, as it must"
+          done
+      - name: Shared-file fragments
+        run: node --test scripts/tests/shared-file-fragments.test.mjs
+
       - name: Collections sync
         run: node scripts/tests/collections-sync.test.mjs
 
