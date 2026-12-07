@@ -5,7 +5,7 @@
 // messages that must fall through to the ordinary answer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchActionIntent } from './action-intent-lib.mjs';
+import { matchActionIntent, matchCardVerdict, CARD_VERDICT_PATTERNS } from './action-intent-lib.mjs';
 
 test('a plain send of one purchase order is matched', () => {
   for (const message of [
@@ -101,4 +101,81 @@ test('the wider cap is for the list and nothing else', () => {
   const prose = `send PO 341 ${'because '.repeat(30)}`;
   assert.ok(prose.length > 160 && prose.length < 320);
   assert.equal(matchActionIntent(prose), null, 'a long single instruction is still not one');
+});
+
+// ── the verdict on a card that is already waiting ──────────────────────────
+//
+// A false positive here RUNS a write nobody asked for, so these tests are
+// mostly messages that must NOT be read as a verdict. The caller adds the
+// other two guards: exactly one card of this person's own waiting, and the
+// database re-checking the approver.
+
+test('a message that is nothing but a yes is an approval', () => {
+  for (const message of [
+    'approved', 'Approved', 'approve', 'yes', 'Yes!', 'yep', 'yeah',
+    'confirm', 'confirmed', 'do it', 'do it now', 'send it', 'go ahead',
+    'go for it', 'run it', 'looks good', 'lgtm', 'please do', 'go', 'Go.',
+    'ok approve', 'okay approved', 'yes please', 'approved thanks',
+  ]) {
+    assert.deepEqual(matchCardVerdict(message), { verdict: 'approve' }, message);
+  }
+});
+
+test('a message that is nothing but a no cancels', () => {
+  for (const message of [
+    'no', 'No.', 'nope', 'cancel', 'cancel it', 'cancel that', "don't",
+    'do not', 'stop', 'never mind', 'nevermind', 'discard', 'drop it',
+    'not now', 'no thanks',
+  ]) {
+    assert.deepEqual(matchCardVerdict(message), { verdict: 'cancel' }, message);
+  }
+});
+
+test('a verdict with a second purpose in it is not a verdict', () => {
+  for (const message of [
+    'yes and email the factory',
+    'yes, send it to the factory',
+    'approved but change the quantity first',
+    'yes then mark it sent',
+    'approved; also send PO 342',
+    'no, use the other vendor',
+  ]) {
+    assert.equal(matchCardVerdict(message), null, message);
+  }
+});
+
+test('a message that merely CONTAINS a yes is not a verdict', () => {
+  for (const message of [
+    'approved the budget yesterday what were sales last week',
+    'which ever is available',
+    'is this approved?',
+    'who approved it',
+    'yes it looks like the totals are wrong on the margin report',
+    'send PO 341',
+    'mark PO 341 as sent',
+    'go to the attribution page',
+  ]) {
+    assert.equal(matchCardVerdict(message), null, message);
+  }
+});
+
+test('an address in the message is never a bare verdict', () => {
+  assert.equal(matchCardVerdict('yes orders@factory.example'), null);
+});
+
+test('nothing at all is not a verdict', () => {
+  for (const message of ['', '   ', null, undefined]) {
+    assert.equal(matchCardVerdict(message), null, String(message));
+  }
+});
+
+// The whole safety of this matcher is that it matches the ENTIRE message. A
+// pattern that can match part of one would read "approved the budget
+// yesterday, what were sales?" as an approval and run a write.
+test('each verdict pattern must match the whole message', () => {
+  for (const [name, re] of Object.entries(CARD_VERDICT_PATTERNS)) {
+    const src = re.source;
+    assert.ok(src.startsWith('^'), `${name} is not anchored at the start`);
+    assert.ok(src.endsWith('$'), `${name} is not anchored at the end`);
+  }
 });

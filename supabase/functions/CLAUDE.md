@@ -84,6 +84,16 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   (2026-12-07: 30 notes, 23 distinct timestamps, every tick a mismatch). Add the primary key as the last
   sort key. `prompt_prefix_parts` on the audit row and `detail.parts` on a mismatch carry a hash per
   piece, so a disagreement names the tools list or the block rather than one digest for the whole prefix.
+  **A message that is NOTHING BUT a verdict on a waiting card skips the model entirely**
+  (`matchCardVerdict` in `action-intent-lib.mjs`): pressing a card was always free, typing "approved"
+  cost a whole round. Its two patterns are anchored to the WHOLE message, and that anchoring is the
+  guard -- a second clause, a second sentence, an address or a record name is refused by it, so none
+  of them needs a rule of its own, and `action-intent.test.mjs` asserts the anchors on the pattern
+  sources. The route admits it only when exactly ONE card of the caller's own is waiting (two is a
+  choice), reads those rows in a total order, filters the cancel on `status = 'proposed'`, and leaves
+  the approver check to the database. Unlike `matchActionIntent`, these patterns match a CLOSED list
+  of phrases rather than a shape with a free-text slot, which is why they carry no word blacklist --
+  do not add one, and do not relax the anchors.
   Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.

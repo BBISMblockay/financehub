@@ -515,6 +515,18 @@ jobs:
             fi
           done
 
+      # Typing the verdict on a card: the server settles it, so the browser
+      # must paint the card from that answer and must NOT run the action a
+      # second time.
+      - name: Typed card verdict guards (mutations)
+        run: |
+          set -u
+          for m in ignoresettled ignorecancel rerun; do
+            if ASK_SILO_VERDICT_MUTATION="$m" node v2/tests/browser/ask-silo-typed-verdict.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
       # The header's own guards, which until now ran in no workflow at all:
       # removing a button must not take its feature with it.
       - name: Ask SILO header guards (mutations)

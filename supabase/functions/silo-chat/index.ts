@@ -193,7 +193,7 @@ import {
 import {
   buildConnectionsSection, checkRecipients, CONNECTION_TOOLS, hasPlaceholder, mayPropose, PDF_BASE64, resolveConnection,
 } from './connections-lib.mjs';
-import { ACTION_INTENT_EXAMPLES, matchActionIntent } from './action-intent-lib.mjs';
+import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchCardVerdict } from './action-intent-lib.mjs';
 import { buildActionsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
 
 import {
@@ -1154,6 +1154,158 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       return reply({ error: 'history (array of {role, content}) is required' }, 400);
     }
     question = history[history.length - 1]?.content || '';
+
+    // A VERDICT ON THE CARD ALREADY WAITING, carried out by SILO itself.
+    // Pressing the card costs nothing: the browser calls the runner and no
+    // model runs. TYPING the same word cost a full round -- measured in a live
+    // thread on 2026-12-07 whose 21 rounds came to $1.99, one of them the word
+    // "approved" with the model's only job being to say press the card.
+    //
+    // The approval is the person's own, typed in their own message, and it
+    // goes through exactly the checks a press goes through: silo_action_approve
+    // records who approved it and refuses anyone who may not, and the run is
+    // the same claim-once run. What is skipped is the model, not a check.
+    //
+    // Narrow by construction, because a false positive here RUNS a write:
+    // the whole message must be the verdict (matchCardVerdict), and exactly
+    // ONE card of this person's own may be waiting. Two is a choice, and a
+    // choice is not something a bare "yes" settles -- that falls through to
+    // the ordinary answer, which is what happens today.
+    const cardVerdict = activeWorkflow ? null : matchCardVerdict(question);
+    if (cardVerdict) {
+      try {
+        const { data: actionsOn } = await callerClient.rpc('silo_actions_enabled', {});
+        if (actionsOn === true) {
+          // Two rows are read, not one, so "is there exactly one?" is answered
+          // by what came back rather than by a count that could race.
+          const { data: waiting, error: waitingError } = await callerClient
+            .from('silo_action_requests')
+            .select('id,title,created_at')
+            .eq('status', 'proposed')
+            .eq('requested_by', userData.user.id)
+            // A card lives 30 minutes, and silo_action_approve refuses an
+            // expired one. Leaving expired rows in means a stale card could be
+            // the "one waiting" and swallow a message that meant something
+            // else -- the person would get the runner's refusal instead of an
+            // answer. Filtered here, an expired card is no card, and the
+            // message is answered as an ordinary one. The database is still
+            // the authority on the expiry itself.
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .limit(2);
+          if (!waitingError && Array.isArray(waiting) && waiting.length === 1) {
+            const card = waiting[0] as { id: string; title?: string | null };
+            const what = String(card.title || 'That card');
+            if (cardVerdict.verdict === 'cancel') {
+              // A decline only cancels. Nothing leaves SILO, and the row's own
+              // policy allows this person to cancel their own proposed card --
+              // the status filter is what keeps it from touching one that has
+              // already been approved somewhere else.
+              // THE ROW COUNT IS THE ANSWER, NOT THE ABSENCE OF AN ERROR.
+              // A filtered UPDATE that matches nothing succeeds with zero rows
+              // and raises nothing (the project's own rule, from
+              // silo_action_apply_record_write). So if the card is approved in
+              // another tab between the read above and this write, the filter
+              // matches zero rows -- and reporting "Cancelled, nothing
+              // changed" would be a lie about an action that may have just
+              // gone out. `.select()` is what makes the count readable.
+              const { data: cancelled, error: cancelError } = await callerClient
+                .from('silo_action_requests')
+                .update({ status: 'cancelled' })
+                .eq('id', card.id)
+                .eq('status', 'proposed')
+                .select('id');
+              if (!cancelError && Array.isArray(cancelled) && cancelled.length === 1) {
+                return reply({
+                  answer: `Cancelled. ${what} was not carried out and nothing changed. Ask again whenever you want it.`,
+                  // The card above is painted from this, so it stops offering
+                  // a button for something that is no longer waiting.
+                  settled_action: { action_id: card.id, cancelled: true },
+                  queries_run: [],
+                  route: 'action',
+                }, 200);
+              }
+              if (!cancelError && Array.isArray(cancelled) && cancelled.length === 0) {
+                // It stopped being `proposed` between the read and the write.
+                // The card is NOT painted here, because what became of it is
+                // the runner's to say and this path never called the runner;
+                // the person is told where to look instead.
+                const { data: nowRow } = await callerClient
+                  .from('silo_action_requests')
+                  .select('status')
+                  .eq('id', card.id)
+                  .maybeSingle();
+                const state = typeof (nowRow as { status?: string } | null)?.status === 'string'
+                  ? String((nowRow as { status?: string }).status)
+                  : null;
+                return reply({
+                  answer: state
+                    ? `Nothing was cancelled: ${what} is ${state} now, not waiting — it was settled somewhere else while you were typing. Check the action history for what it did.`
+                    : `Nothing was cancelled: ${what} is no longer waiting — it was settled somewhere else while you were typing. Check the action history for what it did.`,
+                  queries_run: [],
+                  route: 'action',
+                }, 200);
+              }
+            } else {
+              const ran = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${jwt}`,
+                  apikey: SUPABASE_ANON_KEY,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ action_id: card.id }),
+              });
+              const out = await ran.json().catch(() => ({}));
+              if (ran.ok && out?.ok) {
+                // SILO'S OWN RECORD CAN FAIL AFTER THE OUTSIDE WRITE WENT
+                // THROUGH, and then the link is the only record of it. The
+                // card says so when it is pressed; a typed approval has to say
+                // so too, in the answer, because that is all the person reads.
+                const unrecorded = out.recorded === false;
+                const link = typeof out.external_url === 'string' && /^https?:\/\//i.test(out.external_url)
+                  ? out.external_url
+                  : null;
+                const answer = [
+                  String(out.message || `${what} is done.`),
+                  unrecorded ? 'SILO could not save the link, so keep it -- nothing in SILO is holding it.' : null,
+                  link ? link : null,
+                ].filter(Boolean).join(' ');
+                return reply({
+                  answer,
+                  settled_action: { action_id: card.id, ok: true, http_status: ran.status, run: out },
+                  queries_run: [],
+                  route: 'action',
+                }, 200);
+              }
+              // A run that did not work is said plainly here rather than
+              // handed to the model, which would have to guess what happened:
+              // the runner has already settled the action and knows. What the
+              // person reads is the RUNNER's own sentence, with no verdict of
+              // mine on top of it, because "SILO cannot tell whether it went
+              // out" is a real outcome and must not be rounded to a failure --
+              // and the card above is painted from the same answer.
+              const said = typeof out?.message === 'string' && out.message
+                ? out.message
+                : (typeof out?.error === 'string' && out.error ? `That did not go through: ${out.error}` : '');
+              if (said) {
+                return reply({
+                  answer: said,
+                  settled_action: { action_id: card.id, ok: false, http_status: ran.status, run: out },
+                  queries_run: [],
+                  route: 'action',
+                }, 200);
+              }
+            }
+          }
+        }
+      } catch (error) {
+        // Same rule as the route below: a route that could not be taken is
+        // not an error for the person, because the full answer still comes.
+        console.error('[silo-chat] card verdict route failed', { message: String((error as Error)?.message || error) });
+      }
+    }
 
     // ---- The free route ------------------------------------------------
     // A message that plainly says one action on one thing is carried out by
