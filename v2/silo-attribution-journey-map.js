@@ -27,6 +27,46 @@ export function bucketIndex(ms){
 
 // Enough of a channel to name it the fastest or the slowest without a handful of orders
 // deciding it. Generic: a share of this report's own eligible journeys, with a small floor.
+
+// A workspace with twenty channels makes a twenty-column grid that no screen fits and no
+// person reads: the labels overlap their numbers and the headers clip. So the grid shows the
+// busiest MATRIX_CAP channels by its own two totals and folds the rest into one row and one
+// column, named below. Nothing is dropped -- every order is still in a cell, and the Started
+// and Closed totals still add up to the eligible count.
+export const MATRIX_CAP=10;
+export const MATRIX_OTHER='Other channels';
+
+export function foldMatrix(rows,cols,cells,cap=MATRIX_CAP){
+  const weight=new Map();
+  const add=(channel,n)=>weight.set(channel,(weight.get(channel)||0)+n);
+  for(const r of rows)add(r.channel,r.count);
+  for(const c of cols)add(c.channel,c.count);
+  const keep=new Set([...weight].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,cap).map(([channel])=>channel));
+  if(keep.size>=weight.size)return {rows,cols,cells};
+
+  const name=channel=>keep.has(channel)?channel:MATRIX_OTHER;
+  const foldTotals=list=>{
+    const out=new Map();
+    for(const entry of list){
+      const key=name(entry.channel);
+      const seen=out.get(key)||{channel:key,count:0};
+      seen.count+=entry.count;out.set(key,seen);
+    }
+    // The folded entry sits last whatever its size, because it is not one channel.
+    return [...out.values()].sort((a,b)=>
+      (a.channel===MATRIX_OTHER?1:0)-(b.channel===MATRIX_OTHER?1:0)
+      ||b.count-a.count||a.channel.localeCompare(b.channel));
+  };
+  const grid=new Map();
+  for(const cell of cells){
+    const start=name(cell.start),close=name(cell.close),key=start+'\u0000'+close;
+    const seen=grid.get(key)||{start,close,count:0,net_cents:0,orderIds:[]};
+    seen.count+=cell.count;seen.net_cents+=cell.net_cents;seen.orderIds.push(...cell.orderIds);
+    grid.set(key,seen);
+  }
+  return {rows:foldTotals(rows),cols:foldTotals(cols),cells:[...grid.values()]};
+}
+
 export const laneFloor=eligible=>Math.max(5,Math.round(eligible*0.01));
 
 export function journeyMap(report,analysis){
@@ -65,8 +105,9 @@ export function journeyMap(report,analysis){
   }
 
   const byCount=(a,b)=>b.count-a.count||a.channel.localeCompare(b.channel);
-  const rows=[...startTot].map(([channel,count])=>({channel,count})).sort(byCount);
-  const cols=[...closeTot].map(([channel,count])=>({channel,count})).sort(byCount);
+  const allRows=[...startTot].map(([channel,count])=>({channel,count})).sort(byCount);
+  const allCols=[...closeTot].map(([channel,count])=>({channel,count})).sort(byCount);
+  const {rows,cols,cells:gridCells}=foldMatrix(allRows,allCols,[...cells.values()]);
   const laneRows=[...lanes.values()]
     .map(l=>({channel:l.channel,count:l.count,buckets:l.buckets,medianMs:median(l.gaps)}))
     .sort((a,b)=>a.medianMs-b.medianMs||a.channel.localeCompare(b.channel));
@@ -80,7 +121,7 @@ export function journeyMap(report,analysis){
     // Every channel that appears anywhere, in one stable order, so a colour never moves
     // between the flow, the lanes and the matrix.
     channels:[...new Set([...rows.map(r=>r.channel),...cols.map(c=>c.channel),...laneRows.map(l=>l.channel)])].sort(),
-    matrix:{rows,cols,cells:[...cells.values()].sort((a,b)=>b.count-a.count)},
+    matrix:{rows,cols,cells:gridCells.sort((a,b)=>b.count-a.count)},
     lanes:laneRows,
     depth:depthBuckets,
     timing:{

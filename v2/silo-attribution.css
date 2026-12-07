@@ -148,6 +148,11 @@ table.bcn-table.attr-paths td:last-child .attr-bar-track{display:block;width:96p
 .attr-fold>summary:focus-visible{outline:2px solid var(--bcn-accent);outline-offset:3px;border-radius:var(--bcn-radius-sm)}
 .attr-fold-body{margin-top:12px}
 .attr-fold-body .attr-view-head{justify-content:flex-end}
+/* A card title is short and centred (Blake, 2026-12-07). The fold's summary stays left,
+   because its disclosure triangle leads the line. */
+.attr-map-card>.bcn-card-body>.attr-view-head{justify-content:center;text-align:center}
+.attr-map-card>.bcn-card-body>.attr-view-head .attr-lead{flex:0 1 auto;justify-content:center}
+.attr-map-card>.bcn-card-body>.attr-view-head .attr-lead-text{font-size:14px}
 
 .attr-journey-kpis{margin-bottom:16px}
 .attr-map-card{margin-bottom:16px}
@@ -173,7 +178,20 @@ table.bcn-table.attr-paths td:last-child .attr-bar-track{display:block;width:96p
 /* Equal-width time buckets so the bar lines up with the axis under it; density is the
    shade, never the width, or a lane would say something the axis contradicts. */
 
-table.bcn-table.attr-matrix th[scope=row]{display:flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600;color:var(--bcn-ink)}
+/* The row label is a FIXED column that truncates. As a bare `display:flex` cell with
+   white-space:nowrap it set its own width from the longest channel name and spilled over the
+   first number, so "Meta Social — Unspecified" sat on top of its own count. */
+table.bcn-table.attr-matrix{table-layout:fixed}
+table.bcn-table.attr-matrix th[scope=row]{font-weight:600;color:var(--bcn-ink);overflow:hidden}
+table.bcn-table.attr-matrix .attr-rowname{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+/* The NAME is what is capped, not the cell: a cell width is only a suggestion to the table
+   layout, and a `display:flex` th with nowrap sized itself to the longest channel and spilled
+   its text over the first number. */
+table.bcn-table.attr-matrix .attr-rowname>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Column headers wrap rather than clip: "Meta Social — Unspecified" read "Unspecifie". */
+table.bcn-table.attr-matrix thead th{white-space:normal;overflow-wrap:anywhere;vertical-align:bottom;font-size:11px}
+table.bcn-table.attr-matrix td.bcn-mono{text-align:right;white-space:nowrap}
+
 table.bcn-table.attr-matrix td.attr-cell{text-align:right;padding:0}
 table.bcn-table.attr-matrix td.attr-cell button{width:100%;padding:7px 10px;border:0;background:none;font:inherit;color:inherit;text-align:right;cursor:pointer}
 table.bcn-table.attr-matrix td.attr-cell button:focus-visible{outline:2px solid var(--bcn-accent);outline-offset:-2px}

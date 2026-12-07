@@ -2,6 +2,18 @@
 
 ## Overview tab: the journey as a picture (2026-12-07, additive)
 
+**Table fitting (2026-12-07, Blake: "content tables need better fitting like the mockup had",
+"centering the title copy and limiting words there"):** the handoff grid shows the busiest
+`MATRIX_CAP` (10) channels and folds the rest into one row and one column called `Other
+channels` -- `foldMatrix()` in the map module, which loses no order: both totals and every cell
+still add up. The grid is `table-layout:fixed` with a declared `<colgroup>` (168px for the name,
+66px a number) and a table minimum that fits them, because with auto layout the name column was
+squeezed to 90px on a phone and every channel read "Or…". A row name truncates with an ellipsis
+inside its cell; as a bare `display:flex` cell with `white-space:nowrap` it sized its own column
+and printed over the first number. Column headers wrap rather than clip. Card titles are short,
+centred, and carry no explainer sentence; the one line kept is the count of orders with a full
+visit history, which is data about the workspace's own data.
+
 **Folded down the same day, on Blake's reading of it:** *"keep top, fold it in tho"*, *"remove:
 How long before the order each channel is seen"*, *"promote [which] channel hands off to higher
 up"*. So the flow is a `<details>` that opens SHUT at the top of the tab, the handoff matrix is

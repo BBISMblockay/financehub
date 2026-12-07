@@ -68,6 +68,10 @@ jobs:
           # whenever the set of channels changes -- which a different date range does.
           run colourbyposition v2/silo-attribution-journey-map.js 's|export const colorScale=()=>channelColor;|export const colorScale=channels=>{const i=new Map([...channels].sort().map((c,n)=>[c,n]));return c=>`hsl(${i.get(c)*37%360} 64% 46%)`;};|'
           # Without the cap, a workspace with many channels gets a picture taller than the screen.
+          # Twenty channels is a twenty-column grid nobody can read; folding the tail must lose
+          # no order, so the test checks the totals as well as the shape.
+          run matrixcap v2/silo-attribution-journey-map.js \
+            's|export function foldMatrix(rows,cols,cells,cap=MATRIX_CAP){|export function foldMatrix(rows,cols,cells,cap=MATRIX_CAP){return {rows,cols,cells};|'
           run uncappedheight v2/silo-attribution-journey-map-ui.js 's/let height=Math.min(maxHeight,Math.max(240,padTop+padBottom+rows\*rowHeight));/let height=Math.max(240,padTop+padBottom+rows*rowHeight);/'
           exit $fail
 
@@ -144,6 +148,10 @@ jobs:
             v2/tests/browser/silo-attribution-overview.test.js
           # Scaling the other way is the same fault: a max-width shrinks the 13px nodes and the
           # 12px labels on a phone, where the card is narrower than the layout's 560px floor.
+          # A row label that cannot shrink sizes its own column and prints over the first number.
+          run rownamespill v2/silo-attribution.css \
+            's|table.bcn-table.attr-matrix .attr-rowname>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}|table.bcn-table.attr-matrix .attr-rowname>span{white-space:nowrap}|' \
+            v2/tests/browser/silo-attribution-overview.test.js
           run shrunkflow v2/silo-attribution.css \
             's|^.attr-flowmap{display:block;overflow:visible|.attr-flowmap{display:block;max-width:100%;overflow:visible|' \
             v2/tests/browser/silo-attribution-overview.test.js
