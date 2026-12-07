@@ -110,6 +110,19 @@ await t('an affiliate\'s photo: removed is none, their own beats the one found, 
   assert.equal(C.affiliatePhotoUrl(null, null), null);
 });
 
+await t('a program only sends its own-approval switch when the form carries it', () => {
+  const base = { name: 'Creators', slug: 'creators', commission_kind: 'percent_of_net', commission_percent: '10', currency: 'USD' };
+  // A page loaded before 20261207200000 has no control, and must not send the
+  // column at all -- sending false would turn a brand's switch off behind them.
+  assert.ok(!('auto_approve_applications' in C.validateProgram(base).row),
+    'no control on the page means no column in the write');
+  assert.equal(C.validateProgram({ ...base, auto_approve_applications: 'yes' }).row.auto_approve_applications, true);
+  for (const off of ['no', '', false, 'off']) {
+    assert.equal(C.validateProgram({ ...base, auto_approve_applications: off }).row.auto_approve_applications, false,
+      `${JSON.stringify(off)} is off`);
+  }
+});
+
 await t('outreach message: SILO\'s own is stored blank, a custom one must keep {signup_link}', () => {
   const base = { name: 'Creators', slug: 'creators', commission_kind: 'percent_of_net', commission_percent: '10', currency: 'USD' };
   const same = C.validateProgram({ ...base, outreach_subject: C.DEFAULT_OUTREACH.subject, outreach_body: C.DEFAULT_OUTREACH.body.replace(/\n/g, '\r\n') });

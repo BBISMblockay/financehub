@@ -1280,7 +1280,7 @@ const btn = (label, act, data = {}, kind = 'surface', opts = {}) => {
   // `title` is for a button whose label is a glyph: the sentence a screen
   // reader and a hover both get.
   const extra = `${opts.cls ? ` ${opts.cls}` : ''}`;
-  return `<button class="bcn-btn${mod}${extra}" data-act="${act}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}${opts.confirm ? ' data-confirm="1"' : ''}${opts.disabled ? ' disabled' : ''}${opts.title ? ` title="${esc(opts.title)}" aria-label="${esc(opts.title)}"` : ''}>${esc(label)}</button>`;
+  return `<button class="bcn-btn${mod}${extra}" data-act="${act}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}${opts.confirm ? ' data-confirm="1"' : ''}${opts.confirmText ? ` data-confirmtext="${esc(opts.confirmText)}"` : ''}${opts.disabled ? ' disabled' : ''}${opts.title ? ` title="${esc(opts.title)}" aria-label="${esc(opts.title)}"` : ''}>${esc(label)}</button>`;
 };
 const field = (label, inner) => `<div class="bcn-field-group"><label class="bcn-label">${esc(label)}</label>${inner}</div>`;
 // The same, with the sentence that used to sit under the field on hover
@@ -2665,13 +2665,25 @@ const storesCard = (p, dis) => {
     hidden.length ? `<div class="af-chips-off">${hidden.map(chip).join('')}</div>` : ''}`), '', '', shopifyMark('af-head-mark'));
 };
 const hasOutreachMessage = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'outreach_body'));
+// A program that approves its own applications exists once 20261207200000 is
+// applied; until then there is no row for it rather than a dead switch.
+const hasAutoApprove = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'auto_approve_applications'));
+// What a link sets in motion, in the one vocabulary the whole page uses:
+// 'auto' is SILO's own step, 'you' waits on a person, plain is the other side.
+// Chips, not a paragraph (Blake 2026-12-07: the UI says what does what).
+const chain = (steps) => `<div class="af-chain">${steps.filter(Boolean)
+  .map(([kind, text]) => `<i class="${kind === 'auto' ? 'is-auto' : kind === 'you' ? 'is-you' : ''}">${esc(text)}</i>`)
+  .join('<s>\u2192</s>')}</div>`;
 // Setup is a settings page, not a form (Blake, 2026-11-13: "looks like 98
 // windows forms, need modernized"; "i don't want hiding"). Every setting is
 // in plain sight, in a card per subject, one row each: the name on the left,
 // the control on the right. Choices are chips and switches, not dropdowns.
 // An existing program saves as you go; a new one has one Create button.
 const applyLinkCtl = (p) => (p.intake_mode === 'open'
-  ? `<div class="af-row">${btn('Copy link', 'copy-text', { t: applyUrl(location.origin, CO, p.slug) }, 'primary')}<a class="bcn-btn" href="${esc(safeHref(applyUrl(location.origin, CO, p.slug)) || '#')}" target="_blank" rel="noopener">Open</a></div>`
+  ? `<div class="af-row">${btn('Copy link', 'copy-text', { t: applyUrl(location.origin, CO, p.slug) }, 'primary')}<a class="bcn-btn" href="${esc(safeHref(applyUrl(location.origin, CO, p.slug)) || '#')}" target="_blank" rel="noopener">Open</a></div>${
+    chain([['', 'Anyone with the link'],
+      p.auto_approve_applications ? ['auto', 'Approved for you'] : ['you', 'You approve'],
+      ['auto', 'Invite emailed'], ['you', 'They sign']])}`
   : '<div class="af-row" id="applyClosed"><span class="af-muted">Choose Open applications above to get a link people can apply with.</span></div>');
 // A quiet heading inside a settings card: the rows under it are set once and
 // rarely revisited. It hides nothing (Blake 2026-11-13: "i don't want hiding").
@@ -2704,6 +2716,16 @@ function renderProgram(isNew = S.creating) {
     // Always shown (Blake 2026-11-19: "apply link ... is not in setup"): with
     // Invite only it says how to open it instead of disappearing.
     !isNew && p.id ? setRow('Application link', applyLinkCtl(p), 'rowApply') : '',
+    // The one switch in the whole joining flow (Blake 2026-12-07: "without
+    // adding a bunch of user needed steps"). Only on a program taking
+    // applications -- on an invite-only one there is nothing to approve.
+    // Hidden rather than absent while the program is invite only, so turning
+    // Joining on reveals it without a redraw under the person's cursor --
+    // the same way the application link follows Joining.
+    !isNew && p.id && hasAutoApprove()
+      ? `<div${(p.intake_mode ?? 'invite_only') === 'open' ? '' : ' hidden'} id="rowAutoApproveWrap">${
+        setRow('Approve applications', seg('pAutoApprove', [['no', 'I decide'], ['yes', 'Automatically']], p.auto_approve_applications ? 'yes' : 'no', dis))}</div>`
+      : '',
     setRow('Link name', setInput('pSlug', `${dis} value="${esc(p.slug || '')}" placeholder="creator-program"`)),
     setRow('Owner', `<select class="bcn-field af-set-input" id="pOwner" ${dis}><option value="">—</option>${S.profiles.map((u) => `<option value="${u.id}"${u.id === p.owner_user_id ? ' selected' : ''}>${esc(u.name || u.email)}</option>`).join('')}</select>`),
   ].join(''));
@@ -2730,6 +2752,19 @@ function renderProgram(isNew = S.creating) {
     `<div class="af-seed-dep">${setRow('Product % off', `<div class="af-set-unit">${setInput('pSeedPct', `${dis} type="number" step="1" min="1" max="100" value="${esc(p.seed_discount_percent ?? 50)}"`)}<span>%</span></div>`)}</div>`,
     `<div class="af-seed-dep">${setRow('Paid back after', `<div class="af-set-unit">${setInput('pSeedMult', `${dis} type="number" step="0.5" min="1" max="20" value="${esc(p.seed_multiple ?? 3)}"`)}<span>× what they paid in sales</span></div>`)}</div>`,
   ].join('')) : '';
+  // What a joining sets off, as state rather than switches: every row here
+  // already happens, and the program's own settings decide the detail (Blake
+  // 2026-12-07: more automatic, not more to set). A value, never a sentence.
+  const joins = isNew ? '' : card('When someone joins', [
+    setRow('Their discount code', `<span class="af-muted">${p.default_discount_percent ? `${Number(p.default_discount_percent)}% off, made in ${esc(shopLabel())}` : `Made in ${esc(shopLabel())}`}</span>`),
+    setRow('Welcome email', '<span class="af-muted">Their portal link</span>'),
+    setRow('Code and links', '<span class="af-muted">Emailed the moment the code is live</span>'),
+    p.seeding_enabled && Number(p.seed_discount_percent) > 0
+      ? setRow('Products to post with', `<span class="af-muted">Offered at ${Number(p.seed_discount_percent)}% off</span>`) : '',
+    (p.payout_method ?? 'manual') === 'paypal_payouts'
+      ? setRow('Payout details', '<span class="af-muted">Asked for once, 3 days later, if missing</span>') : '',
+    setRow('Program owner', '<span class="af-muted">Gets a bell</span>'),
+  ].join(''));
   const recruit = card('Who you recruit', [
     setRow('Niche', setInput('pNiche', `${dis} value="${esc(p.niche || '')}" placeholder="youth baseball training"`)),
     setRow('Audience', setInput('pAudience', `${dis} value="${esc(p.audience_notes || '')}" placeholder="Who the ideal creator speaks to"`)),
@@ -2772,7 +2807,7 @@ function renderProgram(isNew = S.creating) {
   const saved = !isNew && MANAGE ? '<span class="af-set-saved" id="setSaved" aria-live="polite"></span>' : '';
   $('programBody').innerHTML = `<div class="af-settings">${saved}
     <div class="af-settings-col">${program}${storesCard(p, dis)}${pay}${seeding}${codes}${create}</div>
-    <div class="af-settings-col">${recruit}${auto}${message}${terms}${access}</div></div>`;
+    <div class="af-settings-col">${joins}${recruit}${auto}${message}${terms}${access}</div></div>`;
   syncCommissionFields();
 }
 
@@ -2851,6 +2886,10 @@ async function autosaveProgram({ id, row }) {
     // The application link follows Joining and the link name at once.
     const ctl = fresh && S.programId === id ? document.querySelector('#rowApply .af-set-ctl') : null;
     if (ctl) ctl.innerHTML = applyLinkCtl({ ...fresh, ...row });
+    // ...and so does the one switch that only means anything on a program
+    // taking applications.
+    const aa = fresh && S.programId === id ? $('rowAutoApproveWrap') : null;
+    if (aa) aa.hidden = (({ ...fresh, ...row }).intake_mode ?? 'invite_only') !== 'open';
     if (el()) el().textContent = 'Saved';
   } catch (e) {
     if (el()) el().textContent = '';
@@ -2902,6 +2941,7 @@ function readProgramForm() {
     ...($('pPayMethod') ? { payout_method: val('pPayMethod') } : {}),
     ...($('pLinkCredit') ? { credit_link_visits: val('pLinkCredit'), link_credit_window_days: val('pLinkWindow'), link_credit_tie: val('pLinkTie') } : {}),
     ...(hasAutoCode() ? { default_discount_percent: val('pAutoPct') } : {}),
+    ...($('pAutoApprove') ? { auto_approve_applications: val('pAutoApprove') } : {}),
     ...($('programBody')?.querySelector('.pStore') ? { shop_domains: [...document.querySelectorAll('.pStore')].map((x) => ({ d: x.dataset.store, on: x.classList.contains('is-on') })) } : {}),
     ...($('pBonus') ? { content_bonus: val('pBonus') } : {}),
     payout_minimum: val('pMin'), discovery_max_cost_usd: S.creating ? '' : (prog()?.discovery_max_cost_usd ?? ''), terms_markdown: $('pTerms').value,
@@ -3255,7 +3295,21 @@ function renderOutreach() {
   // reads as noise, and every draft starts from one template, so the whole
   // body on every row is the same text over and over (Blake 2026-11-20).
   const named = (x) => d.prospectById[x.prospect_id]?.display_name || x.recipient_email || x.recipient_handle || '—';
-  const who = (x) => `${esc(named(x))}<div class="af-sub">${esc([x.recipient_email || x.recipient_handle, x.channel].filter(Boolean).join(' · ') || '—')}</div>`;
+  // Which link this message carries, said on the row -- the question Blake
+  // asked on 2026-12-07 ("how come when copied from outreach its the generic
+  // outreach program link"). A DM row exists only when SILO has no email, and
+  // a personal link cannot be minted without one, so the program's public
+  // page is what its {signup_link} becomes; an email row gets a personal
+  // 14-day link when it is sent or exported.
+  const linkChain = (x) => {
+    if (!isDm(x)) {
+      return chain([['auto', 'Personal invite link'], ['you', 'They sign'], ['auto', 'Code and portal']]);
+    }
+    return p?.intake_mode === 'open' && p?.slug
+      ? chain([['', 'Application link'], ['you', 'They apply'], p?.auto_approve_applications ? ['auto', 'Approved for you'] : ['you', 'You approve']])
+      : chain([['you', 'No link — ask for their email']]);
+  };
+  const who = (x) => `${esc(named(x))}<div class="af-sub">${esc([x.recipient_email || x.recipient_handle, x.channel].filter(Boolean).join(' · ') || '—')}</div>${linkChain(x)}`;
   const editing = S.editDraft ? d.drafts.find((x) => x.id === S.editDraft) : null;
   // "Via <app>": a batch an AI connection claimed (outreach:send) to send from
   // the approver's own mailbox. Null for a person's own CSV export, and that
@@ -3308,6 +3362,27 @@ function renderOutreach() {
     if (st.k === 'dm') {
       const { url, name } = dmInfo(x);
       return `<div class="af-rowacts">${btn('Copy & open', 'dm-send-open', { id: x.id }, 'primary', { title: `Copies the message, opens ${name}, and marks it sent` })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+    }
+    // An email you send yourself: copy it with the real personal link in it,
+    // the same one press the DM row has. Only while no link has been minted
+    // for this draft -- minting cancels the one before it, so a row whose
+    // link is already out there is never quietly replaced here (only its
+    // hash is stored, so the sent link cannot be copied again).
+    if (!isDm(x) && x.recipient_email && !x.token_id) {
+      return `<div class="af-rowacts">${btn('Copy & mark sent', 'draft-copy-send', { id: x.id }, 'primary', { title: 'Copies the message with their personal sign-up link in it, and marks it sent' })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+    }
+    // A link was minted for this row but the row is still unsent, so either
+    // the clipboard refused or the mark did. The raw link is gone (only its
+    // hash is kept), so without this the row would be stranded: no way to
+    // reach the message's own link again. A replacement is a deliberate press
+    // that says what it costs, and marking it sent stays the primary one, for
+    // the case where the copy worked and only the mark failed.
+    if (!isDm(x) && x.recipient_email) {
+      // Asked twice, because the link minted before this one may already be
+      // in somebody's inbox -- an exported row's link left in the CSV, or a
+      // copy whose only failure was the marking. The arming press says what
+      // it costs, where a hover title would not reach a touch screen.
+      return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Copy a new link', 'draft-copy-send', { id: x.id }, 'ghost', { confirm: true, confirmText: 'Click again: their old link stops working', title: 'Copies the message with a replacement sign-up link, and marks it sent. The link minted before this stops working, including one already sent from the CSV.' })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
     }
     return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
   };
@@ -6398,6 +6473,36 @@ const A = {
   // sent. It only claims what it did: if the clipboard refuses, the text is
   // shown instead and nothing is marked, and a tap that was a mistake is
   // undone from the row for a minute afterwards.
+  // The email twin of 'dm-send-open'. It mints this person's personal signup
+  // link, puts it where {signup_link} is, copies subject and body, and marks
+  // the row sent -- so the by-hand email route stops being the one that
+  // pastes a placeholder. Nothing is marked if the clipboard refuses.
+  'draft-copy-send': async ({ id }) => {
+    const x = S.d.drafts.find((r) => r.id === id);
+    if (!x) throw new Error('That message is no longer waiting.');
+    if (!x.recipient_email) throw new Error('No email address on this one.');
+    const again = !!x.token_id;
+    const out = await invoke('affiliate-invite', { action: 'signup_link', prospect_id: x.prospect_id });
+    // A message somebody edited may have lost {signup_link}; the link then
+    // goes at the end rather than nowhere, which is what the AI route
+    // (silo_api_claim_outreach) does with the same case.
+    const body = String(x.body || '').includes('{signup_link}')
+      ? fillTemplate(x.body, { signup_link: out.signup_url })
+      : `${String(x.body || '').trimEnd()}\n\n${out.signup_url}`;
+    const text = `${x.subject ? `${x.subject}\n\n` : ''}${body}`;
+    // Nothing is marked when the clipboard refuses, and the text is shown so
+    // the link in it can still be taken by hand. The row keeps a way back
+    // either way: it now carries a minted link, so it offers a replacement.
+    try { await navigator.clipboard.writeText(text); } catch {
+      await reload();
+      setStatus(`The clipboard refused. Copy this by hand, or press Copy a new link on the row:\n\n${text}`, 'info');
+      return null;
+    }
+    const n = await markSentByHand([id]);
+    const was = again ? ' The link minted before this one stopped working.' : '';
+    if (!n) return `Copied with their sign-up link.${was} It could not be marked sent; mark it from the row.`;
+    return `Copied with their sign-up link, and marked sent. It works until ${fmtTime(out.expires_at)}.${was} Undo is on the row.`;
+  },
   'dm-send-open': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);
     if (!x) throw new Error('That message is no longer waiting.');
@@ -7047,7 +7152,9 @@ document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-act]');
   if (!b || b.disabled) return;
   if (b.dataset.confirm && !b.dataset.armed) {
-    b.dataset.armed = '1'; const label = b.textContent; b.textContent = 'Click again to confirm';
+    // A press whose cost is not obvious says it on the arming press, rather
+    // than in a hover title a touch screen never shows.
+    b.dataset.armed = '1'; const label = b.textContent; b.textContent = b.dataset.confirmtext || 'Click again to confirm';
     setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 4000);
     return;
   }
