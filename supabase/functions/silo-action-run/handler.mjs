@@ -214,6 +214,9 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         return await draftAction({
           capability: String(body?.capability || '').trim(),
           targetRef: String(body?.target ?? body?.po ?? '').trim(),
+          // The word the person used for the record, where the message named
+          // no capability. Which words mean which record is declared data.
+          noun: String(body?.noun || '').trim().slice(0, 40),
           inputs: body?.inputs && typeof body.inputs === 'object' ? body.inputs : {},
           saveInputs: body?.save_inputs === true,
           note: String(body?.note || '').slice(0, 300) || null,
@@ -526,9 +529,9 @@ async function draftAction(options) {
   // older, hand-written half.
   // The two hand-written capabilities skip this read: they are the proven
   // paths and a round-trip on every send is a cost nobody asked for.
-  const declared = CODE_CAPABILITIES.has(options.capability || 'send_po_email')
+  const declared = CODE_CAPABILITIES.has(options.capability || (options.noun ? '' : 'send_po_email'))
     ? null
-    : await declaredCapability(options.caller, options.capability);
+    : await declaredCapability(options.caller, options.capability, options.noun);
   if (declared?.record_write) return draftRecordWrite({ ...options, declared });
   if (declared?.capability === 'call_connected_tool') return draftConnectedTool({ ...options, declared });
 
@@ -545,16 +548,34 @@ const CODE_CAPABILITIES = new Set(['send_po_email', 'create_tracker_issue', 'fil
 
 /** The capability row, read as the CALLER so a workspace that cannot see the
  *  contract gets nothing. Null where the name is not a capability at all. */
-async function declaredCapability(caller, name) {
+async function declaredCapability(caller, name, noun) {
   const key = String(name || '').trim();
-  if (!key) return null;
+  const called = String(noun || '').trim().toLowerCase();
+  if (!key && !called) return null;
+  const columns = 'capability,noun,target_table,record_write,needs_connection';
+  if (key) {
+    const { data } = await caller
+      .from('silo_action_capabilities')
+      .select(columns)
+      .eq('capability', key)
+      .eq('active', true)
+      .maybeSingle();
+    return data || null;
+  }
+  // BY THE WORD A PERSON USED. Which words mean which record is the
+  // capability row's to declare (`record_write.names`), so "mark PO 341 as
+  // sent" finds its capability without anything here knowing what a purchase
+  // order is -- and a noun nothing declares finds nothing, which is a
+  // fall-through to the ordinary answer rather than a guess.
   const { data } = await caller
     .from('silo_action_capabilities')
-    .select('capability,noun,target_table,record_write,needs_connection')
-    .eq('capability', key)
+    .select(columns)
     .eq('active', true)
-    .maybeSingle();
-  return data || null;
+    .contains('record_write', { names: [called] })
+    .limit(2);
+  const rows = data || [];
+  if (rows.length !== 1) return null;
+  return rows[0];
 }
 
 /** A change to one of SILO's OWN records: which table, which column and which
@@ -752,6 +773,14 @@ async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
   // property names. SILO invents nothing: a property the server publishes and
   // nobody answered is a question, not a guess.
   const supplied = {};
+  // Two ways an argument arrives, and neither is a guess: a whole object from
+  // the model's propose tool, and an answer a person typed on a card. Both are
+  // filtered against the server's own published properties below.
+  const offered = inputs?.arguments && typeof inputs.arguments === 'object' ? inputs.arguments : {};
+  for (const [key, value] of Object.entries(offered)) {
+    const text = typeof value === 'string' ? value.trim() : (value === null || value === undefined ? '' : String(value));
+    if (text) supplied[key] = text;
+  }
   for (const [key, value] of Object.entries(inputs || {})) {
     if (!key.startsWith('tool_default:')) continue;
     const text = String(value ?? '').trim();
@@ -1500,6 +1529,14 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
       description: tool.description,
       allowed: (visible.tool_allowlist || []).includes(tool.name),
       may_write: (visible.write_allowlist || []).includes(tool.name),
+      // WHAT THE SERVER SAYS about its own tool, passed through untouched. It
+      // is shown beside what this workspace chose and changes nothing on its
+      // own: a person with 74 tools ticked gets to SEE which of them the
+      // server calls reads, rather than being overwritten by a hint.
+      says: tool.annotations
+        ? (tool.annotations.read_only ? 'reads' : (tool.annotations.destructive ? 'changes something, cannot be undone' : 'changes something'))
+        : null,
+      says_read_only: tool.annotations ? tool.annotations.read_only === true : null,
     })),
     as_of: asOf,
   });

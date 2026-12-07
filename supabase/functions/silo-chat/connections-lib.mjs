@@ -13,7 +13,7 @@
 export const CONNECTION_TOOLS = [
   {
     name: 'call_connected_tool',
-    description: 'Read something from one of this workspace\'s connected systems, through the MCP server it connected. SILO makes the call itself with the workspace\'s own credential -- the connected system sees the customer, not SILO. Only tools listed as readable under "Connected systems" can be called; a tool listed as "changes something" is refused here and must go through propose_po_email_send instead. What comes back is stored in SILO with its source and the time it was true, so prefer asking again here over re-fetching the same thing twice in one answer. SILO\'s own data is the system of record: where the two disagree, say so rather than overwriting SILO\'s figure with a connected system\'s.',
+    description: 'Read something from one of this workspace\'s connected systems, through the MCP server it connected. SILO makes the call itself with the workspace\'s own credential -- the connected system sees the customer, not SILO. Only tools listed as readable under "Connected systems" can be called; a tool listed as "changes something" is refused here and must go through propose_connected_write (or propose_po_email_send for a purchase-order email) instead. What comes back is stored in SILO with its source and the time it was true, so prefer asking again here over re-fetching the same thing twice in one answer. SILO\'s own data is the system of record: where the two disagree, say so rather than overwriting SILO\'s figure with a connected system\'s.',
     input_schema: {
       type: 'object',
       properties: {
@@ -39,6 +39,25 @@ export const CONNECTION_TOOLS = [
       required: ['po', 'connection', 'tool', 'arguments'],
     },
   },
+  {
+    // ONE propose tool for every other write. Live on 2026-12-07 the model was
+    // asked to add something to a connected tracker, said a card was on its
+    // way, and no card existed -- because the only propose tool it had was the
+    // purchase-order one. A tool marked "changes something" is now proposable
+    // whatever it is, through this.
+    name: 'propose_connected_write',
+    description: 'Propose ONE call to a tool that CHANGES something in a connected system, on the connection and tool the person named. This does NOT do it: it writes a card the person approves in the chat, and SILO makes the call only then, with the workspace\'s own credential. Use it for any tool listed as "changes something" that is not a purchase-order email (that one has its own tool). Build `arguments` in the tool\'s own published schema, using ONLY values the person gave you or that are already in SILO: never invent a name, a title, an id or a body. Leave out an argument you do not have -- SILO asks the person for it and remembers the answer. There is nothing in SILO behind this card, so say plainly that nothing has happened yet and the card is waiting on them.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        connection: { type: 'string', description: 'The connection\'s label, exactly as it appears under "Connected systems".' },
+        tool: { type: 'string', description: 'The tool on that server, which must be one listed as changing something.' },
+        arguments: { type: 'object', description: 'Arguments in that tool\'s own schema, as listed. Only values the person gave or SILO holds.' },
+        note: { type: 'string', description: 'One short line for the person, if there is anything they should know before approving.' },
+      },
+      required: ['connection', 'tool'],
+    },
+  },
 ];
 
 // The prompt section. Only the allowlisted tools are described, because a
@@ -49,7 +68,7 @@ export function buildConnectionsSection(connections) {
   if (!usable.length) return '';
   const lines = ['## Connected systems',
     'Systems this workspace connected itself. SILO calls them with the workspace\'s own credential, as the customer.',
-    'A tool marked "changes something" is never called while answering: propose it, and a person approves it in the chat.',
+    'A tool marked "changes something" is never called while answering: propose it with propose_connected_write, and a person approves it in the chat. YOU CANNOT MAKE A CARD ANY OTHER WAY -- if you did not call a propose tool, there is no card, so never say one is coming.',
     'SILO\'s own reconciled data is the system of record. A connected system is a source with a time on it, never the authority.'];
   for (const connection of usable) {
     const writes = new Set(connection.write_allowlist || []);

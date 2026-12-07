@@ -666,5 +666,18 @@ export async function listTools({ fetchImpl, url, token, timeoutMs = 15000, requ
     name: String(tool?.name || '').slice(0, 120),
     description: String(tool?.description || '').slice(0, 1200),
     input_schema: tool?.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : null,
+    // WHAT THE SERVER SAYS ITS OWN TOOL DOES. Kept because an admin ticking 74
+    // tools by hand has no way to tell a read from a write, and the server
+    // already published it. It is a HINT and nothing here treats it as a
+    // permission: the allowlist a person set is still the only gate, and
+    // these are shown beside the ticks so a person can see what they chose.
+    annotations: tool?.annotations && typeof tool.annotations === 'object'
+      ? {
+        read_only: tool.annotations.readOnlyHint === true,
+        destructive: tool.annotations.destructiveHint === true,
+        idempotent: tool.annotations.idempotentHint === true,
+        title: typeof tool.annotations.title === 'string' ? tool.annotations.title.slice(0, 120) : null,
+      }
+      : null,
   })).filter(tool => tool.name);
 }

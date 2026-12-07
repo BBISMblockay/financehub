@@ -13579,3 +13579,70 @@ select
       then 'CRITICAL: a workspace can no longer be taken out of the keep-alive in data'
     else 'ok'
   end as silo_chat_prompt_warm;
+
+-- ---------------------------------------------------------------------------
+-- Ask SILO: a card that changes one of SILO's OWN records, and a card for any
+-- tool a workspace switched on (20261207060000). Its own block, not appended
+-- to the capability contract's, so the drift log names the right migration.
+-- ---------------------------------------------------------------------------
+select
+  'ask silo actions: cards for records and tools' as check_name,
+  case
+    when to_regclass('public.silo_action_capabilities') is null
+      then 'skip — Ask SILO actions not present'
+    when not exists (select 1 from information_schema.columns
+                      where table_schema = 'public'
+                        and table_name = 'silo_action_capabilities'
+                        and column_name = 'record_write')
+      then 'MISSING — run 20261207060000_silo_action_record_writes.sql'
+    when to_regprocedure('public.silo_action_record_write_options(text)') is null
+      then 'MISSING — run 20261207060000 (silo_action_record_write_options)'
+    when to_regprocedure('public.silo_action_apply_record_write(uuid, text)') is null
+      then 'MISSING — run 20261207060000 (silo_action_apply_record_write)'
+    when to_regprocedure('public.silo_action_settle_record_write(uuid, text, boolean)') is null
+      then 'MISSING — run 20261207060000 (silo_action_settle_record_write)'
+    -- The write runs as the CALLER on purpose: RLS is the boundary, and a
+    -- definer here would let a card change a row its approver may not.
+    when (select prosecdef from pg_proc
+           where oid = to_regprocedure('public.silo_action_apply_record_write(uuid, text)'))
+      then 'CRITICAL: silo_action_apply_record_write is SECURITY DEFINER, so a card could change a record its approver has no permission to change'
+    -- An RLS-refused UPDATE changes zero rows and raises nothing, so the row
+    -- count is the only honest proof. A function that stopped reporting it
+    -- would settle every refused write as done.
+    when position('row_count' in lower(coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_apply_record_write(uuid, text)')), ''))) = 0
+      then 'CRITICAL: silo_action_apply_record_write no longer reads the row count, so a write RLS refused would settle as done'
+    when position('value_not_offered' in coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_apply_record_write(uuid, text)')), '')) = 0
+      then 'CRITICAL: silo_action_apply_record_write no longer checks the value against the options this workspace is offered'
+    when position('payment_request_edit' in coalesce(
+           (select pg_get_constraintdef(oid) from pg_constraint
+             where conname = 'silo_action_capabilities_authority_check'
+               and conrelid = to_regclass('public.silo_action_capabilities')), '')) = 0
+      then 'BROKEN — the authority CHECK does not allow payment_request_edit, so that capability row cannot exist'
+    when position('current_user_can_manage_payment_requests' in coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_may_edit_payment_request(uuid, uuid, uuid)')), '')) = 0
+         and to_regprocedure('public.silo_action_may_edit_payment_request(uuid, uuid, uuid)') is null
+      then 'MISSING — run 20261207060000 (silo_action_may_edit_payment_request)'
+    -- Approving money is deliberately NOT one of the states a card may set.
+    -- That is checked by reading the ROW, which this file cannot do: a plain
+    -- reference to the table resolves when the statement is PLANNED, so a
+    -- branch that never runs would still abort the whole file on a database
+    -- where this migration has merged but not yet applied. The same reason the
+    -- capability contract's own block checks authorities through the
+    -- constraint. `ask-silo-actions-database.test.mjs` asserts it instead.
+    -- A card for a tool has no SILO target, so the one-open-per-target index
+    -- cannot see it: without this one, the same ask twice is two records in
+    -- somebody else's system.
+    when not exists (select 1 from pg_class
+                      where relname = 'silo_action_requests_one_open_per_tool'
+                        and relkind = 'i')
+      then 'BROKEN — nothing stops two open cards for the same tool and arguments — run 20261207060000'
+    when has_function_privilege('anon', 'public.silo_action_apply_record_write(uuid, text)', 'execute')
+      then 'CRITICAL: anon can call silo_action_apply_record_write'
+    when has_function_privilege('anon', 'public.silo_action_record_write_options(text)', 'execute')
+      then 'CRITICAL: anon can call silo_action_record_write_options'
+    when not has_function_privilege('authenticated', 'public.silo_action_apply_record_write(uuid, text)', 'execute')
+      then 'BROKEN — an approved card cannot be carried out'
+    else 'ok'
+  end as silo_action_record_writes;

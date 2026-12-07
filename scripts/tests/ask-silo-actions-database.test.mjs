@@ -1511,4 +1511,81 @@ await test('O: the browser may not declare what a card can change', async () => 
     'what may change is written by migration only');
 });
 
+// The same two things the contract's check proves, for the NEW block: that it
+// answers ok on the applied schema, and that it SKIPS rather than aborts on a
+// database where this migration has merged but not yet applied.
+await test('O: the verify_v2_schema check for the new cards answers ok, and skips where absent', async () => {
+  const verify = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const marker = "'ask silo actions: cards for records and tools' as check_name,";
+  assert.ok(verify.includes(marker), 'the check is in verify_v2_schema.sql');
+  const from = verify.slice(verify.lastIndexOf('select\n  ' + marker));
+  const end = '\n  end as silo_action_record_writes;';
+  const sqlBlock = from.slice(0, from.indexOf(end) + end.length);
+  assert.ok(!/::regclass|::regprocedure/.test(sqlBlock),
+    'no plan-time regclass literal: it would abort the whole file on a database without these objects');
+
+  await asSuper();
+  const here = await one(sqlBlock);
+  assert.equal(here.silo_action_record_writes, 'ok',
+    `the applied schema should pass its own check, got: ${here.silo_action_record_writes}`);
+
+  const bare = new PGlite();
+  await bare.exec(`create schema if not exists public;
+    create or replace function public.active_company_id() returns uuid language sql stable as $$ select null::uuid $$;`);
+  const away = await bare.query(sqlBlock);
+  assert.equal(away.rows[0].silo_action_record_writes, 'skip — Ask SILO actions not present');
+  // Merged, not applied: the capability table exists without the column.
+  await bare.exec('create table public.silo_action_capabilities (capability text primary key)');
+  const owed = await bare.query(sqlBlock);
+  assert.match(owed.rows[0].silo_action_record_writes, /^MISSING — run 20261207060000/);
+  await bare.close();
+});
+
+// Blake's decision, 2026-12-07: approving money stays on the page that owns
+// it. verify_v2_schema.sql cannot check this -- reading a row would abort the
+// whole file on a database between a merge and its apply -- so it is checked
+// here, where the rows really exist.
+await test('O: no card can approve money', async () => {
+  await asSuper();
+  const { rows } = await db.query(
+    `select capability, record_write::text as declared
+       from public.silo_action_capabilities
+      where record_write is not null`);
+  for (const row of rows) {
+    assert.ok(!/approve/i.test(row.declared),
+      `${row.capability} offers an approval as a card: ${row.declared}`);
+  }
+});
+
+await test('O: the word a person uses reaches exactly one capability', async () => {
+  await as(UA, A);
+  // What chat does: the noun a person typed, matched against what the rows
+  // declare. One row or nothing -- two would make "mark PO 341 as sent"
+  // ambiguous and the route would silently fall through to the model.
+  for (const noun of ['po', 'purchase order', 'task', 'payment request', 'invoice']) {
+    const { rows } = await db.query(
+      `select capability from public.silo_action_capabilities
+        where active and record_write @> jsonb_build_object('names', jsonb_build_array($1::text))`,
+      [noun]);
+    assert.equal(rows.length, 1, `"${noun}" names exactly one capability, not ${rows.length}`);
+  }
+  // And a word nobody declared reaches nothing, rather than the first row.
+  const { rows: none } = await db.query(
+    `select capability from public.silo_action_capabilities
+      where active and record_write @> jsonb_build_object('names', jsonb_build_array('widget'::text))`);
+  assert.equal(none.length, 0, 'an undeclared word names nothing');
+});
+
+await test('O: no two capabilities claim the same word', async () => {
+  await as(UA, A);
+  const { rows } = await db.query(
+    `select n #>> '{}' as word, count(*) as rows
+       from public.silo_action_capabilities c,
+            lateral jsonb_array_elements(coalesce(c.record_write->'names', '[]'::jsonb)) n
+      where c.active
+      group by 1 having count(*) > 1`);
+  assert.equal(rows.length, 0,
+    `two capabilities claim the same word: ${rows.map(row => row.word).join(', ')}`);
+});
+
 await db.close();

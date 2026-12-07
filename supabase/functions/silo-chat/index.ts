@@ -572,6 +572,9 @@ const WRITE_TOOLS = new Set([
   // Writes a row a PERSON then approves. It sends nothing itself -- but it is
   // a write, and it must not land in a company the chat has since left.
   'propose_po_email_send',
+  // Writes a card for any other tool an admin allowed to change something.
+  // Same reason it is here: it sends nothing itself, but it writes a row.
+  'propose_connected_write',
   'create_product_concept',
   'update_product_concept',
   'approve_product_concept',
@@ -1166,6 +1169,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // person should read in context. Falling through is never worse than
     // today, because today is what it falls through to.
     const actionIntent = activeWorkflow ? null : matchActionIntent(question);
+    const actionInputs = actionIntent && (actionIntent.connection || actionIntent.inputs)
+      ? {
+        ...(actionIntent.connection ? { connection: actionIntent.connection } : {}),
+        ...(actionIntent.inputs || {}),
+      }
+      : null;
     if (actionIntent) {
       try {
         const { data: actionsOn } = await callerClient.rpc('silo_actions_enabled', {});
@@ -1181,10 +1190,17 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               mode: 'draft',
               capability: actionIntent.capability,
               target: actionIntent.target,
-              // Which connected system, where the message named one. The
-              // runner refuses a label no connection answers to, and this
-              // route then falls through to the ordinary answer.
-              ...(actionIntent.connection ? { inputs: { connection: actionIntent.connection } } : {}),
+              // The word the person used for the record, where they named no
+              // capability: which words mean which record is declared on the
+              // capability rows, so this route carries the word and resolves
+              // nothing itself.
+              ...(actionIntent.noun ? { noun: actionIntent.noun } : {}),
+              // What the message itself said: which connected system, and
+              // what to set the record to. The runner refuses a label no
+              // connection answers to and a value this workspace is not
+              // offered, and this route then falls through to the ordinary
+              // answer.
+              ...(actionInputs ? { inputs: actionInputs } : {}),
             }),
           });
           const out = await routed.json().catch(() => ({}));
@@ -1192,7 +1208,14 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             // One sentence per capability, and it says what has NOT happened
             // first: a card is a proposal, and the commonest misreading of
             // one is that SILO already acted.
-            const answer = out.action.capability === 'create_tracker_issue'
+            const answer = out.action.kind === 'record_write'
+              // A change to one of SILO's OWN records. It says what it is
+              // now, because that is what tells a person the card is right.
+              ? `Nothing has changed yet. ${out.action.what || 'That record'} is waiting on the card below:`
+                + ` it would go${out.action.was ? ` from ${out.action.was}` : ''} to ${out.action.value_label || out.action.value}.`
+              : out.action.kind === 'tool_call'
+              ? `Nothing has happened yet. ${out.action.what} on ${out.action.via} is waiting on the card below, with exactly the arguments shown.`
+              : out.action.capability === 'create_tracker_issue'
               ? `Nothing has been created yet. ${out.action.what || 'That task'} is waiting on the card below: it would be created in ${out.action.via}, carrying the reference ${out.action.marker} so SILO can find it again.`
               : `Nothing has been sent yet. ${out.action.po_name || 'That purchase order'} is waiting on the card below: it goes out from ${out.action.via}, to ${out.action.to}${(out.action.cc || []).length ? ` copying ${(out.action.cc || []).join(', ')}` : ''}, with the purchase order attached.`;
             return reply({
@@ -2446,6 +2469,54 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             } catch (err) {
               resultContent = `Error: could not propose that send -- ${String((err as Error)?.message || err)}. Nothing was proposed.`;
             }
+          }
+        } else if (use.name === 'propose_connected_write') {
+          // A card for any other write. Everything is checked by the runner --
+          // the write allowlist, the server's own published schema, which
+          // connection this person may use, and the one-open-card-per-ask
+          // index -- so this branch carries the ask there rather than
+          // building a card of its own beside it.
+          const label = String(use.input?.connection || '').trim();
+          const toolName = String(use.input?.tool || '').trim();
+          const args = use.input?.arguments && typeof use.input.arguments === 'object'
+            ? use.input.arguments as Record<string, unknown>
+            : {};
+          try {
+            const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${jwt}`,
+                apikey: SUPABASE_ANON_KEY,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                mode: 'draft',
+                capability: 'call_connected_tool',
+                inputs: { connection: label, tool: toolName, arguments: args },
+                note: String(use.input?.note || '').slice(0, 300) || null,
+              }),
+            });
+            const out = await routed.json().catch(() => ({}));
+            if (routed.ok && out?.ok && out?.action) {
+              proposedActions.push(out.action);
+              resultContent = JSON.stringify({
+                proposed: true,
+                action_id: out.action.id,
+                next_step: `Nothing has happened. ${toolName} on ${out.action.via} is waiting on the card above, with exactly the arguments shown, and SILO makes the call only when the person approves it. Tell them that in one line.`,
+              });
+            } else if (routed.ok && out?.ok && Array.isArray(out?.needs_input) && out.needs_input.length) {
+              // The server insists on something nobody has said. That is a
+              // question for the person, not a value to invent.
+              resultContent = JSON.stringify({
+                proposed: false,
+                ask_the_person: out.needs_input.map((input: { question?: string }) => String(input.question || '')).filter(Boolean),
+                next_step: 'No card was made. Ask them that, in one line, and nothing else.',
+              });
+            } else {
+              resultContent = `Error: ${String(out?.error || 'that could not be proposed')}. NO CARD EXISTS. Say what is in the way; never say a card is coming.`;
+            }
+          } catch (err) {
+            resultContent = `Error: could not propose that -- ${String((err as Error)?.message || err)}. NO CARD EXISTS.`;
           }
         } else if (use.name === 'view_ad_creative_image') {
           const adId = String(use.input?.ad_id || '').trim();

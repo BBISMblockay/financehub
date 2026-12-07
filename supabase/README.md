@@ -6076,3 +6076,44 @@ real PostgreSQL (PGlite), twice, with seven mutations pinned in CI; the
 byte-identity between the two paths' prefixes is asserted in
 `supabase/functions/silo-chat/handler.test.mjs`, where the real answer path runs.
 
+
+## 20261207060000 — a card for SILO's own records, and for any tool a workspace switched on
+
+A card used to need a hand-written capability, which is why only two existed. A
+card is now **connection + tool + arguments, with the SILO record OPTIONAL**:
+
+- `silo_action_capabilities.record_write` declares what a card changes on
+  SILO's own record — the question, the column, the words a person calls that
+  record by (`names`), how they name one (`find_by`), and either a fixed list
+  of values or a table of the company's own (`options_from`, filtered by the
+  boolean columns the row names). `set_po_status`, `set_task_stage` and
+  `set_payment_request_state` are three ROWS. Nothing in the chat or the runner
+  knows what a purchase order is, and the next one is another row.
+- `silo_action_record_write_options(capability)` answers what THIS workspace
+  may set, from its own data. For a purchase order that is `po_status_options`
+  with `ai_settable` and `is_active` true and `needs_receipt` false, so
+  approve, close and cancel stay a person's. **Approving money is not a card**
+  (Blake's decision, 2026-12-07); `ask-silo-actions-database.test.mjs` fails if
+  any declared card ever offers an approval.
+- `silo_action_apply_record_write(action_id, value)` carries out an APPROVED
+  card. SECURITY INVOKER, so RLS decides, and it reports the **row count**: an
+  RLS-refused UPDATE changes zero rows and raises nothing, so a write SILO is
+  not allowed to make settles `failed` through
+  `silo_action_settle_record_write()` rather than reading as done. It refuses
+  by name a value nobody offered, a table that is not the capability's, a
+  column the catalog does not have, a protected identity/tenant/audit column,
+  and a target table with no `company_entity_id`.
+- `call_connected_tool` is the capability for a card with NOTHING in SILO
+  behind it. Its authority is `connection_write`, checked by
+  `silo_action_may_call_connection_tool()`: the connection is this workspace's,
+  enabled, and either shared or this person's own.
+- `silo_action_requests_one_open_per_tool` is why that card cannot be raised
+  twice. The existing one-open-per-target index is `where target_id is not
+  null`, so a card with no SILO record has no uniqueness at all; this one keys
+  on the company, capability, connection, tool and a digest of the arguments.
+
+Applied with `apply_all_post_merge.sql`; checked by the
+`ask silo actions: cards for records and tools` block in `verify_v2_schema.sql`,
+which reads constraints and function definitions rather than rows, because a
+plain table reference resolves at PLAN time and would abort the whole file on a
+database between a merge and its apply.

@@ -44,7 +44,7 @@ alter table public.silo_action_capabilities
   add column if not exists record_write jsonb;
 
 comment on column public.silo_action_capabilities.record_write is
-  'What this capability changes on SILO''s OWN record, as data: { ask, column, options:[{value,label}] } or { ask, column, options_from:{table,value_column,...} } where the values are company data. No table -- the row is always the capability''s own target_table and the request''s target_id, so this grants no reach the capability did not have. Null means this capability changes nothing in SILO. 20261207060000.';
+  'What this capability changes on SILO''s OWN record, as data: { ask, column, names:[what a person calls it], find_by, options:[{value,label}] } or { ask, column, options_from:{table,value_column,...} } where the values are company data. No table -- the row is always the capability''s own target_table and the request''s target_id, so this grants no reach the capability did not have. Null means this capability changes nothing in SILO. 20261207060000.';
 
 alter table public.silo_action_capabilities
   drop constraint if exists silo_action_capabilities_record_write_shape;
@@ -62,6 +62,16 @@ alter table public.silo_action_capabilities
       and coalesce(record_write->>'column', '') ~ '^[a-z_][a-z0-9_]{0,62}$'
       and (record_write->'find_by' is null
            or coalesce(record_write->>'find_by', '') ~ '^[a-z_][a-z0-9_]{0,62}$')
+      -- The words a PERSON calls this record by, so chat can resolve "mark PO
+      -- 341 as sent" against the rows rather than against a list in code. Only
+      -- the shape is checked here: a check constraint may hold no subquery, so
+      -- per-element validation would need one. Nothing is lost -- a name is
+      -- only ever COMPARED with a typed word (jsonb containment), never a
+      -- column, a table or anything that reaches SQL, which is why `column`
+      -- and `find_by` above are patterned and these are not.
+      and (record_write->'names' is null
+           or (jsonb_typeof(record_write->'names') = 'array'
+               and jsonb_array_length(record_write->'names') between 1 and 6))
       -- Exactly one source of values. Both would be two answers to one
       -- question, and neither offers nothing to choose.
       and (
@@ -426,6 +436,8 @@ values
    jsonb_build_object(
      'ask', 'Move it to',
      'column', 'status',
+     -- What a PERSON calls one, so "mark PO 341 as sent" reaches this row.
+     'names', jsonb_build_array('po', 'purchase order', 'purchase-order'),
      -- How a person NAMES one in a sentence. The runner looks the record up by
      -- this column, so "mark Incotexco-480 as sent" finds the row without the
      -- runner knowing what a purchase order is called.
@@ -443,6 +455,7 @@ values
    jsonb_build_object(
      'ask', 'Move it to',
      'column', 'status',
+     'names', jsonb_build_array('task'),
      'find_by', 'task_title',
      -- The spellings BOTH task surfaces read: v2/tasks.html normalises the
      -- underscore away on read and v2/launch-calendar.html writes it.
@@ -456,6 +469,9 @@ values
    jsonb_build_object(
      'ask', 'Move it to',
      'column', 'status',
+     'names', jsonb_build_array('payment request', 'bill', 'invoice'),
+     -- A person says the invoice number, not a uuid.
+     'find_by', 'invoice_number',
      -- Approving money is NOT here, by decision (Blake, 2026-12-07): it stays
      -- on the page that owns it. These are the states a person moves a request
      -- through on the way to somebody deciding.
