@@ -27,6 +27,9 @@
  *   AFFILIATE_UI_MUTATION=membergate  a member is shown the manager buttons
  *   AFFILIATE_UI_MUTATION=linkuisave  the pay-on-links setting never leaves the form
  *   AFFILIATE_UI_MUTATION=linkuishown the pay-on-links rows show before the columns exist
+ *   AFFILIATE_UI_MUTATION=strandedrow a draft whose link was minted but never copied is left with only Mark sent
+ *   AFFILIATE_UI_MUTATION=copyfailsent a refused clipboard marks the draft sent anyway
+ *   AFFILIATE_UI_MUTATION=relinkonepress a replacement link is minted on the first press, with no confirmation
  *   AFFILIATE_UI_MUTATION=exportlocal the payout file is built from the page's
  *                                     rows instead of what the database claimed
  *   AFFILIATE_UI_MUTATION=exportctx   the export reads the program after the claim,
@@ -440,6 +443,15 @@ const MUTATIONS = {
   // And it must stay hidden until the program rows carry the column, or a
   // workspace whose database is behind saves a column that is not there.
   linkuishown: ['/affiliates/studio.js', "const hasLinkCredit = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'credit_link_visits'));", 'const hasLinkCredit = () => true;'],
+  // A link is minted before the copy is attempted and only its hash is
+  // stored, so a row left unsent with a token must offer a replacement: with
+  // only "Mark sent" it would claim a send of a link nobody can reach.
+  strandedrow: ['/affiliates/studio.js', '    if (!isDm(x) && x.recipient_email) {', '    if (false) {'],
+  // And a replacement must be asked for twice: the link it cancels may
+  // already be in somebody's inbox, above all on an exported row.
+  relinkonepress: ['/affiliates/studio.js', "{ confirm: true, confirmText: 'Click again: their old link stops working', title: 'Copies the message with a replacement sign-up link", "{ title: 'Copies the message with a replacement sign-up link"],
+  // And a refused clipboard must mark nothing: the person has no message.
+  copyfailsent: ['/affiliates/studio.js', '      setStatus(`The clipboard refused. Copy this by hand, or press Copy a new link on the row:\\n\\n${text}`, \'info\');\n      return null;', "      setStatus('The clipboard refused.', 'info');"],
   moneyview: ['/affiliates/studio.js', "  const view = Object.prototype.hasOwnProperty.call(VIEWS, S.moneyView) ? S.moneyView : 'all';", "  const view = 'owed';"],
   explaindlg: ['/affiliates/studio.js', "  'order-explain': async ({ q }) => { S.orderLookup = true;", "  'order-explain': async ({ q }) => { S.orderLookup = false;"],
   editnomove: ['/affiliates/studio.js', "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()) {", '    if (false) {'],
@@ -3408,6 +3420,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     const dmBody = await text(ct, '#outreachBody');
     R.has(dmBody, 'Message them on', 'a creator with no email says where to message them, on the one list');
     R.has(dmBody, 'Join: http', 'with open applications the DM carries the application link');
+    // ...and the row says WHICH link it carries, which is the question a
+    // generic link in a copied message raises (Blake 2026-12-07).
+    R.has(dmBody, 'Application link', 'a DM row names the link its message carries');
+    R.has(dmBody, 'They apply', 'and where that link leads');
     R.ok('never a placeholder', !(await ct.evaluate(() => {
       const b = document.querySelector('#outreachBody [data-act="dm-send-open"]');
       return (b.closest('tr') || b.closest('article')).textContent;
@@ -3706,7 +3722,15 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // Approve and export from the queue in one press (Blake 2026-11-19).
     {
       const exTables = { ...ctTables, affiliate_outreach_drafts: [...ctTables.affiliate_outreach_drafts.map((x) => (x.id === 'd1' ? { ...x, channel: 'email', recipient_email: 'sam@creator.invalid' } : x.id === 'd2' ? { ...x, channel: 'email', recipient_email: 'gone@creator.invalid' } : x)),
-        { id: 'd5', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'other@creator.invalid', subject: 'Hi', body: 'b', created_at: now }] };
+        { id: 'd5', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'other@creator.invalid', subject: 'Hi', body: 'b', created_at: now },
+        { id: 'd6', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'third@creator.invalid', subject: 'Hi', body: 'b', created_at: now },
+        // The state a row is LEFT in when the clipboard refused (or the mark
+        // did): a link was minted and the row is still unsent. The raw link
+        // is unrecoverable from its hash, so this row must not be stranded.
+        { id: 'd7', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'fourth@creator.invalid', subject: 'Hi', body: 'b', token_id: 'tok-1', created_at: now },
+        // Worse again: an EXPORTED row's link went out in the CSV, so it may
+        // already be in somebody's inbox even though nobody marked it sent.
+        { id: 'd8', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'exported', channel: 'email', recipient_email: 'fifth@creator.invalid', subject: 'Hi', body: 'b', token_id: 'tok-2', exported_at: now, created_at: now }] };
       const ex = await suite.open('/v2/affiliates/index.html', exTables, { ready, rpc: ctRpc,
         edge: { 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=abc', expires_at: now } } } });
       ex.on('pageerror', (e) => errors.push(e.message));
@@ -3758,6 +3782,63 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const all = await ex.evaluate(() => window.__files.join('\n'));
       R.has(all, 'other@creator.invalid', 'exporting everything takes the approved email message');
       R.not(all, 'samruns', 'and never a creator with no email, who is reached by DM');
+      // An email you send yourself: one press copies it with the REAL personal
+      // link in place of {signup_link}, and marks it sent -- the by-hand email
+      // route was the one that pasted a placeholder (Blake 2026-12-07).
+      await closeDialog(ex);
+      await commsChip(ex, 'send');
+      await ex.waitForSelector('#outreachBody [data-act="draft-copy-send"][data-id="d5"]', { timeout: 5000 });
+      R.has(await text(ex, '#outreachBody'), 'Personal invite link', 'an email row names the link its message carries');
+      await ex.evaluate(() => {
+        window.__COPIED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+      });
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d5"]');
+      await ex.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'
+        && q.filters.some((f) => f.col === 'id' && f.val === 'd5')), null, { timeout: 5000 });
+      const copied = await ex.evaluate(() => window.__COPIED__ || '');
+      R.has(copied, 'https://get-silo.invalid/join?t=abc', 'the copy carries their own sign-up link');
+      R.ok('even in a message somebody edited the placeholder out of', /b\s*\n\s*\n\s*https:/.test(copied));
+      R.ok('and never the placeholder', !copied.includes('{signup_link}'));
+      // A refused clipboard must not strand the row. Nothing is marked, the
+      // text is shown so the link in it can be taken by hand, and the row --
+      // which now carries a minted link -- offers a replacement instead of
+      // only "Mark sent", which would claim a send of a link nobody has.
+      await ex.evaluate(() => {
+        window.__COPIED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+      });
+      const before6 = await ex.evaluate(() => window.__QUERIES__.length);
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d6"]');
+      await ex.waitForFunction(() => /clipboard refused/i.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.has(await text(ex, '#status'), 'https://get-silo.invalid/join?t=abc', 'a refused clipboard shows the message with its link, to take by hand');
+      R.ok('and nothing is marked sent', !(await ex.evaluate((n) => window.__QUERIES__.slice(n).some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'
+        && q.filters.some((f) => f.col === 'id' && f.val === 'd6')), before6)));
+      R.ok('a row left with a minted link offers a replacement, not just Mark sent',
+        !!(await ex.$('#outreachBody [data-act="draft-copy-send"][data-id="d7"]')) && !!(await ex.$('#outreachBody [data-act="draft-sent-now"][data-id="d7"]')));
+      R.has(await ex.evaluate(() => document.querySelector('#outreachBody [data-act="draft-copy-send"][data-id="d7"]').textContent), 'Copy a new link',
+        'and the press says it is a new link, not a copy of the one already minted');
+      await ex.evaluate(() => {
+        window.__COPIED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+      });
+      // Replacing a link is asked twice: the one minted before it may already
+      // be in somebody's inbox (an exported row's CSV link, or a copy whose
+      // only failure was the marking). The arming press says so, where a
+      // hover title would never reach a touch screen.
+      const before7 = await ex.evaluate(() => window.__QUERIES__.length);
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d7"]');
+      R.has(await ex.evaluate(() => document.querySelector('#outreachBody [data-act="draft-copy-send"][data-id="d7"]').textContent), 'old link stops working',
+        'the first press asks again and says what it costs, on screen');
+      R.ok('and mints nothing yet', !(await ex.evaluate((n) => window.__QUERIES__.slice(n).some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'), before7))
+        && !(await ex.evaluate(() => window.__COPIED__)));
+      R.ok("an exported row's link is replaced the same way, never in one press",
+        await ex.evaluate(() => document.querySelector('#outreachBody [data-act="draft-copy-send"][data-id="d8"]')?.dataset.confirm === '1'));
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d7"]');
+      await ex.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'
+        && q.filters.some((f) => f.col === 'id' && f.val === 'd7')), null, { timeout: 5000 });
+      R.has(await ex.evaluate(() => window.__COPIED__ || ''), 'https://get-silo.invalid/join?t=abc', 'the replacement press copies a link too');
+      R.has(await text(ex, '#status'), 'stopped working', 'and says plainly that the link minted before it stopped working');
       await ex.close();
     }
     // ── Access: a grant may name one program, a share may name creators ──
@@ -3940,15 +4021,50 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     }
     // Setup always shows the application link row (Blake 2026-11-19).
     {
-      const inv = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'invite_only' }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
+      // Before 20261207200000 the column is not there at all, and then the
+      // switch has no row rather than a dead control.
+      const pre = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'open' }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
+      await closeDialog(pre);
+      await pre.click('#tabs [data-tab="program"]');
+      await pre.waitForSelector('#rowApply', { timeout: 5000 });
+      R.ok('a database without the own-approval column shows no switch', !(await pre.$('#rowAutoApproveWrap')));
+      await pre.close();
+      const inv = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'invite_only', auto_approve_applications: false }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
       await closeDialog(inv);
       await inv.click('#tabs [data-tab="program"]');
       await inv.waitForSelector('#rowApply', { timeout: 5000 });
       R.has(await text(inv, '#rowApply'), 'Choose Open applications', 'an invite-only program says how to get the link instead of hiding it');
+      R.ok('and an invite-only program offers no own-approval switch', await inv.evaluate(() => document.getElementById('rowAutoApproveWrap')?.hidden === true));
       await inv.click('[data-seg="pIntake"][data-v="open"]');
       await inv.waitForSelector('#rowApply [data-act="copy-text"]', { timeout: 5000 });
       R.ok('choosing Open applications shows the link at once', true);
+      // What the link sets in motion, as chips rather than a paragraph
+      // (Blake 2026-12-07). Off, a person approves; on, SILO does.
+      const rowApply = await text(inv, '#rowApply');
+      R.has(rowApply, 'Anyone with the link', 'the application link says who it is for');
+      R.has(rowApply, 'You approve', 'and that an application waits for a person while the switch is off');
+      await inv.waitForFunction(() => document.getElementById('rowAutoApproveWrap')?.hidden === false, null, { timeout: 5000 });
+      R.ok('and the own-approval switch appears with it', true);
+      await inv.click('[data-seg="pAutoApprove"][data-v="yes"]');
+      await inv.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.auto_approve_applications === true), null, { timeout: 5000 });
+      R.ok('turning it on saves as you go, and sends only that one column as true', true);
       await inv.close();
+      // A program that approves its own says so on the link, and its Setup
+      // lists what a joining sets off -- state, not switches.
+      const au = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'open', auto_approve_applications: true, payout_method: 'paypal_payouts', seeding_enabled: true, seed_discount_percent: 50 }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
+      await closeDialog(au);
+      await au.click('#tabs [data-tab="program"]');
+      await au.waitForSelector('#rowApply [data-act="copy-text"]', { timeout: 5000 });
+      R.has(await text(au, '#rowApply'), 'Approved for you', 'with the switch on the link says nobody has to approve');
+      const joins = await text(au, '#programBody');
+      R.has(joins, 'When someone joins', 'Setup lists what a joining sets off');
+      R.has(joins, 'Asked for once, 3 days later', 'including the payout details a PayPal program needs');
+      R.has(joins, 'Offered at 50% off', 'and the seeded products, at the program\u2019s own rate');
+      R.ok('with no switch to set on any of it', !(await au.evaluate(() => {
+        const card = [...document.querySelectorAll('#programBody .bcn-card')].find((c) => /When someone joins/.test(c.textContent || ''));
+        return !!card?.querySelector('[data-seg], [data-act]');
+      })));
+      await au.close();
     }
     const mcp = await suite.open('/v2/affiliates/index.html', { ...ctTables, affiliate_outreach_drafts: [] }, { ready, rpc: ctRpc });
     mcp.on('pageerror', (e) => errors.push(e.message));

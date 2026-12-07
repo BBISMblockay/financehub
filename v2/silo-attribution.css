@@ -141,14 +141,24 @@ table.bcn-table.attr-paths td:last-child .attr-bar-track{display:block;width:96p
 /* ---- Overview tab: the four journey pictures (2026-12-07, additive) -------------------- */
 .attr-journey-kpis{margin-bottom:16px}
 .attr-map-card{margin-bottom:16px}
-.attr-flowmap{display:block;width:100%;height:auto;overflow:visible}
+/* The flow is laid out in CSS pixels and carries its own width and height attributes, so it
+   must NOT be scaled to the card in EITHER direction: width:100% on a 1000-unit viewBox is
+   what inflated every node and label on a wide screen, and a max-width shrank the same
+   drawing below 13px nodes and 12px labels on a phone. The layout has a 560px floor because
+   two label gutters and the ribbons do not fit in less, so on anything narrower the box
+   scrolls sideways and the drawing stays its own size. */
+#flowbox{overflow-x:auto;overflow-y:hidden}
+.attr-flowmap{display:block;overflow:visible;margin:0 auto}
 .attr-flowmap .attr-axis{font:600 10.5px/1 var(--bcn-font);fill:var(--bcn-ink-4);letter-spacing:.09em;text-transform:uppercase}
 .attr-flowmap .attr-node-label{font:600 12px/1 var(--bcn-font);fill:var(--bcn-ink)}
 .attr-flowmap .attr-node-count{font:400 11px/1 var(--bcn-mono);fill:var(--bcn-ink-3)}
 .attr-ribbon{cursor:pointer;transition:fill-opacity .12s}
 .attr-ribbon:hover,.attr-ribbon:focus-visible{fill-opacity:.72}
 .attr-ribbon:focus-visible{outline:2px solid var(--bcn-accent);outline-offset:2px}
-.attr-flowmap .attr-node{cursor:default}
+/* NOT `.attr-node`: that class already belongs to the journey dialog's 44px round step
+   markers, and CSS width/height win over an SVG element's own attributes, so every node in
+   the flow was drawn 44x44 whatever the data said. */
+.attr-flowmap .attr-mapnode{cursor:default}
 
 .attr-lanes{display:grid;grid-template-columns:minmax(120px,auto) 1fr 72px;gap:4px 12px;align-items:center}
 .attr-lane-head{font:700 10.5px/1.4 var(--bcn-font);color:var(--bcn-ink-4);letter-spacing:.07em;text-transform:uppercase}

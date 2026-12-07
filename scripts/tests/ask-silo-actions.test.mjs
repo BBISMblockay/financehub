@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
+import { readSharedText, rebuildIncludeOrder } from '../lib/shared-file-fragments.mjs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 const LIB = 'connections-lib.mjs';
@@ -56,18 +57,21 @@ await test('both halves actually read the shared rules, so the pin means somethi
 
 await test('the migration is registered where a database is rebuilt from', () => {
   assert.match(
-    read('supabase/apply_all_post_merge.sql'),
-    /\\i migrations\/20261205031000_ask_silo_actions_and_mcp_connections\.sql/,
-    'add the migration to apply_all_post_merge.sql, before the 20260922170000 include',
+    readSharedText('applyAll'),
+    /\\ir? \.*\/?migrations\/20261205031000_ask_silo_actions_and_mcp_connections\.sql/,
+    'register the migration in supabase/post_merge.d/, before the 20260922170000 include',
   );
-  const apply = read('supabase/apply_all_post_merge.sql').trimEnd().split('\n');
-  assert.match(apply[apply.length - 1], /20260922170000/, '20260922170000 must stay the last include');
-  assert.match(read('supabase/verify_v2_schema.sql'), /'Ask SILO actions' as check_name/,
-    'add an Ask SILO actions check to verify_v2_schema.sql');
-  assert.match(read('supabase/README.md'), /20261205031000_ask_silo_actions_and_mcp_connections\.sql/,
-    'document the migration in supabase/README.md');
-  assert.match(read('docs/ops/CHANGELOG.md'), /Approve in the chat and SILO performs it/,
-    'add the changelog row');
+  // apply_all_post_merge.sql is frozen and new includes arrive as fragments
+  // in supabase/post_merge.d/, so the rebuild order is base + fragments.
+  // 20260922170000 is still the last thing it replays, now because the
+  // all-nines fragment name keeps it there.
+  assert.match(rebuildIncludeOrder().at(-1), /20260922170000/, '20260922170000 must stay the last include');
+  assert.match(readSharedText('verify'), /'Ask SILO actions' as check_name/,
+    'add an Ask SILO actions check to supabase/verify_v2_schema.d/');
+  assert.match(readSharedText('supabaseReadme'), /20261205031000_ask_silo_actions_and_mcp_connections\.sql/,
+    'document the migration in supabase/README.d/');
+  assert.match(readSharedText('changelog'), /Approve in the chat and SILO performs it/,
+    'add the changelog fragment');
 });
 
 await test('the migration obeys the applier and the company rules', () => {

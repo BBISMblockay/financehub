@@ -144,6 +144,13 @@ async function load(fn, file) {
     statusrejoin: ['affiliate-invite', "        : n.now_state === 'active' && n.was === 'paused' ? 'resumed' : null;", "        : n.now_state === 'active' ? 'resumed' : null;"],
     statusnoback: ['affiliate-invite', "          if (a) {\n            const back = service.from('affiliates').update({ status_notice_state: n.was ?? null })", "          if (false) {\n            const back = service.from('affiliates').update({ status_notice_state: n.was ?? null })"],
     endedportal: ['affiliate-invite', "        if (what !== 'ended' && a.contact_email) {", "        if (a.contact_email) {"],
+    // 20261207200000: an application on a program that approves its own.
+    noautoapprove: ['affiliate-portal', "      let autoApproved = false;\n      if (data?.prospect_id) {", "      let autoApproved = false;\n      if (false) {"],
+    autoapprovesaid: ['affiliate-portal', "            autoApproved = mail?.status === 'sent';", '            autoApproved = true;'],
+    autoapprovehard: ['affiliate-portal', "        } catch (err) { console.error('[affiliate-portal] auto approve', err?.message); }", '        } catch (err) { throw err; }'],
+    autoapproveany: ['affiliate-portal', "          if (auto?.approved === true && auto?.signup_token) {", '          if (auto?.signup_token) {'],
+    nopayoutask: ['affiliate-invite', "          try { payout_detail_asks = await deliverPayoutDetailAsks(); } catch (e) { console.error('[affiliate-invite] payout detail asks', e?.message); }\n", ''],
+    payoutaskkind: ['affiliate-invite', "          kind: 'payout_details_request', to: r.contact_email,", "          kind: 'portal_link', to: r.contact_email,"],
     unboundmail: ['affiliate-invite', "            const sent = await mintMailed({ company, program: a.program_id, affiliateId: a.id, mailedTo: a.contact_email, days: PORTAL_LINK_DAYS });", "            const sent = await mint({ company, program: a.program_id, purpose: 'portal', affiliateId: a.id, days: PORTAL_LINK_DAYS, createdBy: actor });"],
   };
   const m = muts[MUT];
@@ -159,7 +166,7 @@ async function load(fn, file) {
   await writeFile(path, code.split(m[1]).join(m[2]));
   return import(pathToFileURL(join(tmp, file)).href);
 }
-if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread', 'nostatusmail', 'statusanyone', 'statusnocode', 'statusstale', 'statusrejoin', 'statusnoback', 'endedportal'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread', 'nostatusmail', 'statusanyone', 'statusnocode', 'statusstale', 'statusrejoin', 'statusnoback', 'endedportal', 'noautoapprove', 'autoapprovesaid', 'autoapprovehard', 'autoapproveany', 'nopayoutask', 'payoutaskkind'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const { createPortalHandler, affiliateLink, PLATFORM_TERMS_VERSION } = await load('affiliate-portal', 'handler.mjs');
 const { createInviteHandler } = await load('affiliate-invite', 'handler.mjs');
@@ -751,6 +758,108 @@ await test('portal: the application honeypot writes nothing; a bad company id is
   assert.equal((await (await h(post({ action: 'apply', website: 'http://spam', company_id: CO, program: 'creators', email: 'a@b.c', name: 'x' }))).json()).status, 'received');
   assert.equal(svc.log.length, 0);
   assert.equal((await h(post({ action: 'apply', company_id: 'not-a-uuid', program: 'x' }))).status, 400);
+});
+
+await test('portal: a program that approves its own applications mails the signup link, and the application never depends on it', async () => {
+  // What the database answers for affiliate_portal_auto_approve. The DECISION
+  // is entirely the database's: this function may only mail what it is given,
+  // because only it knows which host the link must point at.
+  const approved = {
+    approved: true, affiliate_id: AFF, program_id: PROG, program_name: 'Creators',
+    brand: 'Brand A', display_name: 'Pat <b>', email: 'pat@applied.invalid',
+    signup_token: 'f'.repeat(64), expires_at: '2026-12-21T00:00:00Z',
+  };
+  const mk = (auto) => fakeService({ rpc: { ...noSuppression,
+    affiliate_portal_apply: { data: { prospect_id: 'pr-1', status: 'received' }, error: null },
+    affiliate_portal_auto_approve: auto,
+  } });
+
+  const svc = mk({ data: approved, error: null });
+  const mail = fakeResend();
+  const h = createPortalHandler({ service: svc, siteUrl: 'https://app.test', resendKey: 're_x', fetchImpl: mail.fetchImpl });
+  const body = await (await h(post({ action: 'apply', company_id: CO, program: 'creators', email: 'pat@applied.invalid', name: 'Pat' }))).json();
+  assert.deepEqual(body, { status: 'received', auto_approved: true }, 'the page is told the link is already away');
+  assert.equal(mail.sent.length, 1);
+  const sent = mail.sent[0].body;
+  assert.deepEqual(sent.to, ['pat@applied.invalid'], 'to the address the database handed back, never one from the request');
+  assert.match(sent.html, /join\.html\?t=f{64}/, 'the signup link is built on this deployment\u2019s own host');
+  assert.match(sent.html, /app\.test/);
+  assert.match(sent.html, /Hi Pat &lt;b&gt;/, 'the name is escaped');
+  assert.equal(sent.subject, 'Brand A: finish signing up');
+  const logged = svc.log.filter((l) => l.kind === 'table' && l.table === 'affiliate_notifications' && l.op === 'insert');
+  assert.deepEqual(logged.map((l) => [l.payload.kind, l.payload.affiliate_id]), [['signup_invite', AFF]]);
+  // It asks about the prospect the apply call returned, nothing from the body.
+  const asked = svc.log.filter((l) => l.kind === 'rpc' && l.name === 'affiliate_portal_auto_approve');
+  assert.deepEqual(asked.map((l) => l.args), [{ p_company_entity_id: CO, p_prospect_id: 'pr-1' }]);
+
+  // A database that refuses (not automatic, a search found them, already
+  // decided) mails nothing and the application still lands.
+  // The third fixture is the one that matters: a refusal that still carries a
+  // token. 'approved' is the answer; a token beside it is not permission.
+  for (const refusal of [{ approved: false, reason: 'not_automatic' }, { approved: false, reason: 'not_an_application' },
+    { ...approved, approved: false, reason: 'already_decided' }]) {
+    const s2 = mk({ data: refusal, error: null });
+    const m2 = fakeResend();
+    const h2 = createPortalHandler({ service: s2, siteUrl: 'https://app.test', resendKey: 're_x', fetchImpl: m2.fetchImpl });
+    const r2 = await (await h2(post({ action: 'apply', company_id: CO, program: 'creators', email: 'x@y.z', name: 'X' }))).json();
+    assert.deepEqual(r2, { status: 'received', auto_approved: false }, `${refusal.reason}: it waits for a person`);
+    assert.equal(m2.sent.length, 0);
+  }
+
+  // The approval itself failing never costs the applicant their application.
+  const s3 = mk({ data: null, error: { message: 'boom' } });
+  const h3 = createPortalHandler({ service: s3, siteUrl: 'https://app.test', resendKey: 're_x', fetchImpl: fakeResend().fetchImpl });
+  const r3 = await h3(post({ action: 'apply', company_id: CO, program: 'creators', email: 'x@y.z', name: 'X' }));
+  assert.equal(r3.status, 200);
+  assert.deepEqual(await r3.json(), { status: 'received', auto_approved: false });
+
+  // No mail key: approved, but the page must not promise an email that no
+  // provider sent -- the applicant then reads the usual "we'll email you".
+  const s4 = mk({ data: approved, error: null });
+  const h4 = createPortalHandler({ service: s4, siteUrl: 'https://app.test', resendKey: '' });
+  assert.deepEqual(await (await h4(post({ action: 'apply', company_id: CO, program: 'creators', email: 'pat@applied.invalid', name: 'Pat' }))).json(),
+    { status: 'received', auto_approved: false });
+});
+
+await test('invite: the two-hourly run asks for missing payout details once, with a bound portal link', async () => {
+  const R = (n) => `3f000000-0000-4000-8000-0000000000e${n}`;
+  let handed = 0;
+  const due = [
+    { affiliate_id: R(1), company_entity_id: CO, program_id: PROG, display_name: 'Pat <b>', contact_email: 'pat@onfile.invalid', program_name: 'Creators', brand: 'Brand A' },
+  ];
+  const svc = fakeService({
+    rpc: { ...noSuppression,
+      affiliate_claim_status_notices: { data: [], error: null },
+      affiliate_claim_payout_detail_asks: () => { handed += 1; return { data: handed === 1 ? due : [], error: null }; },
+      affiliate_portal_issue_mailed_token: { data: null, error: null },
+      silo_company_timezone: { data: 'America/Los_Angeles', error: null },
+    },
+    tables: { affiliates: ({ filters }) => (filters.__or ? [] : null), entities: { title: 'Brand A' } },
+  });
+  const mail = fakeResend();
+  const h = createInviteHandler({ service: svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl: mail.fetchImpl });
+
+  // A staff session cannot run the sweep, so it claims nobody.
+  assert.equal((await h(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer staff.jwt' }))).status, 401);
+  assert.equal(handed, 0);
+
+  const out = await (await h(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.deepEqual(out.payout_detail_asks, [{ affiliate_id: R(1), email: 'sent', reason: null }]);
+  assert.equal(mail.sent.length, 1);
+  const m = mail.sent[0].body;
+  assert.deepEqual(m.to, ['pat@onfile.invalid']);
+  assert.equal(m.subject, 'Brand A: where should we send your earnings?');
+  assert.match(m.html, /Hi Pat &lt;b&gt;/);
+  assert.match(m.html, /portal\.html\?t=/, 'it points back at their portal');
+  const bound = svc.log.filter((l) => l.kind === 'rpc' && l.name === 'affiliate_portal_issue_mailed_token');
+  assert.deepEqual(bound.map((l) => l.args.p_mailed_to), ['pat@onfile.invalid'], 'the portal link is bound to the address on file');
+  const logged = svc.log.filter((l) => l.kind === 'table' && l.table === 'affiliate_notifications' && l.op === 'insert');
+  assert.deepEqual(logged.map((l) => [l.payload.kind, l.payload.affiliate_id]), [['payout_details_request', R(1)]]);
+
+  // The database claimed them, so the next run asks nobody again.
+  const next = await (await h(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.deepEqual(next.payout_detail_asks, []);
+  assert.equal(mail.sent.length, 1);
 });
 
 // ── affiliate-invite ──────────────────────────────────────────────────────
@@ -1631,6 +1740,7 @@ await test('invite: the two-hourly run tells a rep their code is paused, back on
     rpc: { ...noSuppression,
       affiliate_claim_status_notices: () => { handed += 1; return { data: handed === 1 ? claims : [], error: null }; },
       affiliate_portal_issue_mailed_token: { data: null, error: null },
+      affiliate_claim_payout_detail_asks: { data: [], error: null },
       silo_company_timezone: { data: 'America/Los_Angeles', error: null } },
     tables: {
       affiliates: ({ op, filters }) => {
@@ -1692,7 +1802,9 @@ await test('invite: the two-hourly run tells a rep their code is paused, back on
   const hb = createInviteHandler({ service: broken, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl: mail.fetchImpl });
   const res = await hb(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer svc-key' }));
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { results: [], next: null, status_notices: null });
+  // One claim failing does not stop the other: the status notices report null
+  // (unreadable) while the payout asks still run and find nobody.
+  assert.deepEqual(await res.json(), { results: [], next: null, status_notices: null, payout_detail_asks: [] });
 });
 
 console.log(`\naffiliate-edge: ${passed} passed`);

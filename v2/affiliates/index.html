@@ -112,6 +112,14 @@
     .af-queue-head > p, .af-queue-head > .af-ai-tab-hint { margin: 0; flex: 1 1 320px; min-width: 240px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
     /* The button an empty box carries: the step that fills it. */
     .af-empty-go { margin-top: 10px; display: flex; justify-content: center; gap: 6px; }
+    /* What a link sets in motion, as chips rather than a paragraph: green for
+       what SILO does on its own, amber for what waits on a person. Used on the
+       application link and on every outreach row. */
+    .af-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; }
+    .af-chain i { font-style: normal; font-family: var(--bcn-mono); font-size: 10.5px; letter-spacing: .02em; color: var(--bcn-ink-2); background: var(--bcn-bg); border: 1px solid var(--bcn-border); border-radius: 999px; padding: 2px 8px; }
+    .af-chain i.is-auto { color: var(--bcn-pos); border-color: color-mix(in srgb, var(--bcn-pos) 40%, var(--bcn-border)); }
+    .af-chain i.is-you { color: var(--bcn-warn); border-color: color-mix(in srgb, var(--bcn-warn) 40%, var(--bcn-border)); }
+    .af-chain s { text-decoration: none; color: var(--bcn-ink-3); font-size: 10.5px; }
     /* A quiet heading for the settings set once a year. */
     .af-set-sub { font-family: var(--bcn-mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--bcn-ink-3); padding: 12px 0 5px; border-bottom: 1px solid var(--bcn-border); }
     @media (max-width: 560px) { .af-set-row { grid-template-columns: 1fr; gap: 6px; } }

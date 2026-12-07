@@ -307,7 +307,42 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
         p_pitch: clip(body.pitch, 2000),
       });
       if (error) return dbError(error);
-      return reply({ status: data?.status || 'received' });
+      // A program may approve its own applications (20261207200000). The
+      // database decides -- it re-reads the prospect it just wrote, refuses
+      // anything a search found, anything already decided, a suppressed
+      // contact and any email that already has a record in that program --
+      // and hands back a raw signup token ONCE for this page to mail, since
+      // only this page knows which host the link must point at. A failure
+      // here never fails the application: it waits for a person, exactly as
+      // every application did before.
+      let autoApproved = false;
+      if (data?.prospect_id) {
+        try {
+          const { data: auto, error: aErr } = await service.rpc('affiliate_portal_auto_approve', {
+            p_company_entity_id: body.company_id, p_prospect_id: data.prospect_id,
+          });
+          if (aErr) throw new Error(aErr.message);
+          if (auto?.approved === true && auto?.signup_token) {
+            const url = `${siteUrl.replace(/\/$/, '')}/v2/affiliates/join.html?t=${encodeURIComponent(auto.signup_token)}`;
+            const brand = String(auto.brand || 'Affiliate program');
+            const { html, text } = renderMail({
+              brand, eyebrow: "You're in", heading: `Join the ${brand} affiliate program`,
+              paragraphs: [`Hi ${escapeHtml(String(auto.display_name || 'there'))}, thanks for applying to ${escapeHtml(brand)}. Open the link to read the terms and sign up, and your own code and portal follow straight away.`],
+              cta: { url, label: 'Finish signing up' },
+              footer: `This link is personal to you and works for ${SIGNUP_LINK_DAYS} days.`,
+            });
+            const mail = await sendAffiliateMail({ service, resendKey, fetchImpl }, {
+              companyId: body.company_id, programId: auto.program_id, affiliateId: auto.affiliate_id,
+              kind: 'signup_invite', to: auto.email, subject: `${brand}: finish signing up`, html, text,
+            });
+            // Only say the mail is coming if it went. An approved applicant
+            // whose mail failed is an invited rep a manager can resend to,
+            // and the page's usual line is the honest one for them.
+            autoApproved = mail?.status === 'sent';
+          }
+        } catch (err) { console.error('[affiliate-portal] auto approve', err?.message); }
+      }
+      return reply({ status: data?.status || 'received', auto_approved: autoApproved });
     }
 
     // ── the public apply / sign-in page: who is this brand? ──────────────
@@ -513,12 +548,26 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
       let mail = null;
       try {
         link = await mintPortalLink({ company_entity_id: t.company_entity_id, program_id: t.program_id, affiliate_id: t.affiliate_id });
+        // Seeding is the one thing a new rep cannot discover from their code
+        // and links, and it is already a program setting -- so it is a line in
+        // this email rather than a second email (Blake 2026-12-07: no new
+        // steps). Read fail-soft: no line rather than no welcome.
+        let seedLine = null;
+        try {
+          const { data: sp } = await service.from('affiliate_programs')
+            .select('seeding_enabled, seed_discount_percent')
+            .eq('id', t.program_id).eq('company_entity_id', t.company_entity_id).maybeSingle();
+          if (sp?.seeding_enabled && Number(sp.seed_discount_percent) > 0) {
+            seedLine = `You can also ask for products to post with at ${Number(sp.seed_discount_percent)}% off, from your portal.`;
+          }
+        } catch (err) { log('[affiliate-portal] seeding line', err?.message); }
         const { html, text } = renderMail({
           brand: t.company_title, eyebrow: 'Welcome',
           heading: `You're in: ${t.program_name}`,
           paragraphs: [
             `Hi ${escapeHtml(t.affiliate_display_name || signed)}, thanks for joining the ${escapeHtml(t.company_title)} affiliate program. You accepted version ${Number(res?.terms_version)} of the program terms.`,
             'Your portal shows your codes, links, earnings and payouts. Keep this email: the link below is personal to you.',
+            ...(seedLine ? [seedLine] : []),
           ],
           cta: { url: link.url, label: 'Open my affiliate portal' },
           footer: `This link works for ${PORTAL_LINK_DAYS} days; the portal can send you a fresh one after that.`,

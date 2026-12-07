@@ -14,6 +14,7 @@ process.on('unhandledRejection', (error) => { console.error('\nFAILED:', error?.
 // Run: node scripts/tests/report-catalog-cleanup-database.test.mjs
 // (needs `npm ci --prefix scripts/tests/finance-db --ignore-scripts`)
 import assert from 'node:assert/strict';
+import { rebuildIncludeOrder } from '../lib/shared-file-fragments.mjs';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
@@ -178,10 +179,24 @@ await db.exec(`delete from public.dashboard_widgets where id = '00000000-0000-40
 await runRecord();
 await assertCleaned('after the last consumer is moved');
 
-await test('the record migration is the last file apply_all_post_merge.sql includes', async () => {
-  const all = await readFile(new URL('supabase/apply_all_post_merge.sql', root), 'utf8');
-  const includes = [...all.matchAll(/^\\i migrations\/(\S+)/gm)].map((m) => m[1]);
-  assert.equal(includes.at(-1), RECORD, 'anything seeding the catalog after it would undo it again');
+await test('the record migration is the last file a rebuild replays', async () => {
+  // apply_all_post_merge.sql is FROZEN and new includes arrive one file per
+  // change in supabase/post_merge.d/, so the order is base + that directory in
+  // filename order. This include lives in
+  // post_merge.d/99999999999999_record_report_catalog_cleanup.sql, and the
+  // all-nines name is what keeps it last now -- read the composed order rather
+  // than the base, which no longer ends with it.
+  const order = rebuildIncludeOrder();
+  assert.equal(
+    order.at(-1),
+    `supabase/migrations/${RECORD}`,
+    'anything seeding the catalog after it would undo it again',
+  );
+  assert.equal(
+    order.filter((f) => f.endsWith(RECORD)).length,
+    1,
+    'and it is replayed exactly once',
+  );
 });
 
 console.log(`\n${checks} checks passed`);

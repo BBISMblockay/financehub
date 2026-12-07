@@ -68,9 +68,14 @@ function applyForm() {
     if (!$('handle').value.trim() && !$('profile_url').value.trim()) { setStatus(`Add your handle or a profile link so ${BRAND} can find you.`, 'neg'); return; }
     $('go').disabled = true; setStatus('');
     try {
-      await call('apply', { company_id: company, program, name: $('name').value.trim(), email: $('email').value.trim(), platform, handle: $('handle').value.trim(), profile_url: $('profile_url').value.trim(), pitch: $('pitch').value.trim(), website: $('website').value });
+      const out = await call('apply', { company_id: company, program, name: $('name').value.trim(), email: $('email').value.trim(), platform, handle: $('handle').value.trim(), profile_url: $('profile_url').value.trim(), pitch: $('pitch').value.trim(), website: $('website').value });
       $('seg').innerHTML = ''; $('head').innerHTML = '';
-      $('body').innerHTML = `<div class="ap-done"><div class="ap-done-icon">${ICON.check}</div><h2>Your application is in</h2><p class="ap-sub">If ${esc(BRAND)} accepts it, we'll email you to finish signing up.</p></div>`;
+      // A program that approves its own applications has already emailed the
+      // sign-up link by the time this answers (20261207200000), so say the
+      // true thing rather than "if they accept it".
+      $('body').innerHTML = out?.auto_approved === true
+        ? `<div class="ap-done"><div class="ap-done-icon">${ICON.check}</div><h2>You're in</h2><p class="ap-sub">Check your email: your sign-up link is on its way. Open it to read the terms and sign, and your code and portal follow.</p></div>`
+        : `<div class="ap-done"><div class="ap-done-icon">${ICON.check}</div><h2>Your application is in</h2><p class="ap-sub">If ${esc(BRAND)} accepts it, we'll email you to finish signing up.</p></div>`;
     } catch (e) { setStatus(e.message, 'neg'); $('go').disabled = false; }
   });
 }

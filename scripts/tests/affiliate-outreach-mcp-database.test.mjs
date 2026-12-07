@@ -92,6 +92,7 @@
 // Run:  npm ci --prefix scripts/tests/finance-db && node scripts/tests/affiliate-outreach-mcp-database.test.mjs
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e?.message || e); process.exit(1); });
 import assert from 'node:assert/strict';
+import { rebuildIncludeOrder } from '../lib/shared-file-fragments.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -1854,8 +1855,13 @@ await check('CS6 the verify check for this migration reads ok once it is applied
   // in this fixture are cut-down stand-ins, so only this one is asserted.)
   assert.equal((await one(`select relrowsecurity from pg_class where oid = 'public.affiliate_code_shops'::regclass`)).relrowsecurity, true);
   assert.equal((await one(`select has_table_privilege('anon', 'public.affiliate_code_shops', 'select') as v`)).v, false);
-  // And the migration is applied by the post-merge script, with 20260922170000 still last.
-  const apply = await readFile(new URL('../../supabase/apply_all_post_merge.sql', import.meta.url), 'utf8');
-  assert.ok(apply.includes('20261204010000_affiliate_code_shops.sql'), 'apply_all_post_merge includes it');
-  assert.ok(apply.indexOf('20261204010000_affiliate_code_shops.sql') < apply.indexOf('20260922170000_record_report_catalog_cleanup.sql'));
+  // And the migration is replayed by the post-merge rebuild, with
+  // 20260922170000 still last. The rebuild is apply_all_post_merge.sql (frozen)
+  // plus supabase/post_merge.d/ in filename order, so read the composed order:
+  // the base no longer names the catalog cleanup at all.
+  const order = rebuildIncludeOrder();
+  const mine = order.indexOf('supabase/migrations/20261204010000_affiliate_code_shops.sql');
+  const cleanup = order.indexOf('supabase/migrations/20260922170000_record_report_catalog_cleanup.sql');
+  assert.ok(mine >= 0, 'the rebuild includes it');
+  assert.ok(cleanup >= 0 && mine < cleanup, 'and replays it before the final catalog cleanup');
 });

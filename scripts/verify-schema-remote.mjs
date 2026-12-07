@@ -32,30 +32,54 @@
  * Env:
  *   SUPABASE_ACCESS_TOKEN   required (Management API token)
  *   SUPABASE_PROJECT_REF    default mkquclffrvlzyecnabyf (Silo production)
- *   VERIFY_SQL_PATH         default supabase/verify_v2_schema.sql
+ *   VERIFY_SQL_PATH         read ONLY this file, instead of the verify file and
+ *                           its fragment directory (used by tests)
+ *
+ * WHAT IS READ. supabase/verify_v2_schema.sql is frozen and new checks arrive
+ * one file per change in supabase/verify_v2_schema.d/ -- see
+ * scripts/lib/shared-file-fragments.mjs for why. This reads base + fragments
+ * in filename order and splits the lot, so the set of checks sent to
+ * production is the same set it always was. Order is not load-bearing: every
+ * statement is sent on its own and only its own rows are read. Each statement
+ * remembers which FILE it came from, so a failure names the file a person can
+ * open rather than a line number in a file that no longer has it.
  */
 import { readFileSync } from 'node:fs';
 import { splitSqlStatements, isReadOnlyStatement, findFailures } from './lib/sql-statements.mjs';
+import { readShared, SHARED_FILES } from './lib/shared-file-fragments.mjs';
 import { queryWithRetry, makePacer, DEFAULT_MIN_GAP_MS } from './lib/management-api.mjs';
 
 const TOKEN = process.env.SUPABASE_ACCESS_TOKEN;
 const REF = process.env.SUPABASE_PROJECT_REF || 'mkquclffrvlzyecnabyf';
-const SQL_PATH = process.env.VERIFY_SQL_PATH || 'supabase/verify_v2_schema.sql';
+const SQL_PATH = process.env.VERIFY_SQL_PATH || '';
 
 if (!TOKEN) {
   console.error('::error::SUPABASE_ACCESS_TOKEN is not set. It is the same secret the Deploy Edge Function workflow uses.');
   process.exit(2);
 }
 
-const statements = splitSqlStatements(readFileSync(SQL_PATH, 'utf8'));
+// One source when VERIFY_SQL_PATH names a file, otherwise the frozen base
+// plus every fragment. Statements carry their own file.
+const sources = SQL_PATH
+  ? [{ path: SQL_PATH, text: readFileSync(SQL_PATH, 'utf8') }]
+  : readShared('verify').parts;
+const statements = sources.flatMap((src) =>
+  splitSqlStatements(src.text).map((s) => ({ ...s, file: src.path })));
+
 const notReadOnly = statements.filter((s) => !isReadOnlyStatement(s.text));
 if (notReadOnly.length) {
   for (const s of notReadOnly) {
-    console.error(`::error file=${SQL_PATH},line=${s.line}::statement is not SELECT/WITH and will not be sent: ${s.text.slice(0, 80)}`);
+    console.error(`::error file=${s.file},line=${s.line}::statement is not SELECT/WITH and will not be sent: ${s.text.slice(0, 80)}`);
   }
+  // Exit 2 stops the WHOLE check, not one row, which is why
+  // scripts/check-shared-fragments.mjs fails a fragment carrying one on every
+  // PR rather than letting it reach production.
   process.exit(2);
 }
-console.log(`${statements.length} statements in ${SQL_PATH}, project ${REF}\n`);
+const where = SQL_PATH
+  ? SQL_PATH
+  : `${SHARED_FILES.verify.base} + ${sources.length - 1} fragment${sources.length === 2 ? '' : 's'} in ${SHARED_FILES.verify.dir}/`;
+console.log(`${statements.length} statements in ${where}, project ${REF}\n`);
 
 // The endpoint accepts { query } and, optionally, { read_only: true }. The
 // flag is NOT sent, and the reason is a first-run finding (2026-09-10): it
@@ -85,14 +109,14 @@ let okCells = 0;
 let lastSection = null;
 
 for (const [idx, s] of statements.entries()) {
-  const label = `#${idx + 1} (line ${s.line})`;
+  const label = `#${idx + 1} (${s.file}:${s.line})`;
   const result = await runStatement(s.text);
   if (result.retries) retried++;
   if (result.error) {
     errored++;
     if (s.section !== lastSection) { console.log(`\n-- ${s.section ?? '(no section header)'}`); lastSection = s.section; }
     console.log(`  ERROR ${label}: ${result.error}`);
-    console.log(`::error file=${SQL_PATH},line=${s.line}::statement failed to run: ${result.error}`);
+    console.log(`::error file=${s.file},line=${s.line}::statement failed to run: ${result.error}`);
     continue;
   }
   const bad = findFailures(result.rows);
@@ -103,14 +127,14 @@ for (const [idx, s] of statements.entries()) {
     if (s.section !== lastSection) { console.log(`\n-- ${s.section ?? '(no section header)'}`); lastSection = s.section; }
     for (const b of bad) {
       console.log(`  FAIL ${label} ${b.column}: ${b.value}`);
-      console.log(`::error file=${SQL_PATH},line=${s.line}::${s.section ? `[${s.section}] ` : ''}${b.column}: ${b.value}`);
+      console.log(`::error file=${s.file},line=${s.line}::${s.section ? `[${s.section}] ` : ''}${b.column}: ${b.value}`);
     }
   }
 }
 
 console.log(`\n${statements.length} statements, ${okCells} ok cells, ${failed} with a failing row, ${errored} that could not run, ${retried} retried after a rate limit.`);
 if (failed || errored) {
-  console.log('\nProduction does not match what the repo claims. Usually this means a merged migration was never applied. Owed: applying supabase/apply_all_post_merge.sql (or the named migration) in the SQL editor, by someone with production authority (an agent asks first), then re-running this workflow.');
+  console.log('\nProduction does not match what the repo claims. Usually this means a merged migration was never applied. Owed: applying the named migration in the SQL editor -- or the whole rebuild, which is `node scripts/build-post-merge.mjs` (supabase/apply_all_post_merge.sql is frozen and no longer carries every include on its own) -- by someone with production authority (an agent asks first), then re-running this workflow.');
   process.exit(1);
 }
 console.log('All ok.');
