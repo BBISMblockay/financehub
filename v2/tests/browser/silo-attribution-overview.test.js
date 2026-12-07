@@ -92,7 +92,17 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // Additive (2026-12-07). It opens first, and it took nothing off the tabs behind it.
   assert.equal(await page.locator('#v-overview').isVisible(),true,'Overview is the tab a visit lands on');
   assert.equal(await page.locator('#v-channels').isVisible(),false);
-  assert.equal(await page.locator('.attr-map-card').count(),4,'flow, lanes, matrix, depth');
+  assert.equal(await page.locator('.attr-map-card').count(),3,'flow, matrix, depth -- the time-to-order lanes were dropped 2026-12-07');
+  assert.equal(await page.locator('.attr-lanes').count(),0,'the lanes card is gone, its medians stay in the callouts');
+  // The flow is folded away, so the tab opens on the handoff matrix. It is in the DOM shut.
+  const fold=page.locator('#flowfold');
+  assert.equal(await fold.count(),1,'the flow is the first card, folded');
+  assert.equal(await page.evaluate(()=>document.getElementById('flowfold').open),false,'and it opens shut');
+  assert.equal(await page.locator('.attr-flowmap').isVisible(),false,'nothing of the flow is on screen until it is opened');
+  assert.ok((await page.locator('.attr-map-card').nth(1).innerText()).includes('Which channel hands off to which'),'the matrix is the first card you can read');
+  await fold.locator('summary').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('.attr-flowmap').isVisible(),true,'pressing the summary opens it');
   // Every one of the 7 complete journeys runs Meta -> Redo SMS -> Google, so the whole flow is
   // one ribbon: Meta started it, Google closed it. A count that is not 7 means the map is
   // counting visits, or ineligible orders, rather than journeys.
@@ -147,9 +157,8 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'and the page itself does not overflow');
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(250);
-  // Time to order: quickest to slowest, each median measured from the channel LAST being seen.
-  assert.deepEqual(await page.locator('.attr-lane-name').allInnerTexts(),['Google Ads','Redo SMS','Meta Ads']);
-  assert.deepEqual(await page.locator('.attr-lanes .attr-lane-med').allInnerTexts(),['MEDIAN','1.0 days','2.0 days','4.0 days']);
+  // Time to order survives the lanes card as the two callouts: each median is still measured
+  // from the channel LAST being seen, which is what makes Google the quickest and Meta slowest.
   const kpis=await page.locator('.attr-journey-kpis').innerText();
   assert.match(kpis,/FIRST VISIT TO ORDER[\s\S]*4\.0 days/);
   assert.match(kpis,/LAST VISIT TO ORDER[\s\S]*1\.0 days/);

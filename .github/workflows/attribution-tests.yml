@@ -137,6 +137,11 @@ jobs:
           run stretchedflow v2/silo-attribution-journey-map-ui.js \
             's|<svg class="attr-flowmap" width="${L.width}" height="${L.height}"|<svg class="attr-flowmap" style="width:100%"|' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # Blake asked for the flow folded away so the tab opens on the numbers; a fold that
+          # starts open is the layout he asked to change.
+          run flowopen v2/silo-attribution-journey-map-ui.js \
+            's|id="flowfold"${flowOpen?. open.:..}|id="flowfold" open|' \
+            v2/tests/browser/silo-attribution-overview.test.js
           # Scaling the other way is the same fault: a max-width shrinks the 13px nodes and the
           # 12px labels on a phone, where the card is narrower than the layout's 560px floor.
           run shrunkflow v2/silo-attribution.css \
