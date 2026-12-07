@@ -6179,5 +6179,38 @@ whole history with a 30-day default filter, 25 records a card.
   is checked per row and a card holding one record this person may not move is
   refused, naming it. Approval is all of it or none of it.
 
+### 20261207193000 — the two faults review cycle 1 found
+
+**Review cycle 1 found two ways an undo could be dishonest**, both about the gap
+between proposing one and running it:
+
+- The proposal checked that the record still held what SILO wrote, and then the
+  write updated **by id**. Anybody could move the record in between, and the
+  undo would overwrite their newer decision — the opposite of the stated rule.
+  The undo now has its own UPDATE, conditional on the column still holding the
+  value SILO wrote (`... where id = $2 and %I::text = $3`, taken from the card
+  being reversed, never from a caller). A record moved since matches nothing,
+  changes zero rows and settles as not changed, so the per-record outcome
+  reports it. `verify_v2_schema.sql` goes CRITICAL if that condition leaves the
+  function; mutation `undorace` pins it.
+- A card that ran **before** this migration has no target rows, so SILO never
+  recorded what its record held — but history read `detail.now` as `was` and
+  could report it `reversible`, and the proposal fell back to the same place.
+  The write restores only from a row SILO itself wrote, so pressing that Undo
+  could only answer `value_not_restorable`. Those cards are now listed with
+  what their detail said and report `nothing`; the proposal refuses them.
+  Mutations `legacyundo` and `legacypropose` pin both halves.
+
+One harness fix rode with them: `undoanyvalue` stopped failing the suite the
+moment the first fix reworked the guard it named, because its `replace` matched
+nothing. **Every mutation of this migration is now asserted to have changed the
+text**, so a stale pattern fails the suite instead of passing it.
+
+Both fixes ship as `20261207193000_silo_action_undo_race.sql`, which REPLACES
+`silo_action_apply_record_write`, `silo_action_history` and `silo_action_undo`
+rather than editing 20261207180000, because that file was already applied. A
+mutation of either file is now applied to BOTH and asserted to have moved the
+text — the fifth occurrence of the later-migration-restores trap.
+
 Applied with `apply_all_post_merge.sql`; checked by the
 `ask silo actions: history and batch cards` block in `verify_v2_schema.sql`.

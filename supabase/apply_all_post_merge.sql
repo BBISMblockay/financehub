@@ -20430,4 +20430,12 @@ $c$select (select count(*) from v_po_header_summary
 -- what SILO recorded, only where the record still holds it.
 \i migrations/20261207180000_silo_action_history_and_batches.sql
 
+-- 20261207193000: an undo may not overwrite a newer decision, and a card from
+-- before 20261207180000 offers none. Review cycle 1 on #1574, after that
+-- migration had already been applied: the undo's write is now conditional on
+-- the record still holding the value SILO wrote, and a card with no target
+-- rows of its own reports `nothing` rather than offering an undo the write
+-- could only refuse.
+\i migrations/20261207193000_silo_action_undo_race.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
