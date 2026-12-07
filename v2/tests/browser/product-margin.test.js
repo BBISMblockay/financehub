@@ -112,8 +112,9 @@ const r = createReporter('product-margin');
   })));
   const noCost = cells.find((c) => c.sku === 'x-redo');
   r.ok('the uncosted SKU is listed, not hidden', !!noCost);
-  r.ok('its cost, COGS, margin and margin % are all dashes',
-    noCost && [4, 7, 8, 9].every((i) => noCost.text[i] === '—'));
+  // 4 cost used, 7 ticket, 8 COGS, 9 margin, 10 margin %
+  r.ok('its cost, ticket, COGS, margin and margin % are all dashes',
+    noCost && [4, 7, 8, 9, 10].every((i) => noCost.text[i] === '—'));
   r.ok('and nothing on that row reads as a zero cost',
     noCost && !/\$0(\.00)?$/.test(noCost.text[4]));
   r.ok('its revenue is still shown', noCost && /201,581/.test(noCost.text[3]));

@@ -80,6 +80,8 @@
     .pm-chip-n { font-family:var(--bcn-mono); font-weight:600; }
     .pm-kpi-sub { font-size:10.5px; color:var(--bcn-band-ink-2); margin-top:2px; }
     .pm-kpi-trust .bcn-kpi-value { color:var(--bcn-warn); }
+    .pm-strike { text-decoration:line-through; color:var(--bcn-ink-3); }
+    .pm-cand--off .pm-cand-a { text-decoration:line-through; color:var(--bcn-ink-3); }
     .bcn-filter-bar.pm-chips { height:auto; padding:9px 16px; gap:8px; flex-wrap:wrap; }
     .pm-chips .bcn-pill { cursor:pointer; font-family:var(--bcn-font); }
     .pm-chips .bcn-pill[aria-pressed="true"] { background:var(--bcn-accent); color:#fff; border-color:var(--bcn-accent); }
@@ -132,11 +134,13 @@
       <div class="bcn-kpi"><div class="bcn-kpi-label">Margin</div><div class="bcn-kpi-value bcn-mono" id="kMargin">—</div><div class="pm-kpi-sub bcn-mono" id="kMarginS">&nbsp;</div></div>
       <div class="bcn-kpi"><div class="bcn-kpi-label">Margin %</div><div class="bcn-kpi-value bcn-mono" id="kPct">—</div><div class="pm-kpi-sub bcn-mono" id="kPctS">&nbsp;</div></div>
       <div class="bcn-kpi pm-kpi-trust"><div class="bcn-kpi-label">Costed revenue</div><div class="bcn-kpi-value bcn-mono" id="kTrust">—</div><div class="pm-kpi-sub bcn-mono" id="kTrustS">&nbsp;</div></div>
+      <div class="bcn-kpi pm-kpi-trust"><div class="bcn-kpi-label">Cost above price</div><div class="bcn-kpi-value bcn-mono" id="kAbove">—</div><div class="pm-kpi-sub bcn-mono" id="kAboveS">&nbsp;</div></div>
     </div>
 
     <div class="bcn-filter-bar pm-chips">
       <button class="bcn-pill" data-filter="all" aria-pressed="true" type="button">All <span class="pm-chip-n" id="nAll">—</span></button>
       <button class="bcn-pill" data-filter="no_cost" aria-pressed="false" type="button">No cost <span class="pm-chip-n" id="nNoCost">—</span></button>
+      <button class="bcn-pill" data-filter="above_price" aria-pressed="false" type="button">Cost above price <span class="pm-chip-n" id="nAbove">—</span></button>
       <button class="bcn-pill" data-filter="disagree" aria-pressed="false" type="button">Costs disagree <span class="pm-chip-n" id="nDisagree">—</span></button>
       <button class="bcn-pill" data-filter="stale" aria-pressed="false" type="button">Cost changed since pick <span class="pm-chip-n" id="nStale">—</span></button>
       <button class="bcn-pill" data-filter="chosen" aria-pressed="false" type="button">Chosen <span class="pm-chip-n" id="nChosen">—</span></button>
@@ -156,6 +160,7 @@
               <th class="bcn-num">Cost used</th>
               <th>Basis</th>
               <th class="bcn-num">Shopify cost</th>
+              <th class="bcn-num">Ticket</th>
               <th class="bcn-num">COGS</th>
               <th class="bcn-num">Margin</th>
               <th class="bcn-num">Margin %</th>
@@ -176,6 +181,7 @@
         </div>
         <div class="pm-sec">
           <h4>Cost candidates</h4>
+          <p class="pm-note" id="rlTicket"></p>
           <div id="rlCands"></div>
           <label class="pm-cand" style="cursor:default">
             <span class="pm-rd" aria-hidden="true"></span>
@@ -372,7 +378,7 @@
   function renderKpis() {
     const s = state.summary;
     const set = (id, v) => { el(id).textContent = v; };
-    if (!s) { ['kNet', 'kCogs', 'kMargin', 'kPct', 'kTrust'].forEach((id) => set(id, '—')); return; }
+    if (!s) { ['kNet', 'kCogs', 'kMargin', 'kPct', 'kTrust', 'kAbove'].forEach((id) => set(id, '—')); return; }
     set('kNet', kmoney(s.net_sales));
     set('kNetS', `${Number(s.skus_sold || 0).toLocaleString()} SKUs sold`);
     set('kCogs', kmoney(s.cogs));
@@ -384,15 +390,27 @@
     set('kTrust', s.costed_pct == null ? '—' : `${Number(s.costed_pct).toFixed(1)}%`);
     const uncosted = Number(s.net_sales || 0) - Number(s.costed_net_sales || 0);
     set('kTrustS', `${kmoney(uncosted)} has no cost`);
+    set('kAbove', Number(s.above_price_skus || 0).toLocaleString());
+    const kept = Number(s.above_price_kept_skus || 0);
+    set('kAboveS', !Number(s.above_price_skus || 0) ? 'none'
+      : kept ? `${kept.toLocaleString()} kept by a pick`
+             : 'not used as a cost');
 
     const n = (id, v) => { el(id).textContent = Number(v || 0).toLocaleString(); };
-    n('nAll', s.skus_sold); n('nNoCost', s.no_cost_skus); n('nDisagree', s.disagree_skus);
+    n('nAll', s.skus_sold); n('nNoCost', s.no_cost_skus); n('nAbove', s.above_price_skus);
+    n('nDisagree', s.disagree_skus);
     n('nStale', s.stale_skus); n('nChosen', s.chosen_skus); n('nNegative', s.negative_skus);
 
     el('pmFootNote').textContent = s.costed_skus
       ? `Totals count only the ${Number(s.costed_skus).toLocaleString()} SKUs that have a cost `
         + `(${kmoney(s.costed_net_sales)} of ${kmoney(s.net_sales)} net sales). SKUs without a cost are listed and never estimated. `
         + 'Cost of record applied to units sold — not ledger COGS.'
+        + (Number(s.above_price_skus || 0)
+            ? ` ${Number(s.above_price_skus).toLocaleString()} SKUs carry a cost at or above their own selling price; it is not used`
+              + (Number(s.above_price_kept_skus || 0)
+                  ? ` on ${(Number(s.above_price_skus) - Number(s.above_price_kept_skus)).toLocaleString()} of them, and in use on ${Number(s.above_price_kept_skus).toLocaleString()} a person chose.`
+                  : '.')
+            : '')
       : 'No SKU sold in this period has a cost yet, so there is no margin to total.';
   }
 
@@ -401,7 +419,16 @@
     shopify: ['Shopify', ''], silo: ['SILO', ''], manual: ['Typed', ''], none: ['No cost', 'bcn-pill--neg'],
   };
 
+  const refused = (r) => (Array.isArray(r.rejected_sources) ? r.rejected_sources : []);
+  // Refused AND not in use. A person may keep a cost the guard would have
+  // refused, and then it IS the cost of record: striking it through, or
+  // drawing its candidate as excluded, would contradict the COGS on the same
+  // row. The row still says "Chosen above price" in its status.
+  const refusedNotInUse = (r) => refused(r).filter((src) => !(r.cost_above_price && src === r.cost_source));
+
   function statusPill(r) {
+    if (r.cost_above_price) return ['Chosen above price', 'bcn-pill--warn'];
+    if (r.cost_unit == null && refused(r).length) return ['Cost above price', 'bcn-pill--warn'];
     if (r.cost_unit == null) return ['No cost', 'bcn-pill--neg'];
     if (r.decision_stale) return ['Cost changed', 'bcn-pill--warn'];
     if (r.cost_is_chosen) return ['Chosen', 'bcn-pill--dark'];
@@ -422,21 +449,22 @@
         <td class="bcn-num">${Number(r.units || 0).toLocaleString()}</td>
         <td class="bcn-num">${dash(money0(r.net_sales))}</td>
         <td class="bcn-num">${dash(money2(r.cost_unit))}</td>
-        <td><span class="pm-basis"><span class="bcn-pill ${bc}">${esc(bl)}</span>${r.cost_source === 'landed' && !r.freight_included ? '<span class="bcn-pill" title="No freight or duty allocated to this PO yet">no freight</span>' : ''}</span></td>
-        <td class="bcn-num">${dash(money2(r.shopify_unit))}</td>
+        <td><span class="pm-basis"><span class="bcn-pill ${bc}">${esc(bl)}</span>${r.cost_source === 'landed' && !r.freight_included ? '<span class="bcn-pill" title="No freight or duty allocated to this PO yet">no freight</span>' : ''}${refused(r).length ? `<span class="bcn-pill bcn-pill--warn" title="${esc(refused(r).join(', '))} at or above the ticket price">above price</span>` : ''}</span></td>
+        <td class="bcn-num">${r.shopify_unit == null ? '<span class="pm-dash">—</span>' : `<span class="${refusedNotInUse(r).includes('shopify') ? 'pm-strike' : ''}">${esc(money2(r.shopify_unit))}</span>`}</td>
+        <td class="bcn-num">${dash(money2(r.price_ref))}</td>
         <td class="bcn-num">${dash(money0(r.cogs))}</td>
         <td class="bcn-num"${negCls(r.margin)}>${dash(money0(r.margin))}</td>
         <td class="bcn-num"${negCls(pct)}>${pct == null ? '<span class="pm-dash">—</span>' : pct.toFixed(1) + '%'}</td>
         <td><span class="bcn-pill ${sc}">${esc(sl)}</span></td>
       </tr>`;
     }).join('');
-    el('pmRows').innerHTML = body || `<tr><td colspan="11" style="padding:18px;color:var(--bcn-ink-3)">Nothing sold in this period under this filter.</td></tr>`;
+    el('pmRows').innerHTML = body || `<tr><td colspan="12" style="padding:18px;color:var(--bcn-ink-3)">Nothing sold in this period under this filter.</td></tr>`;
 
     const s = state.summary;
     el('pmFoot').innerHTML = s ? `<tr>
       <td colspan="3">Totals — ${Number(s.skus_sold || 0).toLocaleString()} SKUs</td>
       <td class="bcn-num">${esc(money0(s.net_sales) || '—')}</td>
-      <td></td><td></td><td></td>
+      <td></td><td></td><td></td><td></td>
       <td class="bcn-num">${esc(money0(s.cogs) || '—')}</td>
       <td class="bcn-num">${esc(money0(s.margin) || '—')}</td>
       <td class="bcn-num">${s.margin_pct == null ? '—' : Number(s.margin_pct).toFixed(1) + '%'}</td>
@@ -476,6 +504,7 @@
     }
     if (key === 'fob') return r.fob_unit == null ? 'No PO line with a cost' : 'Factory price on the latest PO line';
     if (key === 'shopify') return r.shopify_unit == null ? 'Not set in Shopify, or not read yet' : 'Read from Shopify';
+    if (key === 'ticket') return r.price_ref == null ? 'Nothing sold in the last year' : 'Gross sales over units, last 12 months';
     return r.silo_unit == null ? 'Not set' : 'Kept by hand in the SILO catalog';
   }
 
@@ -488,12 +517,25 @@
     el('rlTitle').textContent = r.product_title || r.sku;
     el('rlSku').textContent = r.sku;
     el('rlManual').value = '';
+    const off = refused(r);
+    const excluded = refusedNotInUse(r);
+    el('rlTicket').innerHTML = r.price_ref == null
+      ? '<span class="pm-dash">No sale in the last 12 months, so no cost is judged.</span>'
+      : `Ticket price <b>${esc(money2(r.price_ref))}</b>`
+        + (excluded.length ? ` — ${esc(excluded.join(', '))} at or above it, so not used as a cost.` : '')
+        + (r.cost_above_price ? ` — ${esc(r.cost_source)} is above it and in use, because it was chosen.` : '');
     el('rlCands').innerHTML = CANDS.map(([key, label]) => {
       const v = r[`${key}_unit`];
-      return `<button class="pm-cand" type="button" data-cand="${key}" ${v == null ? 'disabled' : ''}
-        aria-pressed="${state.pick === key}">
+      const bad = off.includes(key);
+      // Marked either way; drawn as excluded only when it is not the cost in use.
+      const dropped = excluded.includes(key);
+      // Only a missing number locks a candidate. A number above the ticket
+      // price is marked, never locked: a person may overrule the guard.
+      const lock = v == null ? 'disabled' : '';
+      return `<button class="pm-cand${dropped ? ' pm-cand--off' : ''}" type="button" data-cand="${key}" ${lock}
+        aria-pressed="${state.pick === key}" ${bad ? 'data-above="1"' : ''}>
         <span class="pm-rd"></span>
-        <span><span class="pm-cand-n">${esc(label)}</span><span class="pm-cand-m">${esc(candMeta(r, key))}</span></span>
+        <span><span class="pm-cand-n">${esc(label)}${bad ? ' <span class="bcn-pill bcn-pill--warn">above price</span>' : ''}</span><span class="pm-cand-m">${esc(candMeta(r, key))}</span></span>
         <span class="pm-cand-a">${v == null ? '—' : esc(money2(v))}</span>
       </button>`;
     }).join('');
@@ -585,11 +627,13 @@
   function exportCsv() {
     if (!state.rows.length) { setStatus('Nothing to export.', 'info', 2200); return; }
     const head = ['sku', 'product', 'units', 'net_sales', 'cost_used', 'basis', 'freight_included',
-      'landed', 'fob', 'shopify', 'silo', 'cogs', 'margin', 'margin_pct', 'agreement', 'chosen'];
+      'landed', 'fob', 'shopify', 'silo', 'ticket_price', 'above_price', 'cogs', 'margin',
+      'margin_pct', 'agreement', 'chosen'];
     const cell = (v) => (v == null ? '' : `"${String(v).replace(/"/g, '""')}"`);
     const csv = [head.join(',')].concat(state.rows.map((r) => [
       r.sku, r.product_title, r.units, r.net_sales, r.cost_unit, r.cost_source, r.freight_included,
-      r.landed_unit, r.fob_unit, r.shopify_unit, r.silo_unit, r.cogs, r.margin,
+      r.landed_unit, r.fob_unit, r.shopify_unit, r.silo_unit,
+      r.price_ref, refused(r).join(' '), r.cogs, r.margin,
       r.margin_pct == null ? '' : Number(r.margin_pct).toFixed(2), r.agreement, r.cost_is_chosen,
     ].map(cell).join(','))).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
