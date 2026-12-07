@@ -3371,6 +3371,15 @@ function renderOutreach() {
     if (!isDm(x) && x.recipient_email && !x.token_id) {
       return `<div class="af-rowacts">${btn('Copy & mark sent', 'draft-copy-send', { id: x.id }, 'primary', { title: 'Copies the message with their personal sign-up link in it, and marks it sent' })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
     }
+    // A link was minted for this row but the row is still unsent, so either
+    // the clipboard refused or the mark did. The raw link is gone (only its
+    // hash is kept), so without this the row would be stranded: no way to
+    // reach the message's own link again. A replacement is a deliberate press
+    // that says what it costs, and marking it sent stays the primary one, for
+    // the case where the copy worked and only the mark failed.
+    if (!isDm(x) && x.recipient_email) {
+      return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Copy a new link', 'draft-copy-send', { id: x.id }, 'ghost', { title: 'Copies the message with a replacement sign-up link, and marks it sent. The link minted before this stops working.' })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+    }
     return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
   };
   const sendCols = [
@@ -6468,6 +6477,7 @@ const A = {
     const x = S.d.drafts.find((r) => r.id === id);
     if (!x) throw new Error('That message is no longer waiting.');
     if (!x.recipient_email) throw new Error('No email address on this one.');
+    const again = !!x.token_id;
     const out = await invoke('affiliate-invite', { action: 'signup_link', prospect_id: x.prospect_id });
     // A message somebody edited may have lost {signup_link}; the link then
     // goes at the end rather than nowhere, which is what the AI route
@@ -6476,10 +6486,18 @@ const A = {
       ? fillTemplate(x.body, { signup_link: out.signup_url })
       : `${String(x.body || '').trimEnd()}\n\n${out.signup_url}`;
     const text = `${x.subject ? `${x.subject}\n\n` : ''}${body}`;
-    try { await navigator.clipboard.writeText(text); } catch { setStatus(text, 'info'); return null; }
+    // Nothing is marked when the clipboard refuses, and the text is shown so
+    // the link in it can still be taken by hand. The row keeps a way back
+    // either way: it now carries a minted link, so it offers a replacement.
+    try { await navigator.clipboard.writeText(text); } catch {
+      await reload();
+      setStatus(`The clipboard refused. Copy this by hand, or press Copy a new link on the row:\n\n${text}`, 'info');
+      return null;
+    }
     const n = await markSentByHand([id]);
-    if (!n) return 'Copied with their sign-up link. It could not be marked sent; mark it from the row.';
-    return `Copied with their sign-up link, and marked sent. It works until ${fmtTime(out.expires_at)}. Undo is on the row.`;
+    const was = again ? ' The link minted before this one stopped working.' : '';
+    if (!n) return `Copied with their sign-up link.${was} It could not be marked sent; mark it from the row.`;
+    return `Copied with their sign-up link, and marked sent. It works until ${fmtTime(out.expires_at)}.${was} Undo is on the row.`;
   },
   'dm-send-open': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);

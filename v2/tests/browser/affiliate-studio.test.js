@@ -27,6 +27,8 @@
  *   AFFILIATE_UI_MUTATION=membergate  a member is shown the manager buttons
  *   AFFILIATE_UI_MUTATION=linkuisave  the pay-on-links setting never leaves the form
  *   AFFILIATE_UI_MUTATION=linkuishown the pay-on-links rows show before the columns exist
+ *   AFFILIATE_UI_MUTATION=strandedrow a draft whose link was minted but never copied is left with only Mark sent
+ *   AFFILIATE_UI_MUTATION=copyfailsent a refused clipboard marks the draft sent anyway
  *   AFFILIATE_UI_MUTATION=exportlocal the payout file is built from the page's
  *                                     rows instead of what the database claimed
  *   AFFILIATE_UI_MUTATION=exportctx   the export reads the program after the claim,
@@ -440,6 +442,12 @@ const MUTATIONS = {
   // And it must stay hidden until the program rows carry the column, or a
   // workspace whose database is behind saves a column that is not there.
   linkuishown: ['/affiliates/studio.js', "const hasLinkCredit = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'credit_link_visits'));", 'const hasLinkCredit = () => true;'],
+  // A link is minted before the copy is attempted and only its hash is
+  // stored, so a row left unsent with a token must offer a replacement: with
+  // only "Mark sent" it would claim a send of a link nobody can reach.
+  strandedrow: ['/affiliates/studio.js', '    if (!isDm(x) && x.recipient_email) {', '    if (false) {'],
+  // And a refused clipboard must mark nothing: the person has no message.
+  copyfailsent: ['/affiliates/studio.js', '      setStatus(`The clipboard refused. Copy this by hand, or press Copy a new link on the row:\\n\\n${text}`, \'info\');\n      return null;', "      setStatus('The clipboard refused.', 'info');"],
   moneyview: ['/affiliates/studio.js', "  const view = Object.prototype.hasOwnProperty.call(VIEWS, S.moneyView) ? S.moneyView : 'all';", "  const view = 'owed';"],
   explaindlg: ['/affiliates/studio.js', "  'order-explain': async ({ q }) => { S.orderLookup = true;", "  'order-explain': async ({ q }) => { S.orderLookup = false;"],
   editnomove: ['/affiliates/studio.js', "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()) {", '    if (false) {'],
@@ -3710,7 +3718,12 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // Approve and export from the queue in one press (Blake 2026-11-19).
     {
       const exTables = { ...ctTables, affiliate_outreach_drafts: [...ctTables.affiliate_outreach_drafts.map((x) => (x.id === 'd1' ? { ...x, channel: 'email', recipient_email: 'sam@creator.invalid' } : x.id === 'd2' ? { ...x, channel: 'email', recipient_email: 'gone@creator.invalid' } : x)),
-        { id: 'd5', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'other@creator.invalid', subject: 'Hi', body: 'b', created_at: now }] };
+        { id: 'd5', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'other@creator.invalid', subject: 'Hi', body: 'b', created_at: now },
+        { id: 'd6', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'third@creator.invalid', subject: 'Hi', body: 'b', created_at: now },
+        // The state a row is LEFT in when the clipboard refused (or the mark
+        // did): a link was minted and the row is still unsent. The raw link
+        // is unrecoverable from its hash, so this row must not be stranded.
+        { id: 'd7', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'fourth@creator.invalid', subject: 'Hi', body: 'b', token_id: 'tok-1', created_at: now }] };
       const ex = await suite.open('/v2/affiliates/index.html', exTables, { ready, rpc: ctRpc,
         edge: { 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=abc', expires_at: now } } } });
       ex.on('pageerror', (e) => errors.push(e.message));
@@ -3780,6 +3793,33 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(copied, 'https://get-silo.invalid/join?t=abc', 'the copy carries their own sign-up link');
       R.ok('even in a message somebody edited the placeholder out of', /b\s*\n\s*\n\s*https:/.test(copied));
       R.ok('and never the placeholder', !copied.includes('{signup_link}'));
+      // A refused clipboard must not strand the row. Nothing is marked, the
+      // text is shown so the link in it can be taken by hand, and the row --
+      // which now carries a minted link -- offers a replacement instead of
+      // only "Mark sent", which would claim a send of a link nobody has.
+      await ex.evaluate(() => {
+        window.__COPIED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+      });
+      const before6 = await ex.evaluate(() => window.__QUERIES__.length);
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d6"]');
+      await ex.waitForFunction(() => /clipboard refused/i.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.has(await text(ex, '#status'), 'https://get-silo.invalid/join?t=abc', 'a refused clipboard shows the message with its link, to take by hand');
+      R.ok('and nothing is marked sent', !(await ex.evaluate((n) => window.__QUERIES__.slice(n).some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'
+        && q.filters.some((f) => f.col === 'id' && f.val === 'd6')), before6)));
+      R.ok('a row left with a minted link offers a replacement, not just Mark sent',
+        !!(await ex.$('#outreachBody [data-act="draft-copy-send"][data-id="d7"]')) && !!(await ex.$('#outreachBody [data-act="draft-sent-now"][data-id="d7"]')));
+      R.has(await ex.evaluate(() => document.querySelector('#outreachBody [data-act="draft-copy-send"][data-id="d7"]').textContent), 'Copy a new link',
+        'and the press says it is a new link, not a copy of the one already minted');
+      await ex.evaluate(() => {
+        window.__COPIED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+      });
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d7"]');
+      await ex.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'
+        && q.filters.some((f) => f.col === 'id' && f.val === 'd7')), null, { timeout: 5000 });
+      R.has(await ex.evaluate(() => window.__COPIED__ || ''), 'https://get-silo.invalid/join?t=abc', 'the replacement press copies a link too');
+      R.has(await text(ex, '#status'), 'stopped working', 'and says plainly that the link minted before it stopped working');
       await ex.close();
     }
     // ── Access: a grant may name one program, a share may name creators ──
