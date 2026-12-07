@@ -13466,7 +13466,13 @@ select
      and position('above_price' in
            coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_rows(date,date,text,text,text,int,int,text[])')), '')) = 0
       then 'MISSING — run 20261207183000 (product_margin_rows above_price filter)'
-    when has_table_privilege('anon', 'public.v_product_price_ref', 'select')
+    -- The ticket prices themselves. has_table_privilege RAISES on a relation
+    -- that does not exist, which aborts this whole statement, so the name here
+    -- must be the one the migration creates: a TABLE, product_price_ref, not a
+    -- view. It was written v_product_price_ref and the nightly drift run read
+    -- "v_product_price_ref does not exist" as production drift when production
+    -- was correct.
+    when has_table_privilege('anon', 'public.product_price_ref', 'select')
       then 'CRITICAL: anon can read this company''s selling prices'
     else 'ok'
   end as status;

@@ -10,7 +10,7 @@
  * No network, no database, no install. Run:
  *   node scripts/tests/verify-schema-remote.test.mjs
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { splitSqlStatements, isReadOnlyStatement, findFailures } from '../lib/sql-statements.mjs';
 
 let failures = 0;
@@ -156,6 +156,32 @@ test('no statement in the real file was cut inside parentheses', () => {
     return (t.match(/\(/g) || []).length !== (t.match(/\)/g) || []).length;
   });
   eq(unbalanced.length, 0, `unbalanced parens at lines ${unbalanced.map((s) => s.line).join(', ')}`);
+});
+
+// has_table_privilege RAISES on a relation that does not exist, and a raise
+// aborts the whole statement it sits in, so one mistyped relation name turns a
+// correct production into a red drift run naming a thing nobody ever built.
+// That happened: 20261207183000 creates the TABLE product_price_ref, the
+// check asked about `v_product_price_ref`, and the nightly run reported
+// "v_product_price_ref does not exist" against a production that was right.
+// The cheap, non-brittle signal is that a relation this file asks about must
+// be mentioned at least SOMEWHERE in the migrations. A few relations predate
+// the migrations folder (entities, entity_memberships,
+// inventory_on_hand_current_mv) but are all still named by later migrations,
+// so no allowlist is needed and none is kept here to rot.
+test('every relation the real file asks has_table_privilege about exists in the migrations', () => {
+  const asked = [...new Set(
+    [...REAL.matchAll(/has_table_privilege\(\s*'[a-z]+'\s*,\s*'public\.([a-z_0-9]+)'/g)].map((m) => m[1]),
+  )];
+  ok(asked.length > 40, `only ${asked.length} relations matched -- the pattern stopped matching the file`);
+  const migDir = new URL('../../supabase/migrations/', import.meta.url);
+  const migrations = readdirSync(migDir)
+    .filter((f) => f.endsWith('.sql'))
+    .map((f) => readFileSync(new URL(f, migDir), 'utf8'))
+    .join('\n');
+  const unknown = asked.filter((n) => !new RegExp(`\\b${n}\\b`).test(migrations));
+  eq(unknown.length, 0,
+    `relation names no migration ever mentions (a raise here aborts the whole check): ${unknown.join(', ')}`);
 });
 
 console.log('\n-- reading results --');
