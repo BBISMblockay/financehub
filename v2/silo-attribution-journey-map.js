@@ -121,7 +121,11 @@ export function journeyMap(report,analysis){
     // Every channel that appears anywhere, in one stable order, so a colour never moves
     // between the flow, the lanes and the matrix.
     channels:[...new Set([...rows.map(r=>r.channel),...cols.map(c=>c.channel),...laneRows.map(l=>l.channel)])].sort(),
+    // The GRID is folded, the FLOW is not: a handoff between two channels that are both
+    // folded away would read as Other -> Other, which "Handoffs only" drops, so the journey
+    // would vanish from the picture. The table needs ten columns; the flow does not.
     matrix:{rows,cols,cells:gridCells.sort((a,b)=>b.count-a.count)},
+    flow:{rows:allRows,cols:allCols,cells:[...cells.values()].sort((a,b)=>b.count-a.count)},
     lanes:laneRows,
     depth:depthBuckets,
     timing:{

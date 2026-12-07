@@ -60,7 +60,7 @@ jobs:
           # with an unreadable, overlapping label.
           run minheight v2/silo-attribution-journey-map-ui.js 's/const h=(c,m,k)=>Math.max(minH,m.get(c)\*k);/const h=(c,m,k)=>m.get(c)*k;/'
           # "Handoffs only" that still draws the same-channel bands answers a different question.
-          run crossonly v2/silo-attribution-journey-map-ui.js 's/const cells=map.matrix.cells.filter(c=>!crossOnly||c.start!==c.close);/const cells=map.matrix.cells.slice();/'
+          run crossonly v2/silo-attribution-journey-map-ui.js 's/const cells=source.cells.filter(c=>!crossOnly||c.start!==c.close);/const cells=source.cells.slice();/'
           # Ribbons piled at one offset instead of stacked overlap, and the picture quietly shows
           # the same orders twice.
           run ribbonstack v2/silo-attribution-journey-map-ui.js 's/const w=cell.count\*kL;links.push({...cell,y0:lCur.get(c),h0:w});lCur.set(c,lCur.get(c)+w);/links.push({...cell,y0:lCur.get(c),h0:cell.count*kL});/'
@@ -72,6 +72,11 @@ jobs:
           # no order, so the test checks the totals as well as the shape.
           run matrixcap v2/silo-attribution-journey-map.js \
             's|export function foldMatrix(rows,cols,cells,cap=MATRIX_CAP){|export function foldMatrix(rows,cols,cells,cap=MATRIX_CAP){return {rows,cols,cells};|'
+          # The GRID folds its tail; the FLOW must not. A handoff between two folded channels
+          # would read Other -> Other, and "Handoffs only" drops a cell whose ends match -- so
+          # the journey would be in no picture at all.
+          run flowfolded v2/silo-attribution-journey-map-ui.js \
+            's@const source=map.flow..map.matrix;@const source=map.matrix;@'
           run uncappedheight v2/silo-attribution-journey-map-ui.js 's/let height=Math.min(maxHeight,Math.max(240,padTop+padBottom+rows\*rowHeight));/let height=Math.max(240,padTop+padBottom+rows*rowHeight);/'
           exit $fail
 
