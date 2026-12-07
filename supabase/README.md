@@ -6076,3 +6076,61 @@ real PostgreSQL (PGlite), twice, with seven mutations pinned in CI; the
 byte-identity between the two paths' prefixes is asserted in
 `supabase/functions/silo-chat/handler.test.mjs`, where the real answer path runs.
 
+
+## 20261207060000 — a card for SILO's own records, and for any tool a workspace switched on
+
+A card used to need a hand-written capability, which is why only two existed. A
+card is now **connection + tool + arguments, with the SILO record OPTIONAL**:
+
+- `silo_action_capabilities.record_write` declares what a card changes on
+  SILO's own record — the question, the column, the words a person calls that
+  record by (`names`), how they name one (`find_by`), and either a fixed list
+  of values or a table of the company's own (`options_from`, filtered by the
+  boolean columns the row names). `set_po_status`, `set_task_stage` and
+  `set_payment_request_state` are three ROWS. Nothing in the chat or the runner
+  knows what a purchase order is, and the next one is another row.
+- `silo_action_record_write_options(capability)` answers what THIS workspace
+  may set, from its own data. For a purchase order that is `po_status_options`
+  with `ai_settable` and `is_active` true and `needs_receipt` false, so
+  approve, close and cancel stay a person's. **Approving money is not a card**
+  (Blake's decision, 2026-12-07); `ask-silo-actions-database.test.mjs` fails if
+  any declared card ever offers an approval.
+- `silo_action_apply_record_write(action_id, value)` carries out an APPROVED
+  card. SECURITY INVOKER, so RLS decides. It refuses by name a value that is
+  not the one the CARD was approved with, a value nobody offered, a table that
+  is not the capability's, a column the catalog does not have, a protected
+  identity/tenant/audit column, and a target table with no
+  `company_entity_id`.
+  **Both of those value checks are there because the function is callable by
+  `authenticated`**: an argument is an assertion, not an instruction. Without
+  the first, somebody who approved "move it to Sent to Factory" could call
+  again with any other offered step and spend that approval on a different
+  change (review cycle 1 on #1570).
+- `silo_action_settle_record_write(action_id)` settles the card and **takes
+  nothing but its id**: it reads the value off the CARD (`detail.becomes`, the
+  same value the write is bound to) and the declared column of the declared
+  table for that action's own row, and settles `done` only where the record
+  really holds it. It is SECURITY DEFINER (a settled action is not writable
+  from a browser) and granted to `authenticated`, because the apply path needs
+  it — so a direct call must be able to claim nothing. Two earlier shapes each
+  gave a caller a way to assert the outcome instead of reporting it: the first
+  took `p_changed` (review cycle 1), and the second read the record but
+  compared it with a value the CALLER chose, so `settle(id, 'Draft')` on a card
+  approved to set "Sent to Factory" found the untouched Draft, matched it, and
+  marked the card done with the approved change unmade (review cycle 2).
+  `verify_v2_schema.sql` goes CRITICAL if either signature comes back, or if
+  the one-argument version stops reading `becomes`.
+- `call_connected_tool` is the capability for a card with NOTHING in SILO
+  behind it. Its authority is `connection_write`, checked by
+  `silo_action_may_call_connection_tool()`: the connection is this workspace's,
+  enabled, and either shared or this person's own.
+- `silo_action_requests_one_open_per_tool` is why that card cannot be raised
+  twice. The existing one-open-per-target index is `where target_id is not
+  null`, so a card with no SILO record has no uniqueness at all; this one keys
+  on the company, capability, connection, tool and a digest of the arguments.
+
+Applied with `apply_all_post_merge.sql`; checked by the
+`ask silo actions: cards for records and tools` block in `verify_v2_schema.sql`,
+which reads constraints and function definitions rather than rows, because a
+plain table reference resolves at PLAN time and would abort the whole file on a
+database between a merge and its apply.

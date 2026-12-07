@@ -345,6 +345,58 @@ const CONNECTIONS = [
     !/sign in again/i.test(offline.errors[0]) && !offline.pills.includes('Sign in again'));
   await down.close();
 
+  // ── 7d. what the APP says about each tool, beside what was chosen ──────
+  // Blake ticked 9 reads and one write on monday by hand, from 74 tools whose
+  // names are all the clue there was. A server that publishes annotations is
+  // saying which of its own tools only read -- shown here, and moved onto the
+  // ticks only when a person presses for it, because 74 choices must not be
+  // rewritten by something SILO read from a server.
+  const says = await open(true);
+  await says.waitForTimeout(700);
+  await says.click('#btnTools');
+  await says.waitForTimeout(200);
+  await says.route('**/functions/v1/silo-action-run', (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({
+      ok: true,
+      label: 'Tracker',
+      tools: [
+        { name: 'get_items', description: 'read items', allowed: true, may_write: true, says: 'reads', says_read_only: true },
+        { name: 'create_item', description: 'make one', allowed: true, may_write: false, says: 'changes something', says_read_only: false },
+        { name: 'delete_item', description: 'remove one', allowed: false, may_write: false, says: 'changes something, cannot be undone', says_read_only: false },
+      ],
+      as_of: '2026-12-07T00:00:00Z',
+    }),
+  }));
+  await says.click('[data-mcp-row="c1"] [data-mcp-tools]');
+  await says.waitForTimeout(700);
+
+  const labels = await says.evaluate(() => [...document.querySelectorAll('[data-mcp-says]')]
+    .map((e) => `${e.dataset.mcpSays}:${e.textContent.trim()}`));
+  r.test('every tool the app labelled carries its label', () => r.eq(labels.length, 3));
+  r.ok('...saying which ones only read', labels.includes('get_items:reads, the app says'));
+  r.ok('...and which cannot be undone',
+    labels.includes('delete_item:changes something, cannot be undone, the app says'));
+
+  const before = await says.evaluate(() => ({
+    on: [...document.querySelectorAll('[data-mcp-tool]')].filter((b) => b.checked).map((b) => b.dataset.mcpTool),
+    writes: [...document.querySelectorAll('[data-mcp-write]')].filter((b) => b.checked).map((b) => b.dataset.mcpWrite),
+  }));
+  r.ok('what the person chose is shown as they left it',
+    before.writes.includes('get_items') && !before.writes.includes('create_item'));
+
+  await says.click('[data-mcp-row="c1"] [data-mcp-derive]');
+  await says.waitForTimeout(250);
+  const after2 = await says.evaluate(() => ({
+    on: [...document.querySelectorAll('[data-mcp-tool]')].filter((b) => b.checked).map((b) => b.dataset.mcpTool),
+    writes: [...document.querySelectorAll('[data-mcp-write]')].filter((b) => b.checked).map((b) => b.dataset.mcpWrite),
+  }));
+  r.ok('the press moves the labels onto the write ticks',
+    !after2.writes.includes('get_items') && after2.writes.includes('create_item'));
+  r.test('...and never changes which tools are switched ON',
+    () => r.eq(after2.on.join(','), before.on.join(',')));
+  await says.close();
+
   // ── 8. Escape closes it ────────────────────────────────────────────────
   await fb.keyboard.press('Escape');
   await fb.waitForTimeout(250);

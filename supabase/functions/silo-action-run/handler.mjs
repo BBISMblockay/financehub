@@ -74,7 +74,15 @@ const JSON_HEADERS = { ...CORS, 'content-type': 'application/json' };
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 
 class Refusal extends Error {
-  constructor(message, status = 400) { super(message); this.status = status; }
+  // `choices` are the connection labels a person may pick between, where the
+  // refusal IS a choice. They travel with it so the page can offer buttons;
+  // asking somebody to retype a name SILO already knows is how a choice gets
+  // abandoned instead of made.
+  constructor(message, status = 400, choices = null) {
+    super(message);
+    this.status = status;
+    this.choices = Array.isArray(choices) && choices.length ? choices : null;
+  }
 }
 
 // The gates are INJECTED the way meta-oauth-start injects them, so a test can
@@ -145,7 +153,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           caller, admin, fetchImpl, now, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] probe failed', { message: String(error?.message || error) });
         return reply({ error: 'That connection could not be checked.' }, 500);
       }
@@ -171,7 +179,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           caller, admin, fetchImpl, now, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] read failed', { message: String(error?.message || error) });
         return reply({ error: 'That connected system could not be read.' }, 500);
       }
@@ -186,7 +194,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       try {
         return await listWaitingWork({ caller, admin, limit: Number(body?.limit) || 5 });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] waiting failed', { message: String(error?.message || error) });
         return reply({ error: 'SILO could not read what is waiting to go out.' }, 500);
       }
@@ -206,13 +214,16 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         return await draftAction({
           capability: String(body?.capability || '').trim(),
           targetRef: String(body?.target ?? body?.po ?? '').trim(),
+          // The word the person used for the record, where the message named
+          // no capability. Which words mean which record is declared data.
+          noun: String(body?.noun || '').trim().slice(0, 40),
           inputs: body?.inputs && typeof body.inputs === 'object' ? body.inputs : {},
           saveInputs: body?.save_inputs === true,
           note: String(body?.note || '').slice(0, 300) || null,
           caller, admin, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] draft failed', { message: String(error?.message || error) });
         return reply({ error: 'SILO could not prepare that. Nothing was proposed.' }, 500);
       }
@@ -229,7 +240,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           actionId: recoverId, caller, admin, fetchImpl, now, userId: identity.user.id,
         });
       } catch (error) {
-        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] recover failed', { message: String(error?.message || error) });
         return reply({ error: 'SILO could not look for that. Nothing was changed.' }, 500);
       }
@@ -270,8 +281,21 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           action, admin, fetchImpl, now, userId: identity.user.id,
         });
       }
-      if (action.capability !== 'send_po_email') {
-        throw new Refusal('That action is carried out in SILO itself, not by this runner.', 400);
+      // A card for ANY tool a workspace switched on. The same run as the
+      // tracker's -- one claim, one call, one settled run -- with a looser
+      // proof: a comment or an update names no new record, so the proof is
+      // that the server accepted the call rather than an id it never returns.
+      if (action.capability === 'call_connected_tool') {
+        return await runRecordWrite({
+          action, admin, fetchImpl, now, userId: identity.user.id, proofKind: 'reply',
+        });
+      }
+      // A change to one of SILO's OWN records. No connected system, no
+      // credential: the database function does the update under this person's
+      // own token, against the column the capability declares, and settles the
+      // action by the row count rather than by the attempt.
+      if (!['send_po_email'].includes(action.capability)) {
+        return await runSiloRecordWrite({ action, caller });
       }
 
       return await sendPoEmail({
@@ -279,7 +303,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         userId: identity.user.id,
       });
     } catch (error) {
-      if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+      if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
       console.error('[silo-action-run] failed', { action_id: actionId, message: String(error?.message || error) });
       return reply({ error: 'That action could not be run. Nothing was recorded as done.' }, 500);
     }
@@ -299,7 +323,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
 async function readConnections(caller) {
   const { data: rows, error } = await caller
     .from('silo_mcp_connections_v')
-    .select('id,label,tool_allowlist,write_allowlist,enabled,last_error')
+    .select('id,company_entity_id,label,tool_allowlist,write_allowlist,enabled,last_error')
     .eq('enabled', true)
     .order('label');
   if (error) throw new Refusal('Connections could not be read.', 502);
@@ -379,28 +403,44 @@ export function resolveWriteTool(connections, { label, shape = WRITE_SHAPES.send
       // the tool: that is the question the draft asks. A missing slot is.
       const fits = fit.ok || Boolean(fit.needs);
       if (!fits) rejected.push(`${connection.label}/${name}`);
-      candidates.push({ connection, tool: name, schema, fits });
+      candidates.push({ connection, tool: name, schema, fits, why: fit.ok ? null : fit.reason || null });
     }
   }
-  // Fit NARROWS the choice; it does not veto it. Where nothing fits, the
-  // candidates stand and the build below refuses with the precise reason --
-  // "this tool publishes no attachment shape" tells a person what to do, and
-  // "nothing is switched on" does not.
+  // Fit NARROWS the choice, and where NOTHING fits there is no choice to
+  // offer. Live, 2026-12-07: a workspace with a tracker on two connections and
+  // no mailbox was told "more than one connected system could send this
+  // (Linear, monday.com). Say which one" -- neither can send anything, so the
+  // question was a choice between two wrong answers, and the thing a person
+  // could actually act on (no sending tool is switched on) was never said.
   const fitting = candidates.filter(entry => entry.fits);
-  const usable = fitting.length ? fitting : candidates;
-  if (!usable.length) {
+  if (!fitting.length) {
+    // One candidate gets its own precise reason, because "this tool publishes
+    // no attachment shape" tells a person what to do and "nothing is switched
+    // on" does not.
+    const only = candidates.length === 1 ? candidates[0] : null;
+    if (only?.why) {
+      return { ok: false, reason: `${only.connection.label} cannot carry that: ${only.why}` };
+    }
     return {
       ok: false,
       reason: shape === WRITE_SHAPES.send
-        ? 'no connected mailbox in this workspace has a sending tool switched on'
+        ? `no connected mailbox in this workspace has a sending tool switched on${rejected.length ? ` (tried ${rejected.join(', ')})` : ''}`
         : `no connected system in this workspace has a tool switched on that SILO can use for that${rejected.length ? ` (tried ${rejected.join(', ')})` : ''}`,
     };
   }
-  const labels = [...new Set(usable.map(entry => entry.connection.label))];
+  const labels = [...new Set(fitting.map(entry => entry.connection.label))];
   if (labels.length > 1) {
-    return { ok: false, reason: `more than one connected system could send this (${labels.join(', ')}). Say which one.`, ambiguous: true };
+    // The labels travel with the refusal so the page can offer them as
+    // buttons. Asking a person to retype a name SILO already knows is how the
+    // choice got abandoned rather than made.
+    return {
+      ok: false,
+      reason: `more than one connected system could do this (${labels.join(', ')}). Say which one.`,
+      ambiguous: true,
+      choices: labels,
+    };
   }
-  const { connection, tool, schema } = usable[0];
+  const { connection, tool, schema } = fitting[0];
   return { ok: true, connection, tool, schema };
 }
 
@@ -482,6 +522,19 @@ async function resolvePo({ caller, ref }) {
 }
 
 async function draftAction(options) {
+  // A capability whose behaviour is entirely DECLARED has no entry in the code
+  // registry: the row says which table, which column and which values, so the
+  // draft is built from the row and nothing here knows what a purchase order
+  // or a task is. That is checked FIRST, because the registry below is the
+  // older, hand-written half.
+  // The two hand-written capabilities skip this read: they are the proven
+  // paths and a round-trip on every send is a cost nobody asked for.
+  const declared = CODE_CAPABILITIES.has(options.capability || (options.noun ? '' : 'send_po_email'))
+    ? null
+    : await declaredCapability(options.caller, options.capability, options.noun);
+  if (declared?.record_write) return draftRecordWrite({ ...options, declared });
+  if (declared?.capability === 'call_connected_tool') return draftConnectedTool({ ...options, declared });
+
   const capability = capabilityFor(options.capability || 'send_po_email');
   if (!capability) throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
   if (capability.capability === 'create_tracker_issue') return draftTrackerIssue({ ...options, capability });
@@ -489,6 +542,345 @@ async function draftAction(options) {
     throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
   }
   return draftPoEmail({ ...options, capability });
+}
+
+const CODE_CAPABILITIES = new Set(['send_po_email', 'create_tracker_issue', 'file_invoice_as_payment_request']);
+
+/** The capability row, read as the CALLER so a workspace that cannot see the
+ *  contract gets nothing. Null where the name is not a capability at all. */
+async function declaredCapability(caller, name, noun) {
+  const key = String(name || '').trim();
+  const called = String(noun || '').trim().toLowerCase();
+  if (!key && !called) return null;
+  const columns = 'capability,noun,target_table,record_write,needs_connection';
+  if (key) {
+    const { data } = await caller
+      .from('silo_action_capabilities')
+      .select(columns)
+      .eq('capability', key)
+      .eq('active', true)
+      .maybeSingle();
+    return data || null;
+  }
+  // BY THE WORD A PERSON USED. Which words mean which record is the
+  // capability row's to declare (`record_write.names`), so "mark PO 341 as
+  // sent" finds its capability without anything here knowing what a purchase
+  // order is -- and a noun nothing declares finds nothing, which is a
+  // fall-through to the ordinary answer rather than a guess.
+  const { data } = await caller
+    .from('silo_action_capabilities')
+    .select(columns)
+    .eq('active', true)
+    .contains('record_write', { names: [called] })
+    .limit(2);
+  const rows = data || [];
+  if (rows.length !== 1) return null;
+  return rows[0];
+}
+
+/** A change to one of SILO's OWN records: which table, which column and which
+ *  values are all the capability row's, and the values this workspace may
+ *  choose come from the database rather than from here -- a purchase order's
+ *  steps are company data. Nothing in this function knows what it is moving. */
+async function draftRecordWrite({ declared, targetRef, inputs, caller, userId }) {
+  const table = declared.target_table;
+  const findBy = declared.record_write?.find_by || null;
+  if (!table) throw new Refusal('That action names nothing in SILO to change.', 400);
+  if (!targetRef) throw new Refusal('Say which one.', 400);
+
+  const record = await resolveDeclaredRecord({
+    caller, table, findBy, ref: targetRef, valueColumn: declared.record_write.column,
+  });
+  if (!record.company) throw new Refusal('Pick a workspace first.', 409);
+
+  // What this workspace may set, asked of the database: for a purchase order
+  // that is its own po_status_options, filtered by the flags the capability
+  // declares, so approve and cancel are not among them.
+  const { data: options, error: optionsError } = await caller
+    .rpc('silo_action_record_write_options', { p_capability: declared.capability });
+  if (optionsError) throw new Refusal('SILO could not read what that may be set to.', 502);
+  const offered = (options || []).filter(row => row?.value);
+  if (!offered.length) {
+    throw new Refusal(`This workspace has nothing SILO may set ${declared.noun} to.`, 409);
+  }
+
+  // A value the person named, matched against what is offered -- never
+  // invented, and never the first one as a guess.
+  const asked = String(inputs?.value ?? '').trim();
+  const chosen = asked
+    ? offered.find(row => String(row.value).toLowerCase() === asked.toLowerCase())
+      || offered.find(row => String(row.label || '').toLowerCase() === asked.toLowerCase())
+    : null;
+  if (asked && !chosen) {
+    throw new Refusal(
+      `"${asked}" is not one SILO may set here. This workspace offers ${offered.map(row => row.label || row.value).join(', ')}.`, 409);
+  }
+  if (!chosen) {
+    // Nothing named: the card asks, with the workspace's own words on it.
+    return reply({
+      ok: true,
+      capability: declared.capability,
+      target: record.id,
+      what: record.label,
+      needs_input: [{
+        key: 'value',
+        kind: 'choice',
+        question: `${declared.record_write.ask} ...?`,
+        choices: offered.map(row => ({ value: row.value, label: row.label || row.value })),
+      }],
+    });
+  }
+
+  const current = record.current === null || record.current === undefined ? null : String(record.current);
+  if (current !== null && current === chosen.value) {
+    throw new Refusal(`${record.label || 'That'} is already ${chosen.label || chosen.value}.`, 409);
+  }
+
+  // An unanswered card still counts as open, and the one-open-per-target
+  // index would then block this record forever. Same sweep, same place, as
+  // every other draft.
+  await caller.rpc('silo_action_expire_stale');
+
+  const title = `${declared.record_write.ask} ${chosen.label || chosen.value}: ${record.label || declared.noun}`;
+  const { data: proposed, error: proposeError } = await caller
+    .from('silo_action_requests')
+    .insert({
+      // The company of the RECORD, explicitly: the stamping trigger would fill
+      // an omitted one from active_company_id() at write time, so a workspace
+      // switch landing between the read and this insert would stamp the new
+      // company and pass its own policy.
+      company_entity_id: record.company,
+      capability: declared.capability,
+      title: title.slice(0, 200),
+      detail: {
+        kind: 'record_write',
+        record: record.label,
+        field: declared.record_write.column,
+        now: current,
+        becomes: chosen.value,
+        becomes_label: chosen.label || chosen.value,
+      },
+      target_table: table,
+      target_id: record.id,
+      requested_by: userId,
+    })
+    .select('id,expires_at')
+    .maybeSingle();
+  if (proposeError || !proposed) {
+    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+  }
+
+  return reply({
+    ok: true,
+    action: {
+      id: proposed.id,
+      capability: declared.capability,
+      title: title.slice(0, 200),
+      what: record.label,
+      via: 'SILO',
+      kind: 'record_write',
+      value: chosen.value,
+      value_label: chosen.label || chosen.value,
+      was: current,
+      expires_at: proposed.expires_at ?? null,
+    },
+    saved: [],
+    not_saved: [],
+  });
+}
+
+/** One record of a declared table, by id or by the column the capability says
+ *  a person names it with. Same shape as resolvePo and resolveTask, and the
+ *  same reason: a person says "Incotexco-480", not a uuid, and two matches is
+ *  a question rather than a guess. */
+async function resolveDeclaredRecord({ caller, table, findBy, ref, valueColumn }) {
+  // The shape CHECK on record_write allows nothing but [a-z_][a-z0-9_]*, and
+  // this is checked again here because PostgREST would take a crafted string
+  // literally.
+  const column = /^[a-z_][a-z0-9_]{0,62}$/.test(String(findBy || '')) ? String(findBy) : null;
+  const value = /^[a-z_][a-z0-9_]{0,62}$/.test(String(valueColumn || '')) ? String(valueColumn) : null;
+  const columns = ['id', column, value, 'company_entity_id'].filter(Boolean);
+  const read = async (filter) => {
+    let query = caller.from(table).select([...new Set(columns)].join(','));
+    query = filter(query);
+    const { data, error } = await query.limit(3);
+    if (error) throw new Refusal('That record could not be looked up.', 502);
+    return data || [];
+  };
+
+  if (/^[0-9a-f-]{36}$/i.test(ref)) {
+    const rows = await read(query => query.eq('id', ref));
+    if (!rows.length) throw new Refusal('That record is not available in this workspace.', 404);
+    return {
+      id: rows[0].id,
+      label: column ? rows[0][column] : null,
+      current: value ? rows[0][value] ?? null : null,
+      company: rows[0].company_entity_id || null,
+    };
+  }
+  if (!column) throw new Refusal('Say which one, by its id.', 400);
+  const rows = await read(query => query.ilike(column, `%${String(ref).replace(/[%_]/g, '')}%`));
+  if (!rows.length) throw new Refusal(`Nothing in this workspace matches "${ref}".`, 404);
+  if (rows.length > 1) {
+    throw new Refusal(`"${ref}" matches ${rows.map(row => row[column]).join(', ')}. Say which one.`, 409);
+  }
+  return {
+    id: rows[0].id,
+    label: rows[0][column],
+    current: value ? rows[0][value] ?? null : null,
+    company: rows[0].company_entity_id || null,
+  };
+}
+
+/** A card for ANY tool a workspace switched on. There is no SILO record here
+ *  and nothing is declared about the tool: the connection's own write list
+ *  decides what may be proposed, and the arguments are built from the server's
+ *  own published schema exactly as every other write is. */
+async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
+  const label = String(inputs?.connection ?? '').trim();
+  const toolName = String(inputs?.tool ?? '').trim();
+  if (!toolName) throw new Refusal('Say which tool SILO should use.', 400);
+
+  const connections = await readConnections(caller);
+  const connection = label ? resolveConnection(connections, label) : null;
+  if (label && !connection) {
+    throw new Refusal(`No connected system in this workspace answers to "${label}".`, 404);
+  }
+
+  // Which connections hold this tool as a WRITE. More than one is a choice for
+  // the person, not a guess here.
+  const holders = (connection ? [connection] : connections).filter(row =>
+    row.enabled
+    && (row.write_allowlist || []).includes(toolName)
+    && (row.tool_allowlist || []).includes(toolName));
+  if (!holders.length) {
+    throw new Refusal(
+      `${toolName} is not one of the tools ${connection ? connection.label : 'any connected system here'} is allowed to change anything with. An admin switches that on in Integrations.`, 409);
+  }
+  if (holders.length > 1) {
+    throw new Refusal(
+      `more than one connected system could do this (${holders.map(row => row.label).join(', ')}). Say which one.`,
+      409, holders.map(row => row.label));
+  }
+
+  const chosen = holders[0];
+  const schema = (chosen.tools || []).find(tool => tool?.name === toolName)?.input_schema || null;
+  if (!schema) {
+    throw new Refusal(`${chosen.label} did not publish what ${toolName} takes, so SILO cannot build the call.`, 409);
+  }
+
+  // The arguments a person supplied for THIS tool, under the server's own
+  // property names. SILO invents nothing: a property the server publishes and
+  // nobody answered is a question, not a guess.
+  const supplied = {};
+  // Two ways an argument arrives, and neither is a guess: a whole object from
+  // the model's propose tool, and an answer a person typed on a card. Both are
+  // filtered against the server's own published properties below.
+  const offered = inputs?.arguments && typeof inputs.arguments === 'object' ? inputs.arguments : {};
+  for (const [key, value] of Object.entries(offered)) {
+    const text = typeof value === 'string' ? value.trim() : (value === null || value === undefined ? '' : String(value));
+    if (text) supplied[key] = text;
+  }
+  for (const [key, value] of Object.entries(inputs || {})) {
+    if (!key.startsWith('tool_default:')) continue;
+    const text = String(value ?? '').trim();
+    if (text) supplied[key.slice('tool_default:'.length)] = text;
+  }
+  const defaults = (chosen.tool_defaults || {})[toolName] || {};
+
+  // THE ARGUMENTS, and nothing else. There is no SILO draft behind this card,
+  // so SILO maps no slot of its own and fills no value nobody gave it: that is
+  // what the email and tracker shapes are for, and borrowing one here would
+  // put a purchase order's subject into somebody's unrelated tool. Every
+  // argument is either a person's answer or a value they already saved, under
+  // a name the SERVER publishes.
+  const published = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  const required = (Array.isArray(schema.required) ? schema.required : []).map(String);
+  const args = {};
+  const unanswered = [];
+  for (const name of required) {
+    const value = supplied[name] ?? defaults[name];
+    if (typeof value === 'string' && value.trim()) {
+      args[name] = value.trim();
+      continue;
+    }
+    unanswered.push({
+      property: name,
+      // The server's own words for it, where it published any.
+      description: typeof published[name]?.description === 'string'
+        ? published[name].description.slice(0, 300) : null,
+      enum: Array.isArray(published[name]?.enum) ? published[name].enum.slice(0, 20) : null,
+    });
+  }
+  // An argument a person gave that the server publishes but does not require.
+  for (const [key, value] of Object.entries(supplied)) {
+    if (key in args || !(key in published)) continue;
+    args[key] = value;
+  }
+
+  if (unanswered.length) {
+    // Asked, not saved: keeping an answer needs a declaration saying which row
+    // it belongs to, and a tool nobody declared has none. The question is the
+    // server's own words; SILO adds no field of its own.
+    return reply({
+      ok: true,
+      capability: declared.capability,
+      target: null,
+      what: toolName,
+      via: chosen.label,
+      needs_input: unanswered.map(item => ({
+        key: `tool_default:${item.property}`,
+        kind: 'text',
+        question: `${chosen.label} needs ${item.property}${item.description ? ` (${item.description})` : ''}`
+          + `${item.enum ? `. One of: ${item.enum.join(', ')}` : ''}. What should SILO use?`,
+      })),
+    });
+  }
+
+  const title = `${toolName} on ${chosen.label}`;
+  const { data: proposed, error: proposeError } = await caller
+    .from('silo_action_requests')
+    .insert({
+      company_entity_id: chosen.company_entity_id,
+      capability: declared.capability,
+      title: title.slice(0, 200),
+      detail: {
+        kind: 'tool_call',
+        tool: toolName,
+        // The one-open-per-tool index digests `detail->>'arguments'`, which is
+        // this object's own JSON text, so the same ask twice is refused by the
+        // database and not only by this function.
+        arguments: args,
+        tool_properties: Object.keys(schema?.properties || {}).slice(0, 200),
+      },
+      connection_id: chosen.id,
+      requested_by: userId,
+    })
+    .select('id,expires_at')
+    .maybeSingle();
+  if (proposeError || !proposed) {
+    const already = /one_open_per_tool|duplicate key/i.test(proposeError?.message || '');
+    throw new Refusal(already
+      ? `That is already waiting on a card in ${chosen.label}.`
+      : `That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+  }
+
+  return reply({
+    ok: true,
+    action: {
+      id: proposed.id,
+      capability: declared.capability,
+      title: title.slice(0, 200),
+      what: toolName,
+      via: chosen.label,
+      kind: 'tool_call',
+      arguments: args,
+      expires_at: proposed.expires_at ?? null,
+      note,
+    },
+    saved: [],
+    not_saved: [],
+  });
 }
 
 async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, caller, admin, userId }) {
@@ -505,7 +897,7 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
 
   const connections = await readConnections(caller);
   const sending = resolveSendingTool(connections, { label: inputs?.connection });
-  if (!sending.ok) throw new Refusal(`${sending.reason}.`, sending.ambiguous ? 409 : 409);
+  if (!sending.ok) throw new Refusal(`${sending.reason}.`, 409, sending.choices);
 
   // SILO's own canonical draft. A queued row is what a PERSON wrote and
   // edited, so it wins over a fresh draft; without one, the database composes
@@ -782,7 +1174,7 @@ async function draftTrackerIssue({ capability, targetRef, inputs, saveInputs, no
 
   const connections = await readConnections(caller);
   const writing = resolveWriteTool(connections, { label: inputs?.connection, shape: capability.shape });
-  if (!writing.ok) throw new Refusal(`${writing.reason}.`, 409);
+  if (!writing.ok) throw new Refusal(`${writing.reason}.`, 409, writing.choices);
 
   // One open proposal per task is the database's rule; this is the same check
   // in front of it, so a second card is refused with a sentence rather than a
@@ -1137,6 +1529,14 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
       description: tool.description,
       allowed: (visible.tool_allowlist || []).includes(tool.name),
       may_write: (visible.write_allowlist || []).includes(tool.name),
+      // WHAT THE SERVER SAYS about its own tool, passed through untouched. It
+      // is shown beside what this workspace chose and changes nothing on its
+      // own: a person with 74 tools ticked gets to SEE which of them the
+      // server calls reads, rather than being overwritten by a hint.
+      says: tool.annotations
+        ? (tool.annotations.read_only ? 'reads' : (tool.annotations.destructive ? 'changes something, cannot be undone' : 'changes something'))
+        : null,
+      says_read_only: tool.annotations ? tool.annotations.read_only === true : null,
     })),
     as_of: asOf,
   });
@@ -1234,9 +1634,53 @@ export function classifyCallFailure(error) {
 // read the answer for proof, settle. What it does NOT do is anything about
 // purchase orders, recipients, documents or mailboxes -- which is why a second
 // capability needed no path of its own.
-async function runRecordWrite({ action, admin, fetchImpl, now, userId }) {
+// A card that changes one of SILO's own records. Everything that decides
+// anything is in the database: the capability row says which table and column,
+// the approve gate said whether this person may, and
+// silo_action_apply_record_write refuses a value that was not on the card, a
+// table that is not the capability's, and a protected column. It runs as the
+// CALLER, so RLS is the boundary -- and an RLS-refused update changes zero rows
+// without erroring, which is why the function reports the ROW COUNT and settles
+// the action `failed` when it is zero.
+async function runSiloRecordWrite({ action, caller }) {
   const detail = action.detail || {};
-  const toolName = String(detail.tool_name || '').trim();
+  const value = String(detail.becomes ?? '').trim();
+  if (!value) throw new Refusal('That action is missing the value it was approved with.', 422);
+
+  const { data, error } = await caller.rpc('silo_action_apply_record_write', {
+    p_action_id: action.id,
+    p_value: value,
+  });
+  if (error) throw new Refusal(error.message || 'That change could not be made. Nothing was changed.', 409);
+  const outcome = Array.isArray(data) ? data[0] : data;
+  const changed = outcome?.changed === true;
+  const what = detail.record || action.title || 'that record';
+  const label = detail.becomes_label || value;
+  if (!changed) {
+    return reply({
+      ok: false,
+      status: 'failed',
+      action_id: action.id,
+      outcome: 'error',
+      message: `Nothing was changed: ${what} is no longer there, or you do not have permission to change it in SILO.`,
+    }, 409);
+  }
+  return reply({
+    ok: true,
+    status: 'done',
+    action_id: action.id,
+    outcome: 'ok',
+    changed_field: detail.field || null,
+    message: `${what} is now ${label}.`,
+  });
+}
+
+async function runRecordWrite({ action, admin, fetchImpl, now, userId, proofKind = 'record' }) {
+  const detail = action.detail || {};
+  // `tool_name` is what the email and tracker cards carry; `tool` is what a
+  // card for any switched-on tool carries, because the one-open-per-tool index
+  // is built on that key.
+  const toolName = String(detail.tool_name || detail.tool || '').trim();
   const args = detail.arguments;
   const marker = String(detail.marker || '').trim() || null;
   if (!toolName || !args || typeof args !== 'object') {
@@ -1335,7 +1779,7 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId }) {
       // that is how they -- or SILO's own recovery -- find the record if the
       // far side did make one.
       message: verdict.certain
-        ? `Nothing was created: ${message}.`
+        ? `${proofKind === 'reply' ? 'Nothing was done' : 'Nothing was created'}: ${message}.`
         : `${connection.label} broke off after SILO asked it to create this (${message}), so SILO cannot say whether it was created.`
           + `${marker ? ` If it was, it carries the reference ${marker} -- SILO can look for that rather than creating a second one.` : ''}`,
       recoverable: !verdict.certain && Boolean(marker),
@@ -1345,7 +1789,21 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId }) {
   // Proof: the id or the link of a record that now exists, carrying SILO's own
   // marker. A denial is a failure; anything else unreadable is an UNKNOWN,
   // because the record may exist and a second attempt would duplicate it.
-  const proof = pickRecordProof(outcome, { marker });
+  let proof = pickRecordProof(outcome, { marker });
+  // A write that creates nothing -- a comment, a status change, a field edit
+  // -- returns no id, and demanding one would settle every such call UNKNOWN
+  // and leave a person with a card they can never clear. The server not
+  // refusing IS the proof here; a stated refusal is still a failure, because
+  // that is the server's own word.
+  if (!proof.ok && proofKind === 'reply' && !proof.certain) {
+    proof = {
+      ok: true,
+      certain: true,
+      externalId: null,
+      externalUrl: null,
+      evidence: outcome.evidence || (outcome.text || '').slice(0, 200) || 'the server accepted the call',
+    };
+  }
   if (!proof.ok) {
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
@@ -1414,10 +1872,12 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId }) {
     external_url: proof.externalUrl,
     evidence: proof.evidence,
     recorded,
-    message: recorded
-      ? `Created in ${connection.label}${proof.externalUrl ? `: ${proof.externalUrl}` : ''}.`
-      : `Created in ${connection.label}${proof.externalUrl ? `: ${proof.externalUrl}` : ''}`
-        + ' -- but SILO could not save that link against this task, so keep it. SILO will not create it again.',
+    message: proofKind === 'reply'
+      ? `${connection.label} did it${proof.evidence ? `: ${proof.evidence}` : ''}.`
+      : recorded
+        ? `Created in ${connection.label}${proof.externalUrl ? `: ${proof.externalUrl}` : ''}.`
+        : `Created in ${connection.label}${proof.externalUrl ? `: ${proof.externalUrl}` : ''}`
+          + ' -- but SILO could not save that link against this task, so keep it. SILO will not create it again.',
   });
 }
 

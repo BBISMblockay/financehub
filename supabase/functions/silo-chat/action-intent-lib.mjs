@@ -24,7 +24,12 @@ const SEND_VERB = /\b(send|sends|sending|email|emails|emailing|e-?mail|resend|re
 // Any of these means the message wants something worked out, not something
 // done. One of them and the match is abandoned, because a wrong guess here
 // answers a question with an action card.
-const NEEDS_JUDGMENT = /\b(draft|compose|write|rewrite|edit|change|cancel|unsend|stop|should|why|how|what|which|who|when|where|compare|review|check|summar\w*|explain|list|report|status|instead|but|unless|if|and then|also)\b/i;
+//
+// A bare "and" is in that list, not just "and then": live on 2026-12-07 "mark
+// PO 341 as sent and email the factory" is TWO instructions, and the matcher
+// took the second one on its own -- a send card for a sentence whose first
+// half nobody carried out.
+const NEEDS_JUDGMENT = /\b(draft|compose|write|rewrite|edit|change|cancel|unsend|stop|should|why|how|what|which|who|when|where|compare|review|check|summar\w*|explain|list|report|status|instead|but|unless|if|and|also)\b/i;
 
 // What is being acted on. SILO's own name for it, as a person types it:
 // "PO 341", "po-341", "PO#341", "TEST-PILOT-001" after the word PO.
@@ -37,6 +42,17 @@ const PO_REF = /\bpo\s*[-#:]?\s*([a-z0-9][a-z0-9._-]{0,40})\b/gi;
 // checkable, because the runner refuses a label no connection answers to and
 // the route then falls through to the ordinary answer.
 const TASK_PUSH = /^(?:create|add|open|raise|file|make|push)\s+(?:a\s+)?task\s+(.{2,80}?)\s+(?:in|on|to|into)\s+([a-z0-9][a-z0-9 .&_-]{1,40})$/i;
+
+// A CHANGE TO ONE OF SILO'S OWN RECORDS, said as a person says it: "mark PO
+// 341 as sent", "set task PACK-12 to complete", "move payment request 12 to on
+// hold". Nothing here knows what any of those nouns mean. The noun is carried
+// as the person typed it and resolved against the capability rows, which
+// declare the names a person calls that record by -- so a new kind of record
+// is a row, not a change to this regex.
+//
+// The reference must carry a digit, for the same reason a purchase order's
+// does above: it is what tells a name apart from the rest of the sentence.
+const RECORD_WRITE = /^(?:mark|set|move)\s+([a-z][a-z ]{1,24}?)\s+([a-z0-9._#-]*[0-9][a-z0-9._#-]*)\s+(?:as|to)\s+([a-z][a-z0-9 _-]{1,40})$/i;
 
 export function matchActionIntent(message) {
   const text = String(message || '').trim();
@@ -51,6 +67,8 @@ export function matchActionIntent(message) {
 
   const task = matchTaskPush(text);
   if (task) return task;
+  const record = matchRecordWrite(text);
+  if (record) return record;
   return matchPoSend(text);
 }
 
@@ -64,6 +82,23 @@ function matchTaskPush(text) {
   // the commonest way that happens.
   if (/[,;]| or /i.test(target)) return null;
   return { capability: 'create_tracker_issue', target, connection };
+}
+
+function matchRecordWrite(text) {
+  const hit = RECORD_WRITE.exec(text.replace(/[.!?]+$/, ''));
+  if (!hit) return null;
+  const noun = String(hit[1] || '').trim().toLowerCase().replace(/^the\s+/, '');
+  const target = String(hit[2] || '').replace(/[.,;:#-]+$/, '').trim();
+  const value = String(hit[3] || '').trim();
+  if (!noun || !target || !value) return null;
+  // Two things named is two instructions. "mark PO 341 as sent and email the
+  // factory" is two, and a value is never a sentence.
+  if (/[,;]| or | and /i.test(value)) return null;
+  // No capability here: which record this is, and what it may be set to, are
+  // the capability row's to say. The runner resolves the noun against the
+  // rows and refuses one nothing declares, and this route then falls through
+  // to the ordinary answer.
+  return { capability: '', noun, target, inputs: { value } };
 }
 
 function matchPoSend(text) {
@@ -93,4 +128,7 @@ function matchPoSend(text) {
 export const ACTION_INTENT_EXAMPLES = {
   send_po_email: 'send PO 341',
   create_tracker_issue: 'create task PACK-12 in <connected system>',
+  // One shape, whatever the record: the noun is the person's own word for it
+  // and the capability rows say which words they are.
+  record_write: 'mark PO 341 as sent',
 };
