@@ -320,6 +320,31 @@ const CONNECTIONS = [
     after.errors[0] === 'Sign in again to reconnect this app.');
   await ref.close();
 
+  // ── 7c. the press never reached the server ─────────────────────────────
+  // Review cycle 1, #1568: a thrown fetch or a body that is not JSON records
+  // NOTHING on the connection, so a refresh redraws a healthy row and the
+  // press would look like it did nothing at all.
+  const down = await open(true);
+  await down.waitForTimeout(700);
+  await down.click('#btnTools');
+  await down.waitForTimeout(200);
+  await down.route('**/functions/v1/silo-action-run', (route) => route.abort('failed'));
+  await down.click('[data-mcp-row="c1"] [data-mcp-tools]');
+  await down.waitForTimeout(700);
+
+  const offline = await down.evaluate(() => {
+    const row = document.querySelector('[data-mcp-row="c1"]');
+    return {
+      pills: [...row.querySelectorAll('.bcn-pill')].map((p) => p.textContent.trim()),
+      errors: [...row.querySelectorAll('.mcp-row-err')].map((e) => e.textContent.trim()),
+    };
+  });
+  r.ok('a press that never reached the server still says something',
+    offline.errors.length === 1 && offline.errors[0].length > 0);
+  r.ok('...and does not claim the credential was refused',
+    !/sign in again/i.test(offline.errors[0]) && !offline.pills.includes('Sign in again'));
+  await down.close();
+
   // ── 8. Escape closes it ────────────────────────────────────────────────
   await fb.keyboard.press('Escape');
   await fb.waitForTimeout(250);
