@@ -70,13 +70,37 @@ remember was unproved. `stayslast` injects `99999999999999_zzz_injected.sql` and
 Two stale labels fell out of the same read: `20261123210000` named the Plaid multiple-feeds migration in
 `supabase/README.md` and in the base's own comment, and that version is the affiliate past-customer badge.
 
-**What the check pins** (Unit job of `sync-tests.yml`): the FROZEN sentinel is still in each base file
+**Review cycle 2 found that FROZEN was a request, not a rule.** The check asserted only that the FROZEN
+banner was still PRESENT in each base file — and an append after the banner leaves it there, so the one
+edit this whole arrangement exists to prevent passed CI silently (proved: a `select` appended to
+`verify_v2_schema.sql` left the check at exit 0 and even reached production through the composed read).
+The check now pins each base file's **sha256**, so any change to one fails with the file named and the
+fragment directory to write in instead. A deliberate correction is still allowed and is now *visible*:
+change the file, run `node scripts/check-shared-fragments.mjs --freeze`, commit the new digest beside it —
+a line a reviewer sees, which is the whole difference. `appended` is the mutation.
+
+The same cycle found **three places where the documented rebuild had quietly become wrong**, because the
+base file really did lose one line: `supabase/README.md`'s quick start, `docs/agents/architecture.md` and
+the drift check's own remediation message all told a person to run `apply_all_post_merge.sql`, which now
+replays 408 of 409 migrations and none of `post_merge.d/` — so a rebuilt database would keep exactly the
+retired report-catalog rows that cleanup exists to trim. All three point at
+`node scripts/build-post-merge.mjs` now. And `docs/agents/working-method.md`, which `CLAUDE.md` names as
+the required method, still said *"Add the table to `verify_v2_schema.sql`"* and to the other two files in
+steps 6-8: a session would have followed it, appended to all three, and — before the digest fix — nothing
+would have failed. Two more guards were vacuous: the stays-last rule rejected a fragment sorting after the
+slot but never asserted the **slot exists**, so deleting it dropped the cleanup out of the rebuild
+entirely with the checker content (`noslot`); and the structural guards in `verify-schema-remote.test.mjs`
+split the *concatenation* while the runner splits each source separately, so a fragment with no section
+header of its own inherited the base's last header in the test and was logged as "(no section header)"
+in production.
+
+**What the check pins (Unit job of `sync-tests.yml`): the FROZEN sentinel is still in each base file
 (deleting the line that tells the next PR where to write is how the convention is lost), each directory
 has its note, every fragment matches its directory's naming rule, every `\i`/`\ir` resolves to a real
 migration, nothing sorts at or past the stays-last slot, every statement in a verify fragment is
 SELECT/WITH — anything else makes the drift check exit 2 and stop the **whole** production check rather
 than fail one row — and a markdown fragment leads with a `## ` heading so the directory reads as a log
-with nothing assembling it. 27 checks, plus seven mutations proved to fail in CI.
+with nothing assembling it, and above all **every base file's digest**. 32 checks, plus nine mutations proved to fail in CI.
 **The mutations inject a bad repository state and never disable a check**, because a mutation that
 switched a check off would pass for free whenever the directory it guards happened to be empty — which is
 exactly how a sweep credits itself with coverage it does not have. There is a check asserting that too.

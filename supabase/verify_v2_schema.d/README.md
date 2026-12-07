@@ -33,6 +33,6 @@ Reading only `supabase/verify_v2_schema.sql` will never again contain anything
 new, so an assertion against it would pass by looking at the wrong file.
 
 **Why.** 15 of the 25 merges to 2026-12-07 appended to the end of the verify
-file. The scheduled drift check (`deployment-drift-check.yml`) and the SQL
+file. `node scripts/check-shared-fragments.mjs` fails if it changes at all. The scheduled drift check (`deployment-drift-check.yml`) and the SQL
 editor both see base + fragments, so nothing about what runs against production
 changed.

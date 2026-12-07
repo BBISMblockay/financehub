@@ -191,8 +191,12 @@ has a fragment directory and a PR drops ONE NEW FILE in it:
 Readers take base + fragments: `readSharedText('verify' | 'applyAll' | 'changelog' | 'supabaseReadme')`
 from `scripts/lib/shared-file-fragments.mjs`. A test asserting its own NEW verify check must read that,
 because the frozen base will never contain anything new again. `node scripts/check-shared-fragments.mjs`
-(in the Unit job) fails on a missing sentinel, a misnamed fragment, an include that does not resolve or a
-write statement in a verify fragment. `node scripts/build-post-merge.mjs` composes the whole rebuild.
+(in the Unit job) **fails if any of the four base files changes at all** — it pins their digests, so an
+append cannot slip through — and also on a misnamed fragment, an include that does not resolve, a missing
+stays-last slot or a write statement in a verify fragment. For a deliberate correction to a base file
+(a wrong migration version in a comment, say), change it, run the same script with `--freeze` and commit
+the new digest beside it. `node scripts/build-post-merge.mjs` composes the whole rebuild; the base file
+alone no longer carries every include.
 
 **Shared JS** used by more than one page goes in a `.js` file in `v2/` or `pages/`.
 

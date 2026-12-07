@@ -38,7 +38,8 @@
  * how a mutation sweep credits itself with coverage it does not have. Each is
  * proved to fail in the Unit job of sync-tests.yml.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import {
   REPO_ROOT, SHARED_FILES, SHARED_KEYS, CONVENTION_NOTE,
@@ -50,7 +51,32 @@ import { splitSqlStatements, isReadOnlyStatement } from './lib/sql-statements.mj
  * what a person lands on when they open the file to append. */
 export const SENTINEL = 'FROZEN: new entries go in';
 
-export const MUTATIONS = ['nosentinel', 'noreadme', 'badname', 'badinclude', 'writestatement', 'noheading', 'stayslast'];
+export const MUTATIONS = [
+  'nosentinel', 'noreadme', 'badname', 'badinclude', 'writestatement',
+  'noheading', 'stayslast', 'appended', 'noslot',
+];
+
+/* FROZEN really means frozen: the digest of each base file as it stands.
+ *
+ * Asserting only that the FROZEN banner is still PRESENT does not catch the one
+ * edit this whole arrangement exists to prevent -- an append after the banner
+ * passes that check, and the next two open PRs conflict exactly as before.
+ * These digests are what make it fail. A deliberate correction to a base file
+ * (a wrong migration version in a comment, say) is still allowed: change the
+ * file, re-run `node scripts/check-shared-fragments.mjs --freeze` and commit
+ * both. That is a line a reviewer sees, which is the point -- an append does
+ * not get to be invisible.
+ */
+export const FROZEN_DIGESTS = {
+  changelog: 'c5d848e8656b230625df8301d00528d8',
+  applyAll: '96d844dc2ed83559233d3abc262f3f3f',
+  verify: '5e5c46385b59eb0d9c13c4b910e90cfb',
+  supabaseReadme: '0e8176c63f72daa8a440edb3acfd3d76',
+};
+
+export function digestOf(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 32);
+}
 
 /* Fragments this run pretends are in the directory, on top of the real ones.
  * Every mutation is one of these; nothing else about the check changes. */
@@ -100,9 +126,17 @@ export function checkAll(root = REPO_ROOT, mutation = process.env.SHARED_FRAGMEN
   for (const key of SHARED_KEYS) {
     const s = SHARED_FILES[key];
 
-    // 1. the sentinel, on the base file as this run sees it
+    // 1. the base file is byte-for-byte what it was
     let baseText = readFileSync(join(root, s.base), 'utf8');
     if (mutation === 'nosentinel') baseText = baseText.split(SENTINEL).join('APPEND HERE');
+    if (mutation === 'appended') baseText += "\nselect 'appended after the frozen banner' as check_name, 'ok' as status;\n";
+    const digest = digestOf(baseText);
+    const expected = FROZEN_DIGESTS[key];
+    if (expected && expected !== 'PLACEHOLDER' && digest !== expected) {
+      bad(s.base, `has CHANGED (sha256/128 ${digest}, expected ${expected}). This file is frozen: write a new file in ${s.dir}/ instead of appending here -- an append at the end of a shared file is the one edit git cannot merge, and it is why every open PR used to need re-syncing after every merge. For a deliberate correction, re-run \`node scripts/check-shared-fragments.mjs --freeze\` and commit the new digest with it.`);
+    }
+    // The banner is checked as well, because a digest tells the next person
+    // nothing about where to write instead.
     if (!baseText.includes(SENTINEL)) {
       bad(s.base, `does not carry "${SENTINEL} ${s.dir}/". That line is how the next PR knows not to append here; put it back rather than appending.`);
     }
@@ -139,6 +173,16 @@ export function checkAll(root = REPO_ROOT, mutation = process.env.SHARED_FRAGMEN
       // cleanup, which must replay after every migration that seeds the
       // report catalog.
       const STAYS_LAST = '99999999999999_record_report_catalog_cleanup.sql';
+      // The slot itself must be there. Deleting or renaming it drops the
+      // report-catalog cleanup out of the rebuild entirely, because the frozen
+      // base no longer carries that include -- and the at-or-above rule below
+      // would be happy about it.
+      const haveSlot = mutation === 'noslot'
+        ? false
+        : fragments.some((f) => f.name === STAYS_LAST);
+      if (!haveSlot) {
+        bad(`${s.dir}/${STAYS_LAST}`, 'is missing. It carries 20260922170000_record_report_catalog_cleanup.sql, which the frozen base no longer includes, and which must be the last thing a rebuild replays.');
+      }
       for (const f of fragments) {
         if (f.name !== STAYS_LAST && !(f.name < STAYS_LAST)) {
           bad(f.path, `sorts at or after ${STAYS_LAST}, which must stay the last thing a rebuild replays: a migration seeding the report catalog after that cleanup would undo it.`);
@@ -171,8 +215,27 @@ export function checkAll(root = REPO_ROOT, mutation = process.env.SHARED_FRAGMEN
   return problems;
 }
 
+/* Recompute the digests and rewrite them into this file. For a deliberate
+ * correction to a base file, never as a way around a failing check. */
+function refreezeInto(root = REPO_ROOT) {
+  const self = join(root, 'scripts/check-shared-fragments.mjs');
+  let text = readFileSync(self, 'utf8');
+  const next = {};
+  for (const key of SHARED_KEYS) {
+    next[key] = digestOf(readFileSync(join(root, SHARED_FILES[key].base), 'utf8'));
+    text = text.replace(
+      new RegExp(`(  ${key}: ')[0-9a-fPLACEHODR]+(')`),
+      `$1${next[key]}$2`,
+    );
+  }
+  writeFileSync(self, text);
+  for (const key of SHARED_KEYS) console.log(`${SHARED_FILES[key].base}  ${next[key]}`);
+  console.log('\nDigests rewritten. Commit this file with the base-file change it records.');
+}
+
 /* Run as a script. */
 if (process.argv[1] && process.argv[1].endsWith('check-shared-fragments.mjs')) {
+  if (process.argv.includes('--freeze')) { refreezeInto(); process.exit(0); }
   const found = checkAll();
   for (const p of found) console.error(`::error file=${p.where.split(':')[0]}::${p.where}: ${p.message}`);
   if (found.length) {

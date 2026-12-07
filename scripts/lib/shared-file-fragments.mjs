@@ -106,8 +106,9 @@ export function readShared(key, root = REPO_ROOT) {
   for (const rel of fragmentPaths(key, root)) {
     parts.push({ path: rel, text: readFileSync(join(root, rel), 'utf8') });
   }
-  const joiner = s.ext === '.sql' ? '\n\n' : '\n\n';
-  return { parts, text: parts.map((p) => p.text.replace(/\s*$/, '')).join(joiner) + '\n' };
+  // A blank line between pieces, which is a statement boundary in SQL and a
+  // paragraph break in markdown, so one joiner serves both.
+  return { parts, text: parts.map((p) => p.text.replace(/\s*$/, '')).join('\n\n') + '\n' };
 }
 
 /** Convenience for the common case: just the combined text. */

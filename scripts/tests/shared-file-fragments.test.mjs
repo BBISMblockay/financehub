@@ -31,7 +31,7 @@ import {
   REPO_ROOT, SHARED_FILES, SHARED_KEYS, CONVENTION_NOTE,
   fragmentNames, fragmentPaths, readShared, readSharedText, includesIn,
 } from '../lib/shared-file-fragments.mjs';
-import { SENTINEL, MUTATIONS, checkAll } from '../check-shared-fragments.mjs';
+import { SENTINEL, MUTATIONS, FROZEN_DIGESTS, digestOf, checkAll } from '../check-shared-fragments.mjs';
 import { isReadOnlyStatement, splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const read = (p) => readFileSync(join(REPO_ROOT, p), 'utf8');
@@ -61,7 +61,44 @@ test('every base file carries the sentinel, names its directory, and the directo
 });
 
 test('the checker passes on the repo as it stands', () => {
-  assert.deepEqual(checkAll(), [], 'no problems');
+  // '' explicitly: checkAll defaults to SHARED_FRAGMENTS_MUTATION, and that
+  // variable is often still set in a shell where a mutation was reproduced by
+  // hand.
+  assert.deepEqual(checkAll(REPO_ROOT, ''), [], 'no problems');
+});
+
+test('an append to a frozen base file is caught, not just a deleted banner', () => {
+  // The one edit this whole arrangement exists to prevent. Asserting that the
+  // FROZEN banner is still PRESENT does not catch it: an append after the
+  // banner leaves it there. The digest does.
+  const found = checkAll(REPO_ROOT, 'appended');
+  for (const key of SHARED_KEYS) {
+    const base = SHARED_FILES[key].base;
+    assert.ok(
+      found.some((p) => p.where === base && /has CHANGED/.test(p.message)),
+      `${base}: an append is refused`,
+    );
+  }
+});
+
+test('the frozen digests are the files as they stand, and none is a placeholder', () => {
+  for (const key of SHARED_KEYS) {
+    const base = SHARED_FILES[key].base;
+    assert.notEqual(FROZEN_DIGESTS[key], 'PLACEHOLDER', `${base}: digest recorded`);
+    assert.equal(
+      digestOf(read(base)),
+      FROZEN_DIGESTS[key],
+      `${base}: recorded digest matches the file (run \`node scripts/check-shared-fragments.mjs --freeze\` after a deliberate correction)`,
+    );
+  }
+});
+
+test('deleting the stays-last slot is caught by the checker, not only by this suite', () => {
+  const found = checkAll(REPO_ROOT, 'noslot');
+  assert.ok(
+    found.some((p) => /99999999999999_record_report_catalog_cleanup/.test(p.where) && /missing/.test(p.message)),
+    'the checker refuses a rebuild with no catalog-cleanup slot',
+  );
 });
 
 /* Mutation sweep. Each one is a way the convention decays quietly; the checker

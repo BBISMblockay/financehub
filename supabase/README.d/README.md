@@ -13,6 +13,7 @@ verifies it, and the rollback.
 * Start with a `## ` heading naming the feature.
 
 **Why.** 14 of the 25 merges to 2026-12-07 appended to the end of
-`README.md`, which conflicts every time two of them are open at once. Reading
+`README.md`, which conflicts every time two of them are open at once.
+`node scripts/check-shared-fragments.mjs` fails if `README.md` changes at all. Reading
 is base file then this directory in name order — `scripts/lib/shared-file-fragments.mjs`
 (`readShared('supabaseReadme')`) does that for anything automated.

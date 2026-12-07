@@ -41,6 +41,9 @@ node scripts/build-post-merge.mjs --list    # just the order
 
 **Why.** 14 of the 25 merges to 2026-12-07 appended to the end of
 `apply_all_post_merge.sql`. Nothing automated runs that file — it is the
-documented manual rebuild path — so this changes no behaviour;
-`scripts/check-shared-fragments.mjs` fails the build if an include here, or in
-the base, does not resolve to a real migration.
+documented manual rebuild path, and `supabase/README.md`'s quick start points at
+`build-post-merge.mjs` now, because the base alone would replay 408 of 409 and
+none of this directory — so this changes no behaviour.
+`scripts/check-shared-fragments.mjs` fails the build if an include here or in
+the base does not resolve to a real migration, if this directory loses its
+stays-last slot, or if the base file changes at all.

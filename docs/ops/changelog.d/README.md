@@ -26,4 +26,5 @@ the work. Two PRs adding two files here conflict over nothing.
 
 Reading the log: this directory in name order, newest last, then
 `../CHANGELOG.md` for everything older. `node scripts/check-shared-fragments.mjs`
-checks the naming and the heading.
+checks the naming and the heading, and fails if `../CHANGELOG.md` itself changes
+at all -- that is what makes the freeze real rather than a request.

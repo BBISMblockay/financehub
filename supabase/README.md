@@ -15,7 +15,7 @@
 | Step | File | What it does |
 |------|------|----------------|
 | 1 | `verify_v2_schema.sql` | See which tables/views/functions are missing |
-| 2 | `apply_all_post_merge.sql` | Applies everything in one run (safe to re-run) |
+| 2 | `node scripts/build-post-merge.mjs > rebuild.sql`, then `rebuild.sql` | Applies everything in one run (safe to re-run). `apply_all_post_merge.sql` on its own now replays 408 of 409 migrations and none of `post_merge.d/`, and its `\i` lines were never runnable in the SQL editor anyway — this composes base + fragments with every include inlined |
 | 3 | `verify_v2_schema.sql` | Confirm all rows show `ok` |
 
 
