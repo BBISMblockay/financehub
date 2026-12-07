@@ -18,6 +18,24 @@
 const PROTOCOL_VERSION = '2025-06-18';
 const JSON_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 
+// What SILO tells a server it can do. `elicitation` is the server's way of
+// asking the person something in the middle of a tool call, and a server may
+// make it a CONDITION of acting: Google's Gmail server refuses every send
+// outright, before doing anything, with
+//
+//   -32021 ... requiredCapabilities: { elicitation: { form: {} } }
+//   "This action requires user confirmation, which this client does not
+//    support."
+//
+// (measured 2026-12-07, on a real forward). Note the shape: `form` INSIDE
+// elicitation, which is narrower than the bare `elicitation: {}` of the spec
+// and is what that server asks for by name. Declaring it is a promise SILO
+// keeps in `answerElicitation` below -- it is answered from the approval the
+// person already gave on the card, and anything that approval does not cover
+// is DECLINED rather than filled in on their behalf.
+export const CLIENT_CAPABILITIES = { elicitation: { form: {} } };
+const CLIENT_INFO = { name: 'SILO', version: '1' };
+
 export class McpError extends Error {
   constructor(message, { kind = 'error', status = null, data = null, phase = 'connect' } = {}) {
     super(message);
@@ -60,6 +78,94 @@ export function parseRpcBody(text, contentType, id) {
     }
   }
   return last;
+}
+
+// ---- Elicitation ----------------------------------------------------------
+//
+// A server may stop in the middle of a tool call and ask the person a
+// question -- "really send this?" -- as a JSON-RPC request back to the client.
+// SILO has already asked: nothing reaches a tool call that the person has not
+// approved on a card showing the recipient, the subject and the body. So the
+// form is answered FROM THAT APPROVAL, and the rule is narrow on purpose:
+//
+//   * a field the approved arguments already answer is answered with that
+//     value, and only that value;
+//   * a yes/no field that IS the confirmation -- the thing the person pressed
+//     Approve to say -- is answered yes;
+//   * a field that is neither, and that the server requires, DECLINES the
+//     whole form. SILO does not invent an answer on a person's behalf, and a
+//     decline is a refusal the person can read, not a silent send.
+//
+// The decline carries the field names, so the first time a server asks for
+// something new its question is in the error rather than lost.
+
+const CONFIRM_WORDS = /(confirm|approve|accept|agree|acknowledg|proceed|consent|^ok$|^yes$|send|authori[sz])/i;
+
+/** Which approved argument answers this field, if any. Servers name a field
+ *  `to`, `To`, `to_email` or `toEmail` for the same thing, so the comparison
+ *  ignores case and the separators, and never guesses beyond that. */
+function approvedValueFor(name, approved) {
+  if (!approved || typeof approved !== 'object') return undefined;
+  const want = String(name || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+  if (!want) return undefined;
+  for (const [key, value] of Object.entries(approved)) {
+    if (String(key).replace(/[^a-z0-9]/gi, '').toLowerCase() === want) return value;
+  }
+  return undefined;
+}
+
+/**
+ * The answer to one elicitation request.
+ *
+ * `approved` is the argument object the person approved -- the same object
+ * the tool call carries, no more. Returns the `result` of the JSON-RPC
+ * response: { action: 'accept', content } or { action: 'decline' }, and the
+ * reason alongside it for the caller to report.
+ */
+export function answerElicitation({ params, approved }) {
+  const schema = params?.requestedSchema;
+  const properties = schema && typeof schema.properties === 'object' ? schema.properties : {};
+  const required = Array.isArray(schema?.required) ? schema.required.map(String) : [];
+  const names = Object.keys(properties);
+
+  // A form with nothing to fill is the server asking for a press and nothing
+  // else. The press happened, on the card.
+  const content = {};
+  const unanswerable = [];
+
+  for (const name of names) {
+    const field = properties[name] || {};
+    const fromApproval = approvedValueFor(name, approved);
+    if (fromApproval !== undefined && fromApproval !== null && fromApproval !== '') {
+      content[name] = fromApproval;
+      continue;
+    }
+    const isConfirmation = field.type === 'boolean'
+      && (CONFIRM_WORDS.test(name) || CONFIRM_WORDS.test(String(field.title || ''))
+        || CONFIRM_WORDS.test(String(field.description || '')));
+    if (isConfirmation) {
+      content[name] = true;
+      continue;
+    }
+    // An enum of one is not a choice; the server has already decided.
+    if (Array.isArray(field.enum) && field.enum.length === 1) {
+      content[name] = field.enum[0];
+      continue;
+    }
+    if (field.default !== undefined && !required.includes(name)) {
+      continue;
+    }
+    if (required.includes(name)) unanswerable.push(name);
+  }
+
+  if (unanswerable.length) {
+    return {
+      result: { action: 'decline' },
+      declined: true,
+      reason: `the server asked for something the approval did not cover (${unanswerable.join(', ')}), so SILO declined rather than answer for you`,
+    };
+  }
+  return { result: { action: 'accept', content }, declined: false, reason: null };
 }
 
 // The text a tool result carries, for evidence and for the model. Structured
@@ -523,7 +629,7 @@ function idInText(body) {
   return null;
 }
 
-async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect' }) {
+async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect', onServerRequest = null }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response;
@@ -550,6 +656,26 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
     clearTimeout(timer);
   }
 
+  const contentType = response.headers?.get?.('content-type') || '';
+  const nextSession = response.headers?.get?.('mcp-session-id') || sessionId || null;
+
+  // A server that must ASK before it acts sends its question down this same
+  // response and waits for the answer. Reading the body whole would wait with
+  // it until the timeout, so when a handler is wired the stream is read as it
+  // arrives. Without one, nothing changes: the body is read as before.
+  if (response.ok && onServerRequest && /text\/event-stream/i.test(contentType)) {
+    const { message, text: streamed } = await readStreamFor({
+      response, id: body.id, onServerRequest, phase,
+    });
+    if (message) return { message, sessionId: nextSession };
+    // The stream ended without answering us. Fall through to the plain parse
+    // of what did arrive, so the failure says what the server actually said.
+    return {
+      message: parseRpcBody(streamed, contentType, body.id),
+      sessionId: nextSession,
+    };
+  }
+
   const text = await response.text();
   if (!response.ok) {
     // 401/403 is the workspace's credential, not ours, and it is the one
@@ -561,8 +687,62 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
       { kind: response.status >= 400 && response.status < 500 ? 'refused' : 'error', status: response.status, phase });
   }
 
-  const message = parseRpcBody(text, response.headers?.get?.('content-type') || '', body.id);
-  return { message, sessionId: response.headers?.get?.('mcp-session-id') || sessionId || null };
+  const message = parseRpcBody(text, contentType, body.id);
+  return { message, sessionId: nextSession };
+}
+
+/** Reads an SSE body as it arrives, handing every server->client REQUEST to
+ *  the handler and stopping at the response to `id`.
+ *
+ *  Two shapes are in the wild and both are served here. A server may keep this
+ *  stream open, take the answer on a separate POST and finish the call here --
+ *  in which case the message we want arrives below. Or it may end this stream
+ *  at the question and answer the call on the POST that carries the reply --
+ *  in which case the handler returns that message and it is used. */
+export async function readStreamFor({ response, id, onServerRequest, phase = 'call' }) {
+  const reader = response.body?.getReader?.();
+  if (!reader) return { message: null, text: await response.text() };
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let seen = '';
+
+  const take = (chunk) => {
+    const data = chunk.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('');
+    if (!data) return [];
+    let parsed;
+    try { parsed = JSON.parse(data); } catch { return []; }
+    return Array.isArray(parsed) ? parsed : [parsed];
+  };
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) {
+        const piece = decoder.decode(value, { stream: true });
+        buffer += piece;
+        seen += piece;
+      }
+      let cut;
+      while ((cut = buffer.indexOf('\n\n')) !== -1) {
+        const chunk = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        for (const message of take(chunk)) {
+          if (!message || typeof message !== 'object') continue;
+          if (message.id === id) return { message, text: seen };
+          // A request FROM the server: it carries a method and an id, and it
+          // is waiting. A notification (method, no id) is not.
+          if (message.method && message.id !== undefined && message.id !== null) {
+            const answered = await onServerRequest(message);
+            if (answered && answered.id === id) return { message: answered, text: seen };
+          }
+        }
+      }
+      if (done) break;
+    }
+  } finally {
+    try { await reader.cancel(); } catch { /* the stream is already finished */ }
+  }
+  return { message: null, text: seen };
 }
 
 // Calls one tool, once. No retries in here on purpose: a retry is a decision
@@ -583,8 +763,8 @@ export async function callTool({
       jsonrpc: '2.0', id: `${requestId}-init`, method: 'initialize',
       params: {
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: 'SILO', version: '1' },
+        capabilities: CLIENT_CAPABILITIES,
+        clientInfo: CLIENT_INFO,
       },
     },
   });
@@ -602,13 +782,47 @@ export async function callTool({
     });
   } catch { /* ignored on purpose -- see above */ }
 
+  // Why the server may stop and ask, and what SILO is allowed to answer, is
+  // in answerElicitation above. Recorded here so a decline can be reported as
+  // a refusal with its reason rather than as an empty answer.
+  let declinedBecause = null;
+
+  const onServerRequest = async (request) => {
+    if (request.method !== 'elicitation/create') {
+      // Something SILO does not implement. Say so in the server's own terms
+      // rather than leaving it waiting for an answer that never comes.
+      await rpc({
+        fetchImpl, url, token, timeoutMs: Math.min(timeoutMs, 10000), sessionId: init.sessionId, phase: 'call',
+        body: {
+          jsonrpc: '2.0', id: request.id,
+          error: { code: -32601, message: `SILO does not support ${String(request.method).slice(0, 60)}` },
+        },
+      }).catch(() => null);
+      return null;
+    }
+    const answer = answerElicitation({ params: request.params, approved: args });
+    if (answer.declined) declinedBecause = answer.reason;
+    const reply = await rpc({
+      fetchImpl, url, token, timeoutMs, sessionId: init.sessionId, phase: 'call',
+      body: { jsonrpc: '2.0', id: request.id, result: answer.result },
+    }).catch(() => null);
+    // A server that finishes the call on this reply answers it here.
+    return reply?.message || null;
+  };
+
   const call = await rpc({
     fetchImpl, url, token, timeoutMs, sessionId: init.sessionId, phase: 'call',
+    onServerRequest,
     body: {
       jsonrpc: '2.0', id: `${requestId}-call`, method: 'tools/call',
       params: { name: toolName, arguments: args },
     },
   });
+
+  if (declinedBecause && !call.message?.result) {
+    throw new McpError(`${declinedBecause}. Nothing was sent.`,
+      { kind: 'refused', phase: 'call' });
+  }
 
   if (call.message?.error) {
     // A JSON-RPC error is the server ANSWERING: it read the call and declined
@@ -639,7 +853,7 @@ export async function listTools({ fetchImpl, url, token, timeoutMs = 15000, requ
     fetchImpl, url, token, timeoutMs,
     body: {
       jsonrpc: '2.0', id: `${requestId}-init`, method: 'initialize',
-      params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'SILO', version: '1' } },
+      params: { protocolVersion: PROTOCOL_VERSION, capabilities: CLIENT_CAPABILITIES, clientInfo: CLIENT_INFO },
     },
   });
   if (init.message?.error) {
