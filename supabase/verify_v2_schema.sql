@@ -13662,3 +13662,84 @@ select
       then 'BROKEN — an approved card cannot be carried out'
     else 'ok'
   end as silo_action_record_writes;
+
+-- ---------------------------------------------------------------------------
+-- Ask SILO actions: the history, and one card for several records
+-- (20261207180000). Its own block, not an addition to the one above, so the
+-- drift log names the right migration.
+-- ---------------------------------------------------------------------------
+select
+  'ask silo actions: history and batch cards' as check_name,
+  case
+    when to_regclass('public.silo_action_requests') is null
+      then 'skip — Ask SILO actions not present'
+    when to_regclass('public.silo_action_request_targets') is null
+      then 'MISSING — run 20261207180000_silo_action_history_and_batches.sql'
+    when to_regprocedure('public.silo_action_history(timestamptz, integer)') is null
+      then 'MISSING — run 20261207180000 (silo_action_history)'
+    when to_regprocedure('public.silo_action_undo(uuid)') is null
+      then 'MISSING — run 20261207180000 (silo_action_undo)'
+    when to_regprocedure('public.silo_action_record_write_begin(uuid)') is null
+      then 'MISSING — run 20261207180000 (silo_action_record_write_begin)'
+    -- `partial` is a settled outcome of its own: five of six written is
+    -- neither done nor failed, and a card that rounds it to either is untrue.
+    when position('partial' in coalesce(
+           (select pg_get_constraintdef(oid) from pg_constraint
+             where conname = 'silo_action_requests_status_check'
+               and conrelid = to_regclass('public.silo_action_requests')), '')) = 0
+      then 'BROKEN — `partial` is not an allowed status, so a card that moved some of its records cannot settle — run 20261207180000'
+    -- ONE OPEN CARD PER RECORD, judged on the target rows now. Without this a
+    -- purchase order can sit on a batch and on a single card at once, and be
+    -- moved twice by two approvals.
+    when not exists (select 1 from pg_class
+                      where relname = 'silo_action_request_targets_one_open'
+                        and relkind = 'i'
+                        and relam = (select oid from pg_am where amname = 'btree')
+                        and exists (select 1 from pg_index
+                                     where indexrelid = pg_class.oid and indisunique))
+      then 'BROKEN — nothing stops one record sitting on two open cards — run 20261207180000'
+    -- What a record held before is SILO''s own record of it, and an undo is
+    -- built from it. A browser that could write it could forge an undo into
+    -- any value at all.
+    when exists (select 1 from information_schema.column_privileges
+                  where table_schema = 'public'
+                    and table_name = 'silo_action_request_targets'
+                    and column_name in ('was', 'becomes')
+                    and grantee in ('authenticated', 'anon')
+                    and privilege_type in ('INSERT', 'UPDATE'))
+      then 'CRITICAL: a browser can write what a record held, so an undo can be forged'
+    when exists (select 1 from information_schema.role_table_grants
+                  where table_schema = 'public'
+                    and table_name = 'silo_action_request_targets'
+                    and grantee in ('authenticated', 'anon')
+                    and privilege_type in ('UPDATE', 'DELETE'))
+      then 'CRITICAL: a browser can rewrite or delete the record of what a card did'
+    -- Settling still takes NOTHING but the card. Both earlier shapes gave a
+    -- caller a way to assert the outcome instead of reporting it (review
+    -- cycles 1 and 2 on 20261207060000).
+    when to_regprocedure('public.silo_action_settle_record_write(uuid, text)') is not null
+      then 'CRITICAL: silo_action_settle_record_write again lets its caller choose the value it settles against'
+    when to_regprocedure('public.silo_action_settle_record_write(uuid, text, boolean)') is not null
+      then 'CRITICAL: silo_action_settle_record_write again takes the outcome from its caller'
+    -- An undo restores only what SILO recorded. Without this it is a way to
+    -- write a value the workspace does not offer at all.
+    when position('value_not_restorable' in coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_apply_record_write(uuid, text)')), '')) = 0
+      then 'CRITICAL: an undo card is no longer held to the value SILO recorded, so it could write anything'
+    -- The approval covers every record on the card. The per-record loop is
+    -- what makes "you may not move that one" a refusal rather than a card
+    -- half carried out.
+    when position('silo_action_request_targets' in coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_approve(uuid, jsonb)')), '')) = 0
+      then 'CRITICAL: silo_action_approve no longer checks the authority for every record on the card'
+    when (select prosecdef from pg_proc
+           where oid = to_regprocedure('public.silo_action_history(timestamptz, integer)'))
+      then 'CRITICAL: silo_action_history is SECURITY DEFINER, so it could report another workspace'
+    when has_function_privilege('anon', 'public.silo_action_history(timestamptz, integer)', 'execute')
+      then 'CRITICAL: anon can read the action history'
+    when has_function_privilege('anon', 'public.silo_action_undo(uuid)', 'execute')
+      then 'CRITICAL: anon can propose an undo'
+    when not has_function_privilege('authenticated', 'public.silo_action_history(timestamptz, integer)', 'execute')
+      then 'BROKEN — the history cannot be read'
+    else 'ok'
+  end as silo_action_history_and_batches;
