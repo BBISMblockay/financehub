@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {allocate} from '../../v2/silo-attribution-model.js';
 import {analyzeJourneys} from '../../v2/silo-attribution-overview.js';
-import {journeyMap,bucketIndex,laneFloor,colorScale,channelColor,channelHue,BUCKETS} from '../../v2/silo-attribution-journey-map.js';
+import {journeyMap,bucketIndex,laneFloor,colorScale,channelColor,channelHue,BUCKETS,foldMatrix,MATRIX_CAP,MATRIX_OTHER} from '../../v2/silo-attribution-journey-map.js';
 import {flowLayout} from '../../v2/silo-attribution-journey-map-ui.js';
 
 const company='00000000-0000-0000-0000-000000000001',store='00000000-0000-0000-0000-000000000002';
@@ -235,4 +235,41 @@ test('the flow lays every node out inside the box, and handoffs-only drops the s
   const sorted=wide.nodes.filter(n=>n.side==='start').sort((a,b)=>a.y-b.y);
   for(let i=1;i<sorted.length;i++)assert.ok(sorted[i].y>=sorted[i-1].y+sorted[i-1].h,'nodes never overlap');
   assert.ok(wide.nodes.every(n=>n.y+n.h<=wide.height+0.01),'and the floor does not push one out of the box');
+});
+
+test('the grid keeps the busiest channels and folds the rest into one row and one column', () => {
+  // Twenty channels is a twenty-column grid: the labels overlap their own numbers and the
+  // headers clip. Folding is the only thing that makes it readable, so nothing may be lost in
+  // it: every order stays in a cell and both totals still add up.
+  const rows=[],cols=[],cells=[];
+  for(let i=0;i<20;i++){
+    const channel='Channel '+String(i).padStart(2,'0');
+    rows.push({channel,count:100-i});cols.push({channel,count:100-i});
+    cells.push({start:channel,close:channel,count:100-i,net_cents:(100-i)*10,orderIds:[channel]});
+  }
+  // one handoff between two channels that are both folded away
+  cells.push({start:'Channel 18',close:'Channel 19',count:7,net_cents:70,orderIds:['x']});
+  const folded=foldMatrix(rows,cols,cells);
+
+  assert.equal(folded.rows.length,MATRIX_CAP+1,'the cap plus the folded entry');
+  assert.equal(folded.cols.length,MATRIX_CAP+1);
+  assert.equal(folded.rows.at(-1).channel,MATRIX_OTHER,'the folded entry sits last however big it is');
+  assert.equal(folded.cols.at(-1).channel,MATRIX_OTHER);
+  assert.deepEqual(folded.rows.slice(0,3).map(r=>r.channel),['Channel 00','Channel 01','Channel 02'],'busiest first');
+
+  const sum=list=>list.reduce((t,x)=>t+x.count,0);
+  assert.equal(sum(folded.rows),sum(rows),'every started order is still counted somewhere');
+  assert.equal(sum(folded.cols),sum(cols));
+  assert.equal(folded.cells.reduce((t,c)=>t+c.count,0),cells.reduce((t,c)=>t+c.count,0),'and so is every cell');
+  assert.equal(folded.cells.reduce((t,c)=>t+c.orderIds.length,0),cells.reduce((t,c)=>t+c.orderIds.length,0),'with their orders');
+
+  const other=folded.cells.find(c=>c.start===MATRIX_OTHER&&c.close===MATRIX_OTHER);
+  assert.ok(other.count>7,'the handoff between two folded channels lands in the folded cell');
+
+  // A workspace inside the cap is left exactly as it was: no "Other channels" row appears
+  // for a grid that already fits.
+  const small=foldMatrix(rows.slice(0,4),cols.slice(0,4),cells.slice(0,4));
+  assert.equal(small.rows.length,4);
+  assert.ok(!small.rows.some(r=>r.channel===MATRIX_OTHER));
+  assert.equal(small.cells.length,4);
 });

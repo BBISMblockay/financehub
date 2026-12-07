@@ -100,8 +100,13 @@ function matrix(map,money){
     if(!v)return `<td class="bcn-mono attr-cell${same?' attr-cell-same':''}">—</td>`;
     return `<td class="bcn-mono attr-cell${same?' attr-cell-same':''}" style="${shade}"><button type="button" data-start="${esc(r.channel)}" data-close="${esc(c.channel)}" title="${esc(r.channel)} started, ${esc(c.channel)} closed · ${esc(money(v.net_cents))}">${num(v.count)}</button></td>`;
   };
-  return `<div class="attr-table-wrap"><table class="bcn-table attr-matrix"><thead><tr><th>Started ↓ &nbsp;Closed →</th>${cols.map(c=>`<th>${esc(c.channel)}</th>`).join('')}<th>Started</th></tr></thead><tbody>
-  ${rows.map(r=>`<tr><th scope="row">${platformMark(r.channel)}${esc(r.channel)}</th>${cols.map(c=>cell(r,c)).join('')}<td class="bcn-mono">${num(r.count)}</td></tr>`).join('')}
+  // Fixed layout with declared column widths, and a table minimum that fits them: with auto
+  // layout the label column was squeezed to 90px on a phone whatever its min-width said, and
+  // every channel name became "Or…".
+  const nameW=168,numW=66,least=nameW+numW*(cols.length+1);
+  return `<div class="attr-table-wrap"><table class="bcn-table attr-matrix" style="min-width:${least}px">
+  <colgroup><col style="width:${nameW}px">${cols.map(()=>`<col style="width:${numW}px">`).join('')}<col style="width:${numW}px"></colgroup><thead><tr><th>Started ↓ &nbsp;Closed →</th>${cols.map(c=>`<th><span title="${esc(c.channel)}">${esc(c.channel)}</span></th>`).join('')}<th>Started</th></tr></thead><tbody>
+  ${rows.map(r=>`<tr><th scope="row"><span class="attr-rowname" title="${esc(r.channel)}">${platformMark(r.channel)}<span>${esc(r.channel)}</span></span></th>${cols.map(c=>cell(r,c)).join('')}<td class="bcn-mono">${num(r.count)}</td></tr>`).join('')}
   </tbody><tfoot><tr><th>Closed</th>${cols.map(c=>`<td class="bcn-mono">${num(c.count)}</td>`).join('')}<td class="bcn-mono">${num(map.eligible)}</td></tr></tfoot></table></div>`;
 }
 
@@ -146,16 +151,12 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
   let lastWidth=flowWidth();
   function draw(){
     root.innerHTML=strip
-     +foldedCard('Where orders start and who closes them',
-        `${num(map.eligible)} of ${num(map.total)} orders have a full visit history. Straight bands never left their channel; the curves are handoffs.`,
+     +foldedCard('Where orders start and close',
+        `${num(map.eligible)} of ${num(map.total)} orders have a full visit history.`,
         `<div id="flowbox">${flowSvg(map,color,money,crossOnly,flowWidth())}</div>`,
         `<div class="bcn-tabs attr-credit" id="flowmode" role="group" aria-label="Which journeys to show"><button class="bcn-tab${crossOnly?'':' bcn-tab--active'}" data-mode="all" aria-pressed="${!crossOnly}">All journeys</button><button class="bcn-tab${crossOnly?' bcn-tab--active':''}" data-mode="cross" aria-pressed="${crossOnly}">Handoffs only</button></div>`)
-     +card('Which channel hands off to which',
-        `Down the side is the channel that started the order, across the top is the one that closed it. Shaded down each column; press a number for those orders.`,
-        matrix(map,money))
-     +card('How many channels it takes',
-        `Orders grouped by how many channels were involved before the purchase, and what each group is worth.`,
-        depth(map,money));
+     +card('Channel handoffs','',matrix(map,money))
+     +card('Channels per order','',depth(map,money));
 
     const mode=root.querySelector('#flowmode');
     if(mode)mode.onclick=event=>{

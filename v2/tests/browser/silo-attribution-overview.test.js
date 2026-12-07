@@ -99,7 +99,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.equal(await fold.count(),1,'the flow is the first card, folded');
   assert.equal(await page.evaluate(()=>document.getElementById('flowfold').open),false,'and it opens shut');
   assert.equal(await page.locator('.attr-flowmap').isVisible(),false,'nothing of the flow is on screen until it is opened');
-  assert.ok((await page.locator('.attr-map-card').nth(1).innerText()).includes('Which channel hands off to which'),'the matrix is the first card you can read');
+  assert.ok((await page.locator('.attr-map-card').nth(1).innerText()).includes('Channel handoffs'),'the matrix is the first card you can read');
   await fold.locator('summary').click();
   await page.waitForTimeout(80);
   assert.equal(await page.locator('.attr-flowmap').isVisible(),true,'pressing the summary opens it');
@@ -113,6 +113,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.deepEqual(await page.locator('.attr-flowmap .attr-node-label').allTextContents(),['Meta Ads','Google Ads'],'one node a side');
   assert.deepEqual(await page.locator('.attr-flowmap .attr-node-count').allTextContents(),['7','7']);
   assert.match(await page.locator('.attr-map-card').first().innerText(),/7 of 8 orders have a full visit history/);
+  assert.ok(!(await page.locator('.attr-map-card').first().innerText()).includes('Straight bands'),'the explainer sentence is gone');
   // The picture is drawn at the size it asks for. `.attr-node` already belonged to the journey
   // dialog's 44px round step markers, and CSS width/height beat an SVG element's own
   // attributes, so every node in the flow came out 44x44 whatever the data said; and a
@@ -164,6 +165,32 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.match(kpis,/LAST VISIT TO ORDER[\s\S]*1\.0 days/);
   assert.match(kpis,/QUICKEST TO CLOSE[\s\S]*Google Ads/);
   assert.match(kpis,/SLOWEST TO CLOSE[\s\S]*Meta Ads/);
+  // The grid fits: a row label is a fixed column that truncates instead of spilling over the
+  // first number, and no column header is clipped. Blake's screenshot had "Meta Social —
+  // Unspecified" sitting on its own count and a header reading "Unspecifie".
+  const grid=await page.evaluate(()=>{
+    const table=document.querySelector('.attr-matrix');
+    const heads=[...table.querySelectorAll('thead th')];
+    const names=[...table.querySelectorAll('.attr-rowname>span')];
+    const head=document.querySelector('.attr-map-card>.bcn-card-body>.attr-view-head');
+    return {
+      clipped:heads.filter(h=>h.scrollWidth>h.clientWidth+1).map(h=>h.textContent.trim()),
+      spilled:names.filter(s=>s.getBoundingClientRect().right>s.closest('th').getBoundingClientRect().right+1)
+        .map(s=>s.textContent),
+      truncates:names.every(s=>getComputedStyle(s).textOverflow==='ellipsis'),
+      labelWidth:table.querySelector('.attr-rowname').getBoundingClientRect().width,
+      centred:getComputedStyle(head).justifyContent,
+      title:head.querySelector('strong').textContent,
+      lead:head.textContent.trim(),
+    };
+  });
+  assert.deepEqual(grid.clipped,[],'no column header is cut off');
+  assert.deepEqual(grid.spilled,[],'no row label spills over the first number');
+  assert.equal(grid.truncates,true,'a long channel name truncates');
+  assert.ok(grid.labelWidth<=170,`the label is capped, whatever the table does with the cell (${grid.labelWidth}px)`);
+  assert.equal(grid.centred,'center','the card title is centred');
+  assert.equal(grid.title,'Channel handoffs','and short');
+  assert.equal(grid.lead,'Channel handoffs','with no explainer sentence after it');
   // The matrix is the same 7 orders, and a cell opens them.
   assert.equal(await page.locator('.attr-matrix tbody td.attr-cell button').innerText(),'7');
   await page.locator('.attr-matrix tbody td.attr-cell button').click();
