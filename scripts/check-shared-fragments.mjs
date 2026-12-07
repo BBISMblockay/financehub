@@ -133,7 +133,7 @@ export function checkAll(root = REPO_ROOT, mutation = process.env.SHARED_FRAGMEN
     const digest = digestOf(baseText);
     const expected = FROZEN_DIGESTS[key];
     if (expected && expected !== 'PLACEHOLDER' && digest !== expected) {
-      bad(s.base, `has CHANGED (sha256/128 ${digest}, expected ${expected}). This file is frozen: write a new file in ${s.dir}/ instead of appending here -- an append at the end of a shared file is the one edit git cannot merge, and it is why every open PR used to need re-syncing after every merge. For a deliberate correction, re-run \`node scripts/check-shared-fragments.mjs --freeze\` and commit the new digest with it.`);
+      bad(s.base, `has CHANGED (sha256/128 ${digest}, expected ${expected}). This file is frozen: write a new file in ${s.dir}/ instead of appending here -- an append at the end of a shared file is the one edit git cannot merge, and it is why every open PR used to need re-syncing after every merge. See what changed with \`git log -p -1 -- ${s.base}\`, move the added block into a new file in ${s.dir}/, and put ${s.base} back as it was. For a deliberate CORRECTION to this file rather than an addition, re-run \`node scripts/check-shared-fragments.mjs --freeze\` and commit the new digest with it.`);
     }
     // The banner is checked as well, because a digest tells the next person
     // nothing about where to write instead.
