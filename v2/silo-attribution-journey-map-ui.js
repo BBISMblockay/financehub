@@ -19,7 +19,10 @@ export const LABEL_GUTTER=190;
 // screen: every node, every label and every ribbon inflates with the window, which is what
 // this costs if it is ever reintroduced.
 export function flowLayout(map,{width=900,gap=10,minH=12,nodeW=13,padTop=34,padBottom=12,crossOnly=false,maxHeight=560,rowHeight=28}={}){
-  const cells=map.matrix.cells.filter(c=>!crossOnly||c.start!==c.close);
+  // The flow draws every channel; only the GRID folds its tail into "Other channels", and a
+  // handoff between two folded channels must not become Other -> Other, which crossOnly drops.
+  const source=map.flow||map.matrix;
+  const cells=source.cells.filter(c=>!crossOnly||c.start!==c.close);
   const tot=side=>{const m=new Map();for(const c of cells)m.set(c[side],(m.get(c[side])||0)+c.count);return m;};
   const left=tot('start'),right=tot('close');
   const order=m=>[...m].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).map(([c])=>c);
@@ -193,7 +196,10 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
 
   const openCell=el=>{
     const {start,close}=el.dataset;
-    const cell=map.matrix.cells.find(c=>c.start===start&&c.close===close);
+    // A ribbon names a real channel pair, a grid cell may name the folded "Other channels":
+    // look in the flow's own cells first, then in the grid's.
+    const find=list=>list.find(c=>c.start===start&&c.close===close);
+    const cell=find(map.flow?.cells||[])||find(map.matrix.cells);
     if(!cell||!openOrders)return;
     openOrders(`${start} started · ${close} closed`,cell.orderIds,`${num(cell.count)} orders · ${money(cell.net_cents)} in sales.`);
   };

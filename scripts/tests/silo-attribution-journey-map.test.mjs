@@ -273,3 +273,30 @@ test('the grid keeps the busiest channels and folds the rest into one row and on
   assert.ok(!small.rows.some(r=>r.channel===MATRIX_OTHER));
   assert.equal(small.cells.length,4);
 });
+
+test('folding the grid does not fold the flow', () => {
+  // A handoff between two channels that are both folded away would read Other -> Other in the
+  // flow, and "Handoffs only" drops a cell whose two ends match -- so the journey would be in
+  // no picture at all. The grid folds; the flow keeps every channel.
+  // Twelve distinct channels, so two of them fall outside the cap of ten.
+  const KIND=[['facebook','paid'],['google','cpc'],['redo','email'],['klaviyo','email'],
+    ['tiktok','cpc'],['bing','cpc'],['attentive','email'],['facebook','referral'],
+    ['google','referral'],['tiktok','referral'],['pinterest','referral'],['x','cpc']];
+  const at=(i,hoursBefore)=>({source:KIND[i][0],medium:KIND[i][1],hoursBefore});
+  const orders=[];
+  for(let i=0;i<KIND.length;i++)for(let n=0;n<(40-i*3);n++)orders.push({visits:[at(i,6),at(i,1)]});
+  // one order that starts in the twelfth channel and closes in the eleventh: both folded
+  orders.push({visits:[at(11,9),at(10,2)]});
+  const {report,analysis}=build(orders);
+  const map=journeyMap(report,analysis);
+
+  assert.ok(map.matrix.rows.some(r=>r.channel===MATRIX_OTHER),'the grid folded its tail');
+  assert.ok(!map.flow.rows.some(r=>r.channel===MATRIX_OTHER),'the flow did not');
+  const [startName,closeName]=['Paid — Other','Other Tagged'];   // the two smallest, both folded in the grid
+  const inFlow=map.flow.cells.find(c=>c.start===startName&&c.close===closeName);
+  assert.ok(inFlow,'the handoff between two folded channels is still its own cell in the flow');
+
+  const handoffs=flowLayout(map,{crossOnly:true});
+  assert.ok(handoffs.links.some(l=>l.start===startName&&l.close===closeName),'and it is drawn in Handoffs only');
+  assert.ok(!handoffs.nodes.some(n=>n.channel===MATRIX_OTHER),'no folded node appears in the flow');
+});
