@@ -1,17 +1,41 @@
 # Silo Attribution v1
 
-## Channels working together + spend (2026-10-12, PR #955)
+## Streamlined to three tabs (2026-12-07)
 
-The page answers "how do our channels work together, and what does each return
-for what we spend?" first. Order: KPI band (net sales, marketing spend, return on
-spend, orders) and a one-line reconciliation check; Overview tab with the
-multi-channel headline, up to three findings, the channel scorecard, last-click vs
-shared credit bars and the most common journeys; Journeys tab with the order
-cards, filterable by channel and role (anywhere / credited / started); one
-collapsed "How this works" section for the Shopify check, journey data, where
-spend comes from, "Try other ways to split credit" (with a how-to tip) and the
-method text. The logo Platform details table stays under the Overview. Page
-copy is plain language: last click / shared, started / helped / closed.
+Blake: *"its so big and hard to read and follow along still. need to streamline
+what that page is seeing and doing"*. The page had twelve top-level blocks, six
+tables and four levels of nested disclosure, and the same channel numbers were on
+screen in THREE tables while paths were drawn twice in two designs.
+
+One purpose: **which channels are making money, and what path customers take to
+buy.** Order: title with the tie-out pill; one filter bar (store, dates, credit
+window); KPI band (net sales, marketing spend, return on spend, orders); three
+tabs, one table each.
+
+- **Channels** — the strongest finding as one line, a Last click / Shared toggle,
+  and ONE channel table (channel, spend, sales, return, share of sales, started,
+  helped, closed). A collapsed sales-by-day chart at the foot, closed by default.
+  Clicking a channel opens Orders filtered to it.
+- **Journeys** — the multi-channel share, the journey-evidence count, and one
+  ranked list of observed paths. A row opens that path's orders.
+- **Orders** — the order table, filterable by channel and role (anywhere /
+  credited / started). A row opens that order's journey.
+
+Removed, not hidden: the journey spotlight card, the "how your channels work
+together" card and its three prose findings, the last-click-vs-shared bar card,
+the "more journey patterns" card, the Platform details table, and the whole "How
+this works" section including the half-life / Start-Middle-End model lab. Four
+things inside it were facts about the user's own data, and those moved rather
+than went:
+
+| Was inside "How this works" | Now |
+|---|---|
+| Daily check against Shopify | Behind the tie-out pill beside the title (the two always-zero difference columns are gone) |
+| Journey evidence / exclusions | One line on Journeys, naming the biggest gap |
+| Where spend comes from | The `title` on each spend cell; a gap shows as a pill and under the Spend KPI |
+| Credit window select | The filter bar, with store and dates |
+
+Page copy is plain language: last click / shared, started / helped / closed.
 
 - **Headline** divides by all orders with sales activity; orders with no
   identified channel (Unattributed / Pending) count as not multi-channel.

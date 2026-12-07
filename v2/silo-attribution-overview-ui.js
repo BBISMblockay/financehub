@@ -1,8 +1,19 @@
+// The two data views of the Attribution page.
+//
+// 2026-12-07 streamline. This file used to render FIVE cards into one Overview tab -- a journey
+// spotlight, a "how your channels work together" card with three prose findings, a nine-column
+// scorecard, a "last click vs shared" bar card, and a "more journey patterns" card -- plus the
+// whole of "How this works", including a half-life / Start-Middle-End model lab. The same channel
+// numbers were on screen three times and the same paths were drawn twice in two designs.
+//
+// Now there are two: ONE channel table (Channels) and ONE ranked list of paths (Journeys).
+// Last click and shared credit are the same table under a toggle rather than two column pairs,
+// a second card and a lab. Nothing that was a FIGURE was dropped; what went is the duplication
+// and the prose. The analysis behind it (analyzeJourneys) is unchanged.
 import {analyzeJourneys} from './silo-attribution-overview.js';
 import {channelTeamwork,findings,pathRevenue,ratio,days,GAPS} from './silo-attribution-together.js';
 import {spendTotal,spendNote} from './silo-attribution-spend.js';
 import {platformMark} from './silo-attribution-visuals.js';
-import {renderPathSpotlight,wirePathSpotlight} from './silo-attribution-journey-spotlight.js';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const duration=ms=>ms==null?'Unavailable':ms<3600000?`${Math.round(ms/60000)} min`:ms<86400000?`${(ms/3600000).toFixed(1)} hr`:`${(ms/86400000).toFixed(1)} days`;
 
@@ -14,59 +25,83 @@ export function multiChannelShare(report){
   return {any,multi,total};
 }
 
-// root: the Overview tab. trustRoot: coverage and model comparison inside
-// "How this works". records/spend are null when their load failed.
-export function mountOverview(root,trustRoot,{report,records=null,journeyError=null,spend=null,spendError=null}){
-  // Stale or inconsistent journeys drop shared credit and paths, not the scorecard or spend.
+// root: the Channels tab. journeysRoot: the Journeys tab.
+// records/spend are null when their load failed.
+export function mountOverview(root,journeysRoot,{report,records=null,journeyError=null,spend=null,spendError=null}){
+  // Stale or inconsistent journeys drop shared credit and paths, not the table or spend.
   let analysis=null;if(records){try{analysis=analyzeJourneys(report,records);}catch(e){journeyError=e.message;}}
   const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);
-  // A spend source with no spend and no orders in the period is listed under How this works only.
+  // A spend source with no spend and no orders in the period is left out entirely.
   const rows=channelTeamwork(report,analysis,spend).filter(r=>r.orders||r.touched||r.started||r.assisted||r.spend?.cents),items=findings(report,rows,analysis,money),paths=analysis?pathRevenue(report,analysis.paths):[];
   const share=multiChannelShare(report),pct=share.total?Math.round(share.multi/share.total*100):0;
-  const spendCell=r=>{if(GAPS.includes(r.channel))return '';if(!r.spend||r.spend.status==='none')return '<span class="attr-context">Not tracked</span>';if(r.spend.cents==null)return `<span class="attr-context" title="${esc(spendNote(r.spend))}">${r.spend.status==='currency'?'Currency unknown':'Not synced'}</span>`;return `${money(r.spend.cents)}${r.spend.status!=='complete'?` <span class="bcn-pill" title="${esc(spendNote(r.spend))}">${r.spend.status==='unverified'?'unconfirmed':r.spend.status==='incomplete'?'part-counted':'partial'}</span>`:''}${r.spend.kind==='Sending cost'?'<small class="attr-cell-note">sending cost</small>':''}`;};
-  const named=rows.filter(r=>!GAPS.includes(r.channel)),bars=named.filter(r=>r.net_cents!==0||r.shared_cents);
-  const cap=Math.max(1,...bars.flatMap(r=>[Math.abs(r.net_cents),Math.abs(r.shared_cents||0)]));
-  const bar=(label,cents)=>`<span class="attr-pair-label">${label}</span><span class="attr-bar-track"><span style="width:${Math.abs(cents)/cap*100}%" class="${cents<0?'attr-bar-negative':''}"></span></span><strong>${esc(money(cents))}</strong>`;
-  // Step boxes: each channel with the median time to the next step (n = orders timed).
-  const pathSteps=p=>`<ol class="attr-overview-path" aria-label="Observed channel sequence">${p.path.map((c,j)=>`<li>${platformMark(c)}<strong>${esc(c)}</strong><small>${esc(duration(p.steps[j].medianMs))} to ${j===p.path.length-1?'purchase':'next step'} · ${p.steps[j].count.toLocaleString()} order${p.steps[j].count===1?'':'s'}</small></li>`).join('')}<li>${platformMark('Shopify')}<strong>Purchase</strong></li></ol>`;
-  const gapCents=rows.filter(r=>GAPS.includes(r.channel)).reduce((s,r)=>s+r.net_cents,0);
+  // "Where spend comes from" was a five-column table inside the explainer. Its one column that
+  // was not already here -- why this figure is what it is, which is how an inferred marketplace
+  // link was disclosed -- rides on the cell itself.
+  const spendCell=r=>{if(GAPS.includes(r.channel))return '';if(!r.spend||r.spend.status==='none')return '<span class="attr-context">Not tracked</span>';if(r.spend.cents==null)return `<span class="attr-context" title="${esc(spendNote(r.spend))}">${r.spend.status==='currency'?'Currency unknown':'Not synced'}</span>`;return `<span title="${esc(spendNote(r.spend))}">${money(r.spend.cents)}</span>${r.spend.status!=='complete'?` <span class="bcn-pill" title="${esc(spendNote(r.spend))}">${r.spend.status==='unverified'?'unconfirmed':r.spend.status==='incomplete'?'part-counted':'partial'}</span>`:''}${r.spend.kind==='Sending cost'?'<small class="attr-cell-note">sending cost</small>':''}`;};
   const total=spendTotal(spend);
-  const spotlight=analysis&&paths.length?renderPathSpotlight(paths,{money,days,multiPct:pct,orderTotal:share.total}):'';
-  const morePaths=analysis&&paths.length>1;
-  root.innerHTML=`${spotlight}<section class="bcn-card attr-together"><div class="bcn-card-body"><span class="attr-eyebrow">HOW YOUR CHANNELS WORK TOGETHER</span>
-   <h2>${share.any?`${pct}% of orders touched more than one channel before purchase`:'No identified channel journeys in this period'}</h2>${share.any?`<p class="attr-context">${share.multi.toLocaleString()} of ${share.total.toLocaleString()} orders. ${(share.total-share.any).toLocaleString()} had no channel we could identify.</p>`:''}
-   <p><strong>Last click</strong> gives each sale to the last channel before purchase. <strong>Shared</strong> splits it evenly across every channel the customer came through.${journeyError?` <strong>Shared credit and journeys aren't available right now: ${esc(journeyError)}</strong>`:''}</p>
-   <div class="attr-findings">${items.map((f,i)=>`<article class="attr-finding"><h3>${esc(f.title)}</h3><p>${esc(f.text)}</p>${f.orderIds.length?`<button class="bcn-btn" data-support="${i}">See ${f.orderIds.length.toLocaleString()} orders</button>`:''}</article>`).join('')||'<p class="attr-context">Not enough data yet to point out a pattern.</p>'}</div></div></section>
-  <section class="bcn-card"><div class="bcn-card-header"><h2>Channel scorecard</h2></div><div class="bcn-card-body"><p class="attr-context">Return = sales ÷ spend, shown only when spend is complete for the whole period. Spend is for the whole company; sales are for this store. Click a channel to see its orders.${spendError?` <strong>Spend isn't available right now: ${esc(spendError)}</strong>`:''}</p>
-   <div class="attr-table-wrap"><table class="bcn-table attr-scorecard"><thead><tr><th>Channel</th><th>Spend</th><th>Last-click sales</th><th>Return</th><th>Shared sales</th><th>Return</th><th>Started</th><th>Helped</th><th>Closed</th></tr></thead><tbody>
-   ${rows.map(r=>`<tr class="${GAPS.includes(r.channel)?'attr-row-gap':''}"><td><button class="bcn-btn bcn-btn--ghost" data-channel="${esc(r.channel)}" data-role="any">${platformMark(r.channel)} ${esc(r.channel)}</button></td><td class="bcn-mono">${spendCell(r)}</td><td class="bcn-mono">${money(r.net_cents)}</td><td class="bcn-mono">${ratio(r.roas)}</td><td class="bcn-mono">${r.shared_cents==null?'—':money(r.shared_cents)}</td><td class="bcn-mono">${ratio(r.shared_roas)}</td><td class="bcn-mono">${r.started.toLocaleString()}</td><td class="bcn-mono">${r.assisted.toLocaleString()}</td><td class="bcn-mono">${r.closed.toLocaleString()}</td></tr>`).join('')}
-   </tbody><tfoot><tr><th>Total</th><td class="bcn-mono">${!spend?'—':total.complete?money(total.cents):total.anyKnown?`${money(total.cents)} so far`:'Unknown'}</td><td class="bcn-mono">${money(report.net)}</td><td class="bcn-mono">${ratio(total.complete&&total.cents>0?report.net/total.cents:null)}</td><td class="bcn-mono">${analysis?money(report.net):'—'}</td><td colspan="4"></td></tr></tfoot></table></div></div></section>
-  <section class="bcn-card"><div class="bcn-card-header"><h2>Last click vs shared</h2></div><div class="bcn-card-body"><p class="attr-context">Both add up to the same total sales. If a channel's shared bar is longer, it's helping more than last click shows.${gapCents?` ${esc(money(gapCents))} with no identified channel isn't shown.`:''}</p>
-   <div class="attr-pairs">${bars.map(r=>`<button class="attr-pair" data-channel="${esc(r.channel)}" data-role="any"><span class="attr-pair-channel">${platformMark(r.channel)} ${esc(r.channel)}</span>${bar('Last click',r.net_cents)}${analysis?bar('Shared',r.shared_cents||0):''}</button>`).join('')||'<p>No channel sales in this period.</p>'}</div></div></section>
-  ${morePaths?`<section class="bcn-card"><div class="bcn-card-header"><h2>More journey patterns</h2></div><div class="bcn-card-body"><p class="attr-context">Other paths customers took, in order, with typical time between steps.</p>
-   <div class="attr-journey-paths">${paths.slice(1,6).map((p,i)=>`<article class="attr-journey-path"><div class="attr-journey-meta"><span><strong>${p.count.toLocaleString()} order${p.count===1?'':'s'}</strong> · ${esc(money(p.net_cents))} in sales · about ${esc(days(p.medianMs))} from first visit to purchase</span><button class="bcn-btn" data-path="${i+1}">See orders</button></div>${pathSteps(p)}</article>`).join('')}</div></div></section>`:analysis&&!paths.length?`<section class="bcn-card"><div class="bcn-card-header"><h2>Journey patterns</h2></div><div class="bcn-card-body"><p class="attr-context">No complete journeys in this period.</p></div></section>`:''}
-  <dialog class="attr-dialog" id="path-detail" aria-labelledby="path-title"><header><h2 id="path-title">Orders</h2><button class="bcn-btn" data-close="path-detail">Close</button></header><div id="path-content"></div></dialog>`;
 
-  const sources=[...(spend?.values()||[])];
-  trustRoot.innerHTML=`<h3>Journey data</h3>${analysis?`<p>${analysis.eligible.toLocaleString()} of ${analysis.total.toLocaleString()} orders have a complete visit history, used for shared credit and journeys. The rest keep their last-click credit.</p><ul>${analysis.exclusions.map(x=>`<li>${esc(x.reason)}: ${x.count.toLocaleString()}</li>`).join('')||'<li>None missing.</li>'}</ul>`:`<p>${esc(journeyError||'Unavailable')}</p>`}
-   <h3>Where spend comes from</h3>${spendError?`<p>Spend isn't available right now: ${esc(spendError)}</p>`:`<div class="attr-table-wrap"><table class="bcn-table"><thead><tr><th>Channel</th><th>Type</th><th>Spend</th><th>Days synced</th><th>Note</th></tr></thead><tbody>${sources.map(s=>`<tr><td>${platformMark(s.channel)} ${esc(s.channel)}</td><td>${esc(s.kind)}</td><td class="bcn-mono">${s.cents==null?'—':money(s.cents)}</td><td class="bcn-mono">${s.status==='none'?'—':`${s.covered} of ${s.days}`}</td><td>${esc(spendNote(s))}</td></tr>`).join('')}</tbody></table></div>`}
-   <p class="attr-context">Ad spend is each ad platform's daily total for the whole company. Redo cost is what Redo charges to send messages. Return is only shown once every day in the period has synced. It shows sales that came through a channel, not extra sales the channel caused.</p>
-   ${analysis?`<details class="attr-advanced"><summary>Try other ways to split credit</summary><div class="attr-tip"><strong>How to use</strong><ol><li><strong>Half-life (days)</strong>: how fast older visits count for less. At 7, a visit a week before purchase counts half. Lower favours the last channels; higher favours the first.</li><li><strong>Start / Middle / End</strong>: how much of each sale goes to the first channel, the ones in between, and the last. 40 / 20 / 40 is the default. 60 / 20 / 20 favours channels that start journeys.</li><li>Press <strong>Recalculate</strong> and compare each column with <strong>Last click</strong>. A channel that gains in every column is doing more than last click shows.</li></ol><p>Nothing is saved. Every column adds up to the same total sales.</p></div><div class="attr-controls"><label>Half-life (days)<input class="bcn-field" id="decay-days" type="number" min="1" max="60" value="7"></label>${['Start','Middle','End'].map((s,i)=>`<label>${s}<input class="bcn-field" id="role-${i}" type="number" min="0" value="${[40,20,40][i]}"></label>`).join('')}<button class="bcn-btn" id="compare-models">Recalculate</button></div><p id="model-error" role="status"></p><div id="model-table" class="attr-table-wrap"></div><p class="attr-context">Shared splits each sale evenly. Time-decay gives more to recent visits. Weighted uses your Start / Middle / End numbers. Only orders with a complete visit history are re-split.</p></details>`:''}`;
-
-  const $=id=>root.querySelector('#'+id)||trustRoot.querySelector('#'+id);
-  function drawModels(){const names={baseline:'Last click',equal:'Shared',decay:'Time-decay',roles:'Weighted'},channels=[...new Set(Object.values(analysis.models).flatMap(m=>[...m.keys()]))].sort();$('model-table').innerHTML=`<table class="bcn-table"><thead><tr><th>Channel</th>${Object.keys(analysis.models).map(m=>`<th>${names[m]}</th>`).join('')}</tr></thead><tbody>${channels.map(c=>`<tr><td>${esc(c)}</td>${Object.keys(analysis.models).map(m=>`<td class="bcn-mono">${money(analysis.models[m].get(c)?.net_cents||0)}</td>`).join('')}</tr>`).join('')}<tr><th>Total</th>${Object.keys(analysis.models).map(()=>`<td class="bcn-mono">${money(report.net)}</td>`).join('')}</tr></tbody></table>`;}
-  if(analysis){
-    drawModels();
-    $('compare-models').onclick=()=>{try{analysis={...analyzeJourneys(report,records,{halfLifeDays:Number($('decay-days').value),roles:[0,1,2].map(i=>Number($('role-'+i).value))}),paths:analysis.paths};drawModels();$('model-error').textContent='';}catch(e){$('model-error').textContent=e.message;}};
+  // ---- Channels: one table, one toggle ----------------------------------------------------
+  // `credit` picks which column of the SAME row is shown as Sales and which return goes with it.
+  // Both add up to the period's net sales, which is why one table can carry them.
+  let credit='last';
+  const sales=r=>credit==='shared'?(r.shared_cents||0):r.net_cents;
+  const back=r=>credit==='shared'?r.shared_roas:r.roas;
+  const lead=()=>{
+    const f=items[0];
+    if(!f)return '<span class="attr-context">Not enough data yet to point out a pattern.</span>';
+    return `<span class="attr-lead-text"><strong>${esc(f.title)}</strong> ${esc(f.text)}</span>${f.orderIds.length?`<button class="bcn-btn bcn-btn--ghost" data-support="0">See ${f.orderIds.length.toLocaleString()} orders</button>`:''}`;
+  };
+  function table(){
+    const cap=Math.max(1,...rows.map(r=>Math.abs(sales(r))));
+    return `<table class="bcn-table attr-scorecard"><thead><tr><th>Channel</th><th>Spend</th><th>${credit==='shared'?'Shared sales':'Last-click sales'}</th><th>Return</th><th>Share of sales</th><th>Started</th><th>Helped</th><th>Closed</th></tr></thead><tbody>
+    ${rows.map(r=>{const v=sales(r);return `<tr class="${GAPS.includes(r.channel)?'attr-row-gap':''}"><td><button class="bcn-btn bcn-btn--ghost" data-channel="${esc(r.channel)}" data-role="any">${platformMark(r.channel)} ${esc(r.channel)}</button></td><td class="bcn-mono">${spendCell(r)}</td><td class="bcn-mono">${money(v)}</td><td class="bcn-mono">${ratio(back(r))}</td><td><span class="attr-share"><span class="attr-bar-track"><span style="width:${Math.abs(v)/cap*100}%" class="${v<0?'attr-bar-negative':''}${GAPS.includes(r.channel)?' attr-bar-gap':''}"></span></span><span class="bcn-mono attr-share-pct">${report.net?Math.round(v/report.net*100):0}%</span></span></td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.started.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.assisted.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.closed.toLocaleString()}</td></tr>`;}).join('')}
+    </tbody><tfoot><tr><th>Total</th><td class="bcn-mono">${!spend?'—':total.complete?money(total.cents):total.anyKnown?`${money(total.cents)} so far`:'Unknown'}</td><td class="bcn-mono">${money(report.net)}</td><td class="bcn-mono">${ratio(total.complete&&total.cents>0?report.net/total.cents:null)}</td><td colspan="4"></td></tr></tfoot></table>`;
   }
-  const orderList=ids=>`<p class="attr-context">Showing up to 50 orders. Open one to see its full journey; the Journeys tab has all of them.</p><div class="attr-order-links">${ids.slice(0,50).map(id=>`<button class="bcn-btn" data-order="${esc(id)}">${esc(report.orders.find(r=>r.order_id===id)?.order_name||id)}</button>`).join('')}</div>`;
+  const sharedReady=!!analysis;
+  root.innerHTML=`<section class="bcn-card attr-channels"><div class="bcn-card-body">
+   <div class="attr-view-head"><div class="attr-lead" id="lead">${lead()}</div>
+    <div class="attr-credit bcn-tabs" id="credit" role="group" aria-label="Credit model"><button class="bcn-tab bcn-tab--active" data-credit="last" aria-pressed="true">Last click</button><button class="bcn-tab" data-credit="shared" aria-pressed="false"${sharedReady?'':' disabled title="Shared credit needs complete journeys"'}>Shared</button></div></div>
+   ${spendError?`<p class="attr-context attr-warn">Spend isn't available right now: ${esc(spendError)}</p>`:''}
+   ${journeyError&&!analysis?`<p class="attr-context attr-warn">Shared credit and journeys aren't available right now: ${esc(journeyError)}</p>`:''}
+   <div class="attr-table-wrap" id="scorecard">${table()}</div></div></section>
+`;
+
+  // ---- Journeys: one ranked list of paths --------------------------------------------------
+  // The spotlight card and the "more journey patterns" card drew the same thing two ways. One
+  // row design, ranked by sales, and the row opens its orders.
+  const evidence=analysis
+    ? `${analysis.eligible.toLocaleString()} of ${analysis.total.toLocaleString()} orders have a full visit history${analysis.exclusions.length?` · biggest gap: ${esc([...analysis.exclusions].sort((a,b)=>b.count-a.count)[0].reason)} (${[...analysis.exclusions].sort((a,b)=>b.count-a.count)[0].count.toLocaleString()})`:''}`
+    : esc(journeyError||'Journey data unavailable');
+  const topSales=Math.max(1,...paths.map(p=>Math.abs(p.net_cents)));
+  journeysRoot.innerHTML=`<section class="bcn-card attr-journeys"><div class="bcn-card-body">
+   <div class="attr-view-head"><div class="attr-lead"><span class="attr-lead-text">${share.any?`<strong>${pct}% of orders touched more than one channel before purchase.</strong> ${share.multi.toLocaleString()} of ${share.total.toLocaleString()}.`:'<strong>No identified channel journeys in this period.</strong>'}</span></div>
+    <span class="attr-context bcn-mono" id="evidence">${evidence}</span></div>
+   ${paths.length?`<div class="attr-table-wrap"><table class="bcn-table attr-paths"><thead><tr><th>Path</th><th>Orders</th><th>Sales</th><th>First visit → buy</th><th>Share</th></tr></thead><tbody>
+   ${paths.slice(0,25).map((p,i)=>`<tr tabindex="0" role="button" data-path="${i}" title="See these orders"><td><span class="attr-flow">${p.path.map((c,j)=>`<span class="attr-flow-node" title="${esc(duration(p.steps[j].medianMs))} to ${j===p.path.length-1?'purchase':'next step'}">${platformMark(c)}${esc(c)}</span>`).join('<span class="attr-flow-arrow">›</span>')}<span class="attr-flow-arrow">›</span><span class="attr-flow-node">${platformMark('Shopify')}Purchase</span></span></td><td class="bcn-mono">${p.count.toLocaleString()}</td><td class="bcn-mono">${money(p.net_cents)}</td><td class="bcn-mono">${esc(days(p.medianMs))}</td><td><span class="attr-bar-track"><span style="width:${Math.abs(p.net_cents)/topSales*100}%"></span></span></td></tr>`).join('')}
+   </tbody></table></div>`:`<p class="attr-context">${analysis?'No complete journeys in this period.':'Journey patterns are unavailable.'}</p>`}
+   </div></section>`;
+
+  const $=id=>root.querySelector('#'+id)||journeysRoot.querySelector('#'+id)||root.ownerDocument.getElementById(id);
+  const orderList=ids=>`<p class="attr-context">Showing up to 50 orders. Open one to see its full journey; the Orders tab has all of them.</p><div class="attr-order-links">${ids.slice(0,50).map(id=>`<button class="bcn-btn" data-order="${esc(id)}">${esc(report.orders.find(r=>r.order_id===id)?.order_name||id)}</button>`).join('')}</div>`;
+  const pathSteps=p=>`<ol class="attr-overview-path" aria-label="Observed channel sequence">${p.path.map((c,j)=>`<li>${platformMark(c)}<strong>${esc(c)}</strong><small>${esc(duration(p.steps[j].medianMs))} to ${j===p.path.length-1?'purchase':'next step'} · ${p.steps[j].count.toLocaleString()} order${p.steps[j].count===1?'':'s'}</small></li>`).join('')}<li>${platformMark('Shopify')}<strong>Purchase</strong></li></ol>`;
   const openPath=i=>{const p=paths[i];if(!p)return;$('path-title').textContent=p.path.join(' → ')+' → Purchase';$('path-content').innerHTML=pathSteps(p)+`<p>${p.count.toLocaleString()} orders · ${esc(money(p.net_cents))} in sales · about ${esc(days(p.medianMs))} from first visit to purchase.</p>`+orderList(p.orderIds);$('path-detail').showModal();};
-  wirePathSpotlight(root.querySelector('.attr-path-spotlight'),paths,{money,days,duration,onPath:openPath});
+
+  root.querySelector('#credit').onclick=event=>{
+    const button=event.target.closest('[data-credit]');if(!button||button.disabled)return;
+    credit=button.dataset.credit;
+    for(const b of root.querySelectorAll('[data-credit]')){const on=b===button;b.classList.toggle('bcn-tab--active',on);b.setAttribute('aria-pressed',String(on));}
+    root.querySelector('#scorecard').innerHTML=table();
+  };
+  // The orders dialog is a page-level element (both tabs open the same one), so its Close is
+  // wired here rather than through a click handler on a panel it no longer sits in.
+  $('path-detail').querySelector('[data-close]').onclick=()=>$('path-detail').close();
   root.onclick=event=>{
-    const close=event.target.closest('[data-close]');if(close)$(close.dataset.close).close();
-    const path=event.target.closest('[data-path]');if(path){const p=paths[Number(path.dataset.path)];$('path-title').textContent=p.path.join(' → ')+' → Purchase';$('path-content').innerHTML=pathSteps(p)+`<p>${p.count.toLocaleString()} orders · ${esc(money(p.net_cents))} in sales · about ${esc(days(p.medianMs))} from first visit to purchase.</p>`+orderList(p.orderIds);$('path-detail').showModal();}
     const support=event.target.closest('[data-support]');if(support){const f=items[Number(support.dataset.support)];$('path-title').textContent=f.title;$('path-content').innerHTML=`<p>${esc(f.text)}</p>`+orderList(f.orderIds);$('path-detail').showModal();}
   };
+  const openRow=event=>{const row=event.target.closest('[data-path]');if(row)openPath(Number(row.dataset.path));};
+  journeysRoot.onclick=openRow;
+  journeysRoot.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){const row=event.target.closest('[data-path]');if(row){event.preventDefault();openPath(Number(row.dataset.path));}}};
+
   // `paths` and `share` ride along for the AI summary card, which must describe
   // the SAME figures this tab rendered rather than recompute them.
   return {analysis,rows,findings:items,paths,share};

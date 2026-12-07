@@ -45,13 +45,15 @@ export function journeyFlow(evidence,allocation,timezone,currency,netCents,windo
     if(credited)channel=allocation.channel;
     const inside=Date.parse(v.occurredAt)<=created&&Date.parse(v.occurredAt)>=created-windowDays*86400000;
     const roles=[credited?'Credited touch':null,v.id===allocation?.introduced_visit_id?'Introducing touch':null,!inside?'Outside selected window':null,inside&&channel==='Direct'?'Direct visit':null,inside&&!credited&&(allocation?.assisting_channels||[]).includes(channel)?'Assist':null].filter(Boolean);
-    return `<li class="attr-step ${credited?'attr-step--credited':''} ${!inside?'attr-step--outside':''}"><div class="attr-node">${platformMark(channel)}</div><div class="attr-step-body"><div class="attr-step-title">${escapeHtml(channel)} ${roles.map(r=>`<span class="bcn-pill ${r==='Credited touch'?'bcn-pill--accent':''}">${escapeHtml(r)}</span>`).join(' ')}</div><div class="bcn-mono attr-time">${escapeHtml(formatTime(v.occurredAt))}</div><p>${escapeHtml(v.utmParameters?.campaign||'No campaign identified')}</p><details><summary>Visit evidence</summary><div>Source: ${escapeHtml(v.utmParameters?.source||v.source||'Unknown')} · Medium: ${escapeHtml(v.utmParameters?.medium||'Unknown')}</div><div class="attr-url">${escapeHtml(v.landingPage||'No landing page')}</div></details></div></li>`;
+    return `<li class="attr-step ${credited?'attr-step--credited':''} ${!inside?'attr-step--outside':''}"><div class="attr-node">${platformMark(channel)}</div><div class="attr-step-body"><div class="attr-step-title">${escapeHtml(channel)} ${roles.map(r=>`<span class="bcn-pill ${r==='Credited touch'?'bcn-pill--accent':''}">${escapeHtml(r)}</span>`).join(' ')}</div><div class="bcn-mono attr-time">${escapeHtml(formatTime(v.occurredAt))}</div><p>${escapeHtml(v.utmParameters?.campaign||'No campaign identified')}</p><div class="bcn-mono attr-evidence">${escapeHtml(v.utmParameters?.source||v.source||'Unknown')} · ${escapeHtml(v.utmParameters?.medium||'Unknown')}</div><div class="attr-url">${escapeHtml(v.landingPage||'No landing page')}</div></div></li>`;
   });
   if(!visits.length)steps.push('<li class="attr-step"><div class="attr-node">?</div><div class="attr-step-body">No captured visits. Missing evidence is not Direct.</div></li>');
-  if(allocation?.assignment==='first_touch_fallback')steps.push(`<li class="attr-step attr-step--credited"><div class="attr-node">${platformMark(allocation.channel)}</div><div class="attr-step-body"><div class="attr-step-title">${escapeHtml(allocation.channel)} <span class="bcn-pill bcn-pill--accent">Credited first-touch fallback</span></div><div class="attr-time">Order landing evidence · visit time unavailable</div><p>${escapeHtml(allocation.campaign_name||allocation.campaign||'No campaign identified')}</p><details><summary>Landing evidence</summary><div>Source: ${escapeHtml(allocation.source||'Unknown')} · Medium: ${escapeHtml(allocation.medium||'Unknown')}</div><div class="attr-url">${escapeHtml(evidence.raw?.landing_path||'No landing path')}</div></details></div></li>`);
+  if(allocation?.assignment==='first_touch_fallback')steps.push(`<li class="attr-step attr-step--credited"><div class="attr-node">${platformMark(allocation.channel)}</div><div class="attr-step-body"><div class="attr-step-title">${escapeHtml(allocation.channel)} <span class="bcn-pill bcn-pill--accent">Credited first-touch fallback</span></div><div class="attr-time">Order landing evidence · visit time unavailable</div><p>${escapeHtml(allocation.campaign_name||allocation.campaign||'No campaign identified')}</p><div class="bcn-mono attr-evidence">${escapeHtml(allocation.source||'Unknown')} · ${escapeHtml(allocation.medium||'Unknown')}</div><div class="attr-url">${escapeHtml(evidence.raw?.landing_path||'No landing path')}</div></div></li>`);
   steps.push(`<li class="attr-step attr-step--purchase"><div class="attr-node">${platformMark('Shopify')}</div><div class="attr-step-body"><strong>Purchase ${escapeHtml(order.name)}</strong><div class="bcn-mono attr-time">${escapeHtml(formatTime(order.createdAt))}</div><p>${escapeHtml(new Intl.NumberFormat('en-US',{style:'currency',currency}).format(netCents/100))} net sales activity in the selected reporting period</p></div></li>`);
   const summary=`<div class="attr-journey-summary"><div class="attr-path-stage">${platformMark(allocation?.introduced_channel||'Unknown')}<small>Observed introduction</small><strong>${escapeHtml(allocation?.introduced_channel||'Not identified')}</strong></div><span class="attr-path-arrow">→</span><div class="attr-path-stage">${platformMark(allocation?.channel||'Unattributed')}<small>Revenue credit</small><strong>${escapeHtml(allocation?.channel||'Unattributed')}</strong></div><span class="attr-path-arrow">→</span><div class="attr-path-stage">${platformMark('Shopify')}<small>Purchase</small><strong>${escapeHtml(order.name)}</strong></div></div><p class="attr-context">Role summary for the ${windowDays}-day window. Other observed assists: ${escapeHtml((allocation?.assisting_channels||[]).join(', ')||'None identified')}.</p>`;
-  return summary+`<details class="attr-all-visits"><summary>Explore ${visits.length} observed visits and supporting evidence</summary><ol class="attr-flow" aria-label="Customer journey in chronological order">${steps.join('')}</ol></details>`;
+  // The visits were behind a disclosure inside a dialog that was itself a drill-in. Opening an
+  // order means wanting its journey, so the journey is simply there.
+  return summary+`<p class="attr-context bcn-mono attr-visit-count">${visits.length} observed visit${visits.length===1?'':'s'}</p><ol class="attr-flow" aria-label="Customer journey in chronological order">${steps.join('')}</ol>`;
 }
 // What one day of the ledger costs, and why it is not `select ... from silo_attribution_ledger_v`.
 //
@@ -163,14 +165,20 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
   }
   function draw(){
     $('trend').innerHTML=trendChart(report);
-    $('net').textContent=money(report.net);$('total').textContent=money(report.total);$('ordercount').textContent=report.orders.length.toLocaleString();$('reconciled').textContent=`${report.days} of ${report.days} day${report.days===1?'':'s'} matched`;
-    $('proof').textContent=`✓ Matches Shopify for ${report.days===1?'the 1 day':`all ${report.days} days`} · credit goes to the last channel within ${$('window').value} days of the order.`;
+    $('net').textContent=money(report.net);$('ordercount').textContent=report.orders.length.toLocaleString();
+    // The tie-out was a sentence under the figures ("Matches Shopify for all 30 days · credit
+    // goes to the last channel within 30 days"), plus a daily table folded inside an explainer.
+    // Half of that sentence is now the credit-window control in the filter bar, and the rest is
+    // one pill beside the title that opens the day list when somebody asks for it.
+    const tieout=$('tieout');
+    if(tieout){tieout.hidden=false;tieout.textContent=`\u2713 Matches Shopify \u00b7 ${report.days}/${report.days} days`;}
     $('spend').textContent='Loading…';$('spendnote').textContent='';$('roas').textContent='—';
     const selected=$('channel').value,names=new Set(report.channels.map(c=>c.channel));
     for(const o of report.orders)for(const c of [o.allocation?.introduced_channel,...(o.allocation?.assisting_channels||[])])if(c)names.add(c);
     $('channel').innerHTML='<option value="">All channels</option>'+[...names].sort().map(c=>`<option>${escapeHtml(c)}</option>`).join('');$('channel').value=names.has(selected)?selected:'';
-    $('channels').innerHTML=report.channels.map(c=>`<tr><td><button class="bcn-btn bcn-btn--ghost" data-channel="${escapeHtml(c.channel)}">${platformMark(c.channel)} ${escapeHtml(c.channel)}</button></td><td class="bcn-mono">${money(c.net_cents)}</td><td class="bcn-mono">${c.orders.toLocaleString()}</td><td class="bcn-mono">${c.introduced_orders.toLocaleString()}</td><td class="bcn-mono">${c.assisted_orders.toLocaleString()}</td></tr>`).join('');
-    $('daily').innerHTML=report.reconciliation.map(d=>`<tr><td>${escapeHtml(d.day)}</td><td class="bcn-mono">${money(Number(d.net_cents))}</td><td class="bcn-mono">${money(Number(d.total_cents))}</td><td class="bcn-mono">${money(0)}</td><td class="bcn-mono">${money(0)}</td></tr>`).join('');
+    // Two of this table's five columns were always exactly zero -- the reconciliation is what
+    // makes summarize() return at all, so a difference cannot reach here. They are gone.
+    $('daily').innerHTML=report.reconciliation.map(d=>`<tr><td>${escapeHtml(d.day)}</td><td class="bcn-mono">${money(Number(d.net_cents))}</td><td class="bcn-mono">${money(Number(d.total_cents))}</td></tr>`).join('');
     $('results').hidden=false;drawOrders();
   }
   function drawSpend(summary,error){
@@ -182,8 +190,17 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
     $('spendnote').textContent=t.complete?'All ads + Redo sending costs':`Still missing: ${t.gaps.map(g=>g.channel).join(', ')||'no spend source'}. Return hidden until complete.`;
   }
   const filters=()=>({start:$('start').value,end:$('end').value,windowDays:Number($('window').value),connectionId:$('store').value});
-  function showJourneys(show){$('ordersection').hidden=!show;$('overview').hidden=show;$('overview-tables').hidden=show;for(const [id,on] of [['overview-tab',!show],['journeys-tab',show]]){$(id).classList.toggle('bcn-tab--active',on);$(id).setAttribute('aria-pressed',String(on));}}
-  $('overview-tab').onclick=()=>showJourneys(false);$('journeys-tab').onclick=()=>showJourneys(true);
+  // Three tabs, one screen each: Channels (who earns what), Journeys (what path they took),
+  // Orders (the orders themselves). Each is one table; nothing is shown on two of them.
+  const TABS=['channels','journeys','orders'];
+  function showTab(name){
+    for(const tab of TABS){
+      $('v-'+tab).hidden=tab!==name;
+      const button=$(tab+'-tab');if(!button)continue;
+      button.classList.toggle('bcn-tab--active',tab===name);button.setAttribute('aria-pressed',String(tab===name));
+    }
+  }
+  for(const tab of TABS)if($(tab+'-tab'))$(tab+'-tab').onclick=()=>showTab(tab);
   // Exactly what the tables above show, flattened for the summary prompt.
   // Nothing is derived here that is not already on screen.
   function summaryData(result,overview,spendSummary,args){
@@ -228,22 +245,22 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
     root.querySelector('.attr-controls')?.classList.toggle('is-busy',on);
   }
   async function refresh(){
-    const current=++sequence,args=filters();report=null;ai?.setData(null);$('results').hidden=true;$('journey').close();
-    root.querySelectorAll('#overview dialog[open]').forEach(d=>d.close());
+    const current=++sequence,args=filters();report=null;ai?.setData(null);$('results').hidden=true;$('journey').close();$('tieout-detail').close();
+    root.querySelectorAll('#overview dialog[open],#journeys dialog[open]').forEach(d=>d.close());
     status('');busy(true);loading('Reading your orders day by day…');
     try{
       const result=await load({...args,onProgress:(done,total)=>{if(current===sequence)loading('Reading your orders day by day…',done,total);}});
       if(current!==sequence)return;report=result;page=0;
       loading('Matching journeys and ad spend…');
       draw();
-      $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('trust-analysis').textContent='';
+      $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('journeys').textContent='';
       const [j,s]=await Promise.allSettled([journeys(result.orders,args),spend(args).then(raw=>summarizeSpend(raw,{start:args.start,end:args.end,currency:result.currency}))]);
       if(current!==sequence)return;
       const why=r=>r.status==='rejected'?(r.reason?.message||String(r.reason)):null;
       drawSpend(s.value,why(s));
       let overview=null;
-      try{overview=mountOverview($('overview'),$('trust-analysis'),{report:result,records:j.value||null,journeyError:why(j),spend:s.value||null,spendError:why(s)});}
-      catch(e){$('overview').textContent='Overview unavailable: '+e.message+'. Orders remain available under Journeys.';}
+      try{overview=mountOverview($('overview'),$('journeys'),{report:result,records:j.value||null,journeyError:why(j),spend:s.value||null,spendError:why(s)});}
+      catch(e){$('overview').textContent='Channels unavailable: '+e.message+'. The orders themselves are still on the Orders tab.';}
       // The AI summary is handed the figures that were just rendered. An
       // overview that failed to render leaves it with the report-level figures
       // only rather than nothing, since those are reconciled on their own.
@@ -259,8 +276,10 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
   // they are not wired here. refresh() already discards a load whose filters have moved on.
   if($('load'))$('load').onclick=refresh;
   $('window').onchange=refresh;$('search').oninput=()=>{page=0;drawOrders();};$('channel').onchange=$('role').onchange=()=>{page=0;drawOrders();};$('previous').onclick=()=>{page--;drawOrders();};$('next').onclick=()=>{page++;drawOrders();};$('close').onclick=()=>$('journey').close();
+  if($('tieout'))$('tieout').onclick=()=>$('tieout-detail').showModal();
+  $('tieout-detail').querySelector('[data-close]').onclick=()=>$('tieout-detail').close();
   root.addEventListener('click',async event=>{
-    const channel=event.target.closest('[data-channel]');if(channel){showJourneys(true);if(![...$('channel').options].some(o=>o.value===channel.dataset.channel))$('channel').append(new Option(channel.dataset.channel));$('channel').value=channel.dataset.channel;$('role').value=channel.dataset.role||'any';page=0;drawOrders();$('ordersection').scrollIntoView({behavior:'smooth'});}
+    const channel=event.target.closest('[data-channel]');if(channel){showTab('orders');if(![...$('channel').options].some(o=>o.value===channel.dataset.channel))$('channel').append(new Option(channel.dataset.channel));$('channel').value=channel.dataset.channel;$('role').value=channel.dataset.role||'any';page=0;drawOrders();$('v-orders').scrollIntoView({behavior:'smooth'});}
     const button=event.target.closest('[data-order]');if(!button||!report)return;
     const a=report.orders.find(r=>r.order_id===button.dataset.order),stamp=sequence;if(!a)return;
     // The row is the button now, and a <tr> has no `disabled`: mark it instead, and refuse a
