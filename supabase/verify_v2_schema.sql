@@ -12053,7 +12053,14 @@ with withheld(table_name, column_name) as (
     -- token mints new access tokens, and the client secret is SILO's identity
     -- at a server that issued one. Both are the service role's alone.
     ('silo_mcp_connections','refresh_token'),
-    ('silo_mcp_connections','oauth_client_secret')
+    ('silo_mcp_connections','oauth_client_secret'),
+    -- Not secrets, but not the browser's either: how SILO identifies itself
+    -- at a vendor and where that vendor sends the person back. The page
+    -- reads silo_mcp_connections_v, which carries what it needs to draw a
+    -- row, so granting these would widen the table for nothing.
+    ('silo_mcp_connections','oauth_client_id'),
+    ('silo_mcp_connections','oauth_redirect_uri'),
+    ('silo_mcp_connections','oauth_token_endpoint')
 ), granted as (
   select p.table_name, p.column_name
     from information_schema.column_privileges p
@@ -12986,7 +12993,10 @@ select 'MCP directory' as check_name,
       then 'CRITICAL: anon can read in-flight sign-ins'
     when to_regclass('public.silo_mcp_catalog_v') is null
       then 'MISSING — run 20261205073000 (silo_mcp_catalog_v)'
-    when position('native_provider is null' in pg_get_viewdef('public.silo_mcp_catalog_v'::regclass)) = 0
+    -- pg_get_viewdef prints keywords in upper case, so the stored text reads
+    -- `native_provider IS NULL` however the migration spelled it. Matched
+    -- case-insensitively, or this reads a guard that is there as missing.
+    when position('native_provider is null' in lower(pg_get_viewdef(to_regclass('public.silo_mcp_catalog_v')))) = 0
       then 'BROKEN — the directory no longer withholds a vendor SILO already syncs, so a connected server could become a second source for data a native integration owns'
     when not has_table_privilege('authenticated', 'public.silo_mcp_catalog_v', 'select')
       then 'BROKEN — the Ask SILO tools overlay cannot read the directory'
@@ -13320,6 +13330,16 @@ select
       then 'CRITICAL: silo_action_note_follow_up writes the note without checking the target row, so any member can forge it'
     when to_regprocedure('public.silo_action_note_follow_up(uuid, text, text)') is not null
       then 'CRITICAL: the old 3-argument silo_action_note_follow_up still exists and takes its column from the caller'
+    else 'ok'
+  end as status;
+
+-- Product margin (20261206050000). Its own statement, and its own name: a
+-- margin fault reported under the capability contract's name sends the
+-- reader to the wrong migration, and a fixture that builds one of the two
+-- fails on the other's MISSING branches.
+select
+  'product margin' as check_name,
+  case
     -- 20261206050000 — product margin. The failure mode these guard is a
     -- page that looks complete: a cost that falls through to a zero, a pick
     -- that keeps answering after the number under it moved, or a margin whose
@@ -13355,7 +13375,7 @@ select
            coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_summary(date,date,text[])')), '')) = 0
       then 'BROKEN — margin is being totalled over revenue that has no cost'
     when not exists (select 1 from pg_policy
-                      where polrelid = 'public.product_cost_decisions'::regclass
+                      where polrelid = to_regclass('public.product_cost_decisions')
                         and polcmd = 'a'
                         and position('po_costing_can_write' in pg_get_expr(polwithcheck, polrelid)) > 0)
       then 'CRITICAL: a cost pick can be written without purchasing or finance authority'
@@ -13364,6 +13384,52 @@ select
     when has_function_privilege('anon',
            'public.set_product_cost(text,text,numeric,boolean,text)', 'execute')
       then 'CRITICAL: anon can call set_product_cost'
+    else 'ok'
+  end as status;
+
+-- ── Drafted freight splits (20261206083000) ─────────────────────────────────
+-- Where an unallocated bill belongs, read off the bill's own text. The whole
+-- feature is read-only, so what can go wrong is not a bad write: it is a draft
+-- that looks decided. A rung falling through to a weaker one, a bill somebody
+-- has already allocated being drafted again, or a draft reading across tenants
+-- would each put a confident number in front of a person who would confirm it.
+select 'Drafted freight splits' as check_name,
+  case
+    when to_regprocedure('public.landed_cost_draft_targets(uuid)') is null
+      then 'MISSING — run 20261206083000 (landed_cost_draft_targets)'
+    when to_regprocedure('public.landed_cost_draft_summary()') is null
+      then 'MISSING — run 20261206083000 (landed_cost_draft_summary)'
+    when to_regprocedure('public.landed_cost_bill_text(uuid)') is null
+      then 'MISSING — run 20261206083000 (landed_cost_bill_text)'
+    when to_regprocedure('public.landed_cost_regex_literal(text)') is null
+      then 'MISSING — run 20261206083000 (landed_cost_regex_literal)'
+    -- SECURITY INVOKER is the tenant boundary here: these functions read
+    -- po_headers, po_lines and the bills through the caller's own RLS.
+    when exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                  where n.nspname = 'public' and p.proname in
+                        ('landed_cost_draft_targets', 'landed_cost_draft_summary',
+                         'landed_cost_bill_text', 'landed_cost_regex_literal')
+                    and p.prosecdef)
+      then 'CRITICAL: a drafted-split function is SECURITY DEFINER, so it would read every company''s purchase orders'
+    when has_function_privilege('anon', 'public.landed_cost_draft_targets(uuid)', 'execute')
+      or has_function_privilege('anon', 'public.landed_cost_draft_summary()', 'execute')
+      then 'CRITICAL: anon can read where this company''s freight bills belong'
+    -- A bill with any allocation on it is already placed. Drafting it again
+    -- would offer to move money a person has put somewhere.
+    when position('landed_cost_allocations' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.landed_cost_draft_targets(uuid)')), '')) = 0
+      then 'BROKEN — landed_cost_draft_targets no longer skips bills that are already allocated'
+    -- The strongest rung answers alone. Reached through the `reached` CTE: a
+    -- weaker rung offered beside a stronger one is a draft that mixes a PO the
+    -- bill NAMES with a PO whose products merely look similar.
+    when position('match_strength' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.landed_cost_draft_targets(uuid)')), '')) = 0
+      then 'BROKEN — landed_cost_draft_targets no longer ranks the rungs, so a weak match can stand beside a strong one'
+    -- Units, where any PO in the set has a line with no cost: a value split
+    -- would weigh that whole purchase order at nothing.
+    when position('uncosted_lines' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.landed_cost_draft_summary()')), '')) = 0
+      then 'BROKEN — landed_cost_draft_summary no longer falls back to a units split for an uncosted purchase order'
     else 'ok'
   end as status;
 
