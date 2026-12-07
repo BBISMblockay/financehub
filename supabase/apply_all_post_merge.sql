@@ -20399,5 +20399,10 @@ $c$select (select count(*) from v_po_header_summary
 -- SECURITY INVOKER functions, no new table, and nothing is written until a
 -- person confirms the split through the allocation guard that already exists.
 \i migrations/20261206083000_landed_cost_drafted_splits.sql
+-- 20261207041500: Ask SILO's cached prompt is kept alive while a workspace is
+-- being used, so the first question of an hour READS the hour-long prefix
+-- (~1.7c) instead of paying 33c to write it. The run log, the candidate RPC and
+-- its 45-58 minute window; silo-chat-prompt-warm is what sends the request.
+\i migrations/20261207041500_silo_chat_prompt_warm.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

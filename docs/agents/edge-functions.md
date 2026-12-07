@@ -92,3 +92,37 @@ deployed functions, and when working on any table that already has triggers, che
 `pg_get_functiondef` directly rather than grepping migrations — a grep-only search missed
 `notify_slack_sample_created()` here and nearly caused sample-notify to double-post to Slack on every new sample.
 Emails send via Resend (`RESEND_API_KEY` edge-function secret — separate key from the auth SMTP one). **The sender address is configuration, not a constant, since 2026-09-18**: ten functions read `SILO_MAIL_FROM` and fall back to `SILO <noreply@silo-baseballism.com>`, so nothing changes for Baseballism until that secret is set. It exists because a second tenant's invite, review or payment email arriving from a Baseballism address reads as a mistake, or as a leak of who else uses SILO. Setting it requires redeploying those ten functions — merging does not deploy, and `deployment-drift-check.yml` is red for them until it happens. Link base URL: `SILO_SITE_URL` env or hardcoded `https://silo-baseballism.com`. Without the key, sending still works — the manager gets the link to deliver manually. `payment-request-forward-melio` additionally requires `MELIO_FORWARD_EMAIL` (the company's Melio auto-scan forwarding address, e.g. `baseballism_NNN@invoicesmelio.com`) — set as an edge-function secret, never hardcoded or exposed client-side. `sample-notify` additionally reads `SLACK_SAMPLES_WEBHOOK_URL` (a Slack Incoming Webhook URL, for the shared #samples-channel post) and `SLACK_BOT_TOKEN` (a Slack bot token with `users:read.email` + `im:write` + `chat:write` scopes, for per-assignee DMs) — both optional and independent of each other; neither is configured as of this writing, so Slack delivery is currently a no-op until someone creates the webhook/app and sets the secrets. Email delivery does not depend on either.
+
+## `silo-chat-prompt-warm`
+
+Keeps an active workspace's Ask SILO prompt cache alive, so the next question
+READS the cached prefix (~1.7c) instead of paying to write it (~33c). Started by
+Supabase Cron every 10 minutes (`silo_chat_prompt_warm`), and in
+`NO_JWT_FUNCTIONS` because `silo_cron_http` sends only `x-silo-cron-key` and no
+Authorization bearer — which is also why this is a separate function rather than
+a branch inside `silo-chat`, which must stay JWT-verified.
+
+- Authority is the scheduler's shared key (`SILO_CRON_KEY`); an unset secret
+  refuses rather than admitting everyone. POST only.
+- `silo_chat_prompt_warm_candidates()` (service role) says which workspaces are
+  in the 45–58 minute window and gives the fingerprints their last five
+  questions used. Every tenant boundary is an explicit company id that came from
+  that list; nothing here reads a question, an answer or a row of business data.
+- It rebuilds the cached prefix with the SAME functions the answer path uses
+  (`prompt-lib`, `schema-map-lib`, `silo-reports-lib`, and the shared
+  `tools-lib.mjs` — tools are inside the first cached block, so a second copy of
+  them would be a second, useless entry), then sends ONE `max_tokens: 0` request
+  carrying exactly the two hour-long blocks and the tool list. No `tool_choice`:
+  forcing one is refused with `max_tokens: 0`. Same `CHAT_MODEL` env var and
+  default as `silo-chat`, because a cache entry belongs to one model.
+- **It sends nothing unless its own prefix fingerprint is one a real question
+  just used**, which is the whole safety rail: a mismatch is recorded and costs
+  nothing, instead of writing an entry no question will ever read.
+- Outcomes land in `silo_chat_prompt_warm_runs`: `warmed`, `warmed_cold` (it
+  wrote instead of reading — a run of these means the window is in the wrong
+  place), `prefix_mismatch`, `no_prefix`, `provider_error`. At most 10
+  workspaces a tick, 20s per call.
+- Changing `silo-chat/tools-lib.mjs` or `prompt-cache-lib.mjs` means deploying
+  BOTH functions (the shared-import rule): a half-deploy does not break the
+  answer path, it makes every keep-alive a free mismatch.
+

@@ -70,7 +70,15 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   replaying the audit log first. The recorder (`silo_chat_note_relation_use(uuid, text[])`) is
   callable by every member and therefore PROVES each write against that request's own audit row --
   it is not a second service-role path, and silo-chat still reads the service key in exactly one
-  place (AI credit). Brand and voice are company
+  place (AI credit). **The hour-long prefix is kept alive rather than rebuilt** (20261207041500): `silo-chat-prompt-warm`
+  replays `tools + core + workspace` with `max_tokens: 0` in the 45-58 minute window, because a cache
+  READ refreshes the entry for free while a write costs 33c. Two rules come with it. The tool
+  definitions live in `tools-lib.mjs` and the prefix helpers in `prompt-cache-lib.mjs`, both imported by
+  BOTH functions, so changing either means deploying both -- a half-deploy makes every keep-alive a free
+  mismatch rather than breaking an answer. And anything that changes what the cached blocks CONTAIN must
+  stay readable by the service role with an explicit company id: a `security_invoker` view that filters
+  on `active_company_id()` returns nothing to the keep-alive, which is recorded as a mismatch and skipped.
+  Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.
 - **Stripe:** every handler re-fetches the object from Stripe and syncs what came back. Never write a

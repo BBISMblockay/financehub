@@ -5975,3 +5975,54 @@ file. It exists because review cycle 2 of #1561 found an edit that had deleted
 the `silo_chat_relation_use` table while leaving the backfill that inserts into
 it: every source-level test passed, and the first thing that would have noticed
 was the merge. Six mutations are pinned in CI.
+
+### `20261207041500_silo_chat_prompt_warm.sql` — keeping Ask SILO's prompt cache alive
+
+Measured on production 2026-12-06, on two questions 42 seconds apart: the first
+wrote 41,599 tokens of prompt cache at the one-hour rate and cost **~41c**; the
+second read them back and cost **~7.5c**. The write is 33c of that 41c, and it
+is paid again every time the hour-long entry has expired before the next
+question — over the 60 days to 2026-12-06, that was **106 of Baseballism's 178
+active hours**.
+
+Anthropic's caching documentation is what makes it fixable: **a cache READ
+refreshes the entry's timer at no extra cost.** So one cheap request that reads
+the prefix, sent while the entry is still alive, carries it into the next hour
+for ~1.7c instead of 33c. `silo-chat-prompt-warm` sends that request; this
+migration decides WHEN and records WHAT HAPPENED.
+
+- `silo_chat_prompt_warm_runs` — one row per keep-alive: the workspace, whether
+  the prefix was READ (`warmed`, the cheap case) or WRITTEN (`warmed_cold`, the
+  entry had already expired), `prefix_mismatch` (what we built is not what
+  questions here are sending, so nothing was sent — free), `no_prefix` or
+  `provider_error`. RLS with ONE select policy on `active_company_id()`, an
+  explicit `grant select ... to authenticated`, and every write privilege
+  revoked from `anon` and `authenticated`: nothing in the browser writes it.
+- `silo_chat_prompt_warm_candidates()` — which workspaces are worth warming
+  right now, and the fingerprints their own last five questions used. SECURITY
+  DEFINER because it reads the audit log across companies, which no caller may
+  do; granted to `service_role` alone, and it returns no question, no answer and
+  no row data — only a company id, a time and hashes.
+- The window is **45 to 58 minutes** after the last question or keep-alive, and
+  only while that workspace asked something in the last **3 hours**. Narrow on
+  purpose: fire one after the hour has passed and it pays the 33c write itself,
+  on spec, for a question that may never come. A quiet workspace costs nothing;
+  an active session costs about three keep-alives, ~5c.
+- A workspace opts out in DATA, never in code: `entities.meta.ask_silo_prompt_warm = 'off'`.
+- `silo_cron_define('silo_chat_prompt_warm', …, '*/10 * * * *', …)` is the clock.
+
+**The fingerprint is what makes this honest.** The keep-alive builds the prefix
+from its own reads, so it could differ from what questions actually send — a
+stale deploy of the shared tool definitions, a view that returns nothing without
+a signed-in caller, a relation list that has just changed. Any of those would
+write an entry no question ever reads: the keep-alive would report success, the
+next question would still cost 41c, and nothing would say so. So every answered
+question records `diagnostics.context.prompt_prefix_sha256`, and the keep-alive
+sends nothing unless its own fingerprint is one of the last five a real question
+used.
+
+`scripts/tests/ask-silo-prompt-warm-database.test.mjs` APPLIES this migration on
+real PostgreSQL (PGlite), twice, with seven mutations pinned in CI; the
+byte-identity between the two paths' prefixes is asserted in
+`supabase/functions/silo-chat/handler.test.mjs`, where the real answer path runs.
+

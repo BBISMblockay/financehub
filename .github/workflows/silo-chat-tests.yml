@@ -60,6 +60,14 @@ on:
       # was the merge. Nothing in CI applied a migration before this.
       - 'scripts/tests/ask-silo-schema-map-database.test.mjs'
       - 'supabase/migrations/20261206043000_silo_chat_relation_use.sql'
+      # The prompt keep-alive (20261207041500): a second function builds the
+      # SAME cached prefix this one sends, so a change to either side, or to
+      # the shared tool definitions both import, must run the identity test
+      # that proves the two still agree byte for byte.
+      - 'supabase/functions/silo-chat-prompt-warm/**'
+      - 'supabase/migrations/20261207041500_silo_chat_prompt_warm.sql'
+      - 'scripts/tests/ask-silo-prompt-warm.test.mjs'
+      - 'scripts/tests/ask-silo-prompt-warm-database.test.mjs'
       # Click-to-connect (20261205073000): the directory the person picks a
       # server out of, the two halves of the sign-in, the client document that
       # is SILO's own client_id, and the module on the Ask SILO page.
@@ -266,6 +274,14 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      # The keep-alive's own behaviour: that the scheduler's key is the only
+      # way in, that a prefix which does not match what questions are sending
+      # spends nothing, and that every company-scoped read carries its company
+      # id. The identity between the two paths' bytes is asserted in
+      # handler.test.mjs above, where the real answer path runs.
+      - name: Run the prompt keep-alive's assertions
+        run: node --test scripts/tests/ask-silo-prompt-warm.test.mjs
+
       - name: Run the Ask SILO schema-map database suite
         run: |
           (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
@@ -275,6 +291,20 @@ jobs:
           set -u
           for m in anyrequest anyname replayable hiddenok browserwrites nogrant; do
             if SCHEMA_MAP_MUTATION="$m" node --test scripts/tests/ask-silo-schema-map-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: Run the prompt keep-alive database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node --test scripts/tests/ask-silo-prompt-warm-database.test.mjs
+      - name: The keep-alive's guards, removed, must break it
+        run: |
+          set -u
+          for m in anywindow latewindow nostale ignoreoff crosscompany authexec browserwrites; do
+            if PROMPT_WARM_MUTATION="$m" node --test scripts/tests/ask-silo-prompt-warm-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
