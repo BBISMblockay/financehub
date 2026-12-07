@@ -65,7 +65,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
   'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback', 'oldsettletwoarg',
   'batchhalfapproved', 'batchclaimsall', 'openonbatch', 'undoanyvalue', 'undoovershoot',
-  'targetsstuck', 'undorace', 'legacyundo', 'legacypropose'];
+  'targetsstuck', 'undorace', 'legacyundo', 'legacypropose', 'undoclaimsput'];
 // RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
 // compared the record with the value its CALLER passed. 20261207180000 settles
 // per record from the card's own rows and the settle function takes no value at
@@ -391,6 +391,7 @@ insert into public.po_headers (id, company_entity_id, po_name, status)
          ('cccccccc-0000-4000-8000-000000000010', '${A}', 'Batch-4', 'Draft'),
          ('cccccccc-0000-4000-8000-000000000011', '${A}', 'Batch-5', 'Draft'),
          ('cccccccc-0000-4000-8000-000000000012', '${A}', 'Batch-6', 'Draft'),
+         ('cccccccc-0000-4000-8000-000000000013', '${A}', 'Batch-7', 'Draft'),
          ('cccccccc-0000-4000-8000-0000000000ff', '${A}', 'Not-Yours', 'Draft'),
          ('cccccccc-0000-4000-8000-0000000000fe', '${B}', 'Theirs', 'Draft');
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
@@ -694,6 +695,14 @@ if (MUT === 'legacypropose') {
         and not exists (select 1 from public.silo_action_request_targets t2
                          where t2.action_id = p_action_id))
   loop`);
+}
+if (MUT === 'undoclaimsput') {
+  // Settlement goes back to deciding an undo row from the record's CURRENT
+  // value alone, so a record somebody moved back by hand is recorded as this
+  // undo's own work (review cycle 2 on #1577).
+  mutateLate(`      v_row_done := v_row_done and v_expected is not null
+        and v_target.was is not distinct from v_expected;`,
+    '      v_row_done := v_row_done;');
 }
 if (MUT === 'targetsstuck') {
   // A card that is cancelled leaves its records 'pending', which blocks every
@@ -1960,6 +1969,7 @@ const PO_BATCH = [
 const PO_SPARE = 'cccccccc-0000-4000-8000-000000000010';
 const PO_RACE = 'cccccccc-0000-4000-8000-000000000011';   // the undo-window test's own
 const PO_OLD = 'cccccccc-0000-4000-8000-000000000012';    // the pre-migration card's own
+const PO_BACK = 'cccccccc-0000-4000-8000-000000000013';   // moved back by hand before the undo ran
 const PO_LOCKED = 'cccccccc-0000-4000-8000-0000000000ff';
 const PO_THEIRS = 'cccccccc-0000-4000-8000-0000000000fe';
 
@@ -2246,6 +2256,43 @@ await test('P: a record moved AFTER the undo was proposed is not overwritten', a
   const card = await one('select status from public.silo_action_requests where id = $1', [undo.r.action_id]);
   assert.equal(card.status, 'failed', 'and the card says so rather than reading done');
   await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_RACE]);
+});
+
+await test('P: an undo whose record was put back by hand is not recorded as done', async () => {
+  await as(UA, A);
+  // The case review cycle 2 named: the newer value happens to EQUAL what the
+  // undo wanted. The guarded write matches nothing, so SILO did nothing -- and
+  // reading the record cannot tell that apart from SILO having done it, since
+  // both end in the same value. What can is `was`, which the server wrote as
+  // the write was about to happen.
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_BACK]);
+  const original = await proposeBatch('set_po_status', 'po_headers', [PO_BACK], 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [original]);
+  await db.query('select public.silo_action_apply_record_write($1, $2)', [original, 'Sent to Factory']);
+  assert.equal(await statusOf(PO_BACK), 'Sent to Factory');
+
+  const undo = await one('select public.silo_action_undo($1) as r', [original]);
+  // Somebody moves it back by hand -- to exactly where the undo was going.
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_BACK]);
+
+  await db.query('select public.silo_action_approve($1)', [undo.r.action_id]);
+  const ran = await one('select public.silo_action_apply_record_write($1, null) as r', [undo.r.action_id]);
+  assert.equal(ran.r.written, 0, 'the undo wrote nothing');
+  assert.equal(await statusOf(PO_BACK), 'Draft', 'the value is right, but somebody else put it there');
+  const card = await one('select status, result, error from public.silo_action_requests where id = $1',
+    [undo.r.action_id]);
+  assert.equal(card.status, 'failed', 'and SILO does not take the credit');
+  assert.equal(card.result, null, 'nothing is recorded as having been put back');
+  assert.match(card.error, /moved since/);
+  const line = await one(`select status from public.silo_action_request_targets
+    where action_id = $1`, [undo.r.action_id]);
+  assert.equal(line.status, 'failed', 'and nor does the record line');
+  // And the history agrees with the card rather than with the record.
+  const list = await rows('select * from public.silo_action_history($1, $2)', [null, 50]);
+  const row = list.find(r => r.id === undo.r.action_id);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.records_changed, 0);
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_BACK]);
 });
 
 await test('P: a card from before this migration is listed and offers no undo', async () => {

@@ -6208,9 +6208,23 @@ moment the first fix reworked the guard it named, because its `replace` matched
 nothing. **Every mutation of this migration is now asserted to have changed the
 text**, so a stale pattern fails the suite instead of passing it.
 
-Both fixes ship as `20261207193000_silo_action_undo_race.sql`, which REPLACES
-`silo_action_apply_record_write`, `silo_action_history` and `silo_action_undo`
-rather than editing 20261207180000, because that file was already applied. A
+**Review cycle 2 found the third form of the same mistake**, one layer further
+down: the guarded write refuses a record that no longer holds what SILO wrote,
+but `silo_action_settle_record_write` decided a row was done purely from the
+record's CURRENT value. So if somebody moved the record back by hand before the
+card was approved, the write matched nothing and the settle then found the right
+value and marked the undo `done` — the runner said "Nothing was put back" while
+the stored history said it had. **Reading the record cannot tell those apart**,
+because both end in the same value. `was` can: `silo_action_record_write_begin`
+writes it as the caller's write is about to happen, and the guarded write
+matched only where the record then held the value the undo was reversing. An
+undo row is now done only where `was` is that value — both sides server-written,
+so a caller still asserts nothing. `verify_v2_schema.sql` goes CRITICAL if that
+condition leaves the function; mutation `undoclaimsput` pins it.
+
+All three fixes ship as `20261207193000_silo_action_undo_race.sql`, which REPLACES
+`silo_action_apply_record_write`, `silo_action_history`, `silo_action_undo` and
+`silo_action_settle_record_write` rather than editing 20261207180000, because that file was already applied. A
 mutation of either file is now applied to BOTH and asserted to have moved the
 text — the fifth occurrence of the later-migration-restores trap.
 

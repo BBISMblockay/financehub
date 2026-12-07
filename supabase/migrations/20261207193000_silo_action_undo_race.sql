@@ -24,7 +24,20 @@
 --    proposal refuses them. The migration boundary said out loud, rather than
 --    a button that cannot work.
 --
--- Idempotent: three create-or-replace bodies, no schema change, no data
+-- 3. A ZERO-ROW UNDO COULD STILL BE RECORDED AS DONE (review cycle 2 on
+--    #1577). The guarded write above refuses a record that no longer holds
+--    what SILO wrote -- but settlement decided a row was done purely from the
+--    record's CURRENT value. So if somebody moved the record back by hand
+--    before the card was approved, the write matched nothing and the settle
+--    then found the right value and marked the undo done: the runner said
+--    "Nothing was put back" while the stored history said it succeeded.
+--    Reading the record cannot tell those apart, because both end in the same
+--    value. `was` can: silo_action_record_write_begin writes it as the write
+--    is about to happen, and the guarded write matched only where the record
+--    then held the value this undo was reversing. Both sides are
+--    server-written, so there is still nothing a caller can assert.
+--
+-- Idempotent: four create-or-replace bodies, no schema change, no data
 -- change. Grants are unchanged and re-stated for the same reason they were
 -- stated the first time.
 
@@ -571,3 +584,152 @@ comment on function public.silo_action_undo(uuid) is
 
 revoke all on function public.silo_action_undo(uuid) from public, anon;
 grant execute on function public.silo_action_undo(uuid) to authenticated;
+
+create or replace function public.silo_action_settle_record_write(
+  p_action_id uuid
+) returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_action public.silo_action_requests;
+  v_cap public.silo_action_capabilities;
+  v_column text;
+  v_approved text;
+  v_target record;
+  v_undoes uuid;
+  v_expected text;
+  v_value text;
+  v_now text;
+  v_row_done boolean;
+  v_done integer := 0;
+  v_total integer := 0;
+  v_status text;
+begin
+  -- The caller must be able to SEE the action under their own RLS, which is
+  -- what keeps a definer function from settling somebody else's. The second
+  -- read, as definer, is what it then settles by.
+  if not exists (
+    select 1 from public.silo_action_requests
+     where id = p_action_id and company_entity_id = active_company_id()
+  ) then
+    raise exception 'action_not_found: that action is not available in this workspace';
+  end if;
+
+  select * into v_action from public.silo_action_requests where id = p_action_id;
+  select * into v_cap from public.silo_action_capabilities
+   where capability = v_action.capability;
+  if not found or v_cap.record_write is null then
+    raise exception 'no_record_write: % changes nothing in SILO', v_action.capability;
+  end if;
+  v_column := v_cap.record_write->>'column';
+  v_approved := v_action.detail->>'becomes';
+  v_undoes := case when (v_action.detail->>'undoes') ~ '^[0-9a-f-]{36}$'
+                   then (v_action.detail->>'undoes')::uuid else null end;
+
+  if not exists (
+    select 1 from information_schema.columns c
+     where c.table_schema = 'public'
+       and c.table_name = v_cap.target_table
+       and c.column_name = v_column
+  ) then
+    raise exception 'record_write_unknown: public.%.% does not exist', v_cap.target_table, v_column;
+  end if;
+
+  for v_target in
+    (select t.id as row_id, t.target_id, coalesce(t.becomes, v_approved) as value, t.was
+       from public.silo_action_request_targets t
+      where t.action_id = p_action_id and t.status = 'pending'
+      order by t.created_at, t.id)
+    union all
+    (select null::uuid, v_action.target_id, v_approved, null::text
+      where v_action.target_id is not null
+        and not exists (select 1 from public.silo_action_request_targets t2
+                         where t2.action_id = p_action_id))
+  loop
+    v_value := v_target.value;
+    -- THE VALUE ON THE CARD. Not an argument: see the note above.
+    if coalesce(v_value, '') = '' then
+      raise exception 'no_approved_value: that card carries no value to settle against';
+    end if;
+
+    -- The declared column of the declared table, catalog-verified and quoted,
+    -- read for THIS record and nothing else. A row that is gone, or a value
+    -- that is not the approved one, is a record that did not move.
+    v_now := null;
+    execute format('select %I::text from public.%I where id = $1', v_column, v_cap.target_table)
+      into v_now using v_target.target_id;
+    v_row_done := v_now is not null and v_now = v_value;
+
+    -- AN UNDO IS NOT DONE BECAUSE THE RECORD HAPPENS TO HOLD THE RIGHT VALUE.
+    -- If somebody moved it back by hand before the card was approved, the
+    -- guarded write matched nothing and SILO did nothing -- and reading the
+    -- record cannot tell the two apart, because both end in the same value.
+    -- What can: `was`, which silo_action_record_write_begin wrote as the
+    -- caller's own write was about to happen. The guarded write matched only
+    -- where the record then held the value this undo was reversing, so that is
+    -- the test. Both sides are server-written; there is nothing here a caller
+    -- can assert. (Review cycle 2 on #1577.)
+    if v_undoes is not null then
+      v_expected := null;
+      select coalesce(o.becomes, a.detail->>'becomes') into v_expected
+        from public.silo_action_request_targets o
+        join public.silo_action_requests a on a.id = o.action_id
+       where o.action_id = v_undoes
+         and o.target_id = v_target.target_id
+         and o.status = 'done'
+         and a.company_entity_id = v_action.company_entity_id
+       limit 1;
+      v_row_done := v_row_done and v_expected is not null
+        and v_target.was is not distinct from v_expected;
+    end if;
+
+    v_total := v_total + 1;
+    if v_row_done then v_done := v_done + 1; end if;
+
+    if v_target.row_id is not null then
+      update public.silo_action_request_targets
+         set status = case when v_row_done then 'done' else 'failed' end,
+             settled_at = now(),
+             error = case when v_row_done then null
+                          when v_undoes is not null
+                            then 'Nothing was put back: that record has moved since SILO changed it, or is not yours to change.'
+                          else 'Nothing was changed: you may not change that record in SILO.' end,
+             updated_at = now()
+       where id = v_target.row_id and status = 'pending';
+    end if;
+  end loop;
+
+  -- ALL, NONE, OR SOME. Some is its own settled outcome: a card reporting
+  -- `done` with one record untouched, or `failed` with five real writes behind
+  -- it, would both be untrue.
+  v_status := case when v_total = 0 then 'failed'
+                   when v_done = v_total then 'done'
+                   when v_done = 0 then 'failed'
+                   else 'partial' end;
+
+  update public.silo_action_requests
+     set status = v_status,
+         settled_at = now(),
+         attempts = attempts + 1,
+         result = case when v_done > 0
+                       then jsonb_build_object('changed', v_done, 'of', v_total)
+                       else result end,
+         error = case when v_done = v_total then null
+                      when v_done = 0 and v_undoes is not null
+                        then 'Nothing was put back: those records have moved since SILO changed them, or are not yours to change.'
+                      when v_done = 0 then 'Nothing was changed: you may not change that record in SILO.'
+                      else format('%s of %s records were changed; the rest are not yours to change in SILO.', v_done, v_total) end,
+         updated_at = now()
+   where id = p_action_id and status = 'approved';
+
+  return v_done > 0 and v_done = v_total;
+end;
+$$;
+
+comment on function public.silo_action_settle_record_write(uuid) is
+  'Settles a record_write card by READING every record it names and comparing each with the value on the CARD: a record done only where it really holds the value a person approved, and the card done, partial or failed by how many did. SECURITY DEFINER because a settled card is not writable from a browser, and scoped to a card the caller can already see. An undo row is done only where SILO''s own record of what that record held says the guarded write matched, because a record somebody moved back by hand reads the same from the outside. It takes nothing but the card''s id, so a direct call can assert nothing. 20261207193000.';
+
+revoke all on function public.silo_action_settle_record_write(uuid) from public, anon;
+grant execute on function public.silo_action_settle_record_write(uuid) to authenticated;

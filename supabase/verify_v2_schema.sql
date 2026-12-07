@@ -13793,6 +13793,13 @@ select
     when position('and %I::text = $3' in coalesce(
            pg_get_functiondef(to_regprocedure('public.silo_action_apply_record_write(uuid, text)')), '')) = 0
       then 'CRITICAL: an undo can overwrite a record somebody moved after the undo was proposed'
+    -- An undo is settled done only where SILO's own record of what the record
+    -- held says its guarded write matched. Without this, a record somebody
+    -- moved back by hand is recorded as the undo's own work (review cycle 2 on
+    -- 20261207193000).
+    when position('v_target.was is not distinct from v_expected' in coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_settle_record_write(uuid)')), '')) = 0
+      then 'CRITICAL: an undo that wrote nothing can be recorded as done'
     -- The approval covers every record on the card. The per-record loop is
     -- what makes "you may not move that one" a refusal rather than a card
     -- half carried out.
