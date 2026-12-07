@@ -256,6 +256,52 @@ test('a refusal that names the capabilities it wanted is answered in the other d
   assert.equal(calls[1].params._meta[VERSION_KEY], '2026-07-28');
 });
 
+test('a tool that ran and then reported a failure is never called a second time', async () => {
+  // REVIEW OF #1594, and it is a duplicate send: a sending tool may do the
+  // send and then answer with a RESULT carrying isError whose own words
+  // mention the very thing the dialect retry looks for. A result is not a
+  // refusal -- by then the mail has gone.
+  const calls = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {} } });
+    }
+    if (body.method === 'notifications/initialized') return plain({});
+    calls.push(body);
+    return plain({
+      jsonrpc: '2.0',
+      id: body.id,
+      result: {
+        isError: true,
+        content: [{ type: 'text', text: 'Sent, but the follow-up failed: use a client that supports form elicitation' }],
+        structuredContent: { requiredCapabilities: { elicitation: { form: {} } } },
+      },
+    });
+  };
+  await assert.rejects(call(fetchImpl), (error) => {
+    assert.equal(error.kind, 'refused');
+    assert.equal(error.preflight, false, 'a result is not a refusal of the request');
+    assert.match(error.message, /the tool reported a failure/);
+    return true;
+  });
+  assert.equal(calls.length, 1, 'called once: the tool may already have acted');
+});
+
+test('a refusal of the request itself is marked as judged before acting', async () => {
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2026-07-28' } });
+    if (body.method === 'notifications/initialized') return plain({});
+    return plain({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'team is required' } });
+  };
+  await assert.rejects(call(fetchImpl), (error) => {
+    assert.equal(error.preflight, true);
+    assert.equal(error.kind, 'refused');
+    return true;
+  });
+});
+
 test('a credential refusal is never retried as a dialect problem', async () => {
   let handshakes = 0;
   const fetchImpl = async (_url, init) => {

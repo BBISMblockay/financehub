@@ -92,7 +92,7 @@ function requestMeta(protocolVersion) {
 }
 
 export class McpError extends Error {
-  constructor(message, { kind = 'error', status = null, data = null, phase = 'connect' } = {}) {
+  constructor(message, { kind = 'error', status = null, data = null, phase = 'connect', preflight = false } = {}) {
     super(message);
     this.name = 'McpError';
     // 'refused' -- the server said no (auth, unknown tool, bad arguments).
@@ -101,6 +101,16 @@ export class McpError extends Error {
     this.kind = kind;
     this.status = status;
     this.data = data;
+    // WHETHER THE SERVER JUDGED THE REQUEST BEFORE RUNNING THE TOOL.
+    //
+    // True only for a refusal of the REQUEST -- an HTTP status, or a JSON-RPC
+    // `error` in place of a result. A tool that ran and reported a failure
+    // answers with a RESULT carrying `isError`, which is not this: by then it
+    // may have sent an email. Only a preflight refusal may be re-sent, which
+    // is what the dialect retry in callTool rests on (review of #1594: a
+    // sending tool whose own failure text mentioned form elicitation would
+    // otherwise have been called a second time).
+    this.preflight = preflight === true;
     // WHERE it broke, which decides whether "nothing was sent" is a fact or a
     // guess. 'connect' is before the tool call left SILO, so nothing was sent.
     // 'call' is after it went out: a mailbox can accept a message and then
@@ -919,7 +929,14 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
       response.status === 401 || response.status === 403
         ? 'Sign in again to reconnect this app.'
         : `the server answered ${response.status}: ${text.slice(0, 300)}`,
-      { kind: response.status >= 400 && response.status < 500 ? 'refused' : 'error', status: response.status, phase });
+      {
+        kind: response.status >= 400 && response.status < 500 ? 'refused' : 'error',
+        status: response.status,
+        phase,
+        // The server answered with a status instead of a result: it read the
+        // request and would not run it.
+        preflight: true,
+      });
   }
 
   const message = parseRpcBody(text, contentType, body.id);
@@ -1112,9 +1129,13 @@ export async function callTool({
     // `_meta` and judged the request before acting, so nothing was sent and
     // saying the same thing in the other dialect is the whole fix. Done once,
     // only from the old dialect to the new, and only for a refusal.
+    // AND ONLY A REFUSAL OF THE REQUEST ITSELF. A tool that ran and then
+    // reported a failure mentioning the same words has already acted, and
+    // calling it again would be a second send (review of #1594).
     const promotable = session.mode !== 'modern'
       && error instanceof McpError
       && error.kind === 'refused'
+      && error.preflight === true
       && asksForCapabilities(error);
     if (!promotable) throw error;
     return await callInDialect({
@@ -1208,7 +1229,7 @@ async function callInDialect({ fetchImpl, url, token, toolName, args, timeoutMs,
     // A JSON-RPC error is the server ANSWERING: it read the call and declined
     // it, so nothing was sent.
     throw new McpError(`the server refused the call: ${call.message.error.message || 'no reason given'}`,
-      { kind: 'refused', data: call.message.error, phase: 'call' });
+      { kind: 'refused', data: call.message.error, phase: 'call', preflight: true });
   }
   const result = call.message?.result;
   if (!result) {
@@ -1247,7 +1268,8 @@ export async function listTools({ fetchImpl, url, token, timeoutMs = 15000, requ
   try {
     listed = await ask(session);
   } catch (error) {
-    if (session.mode === 'modern' || !(error instanceof McpError) || !asksForCapabilities(error)) throw error;
+    if (session.mode === 'modern' || !(error instanceof McpError)
+      || error.preflight !== true || !asksForCapabilities(error)) throw error;
     listed = await ask({ mode: 'modern', sessionId: session.sessionId, protocolVersion: MODERN_PROTOCOL_VERSION });
   }
   if (listed.message?.error && asksForCapabilities(listed.message.error) && session.mode !== 'modern') {
