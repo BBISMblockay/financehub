@@ -1280,7 +1280,7 @@ const btn = (label, act, data = {}, kind = 'surface', opts = {}) => {
   // `title` is for a button whose label is a glyph: the sentence a screen
   // reader and a hover both get.
   const extra = `${opts.cls ? ` ${opts.cls}` : ''}`;
-  return `<button class="bcn-btn${mod}${extra}" data-act="${act}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}${opts.confirm ? ' data-confirm="1"' : ''}${opts.disabled ? ' disabled' : ''}${opts.title ? ` title="${esc(opts.title)}" aria-label="${esc(opts.title)}"` : ''}>${esc(label)}</button>`;
+  return `<button class="bcn-btn${mod}${extra}" data-act="${act}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}${opts.confirm ? ' data-confirm="1"' : ''}${opts.confirmText ? ` data-confirmtext="${esc(opts.confirmText)}"` : ''}${opts.disabled ? ' disabled' : ''}${opts.title ? ` title="${esc(opts.title)}" aria-label="${esc(opts.title)}"` : ''}>${esc(label)}</button>`;
 };
 const field = (label, inner) => `<div class="bcn-field-group"><label class="bcn-label">${esc(label)}</label>${inner}</div>`;
 // The same, with the sentence that used to sit under the field on hover
@@ -3378,7 +3378,11 @@ function renderOutreach() {
     // that says what it costs, and marking it sent stays the primary one, for
     // the case where the copy worked and only the mark failed.
     if (!isDm(x) && x.recipient_email) {
-      return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Copy a new link', 'draft-copy-send', { id: x.id }, 'ghost', { title: 'Copies the message with a replacement sign-up link, and marks it sent. The link minted before this stops working.' })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
+      // Asked twice, because the link minted before this one may already be
+      // in somebody's inbox -- an exported row's link left in the CSV, or a
+      // copy whose only failure was the marking. The arming press says what
+      // it costs, where a hover title would not reach a touch screen.
+      return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Copy a new link', 'draft-copy-send', { id: x.id }, 'ghost', { confirm: true, confirmText: 'Click again: their old link stops working', title: 'Copies the message with a replacement sign-up link, and marks it sent. The link minted before this stops working, including one already sent from the CSV.' })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
     }
     return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
   };
@@ -7148,7 +7152,9 @@ document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-act]');
   if (!b || b.disabled) return;
   if (b.dataset.confirm && !b.dataset.armed) {
-    b.dataset.armed = '1'; const label = b.textContent; b.textContent = 'Click again to confirm';
+    // A press whose cost is not obvious says it on the arming press, rather
+    // than in a hover title a touch screen never shows.
+    b.dataset.armed = '1'; const label = b.textContent; b.textContent = b.dataset.confirmtext || 'Click again to confirm';
     setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 4000);
     return;
   }

@@ -29,6 +29,7 @@
  *   AFFILIATE_UI_MUTATION=linkuishown the pay-on-links rows show before the columns exist
  *   AFFILIATE_UI_MUTATION=strandedrow a draft whose link was minted but never copied is left with only Mark sent
  *   AFFILIATE_UI_MUTATION=copyfailsent a refused clipboard marks the draft sent anyway
+ *   AFFILIATE_UI_MUTATION=relinkonepress a replacement link is minted on the first press, with no confirmation
  *   AFFILIATE_UI_MUTATION=exportlocal the payout file is built from the page's
  *                                     rows instead of what the database claimed
  *   AFFILIATE_UI_MUTATION=exportctx   the export reads the program after the claim,
@@ -446,6 +447,9 @@ const MUTATIONS = {
   // stored, so a row left unsent with a token must offer a replacement: with
   // only "Mark sent" it would claim a send of a link nobody can reach.
   strandedrow: ['/affiliates/studio.js', '    if (!isDm(x) && x.recipient_email) {', '    if (false) {'],
+  // And a replacement must be asked for twice: the link it cancels may
+  // already be in somebody's inbox, above all on an exported row.
+  relinkonepress: ['/affiliates/studio.js', "{ confirm: true, confirmText: 'Click again: their old link stops working', title: 'Copies the message with a replacement sign-up link", "{ title: 'Copies the message with a replacement sign-up link"],
   // And a refused clipboard must mark nothing: the person has no message.
   copyfailsent: ['/affiliates/studio.js', '      setStatus(`The clipboard refused. Copy this by hand, or press Copy a new link on the row:\\n\\n${text}`, \'info\');\n      return null;', "      setStatus('The clipboard refused.', 'info');"],
   moneyview: ['/affiliates/studio.js', "  const view = Object.prototype.hasOwnProperty.call(VIEWS, S.moneyView) ? S.moneyView : 'all';", "  const view = 'owed';"],
@@ -3723,7 +3727,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         // The state a row is LEFT in when the clipboard refused (or the mark
         // did): a link was minted and the row is still unsent. The raw link
         // is unrecoverable from its hash, so this row must not be stranded.
-        { id: 'd7', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'fourth@creator.invalid', subject: 'Hi', body: 'b', token_id: 'tok-1', created_at: now }] };
+        { id: 'd7', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'approved', channel: 'email', recipient_email: 'fourth@creator.invalid', subject: 'Hi', body: 'b', token_id: 'tok-1', created_at: now },
+        // Worse again: an EXPORTED row's link went out in the CSV, so it may
+        // already be in somebody's inbox even though nobody marked it sent.
+        { id: 'd8', company_entity_id: CO, program_id: PROG, prospect_id: 'p1', state: 'exported', channel: 'email', recipient_email: 'fifth@creator.invalid', subject: 'Hi', body: 'b', token_id: 'tok-2', exported_at: now, created_at: now }] };
       const ex = await suite.open('/v2/affiliates/index.html', exTables, { ready, rpc: ctRpc,
         edge: { 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=abc', expires_at: now } } } });
       ex.on('pageerror', (e) => errors.push(e.message));
@@ -3815,6 +3822,18 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         window.__COPIED__ = null;
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
       });
+      // Replacing a link is asked twice: the one minted before it may already
+      // be in somebody's inbox (an exported row's CSV link, or a copy whose
+      // only failure was the marking). The arming press says so, where a
+      // hover title would never reach a touch screen.
+      const before7 = await ex.evaluate(() => window.__QUERIES__.length);
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d7"]');
+      R.has(await ex.evaluate(() => document.querySelector('#outreachBody [data-act="draft-copy-send"][data-id="d7"]').textContent), 'old link stops working',
+        'the first press asks again and says what it costs, on screen');
+      R.ok('and mints nothing yet', !(await ex.evaluate((n) => window.__QUERIES__.slice(n).some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'), before7))
+        && !(await ex.evaluate(() => window.__COPIED__)));
+      R.ok("an exported row's link is replaced the same way, never in one press",
+        await ex.evaluate(() => document.querySelector('#outreachBody [data-act="draft-copy-send"][data-id="d8"]')?.dataset.confirm === '1'));
       await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d7"]');
       await ex.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'
         && q.filters.some((f) => f.col === 'id' && f.val === 'd7')), null, { timeout: 5000 });
