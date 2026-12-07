@@ -36,7 +36,7 @@ const MUTATIONS = {
   undoclaims: ['/silo-chat.html', 'content: `Nothing is put back yet. ${data.records}',
     'content: `Put back. ${data.records}'],
   nolines: ['/silo-chat.html', 'const lines = Array.isArray(r.rows) ? r.rows : [];', 'const lines = [];'],
-  partialdone: ['/silo-chat.html', "if (res.ok && out?.ok && out?.status === 'partial') {", 'if (false) {'],
+  partialdone: ['/silo-chat.html', "if (ok && out?.ok && out?.status === 'partial') {", 'if (false) {'],
   wholehistory: ['/silo-chat.html',
     "    const since = _histFilter.days\n      ? new Date(Date.now() - _histFilter.days * 86400000).toISOString()\n      : null;",
     '    const since = null;'],

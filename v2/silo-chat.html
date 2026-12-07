@@ -1867,6 +1867,88 @@
       + recordsHtml + linkHtml + recoverHtml + followUpHtml;
   }
 
+
+  // PAINTING AN OUTCOME THE RUNNER HAS ALREADY REPORTED. Two things reach
+  // this: pressing the card above, and TYPING the verdict into the chat,
+  // which the server settles itself with no model round and hands back on
+  // `settled_action`. ONE painter for both, so a typed approval can never
+  // read differently from a pressed one, and so the card above a typed
+  // "approved" stops offering a button for work that is already done.
+  function paintActionOutcome(id, { ok, status, out }) {
+    const card = actionCardEl(id);
+    const verbs = verbsFor(card?.dataset.capability, card?.dataset.kind);
+    if (ok && out?.ok && out?.status === 'partial') {
+      // Reported as what it is. The runner already counted the rows the
+      // database said it changed, so neither number here is a guess.
+      settleCard(id, {
+        kind: 'partial',
+        title: `${out.changed_records} of ${out.records} changed.`,
+        detail: out.message || 'The rest are not yours to change in SILO.',
+        records: out.per_record || null,
+      });
+      setStatus(out.message || `${out.changed_records} of ${out.records} changed.`, 'warn', 8000);
+      loadWaitingWork();
+      loadActionHistory();
+    } else if (ok && out?.ok) {
+      // A create SILO could not record is NOT fully recorded, and saying so
+      // is the difference between a person keeping the link and losing it.
+      const unrecorded = out.recorded === false;
+      settleCard(id, {
+        kind: 'ok',
+        // What SILO offers to change on its own record now that the outside
+        // write is done. Never offered where SILO could not record the
+        // write itself: the question would rest on something unproven.
+        followUp: unrecorded ? null : FOLLOW_UPS.get(card?.dataset.capability) || null,
+        title: unrecorded ? `${verbs.done.replace(/\.$/, '')}, but SILO could not save the link.` : verbs.done,
+        detail: [out.via ? `From ${out.via}` : null,
+          out.evidence ? `Reference ${out.evidence}` : null,
+          unrecorded ? 'Keep this link -- nothing in SILO is holding it.' : null,
+          out.po_moved_to ? `PO moved to ${out.po_moved_to}` : out.note || null].filter(Boolean).join(' · '),
+        link: out.external_url || null,
+        records: out.per_record || null,
+      });
+      setStatus(verbs.done, 'pos', 3000);
+      // What is left to send has changed, so the offer above the box is
+      // read again rather than left showing something already gone.
+      loadWaitingWork();
+      loadActionHistory();
+    } else {
+      // "Not sent" only where the runner says so. A timeout, a connection
+      // that broke after the call went out, or an answer SILO could not
+      // read are all UNKNOWN, and a card that calls them failures invites a
+      // person to send the email a second time.
+      const unsure = ['timeout', 'unknown', 'unconfirmed', 'in_flight'].includes(out?.outcome);
+      const title = out?.outcome === 'sent_not_recorded' ? 'Sent, but not recorded in SILO.'
+        : out?.outcome === 'unknown' ? 'Outcome unknown.'
+          : unsure ? 'SILO cannot tell whether it went out.'
+            : `Not ${verbs.done.toLowerCase().replace(/\.$/, '')}.`;
+      settleCard(id, {
+        kind: 'failed',
+        title,
+        detail: out?.message || out?.error || `The runner answered ${status}.`,
+        link: out?.external_url || null,
+        // The read is offered only where the runner says it can be done --
+        // it needs SILO's own marker on the record it may have created.
+        recover: out?.recoverable === true,
+        records: out?.per_record || null,
+      });
+      setStatus(out?.message || out?.error || `That could not be ${verbs.verb === 'send' ? 'sent' : `${verbs.verb}d`}.`,
+        unsure ? 'warn' : 'neg', 8000);
+      // The server refused and named one of its OWN arguments SILO had no
+      // value for. Nothing was created, so this is a question rather than a
+      // dead end: answer it once and the next draft carries it.
+      if (Array.isArray(out?.needs_input) && out.needs_input.length && out.capability && out.target) {
+        renderNeedsInput({
+          capability: out.capability,
+          target: out.target,
+          what: out.what || null,
+          via: out.via || null,
+          inputs: out.needs_input,
+        });
+      }
+    }
+  }
+
   // Approving a send: the runner does the work, as this person, through the
   // workspace's own connection. Its answer is reported verbatim-in-meaning --
   // including "SILO cannot say whether it went out", which is a real outcome
@@ -1883,78 +1965,7 @@
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action_id: id }),
       });
-      const out = await res.json().catch(() => ({}));
-      const verbs = verbsFor(card?.dataset.capability, card?.dataset.kind);
-      if (res.ok && out?.ok && out?.status === 'partial') {
-        // Reported as what it is. The runner already counted the rows the
-        // database said it changed, so neither number here is a guess.
-        settleCard(id, {
-          kind: 'partial',
-          title: `${out.changed_records} of ${out.records} changed.`,
-          detail: out.message || 'The rest are not yours to change in SILO.',
-          records: out.per_record || null,
-        });
-        setStatus(out.message || `${out.changed_records} of ${out.records} changed.`, 'warn', 8000);
-        loadWaitingWork();
-        loadActionHistory();
-      } else if (res.ok && out?.ok) {
-        // A create SILO could not record is NOT fully recorded, and saying so
-        // is the difference between a person keeping the link and losing it.
-        const unrecorded = out.recorded === false;
-        settleCard(id, {
-          kind: 'ok',
-          // What SILO offers to change on its own record now that the outside
-          // write is done. Never offered where SILO could not record the
-          // write itself: the question would rest on something unproven.
-          followUp: unrecorded ? null : FOLLOW_UPS.get(card?.dataset.capability) || null,
-          title: unrecorded ? `${verbs.done.replace(/\.$/, '')}, but SILO could not save the link.` : verbs.done,
-          detail: [out.via ? `From ${out.via}` : null,
-            out.evidence ? `Reference ${out.evidence}` : null,
-            unrecorded ? 'Keep this link -- nothing in SILO is holding it.' : null,
-            out.po_moved_to ? `PO moved to ${out.po_moved_to}` : out.note || null].filter(Boolean).join(' · '),
-          link: out.external_url || null,
-          records: out.per_record || null,
-        });
-        setStatus(verbs.done, 'pos', 3000);
-        // What is left to send has changed, so the offer above the box is
-        // read again rather than left showing something already gone.
-        loadWaitingWork();
-        loadActionHistory();
-      } else {
-        // "Not sent" only where the runner says so. A timeout, a connection
-        // that broke after the call went out, or an answer SILO could not
-        // read are all UNKNOWN, and a card that calls them failures invites a
-        // person to send the email a second time.
-        const unsure = ['timeout', 'unknown', 'unconfirmed', 'in_flight'].includes(out?.outcome);
-        const title = out?.outcome === 'sent_not_recorded' ? 'Sent, but not recorded in SILO.'
-          : out?.outcome === 'unknown' ? 'Outcome unknown.'
-            : unsure ? 'SILO cannot tell whether it went out.'
-              : `Not ${verbs.done.toLowerCase().replace(/\.$/, '')}.`;
-        settleCard(id, {
-          kind: 'failed',
-          title,
-          detail: out?.message || out?.error || `The runner answered ${res.status}.`,
-          link: out?.external_url || null,
-          // The read is offered only where the runner says it can be done --
-          // it needs SILO's own marker on the record it may have created.
-          recover: out?.recoverable === true,
-          records: out?.per_record || null,
-        });
-        setStatus(out?.message || out?.error || `That could not be ${verbs.verb === 'send' ? 'sent' : `${verbs.verb}d`}.`,
-          unsure ? 'warn' : 'neg', 8000);
-        // The server refused and named one of its OWN arguments SILO had no
-        // value for. Nothing was created, so this is a question rather than a
-        // dead end: answer it once and the next draft carries it.
-        if (Array.isArray(out?.needs_input) && out.needs_input.length && out.capability && out.target) {
-          renderNeedsInput({
-            capability: out.capability,
-            target: out.target,
-            what: out.what || null,
-            via: out.via || null,
-            inputs: out.needs_input,
-          });
-        }
-      }
+      paintActionOutcome(id, { ok: res.ok, status: res.status, out: await res.json().catch(() => ({})) });
     } catch (error) {
       // The browser never learns whether the runner got as far as sending, so
       // this is a question, not a verdict.
@@ -2573,6 +2584,24 @@
       saveHistoryToSession();
       const question = [...history].reverse().find(m => m.role === 'user')?.content || '';
       renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices, actions: data.proposed_actions });
+      // A VERDICT THE SERVER SETTLED ITSELF. Typing "approved" used to reach
+      // the model like any other question; now SILO runs the one waiting card
+      // and hands back the runner's own answer, so the card above is painted
+      // exactly as a press would paint it -- otherwise it would go on offering
+      // a button for work that is already done.
+      if (data.settled_action?.action_id) {
+        const settled = data.settled_action;
+        if (settled.cancelled) {
+          settleCard(settled.action_id, { kind: 'failed', title: 'Left alone.', detail: 'Nothing was sent or filed.' });
+          loadWaitingWork();
+        } else {
+          paintActionOutcome(settled.action_id, {
+            ok: settled.ok === true,
+            status: settled.http_status || 200,
+            out: settled.run || {},
+          });
+        }
+      }
       // The free action route answers with a question when the action is
       // missing something SILO keeps on a record. The ask card carries the
       // answer back, and the send is built from it.

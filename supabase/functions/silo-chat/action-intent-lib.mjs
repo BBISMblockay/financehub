@@ -181,3 +181,49 @@ export const ACTION_INTENT_EXAMPLES = {
   // confirm rather than six.
   record_write_many: 'mark POs 341, 342 and 344 as shipped',
 };
+
+// THE PERSON'S ANSWER TO A CARD THAT IS ALREADY WAITING.
+//
+// Why this exists: pressing a card costs nothing -- the browser calls the
+// runner and no model is involved. TYPING the same thing cost 8c, because
+// "approved" reached the model like any other question. Measured in a live
+// thread on 2026-12-07 whose 21 rounds came to $1.99: one of them was the word
+// "approved", and the model's only job was to say press the card.
+//
+// So this matcher reads a message that is NOTHING BUT a verdict on the card
+// already in front of the person. It is as literal as the matchers above and
+// for the same reason: a false positive here RUNS a write nobody asked for.
+// Three things make it safe, none of them a judgment --
+//   1. the whole message must be the verdict and nothing else,
+//   2. the caller admits it only when exactly ONE card of this person's own is
+//      waiting, so there is nothing to pick between, and
+//   3. the database re-checks the approver inside silo_action_approve().
+// Anything longer, anything with a second clause, anything naming a record
+// falls through to the ordinary answer, which is what happens today.
+const APPROVE = /^(?:ok(?:ay)?\s+)?(?:approved?|yes|yep|yeah|confirm(?:ed)?|do it|send it|go ahead|go for it|run it|looks good|lgtm|please do|go)(?:\s+please|\s+now|\s+thanks|\s+thank you)?[.!]?$/i;
+
+// A decline only CANCELS the card. Nothing leaves SILO and the person can ask
+// again, which is why it is admitted on the same terms as the approval.
+const DECLINE = /^(?:no|nope|cancel(?:\s+it|\s+that)?|don'?t|do not|stop|never\s*mind|nevermind|discard|drop it|not now)(?:\s+please|\s+thanks|\s+thank you)?[.!]?$/i;
+
+// BOTH patterns are anchored to the WHOLE message, and that anchoring is the
+// guard -- not a list of words to look out for. "yes, and email the factory",
+// "approved the budget yesterday what were sales", "yes orders@factory.example"
+// are all refused because they do not match end to end, so a second clause, a
+// second sentence, an address or a record name needs no rule of its own.
+//
+// The matchers above carry such rules because they match a SHAPE with a
+// free-text slot in it; these two match a closed list of phrases. So the one
+// thing that must never be relaxed is the anchoring, and
+// action-intent.test.mjs asserts it on the pattern sources themselves: drop a
+// `^` or a `$` here and that test fails.
+export function matchCardVerdict(message) {
+  const text = String(message || '').trim();
+  if (!text) return null;
+  if (APPROVE.test(text)) return { verdict: 'approve' };
+  if (DECLINE.test(text)) return { verdict: 'cancel' };
+  return null;
+}
+
+// Exported for that test, and for nothing else.
+export const CARD_VERDICT_PATTERNS = { APPROVE, DECLINE };

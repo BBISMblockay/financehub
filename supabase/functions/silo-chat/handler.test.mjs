@@ -184,6 +184,13 @@ function makeClient({
   rpcResults = null,
   rpcError = null,
   siloActionsEnabled = true,
+  // silo_action_requests rows this person has waiting (status 'proposed').
+  // None by default, so a typed verdict finds nothing to settle and every
+  // older test sees exactly the request it always did.
+  waitingCards = [],
+  // Make the cancel write fail, to prove a verdict never claims a card was
+  // cancelled when the database refused the update.
+  cancelError = null,
   // Insert errors that clear after the first attempt, so the "column is not
   // there yet" retry can be exercised.
   insertErrorOnce = null,
@@ -211,6 +218,16 @@ function makeClient({
       state.order.push('audit');
       if (insertErrorOnce && state.auditAttempts === 1) return { data: null, error: insertErrorOnce };
       return { data: null, error: auditError };
+    }
+    if (b._table === 'silo_action_requests') {
+      if (b._op === 'update') return { data: null, error: cancelError };
+      // The route reads TWO rows on purpose, so "is there exactly one?" is
+      // answered by what came back; honour the limit the handler asked for.
+      // The expiry filter is honoured too, because a stale card swallowing a
+      // message is exactly what one of these tests is about.
+      const live = waitingCards.filter((row) => !b._gt.some(([col, val]) =>
+        col === 'expires_at' && row.expires_at && String(row.expires_at) <= String(val)));
+      return { data: live.slice(0, 2), error: null };
     }
     if (b._table === 'silo_chat_schema_catalog') return { data: catalog, error: null };
     if (b._table === 'silo_mcp_connections_v') return { data: connections, error: null };
@@ -252,13 +269,16 @@ function makeClient({
       _is: [],
       _in: [],
       _order: [],
+      _limit: null,
+      _gt: [],
       select() { return b; },
       eq(col, val) { b._eq.push([col, val]); return b; },
       is(col, val) { b._is.push([col, val]); return b; },
       in(col, vals) { b._in.push([col, Array.isArray(vals) ? [...vals] : vals]); return b; },
       ilike() { return b; },
+      gt(col, val) { b._gt.push([col, val]); return b; },
       order(col, opts) { b._order.push([col, opts?.ascending !== false]); return b; },
-      limit() { return b; },
+      limit(n) { b._limit = n; return b; },
       maybeSingle() { return b; },
       single() { return b; },
       update(payload) {
@@ -3068,6 +3088,192 @@ await test('a workspace that is not switched on gets no free route either', asyn
     { connections: PILOT_CONNECTION, siloActionsEnabled: false });
   eq(calls.route.length, 0, 'the runner is not asked at all');
   assert(calls.model >= 1, 'the question is answered as an ordinary one');
+});
+
+console.log('\n-- a typed verdict on the one waiting card costs no model round --');
+
+// Pressing a card has always been free: the browser calls the runner and no
+// model is involved. TYPING the same thing cost a whole round, because
+// "approved" reached the model like any other question -- measured in a live
+// thread on 2026-12-07 whose 21 rounds came to $1.99, one of them the word
+// "approved" and the model's only job to say press the card.
+//
+// These tests are the claim and its edges. The route is narrow by
+// construction: the whole message must be the verdict, and exactly ONE card of
+// this person's own may be waiting. Everything else falls through to the
+// ordinary answer, which is the behaviour SILO has today.
+
+const ONE_CARD = [{
+  id: '77777777-7777-4777-8777-777777777777',
+  capability: 'send_po_email',
+  title: 'Send PO 341 to orders@factory.example',
+  status: 'proposed',
+  created_at: '2026-12-07T10:00:00Z',
+  expires_at: '2099-01-01T00:00:00Z',
+}];
+const TWO_CARDS = [
+  ONE_CARD[0],
+  {
+    id: '66666666-6666-4666-8666-666666666666',
+    capability: 'set_po_status',
+    title: 'Mark PO 342 as Sent to Factory',
+    status: 'proposed',
+    created_at: '2026-12-07T09:00:00Z',
+    expires_at: '2099-01-01T00:00:00Z',
+  },
+];
+
+const askVerdict = (text, opts = {}) => ask(
+  { history: [{ role: 'user', content: text }], request_id: null },
+  { connections: PILOT_CONNECTION, siloActionsEnabled: true, ...opts },
+);
+
+await test('typing "approved" runs the one waiting card, with no model call', async () => {
+  const calls = installActionRoute({ ok: true, status: 'done', message: 'Sent PO 341 to orders@factory.example.', external_url: null });
+  const { json, client } = await askVerdict('approved', { waitingCards: ONE_CARD });
+  eq(calls.model, 0, 'the model was called to read the word "approved"');
+  eq(calls.route.length, 1, 'the runner was asked once');
+  eq(calls.route[0].action_id, ONE_CARD[0].id, 'and asked to run the card that was waiting');
+  eq(Object.keys(calls.route[0]).length, 1, 'nothing but the card id is sent -- the runner decides the rest');
+  eq(json.route, 'action', 'route');
+  eq(json.answer, 'Sent PO 341 to orders@factory.example.', "the runner's own words are what the person reads");
+  eq(json.settled_action.action_id, ONE_CARD[0].id, 'the answer names what ran');
+  eq(json.settled_action.ok, true, 'and that it worked');
+  // The browser paints the card above from the RUNNER's own answer, the same
+  // payload a press would have received -- one painter, so a typed approval
+  // can never read differently from a pressed one.
+  eq(json.settled_action.run.message, 'Sent PO 341 to orders@factory.example.', "the runner's answer is passed through whole");
+  // The read must be totally ordered, like every other read in this function:
+  // two cards with tied created_at would otherwise pick a row at random, and
+  // this route RUNS what it picks.
+  const read = client.__state.builders.find((b) => b._table === 'silo_action_requests' && b._op === 'select');
+  eq(read._order, [['created_at', false], ['id', true]], 'the waiting cards are read in a total order');
+  eq(read._limit, 2, 'two rows are read, so "exactly one" is answered by what came back');
+  assert(read._eq.some(([c, v]) => c === 'status' && v === 'proposed'), 'only a proposed card may be settled');
+  assert(read._eq.some(([c, v]) => c === 'requested_by' && v === USER.id), "and only this person's own");
+});
+
+await test('a write SILO could not record says so, and gives up the link', async () => {
+  const calls = installActionRoute({
+    ok: true,
+    status: 'done',
+    message: 'Created SIL-5 in Linear.',
+    recorded: false,
+    external_url: 'https://linear.app/silo/issue/SIL-5',
+  });
+  const { json } = await askVerdict('approved', { waitingCards: ONE_CARD });
+  eq(calls.route.length, 1, 'it ran');
+  assert(/could not save the link/i.test(json.answer),
+    'the person is told SILO is not holding the link');
+  assert(json.answer.includes('https://linear.app/silo/issue/SIL-5'),
+    'and the link itself is in the answer, because nothing else holds it');
+});
+
+await test('a javascript: url from a connected server never reaches the answer', async () => {
+  installActionRoute({ ok: true, status: 'done', message: 'Done.', recorded: false, external_url: 'javascript:alert(1)' });
+  const { json } = await askVerdict('approved', { waitingCards: ONE_CARD });
+  assert(!/javascript:/i.test(json.answer), 'only http(s) is ever echoed back');
+});
+
+await test('every ordinary way of saying yes is read the same way', async () => {
+  for (const text of ['Approved', 'yes please', 'ok approve', 'do it', 'go ahead', 'lgtm', 'Go.']) {
+    const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+    await askVerdict(text, { waitingCards: ONE_CARD });
+    eq(calls.model, 0, `"${text}": the model was called`);
+    eq(calls.route.length, 1, `"${text}": the card was not run`);
+  }
+});
+
+await test('typing "no" cancels the card and sends nothing', async () => {
+  const calls = installActionRoute({ ok: true });
+  const { json, client } = await askVerdict('no', { waitingCards: ONE_CARD });
+  eq(calls.model, 0, 'no model');
+  eq(calls.route.length, 0, 'and above all the runner was NOT asked to do anything');
+  const writes = updated(client, 'silo_action_requests');
+  eq(writes.length, 1, 'one write');
+  eq(writes[0].payload.status, 'cancelled', 'the card is cancelled');
+  assert(writes[0].eq.some(([c, v]) => c === 'id' && v === ONE_CARD[0].id), 'by its id');
+  assert(writes[0].eq.some(([c, v]) => c === 'status' && v === 'proposed'),
+    'and only while it is still proposed, so an approval elsewhere is never overwritten');
+  assert(/not carried out/i.test(json.answer), 'the answer says plainly that nothing happened');
+  eq(json.settled_action, { action_id: ONE_CARD[0].id, cancelled: true },
+    'and the card above is painted as left alone');
+  eq(json.route, 'action', 'route');
+});
+
+await test('a cancel the database refused is not reported as a cancel', async () => {
+  const calls = installActionRoute({ ok: true });
+  const { json } = await askVerdict('cancel it', {
+    waitingCards: ONE_CARD,
+    cancelError: { message: 'permission denied', code: '42501' },
+  });
+  assert(calls.model >= 1, 'the question falls through to the ordinary answer');
+  assert(!/Cancelled/i.test(json.answer), 'nothing claims the card was cancelled');
+});
+
+await test('two cards waiting is a choice, and a bare yes does not settle a choice', async () => {
+  const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+  await askVerdict('approved', { waitingCards: TWO_CARDS });
+  eq(calls.route.length, 0, 'nothing was run');
+  assert(calls.model >= 1, 'the model answers it, exactly as it does today');
+});
+
+await test('an expired card is no card, and the message is answered', async () => {
+  const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+  const { json } = await askVerdict('approved', {
+    waitingCards: [{ ...ONE_CARD[0], expires_at: '2026-12-07T09:30:00Z' }],
+  });
+  eq(calls.route.length, 0, 'a card the database would refuse was not run');
+  assert(calls.model >= 1, 'the message is answered as an ordinary one');
+  eq(json.settled_action, undefined, 'and nothing claims a card was settled');
+});
+
+await test('no card waiting leaves the verdict to the ordinary answer', async () => {
+  const calls = installActionRoute({ ok: true });
+  await askVerdict('approved', { waitingCards: [] });
+  eq(calls.route.length, 0, 'nothing was run');
+  assert(calls.model >= 1, 'and the person still gets an answer');
+});
+
+await test('a verdict with anything else in it is answered, not acted on', async () => {
+  for (const text of [
+    'yes and email the factory too',
+    'approved the budget yesterday, what were sales last week?',
+    'yes, send it to orders@factory.example',
+    'which ever is available',
+  ]) {
+    const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+    await askVerdict(text, { waitingCards: ONE_CARD });
+    eq(calls.route.length, 0, `"${text}": the card was run on a message that is not a verdict`);
+    assert(calls.model >= 1, `"${text}": the model should have answered this`);
+  }
+});
+
+await test('a run that did not work is said plainly, not handed to the model', async () => {
+  const calls = { model: 0, route: [] };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/functions/v1/silo-action-run')) {
+      calls.route.push(JSON.parse(init.body));
+      const body = { ok: false, error: 'That mailbox needs signing in again.' };
+      return { ok: false, status: 400, json: async () => body, text: async () => JSON.stringify(body) };
+    }
+    if (String(url).includes('api.anthropic.com')) {
+      calls.model += 1;
+      return { ok: true, status: 200, json: async () => say('Done.'), text: async () => '' };
+    }
+    throw new Error(`unexpected outbound fetch in test: ${url}`);
+  };
+  const { json } = await askVerdict('approved', { waitingCards: ONE_CARD });
+  eq(calls.model, 0, 'the model is not asked to guess what happened');
+  assert(/needs signing in again/.test(json.answer), "the runner's own reason reaches the person");
+  eq(json.settled_action.ok, false, 'and the card above is painted as not done');
+});
+
+await test('a workspace that is not switched on settles no verdict', async () => {
+  const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+  await askVerdict('approved', { waitingCards: ONE_CARD, siloActionsEnabled: false });
+  eq(calls.route.length, 0, 'the runner is not asked at all');
+  assert(calls.model >= 1, 'the message is answered as an ordinary one');
 });
 
 console.log('\n-- the keep-alive warms the EXACT bytes a question sends (2026-12-07) --');
