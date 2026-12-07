@@ -183,7 +183,7 @@ table.bcn-table.attr-paths td:last-child .attr-bar-track{display:block;width:96p
    first number, so "Meta Social — Unspecified" sat on top of its own count. */
 table.bcn-table.attr-matrix{table-layout:fixed}
 table.bcn-table.attr-matrix th[scope=row]{font-weight:600;color:var(--bcn-ink);overflow:hidden}
-table.bcn-table.attr-matrix .attr-rowname{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+table.bcn-table.attr-matrix .attr-rowname{display:flex;align-items:center;gap:6px;min-width:0;max-width:168px}
 /* The NAME is what is capped, not the cell: a cell width is only a suggestion to the table
    layout, and a `display:flex` th with nowrap sized itself to the longest channel and spilled
    its text over the first number. */
