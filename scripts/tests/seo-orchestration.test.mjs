@@ -21,7 +21,12 @@ import {
 // (prompt-lib.mjs, where the SEO guidance module lives since 2026-09-27) are
 // read together: a rule counts wherever the model is actually shown it. That
 // the SEO module is SELECTED for SEO questions is prompt.test.mjs's job.
+// tools-lib.mjs is in there because the tool DEFINITIONS moved out of index.ts
+// on 2026-12-07: they sit inside the first cached prompt block, so the
+// keep-alive (silo-chat-prompt-warm) has to build the same bytes from the same
+// file rather than a second copy.
 const SRC = readFileSync(new URL('../../supabase/functions/silo-chat/index.ts', import.meta.url), 'utf8')
+  + readFileSync(new URL('../../supabase/functions/silo-chat/tools-lib.mjs', import.meta.url), 'utf8')
   + readFileSync(new URL('../../supabase/functions/silo-chat/prompt-lib.mjs', import.meta.url), 'utf8');
 
 let passed = 0;
