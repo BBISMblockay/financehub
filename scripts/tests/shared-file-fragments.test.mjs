@@ -93,7 +93,7 @@ test('every mutation names a problem in the FILE it injects, not a check it swit
   for (const mutation of MUTATIONS) {
     const found = checkAll(REPO_ROOT, mutation);
     assert.ok(found.length > 0, `${mutation} produces a problem`);
-    if (['badname', 'badinclude', 'writestatement', 'noheading'].includes(mutation)) {
+    if (['badname', 'badinclude', 'writestatement', 'noheading', 'stayslast'].includes(mutation)) {
       const injectedProblem = found.find((p) => /injected|Not A Valid Name/.test(p.where));
       assert.ok(injectedProblem, `${mutation} fails on the fragment it injected: ${JSON.stringify(found.map((p) => p.where))}`);
     }
@@ -101,7 +101,19 @@ test('every mutation names a problem in the FILE it injects, not a check it swit
   assert.deepEqual(checkAll(REPO_ROOT, ''), [], 'and the repo itself is clean');
 });
 
-test('a fragment at or above the stays-last slot is refused', () => {
+test('a fragment that sorts after the stays-last slot is refused', () => {
+  // This is the guard that REPLACED a rule people had to remember
+  // ("20260922170000 must stay the LAST include", supabase/CLAUDE.md), so it
+  // is the one that most needs proving. The mutation injects
+  // 99999999999999_zzz_injected.sql, which sorts after the cleanup.
+  const found = checkAll(REPO_ROOT, 'stayslast');
+  assert.ok(
+    found.some((p) => /99999999999999_zzz_injected/.test(p.where) && /last thing a rebuild replays/.test(p.message)),
+    `a fragment sorting after the cleanup is refused: ${JSON.stringify(found.map((x) => x.where))}`,
+  );
+});
+
+test('an unresolvable include in a fragment is refused', () => {
   const found = checkAll(REPO_ROOT, 'badinclude');
   assert.ok(
     found.some((p) => /20991231000000_injected/.test(p.where) && /does not resolve/.test(p.message)),

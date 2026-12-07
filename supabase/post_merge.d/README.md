@@ -1,8 +1,10 @@
 # post_merge.d — one file per change, named for its migration
 
-`supabase/apply_all_post_merge.sql` is **frozen**. Its inline SQL and its 409
-existing `\i migrations/...` includes stay exactly as they are; nothing is
-appended to it again.
+`supabase/apply_all_post_merge.sql` is **frozen**. Its inline SQL and its 408
+remaining `\i migrations/...` includes stay exactly as they are; nothing is
+appended to it again. (It had 409. The 409th was the report-catalog cleanup,
+which moved to the stays-last fragment below — the only line taken out of the
+base, and `node scripts/build-post-merge.mjs --list` still replays all 409.)
 
 A migration joins the rebuild by **one new file here**:
 

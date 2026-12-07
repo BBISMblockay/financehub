@@ -50,7 +50,7 @@ import { splitSqlStatements, isReadOnlyStatement } from './lib/sql-statements.mj
  * what a person lands on when they open the file to append. */
 export const SENTINEL = 'FROZEN: new entries go in';
 
-export const MUTATIONS = ['nosentinel', 'noreadme', 'badname', 'badinclude', 'writestatement', 'noheading'];
+export const MUTATIONS = ['nosentinel', 'noreadme', 'badname', 'badinclude', 'writestatement', 'noheading', 'stayslast'];
 
 /* Fragments this run pretends are in the directory, on top of the real ones.
  * Every mutation is one of these; nothing else about the check changes. */
@@ -61,6 +61,15 @@ function injected(key, mutation) {
   }
   if (mutation === 'badinclude' && key === 'applyAll') {
     return [{ name: '20991231000000_injected.sql', text: '\\ir ../migrations/no_such_migration.sql\n' }];
+  }
+  if (mutation === 'stayslast' && key === 'applyAll') {
+    // Sorts AFTER the report-catalog cleanup, so the cleanup would stop being
+    // the last thing a rebuild replays -- the one rule the all-nines filename
+    // replaced, and therefore the one that must be proved.
+    return [{
+      name: '99999999999999_zzz_injected.sql',
+      text: '\\ir ../migrations/20260922170000_record_report_catalog_cleanup.sql\n',
+    }];
   }
   if (mutation === 'writestatement' && key === 'verify') {
     return [{ name: 'injected.sql', text: 'update public.profiles set role = role;\n' }];
@@ -129,10 +138,10 @@ export function checkAll(root = REPO_ROOT, mutation = process.env.SHARED_FRAGMEN
       // The stays-last slot: nothing may sort at or after the report-catalog
       // cleanup, which must replay after every migration that seeds the
       // report catalog.
+      const STAYS_LAST = '99999999999999_record_report_catalog_cleanup.sql';
       for (const f of fragments) {
-        const version = f.name.slice(0, 14);
-        if (/^\d{14}$/.test(version) && version >= '99999999999999' && f.name !== '99999999999999_record_report_catalog_cleanup.sql') {
-          bad(f.path, 'sorts at or after 99999999999999_record_report_catalog_cleanup.sql, which must stay the last thing a rebuild replays.');
+        if (f.name !== STAYS_LAST && !(f.name < STAYS_LAST)) {
+          bad(f.path, `sorts at or after ${STAYS_LAST}, which must stay the last thing a rebuild replays: a migration seeding the report catalog after that cleanup would undo it.`);
         }
       }
     }

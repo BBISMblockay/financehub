@@ -4488,7 +4488,7 @@ directly:
   offering a program they are already in.
 
 Apply only; no deploy.
-`20261123210000_plaid_multiple_feeds_per_qbo_account.sql` lets SEVERAL Plaid
+`20261123200000_plaid_multiple_feeds_per_qbo_account.sql` lets SEVERAL Plaid
 feeds share one QuickBooks balancing account (two company cards, one account in
 the chart of accounts). `plaid_guard_source_authority` no longer refuses a
 second `ingest_mode='plaid'` source on the same (company, QuickBooks

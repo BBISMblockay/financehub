@@ -6,7 +6,8 @@
 `supabase/post_merge.d/` with their conventions, `scripts/verify-schema-remote.mjs`,
 `docs/ops/CHANGELOG.md`, `supabase/{README.md,verify_v2_schema.sql,apply_all_post_merge.sql}`,
 `.github/workflows/{sync-tests,deployment-drift-check}.yml`, `CLAUDE.md`, `supabase/CLAUDE.md`,
-`.claude/skills/steward/SKILL.md`.)
+`.claude/skills/steward/SKILL.md`, and the five tests whose assertions depended on the old shape:
+`scripts/tests/{ask-silo-actions,report-email-deliver,saved-report-archive-database,report-catalog-cleanup-database,affiliate-outreach-mcp-database,verify-schema-remote}.test.mjs`.)
 
 Blake: *"just need to get merging faster, not rebase everything every time something merged."*
 
@@ -20,10 +21,9 @@ different text after the same last line conflict every time, whatever the text s
 obliged every other open PR to re-sync over bookkeeping it had nothing to do with.
 
 **The fix is not a smarter merge, it is to stop writing to a shared line.** Each base file is now
-**FROZEN** — its existing content is byte-for-byte what it was, which is why the ~90 tests that read
-`verify_v2_schema.sql` and assert their own check is present, the 10 that read
-`apply_all_post_merge.sql`, and every line link into any of them still find exactly what they found —
-and a change drops **one new file** into the matching directory: `docs/ops/changelog.d/`,
+**FROZEN** — nothing is added to it again, and the ~90 tests that read `verify_v2_schema.sql` and assert
+their own check is present still find it — and a change drops **one new file** into the matching
+directory: `docs/ops/changelog.d/`,
 `supabase/verify_v2_schema.d/`, `supabase/post_merge.d/`, `supabase/README.d/`. Two PRs adding two files
 conflict over nothing. Each directory carries its own `README.md` with the naming rule and the reason.
 
@@ -52,13 +52,31 @@ the migration's own text (409 migrations, 6.8 MB), and `--list` prints just the 
 Fixed, and `scripts/check-shared-fragments.mjs` now resolves all 409 includes on every PR so the next
 typo is caught in the diff rather than by someone rebuilding.
 
+**Review cycle 1 found the one thing the freeze was not:** `apply_all_post_merge.sql` did lose a line —
+the final catalog-cleanup include, moved to the all-nines fragment — and **five tests read the base
+directly to assert order against it**. Three were found and fixed while building; two were not, and both
+would have turned `main` red on merge: `report-catalog-cleanup-database.test.mjs` asserted the base's last
+`\i` line IS that cleanup (it is now `20261207193000_silo_action_undo_race.sql`), and
+`affiliate-outreach-mcp-database.test.mjs` compared two `indexOf` values where the cleanup's is now `-1`,
+so `940655 < -1` read as the migration being out of order. Both now read
+`rebuildIncludeOrder()` — base plus `post_merge.d/` in filename order — which is the only honest place to
+ask that question. The review also caught the structural guards in `verify-schema-remote.test.mjs`
+(balanced quotes, no statement swallowed, every `case` closed) pinned against the frozen base alone, so
+they covered the one file where no new check will ever be written while a fragment with an unbalanced
+quote or a `;` inside a message string would have reached production; they read base + fragments now.
+And the **stays-last guard had no mutation** — the test that appeared to cover it used the `badinclude`
+mutation, whose injected fragment sorts *below* all-nines, so the one guard replacing a rule people had to
+remember was unproved. `stayslast` injects `99999999999999_zzz_injected.sql` and is the seventh mutation.
+Two stale labels fell out of the same read: `20261123210000` named the Plaid multiple-feeds migration in
+`supabase/README.md` and in the base's own comment, and that version is the affiliate past-customer badge.
+
 **What the check pins** (Unit job of `sync-tests.yml`): the FROZEN sentinel is still in each base file
 (deleting the line that tells the next PR where to write is how the convention is lost), each directory
 has its note, every fragment matches its directory's naming rule, every `\i`/`\ir` resolves to a real
 migration, nothing sorts at or past the stays-last slot, every statement in a verify fragment is
 SELECT/WITH — anything else makes the drift check exit 2 and stop the **whole** production check rather
 than fail one row — and a markdown fragment leads with a `## ` heading so the directory reads as a log
-with nothing assembling it. 25 checks, plus six mutations proved to fail in CI.
+with nothing assembling it. 27 checks, plus seven mutations proved to fail in CI.
 **The mutations inject a bad repository state and never disable a check**, because a mutation that
 switched a check off would pass for free whenever the directory it guards happened to be empty — which is
 exactly how a sweep credits itself with coverage it does not have. There is a check asserting that too.

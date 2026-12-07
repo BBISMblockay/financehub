@@ -669,7 +669,7 @@ jobs:
       - name: The frozen-file guards, removed, must break it
         run: |
           set -u
-          for m in nosentinel noreadme badname badinclude writestatement noheading; do
+          for m in nosentinel noreadme badname badinclude writestatement noheading stayslast; do
             if SHARED_FRAGMENTS_MUTATION="$m" node scripts/check-shared-fragments.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the check -- the guard it removes is untested"
               exit 1
