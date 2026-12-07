@@ -32,12 +32,20 @@ const UNGATED = '22222222-2222-4222-8222-222222222222';
 
 // The gated one ends at NOON, which is the whole point of check 2: a date box
 // cannot hold that, so an untouched box must not be sent back.
+//
+// RELATIVE TO TODAY, never a literal. It was '2026-12-07T20:00:00Z', and when
+// that instant passed the pill stopped reading "trial 5d" and every PR in the
+// repository went red on a page nobody had touched. 20:00Z is noon Pacific,
+// so the minute is kept: check 2 still asserts the stored instant to the
+// minute, and a date box still cannot hold it.
+const TRIAL_ENDS_AT = `${new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)}T20:00:00Z`;
+
 const COMPANIES = [
   { entity_id: GATED, title: 'Review Workspace', entity_key: 'review-workspace',
     created_at: '2026-11-30T19:32:56Z', member_count: 2, active_member_count: 2, owner_admin_count: 1,
     business_timezone: 'America/Los_Angeles', default_currency: 'USD',
     subscription_status: null, plan_key: null, last_sync_at: '2026-11-30T20:35:05Z',
-    gate_has_row: true, gate_required: true, gate_trial_ends_at: '2026-12-07T20:00:00Z',
+    gate_has_row: true, gate_required: true, gate_trial_ends_at: TRIAL_ENDS_AT,
     gate_note: 'first note' },
   { entity_id: UNGATED, title: 'Older Tenant', entity_key: 'older-tenant',
     created_at: '2026-01-02T00:00:00Z', member_count: 20, active_member_count: 18, owner_admin_count: 1,
@@ -160,7 +168,7 @@ try {
   assert.equal(calls[0].args.p_note, 'second note');
   const kept = await page.evaluate((id) =>
     globalThis.__gateFixture.companies.find((c) => c.entity_id === id).gate_trial_ends_at, GATED);
-  assert.equal(kept, '2026-12-07T20:00:00Z', 'the stored instant, to the minute, is untouched');
+  assert.equal(kept, TRIAL_ENDS_AT, 'the stored instant, to the minute, is untouched');
   pass('editing the note leaves the trial deadline exactly where it was');
 
   // ── 3. Clearing the note must clear it ────────────────────────────────────
