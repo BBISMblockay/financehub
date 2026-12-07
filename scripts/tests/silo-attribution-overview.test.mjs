@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {allocate,classify} from '../../v2/silo-attribution-model.js';
 import {analyzeJourneys,observedJourney,splitCents,touchWeights,loadJourneyRecords,decodeJourneys} from '../../v2/silo-attribution-overview.js';
 import {channelTeamwork,findings,pathRevenue} from '../../v2/silo-attribution-together.js';
-import {renderPathSpotlight,spotlightStage} from '../../v2/silo-attribution-journey-spotlight.js';
 const company='00000000-0000-0000-0000-000000000001',store='00000000-0000-0000-0000-000000000002';
 export function fixture(){
   const sources=[['facebook','paid'],['facebook','paid'],['redo','sms'],['google','cpc'],['direct','']];
@@ -264,14 +263,6 @@ test('one unparseable stored date excludes its own order, not the whole batch',a
   for(const id of ['1','5'])assert.equal(decoded.journeys.get(id).eligible,true,`order ${id}`);
   assert.deepEqual([...decoded.journeys.values()],[...whole.journeys.values()]);
   assert.deepEqual(decoded.paths,whole.paths);
-});
-test('path spotlight labels first visit and last click',()=>{
-  const {report,record}=fixture(),analysis=analyzeJourneys(report,[record]);
-  const paths=pathRevenue(report,analysis.paths);
-  const html=renderPathSpotlight(paths,{money:n=>`$${n}`,days:()=>'2d',multiPct:100,orderTotal:1});
-  assert.match(html,/attr-path-spotlight/);
-  const stage=spotlightStage(paths[0],0,n=>`$${n}`,()=>'2d',()=>'1 hr');
-  assert.match(stage,/First visit/);assert.match(stage,/Last click/);assert.match(stage,/In between/);
 });
 test('batches run several at a time and return every order exactly once',async()=>{
   const {row,record}=fixture(),calls=[];

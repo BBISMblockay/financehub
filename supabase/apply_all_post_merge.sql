@@ -20419,6 +20419,16 @@ $c$select (select count(*) from v_po_header_summary
 -- The write runs as the caller and reports the row count, so an RLS refusal
 -- settles as failed rather than reading as done.
 \i migrations/20261207060000_silo_action_record_writes.sql
+-- 20261207180000: one list of every action that ran, and one card for many
+-- records. Targets move to a child table (silo_action_request_targets), so a
+-- single-record card is a batch of one and there is one apply loop rather than
+-- two; `partial` joins the status checks, because a card of six that moved
+-- five is a settled outcome and not a half-failure. silo_action_history()
+-- reads what each record held and holds now, so whether an undo is honest is a
+-- live read; silo_action_undo() PROPOSES a reversing card that restores only
+-- what SILO recorded, only where the record still holds it.
+\i migrations/20261207180000_silo_action_history_and_batches.sql
+
 -- 20261207183000: a candidate cost at or above the SKU's own ticket price is
 -- refused. Measured the day before: one workspace's Shopify Cost per item
 -- field holds a near-retail number, and COGS read 94% of costed revenue on it.

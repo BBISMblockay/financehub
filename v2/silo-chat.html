@@ -323,9 +323,32 @@
     .ac-action-acts { display:flex; gap:7px; align-items:center; margin-top:9px; flex-wrap:wrap; }
     .ac-action-acts a.ac-save-btn { text-decoration:none; }
     .ac-action-note { font-size:12px; color:var(--bcn-ink-3); margin-top:6px; }
+    /* Every argument, and every record, one per line: a card is read before
+       it is pressed, and a run-on line is not read. */
+    .ac-args { list-style:none; margin:6px 0 0; padding:0; display:flex; flex-direction:column; gap:3px; }
+    .ac-args li { font-size:12.5px; color:var(--bcn-ink-2); display:flex; gap:8px; align-items:baseline; }
+    .ac-args li > span:first-child { color:var(--bcn-ink-3); min-width:92px; flex:0 0 auto; }
+    .ac-records li { font-family:var(--bcn-mono, monospace); font-size:12px; }
+    .ac-action--partial { border-left-color:var(--bcn-warn); }
     .ac-action--done { border-left-color:var(--bcn-pos); }
     .ac-action--failed { border-left-color:var(--bcn-neg); }
     .ac-action.is-busy { opacity:.6; pointer-events:none; }
+    /* Action history: one list of everything that ran. A table, because the
+       five things a person comes looking for (what, where, who, outcome, can
+       it be put back) are five columns and not a card each. */
+    .ac-hist-filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+    .ac-hist-filters .bcn-pill { cursor:pointer; border:1px solid var(--bcn-border); background:none; }
+    .ac-hist-filters .bcn-pill[aria-pressed="true"] { background:var(--bcn-ink); color:var(--bcn-surface); border-color:var(--bcn-ink); }
+    .ac-hist-empty { font-size:13px; color:var(--bcn-ink-2); }
+    table.ac-hist { width:100%; border-collapse:collapse; font-size:13px; }
+    table.ac-hist th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--bcn-ink-3); padding:7px 10px; border-bottom:1px solid var(--bcn-border); }
+    table.ac-hist td { padding:9px 10px; border-bottom:1px solid var(--bcn-border); vertical-align:top; }
+    table.ac-hist td.ac-hist-when, table.ac-hist td.ac-hist-where { font-family:var(--bcn-mono, monospace); font-size:12px; color:var(--bcn-ink-2); }
+    .ac-hist-rows { list-style:none; margin:5px 0 0; padding:0; font-family:var(--bcn-mono, monospace); font-size:11.5px; color:var(--bcn-ink-3); }
+    .ac-hist-rows li { display:flex; gap:7px; }
+    /* Beacon has pos and neg pills and no warn one; this uses Beacon's own
+       warn token rather than inventing a variable. */
+    .ac-pill-warn { color:var(--bcn-warn); border-color:var(--bcn-warn); }
     /* Work this workspace has already queued, offered above the message box.
        One line per thing, one button. It says what is waiting, never what it
        costs or how it was found. */
@@ -505,6 +528,7 @@
         <button id="btnSaved" class="bcn-btn bcn-btn--ghost"><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span>Saved reports</button>
         <button id="btnNotes" class="bcn-btn bcn-btn--ghost"><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>Training</button>
         <button id="btnTools" class="bcn-btn bcn-btn--ghost" type="button" hidden><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></span>Tools</button>
+        <button id="btnHistory" class="bcn-btn bcn-btn--ghost" type="button" hidden><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><polyline points="12 7 12 12 15 14"/></svg></span>History</button>
         <button id="btnNewChat" class="bcn-btn bcn-btn--ghost"><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="10" y1="10" x2="14" y2="10"/></svg></span>New chat</button>
       </div>
     </header>
@@ -573,6 +597,24 @@
      the integrations: an integration is a sync SILO owns, this is the
      person's own work account that SILO acts through as them. Hidden unless
      the workspace is switched on (entities.meta.ask_silo_actions). -->
+<!-- Action history -- every card that ever ran in this workspace, read
+     through silo_action_history(), which is a FUNCTION and not a view because
+     whether a change can still be put back is a live read of the record
+     itself. Undo is itself a card: this list proposes one and the ordinary
+     approve path does the rest. -->
+<div class="ac-notes-backdrop" id="historyBackdrop">
+  <div class="ac-notes-modal" role="dialog" aria-modal="true" aria-labelledby="historyTitle" style="width:min(1040px,100%);max-height:86vh">
+    <div class="ac-notes-head">
+      <h3 id="historyTitle">What SILO has done</h3>
+      <button class="ac-notes-close" type="button" id="btnCloseHistory">&#10005;</button>
+    </div>
+    <div class="ac-notes-body">
+      <div class="ac-hist-filters" id="historyFilters"></div>
+      <div id="historyBody"></div>
+    </div>
+  </div>
+</div>
+
 <div class="ac-notes-backdrop" id="mcpBackdrop">
   <div class="ac-notes-modal" role="dialog" aria-modal="true" aria-labelledby="mcpTitle" style="width:min(920px,100%);max-height:86vh">
     <div class="ac-notes-head">
@@ -1503,6 +1545,19 @@
     tool_call: { press: 'Do it', done: 'Done.', noun: 'call', verb: 'run', pending: 'Nothing has happened yet.' },
   };
 
+  /** A server's own property name, read as words: `messageId` and
+   *  `message_id` both become "Message id". The value beside it is the
+   *  server's, unchanged -- only the label is made readable. */
+  function argumentLabel(key) {
+    const words = String(key || '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .trim()
+      .toLowerCase();
+    if (!words) return String(key || '');
+    return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+  }
+
   function verbsFor(capability, kind) {
     return ACTION_VERBS[capability] || KIND_VERBS[kind] || ACTION_VERBS.send_po_email;
   }
@@ -1541,8 +1596,22 @@
       // A tool call shows EVERY argument it would send. Nothing is hidden
       // behind a summary: this is the whole of what leaves SILO.
       : action.kind === 'tool_call'
-        ? `${esc(action.what || 'That tool')} on ${esc(action.via || '')}${Object.entries(action.arguments || {}).map(([key, value]) => ` · ${esc(key)}: ${esc(String(value).slice(0, 120))}`).join('')}`
+      // A tool call shows EVERY argument it would send, each on its own line
+      // and under a name a person can read. Nothing is hidden behind a
+      // summary: this is the whole of what leaves SILO. Blake, 2026-12-07, on
+      // a card reading "messageId: 1a250d... · forwardText: ...": the keys are
+      // the server's property names, and a person should not have to read one.
+        ? `Through ${esc(action.via || 'the connected system')}<ul class="ac-args">${
+          Object.entries(action.arguments || {})
+            .map(([key, value]) => `<li><span>${esc(argumentLabel(key))}</span> ${esc(String(value).slice(0, 300))}</li>`)
+            .join('')}</ul>`
         : esc(action.facts || '');
+    // Every record on a card that moves several, with what each one holds now,
+    // because a count a person cannot check is not something to press.
+    const records = Array.isArray(action.records) && action.records.length > 1
+      ? `<ul class="ac-args ac-records">${action.records.map(row =>
+        `<li><span>${esc(row.record || 'that record')}</span> ${esc(row.now || 'not set')} → ${esc(row.becomes || action.value_label || action.value || '')}</li>`).join('')}</ul>`
+      : '';
     // What the button says is what the action does. An issue in a connected
     // tracker is CREATED: calling it "File it" or "Sent" describes a different
     // action in a different system, and a person pressing it would be told
@@ -1554,6 +1623,7 @@
     return `<div class="ac-action" data-action-card="${esc(action.id)}" data-capability="${esc(action.capability || '')}" data-kind="${esc(action.kind || '')}">
       <div class="ac-action-title">${esc(action.title || 'Waiting on you')}</div>
       <div class="ac-action-facts">${facts}</div>
+      ${records}
       ${action.note ? `<div class="ac-action-note">${esc(action.note)}</div>` : ''}
       <div class="ac-action-acts">
         <button type="button" class="ac-save-btn" data-approve="${esc(action.id)}">${button}</button>
@@ -1756,11 +1826,14 @@
     }
   }
 
-  function settleCard(id, { kind, title, detail, link, recover, followUp }) {
+  function settleCard(id, { kind, title, detail, link, recover, followUp, records }) {
     const card = actionCardEl(id);
     if (!card) return;
     card.classList.remove('is-busy');
-    card.classList.add(kind === 'ok' ? 'ac-action--done' : 'ac-action--failed');
+    // SOME IS ITS OWN OUTCOME. A card of six that moved five is neither done
+    // nor failed, and painting it either way hides the record a person has to
+    // go and look at.
+    card.classList.add(kind === 'ok' ? 'ac-action--done' : kind === 'partial' ? 'ac-action--partial' : 'ac-action--failed');
     // A link to the record itself, where the runner returned one: the point of
     // the whole path is that the person can OPEN what was created, including a
     // record a recovery found after a lost reply. Only http(s) is rendered, so
@@ -1784,9 +1857,14 @@
         + offer.options.map((o) => `<button type="button" class="ac-save-btn" data-follow-up="${esc(id)}" data-follow-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')
         + `<button type="button" class="ac-save-btn" data-follow-leave="${esc(id)}">Leave it</button></div>`
       : '';
+    // One line per record, so a mixed outcome names the records that moved and
+    // the ones that did not, rather than leaving a count to be trusted.
+    const recordsHtml = Array.isArray(records) && records.length > 1
+      ? `<ul class="ac-args ac-records">${records.map((r) => `<li><span>${r.changed ? 'changed' : 'not changed'}</span><span>${esc(String(r.record ?? ''))}</span></li>`).join('')}</ul>`
+      : '';
     card.innerHTML = `<div class="ac-action-title">${esc(title)}</div>`
       + (detail ? `<div class="ac-action-facts">${esc(detail)}</div>` : '')
-      + linkHtml + recoverHtml + followUpHtml;
+      + recordsHtml + linkHtml + recoverHtml + followUpHtml;
   }
 
   // Approving a send: the runner does the work, as this person, through the
@@ -1807,7 +1885,19 @@
       });
       const out = await res.json().catch(() => ({}));
       const verbs = verbsFor(card?.dataset.capability, card?.dataset.kind);
-      if (res.ok && out?.ok) {
+      if (res.ok && out?.ok && out?.status === 'partial') {
+        // Reported as what it is. The runner already counted the rows the
+        // database said it changed, so neither number here is a guess.
+        settleCard(id, {
+          kind: 'partial',
+          title: `${out.changed_records} of ${out.records} changed.`,
+          detail: out.message || 'The rest are not yours to change in SILO.',
+          records: out.per_record || null,
+        });
+        setStatus(out.message || `${out.changed_records} of ${out.records} changed.`, 'warn', 8000);
+        loadWaitingWork();
+        loadActionHistory();
+      } else if (res.ok && out?.ok) {
         // A create SILO could not record is NOT fully recorded, and saying so
         // is the difference between a person keeping the link and losing it.
         const unrecorded = out.recorded === false;
@@ -1823,11 +1913,13 @@
             unrecorded ? 'Keep this link -- nothing in SILO is holding it.' : null,
             out.po_moved_to ? `PO moved to ${out.po_moved_to}` : out.note || null].filter(Boolean).join(' · '),
           link: out.external_url || null,
+          records: out.per_record || null,
         });
         setStatus(verbs.done, 'pos', 3000);
         // What is left to send has changed, so the offer above the box is
         // read again rather than left showing something already gone.
         loadWaitingWork();
+        loadActionHistory();
       } else {
         // "Not sent" only where the runner says so. A timeout, a connection
         // that broke after the call went out, or an answer SILO could not
@@ -1846,6 +1938,7 @@
           // The read is offered only where the runner says it can be done --
           // it needs SILO's own marker on the record it may have created.
           recover: out?.recoverable === true,
+          records: out?.per_record || null,
         });
         setStatus(out?.message || out?.error || `That could not be ${verbs.verb === 'send' ? 'sent' : `${verbs.verb}d`}.`,
           unsure ? 'warn' : 'neg', 8000);
@@ -2031,12 +2124,13 @@
     const conceptsHtml = Array.isArray(concepts) && concepts.length
       ? (window.SiloEvidenceCard?.renderAll?.(concepts, CONCEPT_SPEC) || '')
       : '';
-    // Offered when the answer looks like a drafting request made with the
-    // workflow off. One click starts it and re-asks, rather than telling
-    // the user to go find a button in the header.
-    const suggestHtml = suggestWorkflow === 'product_concept' && activeWorkflow !== 'product_concept'
-      ? `<div class="ac-answer-actions"><button type="button" class="ac-save-btn" id="btnStartConceptFlow">Start product concept workflow</button></div>`
-      : '';
+    // NO BUTTON UNDER AN ANSWER. Blake, 2026-12-07, looking at two Gmail
+    // cards with "Start product concept workflow" sitting under them: "concept
+    // card flow should go away". It offered a different kind of work than the
+    // answer it was attached to, which is the same reason Product Studio and
+    // New Concept came off this page's header. The workflow itself is
+    // unchanged and still reachable where it belongs.
+    const suggestHtml = '';
     // What this answer cost in AI credit (customer-priced, settled by the
     // server). Absent for answers from before credit existed.
     const bubble = renderBubbleContent(content, role, isError);
@@ -2919,11 +3013,6 @@
       sendMessage(suggestion.dataset.q);
       return;
     }
-    if (e.target.closest('#btnStartConceptFlow')) {
-      setWorkflow('product_concept');
-      sendMessage('Yes — start the product concept workflow and draft it.');
-      return;
-    }
     const retry = e.target.closest('.ac-retry-btn');
     if (retry) { retry.disabled = true; retryAsk(); return; }
     const saveBtn = e.target.closest('.ac-save-btn');
@@ -3099,11 +3188,11 @@
     if (e.key === 'Enter') { e.preventDefault(); confirmSave(); }
     if (e.key === 'Escape') closeSaveDialog();
   });
-  // The header no longer carries a "New concept" button (Blake 2026-12-06:
-  // "Product stuidio and new concept should remove from ask silo tabs"), so
-  // nothing here turns the mode on. It is still REACHABLE and still exits
-  // cleanly: the offer under an answer that reads like a drafting request
-  // starts it (#btnStartConceptFlow, which the server gates), a mode left on
+  // Nothing on this page turns the concept mode on any more. The header lost
+  // its "New concept" button (Blake 2026-12-06: "Product stuidio and new
+  // concept should remove from ask silo tabs") and the offer under an answer
+  // went the same way (Blake 2026-12-07: "concept card flow should go away").
+  // It still EXITS cleanly, which is what this listener is for: a mode left on
   // in this tab is restored from sessionStorage with its banner, and Exit
   // turns it off. setWorkflow already tolerates the absent button.
   el('btnExitConceptMode').addEventListener('click', () => setWorkflow(null));
@@ -3246,6 +3335,175 @@
     el('notesBackdrop').classList.remove('open');
   }
 
+  // ── What SILO has done ────────────────────────────────────────────────
+  // One list of every card that settled, read through silo_action_history().
+  // It is a FUNCTION and not a view because whether a change can still be put
+  // back is a live read of the record itself, as the caller, so a record this
+  // person cannot see offers no undo. The page knows nothing about purchase
+  // orders or tasks: every label on a row comes from the capability's own
+  // declaration, the same data that made set_po_status a row rather than code.
+  //
+  // Blake, 2026-12-07, on how far back it goes: everything, with a 30-day
+  // default filter. Nothing is ever deleted.
+  let _history = [];
+  const _histFilter = { mine: false, failed: false, via: null, days: 30 };
+
+  function historyOpen() { return el('historyBackdrop')?.classList.contains('open') === true; }
+
+  async function loadActionHistory() {
+    if (!historyOpen()) return;
+    const body = el('historyBody');
+    if (!body) return;
+    const since = _histFilter.days
+      ? new Date(Date.now() - _histFilter.days * 86400000).toISOString()
+      : null;
+    try {
+      const { data, error } = await sb.rpc('silo_action_history', { p_since: since, p_limit: 200 });
+      if (error) throw error;
+      _history = Array.isArray(data) ? data : [];
+    } catch (error) {
+      _history = [];
+      body.innerHTML = `<div class="ac-hist-empty">${esc(String(error?.message || error))}</div>`;
+      return;
+    }
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const body = el('historyBody');
+    const bar = el('historyFilters');
+    if (!body || !bar) return;
+    // The app pills are the apps that actually appear in this workspace's own
+    // history, so there is never a filter for something it has never used.
+    const apps = Array.from(new Set(_history.map((r) => r.via).filter((v) => v && v !== 'SILO')));
+    const pill = (label, pressed, attrs) =>
+      `<button type="button" class="bcn-pill" aria-pressed="${pressed ? 'true' : 'false'}" ${attrs}>${esc(label)}</button>`;
+    bar.innerHTML = [
+      pill('Everything', !_histFilter.mine && !_histFilter.failed && !_histFilter.via, 'data-hist-clear="1"'),
+      pill('Only mine', _histFilter.mine, 'data-hist-toggle="mine"'),
+      pill('Failed', _histFilter.failed, 'data-hist-toggle="failed"'),
+      ...apps.map((a) => pill(a, _histFilter.via === a, `data-hist-app="${esc(a)}"`)),
+      pill(_histFilter.days ? 'Last 30 days' : 'Everything ever', !!_histFilter.days, 'data-hist-toggle="days"'),
+    ].join('');
+
+    const mine = session?.user?.id || null;
+    const rows = _history.filter((r) => {
+      if (_histFilter.mine && r.approved_by !== mine) return false;
+      if (_histFilter.failed && !['failed', 'unknown', 'partial'].includes(r.status)) return false;
+      if (_histFilter.via && r.via !== _histFilter.via) return false;
+      return true;
+    });
+    if (!rows.length) {
+      body.innerHTML = `<div class="ac-hist-empty">${_history.length
+        ? 'Nothing matches those filters.'
+        : 'Nothing has run yet. Every action that changes something will be listed here.'}</div>`;
+      return;
+    }
+    body.innerHTML = `<table class="ac-hist"><thead><tr>
+        <th>What happened</th><th>Where</th><th>Approved</th><th>Outcome</th><th></th>
+      </tr></thead><tbody>${rows.map(historyRowHtml).join('')}</tbody></table>`;
+  }
+
+  // What a row says in its last column, in one word the page can show without
+  // knowing what any capability is. The state comes from the database, which
+  // read the record: the page never decides that an undo is honest.
+  const UNDO_WHY = {
+    changed_since: 'Changed since · no undo',
+    outside: 'Cannot be undone',
+    local: 'Nothing in SILO changed',
+    nothing: 'Nothing changed',
+  };
+
+  function historyRowHtml(r) {
+    const when = r.settled_at || r.approved_at;
+    const stamp = when ? new Date(when).toLocaleString(undefined,
+      { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+    const outcome = r.status === 'done' ? ['Done', 'pos']
+      : r.status === 'partial' ? [`${r.records_changed} of ${r.records}`, 'ac-warn']
+        : r.status === 'unknown' ? ['Unknown', 'ac-warn'] : ['Refused', 'neg'];
+    // One line per record, with what it held and what it holds now, so a count
+    // is never shown without the records behind it.
+    const lines = Array.isArray(r.rows) ? r.rows : [];
+    const rowsHtml = lines.length
+      ? `<ul class="ac-hist-rows">${lines.map((row) => `<li><span>${esc(String(row.record ?? ''))}</span><span>${
+        esc(String(row.was ?? 'not set'))} → ${esc(String(row.becomes ?? ''))}${
+        row.status === 'done' ? '' : ' · not changed'}</span></li>`).join('')}</ul>`
+      : '';
+    const act = r.undo_state === 'reversible'
+      ? `<button type="button" class="bcn-btn bcn-btn--ghost" data-hist-undo="${esc(r.id)}">Undo${
+        r.undo_records > 1 ? ` all ${r.undo_records}` : ''}</button>`
+      : `<span class="bcn-pill">${esc(UNDO_WHY[r.undo_state] || 'Cannot be undone')}</span>`;
+    return `<tr data-hist-row="${esc(r.id)}">
+      <td>${esc(r.title || r.what || 'An action')}${rowsHtml}</td>
+      <td class="ac-hist-where">${esc(r.via || 'SILO')}${r.noun ? ` · ${esc(r.noun)}` : ''}</td>
+      <td class="ac-hist-when">${esc(stamp)}</td>
+      <td><span class="bcn-pill ${outcome[1] === 'ac-warn' ? 'ac-pill-warn' : `bcn-pill--${outcome[1]}`}">${esc(outcome[0])}</span></td>
+      <td>${act}</td>
+    </tr>`;
+  }
+
+  // Undo PROPOSES. The database writes a reversing card -- one row per record
+  // SILO moved and that still holds what SILO wrote, carrying the value SILO
+  // recorded it held -- and that card is then approved like any other, through
+  // the same per-record authority gate and the same RLS. Nothing is put back
+  // by pressing this.
+  async function undoAction(id) {
+    const btn = document.querySelector(`[data-hist-undo="${CSS.escape(id)}"]`);
+    if (btn) btn.disabled = true;
+    try {
+      const { data, error } = await sb.rpc('silo_action_undo', { p_action_id: id });
+      if (error) throw error;
+      const newId = data?.action_id;
+      if (!newId) throw new Error('SILO could not prepare that undo.');
+      const card = await readProposedCard(newId);
+      closeHistoryModal();
+      renderMessage({
+        role: 'assistant',
+        content: `Nothing is put back yet. ${data.records} ${data.records === 1 ? 'record is' : 'records are'} on the card below${
+          data.skipped ? `, and ${data.skipped} ${data.skipped === 1 ? 'is' : 'are'} left alone because ${data.skipped === 1 ? 'it has' : 'they have'} moved since` : ''}.`,
+        actions: card ? [card] : [],
+      });
+      setStatus('Undo is on a card, waiting on you.', 'warn', 4000);
+    } catch (error) {
+      // The database refuses an undo it cannot make honest, and says which:
+      // nothing of SILO's to put back, a record somebody has moved since, or
+      // an undo of that card already open. The message is shown as it came.
+      const msg = String(error?.message || error).replace(/^[a-z_]+:\s*/, '');
+      setStatus(msg, 'neg', 8000);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // The reversing card, read back as a card. Every value on it was written by
+  // the database; the browser only reads it, because `was` and `becomes` are
+  // deliberately not writable from here.
+  async function readProposedCard(id) {
+    const { data: row, error } = await sb.from('silo_action_requests')
+      .select('id, capability, title, detail, status').eq('id', id).maybeSingle();
+    if (error || !row) return null;
+    const { data: targets } = await sb.from('silo_action_request_targets')
+      .select('label, becomes, target_id').eq('action_id', id).order('created_at');
+    const list = Array.isArray(targets) ? targets : [];
+    return {
+      id: row.id,
+      capability: row.capability,
+      kind: 'record_write',
+      title: row.title,
+      what: list.length === 1 ? (list[0].label || row.detail?.record || null) : `${list.length} records`,
+      value: list.length === 1 ? list[0].becomes : null,
+      value_label: list.length === 1 ? list[0].becomes : null,
+      records: list.map((t) => ({ record: t.label, becomes: t.becomes })),
+    };
+  }
+
+  function openHistoryModal() {
+    el('historyBackdrop').classList.add('open');
+    loadActionHistory();
+  }
+  function closeHistoryModal() {
+    el('historyBackdrop').classList.remove('open');
+  }
+
   // ── Tools SILO can use ────────────────────────────────────────────────
   // The connected servers and the directory, in one overlay on this page.
   // The module is shared with Integrations, which borrows only its sign-in
@@ -3263,6 +3521,9 @@
     // button stays hidden: nobody is offered a door that is not there.
     const on = await _mcp.mount();
     if (on) el('btnTools').hidden = false;
+    // The history is a list of actions, so it appears for a workspace that
+    // has actions at all and nowhere else.
+    if (on) el('btnHistory').hidden = false;
   }
 
   function openToolsModal() {
@@ -3274,6 +3535,29 @@
   }
 
   el('btnTools').addEventListener('click', openToolsModal);
+  el('btnHistory').addEventListener('click', openHistoryModal);
+  el('historyBackdrop').addEventListener('click', (e) => {
+    if (e.target.id === 'historyBackdrop' || e.target.closest('#btnCloseHistory')) { closeHistoryModal(); return; }
+    const undo = e.target.closest('[data-hist-undo]');
+    if (undo) { undoAction(undo.dataset.histUndo); return; }
+    const app = e.target.closest('[data-hist-app]');
+    if (app) {
+      _histFilter.via = _histFilter.via === app.dataset.histApp ? null : app.dataset.histApp;
+      renderHistory();
+      return;
+    }
+    const clear = e.target.closest('[data-hist-clear]');
+    if (clear) { _histFilter.mine = false; _histFilter.failed = false; _histFilter.via = null; renderHistory(); return; }
+    const toggle = e.target.closest('[data-hist-toggle]');
+    if (toggle) {
+      const key = toggle.dataset.histToggle;
+      // The window is read by the database, so changing it is a new read; the
+      // other two filters are over rows already in hand.
+      if (key === 'days') { _histFilter.days = _histFilter.days ? 0 : 30; loadActionHistory(); return; }
+      _histFilter[key] = !_histFilter[key];
+      renderHistory();
+    }
+  });
   el('mcpBackdrop').addEventListener('click', (e) => {
     if (e.target.id === 'mcpBackdrop' || e.target.closest('#btnCloseTools')) closeToolsModal();
   });
@@ -3294,7 +3578,7 @@
     if (wrap) wrap.hidden = e.target.value !== 'strategy';
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeNotesModal(); closeSavedModal(); closeToolsModal(); }
+    if (e.key === 'Escape') { closeNotesModal(); closeSavedModal(); closeToolsModal(); closeHistoryModal(); }
   });
 
   // ── Saved reports modal ───────────────────────────────────────────────

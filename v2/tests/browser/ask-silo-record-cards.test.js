@@ -163,8 +163,12 @@ const r = createReporter('ask-silo-record-cards');
   await page.waitForTimeout(700);
   const toolCard = await page.textContent(`[data-action-card="${TOOL_ACTION}"]`);
   r.ok('the tool card names the tool and the system', /create_item/.test(toolCard) && /Tracker/.test(toolCard));
-  r.ok('...shows the first argument', /name: Pack samples/.test(toolCard));
-  r.ok('...and every other one', /board: Ops/.test(toolCard));
+  // In PLAIN WORDS, one per line: Blake, 2026-12-07, on a card reading
+  // "messageId: 1a250d... · forwardText: ...". The server's property names are
+  // not something a person should have to read.
+  r.ok('...shows the first argument', /Name\s+Pack samples/.test(toolCard));
+  r.ok('...and every other one', /Board\s+Ops/.test(toolCard));
+  r.ok('...and never the server\'s own property name', !/messageId|forwardText/.test(toolCard));
   r.ok('the button says what it does', /Do it/.test(toolCard));
   r.ok('and it does not say created', !/Create it/.test(toolCard));
 

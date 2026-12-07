@@ -1,4 +1,4 @@
-/* The Ask SILO header: four actions, each with an icon, and no way in to
+/* The Ask SILO header: its actions, each with an icon, and no way in to
  * Product Studio or the concept workflow from up there.
  *
  * Blake, 2026-12-06: "Product stuidio and new concept should remove from ask
@@ -72,8 +72,9 @@ const r = createReporter('ask-silo-header-actions');
     // themes and the ghost button's own hover still does the work.
     stroke: el.querySelector('.ac-btn-ico svg')?.getAttribute('stroke') || null,
   })));
-  r.test('four actions remain', () => r.eq(actions.length, 4));
-  r.test('in the order they were', () => r.eq(actions.map((a) => a.id).join(','), 'btnSaved,btnNotes,btnTools,btnNewChat'));
+  // Five since 2026-12-07: History joined them, between Tools and New chat.
+  r.test('five actions remain', () => r.eq(actions.length, 5));
+  r.test('in the order they were', () => r.eq(actions.map((a) => a.id).join(','), 'btnSaved,btnNotes,btnTools,btnHistory,btnNewChat'));
   r.ok('every one has exactly one icon', actions.every((a) => a.icons === 1));
   r.ok('every one keeps its words', actions.every((a) => a.label.length > 2));
   r.ok('the icons inherit the button\'s colour', actions.every((a) => a.stroke === 'currentColor'));

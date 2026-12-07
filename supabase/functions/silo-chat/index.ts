@@ -1190,6 +1190,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               mode: 'draft',
               capability: actionIntent.capability,
               target: actionIntent.target,
+              // Several records named in one instruction ("mark POs 341, 342
+              // and 344 as shipped") is ONE card with one confirm. The matcher
+              // only answers that shape where the whole message is it.
+              ...(actionIntent.targets ? { targets: actionIntent.targets } : {}),
               // The word the person used for the record, where they named no
               // capability: which words mean which record is declared on the
               // capability rows, so this route carries the word and resolves
@@ -1208,11 +1212,17 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             // One sentence per capability, and it says what has NOT happened
             // first: a card is a proposal, and the commonest misreading of
             // one is that SILO already acted.
+            const recordCount = Array.isArray(out.action.records) ? out.action.records.length : 1;
             const answer = out.action.kind === 'record_write'
               // A change to one of SILO's OWN records. It says what it is
-              // now, because that is what tells a person the card is right.
-              ? `Nothing has changed yet. ${out.action.what || 'That record'} is waiting on the card below:`
-                + ` it would go${out.action.was ? ` from ${out.action.was}` : ''} to ${out.action.value_label || out.action.value}.`
+              // now, because that is what tells a person the card is right --
+              // and for several, how many and that each is listed on the card.
+              ? recordCount > 1
+                ? `Nothing has changed yet. ${recordCount} ${out.action.what?.replace(/^\d+\s+/, '') || 'records'} are waiting on one card below,`
+                  + ` each listed with what it is now; pressing it once moves them all to ${out.action.value_label || out.action.value}.`
+                  + `${out.action.already ? ` ${out.action.already} already ${out.action.already === 1 ? 'is' : 'are'}, so ${out.action.already === 1 ? 'it is' : 'they are'} not on the card.` : ''}`
+                : `Nothing has changed yet. ${out.action.what || 'That record'} is waiting on the card below:`
+                  + ` it would go${out.action.was ? ` from ${out.action.was}` : ''} to ${out.action.value_label || out.action.value}.`
               : out.action.kind === 'tool_call'
               ? `Nothing has happened yet. ${out.action.what} on ${out.action.via} is waiting on the card below, with exactly the arguments shown.`
               : out.action.capability === 'create_tracker_issue'

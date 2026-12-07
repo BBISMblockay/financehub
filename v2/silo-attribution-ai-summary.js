@@ -112,12 +112,16 @@ export function buildSummaryPrompt(data) {
 //   credit : optional async () => ({ show, describeCharge }) for the cost note
 export function mountAISummary(host, { ask, credit = null } = {}) {
   if (!host || typeof ask !== 'function') return { setData() {}, clear() {} };
-  let data = null, running = false, chargeNote = null;
+  // `loaded` is what tells "the report has not arrived yet" apart from "the report arrived and
+  // holds no orders". Without it the card claimed there was nothing to summarize for the whole
+  // of a load -- on a big store that is a minute of saying the opposite of what the KPI band
+  // beside it was about to show.
+  let data = null, running = false, chargeNote = null, loaded = false;
 
   const render = (state, body = '') => {
     const disabled = running || !hasSomethingToSummarize(data);
     host.innerHTML = `<section class="bcn-card attr-ai"><div class="bcn-card-header"><h2>AI summary</h2>
-      <button class="bcn-btn bcn-btn--primary" id="ai-generate"${disabled ? ' disabled' : ''}>${running ? 'Writing…' : 'Generate AI summary'}</button></div>
+      <button class="bcn-btn bcn-btn--ghost" id="ai-generate"${disabled ? ' disabled' : ''}>${running ? 'Writing…' : 'Generate AI summary'}</button></div>
       ${(inner => inner
         // Nothing to say yet: the card is its title and its button. An empty
         // card body is a grey strip under the header that means nothing.
@@ -129,7 +133,7 @@ export function mountAISummary(host, { ask, credit = null } = {}) {
 
   const emptyState = state => state === 'running'
     ? '<p class="attr-context">Reading the figures above and writing a summary. This usually takes under a minute.</p>'
-    : hasSomethingToSummarize(data)
+    : !loaded || hasSomethingToSummarize(data)
       ? ''
       : '<p class="attr-context">No orders in this period yet, so there is nothing to summarize. Load a period the sync has sales for.</p>';
 
@@ -171,8 +175,8 @@ export function mountAISummary(host, { ask, credit = null } = {}) {
   return {
     // Called on every report load. Null clears the card back to its empty
     // state, which is also what a failed load leaves behind.
-    setData(next) { data = next || null; chargeNote = null; render('idle'); },
-    clear() { data = null; render('idle'); },
+    setData(next) { data = next || null; loaded = !!next; chargeNote = null; render('idle'); },
+    clear() { data = null; loaded = false; render('idle'); },
   };
 }
 

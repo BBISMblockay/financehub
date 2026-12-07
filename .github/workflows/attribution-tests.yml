@@ -6,6 +6,7 @@ on:
       - 'scripts/lib/*attribution*'
       - 'scripts/tests/*attribution*'
       - 'v2/*attribution*'
+      - 'v2/tests/browser/*attribution*'
       - 'supabase/migrations/*attribution*'
       - '.github/workflows/*attribution*'
   workflow_dispatch:
@@ -34,3 +35,57 @@ jobs:
       - run: node --test scripts/tests/silo-attribution-overview.test.mjs
       - run: node --test scripts/tests/silo-attribution-spend.test.mjs
       - run: node --test scripts/tests/silo-attribution-access.test.mjs scripts/tests/nav-profile.test.mjs
+
+  # The two browser suites over the page itself. They existed and NO workflow ran
+  # them (found 2026-12-07 while rebuilding the page): every assertion about what
+  # the page shows was green by never executing. They are self-contained -- a
+  # static file server over the repo, a stubbed Supabase, no secrets.
+  page:
+    name: Attribution page (browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+      - run: node v2/tests/browser/silo-attribution-overview.test.js
+      - run: node v2/tests/browser/silo-attribution-ai-summary.test.js
+      # Each mutation breaks one of the 2026-12-07 streamline's guarantees and
+      # must fail the suite that claims it.
+      - name: Streamline mutations
+        run: |
+          set -u
+          fail=0
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; \
+            if node "$4" >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; \
+            cp /tmp/orig.js "$2"; }
+          run loadedflag v2/silo-attribution-ai-summary.js \
+            's/: !loaded || hasSomethingToSummarize(data)/: hasSomethingToSummarize(data)/' \
+            v2/tests/browser/silo-attribution-ai-summary.test.js
+          run setdataloaded v2/silo-attribution-ai-summary.js \
+            's/setData(next) { data = next || null; loaded = !!next;/setData(next) { data = next || null; loaded = true;/' \
+            v2/tests/browser/silo-attribution-ai-summary.test.js
+          run credittoggle v2/silo-attribution-overview-ui.js \
+            "s/const sales=r=>credit==='shared'?(r.shared_cents||0):r.net_cents;/const sales=r=>r.net_cents;/" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run spendprovenance v2/silo-attribution-overview-ui.js \
+            's|<span title="${esc(spendNote(r.spend))}">${money(r.spend.cents)}</span>|${money(r.spend.cents)}|' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # The same disclosure reduced to a tooltip: hover reaches neither a touch screen nor
+          # a keyboard, so a `title` alone is not a disclosure.
+          run spendnotehoveronly v2/silo-attribution-overview-ui.js \
+            "s/spend.inferred?'matched by name':null,/null,/" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run ordertab v2/silo-attribution-report.js \
+            "s/const TABS=\['channels','journeys','orders'\];/const TABS=['channels','journeys'];/" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          exit $fail

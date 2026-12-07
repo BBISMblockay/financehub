@@ -63,7 +63,16 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
   'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue',
   'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
-  'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback'];
+  'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback', 'oldsettletwoarg',
+  'batchhalfapproved', 'batchclaimsall', 'openonbatch', 'undoanyvalue', 'undoovershoot',
+  'targetsstuck'];
+// RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
+// compared the record with the value its CALLER passed. 20261207180000 settles
+// per record from the card's own rows and the settle function takes no value at
+// all, so that line no longer exists and the mutation had stopped proving
+// anything. The property it defended is covered by `oldsettletwoarg` (an older
+// signature that takes a value cannot come back) and `recordclaimsdone`
+// (settling by anything other than what the record holds).
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -139,8 +148,13 @@ create table public.silo_api_writes (id uuid primary key default gen_random_uuid
   grant_id uuid, user_id uuid, via text, kind text, target_id uuid, idempotency_key text, created_at timestamptz default now());
 create function public.po_vendor_send_step(p_company uuid) returns text language sql stable as
   $$ select 'Sent to Factory'::text $$;
+-- Per RECORD, as production's is: one purchase order (PO_LOCKED below) is one
+-- this person may not move, which is what a card holding several records has
+-- to be judged against.
 create function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
-  returns boolean language sql stable as $$ select p_user = '${UA}'::uuid and p_company = '${A}'::uuid $$;
+  returns boolean language sql stable as $$
+    select p_user = '${UA}'::uuid and p_company = '${A}'::uuid
+       and (p_po is null or p_po <> 'cccccccc-0000-4000-8000-0000000000ff'::uuid) $$;
 -- The SILO task the second capability acts on (20261205150000). Only the
 -- columns its gate reads.
 create table public.launch_tasks (id uuid primary key, company_entity_id uuid not null,
@@ -367,7 +381,16 @@ insert into public.po_headers (id, company_entity_id, po_name, status)
          -- REFUSED is still open, so each test that leaves one needs its own.
          ('cccccccc-0000-4000-8000-00000000000a', '${A}', 'Record-Write-2', 'Draft'),
          ('cccccccc-0000-4000-8000-00000000000b', '${A}', 'Record-Write-3', 'Draft'),
-         ('cccccccc-0000-4000-8000-00000000000c', '${A}', 'Record-Write-4', 'Draft');
+         ('cccccccc-0000-4000-8000-00000000000c', '${A}', 'Record-Write-4', 'Draft'),
+         -- A batch's records, plus two shapes a batch has to be honest about:
+         -- one this person may not move (the authority stub denies it) and one
+         -- in ANOTHER workspace, which RLS refuses by changing zero rows.
+         ('cccccccc-0000-4000-8000-00000000000d', '${A}', 'Batch-1', 'Draft'),
+         ('cccccccc-0000-4000-8000-00000000000e', '${A}', 'Batch-2', 'Draft'),
+         ('cccccccc-0000-4000-8000-00000000000f', '${A}', 'Batch-3', 'Draft'),
+         ('cccccccc-0000-4000-8000-000000000010', '${A}', 'Batch-4', 'Draft'),
+         ('cccccccc-0000-4000-8000-0000000000ff', '${A}', 'Not-Yours', 'Draft'),
+         ('cccccccc-0000-4000-8000-0000000000fe', '${B}', 'Theirs', 'Draft');
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
   values ('eeeeeeee-0000-4000-8000-000000000001', '${A}', 'A task to move', '${UA}');
 
@@ -497,6 +520,129 @@ for (const [from] of [
 
 await db.exec(recordSql);
 await db.exec(recordSql);
+
+// 20261207180000 widens a card to several records, and REPLACES
+// silo_action_approve, silo_action_apply_record_write and
+// silo_action_settle_record_write in full to do it. So every guard those three
+// carry is now in TWO files, and a mutation applied to one alone would be
+// silently restored by the other -- the trap
+// /mutation-harness-later-migration-restores.md has now caught four times.
+// Same treatment as CONTRACT_GUARDS_RECOPIED above: listed, applied to both,
+// and ASSERTED, so a guard that moves or is reworded fails the suite here
+// rather than quietly stopping being tested.
+let batchSql = await readFile(new URL('../../supabase/migrations/20261207180000_silo_action_history_and_batches.sql', import.meta.url), 'utf8');
+
+const RECORD_GUARDS_RECOPIED = {
+  // TWO copies of the fail-closed authority default now: one for a card with
+  // several records and one for a card that carries its own target. A mutation
+  // that opened only one of them would leave the other path untested, which is
+  // the same trap one file further along.
+  anyauthority: [`when 'local_only' then true
+`, `when 'local_only' then xxx_open
+`],
+  unknownretry: ["  if v_row.status = 'unknown' then", '  if false then'],
+  recordnotapproved: ["if v_action.status <> 'approved' then", 'if false then'],
+  recordanyvalue: [`      if not exists (
+        select 1 from public.silo_action_record_write_options(v_action.capability) o
+         where o.value = v_value
+      ) then`, '      if false then'],
+  recordotherstep: ['    if p_value is distinct from v_approved then', '    if false then'],
+  recordclaimsdone: ['    v_row_done := v_now is not null and v_now = v_value;', '    v_row_done := true;'],
+  anystep: ["'where_true', jsonb_build_array('ai_settable', 'is_active'),", "'where_true', jsonb_build_array('is_active'),"],
+};
+for (const [name, [from, to]] of Object.entries(RECORD_GUARDS_RECOPIED)) {
+  if (name !== 'anystep') {
+    assert.ok(batchSql.includes(from),
+      `${name}: 20261207180000 no longer carries this guard -- take it out of RECORD_GUARDS_RECOPIED`);
+  }
+  if (MUT === name) batchSql = batchSql.split(from).join(to);
+}
+if (MUT === 'anyauthority') {
+  // Both `case` blocks must end up open, or the half that is still fail-closed
+  // hides the mutation.
+  assert.equal(batchSql.split('xxx_open').length - 1, 2,
+    'the authority default is in two places in 20261207180000 -- both must be mutated');
+  batchSql = batchSql.split('xxx_open').join('true')
+    .split(`              else null
+            end;`).join(`              else true
+            end;`)
+    .split(`                else null
+              end;`).join(`                else true
+              end;`);
+}
+if (MUT === 'oldsettletwoarg') {
+  // The shape review cycle 2 removed -- settling against a value the CALLER
+  // chooses -- put back alongside the one that reads the card.
+  batchSql += `
+create or replace function public.silo_action_settle_record_write(
+  p_action_id uuid, p_value text
+) returns boolean language plpgsql security definer set search_path = public as $old$
+declare v_now text; v_cap public.silo_action_capabilities; v_action public.silo_action_requests;
+begin
+  select * into v_action from public.silo_action_requests where id = p_action_id;
+  select * into v_cap from public.silo_action_capabilities c3 where c3.capability = v_action.capability;
+  execute format('select %I::text from public.%I where id = $1',
+                 v_cap.record_write->>'column', v_cap.target_table)
+    into v_now using v_action.target_id;
+  update public.silo_action_requests
+     set status = case when v_now = p_value then 'done' else 'failed' end, settled_at = now()
+   where id = p_action_id and status = 'approved';
+  return v_now = p_value;
+end;
+$old$;
+grant execute on function public.silo_action_settle_record_write(uuid, text) to authenticated;`;
+}
+
+if (MUT === 'batchhalfapproved') {
+  // The per-record authority loop stops refusing, so a card holding one record
+  // this person may not move is approved whole -- half an approval nobody gave.
+  batchSql = batchSql.replace(`      if v_ok is not true then
+        raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`,
+    `      if false then
+        raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`);
+}
+if (MUT === 'batchclaimsall') {
+  // One record written is reported as the whole card done, so five of six
+  // reads as six.
+  batchSql = batchSql.replace(`  v_status := case when v_total = 0 then 'failed'
+                   when v_done = v_total then 'done'
+                   when v_done = 0 then 'failed'
+                   else 'partial' end;`,
+    `  v_status := case when v_done > 0 then 'done' else 'failed' end;`);
+}
+if (MUT === 'openonbatch') {
+  // One open card per RECORD stops being enforced, so the same purchase order
+  // can sit on a batch and on a single card at once.
+  batchSql = batchSql.replace('create unique index if not exists silo_action_request_targets_one_open',
+    'create index if not exists silo_action_request_targets_one_open');
+}
+if (MUT === 'undoanyvalue') {
+  // An "undo" stops having to restore what SILO RECORDED, so a card carrying
+  // undoes: <a real action> could write any value at all.
+  batchSql = batchSql.replace(`      if not exists (
+        select 1
+          from public.silo_action_request_targets o
+          join public.silo_action_requests a on a.id = o.action_id`,
+    `      if false and not exists (
+        select 1
+          from public.silo_action_request_targets o
+          join public.silo_action_requests a on a.id = o.action_id`);
+}
+if (MUT === 'undoovershoot') {
+  // Undo stops checking that the record still holds what SILO wrote, so it
+  // overwrites somebody else's newer decision.
+  batchSql = batchSql.replace('    if v_now is null or v_now is distinct from v_target.value then',
+    '    if false then');
+}
+if (MUT === 'targetsstuck') {
+  // A card that is cancelled leaves its records 'pending', which blocks every
+  // later card for them.
+  batchSql = batchSql.replace("  if new.status in ('proposed', 'approved', 'running', 'unknown') then",
+    '  if true then');
+}
+
+await db.exec(batchSql);
+await db.exec(batchSql);
 
 // One connection per company, saved through the RPC the page uses.
 await as(UA, A);
@@ -1723,6 +1869,370 @@ await test('O: no two capabilities claim the same word', async () => {
       group by 1 having count(*) > 1`);
   assert.equal(rows.length, 0,
     `two capabilities claim the same word: ${rows.map(row => row.word).join(', ')}`);
+});
+
+
+
+// ---------------------------------------------------------------------------
+// P  20261207180000: one card for several records, and the list of what ran
+// ---------------------------------------------------------------------------
+// A card's records are rows now, so the things worth proving are per ROW: the
+// approval covers all of them, each one settles on its own, one open card per
+// record still holds, and undo puts back only what SILO itself recorded.
+
+const PO_BATCH = [
+  'cccccccc-0000-4000-8000-00000000000d',
+  'cccccccc-0000-4000-8000-00000000000e',
+  'cccccccc-0000-4000-8000-00000000000f',
+];
+const PO_SPARE = 'cccccccc-0000-4000-8000-000000000010';
+const PO_LOCKED = 'cccccccc-0000-4000-8000-0000000000ff';
+const PO_THEIRS = 'cccccccc-0000-4000-8000-0000000000fe';
+
+/** A card as the runner writes a batch: the parent with no target of its own,
+ *  and one target row per record. `was` and `becomes` are left to the server,
+ *  which is the point -- the insert policy refuses them. */
+const proposeBatch = async (capability, targetTable, targets, becomes) => {
+  const row = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, detail, requested_by)
+    values ($1, $2, 'Move them', jsonb_build_object('kind', 'record_write', 'becomes', $3::text), $4)
+    returning id`, [A, capability, becomes, UA]);
+  for (const target of targets) {
+    await db.query(`insert into public.silo_action_request_targets
+      (company_entity_id, action_id, capability, target_table, target_id, label)
+      values ($1, $2, $3, $4, $5, $6)`,
+    [A, row.id, capability, targetTable, target, `PO ${target.slice(-2)}`]);
+  }
+  return row.id;
+};
+
+const statusOf = async (po) => (await one('select status from public.po_headers where id = $1', [po]))?.status;
+
+await test('P: one card moves several records, and each one settles on its own', async () => {
+  await as(UA, A);
+  // Three of this workspace's own, and one that belongs to ANOTHER workspace:
+  // RLS refuses that update by changing zero rows without raising, which is
+  // exactly the shape "5 of 6" comes from in production.
+  const id = await proposeBatch('set_po_status', 'po_headers', [...PO_BATCH, PO_THEIRS], 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'Sent to Factory']);
+
+  assert.equal(out.r.records, 4);
+  assert.equal(out.r.written, 3, 'the record in another workspace is not written');
+  assert.equal(out.r.changed, false, 'and the card did not wholly happen');
+  for (const po of PO_BATCH) assert.equal(await statusOf(po), 'Sent to Factory');
+  await asSuper();
+  assert.equal(await statusOf(PO_THEIRS), 'Draft', 'another workspace is untouched');
+  await as(UA, A);
+
+  const card = await one('select status, result, error from public.silo_action_requests where id = $1', [id]);
+  assert.equal(card.status, 'partial', 'some is its own outcome, not done and not failed');
+  assert.deepEqual(card.result, { changed: 3, of: 4 });
+  assert.match(card.error, /3 of 4/);
+
+  const perRow = await rows(`select label, status, was, error from public.silo_action_request_targets
+    where action_id = $1 order by created_at`, [id]);
+  assert.equal(perRow.filter(r => r.status === 'done').length, 3);
+  assert.equal(perRow.filter(r => r.status === 'failed').length, 1);
+  assert.ok(perRow.every(r => r.was === 'Draft'), 'every row records what it held before');
+});
+
+await test('P: a card is approvable only where every record on it is yours to move', async () => {
+  await as(UA, A);
+  const id = await proposeBatch('set_po_status', 'po_headers', [PO_SPARE, PO_LOCKED], 'Sent to Factory');
+  const denied = await fails('select public.silo_action_approve($1)', [id]);
+  assert.ok(denied && /not_permitted/.test(denied), denied);
+  assert.match(denied, /PO ff|one of those records/, 'and it names the record that is not theirs');
+  assert.equal((await one('select status from public.silo_action_requests where id = $1', [id])).status,
+    'proposed', 'nothing is approved');
+  assert.equal(await statusOf(PO_SPARE), 'Draft', 'and nothing is written');
+  // The card is withdrawn rather than left blocking those records.
+  await db.query(`update public.silo_action_requests set status = 'cancelled' where id = $1`, [id]);
+});
+
+await test('P: a record on an open batch cannot also be on a single card', async () => {
+  await as(UA, A);
+  const batch = await proposeBatch('set_po_status', 'po_headers', [PO_SPARE], 'Sent to Factory');
+  // Two steps, because that is what a caller really does: the card, then
+  // the record on it.
+  const second = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, detail, requested_by)
+    values ($1, 'set_po_status', 'Move it', jsonb_build_object('kind','record_write','becomes','Sent to Factory'), $2)
+    returning id`, [A, UA]);
+  const refused = await fails(`insert into public.silo_action_request_targets
+    (company_entity_id, action_id, capability, target_table, target_id, label)
+    values ($1, $2, 'set_po_status', 'po_headers', $3, 'again')`, [A, second.id, PO_SPARE]);
+  assert.ok(refused && /one_open|duplicate key/i.test(refused),
+    `a record already on an open card must be refused: ${refused}`);
+  // A card that STOPS releases its records, or that purchase order could
+  // never be put on a card again.
+  await db.query(`update public.silo_action_requests set status = 'cancelled' where id = $1`, [batch]);
+  await db.query(`update public.silo_action_requests set status = 'cancelled' where id = $1`, [second.id]);
+  assert.equal((await one(`select status from public.silo_action_request_targets where action_id = $1`, [batch])).status,
+    'skipped', 'the record is let go when the card is cancelled');
+  const third = await proposeBatch('set_po_status', 'po_headers', [PO_SPARE], 'Sent to Factory');
+  assert.ok(third, 'and it can go on a new card');
+  await db.query(`update public.silo_action_requests set status = 'cancelled' where id = $1`, [third]);
+});
+
+await test('P: a browser cannot write what a record held, or a value of its own', async () => {
+  await as(UA, A);
+  const id = await proposeBatch('set_po_status', 'po_headers', [], 'Sent to Factory');
+  const forgedWas = await fails(`insert into public.silo_action_request_targets
+    (company_entity_id, action_id, capability, target_table, target_id, label, was)
+    values ($1, $2, 'set_po_status', 'po_headers', $3, 'x', 'Shipped')`, [A, id, PO_SPARE]);
+  assert.ok(forgedWas && /policy|permission denied/i.test(forgedWas), forgedWas);
+  const forgedValue = await fails(`insert into public.silo_action_request_targets
+    (company_entity_id, action_id, capability, target_table, target_id, label, becomes)
+    values ($1, $2, 'set_po_status', 'po_headers', $3, 'x', 'Shipped')`, [A, id, PO_SPARE]);
+  assert.ok(forgedValue && /policy|permission denied/i.test(forgedValue), forgedValue);
+  // And a row may not name a table the capability does not act on.
+  const wrongTable = await fails(`insert into public.silo_action_request_targets
+    (company_entity_id, action_id, capability, target_table, target_id, label)
+    values ($1, $2, 'set_po_status', 'launch_tasks', $3, 'x')`, [A, id, TASK_FOR_STAGE]);
+  assert.ok(wrongTable && /wrong_table/.test(wrongTable), wrongTable);
+  await db.query(`update public.silo_action_requests set status = 'cancelled' where id = $1`, [id]);
+});
+
+await test('P: a card carries at most 25 records', async () => {
+  await asSuper();
+  const many = [];
+  for (let i = 0; i < 26; i += 1) {
+    const id = `dddddddd-0000-4000-8000-0000000002${String(i).padStart(2, '0')}`;
+    await db.query(`insert into public.po_headers (id, company_entity_id, po_name, status)
+      values ($1, $2, $3, 'Draft')`, [id, A, `Cap-${i}`]);
+    many.push(id);
+  }
+  await as(UA, A);
+  const parent = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, detail, requested_by)
+    values ($1, 'set_po_status', 'Move them', jsonb_build_object('kind','record_write','becomes','Sent to Factory'), $2)
+    returning id`, [A, UA]);
+  let stopped = null;
+  for (const [index, target] of many.entries()) {
+    const error = await fails(`insert into public.silo_action_request_targets
+      (company_entity_id, action_id, capability, target_table, target_id, label)
+      values ($1, $2, 'set_po_status', 'po_headers', $3, $4)`, [A, parent.id, target, `Cap-${index}`]);
+    if (error) { stopped = { index, error }; break; }
+  }
+  assert.ok(stopped, 'a card must not take an unbounded number of records');
+  assert.equal(stopped.index, 25, 'the 26th is the one refused');
+  assert.match(stopped.error, /too_many_records/);
+  await db.query(`update public.silo_action_requests set status = 'cancelled' where id = $1`, [parent.id]);
+});
+
+await test('P: the history says what each record was, what it became, and whether it can go back', async () => {
+  await as(UA, A);
+  const list = await rows('select * from public.silo_action_history($1, $2)', [null, 50]);
+  assert.ok(list.length >= 1, 'every settled card is in the list');
+  const batch = list.find(row => row.records === 4 && row.status === 'partial');
+  assert.ok(batch, 'the batch above is there, as one row');
+  assert.equal(batch.records_changed, 3);
+  assert.equal(batch.via, 'SILO');
+  assert.equal(batch.field, 'status');
+  assert.equal(batch.approved_by, UA, 'who approved it');
+  assert.equal(batch.rows.length, 4, 'one line per record');
+  const moved = batch.rows.filter(r => r.status === 'done');
+  assert.ok(moved.every(r => r.was === 'Draft' && r.becomes === 'Sent to Factory' && r.now === 'Sent to Factory'),
+    JSON.stringify(batch.rows));
+  assert.equal(batch.undo_state, 'reversible', 'SILO wrote it and the records still hold it');
+  assert.equal(batch.undo_records, 3, 'and only the ones that really moved');
+
+  // A card nothing changed on offers no undo, and says so rather than
+  // offering a button that would do nothing.
+  const nothing = list.find(row => row.status === 'failed');
+  if (nothing) assert.equal(nothing.undo_state, 'nothing');
+});
+
+await test('P: a card that left SILO is never offered an undo', async () => {
+  // Written as the service role, because a browser cannot insert a settled
+  // card at all -- which is itself the reason the history can be trusted.
+  await asSuper();
+  const tool = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, status, requested_by, approved_by, approved_at, settled_at)
+    values ($1, 'call_connected_tool', 'Create an item', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{}'::jsonb),
+            'done', $3, $3, now(), now())
+    returning id`, [A, saved.id, UA]);
+  await as(UA, A);
+  const list = await rows('select * from public.silo_action_history($1, $2)', [null, 50]);
+  const row = list.find(r => r.id === tool.id);
+  assert.ok(row, 'it is in the list');
+  assert.equal(row.undo_state, 'outside');
+  assert.equal(row.records, 0);
+  const denied = await fails('select public.silo_action_undo($1)', [tool.id]);
+  assert.ok(denied && /cannot_undo/.test(denied), denied);
+});
+
+await test('P: undo proposes a card that puts back exactly what SILO recorded', async () => {
+  await as(UA, A);
+  const done = await rows('select * from public.silo_action_history($1, $2)', [null, 50]);
+  const batch = done.find(row => row.records === 4 && row.status === 'partial');
+  const out = await one('select public.silo_action_undo($1) as r', [batch.id]);
+  assert.equal(out.r.records, 3, 'the three that moved');
+  // The fourth was never written, so it is not a candidate at all rather than
+  // one that was skipped: `skipped` counts records SILO moved and cannot put
+  // back (no recorded earlier value, or moved since).
+  assert.equal(out.r.skipped, 0);
+
+  const card = await one(`select id, status, capability, title, detail, target_id
+    from public.silo_action_requests where id = $1`, [out.r.action_id]);
+  assert.equal(card.status, 'proposed', 'an undo is a card, not a write');
+  assert.equal(card.detail.undoes, batch.id);
+  assert.match(card.title, /Undo/);
+  const undoRows = await rows(`select label, becomes from public.silo_action_request_targets
+    where action_id = $1 order by created_at`, [out.r.action_id]);
+  assert.equal(undoRows.length, 3);
+  assert.ok(undoRows.every(r => r.becomes === 'Draft'), 'back to what SILO found');
+
+  // A second undo of the same card is refused while that one is open.
+  const again = await fails('select public.silo_action_undo($1)', [batch.id]);
+  assert.ok(again && /already_undoing/.test(again), again);
+
+  // Approving it runs the ordinary path, and the records go back.
+  await db.query('select public.silo_action_approve($1)', [card.id]);
+  // A card with its own per-row values takes no value from the caller.
+  const refused = await fails('select public.silo_action_apply_record_write($1, $2)', [card.id, 'Draft']);
+  assert.ok(refused && /value_not_approved/.test(refused), refused);
+  const ran = await one('select public.silo_action_apply_record_write($1, null) as r', [card.id]);
+  assert.equal(ran.r.changed, true);
+  assert.equal(ran.r.written, 3);
+  for (const po of PO_BATCH) assert.equal(await statusOf(po), 'Draft', 'put back');
+  assert.equal((await one('select status from public.silo_action_requests where id = $1', [card.id])).status, 'done');
+});
+
+await test('P: an undo card cannot write a value SILO never recorded', async () => {
+  await as(UA, A);
+  // The forgery: a card carrying `undoes` of a real action, and a value of the
+  // caller's choosing. `undoes` is in `detail`, which the asker CAN write
+  // while the card is proposed -- so what stops this is that the value must be
+  // the `was` SILO itself recorded for that record, and nothing else.
+  const original = await proposeBatch('set_po_status', 'po_headers', [PO_SPARE], 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [original]);
+  await db.query('select public.silo_action_apply_record_write($1, $2)', [original, 'Sent to Factory']);
+  assert.equal(await statusOf(PO_SPARE), 'Sent to Factory');
+
+  const forged = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, detail, target_table, target_id, requested_by)
+    values ($1, 'set_po_status', 'Undo: put it back', jsonb_build_object(
+      'kind', 'record_write', 'undoes', $2::text, 'becomes', 'Approved'), 'po_headers', $3, $4)
+    returning id`, [A, original, PO_SPARE, UA]);
+  await db.query('select public.silo_action_approve($1)', [forged.id]);
+  const denied = await fails('select public.silo_action_apply_record_write($1, $2)', [forged.id, 'Approved']);
+  assert.ok(denied && /value_not_restorable/.test(denied), denied);
+  assert.equal(await statusOf(PO_SPARE), 'Sent to Factory', 'and nothing was written');
+  await db.query(`update public.silo_action_requests set status = 'failed', settled_at = now() where id = $1`, [forged.id]);
+});
+
+await test('P: undo leaves a record somebody else has moved since', async () => {
+  await as(UA, A);
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_SPARE]);
+  const moved = await proposeBatch('set_po_status', 'po_headers', [PO_SPARE], 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [moved]);
+  await db.query('select public.silo_action_apply_record_write($1, $2)', [moved, 'Sent to Factory']);
+  assert.equal(await statusOf(PO_SPARE), 'Sent to Factory');
+
+  // Somebody moves it by hand afterwards. Theirs is the newer decision.
+  await db.query(`update public.po_headers set status = 'Received' where id = $1`, [PO_SPARE]);
+
+  const list = await rows('select * from public.silo_action_history($1, $2)', [null, 50]);
+  const row = list.find(r => r.id === moved);
+  assert.equal(row.undo_state, 'changed_since', 'the list says so before anybody presses');
+  assert.equal(row.undo_records, 0);
+  const denied = await fails('select public.silo_action_undo($1)', [moved]);
+  assert.ok(denied && /changed_since/.test(denied), denied);
+  assert.equal(await statusOf(PO_SPARE), 'Received', 'and the newer value stands');
+  // The withdrawn undo card must not leave that record blocked.
+  assert.equal((await one(`select count(*)::int as n from public.silo_action_request_targets t
+    join public.silo_action_requests r on r.id = t.action_id
+    where t.target_id = $1 and t.status = 'pending'`, [PO_SPARE])).n, 0);
+});
+
+await test('P: a card nobody may act on in another workspace settles failed, not partial', async () => {
+  await as(UA, A);
+  const id = await proposeBatch('set_po_status', 'po_headers', [PO_THEIRS], 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'Sent to Factory']);
+  assert.equal(out.r.written, 0);
+  const card = await one('select status, result, error from public.silo_action_requests where id = $1', [id]);
+  assert.equal(card.status, 'failed', 'none changed is failed, not partly done');
+  assert.equal(card.result, null, 'and nothing is recorded as having been done');
+  assert.match(card.error, /you may not change/);
+});
+
+await test('P: the history is this workspace\'s own', async () => {
+  await as(UB, B);
+  const theirs = await rows('select * from public.silo_action_history($1, $2)', [null, 50]);
+  assert.equal(theirs.length, 0, 'another workspace sees none of it');
+  const denied = await fails('select public.silo_action_undo($1)', [PO_THEIRS]);
+  assert.ok(denied && /unknown_action|actions_disabled/.test(denied), denied);
+});
+
+await test('P: anon reaches none of it', async () => {
+  await db.exec('reset role;');
+  await db.exec('set role anon;');
+  for (const sql of [
+    'select * from public.silo_action_history(null, 10)',
+    `select public.silo_action_undo('00000000-0000-4000-8000-000000000000')`,
+    `select public.silo_action_record_write_begin('00000000-0000-4000-8000-000000000000')`,
+    'select * from public.silo_action_request_targets',
+  ]) {
+    const denied = await fails(sql);
+    assert.ok(denied && /permission denied/i.test(denied), `${sql}: ${denied}`);
+  }
+  await asSuper();
+});
+
+await test('P: a batch whose authority nobody checks is refused, not waved through', async () => {
+  await asSuper();
+  // Same point as the single-card case in section N, asked of the per-record
+  // loop: an authority the approval path does not recognise must fail closed
+  // on BOTH paths, or a batch is the way round it.
+  await db.exec(`alter table public.silo_action_capabilities drop constraint silo_action_capabilities_authority_check;
+    insert into public.silo_action_capabilities (capability, noun, authority, target_table, proof_kind, record_write)
+    values ('mystery_batch', 'mystery', 'nobody_knows', 'po_headers', 'record',
+            jsonb_build_object('ask', 'Move it to', 'column', 'status',
+                               'options', jsonb_build_array(jsonb_build_object('value', 'Draft'))))`);
+  await as(UA, A);
+  const id = await proposeBatch('mystery_batch', 'po_headers', [PO_SPARE], 'Draft');
+  const denied = await fails('select public.silo_action_approve($1)', [id]);
+  assert.ok(denied && /authority_unknown/.test(denied),
+    `an unrecognised authority must refuse a batch too: ${denied}`);
+  await asSuper();
+  await db.exec(`delete from public.silo_action_request_targets where capability = 'mystery_batch';
+    delete from public.silo_action_requests where capability = 'mystery_batch';
+    delete from public.silo_action_capabilities where capability = 'mystery_batch';
+    alter table public.silo_action_capabilities add constraint silo_action_capabilities_authority_check
+      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write'))`);
+});
+
+await test('P: the verify_v2_schema check for the history and batches answers ok, and skips where absent', async () => {
+  const verify = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const marker = "'ask silo actions: history and batch cards' as check_name,";
+  assert.ok(verify.includes(marker), 'the check is in verify_v2_schema.sql');
+  const from = verify.slice(verify.lastIndexOf('select\n  ' + marker));
+  const end = '\n  end as silo_action_history_and_batches;';
+  const sqlBlock = from.slice(0, from.indexOf(end) + end.length);
+  assert.ok(!/::regclass|::regprocedure/.test(sqlBlock),
+    'no plan-time regclass literal: it would abort the whole file on a database without these objects');
+
+  await asSuper();
+  const here = await one(sqlBlock);
+  assert.equal(here.silo_action_history_and_batches, 'ok',
+    `the applied schema should pass its own check, got: ${here.silo_action_history_and_batches}`);
+
+  const bare = new PGlite();
+  await bare.exec(`create schema if not exists public;
+    create or replace function public.active_company_id() returns uuid language sql stable as $$ select null::uuid $$;`);
+  const away = await bare.query(sqlBlock);
+  assert.equal(away.rows[0].silo_action_history_and_batches, 'skip — Ask SILO actions not present');
+  // Merged, not applied: the cards are there and this migration is not. That
+  // must read MISSING rather than abort, or it takes every other check in the
+  // file down with it between a merge and its apply.
+  await bare.exec('create table public.silo_action_requests (id uuid primary key, capability text)');
+  const owed = await bare.query(sqlBlock);
+  assert.match(owed.rows[0].silo_action_history_and_batches, /^MISSING — run 20261207180000/);
+  await bare.close();
 });
 
 await db.close();

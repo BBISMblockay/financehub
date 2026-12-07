@@ -36,7 +36,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.route('**/pages/config.js',r=>r.fulfill({contentType:'text/javascript',body:`window.__SILO_CONFIG__={SUPABASE_URL:'synthetic',SUPABASE_ANON_KEY:'synthetic',ensureActiveCompany:async()=>({id:'${company}',entity_key:'baseballism'})};`}));
   await page.route('**/lib/supabase-js.min.js',r=>r.fulfill({contentType:'text/javascript',body:`
    window.fixture=${JSON.stringify({rows,records,controls,company,store})};
-   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{access_token:window.noToken?null:'synthetic-token',user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>({data:name==='nav_badge_counts'?{}:name==='ai_credit_summary'?window.creditSummary||null:name==='is_admin_user'?!window.nonAdmin
+   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{access_token:window.noToken?null:'synthetic-token',user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>(window.slowRpc?await new Promise(r=>setTimeout(r,window.slowRpc)):0,{data:name==='nav_badge_counts'?{}:name==='ai_credit_summary'?window.creditSummary||null:name==='is_admin_user'?!window.nonAdmin
     // Both report reads go through the reporting engine: the ledger rows, and the journeys
     // projected to the fields the rollup classifies.
     :/as days_collected/.test(args&&args.query||'')?[{connection_id:fixture.store,first_day:'2026-08-01',last_day:'2026-09-30',days_collected:61,funded_days:61}]
@@ -118,6 +118,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // a user the sauce or explain so much of what the page is").
   const card=page.locator('#aisummary .attr-ai');
   assert.match(await card.innerText(),/AI summary[\s\S]*Generate AI summary/);
+  // A report that has not arrived is not a report with no orders. The card used to say "nothing
+  // to summarize" for the whole of a load -- on a real store that is a minute of contradicting
+  // the order count that was about to appear beside it (2026-12-07).
+  assert.doesNotMatch(await card.innerText(),/nothing to summarize/);
   assert.doesNotMatch(await card.innerText(),/reads only the figures|AI credit|Turn the numbers/);
   assert.equal(await page.locator('#ai-generate').isEnabled(),true);
   assert.deepEqual(await page.evaluate(()=>window.aiCalls),[]);
@@ -177,9 +181,19 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await setRange(page,'2026-09-30','2026-09-30');
   await page.waitForSelector('.attr-scorecard');
 
+  // And it does not say it DURING a load either. refresh() clears the card the moment a load
+  // starts, which is exactly the state the old card described as "no orders in this period".
+  await page.evaluate(()=>{window.slowRpc=600;});
+  await page.locator('#load').click();
+  await page.waitForSelector('#loading:not([hidden])');
+  assert.doesNotMatch(await page.locator('#aisummary .attr-ai').innerText(),/nothing to summarize/,'a load in flight is not an empty period');
+  await page.evaluate(()=>{window.slowRpc=0;});
+  await page.waitForSelector('.attr-scorecard');
+  await page.waitForFunction(()=>document.querySelector('#loading').hidden);
+
   // A period with no orders is not summarized at all.
   await page.evaluate(()=>{window.emptyFixture=true;});
-  await page.locator('#load').click();await page.waitForSelector('.attr-together');
+  await page.locator('#load').click();await page.waitForSelector('.attr-channels');
   assert.match(await page.locator('#ai-body').innerText(),/nothing to summarize/);
   assert.equal(await page.locator('#ai-generate').isDisabled(),true);
   const before=(await page.evaluate(()=>window.aiCalls)).length;

@@ -6136,3 +6136,50 @@ Applied with `apply_all_post_merge.sql`; checked by the
 which reads constraints and function definitions rather than rows, because a
 plain table reference resolves at PLAN time and would abort the whole file on a
 database between a merge and its apply.
+
+## 20261207180000 — one list of what SILO has done, and one card for many records
+
+Blake signed the plan off on 2026-12-07 ("follow your lead."), with the three
+open questions answered as recommended: undo by anyone with the authority, the
+whole history with a 30-day default filter, 25 records a card.
+
+- **`silo_action_request_targets`** is where a card's records live: one row per
+  record, with its own status, its own `was` (what the record held before SILO
+  wrote) and its own `becomes`. A single-record card is a batch of one, so the
+  apply loop, the settle and the one-open-per-record uniqueness are each ONE
+  path. The browser may insert only `(company_entity_id, action_id,
+  capability, target_table, target_id, label)` — by column grant, not only by
+  policy — because `was` and `becomes` are what an undo restores and a value a
+  caller could write is not a record of anything. A BEFORE INSERT guard copies
+  the company and the capability off the parent, enforces the capability's own
+  `target_table`, and caps a card at 25 rows.
+- **`silo_action_request_targets_one_open`** is the uniqueness that stops the
+  same record sitting on two open cards, now on the child rows, so a record on
+  an open batch is refused from a single card and the other way round.
+- **`partial`** is a settled status on both checks. `silo_action_apply_record_write`
+  writes each row as the caller and keeps the ROW COUNT per row;
+  `silo_action_settle_record_write` reads every record back and settles the
+  card `done` when all of them hold the value, `failed` when none do, and
+  `partial` in between. An RLS-refused UPDATE changes zero rows without
+  erroring, which is exactly the case `partial` exists to report.
+- **`silo_action_history(since, limit)`** is a FUNCTION, not a view, because
+  whether a change can still be put back is a live read of the record. It runs
+  INVOKER, so a record this person cannot see reports no current value and
+  offers no undo. `undo_state` is one word the page can show without knowing
+  what any capability is: `reversible`, `changed_since`, `outside` (it left
+  SILO), `local` (nothing in SILO changed — `file_invoice_as_payment_request`
+  writes a device-local draft), `nothing`.
+- **`silo_action_undo(action_id)`** proposes; it writes nothing itself. It
+  raises a reversing card carrying, per record, the value SILO recorded that
+  record held, and that card is approved through the same per-record authority
+  gate and the same RLS as any other. It skips a record somebody has moved
+  since (theirs is the newer decision), refuses a card with nothing of SILO's
+  to put back (`changed_since`), refuses a non-record card (`cannot_undo`) and
+  refuses a second open undo of the same card (`already_undoing`). SECURITY
+  DEFINER for the same reason the column grant above is narrow.
+- **`silo_action_approve`** now gates EVERY record on the card: the authority
+  is checked per row and a card holding one record this person may not move is
+  refused, naming it. Approval is all of it or none of it.
+
+Applied with `apply_all_post_merge.sql`; checked by the
+`ask silo actions: history and batch cards` block in `verify_v2_schema.sql`.

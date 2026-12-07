@@ -214,6 +214,12 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         return await draftAction({
           capability: String(body?.capability || '').trim(),
           targetRef: String(body?.target ?? body?.po ?? '').trim(),
+          // SEVERAL RECORDS, where the message named several. Capped here as
+          // well as in the database, so a long list is a sentence rather than
+          // 200 reads before the refusal.
+          targetRefs: Array.isArray(body?.targets)
+            ? body.targets.slice(0, 40).map((ref) => String(ref ?? '').trim()).filter(Boolean)
+            : null,
           // The word the person used for the record, where the message named
           // no capability. Which words mean which record is declared data.
           noun: String(body?.noun || '').trim().slice(0, 40),
@@ -582,16 +588,39 @@ async function declaredCapability(caller, name, noun) {
  *  values are all the capability row's, and the values this workspace may
  *  choose come from the database rather than from here -- a purchase order's
  *  steps are company data. Nothing in this function knows what it is moving. */
-async function draftRecordWrite({ declared, targetRef, inputs, caller, userId }) {
+async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, caller, userId }) {
   const table = declared.target_table;
   const findBy = declared.record_write?.find_by || null;
   if (!table) throw new Refusal('That action names nothing in SILO to change.', 400);
-  if (!targetRef) throw new Refusal('Say which one.', 400);
+  // ONE RECORD OR SEVERAL, the same path. "mark PO 341 as shipped" and "mark
+  // PO 341, 342 and 344 as shipped" differ only in how many references came
+  // in, and a card of one is a batch of one -- so there is no second draft,
+  // no second run and no second thing to test.
+  const refs = (Array.isArray(targetRefs) && targetRefs.length ? targetRefs : [targetRef])
+    .map(ref => String(ref ?? '').trim())
+    .filter(Boolean);
+  if (!refs.length) throw new Refusal('Say which one.', 400);
+  if (refs.length > 25) {
+    throw new Refusal(`One card carries at most 25 records, and that named ${refs.length}. Ask for them in smaller groups.`, 409);
+  }
+  if (new Set(refs.map(ref => ref.toLowerCase())).size !== refs.length) {
+    throw new Refusal('That named the same record twice.', 409);
+  }
 
-  const record = await resolveDeclaredRecord({
-    caller, table, findBy, ref: targetRef, valueColumn: declared.record_write.column,
-  });
+  // Every one of them, resolved before anything is proposed: a name that
+  // matches nothing, or two records, is a question about the whole ask rather
+  // than a card with a hole in it.
+  const records = [];
+  for (const ref of refs) {
+    records.push(await resolveDeclaredRecord({
+      caller, table, findBy, ref, valueColumn: declared.record_write.column,
+    }));
+  }
+  const record = records[0];
   if (!record.company) throw new Refusal('Pick a workspace first.', 409);
+  if (records.some(row => row.company !== record.company)) {
+    throw new Refusal('Those records are not all in this workspace.', 409);
+  }
 
   // What this workspace may set, asked of the database: for a purchase order
   // that is its own po_status_options, filtered by the flags the capability
@@ -631,9 +660,17 @@ async function draftRecordWrite({ declared, targetRef, inputs, caller, userId })
     });
   }
 
-  const current = record.current === null || record.current === undefined ? null : String(record.current);
-  if (current !== null && current === chosen.value) {
-    throw new Refusal(`${record.label || 'That'} is already ${chosen.label || chosen.value}.`, 409);
+  const currentOf = (row) => (row.current === null || row.current === undefined ? null : String(row.current));
+  const current = currentOf(record);
+  // Records already where the person is asking for are not a refusal when
+  // others would move -- they are simply not on the card, and the reply says
+  // so. All of them already there IS the refusal.
+  const moving = records.filter(row => currentOf(row) !== chosen.value);
+  const settled = records.length - moving.length;
+  if (!moving.length) {
+    throw new Refusal(records.length === 1
+      ? `${record.label || 'That'} is already ${chosen.label || chosen.value}.`
+      : `All ${records.length} of those are already ${chosen.label || chosen.value}.`, 409);
   }
 
   // An unanswered card still counts as open, and the one-open-per-target
@@ -641,7 +678,9 @@ async function draftRecordWrite({ declared, targetRef, inputs, caller, userId })
   // every other draft.
   await caller.rpc('silo_action_expire_stale');
 
-  const title = `${declared.record_write.ask} ${chosen.label || chosen.value}: ${record.label || declared.noun}`;
+  const title = moving.length === 1
+    ? `${declared.record_write.ask} ${chosen.label || chosen.value}: ${moving[0].label || declared.noun}`
+    : `${declared.record_write.ask} ${chosen.label || chosen.value}: ${moving.length} ${declared.noun || 'records'}`;
   const { data: proposed, error: proposeError } = await caller
     .from('silo_action_requests')
     .insert({
@@ -654,14 +693,17 @@ async function draftRecordWrite({ declared, targetRef, inputs, caller, userId })
       title: title.slice(0, 200),
       detail: {
         kind: 'record_write',
-        record: record.label,
+        record: moving.length === 1 ? moving[0].label : `${moving.length} ${declared.noun || 'records'}`,
         field: declared.record_write.column,
-        now: current,
+        now: moving.length === 1 ? currentOf(moving[0]) : null,
         becomes: chosen.value,
         becomes_label: chosen.label || chosen.value,
       },
       target_table: table,
-      target_id: record.id,
+      // A card for one record keeps its own target, so every link that reads
+      // it still works; a card for several carries none and its records are
+      // rows (20261207180000).
+      target_id: moving.length === 1 ? moving[0].id : null,
       requested_by: userId,
     })
     .select('id,expires_at')
@@ -670,18 +712,43 @@ async function draftRecordWrite({ declared, targetRef, inputs, caller, userId })
     throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
   }
 
+  // One row per record, always -- including the card of one. The database
+  // refuses a record already sitting on another open card, which is what stops
+  // the same purchase order being moved twice by two approvals, so a refusal
+  // here takes the whole card down rather than leaving a short one.
+  const { error: targetsError } = await caller
+    .from('silo_action_request_targets')
+    .insert(moving.map(row => ({
+      company_entity_id: record.company,
+      action_id: proposed.id,
+      capability: declared.capability,
+      target_table: table,
+      target_id: row.id,
+      label: row.label ? String(row.label).slice(0, 200) : null,
+    })));
+  if (targetsError) {
+    await caller.from('silo_action_requests').update({ status: 'cancelled' }).eq('id', proposed.id);
+    throw new Refusal(/one_open|duplicate key/i.test(targetsError.message || '')
+      ? 'One of those records is already waiting on another card. Answer that one first.'
+      : `That could not be put in front of you -- ${targetsError.message}.`, 409);
+  }
+
   return reply({
     ok: true,
     action: {
       id: proposed.id,
       capability: declared.capability,
       title: title.slice(0, 200),
-      what: record.label,
+      what: moving.length === 1 ? moving[0].label : `${moving.length} ${declared.noun || 'records'}`,
       via: 'SILO',
       kind: 'record_write',
       value: chosen.value,
       value_label: chosen.label || chosen.value,
-      was: current,
+      was: moving.length === 1 ? currentOf(moving[0]) : null,
+      // Every record on the card, with what each one holds now, because a
+      // count without the list behind it is not something a person can check.
+      records: moving.map(row => ({ record: row.label, now: currentOf(row) })),
+      already: settled || undefined,
       expires_at: proposed.expires_at ?? null,
     },
     saved: [],
@@ -732,6 +799,20 @@ async function resolveDeclaredRecord({ caller, table, findBy, ref, valueColumn }
   };
 }
 
+/** A tool's name as a person would read it: what the server published as its
+ *  title, or its own name unpicked into words. */
+function toolLabel(tool, fallbackName) {
+  const given = typeof tool?.annotations?.title === 'string' ? tool.annotations.title.trim() : '';
+  if (given) return given.slice(0, 80);
+  const words = String(fallbackName || '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .trim()
+    .toLowerCase();
+  if (!words) return String(fallbackName || 'That tool');
+  return (words.charAt(0).toUpperCase() + words.slice(1)).slice(0, 80);
+}
+
 /** A card for ANY tool a workspace switched on. There is no SILO record here
  *  and nothing is declared about the tool: the connection's own write list
  *  decides what may be proposed, and the arguments are built from the server's
@@ -764,7 +845,8 @@ async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
   }
 
   const chosen = holders[0];
-  const schema = (chosen.tools || []).find(tool => tool?.name === toolName)?.input_schema || null;
+  const publishedTool = (chosen.tools || []).find(tool => tool?.name === toolName) || null;
+  const schema = publishedTool?.input_schema || null;
   if (!schema) {
     throw new Refusal(`${chosen.label} did not publish what ${toolName} takes, so SILO cannot build the call.`, 409);
   }
@@ -837,7 +919,14 @@ async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
     });
   }
 
-  const title = `${toolName} on ${chosen.label}`;
+  // THE CARD'S TITLE IN PLAIN WORDS. Blake, 2026-12-07, on a Gmail card that
+  // read "forward on Gmail": a tool's own name is a function name, and a
+  // person reading a card should not have to know it. The server's published
+  // title is used where it has one, and otherwise its name is unpicked into
+  // words -- `forward_message` and `forwardMessage` both become "Forward
+  // message". Nothing is invented: both are the server's own word for its own
+  // tool.
+  const title = `${toolLabel(publishedTool, toolName)} on ${chosen.label}`;
   const { data: proposed, error: proposeError } = await caller
     .from('silo_action_requests')
     .insert({
@@ -871,7 +960,8 @@ async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
       id: proposed.id,
       capability: declared.capability,
       title: title.slice(0, 200),
-      what: toolName,
+      what: toolLabel(publishedTool, toolName),
+      tool: toolName,
       via: chosen.label,
       kind: 'tool_call',
       arguments: args,
@@ -1645,33 +1735,75 @@ export function classifyCallFailure(error) {
 async function runSiloRecordWrite({ action, caller }) {
   const detail = action.detail || {};
   const value = String(detail.becomes ?? '').trim();
-  if (!value) throw new Refusal('That action is missing the value it was approved with.', 422);
+  // An UNDO card carries no single value: each record goes back to what SILO
+  // recorded IT held, which is written on the card's own rows and nowhere a
+  // caller can reach. Passing a value for one of those is refused by the
+  // database, and so is passing none for an ordinary card.
+  const undoes = typeof detail.undoes === 'string' && detail.undoes ? detail.undoes : null;
+  if (!value && !undoes) throw new Refusal('That action is missing the value it was approved with.', 422);
 
   const { data, error } = await caller.rpc('silo_action_apply_record_write', {
     p_action_id: action.id,
-    p_value: value,
+    p_value: undoes ? null : value,
   });
   if (error) throw new Refusal(error.message || 'That change could not be made. Nothing was changed.', 409);
   const outcome = Array.isArray(data) ? data[0] : data;
   const changed = outcome?.changed === true;
+  const records = Number(outcome?.records ?? 1);
+  const written = Number(outcome?.written ?? (changed ? 1 : 0));
   const what = detail.record || action.title || 'that record';
   const label = detail.becomes_label || value;
-  if (!changed) {
+  const rows = Array.isArray(outcome?.rows) ? outcome.rows : [];
+  // What happened to EACH record, so the page can show the one that did not
+  // move rather than a number the person cannot check.
+  const perRecord = rows.map(row => ({
+    record: row?.record ?? null,
+    value: row?.value ?? null,
+    changed: Number(row?.rows ?? 0) > 0,
+  }));
+
+  if (!written) {
     return reply({
       ok: false,
       status: 'failed',
       action_id: action.id,
       outcome: 'error',
-      message: `Nothing was changed: ${what} is no longer there, or you do not have permission to change it in SILO.`,
+      records,
+      changed_records: 0,
+      per_record: perRecord,
+      message: records > 1
+        ? `Nothing was changed: none of those ${records} records are yours to change in SILO.`
+        : `Nothing was changed: ${what} is no longer there, or you do not have permission to change it in SILO.`,
     }, 409);
+  }
+  // SOME IS ITS OWN ANSWER. A card of six that moved five is not a success
+  // with a hole in it, and reporting it as done would hide the one record a
+  // person has to go and look at.
+  if (!changed) {
+    return reply({
+      ok: true,
+      status: 'partial',
+      action_id: action.id,
+      outcome: 'partial',
+      records,
+      changed_records: written,
+      per_record: perRecord,
+      changed_field: detail.field || null,
+      message: `${written} of ${records} changed. The rest are not yours to change in SILO.`,
+    });
   }
   return reply({
     ok: true,
     status: 'done',
     action_id: action.id,
     outcome: 'ok',
+    records,
+    changed_records: written,
+    per_record: perRecord,
     changed_field: detail.field || null,
-    message: `${what} is now ${label}.`,
+    message: records > 1
+      ? `All ${records} are now ${label || 'back where they were'}.`
+      : `${what} is now ${label || 'back where it was'}.`,
   });
 }
 

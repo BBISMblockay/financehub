@@ -40,7 +40,7 @@ const SET_PO_STATUS = {
   noun: 'purchase order',
   target_table: 'po_headers',
   needs_connection: false,
-  record_write: { ask: 'Set the step to', column: 'status', find_by: 'po_name', options_from: { table: 'po_status_options', value_column: 'status_name' } },
+  record_write: { ask: 'Set the step to', column: 'status', names: ['po', 'purchase order'], find_by: 'po_name', options_from: { table: 'po_status_options', value_column: 'status_name' } },
 };
 const CALL_TOOL = {
   capability: 'call_connected_tool',
@@ -81,6 +81,8 @@ function clients({
   applyResult = { changed: true },
   applyError = null,
   insertError = null,
+  targetsError = null,
+  tools = TOOLS,
   actionRow = null,
 } = {}) {
   const calls = [];
@@ -91,7 +93,7 @@ function clients({
     if (table === 'silo_mcp_connections_v') return connectionViews;
     if (table === 'silo_mcp_connection_senders_v') return connectionViews.map(row => ({ id: row.id, sender_address: null }));
     if (table === 'silo_mcp_connection_defaults_v') return connectionViews.map(row => ({ id: row.id, tool_defaults: toolDefaults }));
-    if (table === 'silo_mcp_results') return connectionViews.map(row => ({ connection_id: row.id, payload: { tools: TOOLS }, created_at: '2026-12-07T00:00:00Z' }));
+    if (table === 'silo_mcp_results') return connectionViews.map(row => ({ connection_id: row.id, payload: { tools }, created_at: '2026-12-07T00:00:00Z' }));
     if (table === 'silo_action_requests') return actionRow ? [actionRow] : [];
     if (table === 'silo_mcp_connections') {
       return connectionViews.map(row => ({
@@ -132,17 +134,38 @@ function clients({
           return chain;
         },
         in: () => chain,
-        ilike: () => chain,
+        // The word a person used, matched against what a capability declares
+        // it is called -- the same containment the live client does, because a
+        // stub that matched anything would not exercise the dispatch at all.
+        contains: (column, value) => {
+          const wanted = (value?.names || []).map(String);
+          rows = rows.filter(row => wanted.every(name => ((row?.[column]?.names) || []).includes(name)));
+          return chain;
+        },
+        ilike: (column, pattern) => {
+          const needle = String(pattern).replace(/%/g, '').toLowerCase();
+          rows = rows.filter(row => String(row?.[column] ?? '').toLowerCase().includes(needle));
+          return chain;
+        },
         order: () => chain,
         limit: () => chain,
         insert: (payload) => {
           inserted.push({ table, payload });
+          const failed = table === 'silo_action_request_targets' ? targetsError : insertError;
+          const answer = { data: failed ? null : { id: ACTION, expires_at: null }, error: failed ? { message: failed } : null };
           return {
-            select: () => ({
-              maybeSingle: async () => (insertError
-                ? { data: null, error: { message: insertError } }
-                : { data: { id: ACTION, expires_at: null }, error: null }),
-            }),
+            select: () => ({ maybeSingle: async () => answer }),
+            // An insert with no select is awaited directly, which is how the
+            // target rows are written.
+            then: (resolve) => Promise.resolve({ error: answer.error }).then(resolve),
+          };
+        },
+        update: (payload) => {
+          const updates = { table, payload, updated: true };
+          inserted.push(updates);
+          return {
+            eq: () => Promise.resolve({ error: null }),
+            then: (resolve) => Promise.resolve({ error: null }).then(resolve),
           };
         },
         maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
@@ -183,7 +206,7 @@ const request = (body) => new Request('https://fn/silo-action-run', {
 
 const PASS = { ok: true };
 const handler = (opts = {}) => {
-  const { makeClient, calls, inserted } = clients(opts.clients || {});
+  const { makeClient, calls, inserted } = clients({ ...(opts.clients || {}), ...(opts.tools ? { tools: opts.tools } : {}) });
   const fetchImpl = opts.fetchImpl || fetchStub();
   return {
     calls,
@@ -390,4 +413,177 @@ test('a server that says it refused is a FAILURE, and nothing is claimed as done
   const out = await res.json();
   assert.equal(out.status, 'failed');
   assert.match(out.message, /Nothing was done/);
+});
+
+// ---------------------------------------------------------------------------
+// One card for several records (20261207180000)
+// ---------------------------------------------------------------------------
+// A card of one is a batch of one, so what these prove is that the SECOND and
+// later records are treated exactly like the first: resolved before anything
+// is proposed, written down as rows, and reported per record.
+
+const PO_TWO = '55555555-5555-4555-8555-555555555556';
+const PO_THREE = '55555555-5555-4555-8555-555555555557';
+const THREE_POS = [
+  { id: PO, po_name: 'PO-9', status: 'Draft', company_entity_id: COMPANY },
+  { id: PO_TWO, po_name: 'PO-10', status: 'Draft', company_entity_id: COMPANY },
+  { id: PO_THREE, po_name: 'PO-11', status: 'Sent to Factory', company_entity_id: COMPANY },
+];
+
+await test('a card for several records writes one row per record', async () => {
+  const h = handler({ clients: { records: THREE_POS } });
+  const res = await h.handle(request({
+    mode: 'draft', noun: 'po', targets: ['PO-9', 'PO-10'], inputs: { value: 'Sent to Factory' },
+  }));
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.action.kind, 'record_write');
+  assert.equal(out.action.records.length, 2, 'every record is on the card');
+  assert.deepEqual(out.action.records.map(r => r.record), ['PO-9', 'PO-10']);
+  assert.ok(out.action.records.every(r => r.now === 'Draft'), 'with what each one holds now');
+
+  const card = h.inserted.find(row => row.table === 'silo_action_requests');
+  assert.equal(card.payload.target_id, null, 'a card of several carries no single target');
+  assert.equal(card.payload.detail.becomes, 'Sent to Factory');
+  const targets = h.inserted.find(row => row.table === 'silo_action_request_targets');
+  assert.ok(targets, 'the records are rows');
+  assert.equal(targets.payload.length, 2);
+  assert.deepEqual(targets.payload.map(row => row.target_id), [PO, PO_TWO]);
+  assert.ok(targets.payload.every(row => !('was' in row) && !('becomes' in row)),
+    'and the page writes neither the earlier value nor the new one');
+});
+
+await test('a card of ONE record still writes its row, and keeps its own target', async () => {
+  const h = handler({ clients: { records: THREE_POS } });
+  const res = await h.handle(request({
+    mode: 'draft', noun: 'po', target: 'PO-9', inputs: { value: 'Sent to Factory' },
+  }));
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  const card = h.inserted.find(row => row.table === 'silo_action_requests');
+  assert.equal(card.payload.target_id, PO, 'one record keeps the target every link reads');
+  const targets = h.inserted.find(row => row.table === 'silo_action_request_targets');
+  assert.equal(targets.payload.length, 1, 'and is a batch of one, through the same path');
+});
+
+await test('a record already at that value is left off the card, not refused', async () => {
+  const h = handler({ clients: { records: THREE_POS } });
+  const res = await h.handle(request({
+    mode: 'draft', noun: 'po', targets: ['PO-9', 'PO-11'], inputs: { value: 'Sent to Factory' },
+  }));
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.action.records.length, 1, 'PO-11 is already there');
+  assert.equal(out.action.records[0].record, 'PO-9');
+  assert.equal(out.action.already, 1, 'and the reply says how many were already');
+
+  // ALL of them already there is the refusal, because there is nothing to do.
+  const both = handler({ clients: { records: THREE_POS } });
+  const none = await both.handle(request({
+    mode: 'draft', noun: 'po', targets: ['PO-11'], inputs: { value: 'Sent to Factory' },
+  }));
+  assert.equal(none.status, 409);
+  assert.match((await none.json()).error, /already/);
+});
+
+await test('the same record twice, and more than 25, are refused before anything is proposed', async () => {
+  const twice = handler({ clients: { records: THREE_POS } });
+  const dup = await twice.handle(request({
+    mode: 'draft', noun: 'po', targets: ['PO-9', 'PO-9'], inputs: { value: 'Sent to Factory' },
+  }));
+  assert.equal(dup.status, 409);
+  assert.match((await dup.json()).error, /same record twice/);
+  assert.equal(twice.inserted.length, 0, 'and no card is written');
+
+  const many = handler({ clients: { records: THREE_POS } });
+  const capped = await many.handle(request({
+    mode: 'draft', noun: 'po', targets: Array.from({ length: 26 }, (_, i) => `PO-${i}`), inputs: { value: 'Sent to Factory' },
+  }));
+  assert.equal(capped.status, 409);
+  assert.match((await capped.json()).error, /at most 25/);
+  assert.equal(many.inserted.length, 0);
+});
+
+await test('a record already waiting on another card takes the whole card down', async () => {
+  // The database refuses the row (one open card per record). A card left
+  // standing with the rest of them would be a different ask from the one the
+  // person made, so it is withdrawn and said plainly.
+  const h = handler({ clients: { records: THREE_POS, targetsError: 'duplicate key value violates unique constraint "silo_action_request_targets_one_open"' } });
+  const res = await h.handle(request({
+    mode: 'draft', noun: 'po', targets: ['PO-9', 'PO-10'], inputs: { value: 'Sent to Factory' },
+  }));
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /already waiting on another card/);
+  const cancelled = h.inserted.find(row => row.updated && row.table === 'silo_action_requests');
+  assert.ok(cancelled, 'and the half-built card is withdrawn');
+  assert.equal(cancelled.payload.status, 'cancelled');
+});
+
+await test('running a card of several reports what happened to EACH record', async () => {
+  const h = handler({
+    clients: {
+      actionRow: {
+        id: ACTION, company_entity_id: COMPANY, capability: 'set_po_status', title: 'Move 2',
+        detail: { kind: 'record_write', becomes: 'Sent to Factory', becomes_label: 'Sent to Factory', record: '2 purchase orders' },
+        target_id: null, connection_id: null, status: 'approved', approved_by: USER, attempts: 0,
+      },
+      applyResult: {
+        changed: false,
+        records: 2,
+        written: 1,
+        rows: [{ record: 'PO-9', value: 'Sent to Factory', rows: 1 }, { record: 'PO-10', value: 'Sent to Factory', rows: 0 }],
+      },
+    },
+  });
+  const res = await h.handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.status, 'partial', 'some is its own outcome');
+  assert.equal(out.changed_records, 1);
+  assert.equal(out.records, 2);
+  assert.deepEqual(out.per_record.map(r => [r.record, r.changed]), [['PO-9', true], ['PO-10', false]]);
+  assert.match(out.message, /1 of 2/);
+
+  const apply = h.calls.find(call => call.name === 'silo_action_apply_record_write');
+  assert.equal(apply.args.p_value, 'Sent to Factory', 'the value is the one on the card');
+});
+
+await test('an undo card passes NO value: each record goes back to its own', async () => {
+  const h = handler({
+    clients: {
+      actionRow: {
+        id: ACTION, company_entity_id: COMPANY, capability: 'set_po_status', title: 'Undo: put 2 records back',
+        detail: { kind: 'record_write', undoes: '99999999-9999-4999-8999-999999999999', record: '2 purchase orders' },
+        target_id: null, connection_id: null, status: 'approved', approved_by: USER, attempts: 0,
+      },
+      applyResult: { changed: true, records: 2, written: 2, rows: [{ record: 'PO-9', value: 'Draft', rows: 1 }, { record: 'PO-10', value: 'Draft', rows: 1 }] },
+    },
+  });
+  const res = await h.handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  const apply = h.calls.find(call => call.name === 'silo_action_apply_record_write');
+  assert.equal(apply.args.p_value, null,
+    'a card with a value per record takes none from the caller -- the database refuses one');
+  assert.equal(out.status, 'done');
+});
+
+await test('a tool card is titled in words, not in the tool its server named', async () => {
+  const h = handler({
+    clients: {
+      connectionViews: [{ ...CONNECTION_VIEW, label: 'Gmail', tool_allowlist: ['forward'], write_allowlist: ['forward'] }],
+    },
+    tools: [{ name: 'forward', input_schema: { type: 'object', required: ['to'], properties: { to: { type: 'string' } } } }],
+  });
+  const res = await h.handle(request({
+    mode: 'draft', capability: 'call_connected_tool',
+    inputs: { connection: 'Gmail', tool: 'forward', arguments: { to: 'someone@example.com' } },
+  }));
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  // Blake, 2026-12-07, on a card that read "forward on Gmail": a tool's name
+  // is a function name and a person should not have to read one.
+  assert.equal(out.action.title, 'Forward on Gmail');
+  assert.equal(out.action.what, 'Forward');
+  assert.equal(out.action.tool, 'forward', 'and the tool itself is still named for the runner');
 });

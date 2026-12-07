@@ -60,7 +60,7 @@ export class McpError extends Error {
 export function parseRpcBody(text, contentType, id) {
   const bodies = [];
   if (/text\/event-stream/i.test(contentType || '')) {
-    for (const chunk of String(text).split(/\n\n+/)) {
+    for (const chunk of String(text).replace(/\r\n/g, '\n').split(/\n\n+/)) {
       const data = chunk.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('');
       if (data) bodies.push(data);
     }
@@ -90,8 +90,8 @@ export function parseRpcBody(text, contentType, id) {
 //
 //   * a field the approved arguments already answer is answered with that
 //     value, and only that value;
-//   * a yes/no field that IS the confirmation -- the thing the person pressed
-//     Approve to say -- is answered yes;
+//   * a yes/no field whose WHOLE NAME is a confirmation word -- the thing the
+//     person pressed Approve to say -- is answered yes;
 //   * a field that is neither, and that the server requires, DECLINES the
 //     whole form. SILO does not invent an answer on a person's behalf, and a
 //     decline is a refusal the person can read, not a silent send.
@@ -99,7 +99,24 @@ export function parseRpcBody(text, contentType, id) {
 // The decline carries the field names, so the first time a server asks for
 // something new its question is in the error rather than lost.
 
-const CONFIRM_WORDS = /(confirm|approve|accept|agree|acknowledg|proceed|consent|^ok$|^yes$|send|authori[sz])/i;
+// The ONLY field names SILO will answer yes to on its own. A whole name, after
+// separators are dropped -- never a substring, never the title, never the
+// description.
+//
+// Review of #1573 found the first version far too wide: it matched any boolean
+// whose name OR DESCRIPTION contained "send", so a form carrying
+// `send_copy_to_other_address` beside `confirm` would have had BOTH ticked
+// true, and the server would then have done more than the person approved.
+// "send" is gone for that reason, and so is reading the prose: a server's
+// description is the server's words, and a yes must rest on something
+// narrower than wording SILO does not control.
+const CONFIRMATION_FIELDS = new Set([
+  'confirm', 'confirmed', 'confirmation', 'isconfirmed', 'userconfirmed',
+  'approve', 'approved', 'accept', 'accepted', 'agree', 'agreed',
+  'acknowledge', 'acknowledged', 'consent', 'proceed', 'ok', 'yes',
+]);
+
+const normalise = (name) => String(name || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
 
 /** Which approved argument answers this field, if any. Servers name a field
  *  `to`, `To`, `to_email` or `toEmail` for the same thing, so the comparison
@@ -140,18 +157,18 @@ export function answerElicitation({ params, approved }) {
       content[name] = fromApproval;
       continue;
     }
-    const isConfirmation = field.type === 'boolean'
-      && (CONFIRM_WORDS.test(name) || CONFIRM_WORDS.test(String(field.title || ''))
-        || CONFIRM_WORDS.test(String(field.description || '')));
-    if (isConfirmation) {
+    // The one thing SILO answers that the approved arguments do not carry: the
+    // press itself. A boolean whose WHOLE NAME is a confirmation word, and
+    // nothing else. `send_copy_to_other_address` is not that, and neither is a
+    // field whose description merely talks about confirming.
+    if (field.type === 'boolean' && CONFIRMATION_FIELDS.has(normalise(name))) {
       content[name] = true;
       continue;
     }
-    // An enum of one is not a choice; the server has already decided.
-    if (Array.isArray(field.enum) && field.enum.length === 1) {
-      content[name] = field.enum[0];
-      continue;
-    }
+    // An enum of one used to be filled here, on the reasoning that it is not a
+    // choice. It is: `audience: ["all"]` is one option and a decision nobody
+    // made. Removed in review of #1573 -- a required one goes to the decline
+    // below, where a person can see what was asked.
     if (field.default !== undefined && !required.includes(name)) {
       continue;
     }
@@ -646,14 +663,13 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
       signal: controller.signal,
     });
   } catch (error) {
+    clearTimeout(timer);
     const aborted = (error && (error.name === 'AbortError' || error.name === 'TimeoutError'));
     throw new McpError(
       aborted
         ? 'the server did not answer in time, so SILO does not know whether it acted'
         : `could not reach the server: ${String(error?.message || error)}`,
       { kind: aborted ? 'timeout' : 'error', phase });
-  } finally {
-    clearTimeout(timer);
   }
 
   const contentType = response.headers?.get?.('content-type') || '';
@@ -663,19 +679,42 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
   // response and waits for the answer. Reading the body whole would wait with
   // it until the timeout, so when a handler is wired the stream is read as it
   // arrives. Without one, nothing changes: the body is read as before.
+  //
+  // THE DEADLINE STAYS ARMED UNTIL THE BODY IS DONE. Headers arriving is not
+  // the server answering: a server that asks its question and then stalls
+  // leaves `reader.read()` pending forever, and clearing the timer here -- as
+  // the first version did, in a `finally` -- left the whole run in flight with
+  // nothing to end it. Review of #1573.
   if (response.ok && onServerRequest && /text\/event-stream/i.test(contentType)) {
-    const { message, text: streamed } = await readStreamFor({
-      response, id: body.id, onServerRequest, phase,
-    });
-    if (message) return { message, sessionId: nextSession };
-    // The stream ended without answering us. Fall through to the plain parse
-    // of what did arrive, so the failure says what the server actually said.
-    return {
-      message: parseRpcBody(streamed, contentType, body.id),
-      sessionId: nextSession,
-    };
+    try {
+      const { message, text: streamed } = await readStreamFor({
+        response, id: body.id, onServerRequest, signal: controller.signal,
+      });
+      if (message) return { message, sessionId: nextSession };
+      // The stream ended without answering us. Fall through to the plain parse
+      // of what did arrive, so the failure says what the server actually said.
+      return {
+        message: parseRpcBody(streamed, contentType, body.id),
+        sessionId: nextSession,
+      };
+    } catch (error) {
+      // A stream cut short by our own deadline is NOT "nothing happened": the
+      // server had the call and may have acted on it, which is exactly what
+      // `timeout` means everywhere else in this file.
+      const aborted = controller.signal.aborted
+        || (error && (error.name === 'AbortError' || error.name === 'TimeoutError'));
+      if (aborted) {
+        throw new McpError(
+          'the server stopped partway through answering, so SILO does not know whether it acted',
+          { kind: 'timeout', phase });
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
+  clearTimeout(timer);
   const text = await response.text();
   if (!response.ok) {
     // 401/403 is the workspace's credential, not ours, and it is the one
@@ -699,9 +738,17 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
  *  in which case the message we want arrives below. Or it may end this stream
  *  at the question and answer the call on the POST that carries the reply --
  *  in which case the handler returns that message and it is used. */
-export async function readStreamFor({ response, id, onServerRequest, phase = 'call' }) {
+export async function readStreamFor({ response, id, onServerRequest, signal = null }) {
   const reader = response.body?.getReader?.();
   if (!reader) return { message: null, text: await response.text() };
+  // The request's own deadline reaches in here: `fetch` aborts the body with
+  // the signal it was given, and where a test or a runtime does not, this
+  // listener ends the read rather than waiting on a server that has stopped.
+  const onAbort = () => { try { reader.cancel(); } catch { /* already finished */ } };
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   const decoder = new TextDecoder();
   let buffer = '';
   let seen = '';
@@ -722,6 +769,11 @@ export async function readStreamFor({ response, id, onServerRequest, phase = 'ca
         buffer += piece;
         seen += piece;
       }
+      // A frame ends at a blank line, and a server may write that line with
+      // CRLF: both are legal SSE and only LF was recognised, so a CRLF server
+      // would have waited forever for an answer this reader never sent.
+      // Review of #1573.
+      buffer = buffer.replace(/\r\n/g, '\n');
       let cut;
       while ((cut = buffer.indexOf('\n\n')) !== -1) {
         const chunk = buffer.slice(0, cut);
@@ -740,7 +792,12 @@ export async function readStreamFor({ response, id, onServerRequest, phase = 'ca
       if (done) break;
     }
   } finally {
+    if (signal) signal.removeEventListener?.('abort', onAbort);
     try { await reader.cancel(); } catch { /* the stream is already finished */ }
+  }
+  if (signal?.aborted) {
+    throw new McpError('the server stopped partway through answering, so SILO does not know whether it acted',
+      { kind: 'timeout', phase: 'call' });
   }
   return { message: null, text: seen };
 }
