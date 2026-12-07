@@ -13832,3 +13832,31 @@ select
       then 'BROKEN — the history cannot be read'
     else 'ok'
   end as silo_action_history_and_batches;
+
+-- =============================================================================
+-- FROZEN: new entries go in supabase/verify_v2_schema.d/, one file per change.
+--
+-- Every check above stays exactly where it is -- around ninety tests read THIS
+-- file and assert their own check is present, and they keep passing untouched.
+-- Nothing is appended here again: 15 of the 25 merges to 2026-12-07 did, and
+-- an append at the end of a shared file is the one edit git cannot merge, so
+-- every open PR had to be re-synced after every merge.
+--
+-- New checks go in ONE NEW FILE, e.g. supabase/verify_v2_schema.d/silo_action_history.sql,
+-- same shape as the checks above, SELECT or WITH only.
+--
+-- What runs against production is unchanged: scripts/verify-schema-remote.mjs
+-- (the daily deployment-drift-check) reads this file AND that directory, splits
+-- the lot into statements and sends each on its own, as it always did.
+--
+-- A test asserting its own NEW check must read base + fragments, because this
+-- file will never contain anything new again:
+--
+--     import { readSharedText } from '../lib/shared-file-fragments.mjs';
+--     const verify = readSharedText('verify');
+--
+-- Conventions: supabase/verify_v2_schema.d/README.md
+-- Why, measured:  scripts/lib/shared-file-fragments.mjs
+-- Checked by:     scripts/check-shared-fragments.mjs
+-- =============================================================================
+

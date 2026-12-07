@@ -7,6 +7,7 @@
 // REPORT_ARCHIVE_MUTATION=no-owner-trigger|no-identity-trigger|archive-hidden|
 //   usage-definer|no-active-guard|no-membership-guard|retimestamp-retry|no-system-guard
 import assert from 'node:assert/strict';
+import { rebuildIncludeOrder } from '../lib/shared-file-fragments.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -392,9 +393,12 @@ await test('clean schema without archived_at also applies and accepts a creator 
   assert.deepEqual(await q('select * from public.dashboard_widgets order by id'), initialWidgets);
 });
 await test('apply-all includes archive before the mandatory final catalog-cleanup include', async () => {
-  const apply = await read('supabase/apply_all_post_merge.sql');
-  assert.ok(apply.includes(`\\i migrations/${MIGRATION}`));
-  assert.ok(apply.indexOf(`\\i migrations/${MIGRATION}`) < apply.indexOf('\\i migrations/20260922170000_record_report_catalog_cleanup.sql'));
+  // apply_all_post_merge.sql is frozen; order is base + post_merge.d.
+  const order = rebuildIncludeOrder();
+  const mine = order.indexOf(`supabase/migrations/${MIGRATION}`);
+  const cleanup = order.indexOf('supabase/migrations/20260922170000_record_report_catalog_cleanup.sql');
+  assert.ok(mine >= 0, `${MIGRATION} is in the rebuild`);
+  assert.ok(cleanup >= 0 && mine < cleanup, 'archive is replayed before the final catalog cleanup');
 });
 console.log(`\n${passed} saved-report archive database tests passed`);
 await db.close();
