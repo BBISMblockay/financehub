@@ -137,6 +137,7 @@ jobs:
       integrations: ${{ steps.areas.outputs.integrations }}
       marketing: ${{ steps.areas.outputs.marketing }}
       bell: ${{ steps.areas.outputs.bell }}
+      asksilo: ${{ steps.areas.outputs.asksilo }}
       underwriting: ${{ steps.areas.outputs.underwriting }}
     steps:
       - uses: actions/checkout@v4
@@ -150,7 +151,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -u
-          AREAS='shared affiliates billing integrations marketing bell underwriting'
+          AREAS='shared affiliates billing integrations marketing bell asksilo underwriting'
 
           all_in_scope() {
             echo "$1"
@@ -188,6 +189,7 @@ jobs:
           area integrations '^(v2/integrations\.html|v2/tests/browser/integrations-)'
           area marketing    '^(v2/(marketing-|ad-studio|launch-calendar)|v2/tests/browser/(marketing-email-sms-vendors|performance-context|drill-launch-links)\.)'
           area bell         '^(v2/(tasks|on-deck|comp-requests|request_manager)\.html|v2/tests/browser/notification-bell\.)'
+          area asksilo      '^(v2/silo-chat\.html|v2/mcp-connect\.js|v2/tests/browser/ask-silo-)'
           area underwriting '^v2/underwriting/'
 
   unit:
@@ -471,6 +473,54 @@ jobs:
             fi
             if printf '%s' "$out" | grep -q 'pattern missing'; then
               echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
+  guards-ask-silo:
+    name: Ask SILO action card guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.asksilo == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+
+      # Undo is offered only where the database called the change reversible,
+      # pressing it PROPOSES a card rather than putting anything back, the
+      # 30-day window is asked of the database, and a card of six that moved
+      # five reads as neither done nor failed.
+      - name: Action history and batch card guards (mutations)
+        run: |
+          set -u
+          for m in undoanyway undoclaims nolines partialdone wholehistory minefilter; do
+            if ASK_SILO_HISTORY_MUTATION="$m" node v2/tests/browser/ask-silo-history-batches.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
+      # The header's own guards, which until now ran in no workflow at all:
+      # removing a button must not take its feature with it.
+      - name: Ask SILO header guards (mutations)
+        run: |
+          set -u
+          for m in studioback conceptback noicons noexit; do
+            if ASK_SILO_HEADER_MUTATION="$m" node v2/tests/browser/ask-silo-header-actions.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
           done
 

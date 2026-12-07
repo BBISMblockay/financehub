@@ -36,7 +36,8 @@ assert.ok(!journeyFlow(partial,null,'UTC','USD',100,60).includes('Outside select
 const fallback={...allocation,channel:'Google Ads',assignment:'first_touch_fallback',visit_id:'',campaign:'<script>landing</script>',source:'google',medium:'paid'};
 const missing={order:{name:'#fallback',createdAt:'2026-09-01T10:00:00Z',customerJourneySummary:null},raw:{landing_path:'/caps'}};
 const fallbackFlow=journeyFlow(missing,fallback,'UTC','USD',100,30);
-assert.ok(fallbackFlow.includes('Credited first-touch fallback'));assert.ok(fallbackFlow.includes('visit time unavailable'));assert.ok(fallbackFlow.includes('Source: google'));assert.ok(!fallbackFlow.includes('<script>landing'));
+assert.ok(fallbackFlow.includes('Credited first-touch fallback'));assert.ok(fallbackFlow.includes('visit time unavailable'));// The landing evidence is a line, not a nested disclosure inside a dialog (2026-12-07).
+assert.ok(fallbackFlow.includes('attr-evidence'));assert.ok(/google[^<]*\u00b7[^<]*paid/.test(fallbackFlow));assert.ok(!fallbackFlow.includes('<details'));assert.ok(!fallbackFlow.includes('<script>landing'));
 assert.ok(journeyFlow({order:{name:'#old',createdAt:null,customerJourneySummary:null}},null,'UTC','USD',-100,7).includes('Purchase time unavailable'));
 const visual=trendChart(summarize(rows,controls,30));
 assert.ok(visual.includes('Daily Shopify net sales'));assert.ok(!visual.includes('NaN'));

@@ -86,39 +86,58 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
      if(table==='sync_jobs')data=['meta_ads_kpis','google_ads_kpis','tiktok_ads_kpis','redo_marketing',...(window.amazonFixture?['amazon_ads_kpis']:[])].filter(j=>!window.partialSpend||j==='redo_marketing').filter(j=>!filters.job_type||(Array.isArray(filters.job_type)?filters.job_type.includes(j):j===filters.job_type)).map(job_type=>({job_type,window:{startDate:'2026-09-01',endDate:'2026-10-01'}}));
      resolve({data,count:Array.isArray(data)?data.length:null});}};return q;}})};` }));
   const url=`http://127.0.0.1:${server.address().port}/v2/silo-attribution.html?start=2026-09-30&end=2026-09-30`;
-  await page.goto(url);await page.waitForSelector('.attr-together',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
-  // Lead with money and teamwork: KPIs (incl. spend) and the headline are visible without opening anything.
-  assert.match(await page.locator('.attr-together h2').innerText(),/88% of orders touched more than one channel/);assert.match(await page.locator('.attr-together').innerText(),/7 of 8 orders\. 1 had no channel we could identify/);
+  await page.goto(url);await page.waitForSelector('.attr-channels',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
+  // 2026-12-07 streamline: three tabs, one table each, and nothing explaining itself. Channels
+  // opens first with the KPIs, the strongest finding as ONE line, and the one channel table.
   assert.equal(await page.locator('#spend').innerText(),'$362.50');assert.match(await page.locator('#roas').innerText(),/^2\.3x$/);
-  assert.equal(await page.locator('#trust').evaluate(d=>d.open),false);assert.ok(await page.locator('.attr-scorecard').isVisible());
+  assert.ok(await page.locator('.attr-scorecard').isVisible());
+  assert.equal(await page.locator('#tieout').innerText(),'\u2713 Matches Shopify \u00b7 1/1 days');
+  // The duplicate surfaces are gone, not hidden: a second channel table, a second path design,
+  // a second copy of the multi-channel figure, the model lab and the whole explainer.
+  for(const dead of ['#trust','#overview-tables','#channels','.attr-together','.attr-pairs','.attr-path-spotlight','.attr-journey-path','#compare-models','#decay-days','#proof'])
+   assert.equal(await page.locator(dead).count(),0,dead+' is gone');
   const meta=page.locator('.attr-scorecard tbody tr',{hasText:'Meta Ads'});
-  assert.match(await meta.innerText(),/\$300/);assert.match(await meta.innerText(),/\$300\s+\$0\s+0\.0x\s+\$233\s+0\.8x\s+7\s+0\s+0/);
+  assert.match(await meta.innerText(),/\$300\s+\$0\s+0\.0x\s+0%\s+7\s+0\s+0/);
+  // The same row under shared credit: one toggle, same table, no second card.
+  await page.locator('#credit [data-credit="shared"]').click();
+  assert.match(await page.locator('.attr-scorecard thead').innerText(),/Shared sales/);
+  assert.match(await meta.innerText(),/\$300\s+\$233\s+0\.8x\s+28%\s+7\s+0\s+0/);
+  await page.locator('#credit [data-credit="last"]').click();
+  assert.match(await page.locator('.attr-scorecard thead').innerText(),/Last-click sales/);
   assert.match(await page.locator('.attr-scorecard tbody tr',{hasText:'Redo SMS'}).innerText(),/sending cost/);
-  assert.match(await page.locator('.attr-findings').innerText(),/Meta Ads starts more sales than it gets credit for/);
-  assert.match(await page.locator('.attr-findings').innerText(),/Google Ads mostly finishes what others start/);
-  // Paths carry dollars and open their orders, which open a journey.
-  const spotlight=page.locator('.attr-path-spotlight');
-  assert.match(await spotlight.innerText(),/7 orders[\s\S]*\$700[\s\S]*FIRST VISIT[\s\S]*Meta Ads[\s\S]*IN BETWEEN[\s\S]*Redo SMS[\s\S]*LAST CLICK[\s\S]*Google Ads[\s\S]*Purchase/i);
-  assert.equal(await spotlight.locator('.attr-spotlight-flow li').count(),4,'three channel steps plus Purchase');
-  // Logos stay on the channel tables: scorecard, credit bars, journey spotlight and the Platform details table.
-  for(const sel of ['.attr-scorecard tbody tr','.attr-pair','.attr-spotlight-flow li','#channels tr'])assert.ok(await page.locator(`${sel} .attr-logo`).count()>0,sel+' has logos');
-  assert.match(await page.locator('#overview-tables summary').innerText(),/^Platform details$/);
-  assert.match(await page.locator('#channels tr',{hasText:'Google Ads'}).textContent(),/Google Ads\s*\$700\.06\s*7\s*0\s*0/);
-  await page.locator('[data-spotlight-orders="0"]').click();await page.locator('#path-detail [data-order]').first().click();await page.waitForSelector('#journey[open]');assert.match(await page.locator('#flow').innerText(),/Meta Ads/);await page.locator('#close').click();await page.keyboard.press('Escape');
+  // The three finding cards became ONE line. The strongest one is still the one shown.
+  assert.match(await page.locator('#lead').innerText(),/Meta Ads starts more sales than it gets credit for/);
   await page.locator('[data-support="0"]').click();assert.match(await page.locator('#path-title').innerText(),/Meta Ads starts/);await page.keyboard.press('Escape');
+  // Journeys: one ranked list of paths, each row opening its orders, each order its journey.
+  await page.locator('#journeys-tab').click();
+  assert.match(await page.locator('.attr-journeys').innerText(),/88% of orders touched more than one channel/);
+  assert.match(await page.locator('.attr-journeys').innerText(),/7 of 8 orders have a full visit history/);
+  const topPath=page.locator('.attr-paths tbody tr').first();
+  assert.match(await topPath.innerText(),/Meta Ads[\s\S]*Redo SMS[\s\S]*Google Ads[\s\S]*Purchase/);
+  assert.match(await topPath.innerText(),/7\s+\$700/);
+  assert.equal(await topPath.locator('.attr-flow-node').count(),4,'three channel steps plus Purchase');
+  for(const sel of ['.attr-scorecard tbody tr','.attr-paths tbody tr'])assert.ok(await page.locator(`${sel} .attr-logo`).count()>0,sel+' has logos');
+  if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-journeys.png'),fullPage:true});
+  await topPath.click();await page.locator('#path-detail [data-order]').first().click();await page.waitForSelector('#journey[open]');assert.match(await page.locator('#flow').innerText(),/Meta Ads/);
+  // The journey is simply there; it is no longer folded again inside the dialog that opened it.
+  assert.equal(await page.locator('#journey details').count(),0);
+  await page.locator('#close').click();await page.keyboard.press('Escape');
+  await page.locator('#channels-tab').click();
   // A channel opens Journeys filtered to every order it appears in, not only the ones it was credited.
-  await meta.locator('[data-channel]').click();assert.equal(await page.locator('#ordersection').isVisible(),true);assert.equal(await page.locator('#overview').isVisible(),false);assert.equal(await page.locator('#overview-tables').isVisible(),false);
+  await meta.locator('[data-channel]').click();assert.equal(await page.locator('#v-orders').isVisible(),true);assert.equal(await page.locator('#v-channels').isVisible(),false);assert.equal(await page.locator('#v-journeys').isVisible(),false);
   assert.match(await page.locator('#count').innerText(),/^7 orders where Meta Ads appears/);
   await page.locator('#role').selectOption('credited');assert.match(await page.locator('#count').innerText(),/^0 orders/);
   await page.locator('#role').selectOption('started');assert.match(await page.locator('#count').innerText(),/^7 orders where Meta Ads started/);
-  await page.locator('#overview-tab').click();
-  // Trust & method holds reconciliation, coverage, spend sources and the what-if credit rules.
-  await page.locator('#trust > summary').click();assert.match(await page.locator('#trust').innerText(),/Sales match Shopify[\s\S]*1 of 1 day matched[\s\S]*Journey data[\s\S]*Where spend comes from[\s\S]*How credit is given/);
-  await page.getByText('Try other ways to split credit',{exact:true}).click();assert.match(await page.locator('.attr-tip').innerText(),/How to use[\s\S]*Half-life \(days\)[\s\S]*Start \/ Middle \/ End[\s\S]*Recalculate/);await page.locator('#decay-days').fill('0');await page.locator('#compare-models').click();assert.match(await page.locator('#model-error').innerText(),/Half-life/);await page.locator('#decay-days').fill('7');await page.locator('#compare-models').click();assert.equal(await page.locator('#model-error').innerText(),'');
-  await page.locator('#trust > summary').click();
+  await page.locator('#channels-tab').click();
+  // The day-by-day tie-out is behind the pill, asked for rather than carried; and the two columns
+  // that were always exactly zero are gone with it.
+  await page.locator('#tieout').click();await page.waitForSelector('#tieout-detail[open]');
+  assert.equal(await page.locator('#tieout-detail thead th').count(),3);
+  assert.match(await page.locator('#daily').innerText(),/2026-09-30/);
+  await page.locator('#tieout-detail [data-close]').click();
   for(const theme of ['light','dark']){
    await page.evaluate(t=>{document.documentElement.setAttribute('data-theme',t);(document.querySelector('#fixturebanner')||document.querySelector('.bcn-header-title').appendChild(Object.assign(document.createElement('span'),{id:'fixturebanner',className:'attr-coverage bcn-mono'}))).textContent='SYNTHETIC FIXTURE PREVIEW — no production data';document.querySelector('.silo-main').scrollTop=0;window.scrollTo(0,0);},theme);
-   assert.equal(await page.locator('#ordersection').isVisible(),false);
+   assert.equal(await page.locator('#v-orders').isVisible(),false);
    const output=process.env.SILO_SCREENSHOT_DIR;if(output){fs.mkdirSync(output,{recursive:true});await page.screenshot({path:path.join(output,`attribution-desktop-${theme}.png`),fullPage:true});}
   }
   await page.setViewportSize({width:390,height:844});await page.waitForTimeout(250);await page.evaluate(()=>{document.querySelector('.silo-main').scrollTop=0;window.scrollTo(0,0);});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-mobile.png'),fullPage:true});
@@ -131,11 +150,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.match(await page.locator('#coverage').innerText(),/^61 days available: Aug 1, 2026 – Sep 30, 2026\. Up to 31 days per report\.$/);
   // The calendar cannot offer a day the store has no data for.
   assert.deepEqual(await page.locator('#rangeCtl .sdr-range input[type=date]').first().evaluate(i=>[i.min,i.max]),['2026-08-01','2026-09-30']);
-  // The credit window left the filter bar: 30 days is decided for you, stated beside the figures,
-  // and still changeable inside "How this works".
-  assert.equal(await page.locator('.attr-controls #window').count(),0);
-  assert.equal(await page.locator('#trust #window').count(),1);
-  assert.match(await page.locator('#proof').innerText(),/credit goes to the last channel within 30 days of the order/);
+  // The credit window is a CONTROL, so it is in the filter bar with the other two things that
+  // decide what the report covers, not folded inside an explainer that no longer exists.
+  assert.equal(await page.locator('.attr-controls #window').count(),1);
+  assert.equal(await page.locator('.attr-controls #window').inputValue(),'30');
   // A quick pick computes its dates and reloads on its own. This fixture holds ONE collected day,
   // so a 7-day period is one the loader refuses -- which is the point of the bounds and the
   // coverage line: the refusal now says which days exist instead of being the only way to find out.
@@ -160,7 +178,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.waitForFunction(()=>document.querySelector('#loading').hidden,null,{timeout:20000});
   assert.equal(await page.locator('#load').isDisabled(),false);
   // Orders are rows now, not three big cards, and the row itself opens the journey.
-  await page.locator('#journeys-tab').click();
+  await page.locator('#orders-tab').click();
   // The channel filter set above is still on, and still filters -- rows did not lose that.
   assert.equal(await page.locator('.attr-order-table tbody tr').count(),7);
   await page.locator('#channel').selectOption('');await page.locator('#role').selectOption('any');
@@ -169,11 +187,11 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.equal(await page.locator('.attr-order-table tbody tr').count(),8);
   assert.equal(await page.locator('.attr-order-card').count(),0,'the order cards are gone');
   assert.ok(await page.locator('.attr-order-table tbody tr .attr-logo').count()>0,'rows keep the platform logos');
-  if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-journeys.png'),fullPage:true});
+  if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-orders.png'),fullPage:true});
   await page.locator('.attr-order-table tbody tr').first().click();await page.waitForSelector('#journey[open]');
   assert.match(await page.locator('#flow').innerText(),/Google Ads|Meta Ads/);
   await page.locator('#close').click();await page.keyboard.press('Escape');
-  await page.locator('#overview-tab').click();
+  await page.locator('#channels-tab').click();
   await page.evaluate(()=>window.staleFixture=true);await page.locator('#load').click();await page.waitForFunction(()=>document.querySelector('#overview').textContent.includes('refreshed since'));assert.ok(await page.locator('.attr-scorecard').isVisible(),'stale journeys keep the scorecard');assert.equal(await page.locator('#spend').innerText(),'$362.50');assert.equal(await page.locator('#results').isVisible(),true);
   // Spend that does not cover the period is labelled known, and no return is computed from it.
   await page.evaluate(()=>{window.staleFixture=false;window.partialSpend=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
@@ -187,20 +205,31 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.evaluate(()=>{window.nonAdmin=false;});
   // Spend failing never blanks the attribution; it says spend is unavailable.
   await page.evaluate(()=>{window.staleFixture=false;window.spendFail=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
-  assert.equal(await page.locator('#spend').innerText(),'Unavailable');assert.match(await page.locator('#spendnote').innerText(),/spend read refused/);assert.match(await page.locator('.attr-together').innerText(),/88% of orders/);
-  await page.evaluate(()=>{window.spendFail=false;window.emptyFixture=true;});await page.locator('#load').click();await page.waitForSelector('.attr-together');assert.match(await page.locator('.attr-together').innerText(),/No identified channel journeys/);
+  assert.equal(await page.locator('#spend').innerText(),'Unavailable');assert.match(await page.locator('#spendnote').innerText(),/spend read refused/);assert.match(await page.locator('.attr-journeys').textContent(),/88% of orders/);
+  await page.evaluate(()=>{window.spendFail=false;window.emptyFixture=true;});await page.locator('#load').click();await page.waitForSelector('.attr-journeys',{state:'attached'});assert.match(await page.locator('.attr-journeys').textContent(),/No identified channel journeys/);
   // A marketplace channel's own ad spend, with no hand-set link anywhere: the
   // platform is matched to the channel by the channel's own name, shows under
   // that name, and says so. A channel nothing answers to (Faire) never appears.
   await page.evaluate(()=>{window.emptyFixture=false;window.amazonFixture=true;});
   await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
-  await page.locator('#trust').evaluate(d=>d.open=true);
-  const trust=await page.locator('#trust').innerText();
-  assert.match(trust,/Amazon/,'the marketplace channel carries its own ad spend');
-  assert.match(trust,/Matched to this sales channel by name/,'and the page says the link was inferred');
-  assert.ok(!/Faire/.test(trust),'a channel no ad platform answers to is not invented as a spend source');
+  // "Where spend comes from" was a table inside the explainer. The one thing it said that the
+  // table did not -- why a figure is what it is -- rides on the spend cell itself.
+  const scorecard=await page.locator('.attr-scorecard').innerText();
+  assert.match(scorecard,/Amazon/,'the marketplace channel carries its own ad spend');
+  const amazon=page.locator('.attr-scorecard tbody tr',{hasText:'Amazon'});
+  assert.match(await amazon.locator('[title]').first().getAttribute('title'),/Matched to this sales channel by name/,'the whole sentence is still there');
+  // VISIBLE, not a tooltip: `title` reaches neither a touch screen nor a keyboard, and this
+  // qualification changes what the figure means (review of #1572). innerText excludes
+  // attributes, so matching it is the proof.
+  assert.match(await amazon.innerText(),/matched by name/,'an inferred link is written out, not hovered for');
+  assert.ok(await amazon.locator('.attr-cell-note').first().isVisible());
+  await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
+  assert.match(await amazon.innerText(),/matched by name/,'and on a phone too');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.setViewportSize({width:1440,height:1050});await page.waitForTimeout(150);
+  assert.ok(!/Faire/.test(scorecard),'a channel no ad platform answers to is not invented as a spend source');
   assert.equal(await page.locator('#spend').innerText(),'$402.50','Amazon spend joins the marketing total');
 
-  assert.deepEqual(errors,[]);console.log('Attribution browser: KPIs+spend, teamwork, scorecard drilldown, role filter, trust section, desktop/mobile, light/dark, stale/spend-failure/empty states passed');
+  assert.deepEqual(errors,[]);console.log('Attribution browser: three tabs, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states passed');
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
