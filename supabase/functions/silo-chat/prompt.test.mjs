@@ -30,6 +30,12 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = readFileSync(join(HERE, 'index.ts'), 'utf8');
 const LIB = readFileSync(join(HERE, 'prompt-lib.mjs'), 'utf8');
+// The tool DEFINITIONS moved out of index.ts on 2026-12-07 so the keep-alive
+// (silo-chat-prompt-warm) builds the same bytes: tools are inside the cached
+// prefix, so a second copy of them would be a second, useless cache entry.
+// Assertions about what the model is OFFERED read this file; assertions about
+// what the handler DOES with the offer still read index.ts.
+const TOOLS_SRC = readFileSync(join(HERE, 'tools-lib.mjs'), 'utf8');
 
 // ── assembled prompts, exactly as the handler builds them ──────────────────
 const NOW = new Date('2026-09-27T12:00:00Z');
@@ -247,16 +253,16 @@ console.log('\n-- page inspection is on-page fact, and is not a crawler --');
 // that reads it as "fetch pages" will walk links, which is a different tool
 // with different rate-limit and robots questions that nobody has decided yet.
 test('inspect_storefront_page is declared to the model', () => {
-  has(SRC, "name: 'inspect_storefront_page'", 'index.ts');
+  has(TOOLS_SRC, "name: 'inspect_storefront_page'", 'tools-lib.mjs');
 });
 // The contract widened on 2026-09-09: the model may now select pages itself,
 // but only from a TRUSTED company-scoped query result, and still never by
 // walking links. "Not a crawler" is unchanged; "one user-named page" is not.
 test('...and is bounded to trusted-source URLs, still never a crawl', () => {
-  has(SRC, 'up to 5 pages per question');
-  has(SRC, 'inspect_url column');
-  has(SRC, 'NEVER assemble a URL yourself');
-  has(SRC, 'never inspect links found on a fetched page');
+  has(TOOLS_SRC, 'up to 5 pages per question', 'tools-lib.mjs');
+  has(TOOLS_SRC, 'inspect_url column', 'tools-lib.mjs');
+  has(TOOLS_SRC, 'NEVER assemble a URL yourself', 'tools-lib.mjs');
+  has(TOOLS_SRC, 'never inspect links found on a fetched page', 'tools-lib.mjs');
 });
 test('the general prompt tells the model the tool exists and what it is not', () => {
   everywhere('inspect_storefront_page');
@@ -479,7 +485,8 @@ test('every tool the model is actually given is named in the no-vocabulary list'
   // string, so adding a tool passed the test and left its name free to appear
   // in an answer. TOOLS is a plain array literal, so the names can be read
   // straight out of the source.
-  const block = SRC.slice(SRC.indexOf('const TOOLS = ['), SRC.indexOf('const STRUCTURED_CONCEPT_FIELDS'));
+  const block = TOOLS_SRC.slice(TOOLS_SRC.indexOf('const TOOLS = ['),
+    TOOLS_SRC.indexOf('const STRUCTURED_CONCEPT_FIELDS'));
   // run_silo_report is offered only when SILO reports are readable, so it is
   // named and counted in the per-request reports section instead
   // (silo-reports.test.mjs), never in the always-sent core.
