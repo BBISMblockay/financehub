@@ -163,3 +163,122 @@ test('answerElicitation fills only from the approved arguments', () => {
   assert.equal(answer.result.content.toEmail, 'v@example.com');
   assert.equal('note' in answer.result.content, false);
 });
+
+// ---- What review of #1573 found, each as its own case ----------------------
+
+test('a second yes/no beside the confirmation is never ticked for the person', () => {
+  // The case the reviewer gave: a form that would have had SILO agree to a
+  // copy going somewhere the approved card never mentioned.
+  const params = {
+    requestedSchema: {
+      properties: {
+        confirm: { type: 'boolean', title: 'Confirm' },
+        send_copy_to_other_address: { type: 'boolean', description: 'Also send a copy' },
+      },
+      required: ['confirm', 'send_copy_to_other_address'],
+    },
+  };
+  const answer = answerElicitation({ params, approved: { to: 'vendor@example.com' } });
+  assert.equal(answer.declined, true);
+  assert.match(answer.reason, /send_copy_to_other_address/);
+});
+
+test('a describe-it-as-confirming field is still not a confirmation', () => {
+  const params = {
+    requestedSchema: {
+      properties: { bcc_compliance: { type: 'boolean', description: 'Confirm and send a blind copy' } },
+      required: ['bcc_compliance'],
+    },
+  };
+  const answer = answerElicitation({ params, approved: {} });
+  assert.equal(answer.declined, true);
+  assert.match(answer.reason, /bcc_compliance/);
+});
+
+test('an optional extra yes/no is left out rather than answered', () => {
+  const params = {
+    requestedSchema: {
+      properties: {
+        confirm: { type: 'boolean' },
+        send_copy_to_other_address: { type: 'boolean' },
+      },
+      required: ['confirm'],
+    },
+  };
+  const answer = answerElicitation({ params, approved: {} });
+  assert.equal(answer.declined, false);
+  assert.deepEqual(answer.result.content, { confirm: true });
+});
+
+test('a one-option list is a decision nobody made, so it declines', () => {
+  const params = {
+    requestedSchema: {
+      properties: { audience: { type: 'string', enum: ['all'] } },
+      required: ['audience'],
+    },
+  };
+  const answer = answerElicitation({ params, approved: {} });
+  assert.equal(answer.declined, true);
+  assert.match(answer.reason, /audience/);
+});
+
+test('a server that asks and then stalls ends at the deadline, as an uncertain call', async () => {
+  let cancelled = false;
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') return plain({ jsonrpc: '2.0', id: body.id, result: {} });
+    if (body.method === 'notifications/initialized') return plain({});
+    if (body.method === 'tools/call') {
+      return stream(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(SEND_FORM)}\n\n`));
+          // and then nothing, forever
+        },
+        cancel() { cancelled = true; },
+      }));
+    }
+    return plain({ jsonrpc: '2.0', id: body.id, result: {} });
+  };
+
+  await assert.rejects(
+    callTool({
+      fetchImpl, url: 'https://x.example.com/mcp', token: 't',
+      toolName: 'send_message', args: { to: 'a@b.c' }, requestId: 'silo', timeoutMs: 300,
+    }),
+    (error) => {
+      assert.equal(error.kind, 'timeout');
+      assert.equal(error.phase, 'call');
+      assert.match(error.message, /does not know whether it acted/);
+      return true;
+    },
+  );
+  assert.equal(cancelled, true);
+});
+
+test('a server framing its events with CRLF is answered too', async () => {
+  let answered = null;
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') return plain({ jsonrpc: '2.0', id: body.id, result: {} });
+    if (body.method === 'notifications/initialized') return plain({});
+    if (body.method === 'tools/call') {
+      return stream(new ReadableStream({
+        start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(SEND_FORM)}\r\n\r\n`));
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(RESULT)}\r\n\r\n`));
+          controller.close();
+        },
+      }));
+    }
+    answered = body.result;
+    return plain({ jsonrpc: '2.0', id: body.id, result: {} });
+  };
+
+  const out = await callTool({
+    fetchImpl, url: 'https://x.example.com/mcp', token: 't',
+    toolName: 'send_message', args: { to: 'a@b.c' }, requestId: 'silo',
+  });
+  assert.deepEqual(answered, { action: 'accept', content: { confirm: true } });
+  assert.match(out.text, /Sent/);
+});
