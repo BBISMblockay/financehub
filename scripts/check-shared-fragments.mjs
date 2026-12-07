@@ -68,9 +68,9 @@ export const MUTATIONS = [
  * not get to be invisible.
  */
 export const FROZEN_DIGESTS = {
-  changelog: 'c5d848e8656b230625df8301d00528d8',
+  changelog: 'e1bbd223081bb6725c523e1818fe45d7',
   applyAll: '96d844dc2ed83559233d3abc262f3f3f',
-  verify: '5e5c46385b59eb0d9c13c4b910e90cfb',
+  verify: 'ee1b2693e41c9b2141315469f3d549a3',
   supabaseReadme: '0e8176c63f72daa8a440edb3acfd3d76',
 };
 

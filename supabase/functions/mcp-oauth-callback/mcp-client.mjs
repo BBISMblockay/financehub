@@ -90,8 +90,9 @@ export function parseRpcBody(text, contentType, id) {
 //
 //   * a field the approved arguments already answer is answered with that
 //     value, and only that value;
-//   * a yes/no field whose WHOLE NAME is a confirmation word -- the thing the
-//     person pressed Approve to say -- is answered yes;
+//   * ONE yes/no field whose WHOLE NAME is a confirmation word -- the thing
+//     the person pressed Approve to say -- is answered yes. A form asking for
+//     two confirmations is asking for a second decision, and gets neither;
 //   * a field that is neither, and that the server requires, DECLINES the
 //     whole form. SILO does not invent an answer on a person's behalf, and a
 //     decline is a refusal the person can read, not a silent send.
@@ -110,10 +111,14 @@ export function parseRpcBody(text, contentType, id) {
 // "send" is gone for that reason, and so is reading the prose: a server's
 // description is the server's words, and a yes must rest on something
 // narrower than wording SILO does not control.
+// Review cycle 2 of #1575 narrowed this again, and rightly: `consent`,
+// `agree`, `accept` and `acknowledge` are agreement to SOMETHING ELSE -- terms,
+// or sharing the recipient with another service -- and a card that approved a
+// send never approved those. Only words that mean "yes, make THIS call" are
+// left. A form carrying two of them is not a press either; see below.
 const CONFIRMATION_FIELDS = new Set([
   'confirm', 'confirmed', 'confirmation', 'isconfirmed', 'userconfirmed',
-  'approve', 'approved', 'accept', 'accepted', 'agree', 'agreed',
-  'acknowledge', 'acknowledged', 'consent', 'proceed', 'ok', 'yes',
+  'approve', 'approved', 'proceed', 'ok', 'yes',
 ]);
 
 const normalise = (name) => String(name || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
@@ -149,6 +154,7 @@ export function answerElicitation({ params, approved }) {
   // else. The press happened, on the card.
   const content = {};
   const unanswerable = [];
+  const confirmations = [];
 
   for (const name of names) {
     const field = properties[name] || {};
@@ -161,8 +167,24 @@ export function answerElicitation({ params, approved }) {
     // press itself. A boolean whose WHOLE NAME is a confirmation word, and
     // nothing else. `send_copy_to_other_address` is not that, and neither is a
     // field whose description merely talks about confirming.
+    //
+    // AND ONLY ONE OF THEM. A press is one yes. Where a form asks for two
+    // confirmations, one of them is a second decision -- the reviewer's case
+    // was `confirm` beside a `consent` to share the recipient with another
+    // service -- and SILO cannot tell which is the press, so it answers
+    // neither and the required ones decline below.
     if (field.type === 'boolean' && CONFIRMATION_FIELDS.has(normalise(name))) {
-      content[name] = true;
+      if (confirmations.length) {
+        // A second one invalidates the first, which may already be in content.
+        delete content[confirmations[0]];
+      }
+      confirmations.push(name);
+      if (confirmations.length === 1) content[name] = true;
+      else if (required.includes(name) || required.includes(confirmations[0])) {
+        for (const extra of confirmations) {
+          if (required.includes(extra) && !unanswerable.includes(extra)) unanswerable.push(extra);
+        }
+      }
       continue;
     }
     // An enum of one used to be filled here, on the reasoning that it is not a
