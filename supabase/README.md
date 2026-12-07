@@ -6096,13 +6096,26 @@ card is now **connection + tool + arguments, with the SILO record OPTIONAL**:
   (Blake's decision, 2026-12-07); `ask-silo-actions-database.test.mjs` fails if
   any declared card ever offers an approval.
 - `silo_action_apply_record_write(action_id, value)` carries out an APPROVED
-  card. SECURITY INVOKER, so RLS decides, and it reports the **row count**: an
-  RLS-refused UPDATE changes zero rows and raises nothing, so a write SILO is
-  not allowed to make settles `failed` through
-  `silo_action_settle_record_write()` rather than reading as done. It refuses
-  by name a value nobody offered, a table that is not the capability's, a
-  column the catalog does not have, a protected identity/tenant/audit column,
-  and a target table with no `company_entity_id`.
+  card. SECURITY INVOKER, so RLS decides. It refuses by name a value that is
+  not the one the CARD was approved with, a value nobody offered, a table that
+  is not the capability's, a column the catalog does not have, a protected
+  identity/tenant/audit column, and a target table with no
+  `company_entity_id`.
+  **Both of those value checks are there because the function is callable by
+  `authenticated`**: an argument is an assertion, not an instruction. Without
+  the first, somebody who approved "move it to Sent to Factory" could call
+  again with any other offered step and spend that approval on a different
+  change (review cycle 1 on #1570).
+- `silo_action_settle_record_write(action_id, value)` settles the card, and is
+  **told nothing about the outcome**: it READS the declared column of the
+  declared table for that action's own row and settles `done` only where the
+  record really holds the approved value. It is SECURITY DEFINER (a settled
+  action is not writable from a browser) and granted to `authenticated`,
+  because the apply path needs it — so a direct call must be able to claim
+  nothing. Its first version took `p_changed` from its caller, which made "this
+  card is done" something any client could assert with the purchase order
+  untouched; `verify_v2_schema.sql` goes CRITICAL if that three-argument
+  version ever comes back.
 - `call_connected_tool` is the capability for a card with NOTHING in SILO
   behind it. Its authority is `connection_write`, checked by
   `silo_action_may_call_connection_tool()`: the connection is this workspace's,

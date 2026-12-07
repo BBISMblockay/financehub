@@ -283,6 +283,7 @@ declare
   v_cap public.silo_action_capabilities;
   v_column text;
   v_changed integer := 0;
+  v_done boolean := false;
 begin
   -- Read under the caller's own RLS: an action in another workspace is simply
   -- not there.
@@ -305,9 +306,26 @@ begin
     raise exception 'no_record_write: % changes nothing in SILO', v_action.capability;
   end if;
 
-  -- The value must be one this workspace is OFFERED. Anything else is a value
-  -- nobody declared, whoever asked for it -- and for a purchase order that is
-  -- what keeps approve, close and cancel out of reach.
+  -- THE VALUE THE PERSON APPROVED, and no other. This function is callable by
+  -- `authenticated`, so the argument is an assertion and not an instruction:
+  -- without this, somebody who approved "move it to Sent to Factory" could
+  -- call it again with any OTHER offered step and that step would be written
+  -- and settled as done -- an approval for one change spent on a different
+  -- one (review cycle 1, 2026-12-07). The card is the record of what was
+  -- approved, so the card decides.
+  if coalesce(v_action.detail->>'becomes', '') = '' then
+    raise exception 'no_approved_value: that card carries no value to write';
+  end if;
+  if p_value is distinct from v_action.detail->>'becomes' then
+    raise exception 'value_not_approved: that card was approved to set %, not %',
+      v_action.detail->>'becomes', p_value;
+  end if;
+
+  -- And it must STILL be one this workspace is offered. Anything else is a
+  -- value nobody declared, whoever asked for it -- and for a purchase order
+  -- that is what keeps approve, close and cancel out of reach. Checked as well
+  -- as the line above, not instead of it: a step an admin has since taken off
+  -- the list must not be written by a card raised before they did.
   if not exists (
     select 1 from public.silo_action_record_write_options(v_action.capability) o
      where o.value = p_value
@@ -363,10 +381,14 @@ begin
 
   -- Zero rows is RLS refusing, which is a real answer and not an error: the
   -- action settles as failed and says so, rather than reporting the attempt.
-  perform public.silo_action_settle_record_write(p_action_id, p_value, v_changed > 0);
+  -- The settle function is told nothing about the outcome -- it READS the
+  -- record -- so the row count here is a check on the same answer and never
+  -- the source of it.
+  v_done := public.silo_action_settle_record_write(p_action_id, p_value);
 
   return jsonb_build_object(
-    'changed', v_changed > 0,
+    'changed', v_done,
+    'rows', v_changed,
     'table', v_cap.target_table,
     'column', v_column,
     'value', p_value);
@@ -381,47 +403,92 @@ grant execute on function public.silo_action_apply_record_write(uuid, text) to a
 
 -- The action's own row is not writable by the browser -- deliberately -- so
 -- settling it goes through a definer helper that can touch this action and
--- these keys and nothing else. Same shape as silo_action_note_follow_up.
+-- these keys and nothing else.
+--
+-- IT IS TOLD NOTHING ABOUT THE OUTCOME. The first version took `p_changed`
+-- from its caller and was granted to `authenticated`, which made "this card is
+-- done" something any client could simply assert -- marking a card done while
+-- the purchase order, the task or the payment request was never touched
+-- (review cycle 1, 2026-12-07). It now READS the record the action names and
+-- settles by what it finds, so the only way to a `done` card is a record that
+-- really holds the approved value. A direct call by a client can therefore
+-- claim nothing: it either finds the value there, in which case done is true,
+-- or it does not, and the card settles failed.
 create or replace function public.silo_action_settle_record_write(
   p_action_id uuid,
-  p_value text,
-  p_changed boolean
-) returns void
+  p_value text
+) returns boolean
 language plpgsql
 security definer
 set search_path = public
 as $$
 declare
-  v_company uuid;
+  v_action public.silo_action_requests;
+  v_cap public.silo_action_capabilities;
+  v_column text;
+  v_now text;
+  v_done boolean := false;
 begin
   -- The caller must be able to SEE the action under their own RLS, which is
-  -- what keeps a definer function from settling somebody else's.
-  select company_entity_id into v_company
-    from public.silo_action_requests
-   where id = p_action_id and company_entity_id = active_company_id();
-  if v_company is null then
+  -- what keeps a definer function from settling somebody else's. The second
+  -- read, as definer, is what it then settles by.
+  if not exists (
+    select 1 from public.silo_action_requests
+     where id = p_action_id and company_entity_id = active_company_id()
+  ) then
     raise exception 'action_not_found: that action is not available in this workspace';
   end if;
 
+  select * into v_action from public.silo_action_requests where id = p_action_id;
+  select * into v_cap from public.silo_action_capabilities
+   where capability = v_action.capability;
+  if not found or v_cap.record_write is null then
+    raise exception 'no_record_write: % changes nothing in SILO', v_action.capability;
+  end if;
+  v_column := v_cap.record_write->>'column';
+
+  -- The declared column of the declared table, catalog-verified and quoted,
+  -- read for THIS action's own row and nothing else. A row that is gone, or a
+  -- value that is not the approved one, is a card that did not happen.
+  if v_action.target_id is not null
+     and v_action.target_table = v_cap.target_table
+     and exists (
+       select 1 from information_schema.columns c
+        where c.table_schema = 'public'
+          and c.table_name = v_cap.target_table
+          and c.column_name = v_column)
+  then
+    execute format('select %I::text from public.%I where id = $1', v_column, v_cap.target_table)
+      into v_now
+      using v_action.target_id;
+    v_done := v_now is not null and v_now = p_value;
+  end if;
+
   update public.silo_action_requests
-     set status = case when p_changed then 'done' else 'failed' end,
+     set status = case when v_done then 'done' else 'failed' end,
          settled_at = now(),
          attempts = attempts + 1,
-         result = case when p_changed
+         result = case when v_done
                        then jsonb_build_object('changed', true, 'value', p_value)
                        else result end,
-         error = case when p_changed then null
+         error = case when v_done then null
                       else 'Nothing was changed: you may not change that record in SILO.' end,
          updated_at = now()
    where id = p_action_id and status = 'approved';
+
+  return v_done;
 end;
 $$;
 
-comment on function public.silo_action_settle_record_write(uuid, text, boolean) is
-  'Settles a record_write action as done or failed. SECURITY DEFINER because a settled action is not writable from a browser, and scoped to an action the caller can already see in their own workspace. 20261207060000.';
+-- The three-argument first version, which took the outcome from its caller, is
+-- dropped rather than left callable beside this one.
+drop function if exists public.silo_action_settle_record_write(uuid, text, boolean);
 
-revoke all on function public.silo_action_settle_record_write(uuid, text, boolean) from public, anon;
-grant execute on function public.silo_action_settle_record_write(uuid, text, boolean) to authenticated;
+comment on function public.silo_action_settle_record_write(uuid, text) is
+  'Settles a record_write action by READING the record it names: done only where the declared column really holds the approved value. SECURITY DEFINER because a settled action is not writable from a browser, and scoped to an action the caller can already see in their own workspace. It takes no outcome from its caller, so a direct call can claim nothing. 20261207060000.';
+
+revoke all on function public.silo_action_settle_record_write(uuid, text) from public, anon;
+grant execute on function public.silo_action_settle_record_write(uuid, text) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 4. The three Blake named

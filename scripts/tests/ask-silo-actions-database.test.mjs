@@ -63,7 +63,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
   'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue',
   'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
-  'toolcardanyone', 'toolcardtwice'];
+  'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -362,7 +362,11 @@ create policy po_status_options_read on public.po_status_options for select to a
 -- already been moved by the PO-email tests, and a test that assumes a starting
 -- value another test wrote is a test that breaks when that one changes.
 insert into public.po_headers (id, company_entity_id, po_name, status)
-  values ('cccccccc-0000-4000-8000-000000000009', '${A}', 'Record-Write-1', 'Draft');
+  values ('cccccccc-0000-4000-8000-000000000009', '${A}', 'Record-Write-1', 'Draft'),
+         -- One open card per target is a unique index, and a card the write
+         -- REFUSED is still open, so each test that leaves one needs its own.
+         ('cccccccc-0000-4000-8000-00000000000a', '${A}', 'Record-Write-2', 'Draft'),
+         ('cccccccc-0000-4000-8000-00000000000b', '${A}', 'Record-Write-3', 'Draft');
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
   values ('eeeeeeee-0000-4000-8000-000000000001', '${A}', 'A task to move', '${UA}');
 
@@ -425,9 +429,30 @@ if (MUT === 'toolcardtwice') {
     'create index if not exists silo_action_requests_one_open_per_tool');
 }
 if (MUT === 'recordclaimsdone') {
-  // A refused write reported as done: the row count stops deciding.
-  recordSql = recordSql.replace('perform public.silo_action_settle_record_write(p_action_id, p_value, v_changed > 0);',
-    'perform public.silo_action_settle_record_write(p_action_id, p_value, true);');
+  // A refused write reported as done: what the record HOLDS stops deciding.
+  recordSql = recordSql.replace('    v_done := v_now is not null and v_now = p_value;',
+    '    v_done := true;');
+}
+if (MUT === 'recordotherstep') {
+  // Review cycle 1, P1: the write stops being bound to the value the person
+  // approved, so an approval for one change can be spent on another.
+  recordSql = recordSql.replace(`  if p_value is distinct from v_action.detail->>'becomes' then`, '  if false then');
+}
+if (MUT === 'oldsettleback') {
+  // Review cycle 1, P1: the version that took the outcome from its caller is
+  // put back alongside the one that reads the record, which is exactly how a
+  // client regains the ability to mark a card done with nothing changed.
+  recordSql += `
+create or replace function public.silo_action_settle_record_write(
+  p_action_id uuid, p_value text, p_changed boolean
+) returns void language plpgsql security definer set search_path = public as $old$
+begin
+  update public.silo_action_requests
+     set status = case when p_changed then 'done' else 'failed' end, settled_at = now()
+   where id = p_action_id and status = 'approved';
+end;
+$old$;
+grant execute on function public.silo_action_settle_record_write(uuid, text, boolean) to authenticated;`;
 }
 await db.exec(recordSql);
 await db.exec(recordSql);
@@ -1341,13 +1366,19 @@ await test('N: the browser may not declare a follow-up of its own', async () => 
 
 const PR = 'dddddddd-0000-4000-8000-000000000001';
 const PO2 = 'cccccccc-0000-4000-8000-000000000009';
+const PO3 = 'cccccccc-0000-4000-8000-00000000000a';
+const PO4 = 'cccccccc-0000-4000-8000-00000000000b';
 const TASK_FOR_STAGE = 'eeeeeeee-0000-4000-8000-000000000001';
 
-const proposeRecord = async (capability, targetTable, targetId) => {
+// A card as the runner writes one: `detail.becomes` is the value the person
+// sees and approves, and since review cycle 1 it is also the only value the
+// write will accept -- so a fixture without it is not a card.
+const proposeRecord = async (capability, targetTable, targetId, becomes) => {
   const row = await one(`insert into public.silo_action_requests
-    (company_entity_id, capability, title, target_table, target_id, requested_by)
-    values ($1, $2, 'Move it', $3, $4, $5) returning id`,
-  [A, capability, targetTable, targetId, UA]);
+    (company_entity_id, capability, title, target_table, target_id, detail, requested_by)
+    values ($1, $2, 'Move it', $3, $4, jsonb_build_object('kind', 'record_write', 'becomes', $5::text), $6)
+    returning id`,
+  [A, capability, targetTable, targetId, becomes ?? null, UA]);
   return row.id;
 };
 
@@ -1375,7 +1406,7 @@ await test('O: a static list is the declaration itself', async () => {
 
 await test('O: approving the card is what moves the purchase order, and nothing earlier', async () => {
   await as(UA, A);
-  const id = await proposeRecord('set_po_status', 'po_headers', PO2);
+  const id = await proposeRecord('set_po_status', 'po_headers', PO2, 'Sent to Factory');
 
   // Before the press: the write refuses by name, because approval is where
   // the capability's authority is checked against the approver.
@@ -1397,7 +1428,10 @@ await test('O: approving the card is what moves the purchase order, and nothing 
 
 await test('O: a step this workspace does not offer is refused, whoever asks for it', async () => {
   await as(UA, A);
-  const id = await proposeRecord('set_po_status', 'po_headers', PO2);
+  // A card whose own value is a step this workspace does not offer: the card
+  // decides WHICH value is written, so this is the shape that reaches the
+  // offered-options check at all.
+  const id = await proposeRecord('set_po_status', 'po_headers', PO2, 'Approved');
   await db.query('select public.silo_action_approve($1)', [id]);
   // Approved is a real step in this company and is deliberately NOT settable
   // by SILO (ai_settable false), which is how approve, close and cancel stay
@@ -1413,7 +1447,7 @@ await test('O: a write RLS refuses settles as failed, never as done', async () =
   // gate is an admin/finance one and UC is a plain member: the approval is
   // refused before any write happens.
   await as(UA, A);
-  const id = await proposeRecord('set_payment_request_state', 'payment_requests', PR);
+  const id = await proposeRecord('set_payment_request_state', 'payment_requests', PR, 'submitted');
   await as(UC, A);
   const denied = await fails('select public.silo_action_approve($1)', [id]);
   assert.ok(denied && /not_permitted/.test(denied), denied);
@@ -1433,7 +1467,7 @@ await test('O: a write that changes no row settles as FAILED, never as done', as
   // away between the card being approved and it being pressed, which is the
   // case staged here because it needs no second identity.
   await as(UA, A);
-  const id = await proposeRecord('set_task_stage', 'launch_tasks', TASK_FOR_STAGE);
+  const id = await proposeRecord('set_task_stage', 'launch_tasks', TASK_FOR_STAGE, 'complete');
   await db.query('select public.silo_action_approve($1)', [id]);
   await asSuper();
   await db.exec(`delete from public.launch_tasks where id = '${TASK_FOR_STAGE}'`);
@@ -1446,6 +1480,49 @@ await test('O: a write that changes no row settles as FAILED, never as done', as
   assert.equal(settled.status, 'failed', 'a write that moved nothing is not a success');
   assert.ok(settled.error && /not .*chang|may not/i.test(settled.error), settled.error);
   assert.equal(settled.result, null, 'and nothing is recorded as having been done');
+});
+
+// REVIEW CYCLE 1, P1. Both of these are about the same thing: the write
+// function is callable by `authenticated`, so an argument is an assertion and
+// never an instruction.
+await test('O: an approval for one change cannot be spent on another', async () => {
+  await as(UA, A);
+  const id = await proposeRecord('set_po_status', 'po_headers', PO3, 'Draft');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  const before = (await one('select status from public.po_headers where id = $1', [PO3])).status;
+
+  // "Sent to Factory" is a step this workspace DOES offer -- and it is not the
+  // one on the card. Approving one change must not authorise the other.
+  const denied = await fails('select public.silo_action_apply_record_write($1, $2)', [id, 'Sent to Factory']);
+  assert.ok(denied && /value_not_approved/.test(denied), denied);
+  assert.equal((await one('select status from public.po_headers where id = $1', [PO3])).status, before,
+    'and the record did not move');
+  assert.equal((await one('select status from public.silo_action_requests where id = $1', [id])).status, 'approved',
+    'the card is still waiting, not settled');
+});
+
+await test('O: a client cannot settle a card done without the record moving', async () => {
+  await as(UA, A);
+  const id = await proposeRecord('set_po_status', 'po_headers', PO4, 'Draft');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  await asSuper();
+  await db.exec(`update public.po_headers set status = 'Sent to Factory' where id = '${PO4}'`);
+
+  // The settle function is granted to the browser, because the apply path
+  // needs it. Called directly it can claim nothing: it reads the record.
+  await as(UA, A);
+  const claimed = await one('select public.silo_action_settle_record_write($1, $2) as r', [id, 'Draft']);
+  assert.equal(claimed.r, false, 'a card whose record does not hold the value is not done');
+  const settled = await one('select status, result from public.silo_action_requests where id = $1', [id]);
+  assert.equal(settled.status, 'failed');
+  assert.equal(settled.result, null, 'and nothing is recorded as having been done');
+
+  // The same call where the record really does hold it is not a claim at all,
+  // it is the truth, so it settles done.
+  const real = await proposeRecord('set_po_status', 'po_headers', PO4, 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [real]);
+  const honest = await one('select public.silo_action_settle_record_write($1, $2) as r', [real, 'Sent to Factory']);
+  assert.equal(honest.r, true);
 });
 
 await test('O: approving money is not one of the values a card may set', async () => {

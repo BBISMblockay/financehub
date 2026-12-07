@@ -13599,8 +13599,18 @@ select
       then 'MISSING — run 20261207060000 (silo_action_record_write_options)'
     when to_regprocedure('public.silo_action_apply_record_write(uuid, text)') is null
       then 'MISSING — run 20261207060000 (silo_action_apply_record_write)'
-    when to_regprocedure('public.silo_action_settle_record_write(uuid, text, boolean)') is null
+    when to_regprocedure('public.silo_action_settle_record_write(uuid, text)') is null
       then 'MISSING — run 20261207060000 (silo_action_settle_record_write)'
+    -- The first version took the OUTCOME from its caller and was callable by
+    -- the browser, so "this card is done" was something a client could assert
+    -- without the record moving (review cycle 1, 2026-12-07). It settles by
+    -- READING the record now, and the three-argument version must not come
+    -- back alongside it.
+    when to_regprocedure('public.silo_action_settle_record_write(uuid, text, boolean)') is not null
+      then 'CRITICAL: silo_action_settle_record_write still takes the outcome from its caller, so a client can mark a card done without the record changing'
+    when position('value_not_approved' in coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_apply_record_write(uuid, text)')), '')) = 0
+      then 'CRITICAL: silo_action_apply_record_write does not bind the write to the value the person approved, so an approval for one change could be spent on another'
     -- The write runs as the CALLER on purpose: RLS is the boundary, and a
     -- definer here would let a card change a row its approver may not.
     when (select prosecdef from pg_proc
