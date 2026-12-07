@@ -13367,6 +13367,52 @@ select
     else 'ok'
   end as status;
 
+-- ── Drafted freight splits (20261206083000) ─────────────────────────────────
+-- Where an unallocated bill belongs, read off the bill's own text. The whole
+-- feature is read-only, so what can go wrong is not a bad write: it is a draft
+-- that looks decided. A rung falling through to a weaker one, a bill somebody
+-- has already allocated being drafted again, or a draft reading across tenants
+-- would each put a confident number in front of a person who would confirm it.
+select 'Drafted freight splits' as check_name,
+  case
+    when to_regprocedure('public.landed_cost_draft_targets(uuid)') is null
+      then 'MISSING — run 20261206083000 (landed_cost_draft_targets)'
+    when to_regprocedure('public.landed_cost_draft_summary()') is null
+      then 'MISSING — run 20261206083000 (landed_cost_draft_summary)'
+    when to_regprocedure('public.landed_cost_bill_text(uuid)') is null
+      then 'MISSING — run 20261206083000 (landed_cost_bill_text)'
+    when to_regprocedure('public.landed_cost_regex_literal(text)') is null
+      then 'MISSING — run 20261206083000 (landed_cost_regex_literal)'
+    -- SECURITY INVOKER is the tenant boundary here: these functions read
+    -- po_headers, po_lines and the bills through the caller's own RLS.
+    when exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                  where n.nspname = 'public' and p.proname in
+                        ('landed_cost_draft_targets', 'landed_cost_draft_summary',
+                         'landed_cost_bill_text', 'landed_cost_regex_literal')
+                    and p.prosecdef)
+      then 'CRITICAL: a drafted-split function is SECURITY DEFINER, so it would read every company''s purchase orders'
+    when has_function_privilege('anon', 'public.landed_cost_draft_targets(uuid)', 'execute')
+      or has_function_privilege('anon', 'public.landed_cost_draft_summary()', 'execute')
+      then 'CRITICAL: anon can read where this company''s freight bills belong'
+    -- A bill with any allocation on it is already placed. Drafting it again
+    -- would offer to move money a person has put somewhere.
+    when position('landed_cost_allocations' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.landed_cost_draft_targets(uuid)')), '')) = 0
+      then 'BROKEN — landed_cost_draft_targets no longer skips bills that are already allocated'
+    -- The strongest rung answers alone. Reached through the `reached` CTE: a
+    -- weaker rung offered beside a stronger one is a draft that mixes a PO the
+    -- bill NAMES with a PO whose products merely look similar.
+    when position('match_strength' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.landed_cost_draft_targets(uuid)')), '')) = 0
+      then 'BROKEN — landed_cost_draft_targets no longer ranks the rungs, so a weak match can stand beside a strong one'
+    -- Units, where any PO in the set has a line with no cost: a value split
+    -- would weigh that whole purchase order at nothing.
+    when position('uncosted_lines' in
+           coalesce(pg_get_functiondef(to_regprocedure('public.landed_cost_draft_summary()')), '')) = 0
+      then 'BROKEN — landed_cost_draft_summary no longer falls back to a units split for an uncosted purchase order'
+    else 'ok'
+  end as status;
+
 -- ── Ask SILO's per-workspace schema map (20261206043000) ────────────────────
 -- The cached schema index is built from the relations a workspace's own
 -- questions have queried, not from the whole catalog. The record is an

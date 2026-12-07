@@ -20,6 +20,9 @@ on:
       - 'scripts/tests/shipment-booking-arrival-database.test.mjs'
       - 'supabase/migrations/*landed_cost_bill_bank*'
       - 'scripts/tests/landed-cost-bank-database.test.mjs'
+      - 'supabase/migrations/*landed_cost_drafted_splits*'
+      - 'scripts/tests/landed-cost-drafts-database.test.mjs'
+      - 'v2/tests/browser/po-costing-drafts.test.js'
       - 'v2/tests/unit/landed-cost-split.test.js'
       - 'pages/po-costing-lib.js'
       - 'v2/po-costing.html'
@@ -116,6 +119,41 @@ jobs:
             echo "--- $m ---"
             if BANK_MUTATION="$m" node scripts/tests/landed-cost-bank-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guarantee it removes is untested"
+              exit 1
+            fi
+          done
+
+      # 20261206083000: where an unallocated bill belongs, read off what the
+      # bill itself says -- the POs it names, the carrier reference it carries,
+      # the products it lists -- strongest rung only, never falling through to
+      # a weaker one, and never writing anything.
+      - name: Execute drafted freight split migration regressions
+        run: node scripts/tests/landed-cost-drafts-database.test.mjs
+
+      - name: Each drafted-split guarantee, removed one at a time, must break it
+        run: |
+          set -u
+          for m in substring fallthrough redraft valuealways crosstenant nocap wholepo poweightforship; do
+            echo "--- $m ---"
+            if DRAFT_MUTATION="$m" node scripts/tests/landed-cost-drafts-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guarantee it removes is untested"
+              exit 1
+            fi
+          done
+
+      # And what a person is shown: the draft on the PO's own freight card, the
+      # bill bank's states, and the dialog opening pre-filled -- with nothing
+      # written until they allocate.
+      - name: Drafted freight splits on the costing page
+        run: node v2/tests/browser/po-costing-drafts.test.js
+
+      - name: Each drafted-split behaviour, removed one at a time, must break it
+        run: |
+          set -u
+          for m in cardalways halfsplit valueonly nofilter dropship readfail; do
+            echo "--- $m ---"
+            if PO_DRAFT_MUTATION="$m" node v2/tests/browser/po-costing-drafts.test.js; then
+              echo "::error::mutation $m did not fail the suite -- the behaviour it removes is untested"
               exit 1
             fi
           done
