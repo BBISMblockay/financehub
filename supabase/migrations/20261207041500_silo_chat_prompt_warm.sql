@@ -34,9 +34,12 @@ create table if not exists public.silo_chat_prompt_warm_runs (
   --                   because a run of these means the window is wrong.
   -- 'prefix_mismatch' what we built is not what questions here are using, so
   --                   nothing was sent. The honest failure, and it is free.
+  -- 'deferred'        the run's 20s budget could not see a call through, so
+  --                   none was started: the next tick has this workspace
+  --                   again, well inside its window. Free.
   -- 'no_prefix'       nothing to warm (no questions on record, unreadable map)
   -- 'provider_error'  the model API refused or could not be reached
-  outcome text not null check (outcome in ('warmed', 'warmed_cold', 'prefix_mismatch', 'no_prefix', 'provider_error')),
+  outcome text not null check (outcome in ('warmed', 'warmed_cold', 'prefix_mismatch', 'deferred', 'no_prefix', 'provider_error')),
   prefix_sha256 text,
   cache_read_tokens bigint,
   cache_write_tokens bigint,

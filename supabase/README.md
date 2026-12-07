@@ -6009,7 +6009,11 @@ migration decides WHEN and records WHAT HAPPENED.
   on spec, for a question that may never come. A quiet workspace costs nothing;
   an active session costs about three keep-alives, ~5c.
 - A workspace opts out in DATA, never in code: `entities.meta.ask_silo_prompt_warm = 'off'`.
-- `silo_cron_define('silo_chat_prompt_warm', …, '*/10 * * * *', …)` is the clock.
+- `silo_cron_define('silo_chat_prompt_warm', …, '*/10 * * * *', …)` is the clock,
+  and **the whole invocation is budgeted at 20s against its 25s timeout**:
+  candidates are warmed concurrently, each call capped at 12s, and one with less
+  than 3s of budget left is recorded `deferred` for the next tick rather than
+  billed for a call that would be aborted (review of #1569).
 
 **The fingerprint is what makes this honest.** The keep-alive builds the prefix
 from its own reads, so it could differ from what questions actually send — a

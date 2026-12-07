@@ -39,10 +39,36 @@ import { promptPrefixSha256, WARM_PLACEHOLDER, warmSystemBlocks } from '../silo-
  *  backlog after an outage, a tenant count that grew), not a normal limit. */
 export const MAX_WORKSPACES_PER_RUN = 10;
 
-/** The model call is one prefill with no output. Short on purpose: a keep-alive
- *  that hangs must cost one tick, never the worker, and the scheduler's own
- *  HTTP timeout is 25s. */
-export const WARM_TIMEOUT_MS = 20000;
+/** THE WHOLE INVOCATION, not one call. `silo_cron_http` sets
+ *  CURLOPT_TIMEOUT_MS to 25,000 and treats a timeout as status 0: an error on
+ *  the job's own row, and no result read back. So the handler must ANSWER
+ *  inside that, whatever the provider does. 20s leaves the scheduler five
+ *  seconds of slack for TLS and the round trip.
+ *
+ *  Found in review (#1569 cycle 1): the first version warmed candidates
+ *  sequentially at up to 20s each, so two slow providers could outlast the
+ *  caller -- the keep-alive's own work would still finish, but the tick it rode
+ *  on would be recorded as failed, which is exactly the signal that is supposed
+ *  to mean something is wrong. */
+export const RUN_BUDGET_MS = 20000;
+
+/** One prefill with no output, so this is generous already. It is also capped
+ *  by whatever remains of RUN_BUDGET_MS, so a slow provider costs its own
+ *  candidate and never the run. */
+export const WARM_TIMEOUT_MS = 12000;
+
+/** How many workspaces are warmed at once. Concurrency is what keeps the run
+ *  inside one call's wall clock rather than ten; the number is the ceiling, so
+ *  no pool is needed. Each one is an independent prefill against a different
+ *  cache entry: there is nothing to serialise. */
+export const WARM_CONCURRENCY = MAX_WORKSPACES_PER_RUN;
+
+/** A candidate needs at least this much of the budget left to be worth
+ *  starting: a call begun with less would be aborted mid-flight, which is a
+ *  request billed for nothing. With less than this, the candidate is recorded
+ *  as deferred and the next tick (ten minutes, inside a thirteen-minute
+ *  window) picks it up. */
+export const MIN_CALL_MS = 3000;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -106,8 +132,12 @@ export function buildWarmPrefix({ notes, catalogRows, workspaceRelations, siloRe
   return { tools, blocks: warmSystemBlocks(blocks) };
 }
 
-/** POST, scheduler key, then one keep-alive per candidate workspace. */
-export function createPromptWarmHandler({ env, createDb, fetchImpl = fetch, now = () => Date.now() }) {
+/** POST, scheduler key, then one keep-alive per candidate workspace -- all of
+ *  them at once, and all of them inside the scheduler's own 25s. */
+export function createPromptWarmHandler({
+  env, createDb, fetchImpl = fetch, now = () => Date.now(),
+  budgetMs = RUN_BUDGET_MS, callTimeoutMs = WARM_TIMEOUT_MS, minCallMs = MIN_CALL_MS,
+}) {
   return async function handler(req) {
     if (req.method !== 'POST') return json({ error_code: 'method_not_allowed' }, 405);
 
@@ -129,7 +159,12 @@ export function createPromptWarmHandler({ env, createDb, fetchImpl = fetch, now 
     if (error) return json({ error_code: 'candidates_unreadable', detail: error.message }, 500);
 
     const runs = [];
-    for (const candidate of (candidates ?? []).slice(0, MAX_WORKSPACES_PER_RUN)) {
+    // The deadline for the WHOLE invocation, fixed before any work: every
+    // candidate's call is capped by what is left of it, so the handler answers
+    // the scheduler whatever the provider does.
+    const deadline = now() + budgetMs;
+
+    const warmOne = async (candidate) => {
       const companyId = candidate.company_entity_id;
       const startedAt = now();
       const record = async (outcome, extra = {}) => {
@@ -148,11 +183,11 @@ export function createPromptWarmHandler({ env, createDb, fetchImpl = fetch, now 
         prefix = buildWarmPrefix(await readPromptInputs(db, companyId));
       } catch (err) {
         await record('no_prefix', { detail: { stage: 'read', message: String(err?.message || err) } });
-        continue;
+        return;
       }
       if (!prefix.blocks.length) {
         await record('no_prefix', { detail: { stage: 'build', reason: 'no cached blocks' } });
-        continue;
+        return;
       }
 
       const sha = await promptPrefixSha256(prefix);
@@ -162,14 +197,23 @@ export function createPromptWarmHandler({ env, createDb, fetchImpl = fetch, now 
         // only way a prefix that has drifted out of agreement with the answer
         // path becomes visible instead of just expensive.
         await record('prefix_mismatch', { prefix_sha256: sha, detail: { known_count: known.length } });
-        continue;
+        return;
+      }
+
+      // Starting a call that the budget cannot see through would bill a request
+      // and abort it. The window is thirteen minutes wide and a tick comes
+      // every ten, so the next one has this workspace again.
+      const remaining = deadline - now();
+      if (remaining < minCallMs) {
+        await record('deferred', { prefix_sha256: sha, detail: { remaining_ms: Math.max(0, remaining) } });
+        return;
       }
 
       let res;
       try {
         res = await fetchImpl('https://api.anthropic.com/v1/messages', {
           method: 'POST',
-          signal: AbortSignal.timeout(WARM_TIMEOUT_MS),
+          signal: AbortSignal.timeout(Math.min(callTimeoutMs, remaining)),
           headers: {
             'content-type': 'application/json',
             'x-api-key': apiKey,
@@ -189,12 +233,12 @@ export function createPromptWarmHandler({ env, createDb, fetchImpl = fetch, now 
         });
       } catch (err) {
         await record('provider_error', { prefix_sha256: sha, detail: { message: String(err?.message || err) } });
-        continue;
+        return;
       }
       if (!res.ok) {
         const body = await res.text().catch(() => '');
         await record('provider_error', { prefix_sha256: sha, detail: { status: res.status, body: body.slice(0, 300) } });
-        continue;
+        return;
       }
 
       const payload = await res.json().catch(() => ({}));
@@ -211,6 +255,16 @@ export function createPromptWarmHandler({ env, createDb, fetchImpl = fetch, now 
         cache_write_tokens: written,
         detail: { input_tokens: Number(usage.input_tokens ?? 0) },
       });
+    };
+
+    // Concurrently, in batches of WARM_CONCURRENCY: ten independent prefills
+    // against ten different cache entries have nothing to serialise, and
+    // sequential warming is what could outlast the caller. One candidate's
+    // failure must not take the batch, so each is already total -- every path
+    // in warmOne records and returns -- and allSettled is the backstop.
+    const queue = (candidates ?? []).slice(0, MAX_WORKSPACES_PER_RUN);
+    for (let i = 0; i < queue.length; i += WARM_CONCURRENCY) {
+      await Promise.allSettled(queue.slice(i, i + WARM_CONCURRENCY).map(warmOne));
     }
 
     return json({

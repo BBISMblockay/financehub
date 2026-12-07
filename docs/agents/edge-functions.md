@@ -120,8 +120,19 @@ a branch inside `silo-chat`, which must stay JWT-verified.
   nothing, instead of writing an entry no question will ever read.
 - Outcomes land in `silo_chat_prompt_warm_runs`: `warmed`, `warmed_cold` (it
   wrote instead of reading — a run of these means the window is in the wrong
-  place), `prefix_mismatch`, `no_prefix`, `provider_error`. At most 10
-  workspaces a tick, 20s per call.
+  place), `prefix_mismatch`, `deferred`, `no_prefix`, `provider_error`.
+- **The whole invocation is budgeted at 20s, not each call** (review of #1569).
+  `silo_cron_http` sets `CURLOPT_TIMEOUT_MS` to 25,000 and reads a timeout as
+  status 0 — an error on the cron job's own row and no result read back — so
+  warming candidates one after another at up to 20s each could outlast the
+  caller: the warming would still finish, but the tick would be recorded as
+  failed, which is the signal that is supposed to mean something is wrong. So
+  up to 10 candidates are warmed CONCURRENTLY (independent prefills against
+  different cache entries — nothing to serialise), each call capped at 12s and
+  by whatever remains of the 20s, and a candidate with less than 3s of budget
+  left is recorded `deferred` rather than billed for a call that would be
+  aborted. The window is 13 minutes wide and a tick comes every 10, so the next
+  one has that workspace again.
 - Changing `silo-chat/tools-lib.mjs` or `prompt-cache-lib.mjs` means deploying
   BOTH functions (the shared-import rule): a half-deploy does not break the
   answer path, it makes every keep-alive a free mismatch.

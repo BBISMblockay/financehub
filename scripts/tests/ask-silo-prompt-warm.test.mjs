@@ -18,7 +18,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  buildWarmPrefix, createPromptWarmHandler, MAX_WORKSPACES_PER_RUN,
+  buildWarmPrefix, createPromptWarmHandler, MAX_WORKSPACES_PER_RUN, MIN_CALL_MS,
+  RUN_BUDGET_MS, WARM_TIMEOUT_MS,
 } from '../../supabase/functions/silo-chat-prompt-warm/handler.mjs';
 import { promptPrefixSha256 } from '../../supabase/functions/silo-chat/prompt-cache-lib.mjs';
 import { normalizeReports } from '../../supabase/functions/silo-chat/silo-reports-lib.mjs';
@@ -119,10 +120,13 @@ function makeProvider({ read = 41599, written = 0, status = 200, throws = false 
 const env = (extra = {}) => (name) => ({ SILO_CRON_KEY: KEY, ANTHROPIC_API_KEY: 'sk-test', ...extra })[name] ?? '';
 const post = (headers = { 'x-silo-cron-key': KEY }) => new Request('https://x/warm', { method: 'POST', headers });
 
-const run = async ({ candidates = [candidate()], provider = makeProvider(), envOverrides = {}, req = post() } = {}) => {
+const run = async ({
+  candidates = [candidate()], provider = makeProvider(), envOverrides = {}, req = post(),
+  now = () => 1000, ...limits
+} = {}) => {
   const db = makeDb({ tables: TABLES, rpc: { silo_chat_prompt_warm_candidates: { data: candidates, error: null } } });
   const handler = createPromptWarmHandler({
-    env: env(envOverrides), createDb: () => db.client, fetchImpl: provider.fetchImpl, now: () => 1000,
+    env: env(envOverrides), createDb: () => db.client, fetchImpl: provider.fetchImpl, now, ...limits,
   });
   const res = await handler(req);
   return { res, body: await res.json(), db, provider };
@@ -267,4 +271,100 @@ test('the fingerprint covers the tools as well as the blocks', async () => {
     blocks: PREFIX.blocks,
   };
   assert.notEqual(await promptPrefixSha256(withFewerTools), SHA);
+});
+
+// ── the caller's clock, which is the one that matters (review, #1569) ───────
+// `silo_cron_http` sets CURLOPT_TIMEOUT_MS to 25,000 and reads a timeout as
+// status 0: an error on the job's own row and no result read back. The first
+// version of this function warmed candidates one after another at up to 20s
+// each, so two slow providers could outlast the caller -- the warming itself
+// would still finish, but the tick would be recorded as FAILED, which is the
+// signal that is supposed to mean something is wrong.
+
+/** A provider that takes `ms` to answer, and says how many calls were ever in
+ *  flight at once. */
+function makeSlowProvider(ms, { hang = false } = {}) {
+  const calls = [];
+  let live = 0;
+  let peak = 0;
+  const fetchImpl = async (url, init) => {
+    calls.push({ body: JSON.parse(init.body) });
+    live++;
+    peak = Math.max(peak, live);
+    try {
+      if (hang) {
+        // Never answers on its own: only the abort signal ends it, which is
+        // what a real hung provider does to the run's budget.
+        await new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      }
+      await new Promise((r) => setTimeout(r, ms));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ usage: { input_tokens: 4, cache_read_input_tokens: 41599, cache_creation_input_tokens: 0 } }),
+      };
+    } finally {
+      live--;
+    }
+  };
+  return { calls, fetchImpl, peak: () => peak };
+}
+
+test('a full tick of slow workspaces answers the scheduler well inside its 25s', async () => {
+  const provider = makeSlowProvider(120);
+  const many = Array.from({ length: MAX_WORKSPACES_PER_RUN }, () => candidate());
+  const started = Date.now();
+  const { db } = await run({ candidates: many, provider });
+  const elapsed = Date.now() - started;
+  assert.equal(provider.calls.length, MAX_WORKSPACES_PER_RUN, 'every candidate was warmed');
+  assert.ok(provider.peak() > 1, `the calls ran one after another (peak in flight ${provider.peak()})`);
+  // Sequentially this is 10 x 120ms; concurrently it is about one call.
+  assert.ok(elapsed < 120 * MAX_WORKSPACES_PER_RUN / 2,
+    `a full tick took ${elapsed}ms, which scales with the candidate count`);
+  assert.equal(db.state.inserts.filter((i) => i.row.outcome === 'warmed').length, MAX_WORKSPACES_PER_RUN);
+});
+
+test('the per-call cap and the run budget both sit under the caller`s 25s', () => {
+  // Read as numbers rather than taken on trust: these two are the whole
+  // argument that the handler answers before silo_cron_http gives up.
+  assert.ok(RUN_BUDGET_MS <= 20000, `the run budget is ${RUN_BUDGET_MS}ms`);
+  assert.ok(WARM_TIMEOUT_MS < RUN_BUDGET_MS, 'one call could use the whole run');
+});
+
+test('a provider that never answers costs its own candidate, not the run', async () => {
+  const provider = makeSlowProvider(0, { hang: true });
+  // AbortSignal.timeout's timer is unref'd in Node, so without something
+  // holding the loop open the test process drains before the abort fires. The
+  // real runtime always has the open HTTP request holding it.
+  const hold = setInterval(() => {}, 25);
+  const started = Date.now();
+  let res; let db;
+  try {
+    ({ res, db } = await run({
+      candidates: [candidate(), candidate()], provider, budgetMs: 250, callTimeoutMs: 250, minCallMs: 10,
+    }));
+  } finally {
+    clearInterval(hold);
+  }
+  const elapsed = Date.now() - started;
+  assert.equal(res.status, 200, 'the scheduler still gets an answer');
+  assert.ok(elapsed < 2000, `the run took ${elapsed}ms with a hung provider`);
+  assert.equal(db.state.inserts.length, 2, 'both candidates are accounted for');
+  for (const i of db.state.inserts) assert.equal(i.row.outcome, 'provider_error');
+});
+
+test('a candidate the budget cannot see through is deferred, never half-warmed', async () => {
+  // A clock that has already eaten the budget by the time the candidate is
+  // reached: no request is sent, the row says so, and the next tick (ten
+  // minutes, inside a thirteen-minute window) has this workspace again.
+  let t = 1000;
+  const provider = makeProvider();
+  const { db, body } = await run({
+    provider, budgetMs: 100, minCallMs: MIN_CALL_MS, now: () => { t += 60; return t; },
+  });
+  assert.equal(provider.calls.length, 0, 'a request was billed that could not have finished');
+  assert.equal(db.state.inserts[0].row.outcome, 'deferred');
+  assert.equal(body.warmed, 0);
 });
