@@ -72,8 +72,13 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
     'These are real and switched on. SILO performs them on a card a person approves: the call is built from the',
     'connected server\'s own published tool schema and made by SILO, NOT by you -- you neither make these calls nor',
     'see them happen. So never tell someone SILO cannot do one of these, and never offer to do one yourself.',
-    'A person asks in plain words and the card appears; if their wording is not matched they get an ordinary answer,',
-    'so the useful reply is the phrasing that works, not a refusal.',
+    'YOU CANNOT RAISE A CARD. The match happens before you are called, so by the time you are answering, either a',
+    'card was already raised or none will be for this message. NEVER say that a card will appear, is appearing, is',
+    'being set up, or that you are creating or sending anything -- you are not, and a person who is told to expect a',
+    'card that cannot come looks for something that is not there. Live, 2026-12-07: "a card for this should now',
+    'appear for you to approve" was said about a card nothing had raised.',
+    'When a message asks for one of these and you are the one answering, the request was not matched. Say plainly',
+    'that nothing has happened, and give the exact wording that does work -- it is the phrasing, never the person.',
   ];
   for (const row of live) {
     const noun = clean(row.noun, 60) || clean(row.capability, 60);

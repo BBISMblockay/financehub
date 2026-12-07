@@ -280,7 +280,13 @@ test('a draft that would reach anyone else is refused before a card exists', asy
     tables: { ...TABLES, silo_mcp_results: [{ connection_id: CONNECTION, payload: { tools: [bccOnly] }, created_at: 'x' }] },
   });
   const res = await narrow.handle(request({ mode: 'draft', target: PO }));
-  assert.equal(res.status, 422);
+  // 409 rather than 422 since 2026-12-07: a tool that cannot carry the shape
+  // is no longer a candidate at all, so the refusal comes from the CHOICE --
+  // naming the one connection and why it cannot do it -- instead of from the
+  // argument builder further down. No card is written either way, which is
+  // what this test is here for.
+  assert.equal(res.status, 409);
+  assert.match(String((await res.json()).error), /cannot carry that/);
   assert.equal(narrow.writes.some(w => w.kind === 'insert' && w.table === 'silo_action_requests'), false);
   assert.equal(writes.some(w => w.kind === 'rpc' && /mark_sent/.test(w.name)), false);
 });

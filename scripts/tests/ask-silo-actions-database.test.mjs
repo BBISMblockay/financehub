@@ -61,7 +61,9 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
 const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
-  'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue'];
+  'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue',
+  'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
+  'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -332,6 +334,169 @@ if (MUT === 'anyvalue') {
 }
 await db.exec(followUpSql);
 await db.exec(followUpSql);
+
+// The record a chat card changes inside SILO, with no outside write in front
+// of it (20261207060000). The fixture needs the two things production has and
+// this world did not: a company's own purchase-order steps, and a payment
+// request to move.
+await db.exec(`
+create table public.po_status_options (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  name text not null, sort_order integer, is_open boolean default true,
+  ai_settable boolean default false, needs_receipt boolean default false,
+  is_final boolean default false, is_active boolean default true);
+insert into public.po_status_options (company_entity_id, name, sort_order, ai_settable, needs_receipt, is_active) values
+  ('${A}', 'Draft', 1, true, false, true),
+  ('${A}', 'Sent to Factory', 2, true, false, true),
+  ('${A}', 'Received', 3, true, true, true),
+  ('${A}', 'Approved', 4, false, false, true),
+  ('${A}', 'Retired step', 5, true, false, false),
+  ('${B}', 'Another company step', 1, true, false, true);
+alter table public.po_status_options enable row level security;
+grant select on public.po_status_options to authenticated;
+drop policy if exists po_status_options_read on public.po_status_options;
+create policy po_status_options_read on public.po_status_options for select to authenticated
+  using (company_entity_id = active_company_id());
+
+-- A purchase order of this section's own: the one at the top of the file has
+-- already been moved by the PO-email tests, and a test that assumes a starting
+-- value another test wrote is a test that breaks when that one changes.
+insert into public.po_headers (id, company_entity_id, po_name, status)
+  values ('cccccccc-0000-4000-8000-000000000009', '${A}', 'Record-Write-1', 'Draft'),
+         -- One open card per target is a unique index, and a card the write
+         -- REFUSED is still open, so each test that leaves one needs its own.
+         ('cccccccc-0000-4000-8000-00000000000a', '${A}', 'Record-Write-2', 'Draft'),
+         ('cccccccc-0000-4000-8000-00000000000b', '${A}', 'Record-Write-3', 'Draft'),
+         ('cccccccc-0000-4000-8000-00000000000c', '${A}', 'Record-Write-4', 'Draft');
+insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
+  values ('eeeeeeee-0000-4000-8000-000000000001', '${A}', 'A task to move', '${UA}');
+
+create table public.payment_requests (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  status text, created_by uuid, updated_at timestamptz default now());
+insert into public.payment_requests (id, company_entity_id, status, created_by)
+  values ('dddddddd-0000-4000-8000-000000000001', '${A}', 'draft', '${UA}');
+alter table public.payment_requests enable row level security;
+grant select, update on public.payment_requests to authenticated;
+drop policy if exists payment_requests_rw on public.payment_requests;
+create policy payment_requests_rw on public.payment_requests for all to authenticated
+  using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
+
+create table public.entity_memberships (user_id uuid, entity_id uuid, role text);
+insert into public.entity_memberships values ('${UA}', '${A}', 'admin'), ('${UC}', '${A}', 'member');
+alter table public.profiles add column if not exists role text default 'member';
+alter table public.profiles add column if not exists department text;
+
+-- po_headers needs the columns a step write touches, and the privilege AND
+-- policy production gives it: a policy is not a privilege, and a fixture with
+-- only one of them proves the wrong thing.
+alter table public.po_headers add column if not exists updated_at timestamptz default now();
+alter table public.po_headers enable row level security;
+grant select, update on public.po_headers to authenticated;
+drop policy if exists po_headers_rw on public.po_headers;
+create policy po_headers_rw on public.po_headers for all to authenticated
+  using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
+`);
+
+let recordSql = await readFile(new URL('../../supabase/migrations/20261207060000_silo_action_record_writes.sql', import.meta.url), 'utf8');
+
+// 20261207060000 REPLACES silo_action_approve in full, to add two authorities
+// to it. So a mutation that removed one of that function's guards from
+// 20261205150000 would be SILENTLY RESTORED here, and the mutation would pass
+// -- the trap /mutation-harness-later-migration-restores.md records, and the
+// one that turned this check red on 2026-12-07 (`anyauthority did not fail the
+// suite`). Every contract guard this file carries a second copy of is listed
+// here, and the list is ASSERTED below rather than remembered: a new copy of
+// an old guard fails the suite until it is handled.
+const CONTRACT_GUARDS_RECOPIED = {
+  anyauthority: [`            when 'local_only' then true
+            else null
+          end;`, `            when 'local_only' then true
+            else true
+          end;`],
+  unknownretry: ["  if v_row.status = 'unknown' then", '  if false then'],
+};
+for (const [name, [from, to]] of Object.entries(CONTRACT_GUARDS_RECOPIED)) {
+  assert.ok(recordSql.includes(from),
+    `${name}: 20261207060000 no longer carries this guard -- take it out of CONTRACT_GUARDS_RECOPIED`);
+  if (MUT === name) recordSql = recordSql.split(from).join(to);
+}
+if (MUT === 'anystep') {
+  // The ai_settable filter dropped, so a step a person reserves for themselves
+  // -- approve, close, cancel -- becomes one a card may set.
+  recordSql = recordSql.replace("'where_true', jsonb_build_array('ai_settable', 'is_active'),", "'where_true', jsonb_build_array('is_active'),");
+}
+if (MUT === 'recordnotapproved') {
+  // The write runs before anybody pressed the card, so the approval -- which
+  // is where the authority is checked -- is skipped entirely.
+  recordSql = recordSql.replace("if v_action.status <> 'approved' then", 'if false then');
+}
+if (MUT === 'recordanyvalue') {
+  // Any value accepted, not only the ones this workspace is offered.
+  recordSql = recordSql.replace(/  if not exists \(\n    select 1 from public\.silo_action_record_write_options\(v_action\.capability\) o\n     where o\.value = p_value\n  \) then/, '  if false then');
+}
+if (MUT === 'recordanycompany') {
+  // The options stop being this workspace's own, so one company is offered
+  // another's steps.
+  recordSql = recordSql.replace('where company_entity_id = active_company_id()%s', 'where ($$x$$ = $$x$$)%s');
+}
+if (MUT === 'toolcardanyone') {
+  // The connection stops being judged, so anyone in the workspace could
+  // approve a card acting through somebody else's connected account.
+  recordSql = recordSql.replace('and (c.owner_user_id = p_user or c.owner_user_id is null)', '');
+}
+if (MUT === 'toolcardtwice') {
+  // The one-open rule for tool cards removed, so one ask can be approved
+  // twice and create two records at the far side.
+  recordSql = recordSql.replace('create unique index if not exists silo_action_requests_one_open_per_tool',
+    'create index if not exists silo_action_requests_one_open_per_tool');
+}
+if (MUT === 'recordclaimsdone') {
+  // A refused write reported as done: what the record HOLDS stops deciding.
+  recordSql = recordSql.replace('    v_done := v_now is not null and v_now = v_value;',
+    '    v_done := true;');
+}
+if (MUT === 'recordotherstep') {
+  // Review cycle 1, P1: the write stops being bound to the value the person
+  // approved, so an approval for one change can be spent on another.
+  recordSql = recordSql.replace(`  if p_value is distinct from v_action.detail->>'becomes' then`, '  if false then');
+}
+if (MUT === 'settlecallervalue') {
+  // Review cycle 2, P1: settlement stops being bound to the value on the CARD
+  // and judges the record against whatever it currently holds -- which is how
+  // a direct call used to settle a card done with the approved change unmade.
+  recordSql = recordSql.replace("  v_value := v_action.detail->>'becomes';",
+    "  execute format('select %I::text from public.%I where id = $1', v_cap.record_write->>'column', v_cap.target_table) into v_value using v_action.target_id;");
+}
+if (MUT === 'oldsettleback') {
+  // Review cycle 1, P1: the version that took the outcome from its caller is
+  // put back alongside the one that reads the record, which is exactly how a
+  // client regains the ability to mark a card done with nothing changed.
+  recordSql += `
+create or replace function public.silo_action_settle_record_write(
+  p_action_id uuid, p_value text, p_changed boolean
+) returns void language plpgsql security definer set search_path = public as $old$
+begin
+  update public.silo_action_requests
+     set status = case when p_changed then 'done' else 'failed' end, settled_at = now()
+   where id = p_action_id and status = 'approved';
+end;
+$old$;
+grant execute on function public.silo_action_settle_record_write(uuid, text, boolean) to authenticated;`;
+}
+// Any OTHER guard string the contract migration is mutated on must not appear
+// in this one unhandled, or its mutation would pass while the guard is gone.
+for (const [from] of [
+  ["  if v_action.status <> 'unknown' then"],
+  ["  if lower(v_property) ~ '(token|secret|password|passwd|credential|apikey|api_key|private_key|authorization)' then"],
+  ["  where status in ('proposed', 'approved', 'running', 'unknown') and target_id is not null;"],
+]) {
+  assert.ok(!recordSql.includes(from),
+    `20261207060000 recopies a guard the contract migration is mutated on (${from.trim().slice(0, 40)}...) -- add it to CONTRACT_GUARDS_RECOPIED`);
+}
+
+await db.exec(recordSql);
+await db.exec(recordSql);
 
 // One connection per company, saved through the RPC the page uses.
 await as(UA, A);
@@ -721,7 +886,10 @@ await test('N: a capability is a row, and an action cannot name one that is not 
   await asSuper();
   const caps = await rows('select capability, authority, proof_kind from public.silo_action_capabilities order by capability');
   assert.deepEqual(caps.map(r => r.capability).sort(),
-    ['create_tracker_issue', 'file_invoice_as_payment_request', 'send_po_email']);
+    ['create_tracker_issue', 'file_invoice_as_payment_request', 'send_po_email',
+      // 20261207060000: a card for any switched-on tool, and the three SILO
+      // records a chat card may move.
+      'call_connected_tool', 'set_payment_request_state', 'set_po_status', 'set_task_stage'].sort());
   assert.equal(caps.find(r => r.capability === 'send_po_email').authority, 'po_status',
     'the capability that shipped keeps the authority it shipped with');
 
@@ -772,7 +940,7 @@ await test('N: a capability whose authority nobody checks is refused, not waved 
   await db.exec(`delete from public.silo_action_requests where capability = 'mystery_write';
     delete from public.silo_action_capabilities where capability = 'mystery_write';
     alter table public.silo_action_capabilities add constraint silo_action_capabilities_authority_check
-      check (authority in ('po_status', 'task_edit', 'local_only'))`);
+      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write'))`);
 });
 
 // The state the whole PR exists for: an attempt whose outcome nobody knows is
@@ -1226,6 +1394,335 @@ await test('N: the browser may not declare a follow-up of its own', async () => 
     where capability = 'create_tracker_issue'`);
   assert.ok(denied && /permission denied/i.test(denied),
     'what may change is written by migration only');
+});
+
+// ---------------------------------------------------------------------------
+// O  (20261207060000) A card that changes one of SILO's OWN records
+// ---------------------------------------------------------------------------
+// Blake, 2026-12-07: "And for actions chat wants to take for silo actions like
+// mark a po status or task or purchase request etc". The write is the one
+// 20261206004500 already makes; what is new is that it stands on its own, and
+// that the values a workspace may set can be ITS OWN data rather than a list
+// copied into a migration.
+
+const PR = 'dddddddd-0000-4000-8000-000000000001';
+const PO2 = 'cccccccc-0000-4000-8000-000000000009';
+const PO3 = 'cccccccc-0000-4000-8000-00000000000a';
+const PO4 = 'cccccccc-0000-4000-8000-00000000000b';
+const PO5 = 'cccccccc-0000-4000-8000-00000000000c';
+const TASK_FOR_STAGE = 'eeeeeeee-0000-4000-8000-000000000001';
+
+// A card as the runner writes one: `detail.becomes` is the value the person
+// sees and approves, and since review cycle 1 it is also the only value the
+// write will accept -- so a fixture without it is not a card.
+const proposeRecord = async (capability, targetTable, targetId, becomes) => {
+  const row = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, target_table, target_id, detail, requested_by)
+    values ($1, $2, 'Move it', $3, $4, jsonb_build_object('kind', 'record_write', 'becomes', $5::text), $6)
+    returning id`,
+  [A, capability, targetTable, targetId, becomes ?? null, UA]);
+  return row.id;
+};
+
+await test('O: a workspace is offered its OWN purchase-order steps, and only the ones it lets SILO set', async () => {
+  await as(UA, A);
+  const offered = (await rows('select value, label from public.silo_action_record_write_options($1)', ['set_po_status']))
+    .map(r => r.value);
+  assert.deepEqual(offered, ['Draft', 'Sent to Factory'],
+    'ai_settable false (Approved), needs_receipt (Received) and inactive (Retired step) are all out');
+  assert.ok(!offered.includes('Another company step'), 'and another company\'s steps are not offered at all');
+
+  // The same call in the other workspace answers with that workspace's steps.
+  await as(UB, B);
+  const theirs = (await rows('select value from public.silo_action_record_write_options($1)', ['set_po_status']))
+    .map(r => r.value);
+  assert.deepEqual(theirs, ['Another company step']);
+});
+
+await test('O: a static list is the declaration itself', async () => {
+  await as(UA, A);
+  const stages = (await rows('select value, label from public.silo_action_record_write_options($1)', ['set_task_stage']));
+  assert.deepEqual(stages.map(r => r.value), ['not_started', 'in_progress', 'blocked', 'complete']);
+  assert.equal(stages.find(r => r.value === 'in_progress').label, 'In progress');
+});
+
+await test('O: approving the card is what moves the purchase order, and nothing earlier', async () => {
+  await as(UA, A);
+  const id = await proposeRecord('set_po_status', 'po_headers', PO2, 'Sent to Factory');
+
+  // Before the press: the write refuses by name, because approval is where
+  // the capability's authority is checked against the approver.
+  const early = await fails('select public.silo_action_apply_record_write($1, $2)', [id, 'Sent to Factory']);
+  assert.ok(early && /action_not_approved/.test(early), early);
+  assert.equal((await one('select status from public.po_headers where id = $1', [PO2])).status, 'Draft');
+
+  await db.query('select public.silo_action_approve($1)', [id]);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'Sent to Factory']);
+  assert.equal(out.r.changed, true);
+  assert.equal(out.r.table, 'po_headers');
+  assert.equal((await one('select status from public.po_headers where id = $1', [PO2])).status, 'Sent to Factory');
+
+  const settled = await one('select status, settled_at, attempts from public.silo_action_requests where id = $1', [id]);
+  assert.equal(settled.status, 'done');
+  assert.ok(settled.settled_at, 'a settled action carries when it settled');
+  assert.equal(settled.attempts, 1);
+});
+
+await test('O: a step this workspace does not offer is refused, whoever asks for it', async () => {
+  await as(UA, A);
+  // A card whose own value is a step this workspace does not offer: the card
+  // decides WHICH value is written, so this is the shape that reaches the
+  // offered-options check at all.
+  const id = await proposeRecord('set_po_status', 'po_headers', PO2, 'Approved');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  // Approved is a real step in this company and is deliberately NOT settable
+  // by SILO (ai_settable false), which is how approve, close and cancel stay
+  // a person's own.
+  const denied = await fails('select public.silo_action_apply_record_write($1, $2)', [id, 'Approved']);
+  assert.ok(denied && /value_not_offered/.test(denied), denied);
+  assert.equal((await one('select status from public.po_headers where id = $1', [PO2])).status, 'Sent to Factory',
+    'and the record did not move');
+});
+
+await test('O: a write RLS refuses settles as failed, never as done', async () => {
+  // UC is a member of A, so the action is visible, but the payment-request
+  // gate is an admin/finance one and UC is a plain member: the approval is
+  // refused before any write happens.
+  await as(UA, A);
+  const id = await proposeRecord('set_payment_request_state', 'payment_requests', PR, 'submitted');
+  await as(UC, A);
+  const denied = await fails('select public.silo_action_approve($1)', [id]);
+  assert.ok(denied && /not_permitted/.test(denied), denied);
+  assert.equal((await one('select status from public.payment_requests where id = $1', [PR])).status, 'draft');
+
+  // The admin may, and the row moves.
+  await as(UA, A);
+  await db.query('select public.silo_action_approve($1)', [id]);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'submitted']);
+  assert.equal(out.r.changed, true);
+  assert.equal((await one('select status from public.payment_requests where id = $1', [PR])).status, 'submitted');
+});
+
+await test('O: a write that changes no row settles as FAILED, never as done', async () => {
+  // An RLS-refused UPDATE succeeds with zero rows rather than erroring, so the
+  // ROW COUNT has to be what decides. The same is true of a record that went
+  // away between the card being approved and it being pressed, which is the
+  // case staged here because it needs no second identity.
+  await as(UA, A);
+  const id = await proposeRecord('set_task_stage', 'launch_tasks', TASK_FOR_STAGE, 'complete');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  await asSuper();
+  await db.exec(`delete from public.launch_tasks where id = '${TASK_FOR_STAGE}'`);
+
+  await as(UA, A);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'complete']);
+  assert.equal(out.r.changed, false, 'nothing was changed, and the answer says so');
+
+  const settled = await one('select status, error, result from public.silo_action_requests where id = $1', [id]);
+  assert.equal(settled.status, 'failed', 'a write that moved nothing is not a success');
+  assert.ok(settled.error && /not .*chang|may not/i.test(settled.error), settled.error);
+  assert.equal(settled.result, null, 'and nothing is recorded as having been done');
+});
+
+// REVIEW CYCLE 1, P1. Both of these are about the same thing: the write
+// function is callable by `authenticated`, so an argument is an assertion and
+// never an instruction.
+await test('O: an approval for one change cannot be spent on another', async () => {
+  await as(UA, A);
+  const id = await proposeRecord('set_po_status', 'po_headers', PO3, 'Draft');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  const before = (await one('select status from public.po_headers where id = $1', [PO3])).status;
+
+  // "Sent to Factory" is a step this workspace DOES offer -- and it is not the
+  // one on the card. Approving one change must not authorise the other.
+  const denied = await fails('select public.silo_action_apply_record_write($1, $2)', [id, 'Sent to Factory']);
+  assert.ok(denied && /value_not_approved/.test(denied), denied);
+  assert.equal((await one('select status from public.po_headers where id = $1', [PO3])).status, before,
+    'and the record did not move');
+  assert.equal((await one('select status from public.silo_action_requests where id = $1', [id])).status, 'approved',
+    'the card is still waiting, not settled');
+});
+
+await test('O: a client cannot settle a card done without the record moving', async () => {
+  await as(UA, A);
+  // The exact case review cycle 2 named. The card is approved to set "Sent to
+  // Factory" and the record is UNTOUCHED at Draft. A settle function that let
+  // its CALLER choose the value would be handed 'Draft', would find Draft on
+  // the record, would match, and would mark the card done with the approved
+  // change never made. It takes nothing but the card's id, so there is no
+  // value to hand it: the value comes from the card and the record disagrees.
+  const id = await proposeRecord('set_po_status', 'po_headers', PO4, 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  assert.equal((await one('select status from public.po_headers where id = $1', [PO4])).status, 'Draft',
+    'the record is still where it started');
+
+  const claimed = await one('select public.silo_action_settle_record_write($1) as r', [id]);
+  assert.equal(claimed.r, false, 'a card whose record does not hold the APPROVED value is not done');
+  const settled = await one('select status, result from public.silo_action_requests where id = $1', [id]);
+  assert.equal(settled.status, 'failed');
+  assert.equal(settled.result, null, 'and nothing is recorded as having been done');
+
+  // The same call on a record that really was moved is not a claim at all, it
+  // is the truth, so it settles done.
+  await asSuper();
+  await db.exec(`update public.po_headers set status = 'Sent to Factory' where id = '${PO4}'`);
+  await as(UA, A);
+  const real = await proposeRecord('set_po_status', 'po_headers', PO4, 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [real]);
+  const honest = await one('select public.silo_action_settle_record_write($1) as r', [real]);
+  assert.equal(honest.r, true);
+});
+
+await test('O: a card carrying no approved value cannot be settled at all', async () => {
+  await as(UA, A);
+  const id = await proposeRecord('set_po_status', 'po_headers', PO5, 'Draft');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  await asSuper();
+  await db.exec(`update public.silo_action_requests set detail = detail - 'becomes' where id = '${id}'`);
+  await as(UA, A);
+  const denied = await fails('select public.silo_action_settle_record_write($1)', [id]);
+  assert.ok(denied && /no_approved_value/.test(denied), denied);
+  assert.equal((await one('select status from public.silo_action_requests where id = $1', [id])).status, 'approved');
+});
+
+await test('O: approving money is not one of the values a card may set', async () => {
+  await as(UA, A);
+  const offered = (await rows('select value from public.silo_action_record_write_options($1)', ['set_payment_request_state']))
+    .map(r => r.value);
+  // Blake, 2026-12-07: approving money stays on the page that owns it.
+  assert.deepEqual(offered, ['draft', 'submitted', 'on_hold']);
+  assert.ok(!offered.some(v => /approv|paid/i.test(v)));
+});
+
+await test('O: a tool card is judged on its CONNECTION, not on a SILO record', async () => {
+  // Blake, 2026-12-07: "Yeah cards for all tools and connectors." A card with
+  // nothing in SILO behind it is the whole point, so the approve path must not
+  // demand a target -- and must still judge something.
+  await as(UA, A);
+  const row = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Create an item', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"x"}'), $3)
+    returning id`, [A, saved.id, UA]);
+  const ok = await one('select public.silo_action_approve($1) as r', [row.id]);
+  assert.equal(ok.r.status, 'approved', 'the owner of the connection may approve it');
+
+  // Somebody else in the same workspace may not approve a card that would act
+  // through a mailbox or tracker that is not theirs.
+  const second = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Create another', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"y"}'), $3)
+    returning id`, [A, saved.id, UA]);
+  await as(UC, A);
+  const denied = await fails('select public.silo_action_approve($1)', [second.id]);
+  assert.ok(denied && /not_permitted/.test(denied),
+    'a connection belongs to a person, and approving through it is theirs');
+});
+
+await test('O: the same tool with the same arguments cannot be proposed twice', async () => {
+  await as(UA, A);
+  const insert = `insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Same again', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"same"}'), $3)`;
+  await db.query(insert, [A, saved.id, UA]);
+  const again = await fails(insert, [A, saved.id, UA]);
+  assert.ok(again && /one_open_per_tool|duplicate key/i.test(again),
+    'two open cards for one ask is two records at the far side');
+
+  // A different argument is a different ask, and is allowed.
+  await db.query(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, connection_id, detail, requested_by)
+    values ($1, 'call_connected_tool', 'Different', $2,
+            jsonb_build_object('tool', 'create_item', 'arguments', '{"item_name":"other"}'), $3)`,
+  [A, saved.id, UA]);
+});
+
+await test('O: the browser may not declare what a card can change', async () => {
+  await as(UA, A);
+  const denied = await fails(
+    `update public.silo_action_capabilities set record_write = '{"ask":"x","column":"status","options":[{"value":"anything"}]}'::jsonb
+      where capability = 'set_po_status'`);
+  assert.ok(denied && /permission denied/i.test(denied),
+    'what may change is written by migration only');
+});
+
+// The same two things the contract's check proves, for the NEW block: that it
+// answers ok on the applied schema, and that it SKIPS rather than aborts on a
+// database where this migration has merged but not yet applied.
+await test('O: the verify_v2_schema check for the new cards answers ok, and skips where absent', async () => {
+  const verify = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const marker = "'ask silo actions: cards for records and tools' as check_name,";
+  assert.ok(verify.includes(marker), 'the check is in verify_v2_schema.sql');
+  const from = verify.slice(verify.lastIndexOf('select\n  ' + marker));
+  const end = '\n  end as silo_action_record_writes;';
+  const sqlBlock = from.slice(0, from.indexOf(end) + end.length);
+  assert.ok(!/::regclass|::regprocedure/.test(sqlBlock),
+    'no plan-time regclass literal: it would abort the whole file on a database without these objects');
+
+  await asSuper();
+  const here = await one(sqlBlock);
+  assert.equal(here.silo_action_record_writes, 'ok',
+    `the applied schema should pass its own check, got: ${here.silo_action_record_writes}`);
+
+  const bare = new PGlite();
+  await bare.exec(`create schema if not exists public;
+    create or replace function public.active_company_id() returns uuid language sql stable as $$ select null::uuid $$;`);
+  const away = await bare.query(sqlBlock);
+  assert.equal(away.rows[0].silo_action_record_writes, 'skip — Ask SILO actions not present');
+  // Merged, not applied: the capability table exists without the column.
+  await bare.exec('create table public.silo_action_capabilities (capability text primary key)');
+  const owed = await bare.query(sqlBlock);
+  assert.match(owed.rows[0].silo_action_record_writes, /^MISSING — run 20261207060000/);
+  await bare.close();
+});
+
+// Blake's decision, 2026-12-07: approving money stays on the page that owns
+// it. verify_v2_schema.sql cannot check this -- reading a row would abort the
+// whole file on a database between a merge and its apply -- so it is checked
+// here, where the rows really exist.
+await test('O: no card can approve money', async () => {
+  await asSuper();
+  const { rows } = await db.query(
+    `select capability, record_write::text as declared
+       from public.silo_action_capabilities
+      where record_write is not null`);
+  for (const row of rows) {
+    assert.ok(!/approve/i.test(row.declared),
+      `${row.capability} offers an approval as a card: ${row.declared}`);
+  }
+});
+
+await test('O: the word a person uses reaches exactly one capability', async () => {
+  await as(UA, A);
+  // What chat does: the noun a person typed, matched against what the rows
+  // declare. One row or nothing -- two would make "mark PO 341 as sent"
+  // ambiguous and the route would silently fall through to the model.
+  for (const noun of ['po', 'purchase order', 'task', 'payment request', 'invoice']) {
+    const { rows } = await db.query(
+      `select capability from public.silo_action_capabilities
+        where active and record_write @> jsonb_build_object('names', jsonb_build_array($1::text))`,
+      [noun]);
+    assert.equal(rows.length, 1, `"${noun}" names exactly one capability, not ${rows.length}`);
+  }
+  // And a word nobody declared reaches nothing, rather than the first row.
+  const { rows: none } = await db.query(
+    `select capability from public.silo_action_capabilities
+      where active and record_write @> jsonb_build_object('names', jsonb_build_array('widget'::text))`);
+  assert.equal(none.length, 0, 'an undeclared word names nothing');
+});
+
+await test('O: no two capabilities claim the same word', async () => {
+  await as(UA, A);
+  const { rows } = await db.query(
+    `select n #>> '{}' as word, count(*) as rows
+       from public.silo_action_capabilities c,
+            lateral jsonb_array_elements(coalesce(c.record_write->'names', '[]'::jsonb)) n
+      where c.active
+      group by 1 having count(*) > 1`);
+  assert.equal(rows.length, 0,
+    `two capabilities claim the same word: ${rows.map(row => row.word).join(', ')}`);
 });
 
 await db.close();

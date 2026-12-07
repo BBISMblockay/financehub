@@ -409,12 +409,37 @@
             <input type="checkbox" data-mcp-tool="${esc(tool.name)}" ${tool.allowed ? 'checked' : ''} />
             <span class="bcn-mono">${esc(tool.name)}</span>
             <span class="mcp-dim">${esc(String(tool.description || '').slice(0, 90))}</span>
+            ${tool.says ? `<span class="mcp-dim mcp-tool-says" data-mcp-says="${esc(tool.name)}" data-mcp-read-only="${tool.says_read_only ? '1' : '0'}">${esc(tool.says)}, the app says</span>` : ''}
             <label class="mcp-write"><input type="checkbox" data-mcp-write="${esc(tool.name)}" ${tool.may_write ? 'checked' : ''} /> changes something</label>
           </label>`).join('')}
         <div class="mcp-tools-do">
+          ${offered.some((tool) => tool.says) ? `<button class="bcn-btn bcn-btn--sm" data-mcp-derive="${esc(id)}">Use what the app says</button>` : ''}
           <button class="bcn-btn bcn-btn--primary bcn-btn--sm" data-mcp-save="${esc(id)}">Save</button>
           <button class="bcn-btn bcn-btn--sm" data-mcp-close-tools="${esc(id)}">Close</button>
         </div>`;
+    }
+
+    // WHAT THE APP SAYS, moved onto the ticks -- on a press, never on its own.
+    // A workspace with 74 tools switched on chose them one at a time, and
+    // nothing SILO reads from a server is allowed to quietly rewrite that: this
+    // sets the "changes something" ticks from the server's own labels and
+    // leaves which tools are ON exactly as the person left them, so the only
+    // way to lose a choice is to press Save afterwards.
+    function deriveWrites(id) {
+      const scope = host.querySelector(`[data-mcp-row="${CSS.escape(id)}"] [data-mcp-tools-slot]`);
+      if (!scope) return;
+      let moved = 0;
+      for (const says of scope.querySelectorAll('[data-mcp-says]')) {
+        const name = says.dataset.mcpSays;
+        const box = scope.querySelector(`[data-mcp-write="${CSS.escape(name)}"]`);
+        if (!box) continue;
+        const write = says.dataset.mcpReadOnly !== '1';
+        if (box.checked !== write) moved += 1;
+        box.checked = write;
+      }
+      setStatus(moved
+        ? `${moved} changed to what the app says. Nothing is saved until you press Save.`
+        : 'Already matches what the app says.', 'pos', 4000);
     }
 
     async function saveTools(id) {
@@ -524,7 +549,7 @@
     }
 
     function onClick(event) {
-      const t = event.target.closest('[data-mcp-pick],[data-mcp-signin],[data-mcp-tools],[data-mcp-toggle],[data-mcp-remove],[data-mcp-save],[data-mcp-close-tools],[data-mcp-open],[data-mcp-paste],[data-mcp-close],[data-mcp-own-go],[data-mcp-paste-go]');
+      const t = event.target.closest('[data-mcp-pick],[data-mcp-signin],[data-mcp-tools],[data-mcp-toggle],[data-mcp-remove],[data-mcp-save],[data-mcp-derive],[data-mcp-close-tools],[data-mcp-open],[data-mcp-paste],[data-mcp-close],[data-mcp-own-go],[data-mcp-paste-go]');
       if (!t || !host.contains(t)) return;
       const d = t.dataset;
       if (d.mcpOpen !== undefined) { openDirectory(); return; }
@@ -561,6 +586,7 @@
       if (d.mcpCloseTools) { openTools(d.mcpCloseTools); return; }
       if (d.mcpToggle) { toggle(d.mcpToggle); return; }
       if (d.mcpRemove) { remove(d.mcpRemove); return; }
+      if (d.mcpDerive) { deriveWrites(d.mcpDerive); return; }
       if (d.mcpSave) { saveTools(d.mcpSave); return; }
     }
 

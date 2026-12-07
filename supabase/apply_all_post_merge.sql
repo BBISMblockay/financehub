@@ -20412,4 +20412,12 @@ $c$select (select count(*) from v_po_header_summary
 -- own protected-resource document names.
 \i migrations/20261207043000_monday_mcp_endpoint.sql
 
+-- 20261207060000: a card can change one of SILO's OWN records (which table,
+-- which column and which values are declared on the capability row, and the
+-- values a workspace may choose are its own data), and a card can call ANY
+-- tool a workspace switched on for writing, with no SILO record behind it.
+-- The write runs as the caller and reports the row count, so an RLS refusal
+-- settles as failed rather than reading as done.
+\i migrations/20261207060000_silo_action_record_writes.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

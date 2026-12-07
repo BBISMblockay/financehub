@@ -529,6 +529,61 @@ test('resolveWriteTool picks the tool whose schema fits the shape', () => {
   assert.equal(record.tool, 'create_issue', 'a mail tool cannot carry a task');
 });
 
+// Live, 2026-12-07: a workspace with a tracker on two connections and no
+// mailbox was asked to send a purchase order and answered "more than one
+// connected system could send this (Linear, monday.com). Say which one" --
+// neither can send anything. Fit narrows the choice, and where nothing fits
+// there is no choice to offer.
+test('a tool that cannot carry the shape is never offered as a choice', () => {
+  const trackerOnly = (label) => ({
+    id: `${label}-id`,
+    label,
+    tool_allowlist: ['create_issue'],
+    write_allowlist: ['create_issue'],
+    tools: [TOOLS[0]],
+  });
+  const out = resolveWriteTool([trackerOnly('Tracker A'), trackerOnly('Tracker B')], { shape: WRITE_SHAPES.send });
+  assert.equal(out.ok, false);
+  assert.ok(!out.ambiguous, 'two systems that cannot send are not a choice between them');
+  assert.ok(!out.choices, 'and no buttons are offered for a pick that does not exist');
+  assert.match(out.reason, /no connected mailbox/i, 'the reason a person can act on is the one said');
+});
+
+test('one candidate that cannot carry the shape gets its own precise reason', () => {
+  const out = resolveWriteTool([{
+    id: CONNECTION,
+    label: 'Tracker',
+    tool_allowlist: ['create_issue'],
+    write_allowlist: ['create_issue'],
+    tools: [TOOLS[0]],
+  }], { shape: WRITE_SHAPES.send });
+  assert.equal(out.ok, false);
+  assert.ok(out.reason.startsWith('Tracker cannot carry that:'), out.reason);
+});
+
+test('a real choice travels with the labels, so the page can offer buttons', () => {
+  const mailbox = (label) => ({
+    id: `${label}-id`,
+    label,
+    tool_allowlist: ['send_email'],
+    write_allowlist: ['send_email'],
+    tools: [{
+      name: 'send_email',
+      input_schema: {
+        type: 'object',
+        properties: {
+          to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' },
+          attachments: { type: 'array', items: { type: 'object', properties: { filename: { type: 'string' }, content: { type: 'string' } } } },
+        },
+      },
+    }],
+  });
+  const out = resolveWriteTool([mailbox('Mail A'), mailbox('Mail B')], { shape: WRITE_SHAPES.send });
+  assert.equal(out.ok, false);
+  assert.equal(out.ambiguous, true);
+  assert.deepEqual(out.choices, ['Mail A', 'Mail B']);
+});
+
 test('pickRecordProof requires the marker where there is one', () => {
   assert.equal(pickRecordProof({ text: `done ${MARKER} https://t/1` }, { marker: MARKER }).ok, true);
   assert.equal(pickRecordProof({ text: 'done https://t/1' }, { marker: MARKER }).ok, false);

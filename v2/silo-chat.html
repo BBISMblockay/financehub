@@ -424,6 +424,7 @@
     .mcp-tool { display:flex; align-items:center; gap:10px; padding:6px 0; font-size:13px;
                 border-bottom:1px solid var(--bcn-border); cursor:pointer; }
     .mcp-tool:last-of-type { border-bottom:0; }
+    .mcp-tool-says { white-space:nowrap; font-size:12px; }
     .mcp-write { margin-left:auto; display:flex; align-items:center; gap:6px; font-size:12px;
                  color:var(--bcn-ink-3); white-space:nowrap; cursor:pointer; }
     .mcp-tools-do { display:flex; gap:8px; margin-top:12px; }
@@ -1044,7 +1045,7 @@
       }
       for (const id of ids) {
         const row = byId.get(id);
-        const verbs = ACTION_VERBS[row?.capability] || ACTION_VERBS.send_po_email;
+        const verbs = verbsFor(row?.capability, row?.detail?.kind);
         const expired = row && row.status === 'proposed' && row.expires_at && new Date(row.expires_at) <= new Date();
         if (!row) {
           settleCard(id, { kind: 'failed', title: 'No longer available.' });
@@ -1351,10 +1352,48 @@
       if (card) await submitAskCard(card, askSend.dataset.askSend === 'save');
       return;
     }
+    const pickValue = ev.target.closest('[data-pick-value]');
+    if (pickValue) {
+      const card = pickValue.closest('[data-pick-card]');
+      if (card) {
+        const value = pickValue.dataset.pickValue;
+        const key = card.dataset.pickKey;
+        card.remove();
+        try {
+          await startWaitingAction({
+            capability: card.dataset.capability,
+            target: card.dataset.target,
+            inputs: { [key]: value },
+          });
+        } catch (error) {
+          renderMessage({ role: 'assistant', content: String(error?.message || error) });
+        }
+      }
+      return;
+    }
+    const pick = ev.target.closest('[data-pick-connection]');
+    if (pick) {
+      const card = pick.closest('[data-pick-card]');
+      if (card) {
+        const label = pick.dataset.pickConnection;
+        card.remove();
+        try {
+          await startWaitingAction({
+            capability: card.dataset.capability,
+            target: card.dataset.target,
+            inputs: { connection: label },
+          });
+        } catch (error) {
+          renderMessage({ role: 'assistant', content: String(error?.message || error) });
+        }
+      }
+      return;
+    }
     const askDismiss = ev.target.closest('[data-ask-dismiss]');
     if (askDismiss) {
       // Nothing was written, so there is nothing to record: the card goes.
       askDismiss.closest('[data-ask-card]')?.remove();
+      askDismiss.closest('[data-pick-card]')?.remove();
       return;
     }
     const dismiss = ev.target.closest('[data-dismiss-action]');
@@ -1454,6 +1493,20 @@
     file_invoice_as_payment_request: { press: 'File it', done: 'Filed.', noun: 'payment request', verb: 'file', pending: 'Nothing has been filed yet.' },
   };
 
+  // The two card KINDS that are not one capability apiece. A card that changes
+  // one of SILO's own records, and a card for any tool a workspace switched
+  // on, are declared as rows -- there is no fixed list of them -- so their
+  // wording comes from what the card IS rather than from a name this page
+  // would have to be edited to learn.
+  const KIND_VERBS = {
+    record_write: { press: 'Change it', done: 'Changed.', noun: 'change', verb: 'change', pending: 'Nothing has changed yet.' },
+    tool_call: { press: 'Do it', done: 'Done.', noun: 'call', verb: 'run', pending: 'Nothing has happened yet.' },
+  };
+
+  function verbsFor(capability, kind) {
+    return ACTION_VERBS[capability] || KIND_VERBS[kind] || ACTION_VERBS.send_po_email;
+  }
+
   // WHAT SILO OFFERS TO CHANGE ON ITS OWN RECORD once an outside write
   // succeeded, read from the capability rows rather than written here: the
   // question, the column and the options are data (20261206004500), so a new
@@ -1481,16 +1534,24 @@
     const cc = Array.isArray(action.cc) ? action.cc.filter(Boolean) : [];
     const facts = action.capability === 'send_po_email'
       ? `Sent through ${esc(action.via || 'the connected mailbox')}, the mailbox this workspace connected, to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO`
-      : esc(action.facts || '');
+      // A change to one of SILO's own records says what it is now and what it
+      // becomes, because that is what tells a person the card is right.
+      : action.kind === 'record_write'
+        ? `${esc(action.what || 'That record')}${action.was ? ` · now ${esc(action.was)}` : ''} · becomes ${esc(action.value_label || action.value || '')} · changes nothing outside SILO`
+      // A tool call shows EVERY argument it would send. Nothing is hidden
+      // behind a summary: this is the whole of what leaves SILO.
+      : action.kind === 'tool_call'
+        ? `${esc(action.what || 'That tool')} on ${esc(action.via || '')}${Object.entries(action.arguments || {}).map(([key, value]) => ` · ${esc(key)}: ${esc(String(value).slice(0, 120))}`).join('')}`
+        : esc(action.facts || '');
     // What the button says is what the action does. An issue in a connected
     // tracker is CREATED: calling it "File it" or "Sent" describes a different
     // action in a different system, and a person pressing it would be told
     // something untrue about their own data.
-    const button = ACTION_VERBS[action.capability]?.press || 'File it';
+    const button = verbsFor(action.capability, action.kind).press;
     const secondary = action.capability === 'send_po_email'
       ? '<a class="ac-save-btn" href="factories.html">Edit in SILO</a>'
       : '';
-    return `<div class="ac-action" data-action-card="${esc(action.id)}" data-capability="${esc(action.capability || '')}">
+    return `<div class="ac-action" data-action-card="${esc(action.id)}" data-capability="${esc(action.capability || '')}" data-kind="${esc(action.kind || '')}">
       <div class="ac-action-title">${esc(action.title || 'Waiting on you')}</div>
       <div class="ac-action-facts">${facts}</div>
       ${action.note ? `<div class="ac-action-note">${esc(action.note)}</div>` : ''}
@@ -1572,7 +1633,7 @@
     const notSaved = (out.not_saved || []).filter(Boolean);
     // Per capability: a task about to be created in a tracker is not a
     // purchase order, and has not "been sent".
-    const draftVerbs = ACTION_VERBS[action.capability || capability] || ACTION_VERBS.send_po_email;
+    const draftVerbs = verbsFor(action.capability || capability, action.kind);
     renderMessage({
       role: 'assistant',
       // Markdown, sanitised by renderBubbleContent -- so no escaping here, and
@@ -1589,10 +1650,19 @@
   // registry, and so does the record it would be kept on -- so this card is
   // the same shape whatever the action and whatever the missing field.
   function renderNeedsInput(ask) {
+    // ONE answer, from a list SILO already has: that is a press, not typing.
+    // A workspace's own purchase-order steps arrive this way, and asking a
+    // person to type "Sent to Factory" exactly is how the answer gets spelt
+    // wrong and refused.
+    const only = ask.inputs.length === 1 ? ask.inputs[0] : null;
+    if (only && Array.isArray(only.choices) && only.choices.length) {
+      renderChooseValue(ask, only);
+      return;
+    }
     const id = `ask-${crypto.randomUUID()}`;
     // Per capability, like the card itself: a tracker issue is not "sent", and
     // a question about it must not say so either.
-    const verbs = ACTION_VERBS[ask.capability] || ACTION_VERBS.send_po_email;
+    const verbs = verbsFor(ask.capability, ask.kind);
     const fields = ask.inputs.map((input) => `<div class="ac-ask-field">
       <label for="${id}-${esc(input.key)}">${esc(input.question)}</label>
       <input id="${id}-${esc(input.key)}" type="${input.kind === 'email' ? 'email' : 'text'}" data-ask-input="${esc(input.key)}" autocomplete="off">
@@ -1615,6 +1685,49 @@
       <div class="ac-action-acts">
         <button type="button" class="ac-save-btn" data-ask-send="once">Just this once</button>
         <button type="button" class="ac-save-btn" data-ask-send="save">${esc(saveLabel)}</button>
+        <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
+      </div>`;
+    el('log').appendChild(wrap);
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+
+  // One question whose answers SILO already knows: a button each, labelled
+  // with the workspace's own words for them. Same shape as the connection
+  // pick below and for the same reason -- the choice is made rather than
+  // retyped -- and each press re-runs the SAME draft with that answer.
+  function renderChooseValue(ask, input) {
+    const id = `pick-${crypto.randomUUID()}`;
+    renderMessage({ role: 'assistant', content: `Nothing has changed yet. ${input.question}` });
+    const wrap = document.createElement('div');
+    wrap.className = 'ac-action';
+    wrap.dataset.pickCard = id;
+    wrap.dataset.capability = ask.capability;
+    wrap.dataset.target = ask.target;
+    wrap.dataset.pickKey = input.key;
+    wrap.innerHTML = `<div class="ac-action-title">${esc(ask.what || 'Which one?')}</div>
+      <div class="ac-action-acts">
+        ${input.choices.map((choice) => `<button type="button" class="ac-save-btn" data-pick-value="${esc(choice.value)}">${esc(choice.label || choice.value)}</button>`).join('')}
+        <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
+      </div>`;
+    el('log').appendChild(wrap);
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+
+  // More than one connected system could carry out the same ask. The runner
+  // has already decided which ones fit, so this is a pick and not a question:
+  // buttons, named with the connection's own label, each of which re-runs the
+  // SAME draft with that system chosen. Asking a person to retype a name SILO
+  // already knows is how the choice gets abandoned rather than made.
+  function renderChooseConnection(ask) {
+    const id = `pick-${crypto.randomUUID()}`;
+    const wrap = document.createElement('div');
+    wrap.className = 'ac-action';
+    wrap.dataset.pickCard = id;
+    wrap.dataset.capability = ask.capability;
+    wrap.dataset.target = ask.target;
+    wrap.innerHTML = `<div class="ac-action-title">Which one should SILO use?</div>
+      <div class="ac-action-acts">
+        ${ask.choices.map((label) => `<button type="button" class="ac-save-btn" data-pick-connection="${esc(label)}">${esc(label)}</button>`).join('')}
         <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
       </div>`;
     el('log').appendChild(wrap);
@@ -1693,7 +1806,7 @@
         body: JSON.stringify({ action_id: id }),
       });
       const out = await res.json().catch(() => ({}));
-      const verbs = ACTION_VERBS[card?.dataset.capability] || ACTION_VERBS.send_po_email;
+      const verbs = verbsFor(card?.dataset.capability, card?.dataset.kind);
       if (res.ok && out?.ok) {
         // A create SILO could not record is NOT fully recorded, and saying so
         // is the difference between a person keeping the link and losing it.
@@ -2371,6 +2484,9 @@
       // answer back, and the send is built from it.
       if (data.needs_input && Array.isArray(data.needs_input.inputs) && data.needs_input.inputs.length) {
         renderNeedsInput(data.needs_input);
+      }
+      if (data.choose_connection && Array.isArray(data.choose_connection.choices) && data.choose_connection.choices.length > 1) {
+        renderChooseConnection(data.choose_connection);
       }
       if (data.ai_credit && data.ai_credit.status !== 'not_metered') refreshCreditPill();
       // The edge function only sends this when the audit INSERT was rejected.
