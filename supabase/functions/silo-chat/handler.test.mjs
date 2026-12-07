@@ -28,7 +28,7 @@
  * Run: node supabase/functions/silo-chat/handler.test.mjs
  */
 import { buildWarmPrefix } from '../silo-chat-prompt-warm/handler.mjs';
-import { cachedPrefixBlocks, promptPrefixSha256 } from './prompt-cache-lib.mjs';
+import { cachedPrefixBlocks, prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { normalizeReports } from './silo-reports-lib.mjs';
 import { CATALOG_FIXTURE, COMBINED_SPEND_SQL, COMBINED_SPEND_ROWS, PER_PLATFORM_SQL, PER_PLATFORM_ROWS } from './evidence-fixtures.mjs';
 import {
@@ -189,6 +189,7 @@ function makeClient({
   insertErrorOnce = null,
 } = {}) {
   const state = {
+    builders: [],
     inserts: [],
     updates: [],
     rpcCalls: [],
@@ -250,12 +251,13 @@ function makeClient({
       _eq: [],
       _is: [],
       _in: [],
+      _order: [],
       select() { return b; },
       eq(col, val) { b._eq.push([col, val]); return b; },
       is(col, val) { b._is.push([col, val]); return b; },
       in(col, vals) { b._in.push([col, Array.isArray(vals) ? [...vals] : vals]); return b; },
       ilike() { return b; },
-      order() { return b; },
+      order(col, opts) { b._order.push([col, opts?.ascending !== false]); return b; },
       limit() { return b; },
       maybeSingle() { return b; },
       single() { return b; },
@@ -273,6 +275,7 @@ function makeClient({
       },
       then(onOk, onErr) { return Promise.resolve(resolve(b)).then(onOk, onErr); },
     };
+    state.builders.push(b);
     return b;
   };
 
@@ -3150,6 +3153,29 @@ await test('every round of one question sends the same cached prefix', async () 
 
 // The request block is 5-minute cached and carries the date, so it must NOT be
 // in the fingerprint -- if it were, no keep-alive could ever match.
+await test('the notes read is sorted totally, not just by time', async () => {
+  // created_at alone is not an order over these rows (Baseballism: 30 notes,
+  // 23 distinct timestamps), so the tied ones arrive in whatever order the plan
+  // gives. That made this request's own cached block non-reproducible and, on
+  // production 2026-12-07, made every keep-alive a mismatch.
+  installScriptedModel([say('ok')]);
+  const { client } = await ask(BASIC);
+  const read = client.__state.builders.find((b) => b._table === 'silo_chat_notes_v');
+  assert(read, 'the notes read did not happen');
+  eq(read._order, [['created_at', true], ['id', true]], 'the notes order is not total');
+});
+
+await test('the audit row carries a hash per piece of the cached prefix', async () => {
+  const model = installScriptedModel([say('ok')]);
+  const { client } = await ask(BASIC);
+  const parts = auditRow(client).diagnostics.context.prompt_prefix_parts;
+  assert(parts, 'no per-piece hashes were recorded');
+  eq(Object.keys(parts).sort(), ['block_0', 'block_1', 'tools'], 'the pieces hashed');
+  const body = model.sent[0];
+  eq(parts, await prefixBlockHashes({ tools: body.tools, blocks: body.system }),
+    'the hashes are not of what was sent');
+});
+
 await test('the fingerprint covers the hour-long blocks only', async () => {
   const q = await questionPrefix({});
   eq(cachedPrefixBlocks(q.body.system).length, 2, 'hour-long blocks in the request');

@@ -54,11 +54,30 @@ export function prefixPayload({ tools, blocks }) {
     ...cachedPrefixBlocks(blocks).map((b) => b.text)].join('\u0000');
 }
 
+/** The fingerprint of each PIECE of the prefix: the tool list, then each
+ *  hour-long block in order. One hash says the two paths disagree; these say
+ *  WHERE. Measured need, 2026-12-07: the keep-alive's first production window
+ *  reported a mismatch and the single hash could not say whether the tools,
+ *  the core or the workspace block had moved, which left the only diagnosis
+ *  available a guess. */
+export async function prefixBlockHashes({ tools, blocks }) {
+  const parts = [JSON.stringify(Array.isArray(tools) ? tools : []),
+    ...cachedPrefixBlocks(blocks).map((b) => b.text)];
+  const labels = ['tools', ...cachedPrefixBlocks(blocks).map((_, i) => `block_${i}`)];
+  const out = {};
+  for (const [i, part] of parts.entries()) out[labels[i]] = await sha256Hex(part);
+  return out;
+}
+
+/** SHA-256 of a string, hex. */
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** SHA-256 of that payload, hex. Both the answer path (Deno) and the
  *  keep-alive (Deno, and node under test) have Web Crypto, so one
  *  implementation serves all three. */
 export async function promptPrefixSha256({ tools, blocks }) {
-  const bytes = new TextEncoder().encode(prefixPayload({ tools, blocks }));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(prefixPayload({ tools, blocks }));
 }

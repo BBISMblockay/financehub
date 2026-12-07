@@ -32,7 +32,9 @@ import {
 } from '../silo-chat/schema-map-lib.mjs';
 import { buildReportsSection, normalizeReports } from '../silo-chat/silo-reports-lib.mjs';
 import { TOOLS } from '../silo-chat/tools-lib.mjs';
-import { promptPrefixSha256, WARM_PLACEHOLDER, warmSystemBlocks } from '../silo-chat/prompt-cache-lib.mjs';
+import {
+  prefixBlockHashes, promptPrefixSha256, WARM_PLACEHOLDER, warmSystemBlocks,
+} from '../silo-chat/prompt-cache-lib.mjs';
 
 /** Most workspaces warmed in one tick. The window admits about one workspace
  *  per hour per workspace, so this is a cost ceiling against a surprise (a
@@ -87,7 +89,11 @@ async function readPromptInputs(db, companyId) {
     db.from('silo_chat_notes_v')
       .select('note, category, created_by_name, effective_until, is_expired')
       .eq('company_entity_id', companyId)
+      // The id breaks ties, exactly as the answer path does: created_at alone
+      // is not a total order over these rows, and the cached block has to be
+      // byte-identical to be cached at all.
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
       .limit(200),
     db.from('silo_chat_schema_catalog')
       .select('relname, relkind, columns, description, keywords')
@@ -199,7 +205,14 @@ export function createPromptWarmHandler({
         // The whole point of the fingerprint: this costs nothing, and it is the
         // only way a prefix that has drifted out of agreement with the answer
         // path becomes visible instead of just expensive.
-        await record('prefix_mismatch', { prefix_sha256: sha, detail: { known_count: known.length } });
+        // Per-piece hashes, so the row says WHICH of tools / core / workspace
+        // moved. The first production mismatch (2026-12-07) had only the one
+        // hash and could not say.
+        const parts = await prefixBlockHashes(prefix).catch(() => null);
+        await record('prefix_mismatch', {
+          prefix_sha256: sha,
+          detail: { known_count: known.length, parts },
+        });
         return;
       }
 

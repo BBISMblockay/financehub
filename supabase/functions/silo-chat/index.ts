@@ -167,7 +167,7 @@ import {
   renderQueryResult,
 } from './evidence-scope.mjs';
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
-import { promptPrefixSha256 } from './prompt-cache-lib.mjs';
+import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { rewriteSlowShapes, timeoutHint } from './query-shape-lib.mjs';
 import { withKeepAlive } from './keepalive-lib.mjs';
 import { addUsage, createCreditMeter, estimateInputTokens, usageFromResponse } from './ai-credit-lib.mjs';
@@ -1334,7 +1334,15 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const { data: notes } = await callerClient
       .from('silo_chat_notes_v')
       .select('note, category, created_by_name, effective_until, is_expired')
+      // created_at ALONE is not an order: Baseballism's 30 notes share 23
+      // distinct timestamps, so the tied ones came back in whatever order the
+      // plan gave -- which differs between this read and the keep-alive's, and
+      // is not even guaranteed to repeat between two questions. The cached
+      // block has to be byte-identical to be cached at all, so the sort has to
+      // be total (found on production 2026-12-07, the keep-alive's first
+      // window reported a mismatch).
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
       .limit(200);
     // Same once-per-request rule as notes: the schema slice must be
     // byte-identical across every tool-round of this request for the
@@ -1612,6 +1620,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // caller supplied, so it cannot be steered from the browser.
     const promptPrefixSha = await promptPrefixSha256({ tools, blocks: systemPrompt })
       .catch(() => null);
+    // And a hash per piece, so a keep-alive mismatch names the tools, the core
+    // or the workspace block instead of leaving it to be guessed.
+    const promptPrefixParts = await prefixBlockHashes({ tools, blocks: systemPrompt })
+      .catch(() => null);
 
     queriesRun = [];
     let sawTimeout = false;
@@ -1710,6 +1722,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // The cached prefix this question used, for silo-chat-prompt-warm to
       // match before it keeps that entry alive. See prompt-cache-lib.mjs.
       prompt_prefix_sha256: promptPrefixSha,
+      prompt_prefix_parts: promptPrefixParts,
       schema_index_mode: indexInclude ? 'workspace' : 'complete',
       schema_index_relations: indexInclude ? indexInclude.size : (catalogRows ?? []).length,
       relations_found_mid_request: relationsFound,
