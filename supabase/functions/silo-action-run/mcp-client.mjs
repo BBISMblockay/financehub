@@ -13,9 +13,20 @@
 //
 // Two shapes of response are accepted, because both are legal and servers
 // differ: a plain JSON body, and an SSE stream whose `data:` lines carry the
-// JSON-RPC messages.
+// JSON-RPC messages. And two shapes of CONFIRMATION, for the same reason: a
+// server that pushes its question down the open call, and a stateless one that
+// answers the call with the question and takes the answer on a replay. See
+// requestMeta and callTool.
 
-const PROTOCOL_VERSION = '2025-06-18';
+// THE REVISION SILO ASKS FOR, and the one before it.
+//
+// 2026-07-28 is the revision that carries the confirmation shape below, and a
+// server that does not know it answers `initialize` with one it does know --
+// which is the negotiation the spec describes, and what `negotiate` does. The
+// fallback is tried only when a server ERRORS on the newer one rather than
+// answering with its own.
+const PROTOCOL_VERSION = '2026-07-28';
+const FALLBACK_PROTOCOL_VERSION = '2025-06-18';
 const JSON_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 
 // What SILO tells a server it can do. `elicitation` is the server's way of
@@ -35,6 +46,28 @@ const JSON_HEADERS = { 'content-type': 'application/json', accept: 'application/
 // is DECLINED rather than filled in on their behalf.
 export const CLIENT_CAPABILITIES = { elicitation: { form: {} } };
 const CLIENT_INFO = { name: 'SILO', version: '1' };
+
+// WHY THE SAME THING IS SAID TWICE, on the handshake and on every request.
+//
+// #1573, #1575 and #1580 declared the capability above in `initialize` and the
+// real server still refused every send with the very error quoted above. The
+// reason, from Google's own guide (developers.google.com/workspace/guides/
+// mcp-elicitation, read 2026-12-07): those servers are STATELESS. They hold no
+// session, so a handshake tells them nothing, and they require the client's
+// capabilities on EVERY `tools/list` and `tools/call`, inside `params._meta`,
+// under these three reverse-DNS keys.
+//
+// It is additive for everyone else: `_meta` is the spec's own place for
+// out-of-band fields and a server that does not read it ignores it. So it goes
+// on every call rather than on calls to one vendor, and nothing here knows a
+// vendor's name.
+function requestMeta(protocolVersion) {
+  return {
+    'io.modelcontextprotocol/protocolVersion': protocolVersion || PROTOCOL_VERSION,
+    'io.modelcontextprotocol/clientInfo': CLIENT_INFO,
+    'io.modelcontextprotocol/clientCapabilities': CLIENT_CAPABILITIES,
+  };
+}
 
 export class McpError extends Error {
   constructor(message, { kind = 'error', status = null, data = null, phase = 'connect' } = {}) {
@@ -205,6 +238,125 @@ export function answerElicitation({ params, approved }) {
     };
   }
   return { result: { action: 'accept', content }, declined: false, reason: null };
+}
+
+// A CHOICE THAT IS NOT A NEW DECISION.
+//
+// The stateless shape asks its question as an enum rather than a tick: one
+// property whose options are, in the wild, "allow once", "always allow for
+// these recipients", "always allow this tool" and "don't allow". Only the
+// FIRST of those is the press the person already made on the card. The
+// "always" ones are a standing permission at the server, for calls nobody has
+// seen yet, and SILO must never grant one on a person's behalf -- that is the
+// same rule as the one-yes rule above, applied to a list instead of a boolean.
+const DENY_OPTION = /(deny|decline|refus|reject|cancel|never|block|don'?t\s*allow|not\s*now)/i;
+const ALWAYS_OPTION = /(always|every|all\b|future|remember|session|don'?t\s*ask)/i;
+const ALLOW_OPTION = /(allow|approve|confirm|proceed|accept|continue|yes|ok\b)/i;
+const ONCE_OPTION = /(once|single|this\s*time|just\s*this)/i;
+
+/** The options of an enum property, each as the value and the words a person
+ *  would read beside it. Both `enum` + `enumNames` and `oneOf` are in use. */
+function optionsOf(field) {
+  if (!field || typeof field !== 'object') return [];
+  if (Array.isArray(field.enum)) {
+    const names = Array.isArray(field.enumNames) ? field.enumNames : [];
+    return field.enum
+      .map((value, index) => ({ value, label: typeof names[index] === 'string' ? names[index] : '' }))
+      .filter(option => typeof option.value === 'string' && option.value);
+  }
+  if (Array.isArray(field.oneOf)) {
+    return field.oneOf
+      .map(option => ({
+        value: option && typeof option.const === 'string' ? option.const : '',
+        label: option && typeof option.title === 'string' ? option.title : '',
+      }))
+      .filter(option => option.value);
+  }
+  return [];
+}
+
+/**
+ * Which option means "yes, this once", or nothing.
+ *
+ * Deny and "always" options are dropped first -- `DENY_ONCE` says once and is
+ * still a no, so the order matters. What is left must be unambiguous: one
+ * option, or exactly one that says once. Two equal allows are a decision SILO
+ * cannot make, so it answers none and the caller declines.
+ */
+export function pickAllowOnce(field) {
+  const options = optionsOf(field);
+  const words = (option) => `${option.value} ${option.label}`;
+  const candidates = options.filter((option) => {
+    const text = words(option);
+    return ALLOW_OPTION.test(text) && !DENY_OPTION.test(text) && !ALWAYS_OPTION.test(text);
+  });
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0].value;
+  const once = candidates.filter(option => ONCE_OPTION.test(words(option)));
+  return once.length === 1 ? once[0].value : null;
+}
+
+/**
+ * The answers to a stateless server's `inputRequests`, as the replay carries
+ * them: `{ [key]: { action: 'accept', content } }`.
+ *
+ * Every request must be answerable or the whole call declines, because a
+ * half-answered form is a call the person did not approve. A form whose
+ * decision field is an enum is answered by `pickAllowOnce`; any other shape
+ * falls to `answerElicitation`, so the one-yes rule and the "declines what the
+ * approval did not cover" rule hold for both shapes.
+ */
+export function answerInputRequests({ inputRequests, approved }) {
+  const requests = inputRequests && typeof inputRequests === 'object' ? inputRequests : {};
+  const keys = Object.keys(requests);
+  if (!keys.length) {
+    return { inputResponses: null, declined: true, reason: 'the server asked for something without saying what, so SILO declined rather than answer for you' };
+  }
+  const inputResponses = {};
+  for (const key of keys) {
+    const request = requests[key] || {};
+    if (request.method && request.method !== 'elicitation/create') {
+      return {
+        inputResponses: null,
+        declined: true,
+        reason: `the server asked SILO for ${String(request.method).slice(0, 60)}, which SILO cannot answer, so nothing was sent`,
+      };
+    }
+    const params = request.params || {};
+    const schema = params.requestedSchema;
+    const properties = schema && typeof schema.properties === 'object' ? schema.properties : {};
+    const names = Object.keys(properties);
+    const decisionName = names.find(name => optionsOf(properties[name]).length) || null;
+
+    if (decisionName && names.length === 1) {
+      const chosen = pickAllowOnce(properties[decisionName]);
+      if (!chosen) {
+        const offered = optionsOf(properties[decisionName]).map(option => option.value).join(', ');
+        return {
+          inputResponses: null,
+          declined: true,
+          reason: `the server offered no plain one-time yes (${offered || 'no options given'}), so SILO declined rather than choose a standing permission for you`,
+        };
+      }
+      inputResponses[key] = { action: 'accept', content: { [decisionName]: chosen } };
+      continue;
+    }
+    if (decisionName) {
+      // A choice beside other fields: the other fields may be answerable from
+      // the approval, but the choice is the one thing that must not be guessed
+      // at alongside them, so this stays a decline until a real server shows
+      // the shape.
+      return {
+        inputResponses: null,
+        declined: true,
+        reason: `the server asked for a choice (${decisionName}) together with other fields, so SILO declined rather than answer for you`,
+      };
+    }
+    const answer = answerElicitation({ params, approved });
+    if (answer.declined) return { inputResponses: null, declined: true, reason: answer.reason };
+    inputResponses[key] = answer.result;
+  }
+  return { inputResponses, declined: false, reason: null };
 }
 
 // The text a tool result carries, for evidence and for the model. Structured
@@ -668,7 +820,7 @@ function idInText(body) {
   return null;
 }
 
-async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect', onServerRequest = null }) {
+async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect', onServerRequest = null, protocolVersion = PROTOCOL_VERSION }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response;
@@ -677,7 +829,7 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
       method: 'POST',
       headers: {
         ...JSON_HEADERS,
-        'mcp-protocol-version': PROTOCOL_VERSION,
+        'mcp-protocol-version': protocolVersion || PROTOCOL_VERSION,
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
       },
@@ -827,6 +979,49 @@ export async function readStreamFor({ response, id, onServerRequest, signal = nu
 // Calls one tool, once. No retries in here on purpose: a retry is a decision
 // about whether a send may have landed, and that belongs to the caller with
 // the idempotency key, not to the transport.
+/**
+ * The handshake, and the revision both ends then speak.
+ *
+ * A server that does not know the revision SILO asks for is meant to ANSWER
+ * with one it knows, which is why the result's version is preferred over ours.
+ * Only an outright error is retried on the older revision: that is a server
+ * that rejects rather than negotiates, and it was the behaviour every vendor
+ * here had before this file asked for a newer one.
+ */
+async function negotiate({ fetchImpl, url, token, timeoutMs, requestId }) {
+  const handshake = (version) => rpc({
+    fetchImpl, url, token, timeoutMs, protocolVersion: version,
+    body: {
+      jsonrpc: '2.0', id: `${requestId}-init`, method: 'initialize',
+      params: { protocolVersion: version, capabilities: CLIENT_CAPABILITIES, clientInfo: CLIENT_INFO },
+    },
+  });
+
+  let asked = PROTOCOL_VERSION;
+  let init = await handshake(asked);
+  if (init.message?.error) {
+    asked = FALLBACK_PROTOCOL_VERSION;
+    init = await handshake(asked);
+  }
+  if (init.message?.error) {
+    throw new McpError(`the server refused the connection: ${init.message.error.message || 'no reason given'}`,
+      { kind: 'refused', data: init.message.error });
+  }
+  const answered = init.message?.result?.protocolVersion;
+  const protocolVersion = typeof answered === 'string' && answered ? answered : asked;
+
+  // Best effort: a server that does not want the notification simply ignores
+  // it, and a failure here must not look like a failed send.
+  try {
+    await rpc({
+      fetchImpl, url, token, timeoutMs: Math.min(timeoutMs, 5000), sessionId: init.sessionId, protocolVersion,
+      body: { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+    });
+  } catch { /* ignored on purpose -- see above */ }
+
+  return { sessionId: init.sessionId, protocolVersion };
+}
+
 export async function callTool({
   fetchImpl,
   url,
@@ -836,42 +1031,22 @@ export async function callTool({
   timeoutMs = 20000,
   requestId = 'silo',
 }) {
-  const init = await rpc({
-    fetchImpl, url, token, timeoutMs,
-    body: {
-      jsonrpc: '2.0', id: `${requestId}-init`, method: 'initialize',
-      params: {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: CLIENT_CAPABILITIES,
-        clientInfo: CLIENT_INFO,
-      },
-    },
-  });
-  if (init.message?.error) {
-    throw new McpError(`the server refused the connection: ${init.message.error.message || 'no reason given'}`,
-      { kind: 'refused', data: init.message.error });
-  }
-
-  // Best effort: a server that does not want the notification simply ignores
-  // it, and a failure here must not look like a failed send.
-  try {
-    await rpc({
-      fetchImpl, url, token, timeoutMs: Math.min(timeoutMs, 5000), sessionId: init.sessionId,
-      body: { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
-    });
-  } catch { /* ignored on purpose -- see above */ }
+  const { sessionId, protocolVersion } = await negotiate({ fetchImpl, url, token, timeoutMs, requestId });
 
   // Why the server may stop and ask, and what SILO is allowed to answer, is
-  // in answerElicitation above. Recorded here so a decline can be reported as
-  // a refusal with its reason rather than as an empty answer.
+  // in answerElicitation and answerInputRequests above. Recorded here so a
+  // decline can be reported as a refusal with its reason rather than as an
+  // empty answer.
   let declinedBecause = null;
 
+  // SHAPE ONE: the server pushes `elicitation/create` as its own request while
+  // the tool call is still open, and SILO answers it on the same session.
   const onServerRequest = async (request) => {
     if (request.method !== 'elicitation/create') {
       // Something SILO does not implement. Say so in the server's own terms
       // rather than leaving it waiting for an answer that never comes.
       await rpc({
-        fetchImpl, url, token, timeoutMs: Math.min(timeoutMs, 10000), sessionId: init.sessionId, phase: 'call',
+        fetchImpl, url, token, timeoutMs: Math.min(timeoutMs, 10000), sessionId, protocolVersion, phase: 'call',
         body: {
           jsonrpc: '2.0', id: request.id,
           error: { code: -32601, message: `SILO does not support ${String(request.method).slice(0, 60)}` },
@@ -882,21 +1057,58 @@ export async function callTool({
     const answer = answerElicitation({ params: request.params, approved: args });
     if (answer.declined) declinedBecause = answer.reason;
     const reply = await rpc({
-      fetchImpl, url, token, timeoutMs, sessionId: init.sessionId, phase: 'call',
+      fetchImpl, url, token, timeoutMs, sessionId, protocolVersion, phase: 'call',
       body: { jsonrpc: '2.0', id: request.id, result: answer.result },
     }).catch(() => null);
     // A server that finishes the call on this reply answers it here.
     return reply?.message || null;
   };
 
-  const call = await rpc({
-    fetchImpl, url, token, timeoutMs, sessionId: init.sessionId, phase: 'call',
+  const send = (id, extra) => rpc({
+    fetchImpl, url, token, timeoutMs, sessionId, protocolVersion, phase: 'call',
     onServerRequest,
     body: {
-      jsonrpc: '2.0', id: `${requestId}-call`, method: 'tools/call',
-      params: { name: toolName, arguments: args },
+      jsonrpc: '2.0', id, method: 'tools/call',
+      params: {
+        name: toolName,
+        arguments: args,
+        ...extra,
+        // Said on every call, because a stateless server holds no handshake
+        // to remember it by. See requestMeta.
+        _meta: requestMeta(protocolVersion),
+      },
     },
   });
+
+  let call = await send(`${requestId}-call`, {});
+
+  // SHAPE TWO: the server ANSWERS the call with its question -- a result whose
+  // `resultType` is `input_required`, carrying an opaque `requestState` -- and
+  // the client replays the same call with the answer beside that state. The
+  // bound is there because a server that keeps asking is a loop, and each
+  // round is a real round trip on a person's send.
+  const MAX_ROUNDS = 3;
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+    const result = call.message?.result;
+    if (!result || result.resultType !== 'input_required') break;
+
+    const answer = answerInputRequests({ inputRequests: result.inputRequests, approved: args });
+    if (answer.declined) {
+      // Nothing was sent: the server is still waiting for an answer it will
+      // not get, and this round trip carried no act of its own.
+      throw new McpError(`${answer.reason}. Nothing was sent.`, { kind: 'refused', phase: 'call' });
+    }
+
+    call = await send(`${requestId}-call-${round + 1}`, {
+      ...(result.requestState !== undefined ? { requestState: result.requestState } : {}),
+      inputResponses: answer.inputResponses,
+    });
+  }
+
+  if (call.message?.result?.resultType === 'input_required') {
+    throw new McpError('the server kept asking for confirmation, so SILO stopped rather than keep answering',
+      { kind: 'refused', phase: 'call' });
+  }
 
   if (declinedBecause && !call.message?.result) {
     throw new McpError(`${declinedBecause}. Nothing was sent.`,
@@ -928,27 +1140,17 @@ export async function callTool({
 // silently widen what SILO is willing to call. The allowlist stays the gate;
 // this is only the schemas, so a draft can be built in the server's own shape.
 export async function listTools({ fetchImpl, url, token, timeoutMs = 15000, requestId = 'silo' }) {
-  const init = await rpc({
-    fetchImpl, url, token, timeoutMs,
-    body: {
-      jsonrpc: '2.0', id: `${requestId}-init`, method: 'initialize',
-      params: { protocolVersion: PROTOCOL_VERSION, capabilities: CLIENT_CAPABILITIES, clientInfo: CLIENT_INFO },
-    },
-  });
-  if (init.message?.error) {
-    throw new McpError(`the server refused the connection: ${init.message.error.message || 'no reason given'}`,
-      { kind: 'refused', data: init.message.error });
-  }
-  try {
-    await rpc({
-      fetchImpl, url, token, timeoutMs: Math.min(timeoutMs, 5000), sessionId: init.sessionId,
-      body: { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
-    });
-  } catch { /* ignored: a server that does not want it still answers tools/list */ }
+  const { sessionId, protocolVersion } = await negotiate({ fetchImpl, url, token, timeoutMs, requestId });
 
   const listed = await rpc({
-    fetchImpl, url, token, timeoutMs, sessionId: init.sessionId,
-    body: { jsonrpc: '2.0', id: `${requestId}-list`, method: 'tools/list', params: {} },
+    fetchImpl, url, token, timeoutMs, sessionId, protocolVersion,
+    body: {
+      jsonrpc: '2.0', id: `${requestId}-list`, method: 'tools/list',
+      // A stateless server wants the client's capabilities here too, and the
+      // list it returns can depend on them: the sending tools are the ones it
+      // withholds from a client that cannot be asked. See requestMeta.
+      params: { _meta: requestMeta(protocolVersion) },
+    },
   });
   if (listed.message?.error) {
     throw new McpError(`the server would not list its tools: ${listed.message.error.message || 'no reason given'}`,
