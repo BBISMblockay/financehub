@@ -60,6 +60,8 @@ alter table public.silo_action_capabilities
       -- A plain column name, so what the write quotes is never a fragment of
       -- SQL even before format('%I') gets it.
       and coalesce(record_write->>'column', '') ~ '^[a-z_][a-z0-9_]{0,62}$'
+      and (record_write->'find_by' is null
+           or coalesce(record_write->>'find_by', '') ~ '^[a-z_][a-z0-9_]{0,62}$')
       -- Exactly one source of values. Both would be two answers to one
       -- question, and neither offers nothing to choose.
       and (
@@ -424,6 +426,10 @@ values
    jsonb_build_object(
      'ask', 'Move it to',
      'column', 'status',
+     -- How a person NAMES one in a sentence. The runner looks the record up by
+     -- this column, so "mark Incotexco-480 as sent" finds the row without the
+     -- runner knowing what a purchase order is called.
+     'find_by', 'po_name',
      'options_from', jsonb_build_object(
        'table', 'po_status_options',
        'value_column', 'name',
@@ -437,6 +443,7 @@ values
    jsonb_build_object(
      'ask', 'Move it to',
      'column', 'status',
+     'find_by', 'task_title',
      -- The spellings BOTH task surfaces read: v2/tasks.html normalises the
      -- underscore away on read and v2/launch-calendar.html writes it.
      'options', jsonb_build_array(
