@@ -282,3 +282,47 @@ test('a server framing its events with CRLF is answered too', async () => {
   assert.deepEqual(answered, { action: 'accept', content: { confirm: true } });
   assert.match(out.text, /Sent/);
 });
+
+// ---- What review cycle 2 of #1575 found -----------------------------------
+
+test('a separate consent beside the confirmation is not the press, and declines', () => {
+  // The reviewer's case: `consent` describing consent to share the message and
+  // the recipient with another service. The card approved a send, not that.
+  const params = {
+    requestedSchema: {
+      properties: {
+        confirm: { type: 'boolean', title: 'Send this message?' },
+        consent: { type: 'boolean', description: 'Share the message and recipient with our partner' },
+      },
+      required: ['confirm', 'consent'],
+    },
+  };
+  const answer = answerElicitation({ params, approved: { to: 'vendor@example.com' } });
+  assert.equal(answer.declined, true);
+  assert.match(answer.reason, /consent/);
+});
+
+test('a form asking for two confirmations gets neither', () => {
+  const params = {
+    requestedSchema: {
+      properties: { confirm: { type: 'boolean' }, proceed: { type: 'boolean' } },
+      required: ['confirm', 'proceed'],
+    },
+  };
+  const answer = answerElicitation({ params, approved: {} });
+  assert.equal(answer.declined, true);
+  assert.match(answer.reason, /confirm/);
+  assert.match(answer.reason, /proceed/);
+});
+
+test('an optional consent is left out rather than agreed to', () => {
+  const params = {
+    requestedSchema: {
+      properties: { confirm: { type: 'boolean' }, consent: { type: 'boolean' } },
+      required: ['confirm'],
+    },
+  };
+  const answer = answerElicitation({ params, approved: {} });
+  assert.equal(answer.declined, false);
+  assert.deepEqual(answer.result.content, { confirm: true });
+});
