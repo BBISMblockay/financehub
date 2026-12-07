@@ -13170,6 +13170,29 @@ select
     else 'ok'
   end as status;
 
+-- monday.com's address (20261207043000). The directory held
+-- https://mcp.monday.com/sse, which is monday's WEB LOGIN -- a GET redirects
+-- to /users/sign_in and it sends no WWW-Authenticate at all -- so a sign-in
+-- that worked produced a connection every call was refused on. The MCP
+-- resource is /mcp, which is what the server's own protected-resource
+-- document names. Checked as a literal because the fault was invisible to
+-- every other check: the row was present, active, pressable and carried a
+-- logo.
+select
+  'mcp directory: monday points at the MCP server' as check_name,
+  case
+    when to_regclass('public.silo_mcp_catalog') is null then 'skip — silo_mcp_catalog not present'
+    when not exists (select 1 from public.silo_mcp_catalog where slug = 'monday')
+      then 'skip — no monday row'
+    when (select server_url from public.silo_mcp_catalog where slug = 'monday')
+         <> 'https://mcp.monday.com/mcp'
+      then 'BROKEN — monday points at '
+           || coalesce((select server_url from public.silo_mcp_catalog where slug = 'monday'), 'nothing')
+           || ', not at the MCP resource https://mcp.monday.com/mcp'
+           || ' — run 20261207043000_monday_mcp_endpoint.sql'
+    else 'ok'
+  end as status;
+
 -- same approved action sending the same email twice.
 
 -- The capability contract (20261205150000). A second kind of outside write is

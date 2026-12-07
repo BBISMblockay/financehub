@@ -366,7 +366,35 @@
         payload = { ok: false, error: String(error && error.message || error) };
       }
       if (!payload.ok) {
-        slot.innerHTML = `<div class="mcp-row-err">${esc(payload.error || 'That server could not be reached.')}</div>`;
+        // The server records what went wrong on the connection itself,
+        // including whether the credential was refused, so re-reading the row
+        // is what makes the pill say "Sign in again" and puts the Sign in
+        // button where Tools was -- carrying the SAME line the row then shows.
+        // But the failure may never have reached the server at all (a thrown
+        // fetch, a body that is not JSON), and then there is nothing recorded
+        // for the row to carry: a refresh would redraw a healthy row and the
+        // press would look like it did nothing. So the row is given the first
+        // chance to say it, and the slot says it only where the row does not.
+        const message = payload.error || 'That server could not be reached.';
+        slot.hidden = true;
+        slot.innerHTML = '';
+        let rowSaysIt = false;
+        try {
+          await refresh();
+          const fresh = rows.find((r) => r.id === id);
+          rowSaysIt = !!(fresh && (fresh.last_error || fresh.needs_reauth));
+        } catch {
+          // The row could not be re-read, so nothing on screen would say what
+          // happened. The slot is the only place left.
+          rowSaysIt = false;
+        }
+        if (!rowSaysIt) {
+          // refresh() redraws the list, so the slot this press opened may no
+          // longer be in the document.
+          const live = host.querySelector(`[data-mcp-row="${CSS.escape(id)}"] [data-mcp-tools-slot]`) || slot;
+          live.hidden = false;
+          live.innerHTML = `<div class="mcp-row-err">${esc(message)}</div>`;
+        }
         return;
       }
       // An actions-only connection may switch on nothing but the tools that

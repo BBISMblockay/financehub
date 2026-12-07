@@ -33,6 +33,7 @@ import { callTool, listTools, McpError, pickRecordProof } from './mcp-client.mjs
 // All three reads of a connection's credential below go through it, because
 // the alternative is three slightly different answers to "has this expired?".
 import { ConnectError, ensureFreshToken, markNeedsReauth } from './mcp-oauth-lib.mjs';
+
 import {
   checkRecipients, fillPlaceholders, hasPlaceholder, mayCall, PDF_BASE64, resolveConnection, resultAsOf,
 } from './connections-lib.mjs';
@@ -40,6 +41,28 @@ import {
   buildToolArguments, capabilityFor, missingArgumentFromRefusal, missingInputs, needsAsInputs,
   newMarker, toolTakesSender, withMarker, WRITE_SHAPES,
 } from './action-registry.mjs';
+
+/** A server that answers 401 or 403 to a call made with a token it issued has
+ *  JUDGED that credential: that is the one failure the person can fix, and it
+ *  has to reach the page as "sign in again", not as a healthy row carrying a
+ *  red line nobody can act on. Anything else -- a timeout, a 5xx, a 404 at the
+ *  wrong address -- records the error and leaves the sign-in alone, the same
+ *  asymmetry `refreshWasRefused` keeps: a false "dead" costs a reconnect
+ *  nobody needed, a false "transient" costs one failed call. */
+async function recordCallFailure({ admin, connection, error, message, now }) {
+  const status = error?.status;
+  if (status === 401 || status === 403) {
+    await markNeedsReauth({ admin, connection, reason: message, now });
+    return;
+  }
+  await admin.from('silo_mcp_connections')
+    .update({
+      last_error: message.slice(0, 2000),
+      last_checked_at: now().toISOString(),
+      updated_at: now().toISOString(),
+    })
+    .eq('id', connection.id);
+}
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -1011,9 +1034,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
     });
   } catch (error) {
     const message = error instanceof McpError ? error.message : String(error?.message || error);
-    await admin.from('silo_mcp_connections')
-      .update({ last_error: message.slice(0, 2000), last_checked_at: now().toISOString() })
-      .eq('id', connection.id);
+    await recordCallFailure({ admin, connection, error, message, now });
     return reply({ ok: false, error: `${connection.label}: ${message}` }, 502);
   }
 
@@ -1086,10 +1107,10 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
     });
   } catch (error) {
     const message = error instanceof McpError ? error.message : String(error?.message || error);
-    await admin.from('silo_mcp_connections')
-      .update({ last_error: message.slice(0, 2000), last_checked_at: now().toISOString(), updated_at: now().toISOString() })
-      .eq('id', connectionId);
-    return reply({ ok: false, error: `${connection.label} could not be reached: ${message}` }, 502);
+    await recordCallFailure({ admin, connection, error, message, now });
+    // The message alone: the page reads it off the row it just refreshed, and
+    // a second copy prefixed "could not be reached" said the same thing twice.
+    return reply({ ok: false, error: message }, 502);
   }
 
   const asOf = now().toISOString();

@@ -277,6 +277,74 @@ const CONNECTIONS = [
     !document.querySelector('[data-mcp-pick="resend"]').classList.contains('is-working')));
   await slow.close();
 
+  // ── 7b. a server that refuses the credential ───────────────────────────
+  // Live, 2026-12-07: monday.com was reached at the WRONG ADDRESS -- its web
+  // login, which knows nothing about bearer tokens -- and answered 401. The
+  // row went on saying Connected, and the one line a person could act on was
+  // printed twice, in two different wordings, both carrying "--".
+  const ref = await open(true);
+  await ref.waitForTimeout(700);
+  await ref.click('#btnTools');
+  await ref.waitForTimeout(200);
+  // The runner records the refusal on the connection and answers with the
+  // same plain line the row will carry. Both halves are faked here exactly
+  // as the function writes them.
+  await ref.route('**/functions/v1/silo-action-run', async (route) => {
+    await ref.evaluate(() => {
+      const row = (window.__FIXTURE_TABLES__.silo_mcp_connections_v || [])
+        .find((c) => c.id === 'c1');
+      if (row) { row.needs_reauth = true; row.last_error = 'Sign in again to reconnect this app.'; }
+    });
+    return route.fulfill({
+      status: 502, contentType: 'application/json',
+      body: JSON.stringify({ ok: false, error: 'Sign in again to reconnect this app.' }),
+    });
+  });
+  await ref.click('[data-mcp-row="c1"] [data-mcp-tools]');
+  await ref.waitForTimeout(700);
+
+  const after = await ref.evaluate(() => {
+    const row = document.querySelector('[data-mcp-row="c1"]');
+    return {
+      pills: [...row.querySelectorAll('.bcn-pill')].map((p) => p.textContent.trim()),
+      errors: [...row.querySelectorAll('.mcp-row-err')].map((e) => e.textContent.trim()),
+      buttons: [...row.querySelectorAll('button')].map((b) => b.textContent.trim()),
+    };
+  });
+  r.ok('a refused connection stops reading as Connected',
+    !after.pills.includes('Connected') && after.pills.includes('Sign in again'));
+  r.ok('...and offers a sign-in instead of a tool chooser',
+    after.buttons.includes('Sign in') && !after.buttons.includes('Tools'));
+  r.test('the reason is said once, not twice', () => r.eq(after.errors.length, 1));
+  r.ok('...in one plain line, with no developer punctuation',
+    after.errors[0] === 'Sign in again to reconnect this app.');
+  await ref.close();
+
+  // ── 7c. the press never reached the server ─────────────────────────────
+  // Review cycle 1, #1568: a thrown fetch or a body that is not JSON records
+  // NOTHING on the connection, so a refresh redraws a healthy row and the
+  // press would look like it did nothing at all.
+  const down = await open(true);
+  await down.waitForTimeout(700);
+  await down.click('#btnTools');
+  await down.waitForTimeout(200);
+  await down.route('**/functions/v1/silo-action-run', (route) => route.abort('failed'));
+  await down.click('[data-mcp-row="c1"] [data-mcp-tools]');
+  await down.waitForTimeout(700);
+
+  const offline = await down.evaluate(() => {
+    const row = document.querySelector('[data-mcp-row="c1"]');
+    return {
+      pills: [...row.querySelectorAll('.bcn-pill')].map((p) => p.textContent.trim()),
+      errors: [...row.querySelectorAll('.mcp-row-err')].map((e) => e.textContent.trim()),
+    };
+  });
+  r.ok('a press that never reached the server still says something',
+    offline.errors.length === 1 && offline.errors[0].length > 0);
+  r.ok('...and does not claim the credential was refused',
+    !/sign in again/i.test(offline.errors[0]) && !offline.pills.includes('Sign in again'));
+  await down.close();
+
   // ── 8. Escape closes it ────────────────────────────────────────────────
   await fb.keyboard.press('Escape');
   await fb.waitForTimeout(250);

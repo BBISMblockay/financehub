@@ -5619,6 +5619,48 @@ check in `verify_v2_schema.sql` and by
 mutation-proved).
 
 
+## 20261207043000 — monday.com was pointed at its web login
+
+Blake connected monday.com, the sign-in worked, and a minute later every call
+came back refused. The credential was never the problem.
+
+`20261206071500` stored `https://mcp.monday.com/sse`. **That address is not an
+MCP resource at all.** A GET redirects to `https://mcp.monday.com/users/sign_in`,
+it carries no `WWW-Authenticate` header, and
+`/.well-known/oauth-protected-resource/sse` answers an error document. The real
+resource names itself, and names only itself:
+
+```
+WWW-Authenticate: Bearer
+  resource_metadata="https://mcp.monday.com/.well-known/oauth-protected-resource/mcp"
+
+{"resource":"https://mcp.monday.com/mcp",
+ "authorization_servers":["https://auth.monday.com/mcp"],
+ "bearer_methods_supported":["header"]}
+```
+
+So monday issued a good token for `/mcp`, and SILO presented it to a Rails app
+that knows nothing about bearer tokens, which answered
+`{"error":"You need to log in or sign up before continuing."}` with a 401 —
+which SILO correctly read as *the credential was refused*. **The failure that
+is reported is one step away from the failure that happened**, which is why a
+wrong address can look exactly like an expired sign-in.
+
+Every other address in the catalog was re-checked the same way on the same
+day. Each one either names itself in a protected-resource document that matches
+its row (Avalara, Vercel, Webflow), or answers a JSON-RPC error — an MCP server
+that is merely unauthenticated (Atlassian, Stripe). monday was the only row
+pointing at something that is not a server.
+
+**An existing connection is not repointed.** Its stored `server_url` is part of
+what the person signed in to, and moving a credential between addresses is the
+one thing the adoption guard exists to refuse. Remove the connection and sign
+in again.
+
+A check in `verify_v2_schema.sql` now reads monday's address as a literal,
+because this fault was invisible to every other one: the row was present,
+active, pressable and carried a logo.
+
 ## 20261206071500 — twelve more apps, and Stripe comes back
 
 Blake: *"Add capable connectors to library"*, then — once the sweep came back

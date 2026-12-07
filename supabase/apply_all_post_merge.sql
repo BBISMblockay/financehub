@@ -20405,4 +20405,11 @@ $c$select (select count(*) from v_po_header_summary
 -- its 45-58 minute window; silo-chat-prompt-warm is what sends the request.
 \i migrations/20261207041500_silo_chat_prompt_warm.sql
 
+-- 20261207043000: monday.com's address. The directory held
+-- https://mcp.monday.com/sse, which is monday's web login and not an MCP
+-- resource at all, so a sign-in that WORKED produced a connection every call
+-- was refused on. One row's server_url, corrected to the resource the server's
+-- own protected-resource document names.
+\i migrations/20261207043000_monday_mcp_endpoint.sql
+
 \i migrations/20260922170000_record_report_catalog_cleanup.sql
