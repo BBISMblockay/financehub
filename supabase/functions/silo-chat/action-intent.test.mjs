@@ -64,3 +64,41 @@ test('a long message is not a one-line instruction', () => {
   const long = `send PO 341 ${'because '.repeat(30)}`;
   assert.equal(matchActionIntent(long), null);
 });
+
+// Several records, ONE instruction. This is the only shape where a bare "and"
+// is part of the ask rather than a second instruction, and it is safe because
+// of the pattern and not a judgment: the whole message must match start to
+// end, every item in the list must carry a digit, and the value may hold no
+// conjunction of its own.
+test('one verb over a list of records is one instruction', () => {
+  assert.deepEqual(matchActionIntent('mark POs 341, 342 and 344 as shipped'), {
+    capability: '',
+    noun: 'po',
+    targets: ['341', '342', '344'],
+    inputs: { value: 'shipped' },
+  });
+  assert.deepEqual(matchActionIntent('move purchase orders 341 and 342 to shipped'), {
+    capability: '',
+    noun: 'purchase order',
+    targets: ['341', '342'],
+    inputs: { value: 'shipped' },
+  });
+});
+
+test('a second instruction beside the list is not matched', () => {
+  assert.equal(matchActionIntent('mark POs 341 and 342 as shipped and tell the factory'), null);
+  assert.equal(matchActionIntent('mark PO 341 as sent and email the factory'), null);
+});
+
+// The list may be long, because a person wrote it out; prose may not.
+test('the wider cap is for the list and nothing else', () => {
+  const refs = (n) => Array.from({ length: n }, (_, i) => `TP-${1000 + i}`).join(', ');
+  const many = `mark POs ${refs(25)} as shipped`;
+  assert.ok(many.length > 160, 'the fixture has to be past the one-line cap');
+  assert.equal(matchActionIntent(many)?.targets.length, 25);
+  assert.equal(matchActionIntent(`mark POs ${refs(26)} as shipped`), null,
+    'past the cap of 25 records it is a question, not a card');
+  const prose = `send PO 341 ${'because '.repeat(30)}`;
+  assert.ok(prose.length > 160 && prose.length < 320);
+  assert.equal(matchActionIntent(prose), null, 'a long single instruction is still not one');
+});

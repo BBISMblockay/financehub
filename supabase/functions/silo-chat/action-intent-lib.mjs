@@ -54,11 +54,36 @@ const TASK_PUSH = /^(?:create|add|open|raise|file|make|push)\s+(?:a\s+)?task\s+(
 // does above: it is what tells a name apart from the rest of the sentence.
 const RECORD_WRITE = /^(?:mark|set|move)\s+([a-z][a-z ]{1,24}?)\s+([a-z0-9._#-]*[0-9][a-z0-9._#-]*)\s+(?:as|to)\s+([a-z][a-z0-9 _-]{1,40})$/i;
 
+// THE SAME INSTRUCTION, ABOUT SEVERAL RECORDS: "mark POs 341, 342 and 344 as
+// shipped". One verb, one value, and a list where the single shape has one
+// reference.
+//
+// This is the one place a bare "and" does not mean a second instruction, and
+// it is safe for a reason that is in the pattern rather than in a judgment:
+// the whole message must match from start to end, every item in the list must
+// be a reference carrying a digit, and the value may hold no conjunction. So
+// "mark PO 341 and email the factory" cannot match it -- "email the factory"
+// is not a reference -- and anything that does match is one verb applied to a
+// list a person wrote out themselves.
+const RECORD_WRITE_MANY = /^(?:mark|set|move)\s+([a-z][a-z ]{1,24}?)\s+((?:[a-z0-9._#-]*[0-9][a-z0-9._#-]*)(?:\s*,\s*|\s+and\s+)(?:[a-z0-9._#-]*[0-9][a-z0-9._#-]*)(?:(?:\s*,\s*|\s+and\s+)(?:[a-z0-9._#-]*[0-9][a-z0-9._#-]*))*)\s+(?:as|to)\s+([a-z][a-z0-9 _-]{1,40})$/i;
+
 export function matchActionIntent(message) {
   const text = String(message || '').trim();
-  if (!text || text.length > 160) return null;
+  // 160 characters is a one-line instruction. A list of records a person wrote
+  // out themselves is the one shape that is longer and still one instruction,
+  // so it gets its own, wider cap -- and only because it has to match from
+  // start to end, with every item carrying a digit, to match at all.
+  if (!text || text.length > 320) return null;
   // More than one sentence is more than one instruction as often as not.
   if ((text.match(/[.!?]\s+\S/g) || []).length > 0) return null;
+  if (text.includes('@')) return null;
+  // Several records, one instruction. Checked BEFORE the judgment words,
+  // because the "and" between two purchase orders is the one that is part of
+  // the ask -- and only a message that matches that shape start to end gets
+  // past this line.
+  const many = matchRecordWriteMany(text);
+  if (many) return many;
+  if (text.length > 160) return null;
   if (NEEDS_JUDGMENT.test(text)) return null;
   // An address in the message is a person choosing a recipient, which is a
   // judgment about who may receive a document. That goes to the full answer,
@@ -82,6 +107,27 @@ function matchTaskPush(text) {
   // the commonest way that happens.
   if (/[,;]| or /i.test(target)) return null;
   return { capability: 'create_tracker_issue', target, connection };
+}
+
+function matchRecordWriteMany(text) {
+  const hit = RECORD_WRITE_MANY.exec(text.replace(/[.!?]+$/, ''));
+  if (!hit) return null;
+  const noun = String(hit[1] || '').trim().toLowerCase().replace(/^the\s+/, '').replace(/s$/, '');
+  const value = String(hit[3] || '').trim();
+  if (!noun || !value) return null;
+  // A value is never a list and never a sentence: that is the half of the
+  // message this shape does NOT widen.
+  if (/[,;]| or | and /i.test(value)) return null;
+  const targets = String(hit[2] || '')
+    .split(/\s*,\s*|\s+and\s+/i)
+    .map(ref => ref.replace(/[.,;:#-]+$/, '').trim())
+    .filter(Boolean);
+  if (targets.length < 2) return null;
+  if (new Set(targets.map(ref => ref.toLowerCase())).size !== targets.length) return null;
+  // The database caps a card at 25 records; a longer list is a question for a
+  // person, not a card.
+  if (targets.length > 25) return null;
+  return { capability: '', noun, targets, inputs: { value } };
 }
 
 function matchRecordWrite(text) {
@@ -131,4 +177,7 @@ export const ACTION_INTENT_EXAMPLES = {
   // One shape, whatever the record: the noun is the person's own word for it
   // and the capability rows say which words they are.
   record_write: 'mark PO 341 as sent',
+  // The same instruction about several records, which is one card with one
+  // confirm rather than six.
+  record_write_many: 'mark POs 341, 342 and 344 as shipped',
 };
