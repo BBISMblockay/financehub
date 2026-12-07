@@ -235,6 +235,11 @@ on:
       - 'scripts/tests/shopify-variant-costs.test.mjs'
       - 'supabase/migrations/*product_cost_and_margin.sql'
       - 'v2/product-margin.html'
+      # A candidate cost at or above the ticket price is refused
+      # (cost-above-price-database.test.mjs). It rewrites v_product_cost and
+      # both margin RPCs, so the base migration triggers it too.
+      - 'scripts/tests/cost-above-price-database.test.mjs'
+      - 'supabase/migrations/*cost_above_price_guard.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3804,6 +3809,23 @@ jobs:
           node scripts/tests/product-cost-margin-database.test.mjs
           for m in zerocost nostale freightlie countall opengate crosstenant; do
             if PRODUCT_COST_DB_MUTATION="$m" node scripts/tests/product-cost-margin-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The cost-above-price guard (20261207183000): a candidate at or above
+      # the SKU's own ticket price never becomes the cost of record, the
+      # comparison is against GROSS so a discounted sale keeps its real loss,
+      # a SKU with no sales is not judged at all, the threshold is the
+      # workspace's own, a person's pick still wins, and one tenant's prices
+      # cannot judge another tenant's costs.
+      - name: Execute cost-above-price guard regressions
+        run: |
+          node scripts/tests/cost-above-price-database.test.mjs
+          for m in guardoff pickwins nopricenoguard ratioignored netnotgross crosstenant agreeall nofilter refreshleak keptnotcounted; do
+            if COST_PRICE_DB_MUTATION="$m" node scripts/tests/cost-above-price-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

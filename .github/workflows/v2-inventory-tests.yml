@@ -138,6 +138,7 @@ jobs:
       marketing: ${{ steps.areas.outputs.marketing }}
       bell: ${{ steps.areas.outputs.bell }}
       asksilo: ${{ steps.areas.outputs.asksilo }}
+      margin: ${{ steps.areas.outputs.margin }}
       underwriting: ${{ steps.areas.outputs.underwriting }}
     steps:
       - uses: actions/checkout@v4
@@ -151,7 +152,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -u
-          AREAS='shared affiliates billing integrations marketing bell asksilo underwriting'
+          AREAS='shared affiliates billing integrations marketing bell asksilo margin underwriting'
 
           all_in_scope() {
             echo "$1"
@@ -190,6 +191,7 @@ jobs:
           area marketing    '^(v2/(marketing-|ad-studio|launch-calendar)|v2/tests/browser/(marketing-email-sms-vendors|performance-context|drill-launch-links)\.)'
           area bell         '^(v2/(tasks|on-deck|comp-requests|request_manager)\.html|v2/tests/browser/notification-bell\.)'
           area asksilo      '^(v2/silo-chat\.html|v2/mcp-connect\.js|v2/tests/browser/ask-silo-)'
+          area margin       '^(v2/product-margin\.html|v2/tests/browser/product-margin)'
           area underwriting '^v2/underwriting/'
 
   unit:
@@ -705,6 +707,59 @@ jobs:
           set -u
           for m in countall failclosed; do
             out="$(BELL_UI_MUTATION="$m" node v2/tests/browser/notification-bell.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
+  guards-margin:
+    name: Product margin guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped. A gate that goes quiet when
+    # the gate itself breaks is worse than no gate.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.margin == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+
+      # Both guards on this page are about a number that looks finished and is
+      # not: a missing cost drawn as a zero, and a cost at or above the SKU's
+      # own selling price believed because nothing judged it. The second one
+      # read COGS at 94% of costed revenue on production. The refused number
+      # must stay visible, marked, and still choosable -- a person may
+      # overrule the guard on a SKU they know about.
+      - name: Product margin, and the cost-above-price guard (mutations)
+        run: |
+          set -u
+          for m in zerocost nofreight localfilter nopush; do
+            out="$(PRODUCT_MARGIN_MUTATION="$m" node v2/tests/browser/product-margin.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+          for m in nomark nostrike chipblind railquiet pickblocked strikechosen keptunsaid; do
+            out="$(MARGIN_GUARD_MUTATION="$m" node v2/tests/browser/product-margin-guard.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
