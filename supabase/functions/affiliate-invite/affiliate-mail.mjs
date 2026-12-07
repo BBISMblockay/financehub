@@ -14,7 +14,7 @@
 
 export const NOTIFICATION_KINDS = new Set([
   'signup_confirmation', 'portal_link', 'codes_and_links', 'payout_status', 'link_renewal',
-  'signup_invite', 'seed_code', 'earnings', 'code_status',
+  'signup_invite', 'seed_code', 'earnings', 'code_status', 'payout_details_request',
 ]);
 
 const encoder = new TextEncoder();

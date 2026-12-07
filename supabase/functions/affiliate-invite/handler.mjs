@@ -1177,6 +1177,46 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     return results;
   }
 
+  // A rep who joined without payout details is asked once, three days later,
+  // and only where the program pays over the PayPal rail -- a program paying
+  // by hand has nothing to collect (20261207200000). The database claims each
+  // rep (payout_ask_at) INSIDE its own statement before this sends anything,
+  // so a re-run, or a second worker, asks nobody twice. An ask that fails to
+  // send is not retried: it is a mail nobody is waiting on, and asking twice
+  // is worse than asking once.
+  async function deliverPayoutDetailAsks() {
+    const { data: due, error } = await service.rpc('affiliate_claim_payout_detail_asks', { p_limit: 50 });
+    if (error) throw new Error(error.message);
+    const results = [];
+    for (const r of due || []) {
+      try {
+        let portal = null;
+        try {
+          portal = await mintMailed({ company: r.company_entity_id, program: r.program_id, affiliateId: r.affiliate_id, mailedTo: r.contact_email, days: PORTAL_LINK_DAYS });
+        } catch (e) { console.error('[affiliate-invite] portal link for payout ask', e?.message); }
+        const brand = String(r.brand || 'Affiliate program');
+        const { html, text } = renderMail({
+          brand, eyebrow: 'One thing left', heading: 'Where should we send your earnings?',
+          paragraphs: [
+            `Hi ${escapeHtml(String(r.display_name || 'there'))}, you are all set on ${escapeHtml(brand)} \u2014 your code and links are live.`,
+            'We do not have a PayPal email for you yet, so anything you earn waits until we do. Add it in your portal and it is done.',
+          ],
+          ctas: portal ? [{ url: portal.url, label: 'Add my payout email' }] : [],
+        });
+        const mail = await sendAffiliateMail({ service, resendKey, fetchImpl }, {
+          companyId: r.company_entity_id, programId: r.program_id, affiliateId: r.affiliate_id,
+          kind: 'payout_details_request', to: r.contact_email,
+          subject: `${brand}: where should we send your earnings?`, html, text, triggeredBy: null,
+        });
+        results.push({ affiliate_id: r.affiliate_id, email: mail?.status ?? 'skipped', reason: mail?.reason ?? null });
+      } catch (e) {
+        console.error('[affiliate-invite] payout detail ask', r.affiliate_id, e?.message);
+        results.push({ affiliate_id: r.affiliate_id, email: 'failed', reason: 'failed' });
+      }
+    }
+    return results;
+  }
+
   async function createSeedCodes({ company = null, claimIds = null, actor = null }) {
     let q = service.from('affiliate_seed_claims')
       .select('id, company_entity_id, program_id, affiliate_id, product_title, product_path, code, discount_percent, multiple, goal_days, feed_item_id')
@@ -1732,10 +1772,13 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         // by a day above or by a person since the last run. Once per run (the
         // first page), after the days are applied so today's pause is in it.
         let status_notices = null;
+        let payout_detail_asks = null;
         if (!peek.after) {
           try { status_notices = await deliverStatusNotices(); } catch (e) { console.error('[affiliate-invite] status notices', e?.message); }
+          // ...and asks whoever joined without payout details, once.
+          try { payout_detail_asks = await deliverPayoutDetailAsks(); } catch (e) { console.error('[affiliate-invite] payout detail asks', e?.message); }
         }
-        return reply({ ...out, status_notices });
+        return reply({ ...out, status_notices, payout_detail_asks });
       }
       catch (err) { console.error('[affiliate-invite] code schedules', err?.message); return reply({ error: 'Could not apply schedules' }, 500); }
     }

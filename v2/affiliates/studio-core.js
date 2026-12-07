@@ -201,6 +201,13 @@ export function validateProgram(f) {
       errors.push('Code % off must be a whole number from 1 to 100, or blank for no automatic code.');
     }
   }
+  // A program that approves its own applications (20261207200000). Only sent
+  // when the form carries it, so a page loaded before the migration applies
+  // cannot turn it off, and a database without the column still saves.
+  if (f.auto_approve_applications !== undefined) {
+    row.auto_approve_applications = f.auto_approve_applications === true
+      || f.auto_approve_applications === 'true' || f.auto_approve_applications === 'yes';
+  }
   // The message every new outreach draft starts from (20261111020000). Only
   // sent when the form carries it, so a database without the columns still
   // saves. SILO's own wording is stored as blank, so it is never pinned to a

@@ -3408,6 +3408,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     const dmBody = await text(ct, '#outreachBody');
     R.has(dmBody, 'Message them on', 'a creator with no email says where to message them, on the one list');
     R.has(dmBody, 'Join: http', 'with open applications the DM carries the application link');
+    // ...and the row says WHICH link it carries, which is the question a
+    // generic link in a copied message raises (Blake 2026-12-07).
+    R.has(dmBody, 'Application link', 'a DM row names the link its message carries');
+    R.has(dmBody, 'They apply', 'and where that link leads');
     R.ok('never a placeholder', !(await ct.evaluate(() => {
       const b = document.querySelector('#outreachBody [data-act="dm-send-open"]');
       return (b.closest('tr') || b.closest('article')).textContent;
@@ -3758,6 +3762,24 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const all = await ex.evaluate(() => window.__files.join('\n'));
       R.has(all, 'other@creator.invalid', 'exporting everything takes the approved email message');
       R.not(all, 'samruns', 'and never a creator with no email, who is reached by DM');
+      // An email you send yourself: one press copies it with the REAL personal
+      // link in place of {signup_link}, and marks it sent -- the by-hand email
+      // route was the one that pasted a placeholder (Blake 2026-12-07).
+      await closeDialog(ex);
+      await commsChip(ex, 'send');
+      await ex.waitForSelector('#outreachBody [data-act="draft-copy-send"][data-id="d5"]', { timeout: 5000 });
+      R.has(await text(ex, '#outreachBody'), 'Personal invite link', 'an email row names the link its message carries');
+      await ex.evaluate(() => {
+        window.__COPIED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+      });
+      await ex.click('#outreachBody [data-act="draft-copy-send"][data-id="d5"]');
+      await ex.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'
+        && q.filters.some((f) => f.col === 'id' && f.val === 'd5')), null, { timeout: 5000 });
+      const copied = await ex.evaluate(() => window.__COPIED__ || '');
+      R.has(copied, 'https://get-silo.invalid/join?t=abc', 'the copy carries their own sign-up link');
+      R.ok('even in a message somebody edited the placeholder out of', /b\s*\n\s*\n\s*https:/.test(copied));
+      R.ok('and never the placeholder', !copied.includes('{signup_link}'));
       await ex.close();
     }
     // ── Access: a grant may name one program, a share may name creators ──
@@ -3940,15 +3962,50 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     }
     // Setup always shows the application link row (Blake 2026-11-19).
     {
-      const inv = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'invite_only' }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
+      // Before 20261207200000 the column is not there at all, and then the
+      // switch has no row rather than a dead control.
+      const pre = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'open' }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
+      await closeDialog(pre);
+      await pre.click('#tabs [data-tab="program"]');
+      await pre.waitForSelector('#rowApply', { timeout: 5000 });
+      R.ok('a database without the own-approval column shows no switch', !(await pre.$('#rowAutoApproveWrap')));
+      await pre.close();
+      const inv = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'invite_only', auto_approve_applications: false }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
       await closeDialog(inv);
       await inv.click('#tabs [data-tab="program"]');
       await inv.waitForSelector('#rowApply', { timeout: 5000 });
       R.has(await text(inv, '#rowApply'), 'Choose Open applications', 'an invite-only program says how to get the link instead of hiding it');
+      R.ok('and an invite-only program offers no own-approval switch', await inv.evaluate(() => document.getElementById('rowAutoApproveWrap')?.hidden === true));
       await inv.click('[data-seg="pIntake"][data-v="open"]');
       await inv.waitForSelector('#rowApply [data-act="copy-text"]', { timeout: 5000 });
       R.ok('choosing Open applications shows the link at once', true);
+      // What the link sets in motion, as chips rather than a paragraph
+      // (Blake 2026-12-07). Off, a person approves; on, SILO does.
+      const rowApply = await text(inv, '#rowApply');
+      R.has(rowApply, 'Anyone with the link', 'the application link says who it is for');
+      R.has(rowApply, 'You approve', 'and that an application waits for a person while the switch is off');
+      await inv.waitForFunction(() => document.getElementById('rowAutoApproveWrap')?.hidden === false, null, { timeout: 5000 });
+      R.ok('and the own-approval switch appears with it', true);
+      await inv.click('[data-seg="pAutoApprove"][data-v="yes"]');
+      await inv.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.auto_approve_applications === true), null, { timeout: 5000 });
+      R.ok('turning it on saves as you go, and sends only that one column as true', true);
       await inv.close();
+      // A program that approves its own says so on the link, and its Setup
+      // lists what a joining sets off -- state, not switches.
+      const au = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_programs: [{ ...tables.affiliate_programs[0], intake_mode: 'open', auto_approve_applications: true, payout_method: 'paypal_payouts', seeding_enabled: true, seed_discount_percent: 50 }] }, { ready, rpc: { can_manage_affiliate_programs: true } });
+      await closeDialog(au);
+      await au.click('#tabs [data-tab="program"]');
+      await au.waitForSelector('#rowApply [data-act="copy-text"]', { timeout: 5000 });
+      R.has(await text(au, '#rowApply'), 'Approved for you', 'with the switch on the link says nobody has to approve');
+      const joins = await text(au, '#programBody');
+      R.has(joins, 'When someone joins', 'Setup lists what a joining sets off');
+      R.has(joins, 'Asked for once, 3 days later', 'including the payout details a PayPal program needs');
+      R.has(joins, 'Offered at 50% off', 'and the seeded products, at the program\u2019s own rate');
+      R.ok('with no switch to set on any of it', !(await au.evaluate(() => {
+        const card = [...document.querySelectorAll('#programBody .bcn-card')].find((c) => /When someone joins/.test(c.textContent || ''));
+        return !!card?.querySelector('[data-seg], [data-act]');
+      })));
+      await au.close();
     }
     const mcp = await suite.open('/v2/affiliates/index.html', { ...ctTables, affiliate_outreach_drafts: [] }, { ready, rpc: ctRpc });
     mcp.on('pageerror', (e) => errors.push(e.message));
