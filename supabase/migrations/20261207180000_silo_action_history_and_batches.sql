@@ -525,6 +525,8 @@ declare
   v_done boolean;
   v_outcome jsonb := '[]'::jsonb;
   v_update text;
+  v_update_undo text;
+  v_expected text;
 begin
   select * into v_action from public.silo_action_requests where id = p_action_id;
   if v_action.id is null then
@@ -612,6 +614,24 @@ begin
          and c.column_name = 'updated_at'
     ) then ', updated_at = now()' else '' end);
 
+  -- THE UNDO'S OWN STATEMENT, and the reason it is a different one: putting a
+  -- record back is only honest while the record still holds what SILO wrote.
+  -- Proposal checks that, but approval happens later and anybody may move the
+  -- record in between -- so the check belongs in the WRITE, where it is a
+  -- condition rather than a read that can go stale. A record somebody has
+  -- moved since matches nothing, changes zero rows, and settles as not
+  -- changed: theirs is the newer decision and the card reports the truth.
+  v_update_undo := format(
+    'update public.%I set %I = $1%s where id = $2 and %I::text = $3',
+    v_cap.target_table,
+    v_column,
+    case when exists (
+      select 1 from information_schema.columns c
+       where c.table_schema = 'public' and c.table_name = v_cap.target_table
+         and c.column_name = 'updated_at'
+    ) then ', updated_at = now()' else '' end,
+    v_column);
+
   -- Every record on the card, each written on its own, because a workspace may
   -- let this person move five of them and not the sixth -- and a card that
   -- hides that is worse than six cards. A card that still carries its own
@@ -640,18 +660,20 @@ begin
       -- why an undo may restore a step this workspace no longer OFFERS
       -- (putting a record back where it was is not choosing a new value for
       -- it) without that becoming a way to write anything at all.
-      if not exists (
-        select 1
-          from public.silo_action_request_targets o
-          join public.silo_action_requests a on a.id = o.action_id
-         where o.action_id = v_undoes
-           and o.target_table = v_cap.target_table
-           and o.target_id = v_target.target_id
-           and o.status = 'done'
-           and o.was is not distinct from v_value
-           and a.company_entity_id = v_action.company_entity_id
-           and a.capability = v_action.capability
-      ) then
+      -- `becomes` of the card being reversed comes back with it: that is what
+      -- SILO WROTE, and the undo may only overwrite that exact value.
+      select coalesce(o.becomes, a.detail->>'becomes') into v_expected
+        from public.silo_action_request_targets o
+        join public.silo_action_requests a on a.id = o.action_id
+       where o.action_id = v_undoes
+         and o.target_table = v_cap.target_table
+         and o.target_id = v_target.target_id
+         and o.status = 'done'
+         and o.was is not distinct from v_value
+         and a.company_entity_id = v_action.company_entity_id
+         and a.capability = v_action.capability
+       limit 1;
+      if not found or coalesce(v_expected, '') = '' then
         raise exception 'value_not_restorable: % is not what SILO recorded that record held', v_value;
       end if;
     else
@@ -666,7 +688,11 @@ begin
       end if;
     end if;
 
-    execute v_update using v_value, v_target.target_id;
+    if v_undoes is not null then
+      execute v_update_undo using v_value, v_target.target_id, v_expected;
+    else
+      execute v_update using v_value, v_target.target_id;
+    end if;
     get diagnostics v_rows = row_count;
     if v_rows > 0 then v_changed := v_changed + 1; end if;
     v_outcome := v_outcome || jsonb_build_object(
@@ -878,6 +904,7 @@ declare
   v_total integer;
   v_changed integer;
   v_undoable integer;
+  v_restorable integer;
   v_state text;
   v_limit integer := least(greatest(coalesce(p_limit, 50), 1), 200);
 begin
@@ -899,6 +926,7 @@ begin
     v_total := 0;
     v_changed := 0;
     v_undoable := 0;
+    v_restorable := 0;
     v_column := case when v_cap.record_write is not null then v_cap.record_write->>'column' else null end;
 
     -- A record card: one line per record, with what it was, what it became,
@@ -909,15 +937,23 @@ begin
        where c.table_schema = 'public' and c.table_name = v_cap.target_table
          and c.column_name = v_column
     ) then
+      -- `recorded` is the whole of the difference between a card SILO holds a
+      -- per-record `was` for and one that ran BEFORE this migration. A card
+      -- from before it is still listed, with what its detail said -- but it
+      -- can never be undone, because the write path restores only from a
+      -- target row SILO itself wrote, and offering a button that would come
+      -- back `value_not_restorable` is worse than saying so.
       for v_target in
-        (select t.target_id, t.label, t.was, coalesce(t.becomes, v_action.detail->>'becomes') as value, t.status
+        (select t.target_id, t.label, t.was, coalesce(t.becomes, v_action.detail->>'becomes') as value,
+                t.status, true as recorded
            from public.silo_action_request_targets t
           where t.action_id = v_action.id and t.status in ('done', 'failed')
           order by t.created_at, t.id)
         union all
         (select v_action.target_id, v_action.detail->>'record', v_action.detail->>'now',
                 v_action.detail->>'becomes',
-                case when v_action.status = 'done' then 'done' else 'failed' end
+                case when v_action.status = 'done' then 'done' else 'failed' end,
+                false
           where v_action.target_id is not null
             and not exists (select 1 from public.silo_action_request_targets t2
                              where t2.action_id = v_action.id))
@@ -930,11 +966,15 @@ begin
         execute format('select %I::text from public.%I where id = $1 and company_entity_id = active_company_id()',
                        v_column, v_cap.target_table)
           into v_now using v_target.target_id;
-        if v_target.status = 'done'
-           and v_target.was is not null
-           and v_now is not null
-           and v_now = v_target.value then
-          v_undoable := v_undoable + 1;
+        -- Something SILO could put back at all: it wrote the record and
+        -- recorded what it held. That is what separates "somebody has moved
+        -- it since" from "there was never anything to put back", which is
+        -- every card from before this migration.
+        if v_target.recorded and v_target.status = 'done' and v_target.was is not null then
+          v_restorable := v_restorable + 1;
+          if v_now is not null and v_now = v_target.value then
+            v_undoable := v_undoable + 1;
+          end if;
         end if;
         v_rows := v_rows || jsonb_build_object(
           'record', v_target.label,
@@ -959,7 +999,7 @@ begin
       when v_cap.record_write is null then 'local'
       when v_action.status not in ('done', 'partial') then 'nothing'
       when v_undoable > 0 then 'reversible'
-      when v_changed > 0 then 'changed_since'
+      when v_restorable > 0 then 'changed_since'
       else 'nothing'
     end;
 
@@ -1084,21 +1124,18 @@ begin
     v_user)
   returning id into v_new_id;
 
-  -- One row per record SILO moved AND still holds. `was` is what SILO
-  -- recorded; `becomes` on the new card is that value, written here because a
-  -- browser may not write it.
+  -- One row per record SILO moved AND still holds, and ONLY from the card's
+  -- own target rows. A card that ran before this migration has none, and
+  -- `detail.now` is not the same thing: the write path restores only from a
+  -- row SILO itself wrote, so proposing from detail would offer a card that
+  -- could only come back `value_not_restorable`. Those cards are listed in
+  -- the history and report `nothing`, which is the migration boundary said
+  -- out loud rather than a button that cannot work.
   for v_target in
-    (select t.target_id, t.label, t.was, coalesce(t.becomes, v_action.detail->>'becomes') as value
-       from public.silo_action_request_targets t
-      where t.action_id = p_action_id and t.status = 'done'
-      order by t.created_at, t.id)
-    union all
-    (select v_action.target_id, v_action.detail->>'record', v_action.detail->>'now',
-            v_action.detail->>'becomes'
-      where v_action.target_id is not null
-        and v_action.status = 'done'
-        and not exists (select 1 from public.silo_action_request_targets t2
-                         where t2.action_id = p_action_id))
+    select t.target_id, t.label, t.was, coalesce(t.becomes, v_action.detail->>'becomes') as value
+      from public.silo_action_request_targets t
+     where t.action_id = p_action_id and t.status = 'done'
+     order by t.created_at, t.id
   loop
     if v_target.was is null then
       v_skipped := v_skipped + 1;

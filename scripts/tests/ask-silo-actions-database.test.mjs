@@ -65,7 +65,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
   'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback', 'oldsettletwoarg',
   'batchhalfapproved', 'batchclaimsall', 'openonbatch', 'undoanyvalue', 'undoovershoot',
-  'targetsstuck'];
+  'targetsstuck', 'undorace', 'legacyundo', 'legacypropose'];
 // RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
 // compared the record with the value its CALLER passed. 20261207180000 settles
 // per record from the card's own rows and the settle function takes no value at
@@ -389,6 +389,8 @@ insert into public.po_headers (id, company_entity_id, po_name, status)
          ('cccccccc-0000-4000-8000-00000000000e', '${A}', 'Batch-2', 'Draft'),
          ('cccccccc-0000-4000-8000-00000000000f', '${A}', 'Batch-3', 'Draft'),
          ('cccccccc-0000-4000-8000-000000000010', '${A}', 'Batch-4', 'Draft'),
+         ('cccccccc-0000-4000-8000-000000000011', '${A}', 'Batch-5', 'Draft'),
+         ('cccccccc-0000-4000-8000-000000000012', '${A}', 'Batch-6', 'Draft'),
          ('cccccccc-0000-4000-8000-0000000000ff', '${A}', 'Not-Yours', 'Draft'),
          ('cccccccc-0000-4000-8000-0000000000fe', '${B}', 'Theirs', 'Draft');
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
@@ -531,6 +533,13 @@ await db.exec(recordSql);
 // and ASSERTED, so a guard that moves or is reworded fails the suite here
 // rather than quietly stopping being tested.
 let batchSql = await readFile(new URL('../../supabase/migrations/20261207180000_silo_action_history_and_batches.sql', import.meta.url), 'utf8');
+const batchSqlUntouched = batchSql;
+// Every mutation that works on THIS file, so one whose pattern has gone stale
+// fails the suite here instead of passing it (see the assertion below).
+const BATCH_MUTATIONS = ['anyauthority', 'unknownretry', 'recordnotapproved', 'recordanyvalue',
+  'recordotherstep', 'recordclaimsdone', 'anystep', 'batchhalfapproved', 'batchclaimsall',
+  'openonbatch', 'undoanyvalue', 'undoovershoot', 'targetsstuck', 'undorace', 'legacyundo',
+  'legacypropose'];
 
 const RECORD_GUARDS_RECOPIED = {
   // TWO copies of the fail-closed authority default now: one for a card with
@@ -619,14 +628,11 @@ if (MUT === 'openonbatch') {
 if (MUT === 'undoanyvalue') {
   // An "undo" stops having to restore what SILO RECORDED, so a card carrying
   // undoes: <a real action> could write any value at all.
-  batchSql = batchSql.replace(`      if not exists (
-        select 1
-          from public.silo_action_request_targets o
-          join public.silo_action_requests a on a.id = o.action_id`,
-    `      if false and not exists (
-        select 1
-          from public.silo_action_request_targets o
-          join public.silo_action_requests a on a.id = o.action_id`);
+  // The row SILO recorded is still found, but WITHOUT having to hold the
+  // value this card wants to write -- so `undoes` of a real action plus a
+  // value of the caller's choosing would be written.
+  batchSql = batchSql.replace('         and o.was is not distinct from v_value\n',
+    '         and true\n');
 }
 if (MUT === 'undoovershoot') {
   // Undo stops checking that the record still holds what SILO wrote, so it
@@ -634,11 +640,62 @@ if (MUT === 'undoovershoot') {
   batchSql = batchSql.replace('    if v_now is null or v_now is distinct from v_target.value then',
     '    if false then');
 }
+if (MUT === 'undorace') {
+  // The undo's write stops being conditional on the record still holding what
+  // SILO wrote, so a record somebody moved between the proposal and the
+  // approval is overwritten (review cycle 1 on #1574).
+  batchSql = batchSql.replace(
+    `'update public.%I set %I = $1%s where id = $2 and %I::text = $3',`,
+    `'update public.%I set %I = $1%s where id = $2 and ($3 is null or true)',`);
+}
+if (MUT === 'legacyundo') {
+  // A card from before this migration starts reporting an undo it cannot run:
+  // SILO never recorded what that record held, so the write path would refuse
+  // it with value_not_restorable (review cycle 1 on #1574).
+  batchSql = batchSql.replace(
+    '        if v_target.recorded and v_target.status = \'done\' and v_target.was is not null then',
+    '        if v_target.status = \'done\' and v_target.was is not null then');
+}
+if (MUT === 'legacypropose') {
+  // The undo proposal starts falling back to a pre-migration card's `detail`,
+  // which is the other half of the same fault: the card would be raised and
+  // then refused at the write, because SILO holds no target row to restore
+  // from (review cycle 1 on #1574).
+  batchSql = batchSql.replace(
+    `  for v_target in
+    select t.target_id, t.label, t.was, coalesce(t.becomes, v_action.detail->>'becomes') as value
+      from public.silo_action_request_targets t
+     where t.action_id = p_action_id and t.status = 'done'
+     order by t.created_at, t.id
+  loop`,
+    `  for v_target in
+    (select t.target_id, t.label, t.was, coalesce(t.becomes, v_action.detail->>'becomes') as value
+       from public.silo_action_request_targets t
+      where t.action_id = p_action_id and t.status = 'done'
+      order by t.created_at, t.id)
+    union all
+    (select v_action.target_id, v_action.detail->>'record', v_action.detail->>'now',
+            v_action.detail->>'becomes'
+      where v_action.target_id is not null
+        and v_action.status = 'done'
+        and not exists (select 1 from public.silo_action_request_targets t2
+                         where t2.action_id = p_action_id))
+  loop`);
+}
 if (MUT === 'targetsstuck') {
   // A card that is cancelled leaves its records 'pending', which blocks every
   // later card for them.
   batchSql = batchSql.replace("  if new.status in ('proposed', 'approved', 'running', 'unknown') then",
     '  if true then');
+}
+
+// A MUTATION THAT CHANGES NOTHING IS NOT A PASSING SUITE. `undoanyvalue`
+// stopped failing the moment review cycle 1 reworked the guard it named: its
+// `replace` matched nothing, the suite went green under mutation, and only CI
+// would have said so. Every mutation of this file must move the text.
+if (MUT && BATCH_MUTATIONS.includes(MUT)) {
+  assert.notEqual(batchSql, batchSqlUntouched,
+    `mutation ${MUT} changed nothing in 20261207180000 -- its pattern is stale, so it is testing nothing`);
 }
 
 await db.exec(batchSql);
@@ -1886,6 +1943,8 @@ const PO_BATCH = [
   'cccccccc-0000-4000-8000-00000000000f',
 ];
 const PO_SPARE = 'cccccccc-0000-4000-8000-000000000010';
+const PO_RACE = 'cccccccc-0000-4000-8000-000000000011';   // the undo-window test's own
+const PO_OLD = 'cccccccc-0000-4000-8000-000000000012';    // the pre-migration card's own
 const PO_LOCKED = 'cccccccc-0000-4000-8000-0000000000ff';
 const PO_THEIRS = 'cccccccc-0000-4000-8000-0000000000fe';
 
@@ -2146,6 +2205,66 @@ await test('P: undo leaves a record somebody else has moved since', async () => 
   assert.equal((await one(`select count(*)::int as n from public.silo_action_request_targets t
     join public.silo_action_requests r on r.id = t.action_id
     where t.target_id = $1 and t.status = 'pending'`, [PO_SPARE])).n, 0);
+});
+
+await test('P: a record moved AFTER the undo was proposed is not overwritten', async () => {
+  await as(UA, A);
+  // The window review cycle 1 named: proposal reads the record, approval
+  // happens later, and anybody may move it in between. So the check has to be
+  // in the WRITE, as a condition, not in a read that can go stale.
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_RACE]);
+  const original = await proposeBatch('set_po_status', 'po_headers', [PO_RACE], 'Sent to Factory');
+  await db.query('select public.silo_action_approve($1)', [original]);
+  await db.query('select public.silo_action_apply_record_write($1, $2)', [original, 'Sent to Factory']);
+  assert.equal(await statusOf(PO_RACE), 'Sent to Factory');
+
+  // Proposed while it still held what SILO wrote, so the card exists.
+  const undo = await one('select public.silo_action_undo($1) as r', [original]);
+  assert.equal(undo.r.records, 1);
+  // ...and only THEN does somebody else move it.
+  await db.query(`update public.po_headers set status = 'Received' where id = $1`, [PO_RACE]);
+
+  await db.query('select public.silo_action_approve($1)', [undo.r.action_id]);
+  const ran = await one('select public.silo_action_apply_record_write($1, null) as r', [undo.r.action_id]);
+  assert.equal(ran.r.written, 0, 'the undo wrote nothing');
+  assert.equal(await statusOf(PO_RACE), 'Received', 'the newer decision stands');
+  const card = await one('select status from public.silo_action_requests where id = $1', [undo.r.action_id]);
+  assert.equal(card.status, 'failed', 'and the card says so rather than reading done');
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_RACE]);
+});
+
+await test('P: a card from before this migration is listed and offers no undo', async () => {
+  await as(UA, A);
+  // A settled card with its own target_id and NO target rows is what every
+  // card that ran before 20261207180000 looks like. SILO never recorded what
+  // those records held, so an undo could only come back value_not_restorable:
+  // the list says `nothing` and the proposal refuses, rather than offering a
+  // button that cannot work.
+  await db.query(`update public.po_headers set status = 'Sent to Factory' where id = $1`, [PO_OLD]);
+  await asSuper();
+  const legacy = await one(`insert into public.silo_action_requests
+    (company_entity_id, capability, title, detail, target_table, target_id, requested_by,
+     status, approved_by, approved_at, settled_at)
+    values ($1, 'set_po_status', 'Move it to Sent to Factory: PO-OLD', jsonb_build_object(
+      'kind', 'record_write', 'record', 'PO-OLD', 'field', 'status',
+      'now', 'Draft', 'becomes', 'Sent to Factory'), 'po_headers', $2, $3,
+      'done', $3, now(), now())
+    returning id`, [A, PO_OLD, UA]);
+  await as(UA, A);
+  const list = await rows('select * from public.silo_action_history($1, $2)', [null, 50]);
+  const row = list.find(r => r.id === legacy.id);
+  assert.ok(row, 'it is still listed -- the history is the whole truth');
+  assert.equal(row.records, 1, 'with its one record');
+  assert.equal(row.rows[0].was, 'Draft', 'and what its detail said it held');
+  assert.equal(row.undo_state, 'nothing', 'but nothing SILO can put back');
+  assert.equal(row.undo_records, 0);
+  const denied = await fails('select public.silo_action_undo($1)', [legacy.id]);
+  assert.ok(denied && /changed_since/.test(denied), denied);
+  assert.equal(await statusOf(PO_OLD), 'Sent to Factory', 'and nothing was written');
+  await asSuper();
+  await db.query('delete from public.silo_action_requests where id = $1', [legacy.id]);
+  await as(UA, A);
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO_OLD]);
 });
 
 await test('P: a card nobody may act on in another workspace settles failed, not partial', async () => {

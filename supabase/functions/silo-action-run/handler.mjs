@@ -1771,9 +1771,17 @@ async function runSiloRecordWrite({ action, caller }) {
       records,
       changed_records: 0,
       per_record: perRecord,
-      message: records > 1
-        ? `Nothing was changed: none of those ${records} records are yours to change in SILO.`
-        : `Nothing was changed: ${what} is no longer there, or you do not have permission to change it in SILO.`,
+      // An undo that writes nothing has its OWN reason, and it is the common
+      // one: the record moved between the proposal and the approval, so the
+      // write found nothing holding what SILO wrote. Saying "not yours to
+      // change" there would name the wrong cause.
+      message: undoes
+        ? (records > 1
+          ? `Nothing was put back: those ${records} records have moved since SILO changed them, or are not yours to change.`
+          : `Nothing was put back: ${what} has moved since SILO changed it, or is not yours to change.`)
+        : records > 1
+          ? `Nothing was changed: none of those ${records} records are yours to change in SILO.`
+          : `Nothing was changed: ${what} is no longer there, or you do not have permission to change it in SILO.`,
     }, 409);
   }
   // SOME IS ITS OWN ANSWER. A card of six that moved five is not a success
@@ -1789,7 +1797,9 @@ async function runSiloRecordWrite({ action, caller }) {
       changed_records: written,
       per_record: perRecord,
       changed_field: detail.field || null,
-      message: `${written} of ${records} changed. The rest are not yours to change in SILO.`,
+      message: undoes
+        ? `${written} of ${records} put back. The rest have moved since, or are not yours to change.`
+        : `${written} of ${records} changed. The rest are not yours to change in SILO.`,
     });
   }
   return reply({
