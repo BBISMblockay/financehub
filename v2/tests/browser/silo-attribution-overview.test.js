@@ -86,9 +86,61 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
      if(table==='sync_jobs')data=['meta_ads_kpis','google_ads_kpis','tiktok_ads_kpis','redo_marketing',...(window.amazonFixture?['amazon_ads_kpis']:[])].filter(j=>!window.partialSpend||j==='redo_marketing').filter(j=>!filters.job_type||(Array.isArray(filters.job_type)?filters.job_type.includes(j):j===filters.job_type)).map(job_type=>({job_type,window:{startDate:'2026-09-01',endDate:'2026-10-01'}}));
      resolve({data,count:Array.isArray(data)?data.length:null});}};return q;}})};` }));
   const url=`http://127.0.0.1:${server.address().port}/v2/silo-attribution.html?start=2026-09-30&end=2026-09-30`;
-  await page.goto(url);await page.waitForSelector('.attr-channels',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
-  // 2026-12-07 streamline: three tabs, one table each, and nothing explaining itself. Channels
-  // opens first with the KPIs, the strongest finding as ONE line, and the one channel table.
+  await page.goto(url);await page.waitForSelector('.attr-map-card',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
+
+  // ---- Overview: the four journey pictures, ahead of the other three tabs ------------------
+  // Additive (2026-12-07). It opens first, and it took nothing off the tabs behind it.
+  assert.equal(await page.locator('#v-overview').isVisible(),true,'Overview is the tab a visit lands on');
+  assert.equal(await page.locator('#v-channels').isVisible(),false);
+  assert.equal(await page.locator('.attr-map-card').count(),4,'flow, lanes, matrix, depth');
+  // Every one of the 7 complete journeys runs Meta -> Redo SMS -> Google, so the whole flow is
+  // one ribbon: Meta started it, Google closed it. A count that is not 7 means the map is
+  // counting visits, or ineligible orders, rather than journeys.
+  const ribbon=page.locator('.attr-ribbon');
+  assert.equal(await ribbon.count(),1);
+  assert.match(await ribbon.first().getAttribute('data-start'),/^Meta Ads$/);
+  assert.match(await ribbon.first().getAttribute('data-close'),/^Google Ads$/);
+  assert.deepEqual(await page.locator('.attr-flowmap .attr-node-label').allTextContents(),['Meta Ads','Google Ads'],'one node a side');
+  assert.deepEqual(await page.locator('.attr-flowmap .attr-node-count').allTextContents(),['7','7']);
+  assert.match(await page.locator('.attr-map-card').first().innerText(),/7 of 8 orders have a full visit history/);
+  // Time to order: quickest to slowest, each median measured from the channel LAST being seen.
+  assert.deepEqual(await page.locator('.attr-lane-name').allInnerTexts(),['Google Ads','Redo SMS','Meta Ads']);
+  assert.deepEqual(await page.locator('.attr-lanes .attr-lane-med').allInnerTexts(),['MEDIAN','1.0 days','2.0 days','4.0 days']);
+  const kpis=await page.locator('.attr-journey-kpis').innerText();
+  assert.match(kpis,/FIRST VISIT TO ORDER[\s\S]*4\.0 days/);
+  assert.match(kpis,/LAST VISIT TO ORDER[\s\S]*1\.0 days/);
+  assert.match(kpis,/QUICKEST TO CLOSE[\s\S]*Google Ads/);
+  assert.match(kpis,/SLOWEST TO CLOSE[\s\S]*Meta Ads/);
+  // The matrix is the same 7 orders, and a cell opens them.
+  assert.equal(await page.locator('.attr-matrix tbody td.attr-cell button').innerText(),'7');
+  await page.locator('.attr-matrix tbody td.attr-cell button').click();
+  await page.waitForSelector('#path-detail[open]');
+  assert.match(await page.locator('#path-title').innerText(),/Meta Ads started · Google Ads closed/);
+  assert.match(await page.locator('#path-content').innerText(),/7 orders/);
+  assert.ok(await page.locator('#path-detail [data-order]').count()>0,'and the orders themselves');
+  await page.locator('#path-detail [data-close]').click();
+  // Handoffs only keeps the cross-channel journeys; with no same-channel ones it keeps all 7.
+  await page.locator('#flowmode [data-mode="cross"]').click();
+  assert.equal(await page.locator('.attr-ribbon').count(),1);
+  await page.locator('#flowmode [data-mode="all"]').click();
+  // Depth: three channels on every complete journey, and the money rides with it.
+  const depth=await page.locator('.attr-depth tbody').innerText();
+  assert.match(depth,/^1\s+0/m,'no single-channel journeys in this fixture');
+  assert.match(depth,/^3\s+7\s+\$700/m);
+  if(process.env.SILO_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SILO_SCREENSHOT_DIR,'attribution-overview.png'),fullPage:true});
+  // Overview is a TAB, not a block that happens to be on screen first: leaving it puts it away,
+  // and its own button brings it back with the others put away.
+  await page.locator('#channels-tab').click();
+  assert.equal(await page.locator('#v-overview').isVisible(),false,'leaving Overview puts it away');
+  await page.locator('#overview-tab').click();
+  assert.equal(await page.locator('#v-overview').isVisible(),true);
+  assert.equal(await page.locator('#v-channels').isVisible(),false);
+
+  // ---- Channels --------------------------------------------------------------------------
+  await page.locator('#channels-tab').click();
+  await page.waitForSelector('.attr-channels');
+  // 2026-12-07 streamline: one table each, and nothing explaining itself. Channels carries the
+  // KPIs, the strongest finding as ONE line, and the one channel table.
   assert.equal(await page.locator('#spend').innerText(),'$362.50');assert.match(await page.locator('#roas').innerText(),/^2\.3x$/);
   assert.ok(await page.locator('.attr-scorecard').isVisible());
   assert.equal(await page.locator('#tieout').innerText(),'\u2713 Matches Shopify \u00b7 1/1 days');
@@ -230,6 +282,6 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.ok(!/Faire/.test(scorecard),'a channel no ad platform answers to is not invented as a spend source');
   assert.equal(await page.locator('#spend').innerText(),'$402.50','Amazon spend joins the marketing total');
 
-  assert.deepEqual(errors,[]);console.log('Attribution browser: three tabs, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states passed');
+  assert.deepEqual(errors,[]);console.log('Attribution browser: four tabs, the Overview journey map, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states passed');
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

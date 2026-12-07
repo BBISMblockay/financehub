@@ -1,5 +1,45 @@
 # Silo Attribution v1
 
+## Overview tab: the journey as a picture (2026-12-07, additive)
+
+Blake: *"now we need a visual representation of overall customer journey, give
+ideas, different than our last visual"*, then *"this would be additive for visual
+not replace anything on page yet"*. Four ideas were mocked up
+(https://claude.ai/artifact/MXzQYaQYyVy9sJJ9AJDRho) and all four shipped as a new
+**Overview** tab, first in the row, ahead of Channels / Journeys / Orders.
+
+Nothing moved. The other three tabs are byte-for-byte what they were; Overview is
+a fifth view of data the page had already decoded.
+
+| Block | What it answers |
+|-------|-----------------|
+| Four callouts | First visit to order, last visit to order, quickest and slowest channel to close |
+| **Journey flow** | Which channel starts an order and which one closes it, as ribbons. "All journeys" / "Handoffs only" — handoffs only drops the same-channel bands, which is where the handoffs become visible |
+| **Time to order** | One lane per channel, quickest to slowest, each order placed in the bucket where that channel was LAST seen before the order, with its median |
+| **Handoff matrix** | The same orders as a grid: started down the side, closed across the top, shaded down each column. A cell opens those orders |
+| **Channels involved** | Orders grouped by how many distinct channels took part, with sales and average order |
+
+`v2/silo-attribution-journey-map.js` is the arithmetic (pure, no DOM, no query) and
+`v2/silo-attribution-journey-map-ui.js` draws it. Both read `analysis.journeys`
+from `analyzeJourneys()` — the same observed journeys the Journeys tab ranks — so
+**the Overview tab costs no extra query and cannot disagree with the tab below it.**
+Ineligible journeys are left out of all five blocks, and the flow card says how many
+of how many orders have a full visit history.
+
+Three rules this tab is built on, each pinned by a mutation in
+`.github/workflows/attribution-tests.yml`:
+
+- **A lane is one entry per channel per order, timed from that channel LAST being
+  seen.** Counting every visit lets one chatty channel set its own median; timing
+  from the first visit makes every returning channel look slow.
+- **A channel under 1% of the report's eligible journeys (floor 5) is never named
+  the quickest or slowest.** It still has a lane; it does not get to be a headline.
+- **A node is never drawn below 12px.** A channel beside one hundreds of times its
+  size is otherwise a hairline whose label sits on its neighbour's.
+
+Colours come from each channel's position in the report's own sorted channel list,
+so no company name is ever a branch in the code.
+
 ## Streamlined to three tabs (2026-12-07)
 
 Blake: *"its so big and hard to read and follow along still. need to streamline

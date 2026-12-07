@@ -110,7 +110,11 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
    };
   });
   const url=`http://127.0.0.1:${server.address().port}/v2/silo-attribution.html?start=2026-09-30&end=2026-09-30`;
-  await page.goto(url);await page.waitForSelector('#aisummary .attr-ai',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
+  // The AI summary card belongs to the Channels tab, which since 2026-12-07 is no longer the
+  // tab a visit lands on: Overview is. Open Channels, then assert on the card as before.
+  const openChannels=async()=>{await page.waitForSelector('#channels-tab',{timeout:10000});await page.locator('#channels-tab').click();};
+  await page.goto(url);await openChannels();
+  await page.waitForSelector('#aisummary .attr-ai',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
 
   // The card sits with the report's own figures and costs nothing until it is
   // asked. It does NOT explain itself: the title and the button are the whole
@@ -149,7 +153,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.locator('#ai-generate').click();await page.waitForFunction(()=>/fallback/.test(document.querySelector('#ai-body').textContent));
   assert.equal(await page.locator('.attr-ai-answer b').count(),0,'answer text is never treated as markup');
   assert.match(await page.locator('.attr-ai-answer').innerText(),/Plain \*\*text\*\* fallback <b>not markup<\/b>\./);
-  await page.reload();await page.waitForSelector('#aisummary .attr-ai');await page.waitForSelector('.attr-scorecard');
+  await page.reload();await openChannels();await page.waitForSelector('#aisummary .attr-ai');await page.waitForSelector('.attr-scorecard');
 
   // The person who pays sees what the answer cost, from the same helper
   // Ask SILO uses. Everyone else does not.
