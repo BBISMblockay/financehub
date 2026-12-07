@@ -1,0 +1,280 @@
+// THE SHAPE A STATELESS SERVER ASKS IN, which is the one Google's Workspace
+// servers use and the reason #1573, #1575 and #1580 did not fix the live send.
+//
+// Those three built the spec's shape: declare the capability in `initialize`,
+// answer an `elicitation/create` request pushed down the open call. Google
+// holds no session, so the handshake tells it nothing; it wants the client's
+// capabilities inside `params._meta` on EVERY request, at protocol revision
+// 2026-07-28, and it answers the call with its question -- a result whose
+// `resultType` is `input_required` -- which the client then replays with the
+// answer and the server's opaque `requestState`.
+//
+// Shapes below are Google's own, from
+// developers.google.com/workspace/guides/mcp-elicitation (read 2026-12-07).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { answerInputRequests, callTool, pickAllowOnce } from './mcp-client.mjs';
+
+const META = 'io.modelcontextprotocol/clientCapabilities';
+const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
+
+const plain = (message) => ({
+  ok: true,
+  status: 200,
+  headers: new Headers({ 'content-type': 'application/json', 'mcp-session-id': 's1' }),
+  text: async () => JSON.stringify(message),
+});
+
+// The four options a Workspace server offers, verbatim.
+const APPROVAL_FIELD = {
+  type: 'string',
+  title: 'Allow SILO to use forward for these recipients?',
+  enum: ['ALLOW_ONCE', 'ALLOW_AUDIENCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'],
+  enumNames: ['Allow once', 'Always allow for these recipients', 'Always allow this tool', "Don't allow"],
+};
+
+const inputRequired = (id, field = APPROVAL_FIELD) => ({
+  jsonrpc: '2.0',
+  id,
+  result: {
+    resultType: 'input_required',
+    inputRequests: {
+      approval_choice: {
+        method: 'elicitation/create',
+        params: {
+          mode: 'form',
+          message: '**Fwd: FedEx Billing Online**',
+          requestedSchema: { type: 'object', required: ['approval_choice'], properties: { approval_choice: field } },
+        },
+      },
+    },
+    requestState: '{"elicitationId":"e1","requestBinding":"b1"}',
+  },
+});
+
+const done = (id) => ({
+  jsonrpc: '2.0',
+  id,
+  result: { resultType: 'complete', content: [{ type: 'text', text: 'Forwarded. id: 18f2abc' }] },
+});
+
+/** A server that asks once and then acts, recording every request it was sent. */
+function statelessServer({ field = APPROVAL_FIELD, initVersion = '2026-07-28' } = {}) {
+  const posted = [];
+  let asked = false;
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    posted.push({ body, headers: init.headers });
+    if (body.method === 'initialize') {
+      return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: initVersion, capabilities: {} } });
+    }
+    if (body.method === 'notifications/initialized') return plain({});
+    if (body.method === 'tools/call') {
+      const capability = body.params?._meta?.[META];
+      if (!capability?.elicitation?.form) {
+        // The real refusal, verbatim: no capability on THIS request, no action.
+        return plain({
+          jsonrpc: '2.0',
+          id: body.id,
+          error: {
+            code: -32021,
+            message: 'Action could not be completed. This action requires user confirmation, which this client does not support. Use a client that supports form elicitation to perform this action.',
+            data: { requiredCapabilities: { elicitation: { form: {} } } },
+          },
+        });
+      }
+      if (!asked) {
+        asked = true;
+        return plain(inputRequired(body.id, field));
+      }
+      return plain(done(body.id));
+    }
+    throw new Error(`unexpected ${body.method}`);
+  };
+  return { fetchImpl, posted };
+}
+
+const call = (fetchImpl) => callTool({
+  fetchImpl,
+  url: 'https://example.invalid/mcp/v1',
+  token: 't',
+  toolName: 'forward',
+  args: { messageId: '1a250d734b1c63a0', to: 'someone@example.com' },
+  timeoutMs: 500,
+});
+
+test('every tools/call carries the capability, so a stateless server does not refuse it', async () => {
+  const { fetchImpl, posted } = statelessServer();
+  const out = await call(fetchImpl);
+  assert.match(out.text, /Forwarded/);
+
+  const calls = posted.filter(entry => entry.body.method === 'tools/call');
+  assert.equal(calls.length, 2, 'the question, then the replay');
+  for (const entry of calls) {
+    assert.deepEqual(entry.body.params._meta[META], { elicitation: { form: {} } });
+    assert.equal(entry.body.params._meta[VERSION_KEY], '2026-07-28');
+    assert.equal(entry.headers['mcp-protocol-version'], '2026-07-28');
+  }
+});
+
+test('the replay carries the server\'s own requestState and the one-time yes', async () => {
+  const { fetchImpl, posted } = statelessServer();
+  await call(fetchImpl);
+  const replay = posted.filter(entry => entry.body.method === 'tools/call')[1].body;
+  assert.equal(replay.params.requestState, '{"elicitationId":"e1","requestBinding":"b1"}');
+  assert.deepEqual(replay.params.inputResponses, {
+    approval_choice: { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } },
+  });
+  // The arguments are the approved ones, unchanged.
+  assert.deepEqual(replay.params.arguments, { messageId: '1a250d734b1c63a0', to: 'someone@example.com' });
+});
+
+test('ALLOW_ONCE is chosen and never a standing permission', () => {
+  assert.equal(pickAllowOnce(APPROVAL_FIELD), 'ALLOW_ONCE');
+  assert.equal(pickAllowOnce({ enum: ['ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] }), null);
+  assert.equal(pickAllowOnce({ enum: ['ALLOW_AUDIENCE_ALWAYS', 'ALLOW_TOOL_ALWAYS'] }), null);
+  assert.equal(pickAllowOnce({ oneOf: [{ const: 'go', title: 'Approve this send' }, { const: 'stop', title: 'Cancel' }] }), 'go');
+
+  // Two ways to say yes: the one that says ONCE is the press, and where
+  // neither does SILO cannot tell them apart, so it answers neither.
+  assert.equal(pickAllowOnce({ enum: ['ALLOW_SIMILAR', 'ALLOW_ONCE'] }), 'ALLOW_ONCE');
+  assert.equal(pickAllowOnce({ enum: ['ALLOW_SIMILAR', 'ALLOW_RELATED'] }), null);
+});
+
+test('a form offering only a standing permission declines, and nothing is sent', async () => {
+  const { fetchImpl, posted } = statelessServer({
+    field: { type: 'string', enum: ['ALLOW_TOOL_ALWAYS', 'DENY_ONCE'], enumNames: ['Always allow this tool', "Don't allow"] },
+  });
+  await assert.rejects(call(fetchImpl), (error) => {
+    assert.equal(error.kind, 'refused');
+    assert.match(error.message, /standing permission/);
+    assert.match(error.message, /Nothing was sent/);
+    return true;
+  });
+  // One call went out, and no replay: the form was never answered.
+  assert.equal(posted.filter(entry => entry.body.method === 'tools/call').length, 1);
+});
+
+test('a server that will not negotiate the newer revision is spoken to in the older one', async () => {
+  const posted = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    posted.push(body);
+    if (body.method === 'initialize') {
+      if (body.params.protocolVersion === '2026-07-28') {
+        return plain({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unsupported protocol version' } });
+      }
+      return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {} } });
+    }
+    if (body.method === 'notifications/initialized') return plain({});
+    return plain({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'ok' }] } });
+  };
+  const out = await call(fetchImpl);
+  assert.equal(out.text, 'ok');
+  const handshakes = posted.filter(body => body.method === 'initialize');
+  assert.deepEqual(handshakes.map(body => body.params.protocolVersion), ['2026-07-28', '2025-06-18']);
+  const sent = posted.find(body => body.method === 'tools/call');
+  assert.equal(sent.params._meta[VERSION_KEY], '2025-06-18', 'the revision both ends agreed on');
+});
+
+test('a server that answers with its own revision is taken at its word', async () => {
+  const { fetchImpl, posted } = statelessServer({ initVersion: '2025-11-25' });
+  await call(fetchImpl);
+  const sent = posted.find(entry => entry.body.method === 'tools/call').body;
+  assert.equal(sent.params._meta[VERSION_KEY], '2025-11-25');
+});
+
+test('a server that keeps asking is stopped rather than answered forever', async () => {
+  let rounds = 0;
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2026-07-28' } });
+    if (body.method === 'notifications/initialized') return plain({});
+    rounds += 1;
+    return plain(inputRequired(body.id));
+  };
+  await assert.rejects(call(fetchImpl), (error) => {
+    assert.match(error.message, /kept asking/);
+    assert.equal(error.kind, 'refused');
+    return true;
+  });
+  assert.equal(rounds, 4, 'the first call and three replays, then it stops');
+});
+
+test('tools/list carries the capability too, because the sending tools depend on it', async () => {
+  const { listTools } = await import('./mcp-client.mjs');
+  const posted = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    posted.push(body);
+    if (body.method === 'initialize') return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2026-07-28' } });
+    if (body.method === 'notifications/initialized') return plain({});
+    return plain({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'forward' }] } });
+  };
+  const tools = await listTools({ fetchImpl, url: 'https://example.invalid/mcp/v1', token: 't' });
+  assert.deepEqual(tools.map(tool => tool.name), ['forward']);
+  const listed = posted.find(body => body.method === 'tools/list');
+  assert.deepEqual(listed.params._meta[META], { elicitation: { form: {} } });
+});
+
+test('a non-approval form in the stateless shape still answers only the press', () => {
+  const answered = answerInputRequests({
+    inputRequests: {
+      consent: {
+        method: 'elicitation/create',
+        params: { requestedSchema: { type: 'object', required: ['confirm'], properties: { confirm: { type: 'boolean' } } } },
+      },
+    },
+    approved: { to: 'someone@example.com' },
+  });
+  assert.equal(answered.declined, false);
+  assert.deepEqual(answered.inputResponses.consent, { action: 'accept', content: { confirm: true } });
+});
+
+test('a form asking for something the approval never covered declines', () => {
+  const answered = answerInputRequests({
+    inputRequests: {
+      extra: {
+        method: 'elicitation/create',
+        params: { requestedSchema: { type: 'object', required: ['share_with_partner'], properties: { share_with_partner: { type: 'boolean' } } } },
+      },
+    },
+    approved: { to: 'someone@example.com' },
+  });
+  assert.equal(answered.declined, true);
+  assert.match(answered.reason, /share_with_partner/);
+});
+
+test('a choice beside other fields is declined rather than half answered', () => {
+  const answered = answerInputRequests({
+    inputRequests: {
+      k: {
+        method: 'elicitation/create',
+        params: {
+          requestedSchema: {
+            type: 'object',
+            properties: { approval_choice: APPROVAL_FIELD, note: { type: 'string' } },
+          },
+        },
+      },
+    },
+    approved: {},
+  });
+  assert.equal(answered.declined, true);
+  assert.match(answered.reason, /together with other fields/);
+});
+
+test('an empty inputRequests is a question SILO cannot see, so it declines', () => {
+  const answered = answerInputRequests({ inputRequests: {}, approved: {} });
+  assert.equal(answered.declined, true);
+});
+
+test('a request method SILO does not implement declines by name', () => {
+  const answered = answerInputRequests({
+    inputRequests: { k: { method: 'sampling/createMessage', params: {} } },
+    approved: {},
+  });
+  assert.equal(answered.declined, true);
+  assert.match(answered.reason, /sampling\/createMessage/);
+});
