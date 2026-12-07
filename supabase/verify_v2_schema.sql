@@ -5537,7 +5537,12 @@ select 'Definer functions reachable by anon' as check_name,
        -- as the request's role, anon included, so both MUST stay anon-callable.
        -- Safe: auth.uid() is NULL for anon, so they answer "satisfied" and
        -- disclose nothing; they read only the caller's own factors.
-       'mfa_session_satisfied','silo_check_request'))
+       'mfa_session_satisfied','silo_check_request',
+       -- Batch cards (20261207180000): both are TRIGGER functions, which is
+       -- the first case this note names. Called directly they raise "can only
+       -- be called as a trigger" without touching a row, and neither reads an
+       -- argument. They are anon-callable only because of the schema default.
+       'silo_action_request_targets_guard','silo_action_request_targets_release'))
    then 'CRITICAL: a SECURITY DEFINER function is executable by anon and is not on the reviewed allowlist'
  else 'ok' end as status;
 
@@ -13020,7 +13025,11 @@ select 'MCP directory' as check_name,
     -- instead, naming the person and the workspace. Found in review of #1540:
     -- without it, any member could sign in again to a shared connection and
     -- replace everyone's credential with their own.
-    when to_regproc('public.silo_mcp_user_may_share(uuid, uuid)') is null
+    -- to_regprocedure, NOT to_regproc: to_regproc takes a bare NAME, so with
+    -- an argument list it answers NULL whatever the database holds, and this
+    -- check reported the function missing from the day it was written (found
+    -- by the 2026-12-07 drift run, with the function present in production).
+    when to_regprocedure('public.silo_mcp_user_may_share(uuid, uuid)') is null
       then 'MISSING — run 20261205073000 (silo_mcp_user_may_share)'
     when not (select p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                where n.nspname = 'public' and p.proname = 'silo_mcp_user_may_share' limit 1)

@@ -61,11 +61,12 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
 const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
-  'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue',
+  'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue', 'forgednote',
   'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
   'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback', 'oldsettletwoarg',
   'batchhalfapproved', 'batchclaimsall', 'openonbatch', 'undoanyvalue', 'undoovershoot',
-  'targetsstuck', 'undorace', 'legacyundo', 'legacypropose', 'undoclaimsput'];
+  'targetsstuck', 'undorace', 'legacyundo', 'legacypropose', 'undoclaimsput',
+  'keeptargetgrants'];
 // RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
 // compared the record with the value its CALLER passed. 20261207180000 settles
 // per record from the card's own rows and the settle function takes no value at
@@ -724,6 +725,30 @@ await db.exec(batchSql);
 await db.exec(batchSql);
 await db.exec(raceSql);
 await db.exec(raceSql);
+
+// SUPABASE'S DEFAULT PRIVILEGES AGAIN, for the target rows. 20261207180000
+// granted the browser the six columns it fills in and left the schema default
+// standing, so on production `anon` and `authenticated` held table-wide INSERT
+// and UPDATE -- `was` and `becomes` with them -- until 20261207203000. PGlite
+// has no such default, so the wide grants are made here and the assertion is
+// about the migration taking them away rather than about PGlite never having
+// given them.
+await db.exec(`grant all on public.silo_action_request_targets to authenticated, anon;
+grant all on public.silo_action_requests to authenticated, anon;`);
+
+let grantSql = await readFile(new URL('../../supabase/migrations/20261207203000_silo_action_targets_grants.sql', import.meta.url), 'utf8');
+if (MUT === 'keeptargetgrants') {
+  // The revoke of the target rows, removed: the browser keeps the schema
+  // default on `was` and `becomes`, so only the absence of an UPDATE policy
+  // stands between somebody and a forged undo.
+  grantSql = grantSql.split('revoke all on public.silo_action_request_targets from authenticated;').join('');
+}
+if (MUT === 'keeptargetgrants') {
+  assert.ok(!grantSql.includes('revoke all on public.silo_action_request_targets from authenticated;'),
+    'mutation keeptargetgrants changed nothing -- its pattern is stale, so it is testing nothing');
+}
+await db.exec(grantSql);
+await db.exec(grantSql);
 
 // One connection per company, saved through the RPC the page uses.
 await as(UA, A);
@@ -2414,6 +2439,101 @@ await test('P: the verify_v2_schema check for the history and batches answers ok
   const owed = await bare.query(sqlBlock);
   assert.match(owed.rows[0].silo_action_history_and_batches, /^MISSING — run 20261207180000/);
   await bare.close();
+});
+
+await test('Q: the browser may not write SILO\u2019s own record of what a card did', async () => {
+  await asSuper();
+  // `was` and `becomes` are what an undo is built from. A browser that could
+  // write either could forge an undo into any value at all, so the write
+  // belongs to the three definer functions alone.
+  const forgeable = await rows(`select column_name, grantee, privilege_type
+      from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'silo_action_request_targets'
+       and column_name in ('was', 'becomes')
+       and grantee in ('authenticated', 'anon')
+       and privilege_type in ('INSERT', 'UPDATE')`);
+  assert.deepEqual(forgeable, [],
+    `the browser must not be able to write was/becomes: ${JSON.stringify(forgeable)}`);
+
+  // Nor rewrite or delete the record of what the card did afterwards.
+  const rewritable = await rows(`select grantee, privilege_type
+      from information_schema.role_table_grants
+     where table_schema = 'public' and table_name = 'silo_action_request_targets'
+       and grantee in ('authenticated', 'anon')
+       and privilege_type in ('UPDATE', 'DELETE', 'TRUNCATE')`);
+  assert.deepEqual(rewritable, [],
+    `the record of what a card did must not be rewritable from a browser: ${JSON.stringify(rewritable)}`);
+
+  // And `anon` holds nothing at all on either table.
+  const anonHas = await rows(`select table_name, privilege_type
+      from information_schema.role_table_grants
+     where table_schema = 'public' and grantee = 'anon'
+       and table_name in ('silo_action_requests', 'silo_action_request_targets')`);
+  assert.deepEqual(anonHas, [], `anon must hold nothing on the cards: ${JSON.stringify(anonHas)}`);
+
+  // What the revoke must NOT take away: the page still reads the records, and
+  // still writes the six columns a proposal fills in.
+  const kept = await rows(`select column_name from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'silo_action_request_targets'
+       and grantee = 'authenticated' and privilege_type = 'INSERT'
+     order by column_name`);
+  assert.deepEqual(kept.map(r => r.column_name),
+    ['action_id', 'capability', 'company_entity_id', 'label', 'target_id', 'target_table'],
+    'the proposal path must keep exactly the six columns it fills in');
+  assert.ok(await one(`select has_table_privilege('authenticated',
+    'public.silo_action_request_targets', 'select') as ok`).then(r => r.ok),
+    'the page must still be able to read its own cards');
+  // The parent keeps select, insert and update: a requester may cancel their
+  // own proposed card (20261205031000).
+  const parent = await rows(`select privilege_type from information_schema.role_table_grants
+     where table_schema = 'public' and table_name = 'silo_action_requests'
+       and grantee = 'authenticated' order by privilege_type`);
+  assert.deepEqual(parent.map(r => r.privilege_type), ['INSERT', 'SELECT', 'UPDATE'],
+    'the parent card table keeps exactly select, insert and update');
+});
+
+await test('R: the two batch triggers are on the anon-reachable allowlist, and are trigger functions', async () => {
+  // They are SECURITY DEFINER and anon-callable because of Supabase's schema
+  // default. That is safe only because they are TRIGGER functions: called
+  // directly they raise "can only be called as a trigger" before touching a
+  // row, and neither reads an argument. If either ever stops being one, this
+  // fails and the allowlist entry has to be reconsidered.
+  await asSuper();
+  const fns = await rows(`select p.proname, pg_get_function_result(p.oid) as returns, p.pronargs
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public'
+       and p.proname in ('silo_action_request_targets_guard', 'silo_action_request_targets_release')
+     order by p.proname`);
+  assert.equal(fns.length, 2, 'both triggers exist');
+  for (const fn of fns) {
+    assert.equal(fn.returns, 'trigger', `${fn.proname} must be a trigger function`);
+    assert.equal(Number(fn.pronargs), 0, `${fn.proname} must read no argument`);
+  }
+  const verify = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  const allowlist = verify.slice(verify.indexOf("select 'Definer functions reachable by anon' as check_name,"));
+  const block = allowlist.slice(0, allowlist.indexOf('else') + 4);
+  for (const name of ['silo_action_request_targets_guard', 'silo_action_request_targets_release']) {
+    assert.ok(block.includes(`'${name}'`),
+      `${name} must be on the reviewed allowlist, or the drift check goes red every night`);
+  }
+});
+
+await test('S: the CI loop runs exactly the mutations this suite knows', async () => {
+  // Adding a mutation means editing two files, and the drift between them has
+  // bitten this suite three times. Worse than a missing name is a STALE one:
+  // the suite throws `unknown mutation`, the loop sees a non-zero exit and
+  // reports "failed the suite, as it must", and a mutation that tests nothing
+  // reads as a mutation that works. `forgednote` sat in the loop that way
+  // since #1554: it was implemented in this file and never added to MUTS.
+  const wf = await readFile(new URL('../../.github/workflows/silo-chat-tests.yml', import.meta.url), 'utf8');
+  const line = wf.split('\n').find(l => l.includes('ASK_SILO_ACTIONS_MUTATION') ? false : l.includes('for m in') && l.includes('nogrant'));
+  assert.ok(line, 'the mutation loop is in .github/workflows/silo-chat-tests.yml');
+  const named = line.slice(line.indexOf('for m in') + 8, line.lastIndexOf(';')).trim().split(/\s+/);
+  const missing = MUTS.filter(m => !named.includes(m));
+  const stale = named.filter(m => !MUTS.includes(m));
+  assert.deepEqual(missing, [], `these mutations run in no workflow: ${missing.join(', ')}`);
+  assert.deepEqual(stale, [],
+    `the loop names mutations this suite does not know, so each one only ever throws: ${stale.join(', ')}`);
 });
 
 await db.close();
