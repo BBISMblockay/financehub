@@ -398,6 +398,28 @@ create policy po_headers_rw on public.po_headers for all to authenticated
 `);
 
 let recordSql = await readFile(new URL('../../supabase/migrations/20261207060000_silo_action_record_writes.sql', import.meta.url), 'utf8');
+
+// 20261207060000 REPLACES silo_action_approve in full, to add two authorities
+// to it. So a mutation that removed one of that function's guards from
+// 20261205150000 would be SILENTLY RESTORED here, and the mutation would pass
+// -- the trap /mutation-harness-later-migration-restores.md records, and the
+// one that turned this check red on 2026-12-07 (`anyauthority did not fail the
+// suite`). Every contract guard this file carries a second copy of is listed
+// here, and the list is ASSERTED below rather than remembered: a new copy of
+// an old guard fails the suite until it is handled.
+const CONTRACT_GUARDS_RECOPIED = {
+  anyauthority: [`            when 'local_only' then true
+            else null
+          end;`, `            when 'local_only' then true
+            else true
+          end;`],
+  unknownretry: ["  if v_row.status = 'unknown' then", '  if false then'],
+};
+for (const [name, [from, to]] of Object.entries(CONTRACT_GUARDS_RECOPIED)) {
+  assert.ok(recordSql.includes(from),
+    `${name}: 20261207060000 no longer carries this guard -- take it out of CONTRACT_GUARDS_RECOPIED`);
+  if (MUT === name) recordSql = recordSql.split(from).join(to);
+}
 if (MUT === 'anystep') {
   // The ai_settable filter dropped, so a step a person reserves for themselves
   // -- approve, close, cancel -- becomes one a card may set.
@@ -454,6 +476,17 @@ end;
 $old$;
 grant execute on function public.silo_action_settle_record_write(uuid, text, boolean) to authenticated;`;
 }
+// Any OTHER guard string the contract migration is mutated on must not appear
+// in this one unhandled, or its mutation would pass while the guard is gone.
+for (const [from] of [
+  ["  if v_action.status <> 'unknown' then"],
+  ["  if lower(v_property) ~ '(token|secret|password|passwd|credential|apikey|api_key|private_key|authorization)' then"],
+  ["  where status in ('proposed', 'approved', 'running', 'unknown') and target_id is not null;"],
+]) {
+  assert.ok(!recordSql.includes(from),
+    `20261207060000 recopies a guard the contract migration is mutated on (${from.trim().slice(0, 40)}...) -- add it to CONTRACT_GUARDS_RECOPIED`);
+}
+
 await db.exec(recordSql);
 await db.exec(recordSql);
 
