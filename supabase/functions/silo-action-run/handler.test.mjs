@@ -90,8 +90,14 @@ function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = 
     from: (table) => {
       const row = table === 'silo_action_requests' ? actionRow
         : table === 'silo_mcp_connections' ? connection
-          : null;
+          : table === 'silo_mcp_connections_v' ? connection
+            : null;
       const chain = {
+        // The connections VIEW is read as a list and awaited directly, the way
+        // PostgREST answers one. Everything else keeps the old shape.
+        ...(table === 'silo_mcp_connections_v'
+          ? { then: (resolve) => Promise.resolve({ data: row ? [row] : [], error: null }).then(resolve) }
+          : {}),
         select: () => chain,
         eq: () => chain,
         order: () => chain,
@@ -99,13 +105,16 @@ function clients({ actionRow = ACTION_ROW, connection = CONNECTION_ROW, claim = 
         // An update is awaited directly, so it has to answer like PostgREST
         // does. updateError lets a test make one fail, which is how a mark
         // that does not land can be driven.
-        update: () => (updateError
-          ? { eq: function eq() { return this; }, select: function select() { return this; },
-              then: (resolve) => Promise.resolve({ data: null, error: updateError }).then(resolve) }
-          : chain),
+        update: (patch) => {
+          calls.push({ client: isAdmin ? 'admin' : 'caller', table, update: patch });
+          return updateError
+            ? { eq: function eq() { return this; }, select: function select() { return this; },
+                then: (resolve) => Promise.resolve({ data: null, error: updateError }).then(resolve) }
+            : chain;
+        },
         maybeSingle: async () => ({ data: row, error: null }),
-        then: undefined,
       };
+      if (table !== 'silo_mcp_connections_v') chain.then = undefined;
       calls.push({ client: isAdmin ? 'admin' : 'caller', table });
       return chain;
     },
@@ -692,4 +701,53 @@ test('a 401 whose mark DID land does not add that sentence', async () => {
   const { handle } = handler({ fetchImpl: fetchStub({ status: 401 }) });
   const body = await (await handle(request({ action_id: ACTION }))).json();
   assert.ok(!/could not record that the sign-in needs renewing/i.test(body.message));
+});
+
+
+// WHICH failure means "sign in again". A server that answers 401 or 403 to a
+// call made with a token IT issued has judged that credential, and that is the
+// one failure the person can act on -- it has to reach the page as a state,
+// not as a red line under a row still labelled Connected. Anything else leaves
+// the sign-in alone: the same asymmetry the refresh path keeps, where a false
+// "dead" costs a reconnect nobody needed and a false "transient" costs one
+// failed call.
+//
+// Found live: monday.com was reached at the wrong address -- its WEB LOGIN,
+// which knows nothing about bearer tokens -- and answered 401. The row went on
+// saying Connected for a connection that could never work.
+test('a server that refuses the credential puts the connection into "sign in again"', async () => {
+  const { handle, calls } = handler({ fetchImpl: fetchStub({ status: 401 }) });
+  await handle(request({ mode: 'call', connection_id: CONNECTION, tool: 'search_messages', arguments: {} }));
+  const marks = calls.filter((c) => c.table === 'silo_mcp_connections' && c.update);
+  assert.ok(marks.some((c) => c.update.needs_reauth === true),
+    'a refusal must mark the connection, or the page keeps calling it healthy');
+});
+
+test('a failure that is not a verdict on the credential leaves the sign-in alone', async () => {
+  for (const status of [404, 429, 500, 503]) {
+    const { handle, calls } = handler({ fetchImpl: fetchStub({ status }) });
+    await handle(request({ mode: 'call', connection_id: CONNECTION, tool: 'search_messages', arguments: {} }));
+    const marks = calls.filter((c) => c.table === 'silo_mcp_connections' && c.update);
+    assert.ok(marks.length, `${status}: the failure is still recorded`);
+    assert.ok(marks.every((c) => c.update.needs_reauth !== true),
+      `${status} is not the server judging this credential, so it must not demand a new sign-in`);
+    assert.ok(marks.some((c) => typeof c.update.last_error === 'string' && c.update.last_error),
+      `${status}: what went wrong is recorded`);
+  }
+});
+
+test('the refusal is one plain line, with no developer punctuation', async () => {
+  const { handle, calls } = handler({ fetchImpl: fetchStub({ status: 403 }) });
+  const body = await (await handle(request({
+    mode: 'call', connection_id: CONNECTION, tool: 'search_messages', arguments: {},
+  }))).json();
+  const said = String(body.error || body.message || '');
+  assert.ok(!said.includes(' -- '), `no "--" in what a person reads: ${said}`);
+  assert.ok(!/credential/i.test(said), `"credential" is our word, not theirs: ${said}`);
+  assert.match(said, /sign in again/i, 'and it says the one thing they can do');
+  const mark = calls.filter((c) => c.table === 'silo_mcp_connections' && c.update)
+    .find((c) => c.update.needs_reauth === true);
+  assert.ok(mark, '403 is a verdict too');
+  assert.ok(!String(mark.update.last_error).includes(' -- '),
+    'the line stored on the row is the same plain line the page shows');
 });

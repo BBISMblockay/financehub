@@ -20399,5 +20399,11 @@ $c$select (select count(*) from v_po_header_summary
 -- SECURITY INVOKER functions, no new table, and nothing is written until a
 -- person confirms the split through the allocation guard that already exists.
 \i migrations/20261206083000_landed_cost_drafted_splits.sql
+-- 20261207041500: monday.com's address. The directory held
+-- https://mcp.monday.com/sse, which is monday's web login and not an MCP
+-- resource at all, so a sign-in that WORKED produced a connection every call
+-- was refused on. One row's server_url, corrected to the resource the server's
+-- own protected-resource document names.
+\i migrations/20261207041500_monday_mcp_endpoint.sql
 
 \i migrations/20260922170000_record_report_catalog_cleanup.sql

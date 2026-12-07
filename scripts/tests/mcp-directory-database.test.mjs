@@ -49,7 +49,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless'];
+const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -294,6 +294,18 @@ switch (MUT) {
 }
 await db.exec(twelve);
 await db.exec(twelve);
+
+// monday's address, corrected: the twelve-apps migration stored the web
+// login, not the MCP server, so a sign-in that worked was refused on every
+// call afterwards.
+let monday = await readFile(new URL('../../supabase/migrations/20261207041500_monday_mcp_endpoint.sql', import.meta.url), 'utf8');
+if (MUT === 'mondaysse') {
+  const from = "set server_url = 'https://mcp.monday.com/mcp',";
+  assert.ok(monday.includes(from), `mutation ${MUT}: pattern not found in the monday migration`);
+  monday = monday.split(from).join("set server_url = 'https://mcp.monday.com/sse',");
+}
+await db.exec(monday);
+await db.exec(monday);
 
 await db.exec(`grant all on all tables in schema public to service_role;
 grant usage on schema public, extensions, auth to service_role, authenticated, anon;`);
@@ -819,4 +831,31 @@ await test('Q: the entry function hands each new vendor its own address', async 
     assert.ok(entry, `${slug} is handed to a sign-in`);
     assert.match(entry.server_url, /^https:\/\//, `${slug} hands over its https address`);
   }
+});
+
+await test('Q: monday is handed the MCP server, not its web login', async () => {
+  // The fault this guards was invisible to every other check: the row was
+  // present, active, pressable and carried a logo, and the only thing wrong
+  // with it was WHERE it pointed. https://mcp.monday.com/sse redirects a GET
+  // to monday's /users/sign_in and sends no WWW-Authenticate at all; the MCP
+  // resource is /mcp, which is what the server's own protected-resource
+  // document names. A token minted for the resource and presented to the web
+  // app comes back 401, so a wrong address reads exactly like an expired
+  // sign-in -- the report is one step away from the fault.
+  await as(UA, A);
+  const tile = await one(
+    `select server_url, sign_in_route from public.silo_mcp_catalog_v where slug = 'monday'`);
+  assert.ok(tile, 'monday is still in the directory');
+  assert.equal(tile.server_url, 'https://mcp.monday.com/mcp');
+  assert.equal(tile.sign_in_route, 'discover', 'and is still pressable');
+  // The address a sign-in uses comes from the function, not from the tile, so
+  // the correction has to reach it too.
+  const entry = await one('select * from public.silo_mcp_catalog_entry($1)', ['monday']);
+  assert.equal(entry.server_url, 'https://mcp.monday.com/mcp');
+  // The record of the correction survives, the way Stripe's did.
+  await asService();
+  const row = await one(
+    `select verified_note, verified_at from public.silo_mcp_catalog where slug = 'monday'`);
+  assert.match(row.verified_note, /\/sse/, 'the note says what it used to point at');
+  assert.equal(new Date(row.verified_at).toISOString().slice(0, 10), '2026-12-07');
 });

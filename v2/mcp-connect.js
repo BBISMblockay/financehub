@@ -366,7 +366,21 @@
         payload = { ok: false, error: String(error && error.message || error) };
       }
       if (!payload.ok) {
-        slot.innerHTML = `<div class="mcp-row-err">${esc(payload.error || 'That server could not be reached.')}</div>`;
+        // The server has just recorded what went wrong on the connection
+        // itself, including whether the credential was refused. Re-reading the
+        // row is what makes the pill say "Sign in again" and puts the Sign in
+        // button where Tools was -- and it carries the SAME line the row
+        // already shows, so the slot says nothing rather than repeating it.
+        slot.hidden = true;
+        slot.innerHTML = '';
+        try {
+          await refresh();
+        } catch {
+          // The row could not be re-read, so nothing on screen would say what
+          // happened. Fall back to showing the message where it was asked for.
+          slot.hidden = false;
+          slot.innerHTML = `<div class="mcp-row-err">${esc(payload.error || 'That server could not be reached.')}</div>`;
+        }
         return;
       }
       // An actions-only connection may switch on nothing but the tools that

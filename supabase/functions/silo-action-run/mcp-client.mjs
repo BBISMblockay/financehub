@@ -556,7 +556,7 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
     // failure the person can actually fix.
     throw new McpError(
       response.status === 401 || response.status === 403
-        ? 'the connected server refused this workspace\'s credential -- it may need signing in again'
+        ? 'Sign in again to reconnect this app.'
         : `the server answered ${response.status}: ${text.slice(0, 300)}`,
       { kind: response.status >= 400 && response.status < 500 ? 'refused' : 'error', status: response.status, phase });
   }
