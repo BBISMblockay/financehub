@@ -12,6 +12,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { splitSqlStatements, isReadOnlyStatement, findFailures } from '../lib/sql-statements.mjs';
+import { readShared } from '../lib/shared-file-fragments.mjs';
 
 let failures = 0;
 let count = 0;
@@ -88,8 +89,20 @@ test('a boxed ── header counts as a section too', () => {
 
 console.log('\n-- the real verify file --');
 
-const REAL = readFileSync(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
-const real = splitSqlStatements(REAL);
+// Base file AND every fragment in supabase/verify_v2_schema.d/, which is what
+// the production runner now sends (the base is frozen, so a new check is only
+// ever in a fragment). Pinning these structural guards against the base alone
+// would leave every future check unchecked: an unbalanced quote or a ';' in a
+// message string there merges or splits statements, and the fragment checker
+// only notices when the result stops starting with select/with.
+// Split PER SOURCE, the way scripts/verify-schema-remote.mjs does. Splitting
+// the concatenation instead would let a fragment with no section header of its
+// own inherit the base's last header silently, while in production that
+// statement is logged as "(no section header)".
+const PARTS = readShared('verify').parts;
+const REAL = PARTS.map((part) => part.text).join('\n\n');
+const real = PARTS.flatMap((part) =>
+  splitSqlStatements(part.text).map((s) => ({ ...s, file: part.path })));
 
 test('splits supabase/verify_v2_schema.sql into the number of terminators it has', () => {
   // Count ';' that are outside literals/comments the cheap way: the file's
@@ -115,12 +128,12 @@ test('every statement in the real file is a SELECT or WITH', () => {
 
 test('every statement in the real file sits under a section header', () => {
   const orphans = real.filter((s) => !s.section);
-  eq(orphans.length, 0, `statements with no section: lines ${orphans.map((s) => s.line).join(', ')}`);
+  eq(orphans.length, 0, `statements with no section: ${orphans.map((s) => `${s.file}:${s.line}`).join(', ')}`);
 });
 
 test('no statement in the real file was cut inside a literal (balanced quotes)', () => {
   const unbalanced = real.filter((s) => (s.text.replace(/''/g, '').match(/'/g) || []).length % 2 === 1);
-  eq(unbalanced.length, 0, `unbalanced quotes at lines ${unbalanced.map((s) => s.line).join(', ')}`);
+  eq(unbalanced.length, 0, `unbalanced quotes at ${unbalanced.map((s) => `${s.file}:${s.line}`).join(', ')}`);
 });
 
 // A statement that swallowed the one after it has BALANCED quotes and

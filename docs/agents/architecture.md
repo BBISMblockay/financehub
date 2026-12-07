@@ -77,7 +77,9 @@ SILO is an internal operations platform for Baseballism (a baseball-themed brand
 ├── legacy/                    ← DO NOT TOUCH — old pages, kept for reference only
 ├── supabase/
 │   ├── verify_v2_schema.sql   ← Run this to health-check the DB after any SQL changes
-│   ├── apply_all_post_merge.sql ← One-shot apply for all migrations (safe to re-run)
+│   ├── apply_all_post_merge.sql ← FROZEN ledger of the rebuild; new includes go in post_merge.d/
+│   ├── post_merge.d/          ← One file per change; `node scripts/build-post-merge.mjs` composes the rebuild
+│   ├── verify_v2_schema.d/    ← One file of new health checks per change (the .sql above is FROZEN)
 │   ├── migrations/            ← Individual migration files (timestamped, 128 as of 2026-08)
 │   ├── functions/             ← Edge function sources (a merge deploys the ones it changed; see auto-apply-migrations.yml)
 │   └── seeds/                 ← Seed data SQL

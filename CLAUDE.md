@@ -171,9 +171,32 @@ deploys, applies migrations or touches production data — those are Blake's.
 stub redirect at the old URL if replacing one.
 
 **New table** (details in `supabase/CLAUDE.md`): timestamped idempotent migration → RLS on + policies →
-if it has `company_entity_id`, end with `select public.attach_stamp_company_entity_id_triggers();` → add
-to `verify_v2_schema.sql`, `apply_all_post_merge.sql` and `supabase/README.md`. Applying it to production
-needs Blake's approval; if it was applied directly, open the PR in the same session.
+if it has `company_entity_id`, end with `select public.attach_stamp_company_entity_id_triggers();` → one
+new fragment each in `supabase/verify_v2_schema.d/`, `supabase/post_merge.d/` and `supabase/README.d/`.
+Applying it to production needs Blake's approval; if it was applied directly, open the PR in the same session.
+
+**Shared files are frozen — write a fragment, never an append.** `docs/ops/CHANGELOG.md`,
+`supabase/verify_v2_schema.sql`, `supabase/apply_all_post_merge.sql` and `supabase/README.md` carried 23,
+15, 14 and 14 of the last 25 merges, every one an append at the end, which is the one edit git cannot
+merge — so every open PR had to be re-synced after every merge over text unrelated to its work. Each now
+has a fragment directory and a PR drops ONE NEW FILE in it:
+
+| Instead of appending to | Write | Named |
+|---|---|---|
+| `docs/ops/CHANGELOG.md` | `docs/ops/changelog.d/…` | `YYYY-MM-DD-short-slug.md` |
+| `supabase/verify_v2_schema.sql` | `supabase/verify_v2_schema.d/…` | `<name>.sql`, SELECT/WITH only |
+| `supabase/apply_all_post_merge.sql` | `supabase/post_merge.d/…` | `<migration version>_<name>.sql`, `\ir ../migrations/…` |
+| `supabase/README.md` | `supabase/README.d/…` | `YYYY-MM-DD-short-slug.md` |
+
+Readers take base + fragments: `readSharedText('verify' | 'applyAll' | 'changelog' | 'supabaseReadme')`
+from `scripts/lib/shared-file-fragments.mjs`. A test asserting its own NEW verify check must read that,
+because the frozen base will never contain anything new again. `node scripts/check-shared-fragments.mjs`
+(in the Unit job) **fails if any of the four base files changes at all** — it pins their digests, so an
+append cannot slip through — and also on a misnamed fragment, an include that does not resolve, a missing
+stays-last slot or a write statement in a verify fragment. For a deliberate correction to a base file
+(a wrong migration version in a comment, say), change it, run the same script with `--freeze` and commit
+the new digest beside it. `node scripts/build-post-merge.mjs` composes the whole rebuild; the base file
+alone no longer carries every include.
 
 **Shared JS** used by more than one page goes in a `.js` file in `v2/` or `pages/`.
 

@@ -19909,10 +19909,10 @@ $c$select (select count(*) from v_po_header_summary
 -- 20261121230000: one person, one PayPal address, one email -- triggers, so
 -- every write path including the deployed ones is covered.
 \i migrations/20261121230000_affiliate_one_person_one_paypal.sql
--- 20261123210000: two cards (or bank accounts) may feed ONE QuickBooks
+-- 20261123200000: two cards (or bank accounts) may feed ONE QuickBooks
 -- balancing account. The same card mapped twice is still refused, now by
 -- configure_plaid_account, which can see the Plaid account's identity.
-\i migrations/20261123210000_plaid_multiple_feeds_per_qbo_account.sql
+\i migrations/20261123200000_plaid_multiple_feeds_per_qbo_account.sql
 -- 20261123210000: the past-customer badge -- a precomputed customer lookup per
 -- company, and the matcher that badges a program's PROSPECTS against it (never
 -- a scan of the customer base). Nightly job keeps the lookup current.
@@ -20448,11 +20448,33 @@ $c$select (select count(*) from v_po_header_summary
 -- could only refuse.
 \i migrations/20261207193000_silo_action_undo_race.sql
 
--- 20261207203000: SILO's own record of what a card did belongs to the server.
--- 20261207180000 granted the browser the six columns a proposal fills in and
--- left Supabase's schema default standing, so `anon` and `authenticated` held
--- table-wide INSERT and UPDATE on the card tables, `was` and `becomes` with
--- them. RLS refused every one of those writes; this takes the grants away.
-\i migrations/20261207203000_silo_action_targets_grants.sql
-
-\i migrations/20260922170000_record_report_catalog_cleanup.sql
+-- =============================================================================
+-- FROZEN: new entries go in supabase/post_merge.d/, one file per change.
+--
+-- Everything above stays exactly as it is. 14 of the 25 merges to 2026-12-07
+-- appended to the end of THIS file, and an append at the end of a shared file
+-- is the one edit git cannot merge -- so every open PR had to be re-synced
+-- after every merge over text that had nothing to do with its work.
+--
+-- A migration now joins the rebuild as ONE NEW FILE in supabase/post_merge.d/,
+-- named for its own version so that filename order is apply order:
+--
+--     supabase/post_merge.d/20261207180000_silo_action_history.sql
+--         -- what it does, and whether a replay is safe
+--         \ir ../migrations/20261207180000_silo_action_history_and_batches.sql
+--
+-- The whole rebuild is base file, then that directory in filename order.
+-- 99999999999999_record_report_catalog_cleanup.sql is the deliberate
+-- stays-last slot (it was the last \i line in this file until 2026-12-07).
+--
+--     node scripts/build-post-merge.mjs > /tmp/rebuild.sql
+--
+-- composes the lot into one script with every include replaced by the
+-- migration's own text -- which is the first time the part of this file below
+-- line 15,813 has been runnable in the SQL editor it names, since \i is a
+-- psql client command the editor does not have.
+--
+-- Conventions: supabase/post_merge.d/README.md
+-- Why, measured:  scripts/lib/shared-file-fragments.mjs
+-- Checked by:     scripts/check-shared-fragments.mjs
+-- =============================================================================
