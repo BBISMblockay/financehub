@@ -1,5 +1,63 @@
 # Silo Attribution v1
 
+## Overview tab: the journey as a picture (2026-12-07, additive)
+
+Blake: *"now we need a visual representation of overall customer journey, give
+ideas, different than our last visual"*, then *"this would be additive for visual
+not replace anything on page yet"*. Four ideas were mocked up
+(https://claude.ai/artifact/MXzQYaQYyVy9sJJ9AJDRho) and all four shipped as a new
+**Overview** tab, first in the row, ahead of Channels / Journeys / Orders.
+
+Nothing moved. The other three tabs are byte-for-byte what they were; Overview is
+a fifth view of data the page had already decoded.
+
+| Block | What it answers |
+|-------|-----------------|
+| Four callouts | First visit to order, last visit to order, quickest and slowest channel to close |
+| **Journey flow** | Which channel starts an order and which one closes it, as ribbons. "All journeys" / "Handoffs only" — handoffs only drops the same-channel bands, which is where the handoffs become visible |
+| **Time to order** | One lane per channel, quickest to slowest, each order placed in the bucket where that channel was LAST seen before the order, with its median |
+| **Handoff matrix** | The same orders as a grid: started down the side, closed across the top, shaded down each column. A cell opens those orders |
+| **Channels involved** | Orders grouped by how many distinct channels took part, with sales and average order |
+
+`v2/silo-attribution-journey-map.js` is the arithmetic (pure, no DOM, no query) and
+`v2/silo-attribution-journey-map-ui.js` draws it. Both read `analysis.journeys`
+from `analyzeJourneys()` — the same observed journeys the Journeys tab ranks — so
+**the Overview tab costs no extra query and cannot disagree with the tab below it.**
+Ineligible journeys are left out of all five blocks, and the flow card says how many
+of how many orders have a full visit history.
+
+Three rules this tab is built on, each pinned by a mutation in
+`.github/workflows/attribution-tests.yml`:
+
+- **A lane is one entry per channel per order, timed from that channel LAST being
+  seen.** Counting every visit lets one chatty channel set its own median; timing
+  from the first visit makes every returning channel look slow.
+- **A channel under 1% of the report's eligible journeys (floor 5) is never named
+  the quickest or slowest.** It still has a lane; it does not get to be a headline.
+- **A node is never drawn below 12px.** A channel beside one hundreds of times its
+  size is otherwise a hairline whose label sits on its neighbour's.
+
+A channel's colour is an FNV-1a hash of its NAME -- the hue from one hash, one of
+three shades from another. Never its position in the report's channel list, which
+is a different list for a different date range, so the same channel changed colour
+between two reloads. Never a company or channel name written in the code either.
+
+The flow is laid out in REAL PIXELS, not in a `viewBox` stretched to the card:
+`flowLayout` is given the width the card measures, the SVG carries that `width` and
+an explicit `height` capped at 560px, and gaps and node heights are tightened
+proportionally when the channels will not otherwise fit. A redraw is debounced and
+only fires when the window's width actually moves by more than 24px. Stretching a
+fixed box to the card inflated every node, label and ribbon on a wide monitor.
+
+Scaling it the OTHER way is the same fault: the layout has a 560px floor (two
+label gutters and the ribbons do not fit in less), so on a phone the card is
+narrower than the drawing and a `max-width` would shrink the 13px nodes and 12px
+labels. `#flowbox` scrolls sideways instead and the drawing keeps its own size.
+
+The flow's nodes are `.attr-mapnode`. `.attr-node` is the journey dialog's round
+44px step marker, and a CSS `width`/`height` beats an SVG element's own `width`
+attribute -- sharing the name drew every 13px node at 44px.
+
 ## Streamlined to three tabs (2026-12-07)
 
 Blake: *"its so big and hard to read and follow along still. need to streamline

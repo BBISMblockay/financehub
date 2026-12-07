@@ -33,8 +33,43 @@ jobs:
       - run: node scripts/tests/silo-attribution-report.test.mjs
       - run: node --test scripts/tests/silo-attribution-period.test.mjs
       - run: node --test scripts/tests/silo-attribution-overview.test.mjs
+      - run: node --test scripts/tests/silo-attribution-journey-map.test.mjs
       - run: node --test scripts/tests/silo-attribution-spend.test.mjs
       - run: node --test scripts/tests/silo-attribution-access.test.mjs scripts/tests/nav-profile.test.mjs
+      # Each mutation breaks one guarantee of the Overview tab's journey map and must fail the
+      # suite that claims it. The map is read-only arithmetic over journeys the page already
+      # decoded, so a wrong cut of it is silent -- a picture that is merely plausible.
+      - name: Journey map mutations
+        run: |
+          set -u
+          fail=0
+          # run <name> <file> <sed script>. Each mutation breaks one guarantee of the Overview
+          # tab's journey map and must fail the suite that claims it. The map is read-only
+          # arithmetic over journeys the page already decoded, so a wrong cut of it is silent:
+          # a picture that is merely plausible.
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if node scripts/tests/silo-attribution-journey-map.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
+          # A lane timed from the channel's FIRST visit, not its last, makes every returning
+          # channel look slow and swaps the quickest/slowest callouts.
+          run lanefirsttouch v2/silo-attribution-journey-map.js 's/for(const t of j.touches)lastSeen.set(t.channel,j.created-t.time);/for(const t of j.touches)if(!lastSeen.has(t.channel))lastSeen.set(t.channel,j.created-t.time);/'
+          # Depth counting visits rather than distinct channels turns three visits to one
+          # channel into a "3 channels" order.
+          run depthvisits v2/silo-attribution-journey-map.js 's/const d=depthBuckets\[Math.min(lastSeen.size,4)-1\];/const d=depthBuckets[Math.min(j.touches.length,4)-1];/'
+          # Without a floor, one order names the quickest or slowest channel on the page.
+          run lanefloor v2/silo-attribution-journey-map.js 's/export const laneFloor=eligible=>Math.max(5,Math.round(eligible\*0.01));/export const laneFloor=()=>1;/'
+          # A node drawn to true scale beside a channel hundreds of times its size is a hairline
+          # with an unreadable, overlapping label.
+          run minheight v2/silo-attribution-journey-map-ui.js 's/const h=(c,m,k)=>Math.max(minH,m.get(c)\*k);/const h=(c,m,k)=>m.get(c)*k;/'
+          # "Handoffs only" that still draws the same-channel bands answers a different question.
+          run crossonly v2/silo-attribution-journey-map-ui.js 's/const cells=map.matrix.cells.filter(c=>!crossOnly||c.start!==c.close);/const cells=map.matrix.cells.slice();/'
+          # Ribbons piled at one offset instead of stacked overlap, and the picture quietly shows
+          # the same orders twice.
+          run ribbonstack v2/silo-attribution-journey-map-ui.js 's/const w=cell.count\*kL;links.push({...cell,y0:lCur.get(c),h0:w});lCur.set(c,lCur.get(c)+w);/links.push({...cell,y0:lCur.get(c),h0:cell.count*kL});/'
+          # A colour keyed to a channel's place in this report's list repaints the whole picture
+          # whenever the set of channels changes -- which a different date range does.
+          run colourbyposition v2/silo-attribution-journey-map.js 's|export const colorScale=()=>channelColor;|export const colorScale=channels=>{const i=new Map([...channels].sort().map((c,n)=>[c,n]));return c=>`hsl(${i.get(c)*37%360} 64% 46%)`;};|'
+          # Without the cap, a workspace with many channels gets a picture taller than the screen.
+          run uncappedheight v2/silo-attribution-journey-map-ui.js 's/let height=Math.min(maxHeight,Math.max(240,padTop+padBottom+rows\*rowHeight));/let height=Math.max(240,padTop+padBottom+rows*rowHeight);/'
+          exit $fail
 
   # The two browser suites over the page itself. They existed and NO workflow ran
   # them (found 2026-12-07 while rebuilding the page): every assertion about what
@@ -86,6 +121,25 @@ jobs:
             "s/spend.inferred?'matched by name':null,/null,/" \
             v2/tests/browser/silo-attribution-overview.test.js
           run ordertab v2/silo-attribution-report.js \
-            "s/const TABS=\['channels','journeys','orders'\];/const TABS=['channels','journeys'];/" \
+            "s/const TABS=\['overview','channels','journeys','orders'\];/const TABS=['overview','channels','journeys'];/" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # Overview must be a tab of its own that a visit lands on, not a block folded into
+          # one of the other three.
+          run overviewtab v2/silo-attribution-report.js \
+            "s/const TABS=\['overview','channels','journeys','orders'\];/const TABS=['channels','journeys','orders'];/" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # `.attr-node` already belongs to the journey dialog's 44px round step markers, and
+          # CSS width/height beat an SVG element's own attributes: every node came out 44x44.
+          run nodeclassclash v2/silo-attribution-journey-map-ui.js \
+            's/class="attr-mapnode"/class="attr-node"/' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # A fixed box stretched to the card inflates every node, label and ribbon with the window.
+          run stretchedflow v2/silo-attribution-journey-map-ui.js \
+            's|<svg class="attr-flowmap" width="${L.width}" height="${L.height}"|<svg class="attr-flowmap" style="width:100%"|' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # Scaling the other way is the same fault: a max-width shrinks the 13px nodes and the
+          # 12px labels on a phone, where the card is narrower than the layout's 560px floor.
+          run shrunkflow v2/silo-attribution.css \
+            's|^.attr-flowmap{display:block;overflow:visible|.attr-flowmap{display:block;max-width:100%;overflow:visible|' \
             v2/tests/browser/silo-attribution-overview.test.js
           exit $fail

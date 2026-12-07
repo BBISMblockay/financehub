@@ -3,6 +3,7 @@ import {trendChart,platformMark} from './silo-attribution-visuals.js';
 export {platformMark};
 import {summarizeSpend,spendTotal} from './silo-attribution-spend.js';
 import {mountOverview} from './silo-attribution-overview-ui.js';
+import {mountJourneyMap} from './silo-attribution-journey-map-ui.js';
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function summarize(rows,controls,windowDays) {
   const unique=new Set(),byDay=new Map(),orders=new Map(),channels=new Map();
@@ -190,9 +191,10 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
     $('spendnote').textContent=t.complete?'All ads + Redo sending costs':`Still missing: ${t.gaps.map(g=>g.channel).join(', ')||'no spend source'}. Return hidden until complete.`;
   }
   const filters=()=>({start:$('start').value,end:$('end').value,windowDays:Number($('window').value),connectionId:$('store').value});
-  // Three tabs, one screen each: Channels (who earns what), Journeys (what path they took),
-  // Orders (the orders themselves). Each is one table; nothing is shown on two of them.
-  const TABS=['channels','journeys','orders'];
+  // Four tabs, one screen each: Overview (what a journey looks like at all), Channels (who
+  // earns what), Journeys (which path), Orders (the orders themselves). Nothing is shown on
+  // two of them -- Overview is additive and took nothing from the other three.
+  const TABS=['overview','channels','journeys','orders'];
   function showTab(name){
     for(const tab of TABS){
       $('v-'+tab).hidden=tab!==name;
@@ -201,6 +203,16 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
     }
   }
   for(const tab of TABS)if($(tab+'-tab'))$(tab+'-tab').onclick=()=>showTab(tab);
+  // The page-level orders dialog, raised by the Overview tab exactly as the Journeys tab raises
+  // it for a path. Each button is the same [data-order] the page already opens a journey from.
+  function openOrders(title,orderIds,lead=''){
+    $('path-title').textContent=title;
+    const names=orderIds.slice(0,50).map(id=>`<button class="bcn-btn" data-order="${escapeHtml(id)}">${escapeHtml(report?.orders.find(r=>r.order_id===id)?.order_name||id)}</button>`).join('');
+    $('path-content').innerHTML=(lead?`<p>${escapeHtml(lead)}</p>`:'')
+      +`<p class="attr-context">Showing up to 50 orders. Open one to see its full journey; the Orders tab has all of them.</p><div class="attr-order-links">${names}</div>`;
+    $('path-detail').showModal();
+  }
+  $('path-detail').querySelector('[data-close]').onclick=()=>$('path-detail').close();
   // Exactly what the tables above show, flattened for the summary prompt.
   // Nothing is derived here that is not already on screen.
   function summaryData(result,overview,spendSummary,args){
@@ -254,6 +266,7 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
       loading('Matching journeys and ad spend…');
       draw();
       $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('journeys').textContent='';
+      $('journeymap').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Mapping customer journeys…</p>';
       const [j,s]=await Promise.allSettled([journeys(result.orders,args),spend(args).then(raw=>summarizeSpend(raw,{start:args.start,end:args.end,currency:result.currency}))]);
       if(current!==sequence)return;
       const why=r=>r.status==='rejected'?(r.reason?.message||String(r.reason)):null;
@@ -261,6 +274,10 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
       let overview=null;
       try{overview=mountOverview($('overview'),$('journeys'),{report:result,records:j.value||null,journeyError:why(j),spend:s.value||null,spendError:why(s)});}
       catch(e){$('overview').textContent='Channels unavailable: '+e.message+'. The orders themselves are still on the Orders tab.';}
+      // Overview is drawn from the SAME analysis the Channels and Journeys tabs just used, so a
+      // journey load that failed leaves one honest line here rather than a second failure path.
+      try{mountJourneyMap($('journeymap'),{report:result,analysis:overview?.analysis||null,journeyError:why(j),openOrders});}
+      catch(e){$('journeymap').textContent='Overview unavailable: '+e.message+'. Everything else on this page is unaffected.';}
       // The AI summary is handed the figures that were just rendered. An
       // overview that failed to render leaves it with the report-level figures
       // only rather than nothing, since those are reconciled on their own.

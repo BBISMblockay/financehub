@@ -42,6 +42,10 @@ on:
       - 'scripts/verify-schema-remote.mjs'
       - 'scripts/check-function-drift.mjs'
       - 'scripts/lib/sql-statements.mjs'
+      # verify_v2_schema.sql is frozen and new checks arrive as fragments in
+      # supabase/verify_v2_schema.d/ (covered by 'supabase/**' above); this is
+      # what composes base + fragments into what gets sent.
+      - 'scripts/lib/shared-file-fragments.mjs'
       - '.github/workflows/deployment-drift-check.yml'
   workflow_dispatch:
     inputs:

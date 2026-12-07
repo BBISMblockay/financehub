@@ -157,15 +157,23 @@ report missing coverage instead of assuming the reviewer loaded this file.
    call with nothing to do takes no locks — that is what makes it safe as a
    routine step rather than 164 `ACCESS EXCLUSIVE` locks per migration. It
    skips `inventory_on_hand` / `sales_by_day`
-6. Add the table to `supabase/verify_v2_schema.sql`
-7. Add the table to `supabase/apply_all_post_merge.sql`
-8. Update `supabase/README.md` migration list
+6. Add its checks as a NEW FILE in `supabase/verify_v2_schema.d/` (SELECT/WITH
+   only). `supabase/verify_v2_schema.sql` is FROZEN — do not append to it
+7. Register the migration as a NEW FILE in `supabase/post_merge.d/`, named for
+   its version, holding `\ir ../migrations/<file>.sql`.
+   `supabase/apply_all_post_merge.sql` is FROZEN — do not append to it
+8. Document it as a NEW FILE in `supabase/README.d/`, and write the changelog
+   entry as a new file in `docs/ops/changelog.d/`. `supabase/README.md` and
+   `docs/ops/CHANGELOG.md` are FROZEN — do not append to either.
+   Why all four are frozen, measured: `scripts/lib/shared-file-fragments.mjs`.
+   `node scripts/check-shared-fragments.mjs` fails if a base file changes at
+   all, so an append is caught in the diff rather than in somebody's rebase
 9. **If you applied it straight to prod (Supabase MCP/CLI), open the PR in the
    same session.** Prod must never sit ahead of `main` with the repo record
    parked on an unmerged branch — that is the same drift as an undeployed edge
    function, just pointing the other way, and it is worse: rebuilding from
-   `apply_all_post_merge.sql` on `main` would produce a database missing an
-   object that exists in production. Applying directly is fine (a view or an
+   `node scripts/build-post-merge.mjs` on `main` would produce a database
+   missing an object that exists in production. Applying directly is fine (a view or an
    additive column is reversible); leaving it unPRed is not.
 
 ### JS logic

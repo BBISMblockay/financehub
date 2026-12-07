@@ -137,3 +137,51 @@ table.bcn-table.attr-paths td:last-child .attr-bar-track{display:block;width:96p
 .attr-visit-count{margin:18px 0 0}
 .attr-evidence{font-size:11px;color:var(--bcn-ink-3);margin-top:6px}
 @media(max-width:700px){.attr-view-head{align-items:flex-start}.attr-header-side{margin-left:0;flex-basis:100%;justify-content:flex-start}#attribution .attr-header-side .attr-coverage{text-align:left}}
+
+/* ---- Overview tab: the four journey pictures (2026-12-07, additive) -------------------- */
+.attr-journey-kpis{margin-bottom:16px}
+.attr-map-card{margin-bottom:16px}
+/* The flow is laid out in CSS pixels and carries its own width and height attributes, so it
+   must NOT be scaled to the card in EITHER direction: width:100% on a 1000-unit viewBox is
+   what inflated every node and label on a wide screen, and a max-width shrank the same
+   drawing below 13px nodes and 12px labels on a phone. The layout has a 560px floor because
+   two label gutters and the ribbons do not fit in less, so on anything narrower the box
+   scrolls sideways and the drawing stays its own size. */
+#flowbox{overflow-x:auto;overflow-y:hidden}
+.attr-flowmap{display:block;overflow:visible;margin:0 auto}
+.attr-flowmap .attr-axis{font:600 10.5px/1 var(--bcn-font);fill:var(--bcn-ink-4);letter-spacing:.09em;text-transform:uppercase}
+.attr-flowmap .attr-node-label{font:600 12px/1 var(--bcn-font);fill:var(--bcn-ink)}
+.attr-flowmap .attr-node-count{font:400 11px/1 var(--bcn-mono);fill:var(--bcn-ink-3)}
+.attr-ribbon{cursor:pointer;transition:fill-opacity .12s}
+.attr-ribbon:hover,.attr-ribbon:focus-visible{fill-opacity:.72}
+.attr-ribbon:focus-visible{outline:2px solid var(--bcn-accent);outline-offset:2px}
+/* NOT `.attr-node`: that class already belongs to the journey dialog's 44px round step
+   markers, and CSS width/height win over an SVG element's own attributes, so every node in
+   the flow was drawn 44x44 whatever the data said. */
+.attr-flowmap .attr-mapnode{cursor:default}
+
+.attr-lanes{display:grid;grid-template-columns:minmax(120px,auto) 1fr 72px;gap:4px 12px;align-items:center}
+.attr-lane-head{font:700 10.5px/1.4 var(--bcn-font);color:var(--bcn-ink-4);letter-spacing:.07em;text-transform:uppercase}
+.attr-lane-head.attr-lane-med{text-align:right}
+.attr-lane-name{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--bcn-ink-2);white-space:nowrap}
+.attr-lane-bar{display:flex;height:20px;border-radius:var(--bcn-radius-sm);overflow:hidden;background:var(--bcn-sunken)}
+/* Equal-width time buckets so the bar lines up with the axis under it; density is the
+   shade, never the width, or a lane would say something the axis contradicts. */
+.attr-lane-bar i{flex:1 1 0;min-width:0;border-right:1px solid var(--bcn-surface)}
+.attr-lane-bar i:last-child{border-right:0}
+.attr-lane-med{font-family:var(--bcn-mono);font-size:11.5px;color:var(--bcn-ink-3);text-align:right}
+.attr-lane-axis{display:flex;font-family:var(--bcn-mono);font-size:10px;color:var(--bcn-ink-4)}
+.attr-lane-axis i{flex:1;font-style:normal;text-align:center}
+
+table.bcn-table.attr-matrix th[scope=row]{display:flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600;color:var(--bcn-ink)}
+table.bcn-table.attr-matrix td.attr-cell{text-align:right;padding:0}
+table.bcn-table.attr-matrix td.attr-cell button{width:100%;padding:7px 10px;border:0;background:none;font:inherit;color:inherit;text-align:right;cursor:pointer}
+table.bcn-table.attr-matrix td.attr-cell button:focus-visible{outline:2px solid var(--bcn-accent);outline-offset:-2px}
+table.bcn-table.attr-matrix td.attr-cell-same{color:var(--bcn-ink-4);background:none}
+table.bcn-table.attr-depth td{vertical-align:middle}
+table.bcn-table.attr-depth .attr-bar-track{display:block;width:140px;height:8px}
+
+@media(max-width:760px){
+  .attr-lanes{grid-template-columns:minmax(84px,auto) 1fr 58px}
+  .attr-lane-axis{font-size:9px}
+}

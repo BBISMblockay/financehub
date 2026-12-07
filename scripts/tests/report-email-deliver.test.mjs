@@ -9,6 +9,7 @@
 // Run: node scripts/tests/report-email-deliver.test.mjs
 
 import assert from 'node:assert/strict';
+import { readSharedText, rebuildIncludeOrder } from '../lib/shared-file-fragments.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -403,14 +404,17 @@ await test('the migration re-maps Ask SILO\'s schema catalog and is applied in o
   assert.match(sql, /select public\.refresh_chat_schema_catalog\(\);/);
   assert.match(sql, /select public\.attach_stamp_company_entity_id_triggers\(\);/);
 
-  const apply = read('supabase/apply_all_post_merge.sql');
-  assert.ok(apply.includes('\\i migrations/20261013180000_report_email_schedules.sql'));
-  assert.ok(
-    apply.trimEnd().endsWith('\\i migrations/20260922170000_record_report_catalog_cleanup.sql'),
-    '20260922170000 must stay the LAST include (supabase/CLAUDE.md)',
+  // Order is base + supabase/post_merge.d/ in filename order, since
+  // apply_all_post_merge.sql is frozen (scripts/lib/shared-file-fragments.mjs).
+  const order = rebuildIncludeOrder();
+  assert.ok(order.includes('supabase/migrations/20261013180000_report_email_schedules.sql'));
+  assert.equal(
+    order.at(-1),
+    'supabase/migrations/20260922170000_record_report_catalog_cleanup.sql',
+    '20260922170000 must stay the LAST thing a rebuild replays (supabase/CLAUDE.md)',
   );
-  assert.ok(read('supabase/README.md').includes('Scheduled report CSV email:'));
-  assert.ok(read('supabase/verify_v2_schema.sql').includes("'Scheduled report CSV email' as check_name"));
+  assert.ok(readSharedText('supabaseReadme').includes('Scheduled report CSV email:'));
+  assert.ok(readSharedText('verify').includes("'Scheduled report CSV email' as check_name"));
 });
 
 await test('the cron workflow installs its dependency before running the script', () => {

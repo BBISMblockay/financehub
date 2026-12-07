@@ -40,6 +40,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+import { readSharedText } from '../lib/shared-file-fragments.mjs';
 
 const MUT = process.env.JOIN_DB_MUTATION || '';
 const db = new PGlite();
@@ -331,7 +332,10 @@ for (const fn of ['public.affiliate_portal_auto_approve(uuid, uuid)', 'public.af
 
 // ── H: the production verify predicates, verbatim ────────────────────────
 {
-  const verify = await readFile(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
+  // Base file PLUS the fragments (20261207210000 froze the base): reading only
+  // the base file would never again hold a new check, so this would pass by
+  // looking at the wrong text.
+  const verify = readSharedText('verify');
   const block = verify.split('-- ── Affiliate joining without a person in the middle (20261207200000)')[1];
   assert.ok(block, 'the verify block for this migration is there');
   const stmt = `select${block.split('\nselect')[1].split(';')[0]};`;

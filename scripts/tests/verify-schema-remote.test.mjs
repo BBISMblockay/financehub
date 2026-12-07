@@ -10,8 +10,9 @@
  * No network, no database, no install. Run:
  *   node scripts/tests/verify-schema-remote.test.mjs
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { splitSqlStatements, isReadOnlyStatement, findFailures } from '../lib/sql-statements.mjs';
+import { readShared } from '../lib/shared-file-fragments.mjs';
 
 let failures = 0;
 let count = 0;
@@ -88,8 +89,20 @@ test('a boxed ── header counts as a section too', () => {
 
 console.log('\n-- the real verify file --');
 
-const REAL = readFileSync(new URL('../../supabase/verify_v2_schema.sql', import.meta.url), 'utf8');
-const real = splitSqlStatements(REAL);
+// Base file AND every fragment in supabase/verify_v2_schema.d/, which is what
+// the production runner now sends (the base is frozen, so a new check is only
+// ever in a fragment). Pinning these structural guards against the base alone
+// would leave every future check unchecked: an unbalanced quote or a ';' in a
+// message string there merges or splits statements, and the fragment checker
+// only notices when the result stops starting with select/with.
+// Split PER SOURCE, the way scripts/verify-schema-remote.mjs does. Splitting
+// the concatenation instead would let a fragment with no section header of its
+// own inherit the base's last header silently, while in production that
+// statement is logged as "(no section header)".
+const PARTS = readShared('verify').parts;
+const REAL = PARTS.map((part) => part.text).join('\n\n');
+const real = PARTS.flatMap((part) =>
+  splitSqlStatements(part.text).map((s) => ({ ...s, file: part.path })));
 
 test('splits supabase/verify_v2_schema.sql into the number of terminators it has', () => {
   // Count ';' that are outside literals/comments the cheap way: the file's
@@ -115,12 +128,12 @@ test('every statement in the real file is a SELECT or WITH', () => {
 
 test('every statement in the real file sits under a section header', () => {
   const orphans = real.filter((s) => !s.section);
-  eq(orphans.length, 0, `statements with no section: lines ${orphans.map((s) => s.line).join(', ')}`);
+  eq(orphans.length, 0, `statements with no section: ${orphans.map((s) => `${s.file}:${s.line}`).join(', ')}`);
 });
 
 test('no statement in the real file was cut inside a literal (balanced quotes)', () => {
   const unbalanced = real.filter((s) => (s.text.replace(/''/g, '').match(/'/g) || []).length % 2 === 1);
-  eq(unbalanced.length, 0, `unbalanced quotes at lines ${unbalanced.map((s) => s.line).join(', ')}`);
+  eq(unbalanced.length, 0, `unbalanced quotes at ${unbalanced.map((s) => `${s.file}:${s.line}`).join(', ')}`);
 });
 
 // A statement that swallowed the one after it has BALANCED quotes and
@@ -156,6 +169,32 @@ test('no statement in the real file was cut inside parentheses', () => {
     return (t.match(/\(/g) || []).length !== (t.match(/\)/g) || []).length;
   });
   eq(unbalanced.length, 0, `unbalanced parens at lines ${unbalanced.map((s) => s.line).join(', ')}`);
+});
+
+// has_table_privilege RAISES on a relation that does not exist, and a raise
+// aborts the whole statement it sits in, so one mistyped relation name turns a
+// correct production into a red drift run naming a thing nobody ever built.
+// That happened: 20261207183000 creates the TABLE product_price_ref, the
+// check asked about `v_product_price_ref`, and the nightly run reported
+// "v_product_price_ref does not exist" against a production that was right.
+// The cheap, non-brittle signal is that a relation this file asks about must
+// be mentioned at least SOMEWHERE in the migrations. A few relations predate
+// the migrations folder (entities, entity_memberships,
+// inventory_on_hand_current_mv) but are all still named by later migrations,
+// so no allowlist is needed and none is kept here to rot.
+test('every relation the real file asks has_table_privilege about exists in the migrations', () => {
+  const asked = [...new Set(
+    [...REAL.matchAll(/has_table_privilege\(\s*'[a-z]+'\s*,\s*'public\.([a-z_0-9]+)'/g)].map((m) => m[1]),
+  )];
+  ok(asked.length > 40, `only ${asked.length} relations matched -- the pattern stopped matching the file`);
+  const migDir = new URL('../../supabase/migrations/', import.meta.url);
+  const migrations = readdirSync(migDir)
+    .filter((f) => f.endsWith('.sql'))
+    .map((f) => readFileSync(new URL(f, migDir), 'utf8'))
+    .join('\n');
+  const unknown = asked.filter((n) => !new RegExp(`\\b${n}\\b`).test(migrations));
+  eq(unknown.length, 0,
+    `relation names no migration ever mentions (a raise here aborts the whole check): ${unknown.join(', ')}`);
 });
 
 console.log('\n-- reading results --');

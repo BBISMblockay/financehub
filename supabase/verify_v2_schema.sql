@@ -5537,7 +5537,12 @@ select 'Definer functions reachable by anon' as check_name,
        -- as the request's role, anon included, so both MUST stay anon-callable.
        -- Safe: auth.uid() is NULL for anon, so they answer "satisfied" and
        -- disclose nothing; they read only the caller's own factors.
-       'mfa_session_satisfied','silo_check_request'))
+       'mfa_session_satisfied','silo_check_request',
+       -- Batch cards (20261207180000): both are TRIGGER functions, which is
+       -- the first case this note names. Called directly they raise "can only
+       -- be called as a trigger" without touching a row, and neither reads an
+       -- argument. They are anon-callable only because of the schema default.
+       'silo_action_request_targets_guard','silo_action_request_targets_release'))
    then 'CRITICAL: a SECURITY DEFINER function is executable by anon and is not on the reviewed allowlist'
  else 'ok' end as status;
 
@@ -13020,7 +13025,11 @@ select 'MCP directory' as check_name,
     -- instead, naming the person and the workspace. Found in review of #1540:
     -- without it, any member could sign in again to a shared connection and
     -- replace everyone's credential with their own.
-    when to_regproc('public.silo_mcp_user_may_share(uuid, uuid)') is null
+    -- to_regprocedure, NOT to_regproc: to_regproc takes a bare NAME, so with
+    -- an argument list it answers NULL whatever the database holds, and this
+    -- check reported the function missing from the day it was written (found
+    -- by the 2026-12-07 drift run, with the function present in production).
+    when to_regprocedure('public.silo_mcp_user_may_share(uuid, uuid)') is null
       then 'MISSING — run 20261205073000 (silo_mcp_user_may_share)'
     when not (select p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                where n.nspname = 'public' and p.proname = 'silo_mcp_user_may_share' limit 1)
@@ -13466,7 +13475,13 @@ select
      and position('above_price' in
            coalesce(pg_get_functiondef(to_regprocedure('public.product_margin_rows(date,date,text,text,text,int,int,text[])')), '')) = 0
       then 'MISSING — run 20261207183000 (product_margin_rows above_price filter)'
-    when has_table_privilege('anon', 'public.v_product_price_ref', 'select')
+    -- The ticket prices themselves. has_table_privilege RAISES on a relation
+    -- that does not exist, which aborts this whole statement, so the name here
+    -- must be the one the migration creates: a TABLE, product_price_ref, not a
+    -- view. It was written v_product_price_ref and the nightly drift run read
+    -- "v_product_price_ref does not exist" as production drift when production
+    -- was correct.
+    when has_table_privilege('anon', 'public.product_price_ref', 'select')
       then 'CRITICAL: anon can read this company''s selling prices'
     else 'ok'
   end as status;
@@ -13818,47 +13833,30 @@ select
     else 'ok'
   end as silo_action_history_and_batches;
 
--- ── Affiliate joining without a person in the middle (20261207200000) ─────
--- The switch, and the two functions' own guards. Each predicate below is a
--- way an application could be approved that nobody chose: the flag missing
--- (so every program reads as automatic to a later edit), a client able to
--- call the approver itself, or the source/decided guards gone -- any of which
--- would let a public form approve a creator a search found, or re-invite a
--- partner the brand ended.
-select
-  case
-    when not exists (select 1 from information_schema.columns
-                      where table_schema = 'public' and table_name = 'affiliate_programs'
-                        and column_name = 'auto_approve_applications')
-      then 'MISSING: affiliate_programs.auto_approve_applications (20261207200000 not applied)'
-    when not exists (select 1 from information_schema.columns
-                      where table_schema = 'public' and table_name = 'affiliates'
-                        and column_name = 'payout_ask_at')
-      then 'MISSING: affiliates.payout_ask_at (20261207200000 not applied)'
-    when to_regprocedure('public.affiliate_portal_auto_approve(uuid, uuid)') is null
-      then 'MISSING: affiliate_portal_auto_approve'
-    when to_regprocedure('public.affiliate_claim_payout_detail_asks(integer)') is null
-      then 'MISSING: affiliate_claim_payout_detail_asks'
-    when has_function_privilege('anon', 'public.affiliate_portal_auto_approve(uuid, uuid)', 'execute')
-      or has_function_privilege('authenticated', 'public.affiliate_portal_auto_approve(uuid, uuid)', 'execute')
-      then 'CRITICAL: a client can approve applications itself'
-    when has_function_privilege('anon', 'public.affiliate_claim_payout_detail_asks(integer)', 'execute')
-      or has_function_privilege('authenticated', 'public.affiliate_claim_payout_detail_asks(integer)', 'execute')
-      then 'CRITICAL: a client can claim the payout-detail asks'
-    when position('not_an_application' in coalesce(
-           pg_get_functiondef(to_regprocedure('public.affiliate_portal_auto_approve(uuid, uuid)')), '')) = 0
-      then 'CRITICAL: auto-approval no longer refuses a prospect a search found'
-    when position('already_decided' in coalesce(
-           pg_get_functiondef(to_regprocedure('public.affiliate_portal_auto_approve(uuid, uuid)')), '')) = 0
-      then 'CRITICAL: auto-approval no longer refuses a prospect someone already decided'
-    when position('already_an_affiliate' in coalesce(
-           pg_get_functiondef(to_regprocedure('public.affiliate_portal_auto_approve(uuid, uuid)')), '')) = 0
-      then 'CRITICAL: auto-approval could re-invite someone who already has a record'
-    when position('affiliate_outreach_can_contact' in coalesce(
-           pg_get_functiondef(to_regprocedure('public.affiliate_portal_auto_approve(uuid, uuid)')), '')) = 0
-      then 'CRITICAL: auto-approval no longer asks the do-not-contact list'
-    when position('payout_ask_at = now()' in coalesce(
-           pg_get_functiondef(to_regprocedure('public.affiliate_claim_payout_detail_asks(integer)')), '')) = 0
-      then 'CRITICAL: the payout-detail ask is not claimed, so a re-run would ask twice'
-    else 'ok'
-  end as affiliate_join_automation;
+-- =============================================================================
+-- FROZEN: new entries go in supabase/verify_v2_schema.d/, one file per change.
+--
+-- Every check above stays exactly where it is -- around ninety tests read THIS
+-- file and assert their own check is present, and they keep passing untouched.
+-- Nothing is appended here again: 15 of the 25 merges to 2026-12-07 did, and
+-- an append at the end of a shared file is the one edit git cannot merge, so
+-- every open PR had to be re-synced after every merge.
+--
+-- New checks go in ONE NEW FILE, e.g. supabase/verify_v2_schema.d/silo_action_history.sql,
+-- same shape as the checks above, SELECT or WITH only.
+--
+-- What runs against production is unchanged: scripts/verify-schema-remote.mjs
+-- (the daily deployment-drift-check) reads this file AND that directory, splits
+-- the lot into statements and sends each on its own, as it always did.
+--
+-- A test asserting its own NEW check must read base + fragments, because this
+-- file will never contain anything new again:
+--
+--     import { readSharedText } from '../lib/shared-file-fragments.mjs';
+--     const verify = readSharedText('verify');
+--
+-- Conventions: supabase/verify_v2_schema.d/README.md
+-- Why, measured:  scripts/lib/shared-file-fragments.mjs
+-- Checked by:     scripts/check-shared-fragments.mjs
+-- =============================================================================
+

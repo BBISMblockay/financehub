@@ -1,0 +1,200 @@
+// Overview: the whole customer journey as four pictures, above Channels / Journeys / Orders.
+//
+// Additive. Nothing that was on the page moved here and nothing here is on another tab: the
+// other three tabs answer "who earns what", "which path", "which order"; this one answers
+// "what does a journey look like at all". Every figure comes from journeyMap(), which is a
+// cut of the journeys the page already decoded -- no new query, no second model.
+import {journeyMap,colorScale,BUCKETS} from './silo-attribution-journey-map.js';
+import {duration} from './silo-attribution-overview-ui.js';
+import {platformMark} from './silo-attribution-visuals.js';
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=n=>Number(n||0).toLocaleString('en-US');
+
+// A left column of start nodes, a right column of close nodes, one ribbon per observed
+// start->close pair. A node too small to carry its own label still has to be clickable and
+// readable, which is what `minH` and the one-line label are for.
+export const LABEL_GUTTER=190;
+// `width` and the height this returns are PIXELS, measured from the card, not an arbitrary
+// viewBox the browser then scales. A 1000-unit box drawn at 100% width is 2.5x on a wide
+// screen: every node, every label and every ribbon inflates with the window, which is what
+// this costs if it is ever reintroduced.
+export function flowLayout(map,{width=900,gap=10,minH=12,nodeW=13,padTop=34,padBottom=12,crossOnly=false,maxHeight=560,rowHeight=28}={}){
+  const cells=map.matrix.cells.filter(c=>!crossOnly||c.start!==c.close);
+  const tot=side=>{const m=new Map();for(const c of cells)m.set(c[side],(m.get(c[side])||0)+c.count);return m;};
+  const left=tot('start'),right=tot('close');
+  const order=m=>[...m].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).map(([c])=>c);
+  const lOrder=order(left),rOrder=order(right);
+  if(!cells.length)return {nodes:[],links:[],width,height:120,empty:true};
+  const sum=[...left.values()].reduce((a,b)=>a+b,0);
+  const rows=Math.max(lOrder.length,rOrder.length);
+  let height=Math.min(maxHeight,Math.max(240,padTop+padBottom+rows*rowHeight));
+  // A workspace with many channels tightens the spacing rather than growing the picture off
+  // the screen; only when even the tightest spacing will not fit does the box get taller.
+  const need=(m,g)=>rows*m+(rows-1)*g;
+  if(need(minH,gap)>height-padTop-padBottom){
+    const scale=(height-padTop-padBottom)/need(minH,gap);
+    gap=Math.max(3,gap*scale);minH=Math.max(6,minH*scale);
+    if(need(minH,gap)>height-padTop-padBottom)height=padTop+padBottom+need(minH,gap);
+  }
+  // Scale so the taller column fills the box once every node has at least `minH`.
+  const fit=side=>{const list=side==='l'?lOrder:rOrder,m=side==='l'?left:right;
+    const space=height-padTop-padBottom-gap*(list.length-1);
+    let k=space/sum,guard=0;
+    while(guard++<40){const small=list.filter(c=>m.get(c)*k<minH);
+      const rest=space-small.length*minH,big=list.filter(c=>!small.includes(c)).reduce((a,c)=>a+m.get(c),0);
+      const next=big>0?rest/big:k;if(!Number.isFinite(next)||Math.abs(next-k)<1e-6)break;k=next;}
+    return k;};
+  const kL=fit('l'),kR=fit('r');
+  const h=(c,m,k)=>Math.max(minH,m.get(c)*k);
+  const place=(list,m,k)=>{const out=new Map();let y=padTop;for(const c of list){out.set(c,y);y+=h(c,m,k)+gap;}return out;};
+  const lY=place(lOrder,left,kL),rY=place(rOrder,right,kR);
+  const gutter=Math.min(LABEL_GUTTER,Math.max(96,(width-nodeW*2-80)/2));
+  const leftX=gutter,rightX=width-gutter-nodeW;
+
+  const lCur=new Map(lY),rCur=new Map(rY);
+  const links=[];
+  for(const c of lOrder)for(const cell of cells.filter(x=>x.start===c).sort((a,b)=>rOrder.indexOf(a.close)-rOrder.indexOf(b.close))){
+    const w=cell.count*kL;links.push({...cell,y0:lCur.get(c),h0:w});lCur.set(c,lCur.get(c)+w);
+  }
+  for(const c of rOrder)for(const link of links.filter(x=>x.close===c).sort((a,b)=>lOrder.indexOf(a.start)-lOrder.indexOf(b.start))){
+    const w=link.count*kR;link.y1=rCur.get(c);link.h1=w;rCur.set(c,rCur.get(c)+w);
+  }
+  const nodes=[
+    ...lOrder.map(c=>({channel:c,side:'start',x:leftX,y:lY.get(c),h:h(c,left,kL),count:left.get(c)})),
+    ...rOrder.map(c=>({channel:c,side:'close',x:rightX,y:rY.get(c),h:h(c,right,kR),count:right.get(c)})),
+  ];
+  return {nodes,links,width,height,leftX,rightX,nodeW,empty:false};
+}
+
+function flowSvg(map,color,money,crossOnly,width){
+  const L=flowLayout(map,{crossOnly,width});
+  if(L.empty)return '<p class="attr-context">No handoffs between channels in this period.</p>';
+  const ribbon=l=>{
+    const x0=L.leftX+L.nodeW,x1=L.rightX,cx=(x0+x1)/2;
+    const d=`M${x0},${l.y0} C${cx},${l.y0} ${cx},${l.y1} ${x1},${l.y1} L${x1},${l.y1+l.h1} C${cx},${l.y1+l.h1} ${cx},${l.y0+l.h0} ${x0},${l.y0+l.h0} Z`;
+    const same=l.start===l.close;
+    return `<path class="attr-ribbon" d="${d}" fill="${color(l.start)}" fill-opacity="${same?0.16:0.42}" tabindex="0" role="button"
+      data-start="${esc(l.start)}" data-close="${esc(l.close)}"><title>${esc(l.start)} started, ${esc(l.close)} closed · ${num(l.count)} orders · ${esc(money(l.net_cents))}</title></path>`;
+  };
+  const label=n=>{
+    const cy=n.y+n.h/2,x=n.side==='start'?n.x-10:n.x+L.nodeW+10,anchor=n.side==='start'?' text-anchor="end"':'';
+    if(n.h>=30)return `<text class="attr-node-label" x="${x}" y="${cy-1}"${anchor}>${esc(n.channel)}</text><text class="attr-node-count bcn-mono" x="${x}" y="${cy+14}"${anchor}>${num(n.count)}</text>`;
+    return `<text class="attr-node-label" x="${x}" y="${cy+4}"${anchor}>${esc(n.channel)} <tspan class="attr-node-count bcn-mono">${num(n.count)}</tspan></text>`;
+  };
+  return `<svg class="attr-flowmap" width="${L.width}" height="${L.height}" viewBox="0 0 ${L.width} ${L.height}" role="img" aria-label="Orders flowing from the channel that started the journey to the channel that closed the sale">
+  <text class="attr-axis" x="${L.leftX+L.nodeW}" y="16" text-anchor="end">Started the journey</text>
+  <text class="attr-axis" x="${L.rightX}" y="16">Closed the sale</text>
+  ${[...L.links].sort((a,b)=>b.count-a.count).map(ribbon).join('')}
+  ${L.nodes.map(n=>`<rect class="attr-mapnode" x="${n.x}" y="${n.y}" width="${L.nodeW}" height="${n.h}" rx="2" fill="${color(n.channel)}"><title>${esc(n.channel)} · ${num(n.count)} orders ${n.side==='start'?'started':'closed'}</title></rect>${label(n)}`).join('')}
+  </svg>`;
+}
+
+function lanes(map,color){
+  if(!map.lanes.length)return '';
+  return `<div class="attr-lanes">
+   <span class="attr-lane-head">Channel</span><span class="attr-lane-head">Share of orders, by how long before the order the channel was last seen</span><span class="attr-lane-head attr-lane-med">Median</span>
+   ${map.lanes.map(l=>{const peak=Math.max(...l.buckets)||1;return `<span class="attr-lane-name">${platformMark(l.channel)}${esc(l.channel)}</span>
+    <span class="attr-lane-bar">${l.buckets.map((n,i)=>`<i style="background:${color(l.channel)};opacity:${n?(0.2+0.8*(n/peak)).toFixed(2):0}" title="${esc(l.channel)} · ${esc(BUCKETS[i].label)} before the order · ${num(n)} order${n===1?'':'s'}"></i>`).join('')}</span>
+    <span class="attr-lane-med bcn-mono">${esc(duration(l.medianMs))}</span>`;}).join('')}
+   <span></span><span class="attr-lane-axis">${BUCKETS.map(b=>`<i>${esc(b.label)}</i>`).join('')}</span><span></span>
+  </div>`;
+}
+
+function matrix(map,money){
+  const {rows,cols,cells}=map.matrix;
+  const at=(r,c)=>cells.find(x=>x.start===r&&x.close===c);
+  const peak=new Map(cols.map(c=>[c.channel,Math.max(0,...cells.filter(x=>x.close===c.channel&&x.start!==x.close).map(x=>x.count))]));
+  const cell=(r,c)=>{
+    const v=at(r.channel,c.channel),same=r.channel===c.channel,top=peak.get(c.channel)||0;
+    const weight=same||!v||!top?0:Math.pow(v.count/top,0.6);
+    const shade=same?'':`background:color-mix(in srgb, var(--bcn-accent) ${(6+weight*72).toFixed(0)}%, transparent);`;
+    if(!v)return `<td class="bcn-mono attr-cell${same?' attr-cell-same':''}">—</td>`;
+    return `<td class="bcn-mono attr-cell${same?' attr-cell-same':''}" style="${shade}"><button type="button" data-start="${esc(r.channel)}" data-close="${esc(c.channel)}" title="${esc(r.channel)} started, ${esc(c.channel)} closed · ${esc(money(v.net_cents))}">${num(v.count)}</button></td>`;
+  };
+  return `<div class="attr-table-wrap"><table class="bcn-table attr-matrix"><thead><tr><th>Started ↓ &nbsp;Closed →</th>${cols.map(c=>`<th>${esc(c.channel)}</th>`).join('')}<th>Started</th></tr></thead><tbody>
+  ${rows.map(r=>`<tr><th scope="row">${platformMark(r.channel)}${esc(r.channel)}</th>${cols.map(c=>cell(r,c)).join('')}<td class="bcn-mono">${num(r.count)}</td></tr>`).join('')}
+  </tbody><tfoot><tr><th>Closed</th>${cols.map(c=>`<td class="bcn-mono">${num(c.count)}</td>`).join('')}<td class="bcn-mono">${num(map.eligible)}</td></tr></tfoot></table></div>`;
+}
+
+function depth(map,money){
+  const cap=Math.max(1,...map.depth.map(d=>d.orders));
+  return `<div class="attr-table-wrap"><table class="bcn-table attr-depth"><thead><tr><th>Channels involved</th><th>Orders</th><th></th><th>Sales</th><th>Average order</th></tr></thead><tbody>
+  ${map.depth.map(d=>`<tr><td>${esc(d.label)}</td><td class="bcn-mono">${num(d.orders)}</td><td><span class="attr-bar-track"><span style="width:${d.orders/cap*100}%"></span></span></td><td class="bcn-mono">${esc(money(d.net_cents))}</td><td class="bcn-mono">${d.orders?esc(money(Math.round(d.net_cents/d.orders))):'—'}</td></tr>`).join('')}
+  </tbody></table></div>`;
+}
+
+// root: the Overview tab. `openOrders(title, orderIds)` raises the page-level orders dialog.
+export function mountJourneyMap(root,{report,analysis=null,journeyError=null,openOrders=null}){
+  const map=journeyMap(report,analysis);
+  if(!map||!map.eligible){
+    root.innerHTML=`<section class="bcn-card"><div class="bcn-card-body"><p class="attr-context">${esc(journeyError||'No complete customer journeys in this period, so there is nothing to map yet. The orders themselves are on the Orders tab.')}</p></div></section>`;
+    return null;
+  }
+  const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);
+  const color=colorScale(map.channels);
+  let crossOnly=false;
+
+  const stat=(label,value,note)=>`<div class="bcn-kpi"><div class="bcn-kpi-label">${esc(label)}</div><div class="bcn-kpi-value">${esc(value)}</div>${note?`<div class="attr-kpi-note">${esc(note)}</div>`:''}</div>`;
+  const strip=`<section class="bcn-kpi-band attr-journey-kpis">
+   ${stat('First visit to order',duration(map.timing.firstMs),'Half of orders are quicker')}
+   ${stat('Last visit to order',duration(map.timing.lastMs),'How late the closing visit lands')}
+   ${stat('Quickest to close',map.timing.fastest?map.timing.fastest.channel:'—',map.timing.fastest?duration(map.timing.fastest.medianMs):'')}
+   ${stat('Slowest to close',map.timing.slowest?map.timing.slowest.channel:'—',map.timing.slowest?duration(map.timing.slowest.medianMs):'')}
+  </section>`;
+
+  const card=(title,lead,body,extra='')=>`<section class="bcn-card attr-map-card"><div class="bcn-card-body">
+   <div class="attr-view-head"><div class="attr-lead"><span class="attr-lead-text"><strong>${title}</strong> ${lead}</span></div>${extra}</div>${body}</div></section>`;
+
+  // The drawing width is the card's own inner width, in CSS pixels, so the picture is the
+  // same size on a laptop and on a 32-inch monitor rather than being stretched to fill it.
+  const flowWidth=()=>Math.max(560,Math.min(1100,(root.clientWidth||900)-44));
+  function draw(){
+    root.innerHTML=strip
+     +card('Where orders start and who closes them',
+        `${num(map.eligible)} of ${num(map.total)} orders have a full visit history. Straight bands never left their channel; the curves are handoffs.`,
+        `<div id="flowbox">${flowSvg(map,color,money,crossOnly,flowWidth())}</div>`,
+        `<div class="bcn-tabs attr-credit" id="flowmode" role="group" aria-label="Which journeys to show"><button class="bcn-tab${crossOnly?'':' bcn-tab--active'}" data-mode="all" aria-pressed="${!crossOnly}">All journeys</button><button class="bcn-tab${crossOnly?' bcn-tab--active':''}" data-mode="cross" aria-pressed="${crossOnly}">Handoffs only</button></div>`)
+     +card('How long before the order each channel is seen',
+        `Channels run quickest to slowest. The median is how long before the order that channel was last seen.`,
+        lanes(map,color))
+     +card('Which channel hands off to which',
+        `Down the side is the channel that started the order, across the top is the one that closed it. Shaded down each column; press a number for those orders.`,
+        matrix(map,money))
+     +card('How many channels it takes',
+        `Orders grouped by how many channels were involved before the purchase, and what each group is worth.`,
+        depth(map,money));
+
+    const mode=root.querySelector('#flowmode');
+    if(mode)mode.onclick=event=>{
+      const button=event.target.closest('[data-mode]');if(!button)return;
+      crossOnly=button.dataset.mode==='cross';draw();
+    };
+  }
+  draw();
+  // Only the flow is laid out in pixels, so only it has to be redrawn when the window changes.
+  let resizeTimer=null,lastWidth=flowWidth();
+  const onResize=()=>{
+    clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(()=>{
+      const next=flowWidth();
+      if(Math.abs(next-lastWidth)<24)return;
+      lastWidth=next;
+      const box=root.querySelector('#flowbox');
+      if(box)box.innerHTML=flowSvg(map,color,money,crossOnly,next);
+    },150);
+  };
+  root.ownerDocument.defaultView.addEventListener('resize',onResize);
+
+  const openCell=el=>{
+    const {start,close}=el.dataset;
+    const cell=map.matrix.cells.find(c=>c.start===start&&c.close===close);
+    if(!cell||!openOrders)return;
+    openOrders(`${start} started · ${close} closed`,cell.orderIds,`${num(cell.count)} orders · ${money(cell.net_cents)} in sales.`);
+  };
+  root.addEventListener('click',event=>{const el=event.target.closest('[data-start]');if(el)openCell(el);});
+  root.addEventListener('keydown',event=>{
+    if(event.key!=='Enter'&&event.key!==' ')return;
+    const el=event.target.closest('[data-start]');if(!el)return;event.preventDefault();openCell(el);
+  });
+  return map;
+}

@@ -18,7 +18,14 @@ most carry a decision that looks like a bug and is not.
    `company_entity_id = active_company_id()`.
 3. If it has `company_entity_id`, end with `select public.attach_stamp_company_entity_id_triggers();`
    (the insert backstop; not automatic — verify check 6 fails without it).
-4. Add it to `verify_v2_schema.sql`, `apply_all_post_merge.sql` and `README.md`.
+4. Add its checks, its include and its notes as **one new file each** --
+   `verify_v2_schema.d/<name>.sql`, `post_merge.d/<version>_<name>.sql` (with
+   `\ir ../migrations/...`) and `README.d/YYYY-MM-DD-<slug>.md`. The three base
+   files are **frozen**; appending to them is what made every PR conflict with
+   every merge. Conventions in each directory's `README.md`; why, measured:
+   [`scripts/lib/shared-file-fragments.mjs`](../scripts/lib/shared-file-fragments.mjs).
+   A test asserting its own new verify check reads `readSharedText('verify')`,
+   not the frozen file.
 5. After any public table/view change, re-run `refresh_chat_schema_catalog()` (Ask SILO's map).
 6. **A migration merged to `main` applies itself** -- `auto-apply-migrations.yml` applies the files
    that merge ADDED, in version order, each as one all-or-nothing request, skipping any version already in
@@ -28,7 +35,10 @@ most carry a decision that looks like a bug and is not.
    explicit approval in the session: an agent applying or writing to production BY HAND, and a
    migration this workflow refuses (`CONCURRENTLY`, `VACUUM`, or its own transaction control). If one was applied directly with
    that approval, open the PR in the same session -- the later merge skips it.
-7. `20260922170000` must stay the LAST include in `apply_all_post_merge.sql`.
+7. `20260922170000` still runs LAST in the rebuild, and nothing has to
+   remember it: it lives in `post_merge.d/99999999999999_record_report_catalog_cleanup.sql`
+   and filename order keeps it there. Never give a fragment a version at or
+   above all-nines.
 8. **Nothing in CI applied a migration until 2026-12-06.** A path-triggered
    "Migration versions" check reads file NAMES. So a migration whose objects do
    not line up -- a backfill that inserts into a table an edit deleted, a grant

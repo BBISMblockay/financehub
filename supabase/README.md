@@ -2,12 +2,20 @@
 
 **Merging app PRs does not update your database.** Paste these scripts into **Supabase Dashboard → SQL → New query → Run**.
 
+> **FROZEN: new entries go in `supabase/README.d/`, one file per change.**
+> Everything below stays as it is and is still where to look for anything older
+> than 2026-12-07. A change writes one new dated file in that directory instead
+> of appending here, because 14 of the 25 merges to 2026-12-07 appended to the
+> end of this file and two such PRs conflict every time. Conventions:
+> [`README.d/README.md`](README.d/README.md). Why, measured:
+> [`scripts/lib/shared-file-fragments.mjs`](../scripts/lib/shared-file-fragments.mjs).
+
 ## Quick start (recommended)
 
 | Step | File | What it does |
 |------|------|----------------|
 | 1 | `verify_v2_schema.sql` | See which tables/views/functions are missing |
-| 2 | `apply_all_post_merge.sql` | Applies everything in one run (safe to re-run) |
+| 2 | `node scripts/build-post-merge.mjs > rebuild.sql`, then `rebuild.sql` | Applies everything in one run (safe to re-run). `apply_all_post_merge.sql` on its own now replays 408 of 409 migrations and none of `post_merge.d/`, and its `\i` lines were never runnable in the SQL editor anyway — this composes base + fragments with every include inlined |
 | 3 | `verify_v2_schema.sql` | Confirm all rows show `ok` |
 
 
@@ -4480,7 +4488,7 @@ directly:
   offering a program they are already in.
 
 Apply only; no deploy.
-`20261123210000_plaid_multiple_feeds_per_qbo_account.sql` lets SEVERAL Plaid
+`20261123200000_plaid_multiple_feeds_per_qbo_account.sql` lets SEVERAL Plaid
 feeds share one QuickBooks balancing account (two company cards, one account in
 the chart of accounts). `plaid_guard_source_authority` no longer refuses a
 second `ingest_mode='plaid'` source on the same (company, QuickBooks
@@ -4886,7 +4894,6 @@ goes with them). Verified by the `shopify_order_level_analytics` check in
 ## 20261204040000_affiliate_link_credit.sql — pay on links
 20261204170000_affiliate_link_credit_speed.sql — pay on links, driven from a partial index over affiliate-touch journeys; fails soft
 20261204190000_affiliate_key_notifications.sql — four manager bells and the rep's code paused / back on / ended email
-20261207200000_affiliate_join_automation.sql — a program may approve its own applications; the payout-details ask
 
 Credits an affiliate for an order their **link** drove with no code on it. `affiliate_programs` gains
 `credit_link_visits` (false everywhere until a company turns it on), `link_credit_window_days` (30) and
@@ -6232,30 +6239,7 @@ text — the fifth occurrence of the later-migration-restores trap.
 Applied with `apply_all_post_merge.sql`; checked by the
 `ask silo actions: history and batch cards` block in `verify_v2_schema.sql`.
 
-## 20261207200000_affiliate_join_automation.sql — joining without a person in the middle
+---
 
-Blake 2026-12-07, on applications sitting in the Applied list until somebody pressed Approve:
-*"need more auto queued if signed up via invite"*, then *"yes go without adding a bunch of user
-needed steps"*. So **one** switch, off by default, and one quiet email.
-
-- `affiliate_programs.auto_approve_applications` (default false). Who joins a program is the brand's
-  call, so no existing program changes behaviour on apply.
-- `affiliate_portal_auto_approve(company, prospect)` — service role only, called by `affiliate-portal`
-  straight after `affiliate_portal_apply` with the prospect id that call returns. It creates the
-  invited affiliate, mints a 14-day signup token and **returns the raw token once** (only its SHA-256
-  is stored) for the function to mail, because only the function knows which host the link points at.
-  Its refusals are the point of it, each one a case a person reviewing would have caught:
-  `not_an_application` (the row's source is not `applied` — a creator a SEARCH found is never
-  auto-approved, and the on-conflict branch of `affiliate_portal_apply` means an applicant can reach
-  such a row by submitting its profile URL), `already_decided`, `suppressed`,
-  `already_an_affiliate` (any record for that email in that program, so an ended partner is not
-  re-invited by a form), `not_automatic`, `no_email`.
-- `affiliate_claim_payout_detail_asks(limit)` — service role only, claimed-then-sent like
-  `affiliate_claim_status_notices`: the active reps who joined over three days ago on a
-  `paypal_payouts` program with no payout email, stamping `affiliates.payout_ask_at` inside the same
-  statement so a re-run asks nobody twice. `affiliate_notifications.kind` gains
-  `payout_details_request`. A program that pays by hand has nothing to collect and is left alone.
-
-Additive. Applies on merge, with `affiliate-portal` and `affiliate-invite`; checked by the
-`Affiliate joining without a person in the middle` block in `verify_v2_schema.sql` and by
-`scripts/tests/affiliate-join-automation-database.test.mjs` (real PostgreSQL, seven mutations).
+**FROZEN: new entries go in `supabase/README.d/`, one file per change.** Do not
+append below this line — see [`README.d/README.md`](README.d/README.md).
