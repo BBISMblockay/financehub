@@ -3214,6 +3214,20 @@ await test('a typo in the verdict still runs the card, with no model call', asyn
   eq(json.answer, 'Created SIL-6 in Linear.', "the runner's own words");
 });
 
+await test('an ordinary word that LOOKS like a typo runs nothing at all', async () => {
+  // Review finding on this PR: "conform" is one letter from "confirm". A
+  // one-word question must reach the model, not the runner -- costing a round
+  // is the right outcome here, because the alternative is an external write
+  // nobody approved.
+  for (const text of ['conform', 'discord', 'cancer', 'approver']) {
+    const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+    installScriptedModel([{ text: 'Nothing has happened; the card is still waiting.' }]);
+    const { client } = await askVerdict(text, { waitingCards: ONE_CARD });
+    eq(calls.route.length, 0, `"${text}": the card was run on an ordinary word`);
+    eq(updated(client, 'silo_action_requests').length, 0, `"${text}": the card was written to`);
+  }
+});
+
 await test('typing "no" cancels the card and sends nothing', async () => {
   const calls = installActionRoute({ ok: true });
   const { json, client } = await askVerdict('no', { waitingCards: ONE_CARD });

@@ -28,3 +28,20 @@ Files: `supabase/functions/silo-chat/action-intent-lib.mjs`,
 `supabase/functions/silo-chat/handler.test.mjs`. 3 mutations proved on the typo path (a short word
 added to the list, matching the last word of a sentence, removing the loose path entirely). No
 migration; `silo-chat` deploys on merge.
+
+**Review cycle 1 found a real fault in the first version of this, and it is the interesting one.**
+Forgiving one edit also forgave every ordinary English word one edit away from a verdict: "conform"
+is one letter from "confirm", "discord" one from "discard", "cancer" one from "cancel". A one-word
+message is exactly how someone asks about a topic, so typing "conform" would have approved a waiting
+card and sent something outside SILO. The six-letter floor does not help, because those collisions
+are all long words.
+
+The fix is a refusal list, and it is not the usual unbounded blacklist: the verdict vocabulary is
+CLOSED, so the set of strings one edit away from it is finite. Applying the same four edit rules to
+those nine words gives 1,400-odd candidates, of which exactly **25 are English words** (intersected
+with dwyl/english-words, 370,105 entries). All 25 are refused, including the harmless ones
+("approves", "cancels"), because refusing them costs nothing — they go to the model exactly as they
+did before. A test pins the vocabulary itself, so adding a word to it fails until the list is
+regenerated; another names conform / conformed / cancer / discord / chancel / approver individually,
+so deleting a generated entry cannot delete its test with it. Mutations `norefusals`, and removing
+one entry, and changing the vocabulary are all caught.
