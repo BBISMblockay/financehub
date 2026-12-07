@@ -1202,17 +1202,47 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               // policy allows this person to cancel their own proposed card --
               // the status filter is what keeps it from touching one that has
               // already been approved somewhere else.
-              const { error: cancelError } = await callerClient
+              // THE ROW COUNT IS THE ANSWER, NOT THE ABSENCE OF AN ERROR.
+              // A filtered UPDATE that matches nothing succeeds with zero rows
+              // and raises nothing (the project's own rule, from
+              // silo_action_apply_record_write). So if the card is approved in
+              // another tab between the read above and this write, the filter
+              // matches zero rows -- and reporting "Cancelled, nothing
+              // changed" would be a lie about an action that may have just
+              // gone out. `.select()` is what makes the count readable.
+              const { data: cancelled, error: cancelError } = await callerClient
                 .from('silo_action_requests')
                 .update({ status: 'cancelled' })
                 .eq('id', card.id)
-                .eq('status', 'proposed');
-              if (!cancelError) {
+                .eq('status', 'proposed')
+                .select('id');
+              if (!cancelError && Array.isArray(cancelled) && cancelled.length === 1) {
                 return reply({
                   answer: `Cancelled. ${what} was not carried out and nothing changed. Ask again whenever you want it.`,
                   // The card above is painted from this, so it stops offering
                   // a button for something that is no longer waiting.
                   settled_action: { action_id: card.id, cancelled: true },
+                  queries_run: [],
+                  route: 'action',
+                }, 200);
+              }
+              if (!cancelError && Array.isArray(cancelled) && cancelled.length === 0) {
+                // It stopped being `proposed` between the read and the write.
+                // The card is NOT painted here, because what became of it is
+                // the runner's to say and this path never called the runner;
+                // the person is told where to look instead.
+                const { data: nowRow } = await callerClient
+                  .from('silo_action_requests')
+                  .select('status')
+                  .eq('id', card.id)
+                  .maybeSingle();
+                const state = typeof (nowRow as { status?: string } | null)?.status === 'string'
+                  ? String((nowRow as { status?: string }).status)
+                  : null;
+                return reply({
+                  answer: state
+                    ? `Nothing was cancelled: ${what} is ${state} now, not waiting — it was settled somewhere else while you were typing. Check the action history for what it did.`
+                    : `Nothing was cancelled: ${what} is no longer waiting — it was settled somewhere else while you were typing. Check the action history for what it did.`,
                   queries_run: [],
                   route: 'action',
                 }, 200);

@@ -36,10 +36,20 @@ stays UNKNOWN instead of being painted as a failure somebody would retry, and th
 action a second time. A write the outside system did but SILO could not record says so in the answer and
 gives up the link, because nothing else is holding it.
 
+**Review cycle 2 found one real fault, of a class this repo has written down twice:** the cancel
+filtered its UPDATE on `status = 'proposed'` but judged the result by the absence of an error, and a
+filtered UPDATE that matches nothing succeeds with zero rows and raises nothing. So a card approved
+in another tab between the read and the write would have been reported as "Cancelled… nothing
+changed" and painted "Left alone", about an action that may have just gone out. The UPDATE now asks
+for the row (`.select('id')`) and the cancel is claimed only when exactly one row changed; a zero-row
+race re-reads the row and says what the card is now, and deliberately does not paint the card,
+because what became of it is the runner's to say and this path never called the runner. The fake
+client was taught that PostgREST returns no body for an UPDATE without `select()`, so dropping that
+call is a caught mutation rather than a silent one.
+
 Files: `supabase/functions/silo-chat/action-intent-lib.mjs`, `supabase/functions/silo-chat/index.ts`,
 `v2/silo-chat.html`, `supabase/functions/silo-chat/action-intent.test.mjs`,
 `supabase/functions/silo-chat/handler.test.mjs`, new `v2/tests/browser/ask-silo-typed-verdict.test.js`,
-`.github/workflows/v2-inventory-tests.yml`, `supabase/functions/CLAUDE.md`. 12 code mutations and 3
-browser mutations proved. The refactor also found one stale mutation pattern in
+`.github/workflows/v2-inventory-tests.yml`, `supabase/functions/CLAUDE.md`. 15 code mutations and 3 browser mutations proved. The refactor also found one stale mutation pattern in
 `ask-silo-history-batches.test.js`, fixed here. No migration. `silo-chat` deploys on merge; nothing
 else does.

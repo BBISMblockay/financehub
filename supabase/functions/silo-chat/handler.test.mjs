@@ -191,6 +191,12 @@ function makeClient({
   // Make the cancel write fail, to prove a verdict never claims a card was
   // cancelled when the database refused the update.
   cancelError = null,
+  // How many rows the cancel UPDATE changed. ZERO is the race that matters: a
+  // filtered UPDATE matching nothing succeeds without an error, so a cancel
+  // must be reported from the count, never from the absence of an error.
+  cancelRows = 1,
+  // What the row's status reads as after that race.
+  cancelRaceStatus = 'approved',
   // Insert errors that clear after the first attempt, so the "column is not
   // there yet" retry can be exercised.
   insertErrorOnce = null,
@@ -220,7 +226,19 @@ function makeClient({
       return { data: null, error: auditError };
     }
     if (b._table === 'silo_action_requests') {
-      if (b._op === 'update') return { data: null, error: cancelError };
+      if (b._op === 'update') {
+        if (cancelError) return { data: null, error: cancelError };
+        // PostgREST returns NO BODY for an UPDATE unless the request asks for
+        // one, so a caller that skipped .select() cannot read the row count --
+        // which is the whole guard here, and so is modelled rather than
+        // smoothed over.
+        if (!b._selected) return { data: null, error: null };
+        return { data: Array.from({ length: cancelRows }, () => ({ id: waitingCards[0]?.id })), error: null };
+      }
+      // The re-read after a zero-row cancel asks for one column of one row.
+      if (b._op === 'select' && b._eq.some(([col]) => col === 'id') && !b._eq.some(([col]) => col === 'status')) {
+        return { data: { status: cancelRaceStatus }, error: null };
+      }
       // The route reads TWO rows on purpose, so "is there exactly one?" is
       // answered by what came back; honour the limit the handler asked for.
       // The expiry filter is honoured too, because a stale card swallowing a
@@ -271,7 +289,8 @@ function makeClient({
       _order: [],
       _limit: null,
       _gt: [],
-      select() { return b; },
+      _selected: false,
+      select() { b._selected = true; return b; },
       eq(col, val) { b._eq.push([col, val]); return b; },
       is(col, val) { b._is.push([col, val]); return b; },
       in(col, vals) { b._in.push([col, Array.isArray(vals) ? [...vals] : vals]); return b; },
@@ -3199,6 +3218,21 @@ await test('typing "no" cancels the card and sends nothing', async () => {
   eq(json.settled_action, { action_id: ONE_CARD[0].id, cancelled: true },
     'and the card above is painted as left alone');
   eq(json.route, 'action', 'route');
+});
+
+await test('a cancel that changed no row is not reported as a cancel', async () => {
+  // The race the row count exists for: the card is approved in another tab
+  // between the read and the write, so the status filter matches nothing and
+  // the UPDATE succeeds with zero rows and no error. Claiming "nothing
+  // changed" here would be a lie about an action that may have just gone out.
+  const calls = installActionRoute({ ok: true });
+  const { json } = await askVerdict('cancel it', { waitingCards: ONE_CARD, cancelRows: 0 });
+  eq(calls.route.length, 0, 'nothing was run from this path');
+  assert(!/^Cancelled/.test(json.answer), 'nothing claims the card was cancelled');
+  assert(/Nothing was cancelled/.test(json.answer), 'it says so plainly');
+  assert(/approved/.test(json.answer), "and names what the card is now, read back from the database");
+  eq(json.settled_action, undefined,
+    'and the card is NOT painted, because what became of it is the runner\'s to say');
 });
 
 await test('a cancel the database refused is not reported as a cancel', async () => {
