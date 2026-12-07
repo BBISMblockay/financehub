@@ -25,4 +25,15 @@ preflight bar removed (the reviewer's own case), an `isError` result marked pref
 flag dropped from each of the two real refusals. 264 checks across `silo-action-run`,
 `mcp-oauth-start` and `mcp-oauth-callback` pass.
 
+**Review cycle 1 of this PR found the same class one layer out, and it was right:** the first patch
+trusted any 4xx whose WORDS named the capability. A sending tool can accept a message, send it, and
+then answer with a status because a later step failed — with "form elicitation" in its prose while
+it does. So prose decides nothing now. A second attempt is authorised only by the refusal the
+protocol defines: the reserved code, or a `requiredCapabilities` object the server put in `data`,
+both of which say the call was judged rather than run. `rpc` keeps the server's own JSON-RPC error
+beside the status so that decision rests on structure, and a 400 carrying nothing but a sentence
+fails as a 400 and is never re-sent. Two further checks (a 400 returned *after* a simulated side
+effect, asserting one call; and the structured-versus-prose table) and two more mutations — the
+prose match restored, and the server's error dropped from the status — on top of the four above.
+
 Deploys on merge; no migration.

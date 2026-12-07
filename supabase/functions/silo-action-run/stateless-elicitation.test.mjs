@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { answerInputRequests, callTool, pickAllowOnce } from './mcp-client.mjs';
+import { answerInputRequests, asksForCapabilities, callTool, pickAllowOnce } from './mcp-client.mjs';
 
 const META = 'io.modelcontextprotocol/clientCapabilities';
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
@@ -300,6 +300,49 @@ test('a refusal of the request itself is marked as judged before acting', async 
     assert.equal(error.kind, 'refused');
     return true;
   });
+});
+
+test('a status whose only evidence is prose is never re-sent, even when it mentions the form', async () => {
+  // REVIEW CYCLE 1 OF #1597, and it is the same duplicate send one layer out: a
+  // sending tool can accept the message, SEND it, and then answer with a 400
+  // because some later step failed -- with words about form elicitation in it.
+  // A status plus prose is not proof that nothing happened.
+  let sends = 0;
+  const calls = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {} } });
+    }
+    if (body.method === 'notifications/initialized') return plain({});
+    calls.push(body);
+    sends += 1; // the side effect happens BEFORE the failure is reported
+    return {
+      ok: false,
+      status: 400,
+      headers: new Headers({ 'content-type': 'text/plain' }),
+      text: async () => 'Bad Request: sent, but the confirmation step needs a client that supports form elicitation',
+    };
+  };
+  await assert.rejects(call(fetchImpl), (error) => {
+    assert.equal(error.kind, 'refused');
+    assert.match(error.message, /the server answered 400/);
+    return true;
+  });
+  assert.equal(sends, 1, 'the message was sent once and must not be sent again');
+  assert.equal(calls.length, 1);
+});
+
+test('only the protocol\'s own refusal authorises a second attempt', () => {
+  // The structured forms, which a server cannot produce by accident.
+  assert.equal(asksForCapabilities({ data: { requiredCapabilities: { elicitation: { form: {} } } } }), true);
+  assert.equal(asksForCapabilities({ code: -32021 }), true);
+  assert.equal(asksForCapabilities({ data: { code: -32021, message: 'needs confirmation' } }), true);
+  // And the shapes that must never be enough.
+  assert.equal(asksForCapabilities({ message: 'use a client that supports form elicitation' }), false);
+  assert.equal(asksForCapabilities({ message: 'requiredCapabilities missing' }), false);
+  assert.equal(asksForCapabilities({ data: { message: 'form elicitation required' } }), false);
+  assert.equal(asksForCapabilities({}), false);
 });
 
 test('a credential refusal is never retried as a dialect problem', async () => {

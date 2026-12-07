@@ -44,6 +44,10 @@ const LEGACY_PROTOCOL_VERSION = '2025-06-18';
 // the first thing any connection sends.
 const PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSION;
 
+// The code a server answers when the client did not declare what it can do.
+// Measured on a real server, 2026-12-07, beside `requiredCapabilities`.
+const MISSING_CAPABILITY_CODE = -32021;
+
 /** Revisions are dated, so they sort. Anything from the stateless revision
  *  onwards speaks the new dialect. */
 function isModern(version) {
@@ -923,6 +927,18 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
   clearTimeout(timer);
   const text = await response.text();
   if (!response.ok) {
+    // A status often carries a JSON-RPC error beside it, and THAT is the part
+    // worth keeping: a code and a `data` the server chose, rather than prose.
+    // Everything that decides whether a call may be sent again rests on it --
+    // see asksForCapabilities, and review cycle 1 of #1597.
+    let rpcError = null;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && parsed.error && typeof parsed.error === 'object') {
+        rpcError = parsed.error;
+      }
+    } catch { /* a status with a non-JSON body says nothing more than itself */ }
+
     // 401/403 is the workspace's credential, not ours, and it is the one
     // failure the person can actually fix.
     throw new McpError(
@@ -932,9 +948,11 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
       {
         kind: response.status >= 400 && response.status < 500 ? 'refused' : 'error',
         status: response.status,
+        data: rpcError,
         phase,
-        // The server answered with a status instead of a result: it read the
-        // request and would not run it.
+        // The server answered with a status instead of a result. That alone is
+        // NOT proof it did nothing -- see asksForCapabilities, which is what
+        // actually decides whether a call may be re-sent.
         preflight: true,
       });
   }
@@ -1103,12 +1121,20 @@ function dressed({ session, params }) {
  * refuses BEFORE it acts, which is what makes a second attempt safe.
  */
 export function asksForCapabilities(failure) {
-  const data = failure?.data;
-  if (data && typeof data === 'object' && data.requiredCapabilities) return true;
-  if (data?.error?.data?.requiredCapabilities) return true;
-  const code = failure?.code ?? failure?.data?.code;
-  if (code === -32021) return true;
-  return /requiredCapabilities|form elicitation/i.test(String(failure?.message || ''));
+  // STRUCTURE ONLY. Review cycle 1 of #1597: an external sending tool can
+  // accept a message, send it, and THEN answer with a status because some
+  // later step failed -- and its prose may mention form elicitation while it
+  // does. Free text is therefore never proof that nothing happened, and a
+  // second call is an email sent twice. What counts is the refusal the
+  // protocol defines: the code reserved for it, or a `requiredCapabilities`
+  // the server put in `data`. Both say the call was judged, not run.
+  const nodes = [failure, failure?.data, failure?.data?.error, failure?.data?.data];
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    if (node.requiredCapabilities && typeof node.requiredCapabilities === 'object') return true;
+    if (node.code === MISSING_CAPABILITY_CODE) return true;
+  }
+  return false;
 }
 
 export async function callTool({
