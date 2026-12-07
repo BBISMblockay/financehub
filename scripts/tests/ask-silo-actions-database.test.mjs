@@ -366,7 +366,8 @@ insert into public.po_headers (id, company_entity_id, po_name, status)
          -- One open card per target is a unique index, and a card the write
          -- REFUSED is still open, so each test that leaves one needs its own.
          ('cccccccc-0000-4000-8000-00000000000a', '${A}', 'Record-Write-2', 'Draft'),
-         ('cccccccc-0000-4000-8000-00000000000b', '${A}', 'Record-Write-3', 'Draft');
+         ('cccccccc-0000-4000-8000-00000000000b', '${A}', 'Record-Write-3', 'Draft'),
+         ('cccccccc-0000-4000-8000-00000000000c', '${A}', 'Record-Write-4', 'Draft');
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
   values ('eeeeeeee-0000-4000-8000-000000000001', '${A}', 'A task to move', '${UA}');
 
@@ -452,13 +453,20 @@ if (MUT === 'toolcardtwice') {
 }
 if (MUT === 'recordclaimsdone') {
   // A refused write reported as done: what the record HOLDS stops deciding.
-  recordSql = recordSql.replace('    v_done := v_now is not null and v_now = p_value;',
+  recordSql = recordSql.replace('    v_done := v_now is not null and v_now = v_value;',
     '    v_done := true;');
 }
 if (MUT === 'recordotherstep') {
   // Review cycle 1, P1: the write stops being bound to the value the person
   // approved, so an approval for one change can be spent on another.
   recordSql = recordSql.replace(`  if p_value is distinct from v_action.detail->>'becomes' then`, '  if false then');
+}
+if (MUT === 'settlecallervalue') {
+  // Review cycle 2, P1: settlement stops being bound to the value on the CARD
+  // and judges the record against whatever it currently holds -- which is how
+  // a direct call used to settle a card done with the approved change unmade.
+  recordSql = recordSql.replace("  v_value := v_action.detail->>'becomes';",
+    "  execute format('select %I::text from public.%I where id = $1', v_cap.record_write->>'column', v_cap.target_table) into v_value using v_action.target_id;");
 }
 if (MUT === 'oldsettleback') {
   // Review cycle 1, P1: the version that took the outcome from its caller is
@@ -1401,6 +1409,7 @@ const PR = 'dddddddd-0000-4000-8000-000000000001';
 const PO2 = 'cccccccc-0000-4000-8000-000000000009';
 const PO3 = 'cccccccc-0000-4000-8000-00000000000a';
 const PO4 = 'cccccccc-0000-4000-8000-00000000000b';
+const PO5 = 'cccccccc-0000-4000-8000-00000000000c';
 const TASK_FOR_STAGE = 'eeeeeeee-0000-4000-8000-000000000001';
 
 // A card as the runner writes one: `detail.becomes` is the value the person
@@ -1536,26 +1545,44 @@ await test('O: an approval for one change cannot be spent on another', async () 
 
 await test('O: a client cannot settle a card done without the record moving', async () => {
   await as(UA, A);
-  const id = await proposeRecord('set_po_status', 'po_headers', PO4, 'Draft');
+  // The exact case review cycle 2 named. The card is approved to set "Sent to
+  // Factory" and the record is UNTOUCHED at Draft. A settle function that let
+  // its CALLER choose the value would be handed 'Draft', would find Draft on
+  // the record, would match, and would mark the card done with the approved
+  // change never made. It takes nothing but the card's id, so there is no
+  // value to hand it: the value comes from the card and the record disagrees.
+  const id = await proposeRecord('set_po_status', 'po_headers', PO4, 'Sent to Factory');
   await db.query('select public.silo_action_approve($1)', [id]);
-  await asSuper();
-  await db.exec(`update public.po_headers set status = 'Sent to Factory' where id = '${PO4}'`);
+  assert.equal((await one('select status from public.po_headers where id = $1', [PO4])).status, 'Draft',
+    'the record is still where it started');
 
-  // The settle function is granted to the browser, because the apply path
-  // needs it. Called directly it can claim nothing: it reads the record.
-  await as(UA, A);
-  const claimed = await one('select public.silo_action_settle_record_write($1, $2) as r', [id, 'Draft']);
-  assert.equal(claimed.r, false, 'a card whose record does not hold the value is not done');
+  const claimed = await one('select public.silo_action_settle_record_write($1) as r', [id]);
+  assert.equal(claimed.r, false, 'a card whose record does not hold the APPROVED value is not done');
   const settled = await one('select status, result from public.silo_action_requests where id = $1', [id]);
   assert.equal(settled.status, 'failed');
   assert.equal(settled.result, null, 'and nothing is recorded as having been done');
 
-  // The same call where the record really does hold it is not a claim at all,
-  // it is the truth, so it settles done.
+  // The same call on a record that really was moved is not a claim at all, it
+  // is the truth, so it settles done.
+  await asSuper();
+  await db.exec(`update public.po_headers set status = 'Sent to Factory' where id = '${PO4}'`);
+  await as(UA, A);
   const real = await proposeRecord('set_po_status', 'po_headers', PO4, 'Sent to Factory');
   await db.query('select public.silo_action_approve($1)', [real]);
-  const honest = await one('select public.silo_action_settle_record_write($1, $2) as r', [real, 'Sent to Factory']);
+  const honest = await one('select public.silo_action_settle_record_write($1) as r', [real]);
   assert.equal(honest.r, true);
+});
+
+await test('O: a card carrying no approved value cannot be settled at all', async () => {
+  await as(UA, A);
+  const id = await proposeRecord('set_po_status', 'po_headers', PO5, 'Draft');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  await asSuper();
+  await db.exec(`update public.silo_action_requests set detail = detail - 'becomes' where id = '${id}'`);
+  await as(UA, A);
+  const denied = await fails('select public.silo_action_settle_record_write($1)', [id]);
+  assert.ok(denied && /no_approved_value/.test(denied), denied);
+  assert.equal((await one('select status from public.silo_action_requests where id = $1', [id])).status, 'approved');
 });
 
 await test('O: approving money is not one of the values a card may set', async () => {

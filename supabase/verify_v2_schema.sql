@@ -13599,15 +13599,21 @@ select
       then 'MISSING — run 20261207060000 (silo_action_record_write_options)'
     when to_regprocedure('public.silo_action_apply_record_write(uuid, text)') is null
       then 'MISSING — run 20261207060000 (silo_action_apply_record_write)'
-    when to_regprocedure('public.silo_action_settle_record_write(uuid, text)') is null
+    when to_regprocedure('public.silo_action_settle_record_write(uuid)') is null
       then 'MISSING — run 20261207060000 (silo_action_settle_record_write)'
-    -- The first version took the OUTCOME from its caller and was callable by
-    -- the browser, so "this card is done" was something a client could assert
-    -- without the record moving (review cycle 1, 2026-12-07). It settles by
-    -- READING the record now, and the three-argument version must not come
-    -- back alongside it.
+    -- Every argument beyond the card's id turned out to be a way of ASSERTING
+    -- the outcome. The first version took `p_changed` from its caller (review
+    -- cycle 1), the second read the record but compared it with a value the
+    -- CALLER chose, so a direct call naming the record's CURRENT value settled
+    -- a card done with the approved change unmade (review cycle 2). Neither
+    -- shape may come back alongside the one-argument version.
     when to_regprocedure('public.silo_action_settle_record_write(uuid, text, boolean)') is not null
       then 'CRITICAL: silo_action_settle_record_write still takes the outcome from its caller, so a client can mark a card done without the record changing'
+    when to_regprocedure('public.silo_action_settle_record_write(uuid, text)') is not null
+      then 'CRITICAL: silo_action_settle_record_write still lets its caller choose the value it settles against, so a card can be marked done on a record that never moved'
+    when position('becomes' in coalesce(
+           pg_get_functiondef(to_regprocedure('public.silo_action_settle_record_write(uuid)')), '')) = 0
+      then 'CRITICAL: silo_action_settle_record_write does not settle against the value on the approved card'
     when position('value_not_approved' in coalesce(
            pg_get_functiondef(to_regprocedure('public.silo_action_apply_record_write(uuid, text)')), '')) = 0
       then 'CRITICAL: silo_action_apply_record_write does not bind the write to the value the person approved, so an approval for one change could be spent on another'

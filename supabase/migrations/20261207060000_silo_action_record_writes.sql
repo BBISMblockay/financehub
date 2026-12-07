@@ -384,7 +384,7 @@ begin
   -- The settle function is told nothing about the outcome -- it READS the
   -- record -- so the row count here is a check on the same answer and never
   -- the source of it.
-  v_done := public.silo_action_settle_record_write(p_action_id, p_value);
+  v_done := public.silo_action_settle_record_write(p_action_id);
 
   return jsonb_build_object(
     'changed', v_done,
@@ -405,18 +405,22 @@ grant execute on function public.silo_action_apply_record_write(uuid, text) to a
 -- settling it goes through a definer helper that can touch this action and
 -- these keys and nothing else.
 --
--- IT IS TOLD NOTHING ABOUT THE OUTCOME. The first version took `p_changed`
--- from its caller and was granted to `authenticated`, which made "this card is
--- done" something any client could simply assert -- marking a card done while
--- the purchase order, the task or the payment request was never touched
--- (review cycle 1, 2026-12-07). It now READS the record the action names and
--- settles by what it finds, so the only way to a `done` card is a record that
--- really holds the approved value. A direct call by a client can therefore
--- claim nothing: it either finds the value there, in which case done is true,
--- or it does not, and the card settles failed.
+-- IT IS TOLD NOTHING AT ALL BEYOND WHICH CARD. It takes the action's id and
+-- nothing else, because every other argument turned out to be a way of
+-- asserting the outcome rather than reporting it:
+--
+--   * the first version took `p_changed` from its caller, so a client could
+--     mark a card done with the purchase order untouched (review cycle 1);
+--   * the second read the record, but compared it to a value the CALLER chose,
+--     so `settle(id, 'Draft')` on a card approved to set "Sent to Factory"
+--     found the untouched Draft, matched it, and marked the card done anyway
+--     (review cycle 2).
+--
+-- So the value comes from the CARD -- the same `detail.becomes` the write is
+-- bound to -- and the comparison is against the record. The only way to a
+-- `done` card is a record that really holds the value a person approved.
 create or replace function public.silo_action_settle_record_write(
-  p_action_id uuid,
-  p_value text
+  p_action_id uuid
 ) returns boolean
 language plpgsql
 security definer
@@ -426,6 +430,7 @@ declare
   v_action public.silo_action_requests;
   v_cap public.silo_action_capabilities;
   v_column text;
+  v_value text;
   v_now text;
   v_done boolean := false;
 begin
@@ -447,6 +452,12 @@ begin
   end if;
   v_column := v_cap.record_write->>'column';
 
+  -- THE VALUE ON THE CARD. Not an argument: see the note above.
+  v_value := v_action.detail->>'becomes';
+  if coalesce(v_value, '') = '' then
+    raise exception 'no_approved_value: that card carries no value to settle against';
+  end if;
+
   -- The declared column of the declared table, catalog-verified and quoted,
   -- read for THIS action's own row and nothing else. A row that is gone, or a
   -- value that is not the approved one, is a card that did not happen.
@@ -461,7 +472,7 @@ begin
     execute format('select %I::text from public.%I where id = $1', v_column, v_cap.target_table)
       into v_now
       using v_action.target_id;
-    v_done := v_now is not null and v_now = p_value;
+    v_done := v_now is not null and v_now = v_value;
   end if;
 
   update public.silo_action_requests
@@ -469,7 +480,7 @@ begin
          settled_at = now(),
          attempts = attempts + 1,
          result = case when v_done
-                       then jsonb_build_object('changed', true, 'value', p_value)
+                       then jsonb_build_object('changed', true, 'value', v_value)
                        else result end,
          error = case when v_done then null
                       else 'Nothing was changed: you may not change that record in SILO.' end,
@@ -480,15 +491,16 @@ begin
 end;
 $$;
 
--- The three-argument first version, which took the outcome from its caller, is
--- dropped rather than left callable beside this one.
+-- Both earlier shapes are dropped rather than left callable beside this one:
+-- the one that took the outcome, and the one that took the value to compare.
 drop function if exists public.silo_action_settle_record_write(uuid, text, boolean);
+drop function if exists public.silo_action_settle_record_write(uuid, text);
 
-comment on function public.silo_action_settle_record_write(uuid, text) is
-  'Settles a record_write action by READING the record it names: done only where the declared column really holds the approved value. SECURITY DEFINER because a settled action is not writable from a browser, and scoped to an action the caller can already see in their own workspace. It takes no outcome from its caller, so a direct call can claim nothing. 20261207060000.';
+comment on function public.silo_action_settle_record_write(uuid) is
+  'Settles a record_write action by READING the record it names and comparing it with the value on the CARD: done only where the declared column really holds the value a person approved. SECURITY DEFINER because a settled action is not writable from a browser, and scoped to an action the caller can already see in their own workspace. It takes nothing but the action''s id, so a direct call can assert nothing. 20261207060000.';
 
-revoke all on function public.silo_action_settle_record_write(uuid, text) from public, anon;
-grant execute on function public.silo_action_settle_record_write(uuid, text) to authenticated;
+revoke all on function public.silo_action_settle_record_write(uuid) from public, anon;
+grant execute on function public.silo_action_settle_record_write(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 4. The three Blake named

@@ -6106,16 +6106,20 @@ card is now **connection + tool + arguments, with the SILO record OPTIONAL**:
   the first, somebody who approved "move it to Sent to Factory" could call
   again with any other offered step and spend that approval on a different
   change (review cycle 1 on #1570).
-- `silo_action_settle_record_write(action_id, value)` settles the card, and is
-  **told nothing about the outcome**: it READS the declared column of the
-  declared table for that action's own row and settles `done` only where the
-  record really holds the approved value. It is SECURITY DEFINER (a settled
-  action is not writable from a browser) and granted to `authenticated`,
-  because the apply path needs it — so a direct call must be able to claim
-  nothing. Its first version took `p_changed` from its caller, which made "this
-  card is done" something any client could assert with the purchase order
-  untouched; `verify_v2_schema.sql` goes CRITICAL if that three-argument
-  version ever comes back.
+- `silo_action_settle_record_write(action_id)` settles the card and **takes
+  nothing but its id**: it reads the value off the CARD (`detail.becomes`, the
+  same value the write is bound to) and the declared column of the declared
+  table for that action's own row, and settles `done` only where the record
+  really holds it. It is SECURITY DEFINER (a settled action is not writable
+  from a browser) and granted to `authenticated`, because the apply path needs
+  it — so a direct call must be able to claim nothing. Two earlier shapes each
+  gave a caller a way to assert the outcome instead of reporting it: the first
+  took `p_changed` (review cycle 1), and the second read the record but
+  compared it with a value the CALLER chose, so `settle(id, 'Draft')` on a card
+  approved to set "Sent to Factory" found the untouched Draft, matched it, and
+  marked the card done with the approved change unmade (review cycle 2).
+  `verify_v2_schema.sql` goes CRITICAL if either signature comes back, or if
+  the one-argument version stops reading `becomes`.
 - `call_connected_tool` is the capability for a card with NOTHING in SILO
   behind it. Its authority is `connection_write`, checked by
   `silo_action_may_call_connection_tool()`: the connection is this workspace's,
