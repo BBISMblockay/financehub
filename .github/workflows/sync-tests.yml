@@ -3824,7 +3824,7 @@ jobs:
       - name: Execute cost-above-price guard regressions
         run: |
           node scripts/tests/cost-above-price-database.test.mjs
-          for m in guardoff pickwins nopricenoguard ratioignored netnotgross crosstenant agreeall nofilter refreshleak; do
+          for m in guardoff pickwins nopricenoguard ratioignored netnotgross crosstenant agreeall nofilter refreshleak keptnotcounted; do
             if COST_PRICE_DB_MUTATION="$m" node scripts/tests/cost-above-price-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

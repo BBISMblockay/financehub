@@ -45,6 +45,7 @@
 //   COST_PRICE_DB_MUTATION=agreeall       agreement counts refused candidates
 //   COST_PRICE_DB_MUTATION=nofilter       the above_price filter matches everything
 //   COST_PRICE_DB_MUTATION=refreshleak    a one-company refresh clears every company
+//   COST_PRICE_DB_MUTATION=keptnotcounted a cost kept by a pick is not counted as kept
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -98,6 +99,10 @@ const MUTATIONS = {
   nofilter: [
     `          or (p_filter = 'above_price' and coalesce(array_length(j.rejected_sources, 1), 0) > 0)`,
     `          or (p_filter = 'above_price')`,
+  ],
+  keptnotcounted: [
+    `    count(*) filter (where j.cost_above_price)::bigint                    as above_price_kept_skus`,
+    `    0::bigint                                                             as above_price_kept_skus`,
   ],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -467,6 +472,16 @@ await t('F3 the chosen cost is counted in COGS again', async () => {
   assert.equal(Number(s.chosen_skus), 1);
   assert.equal(Number(s.cogs), 3215 + 20 * 49);
   assert.equal(Number(s.above_price_skus), 5, 'the refused candidate is still named');
+  // Review cycle 1: "above price" and "not used" are not the same count. The
+  // page says one number is in use because a person chose it, and it can only
+  // say that if the summary distinguishes them.
+  assert.equal(Number(s.above_price_kept_skus), 1, 'exactly the one a person kept');
+});
+await t('F4 nothing is counted as kept where no pick kept it', async () => {
+  await asCompany(CO_B);
+  const s = await summary();
+  assert.equal(Number(s.above_price_kept_skus), 0);
+  await asCompany(CO);
 });
 
 // ── K. shape, grants and idempotency ────────────────────────────────────

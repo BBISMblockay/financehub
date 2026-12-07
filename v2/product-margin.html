@@ -391,7 +391,10 @@
     const uncosted = Number(s.net_sales || 0) - Number(s.costed_net_sales || 0);
     set('kTrustS', `${kmoney(uncosted)} has no cost`);
     set('kAbove', Number(s.above_price_skus || 0).toLocaleString());
-    set('kAboveS', Number(s.above_price_skus || 0) ? 'not used as a cost' : 'none');
+    const kept = Number(s.above_price_kept_skus || 0);
+    set('kAboveS', !Number(s.above_price_skus || 0) ? 'none'
+      : kept ? `${kept.toLocaleString()} kept by a pick`
+             : 'not used as a cost');
 
     const n = (id, v) => { el(id).textContent = Number(v || 0).toLocaleString(); };
     n('nAll', s.skus_sold); n('nNoCost', s.no_cost_skus); n('nAbove', s.above_price_skus);
@@ -403,7 +406,10 @@
         + `(${kmoney(s.costed_net_sales)} of ${kmoney(s.net_sales)} net sales). SKUs without a cost are listed and never estimated. `
         + 'Cost of record applied to units sold — not ledger COGS.'
         + (Number(s.above_price_skus || 0)
-            ? ` ${Number(s.above_price_skus).toLocaleString()} SKUs carry a cost at or above their own selling price; it is not used.`
+            ? ` ${Number(s.above_price_skus).toLocaleString()} SKUs carry a cost at or above their own selling price; it is not used`
+              + (Number(s.above_price_kept_skus || 0)
+                  ? ` on ${(Number(s.above_price_skus) - Number(s.above_price_kept_skus)).toLocaleString()} of them, and in use on ${Number(s.above_price_kept_skus).toLocaleString()} a person chose.`
+                  : '.')
             : '')
       : 'No SKU sold in this period has a cost yet, so there is no margin to total.';
   }
@@ -414,6 +420,11 @@
   };
 
   const refused = (r) => (Array.isArray(r.rejected_sources) ? r.rejected_sources : []);
+  // Refused AND not in use. A person may keep a cost the guard would have
+  // refused, and then it IS the cost of record: striking it through, or
+  // drawing its candidate as excluded, would contradict the COGS on the same
+  // row. The row still says "Chosen above price" in its status.
+  const refusedNotInUse = (r) => refused(r).filter((src) => !(r.cost_above_price && src === r.cost_source));
 
   function statusPill(r) {
     if (r.cost_above_price) return ['Chosen above price', 'bcn-pill--warn'];
@@ -439,7 +450,7 @@
         <td class="bcn-num">${dash(money0(r.net_sales))}</td>
         <td class="bcn-num">${dash(money2(r.cost_unit))}</td>
         <td><span class="pm-basis"><span class="bcn-pill ${bc}">${esc(bl)}</span>${r.cost_source === 'landed' && !r.freight_included ? '<span class="bcn-pill" title="No freight or duty allocated to this PO yet">no freight</span>' : ''}${refused(r).length ? `<span class="bcn-pill bcn-pill--warn" title="${esc(refused(r).join(', '))} at or above the ticket price">above price</span>` : ''}</span></td>
-        <td class="bcn-num">${r.shopify_unit == null ? '<span class="pm-dash">—</span>' : `<span class="${refused(r).includes('shopify') ? 'pm-strike' : ''}">${esc(money2(r.shopify_unit))}</span>`}</td>
+        <td class="bcn-num">${r.shopify_unit == null ? '<span class="pm-dash">—</span>' : `<span class="${refusedNotInUse(r).includes('shopify') ? 'pm-strike' : ''}">${esc(money2(r.shopify_unit))}</span>`}</td>
         <td class="bcn-num">${dash(money2(r.price_ref))}</td>
         <td class="bcn-num">${dash(money0(r.cogs))}</td>
         <td class="bcn-num"${negCls(r.margin)}>${dash(money0(r.margin))}</td>
@@ -507,17 +518,21 @@
     el('rlSku').textContent = r.sku;
     el('rlManual').value = '';
     const off = refused(r);
+    const excluded = refusedNotInUse(r);
     el('rlTicket').innerHTML = r.price_ref == null
       ? '<span class="pm-dash">No sale in the last 12 months, so no cost is judged.</span>'
       : `Ticket price <b>${esc(money2(r.price_ref))}</b>`
-        + (off.length ? ` — ${esc(off.join(', '))} at or above it, so not used as a cost.` : '');
+        + (excluded.length ? ` — ${esc(excluded.join(', '))} at or above it, so not used as a cost.` : '')
+        + (r.cost_above_price ? ` — ${esc(r.cost_source)} is above it and in use, because it was chosen.` : '');
     el('rlCands').innerHTML = CANDS.map(([key, label]) => {
       const v = r[`${key}_unit`];
       const bad = off.includes(key);
+      // Marked either way; drawn as excluded only when it is not the cost in use.
+      const dropped = excluded.includes(key);
       // Only a missing number locks a candidate. A number above the ticket
       // price is marked, never locked: a person may overrule the guard.
       const lock = v == null ? 'disabled' : '';
-      return `<button class="pm-cand${bad ? ' pm-cand--off' : ''}" type="button" data-cand="${key}" ${lock}
+      return `<button class="pm-cand${dropped ? ' pm-cand--off' : ''}" type="button" data-cand="${key}" ${lock}
         aria-pressed="${state.pick === key}" ${bad ? 'data-above="1"' : ''}>
         <span class="pm-rd"></span>
         <span><span class="pm-cand-n">${esc(label)}${bad ? ' <span class="bcn-pill bcn-pill--warn">above price</span>' : ''}</span><span class="pm-cand-m">${esc(candMeta(r, key))}</span></span>

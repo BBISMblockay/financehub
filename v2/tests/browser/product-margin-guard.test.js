@@ -16,7 +16,9 @@
  *      and the chip asks the DATABASE for those rows
  *   D  the rail names the ticket price and the refused source, and the
  *      refused candidate is still choosable, so a person can overrule it
- *   E  a pick that kept such a cost reads "Chosen above price"
+ *   E  a pick that kept such a cost reads "Chosen above price", is NOT drawn
+ *      as excluded anywhere, and is counted apart from the refused ones --
+ *      "above price" and "not used" are different numbers (review cycle 1)
  *   F  a SKU sold below a real cost keeps its negative margin and carries no
  *      mark -- the guard must not swallow a genuine loss
  *
@@ -26,6 +28,8 @@
  *   MARGIN_GUARD_MUTATION=chipblind   the chip count is not the summary's
  *   MARGIN_GUARD_MUTATION=railquiet   the rail does not name the ticket price
  *   MARGIN_GUARD_MUTATION=pickblocked a person cannot overrule the guard
+ *   MARGIN_GUARD_MUTATION=strikechosen a cost in use is drawn as excluded anyway
+ *   MARGIN_GUARD_MUTATION=keptunsaid   the KPI calls a chosen cost unused
  */
 'use strict';
 
@@ -37,7 +41,7 @@ const MUTATIONS = {
     'const refused = (r) => (Array.isArray(r.rejected_sources) ? r.rejected_sources : []);',
     'const refused = () => [];'],
   nostrike: ['/product-margin.html',
-    "refused(r).includes('shopify') ? 'pm-strike' : ''",
+    "refusedNotInUse(r).includes('shopify') ? 'pm-strike' : ''",
     "false ? 'pm-strike' : ''"],
   chipblind: ['/product-margin.html',
     "n('nAll', s.skus_sold); n('nNoCost', s.no_cost_skus); n('nAbove', s.above_price_skus);",
@@ -49,6 +53,12 @@ const MUTATIONS = {
   pickblocked: ['/product-margin.html',
     "const lock = v == null ? 'disabled' : '';",
     "const lock = (v == null || bad) ? 'disabled' : '';"],
+  strikechosen: ['/product-margin.html',
+    'const refusedNotInUse = (r) => refused(r).filter((src) => !(r.cost_above_price && src === r.cost_source));',
+    'const refusedNotInUse = (r) => refused(r);'],
+  keptunsaid: ['/product-margin.html',
+    "      : kept ? `${kept.toLocaleString()} kept by a pick`",
+    "      : kept ? 'not used as a cost'"],
 };
 const MUT = process.env.MARGIN_GUARD_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -83,7 +93,7 @@ const r = createReporter('product-margin-guard');
         skus_sold: 4, net_sales: 36533, costed_skus: 2, costed_net_sales: 7780,
         cogs: 2390, margin: 5390, margin_pct: 69.28, costed_pct: 21.3,
         no_cost_skus: 2, disagree_skus: 0, stale_skus: 0, chosen_skus: 1, negative_skus: 1,
-        above_price_skus: 3,
+        above_price_skus: 3, above_price_kept_skus: 1,
       }],
       product_margin_rows: (args) => {
         const all = [
@@ -156,6 +166,11 @@ const r = createReporter('product-margin-guard');
     (await page.textContent('#nAbove')).trim(), '3'));
   const foot = await page.textContent('#pmFootNote');
   r.ok('the table footnote names the count once', /3 SKUs carry a cost at or above their own selling price/.test(foot));
+  // Review cycle 1: one of the three IS in use, because a person chose it.
+  r.ok('and does not call the chosen one unused',
+    /not used on 2 of them, and in use on 1 a person chose/.test(foot));
+  r.ok('the KPI says how many a person kept',
+    /1 kept by a pick/.test((await page.textContent('#kAboveS')) || ''));
 
   await page.click('[data-filter="above_price"]');
   await page.waitForTimeout(400);
@@ -191,6 +206,21 @@ const r = createReporter('product-margin-guard');
   const tee = await row('TEE-YS');
   r.ok('a kept-anyway cost reads "Chosen above price"', /Chosen above price/i.test(tee.cells[11]));
   r.ok('and it is counted, not dropped', /580/.test(tee.cells[8]));
+  // Review cycle 1: it is the cost of record on this row, so it must not be
+  // drawn as excluded while the COGS beside it is built from it.
+  r.ok('its number is not struck through', !/pm-strike/.test(tee.html));
+  await page.click('#pmRows tr[data-sku="TEE-YS"]');
+  await page.waitForTimeout(250);
+  const teeNote = (await page.textContent('#rlTicket') || '').replace(/\s+/g, ' ').trim();
+  r.ok('the rail says it is above the price and in use', /above it and in use, because it was chosen/.test(teeNote));
+  r.ok('and does not also say it was not used', !/not used as a cost/.test(teeNote));
+  const teeCands = await page.$$eval('#rlCands [data-cand]', (els) => els.map((el) => ({
+    key: el.dataset.cand, off: el.className.includes('pm-cand--off'),
+    text: el.textContent.replace(/\s+/g, ' ').trim(),
+  })));
+  const teeShop = teeCands.find((c) => c.key === 'shopify');
+  r.ok('the chosen candidate is still marked above price', teeShop && /above price/i.test(teeShop.text));
+  r.ok('but is not drawn as excluded', teeShop && teeShop.off === false);
 
   const crew = await row('CREW-CLR');
   r.ok('a real cost on a clearance sale carries no mark', !/above price/i.test(crew.cells[5]));

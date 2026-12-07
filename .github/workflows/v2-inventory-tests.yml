@@ -758,7 +758,7 @@ jobs:
               echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
             fi
           done
-          for m in nomark nostrike chipblind railquiet pickblocked; do
+          for m in nomark nostrike chipblind railquiet pickblocked strikechosen keptunsaid; do
             out="$(MARGIN_GUARD_MUTATION="$m" node v2/tests/browser/product-margin-guard.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

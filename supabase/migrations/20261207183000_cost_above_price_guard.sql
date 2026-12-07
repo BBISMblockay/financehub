@@ -521,7 +521,11 @@ returns table (
   stale_skus       bigint,
   chosen_skus      bigint,
   negative_skus    bigint,
-  above_price_skus bigint
+  above_price_skus bigint,
+  -- Of those, the ones a person KEPT by choosing them: their cost is above
+  -- the selling price and is in use, so "above price" and "not used" are not
+  -- the same count and the page must not say they are.
+  above_price_kept_skus bigint
 )
 language sql
 stable
@@ -550,6 +554,7 @@ as $$
            coalesce(c.agreement, 'none')     as agreement,
            coalesce(c.decision_stale, false) as decision_stale,
            coalesce(array_length(c.rejected_sources, 1), 0) > 0 as any_refused,
+           coalesce(c.cost_above_price, false) as cost_above_price,
            case when c.cost_unit is null then null else sold.units * c.cost_unit end as cogs
     from sold
     left join public.v_product_cost c
@@ -576,7 +581,8 @@ as $$
     count(*) filter (where j.cost_is_chosen)::bigint                      as chosen_skus,
     count(*) filter (where j.cost_unit is not null
                        and j.net_sales - j.cogs < 0)::bigint              as negative_skus,
-    count(*) filter (where j.any_refused)::bigint                         as above_price_skus
+    count(*) filter (where j.any_refused)::bigint                         as above_price_skus,
+    count(*) filter (where j.cost_above_price)::bigint                    as above_price_kept_skus
   from joined j;
 $$;
 
