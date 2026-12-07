@@ -20440,6 +20440,14 @@ $c$select (select count(*) from v_po_header_summary
 -- person's pick still wins, marked.
 \i migrations/20261207183000_cost_above_price_guard.sql
 
+-- 20261207193000: an undo may not overwrite a newer decision, and a card from
+-- before 20261207180000 offers none. Review cycle 1 on #1574, after that
+-- migration had already been applied: the undo's write is now conditional on
+-- the record still holding the value SILO wrote, and a card with no target
+-- rows of its own reports `nothing` rather than offering an undo the write
+-- could only refuse.
+\i migrations/20261207193000_silo_action_undo_race.sql
+
 -- 20261207200000: joining a program without a person in the middle. ONE
 -- switch (affiliate_programs.auto_approve_applications, off by default):
 -- affiliate_portal_auto_approve approves one application and returns a raw
