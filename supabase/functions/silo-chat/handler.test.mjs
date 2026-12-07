@@ -3203,6 +3203,17 @@ await test('every ordinary way of saying yes is read the same way', async () => 
   }
 });
 
+await test('a typo in the verdict still runs the card, with no model call', async () => {
+  // The live failure this was written for: "approe" went to the model, cost a
+  // round, and came back telling the person to press a button that does not
+  // exist.
+  const calls = installActionRoute({ ok: true, status: 'done', message: 'Created SIL-6 in Linear.' });
+  const { json } = await askVerdict('approe', { waitingCards: ONE_CARD });
+  eq(calls.model, 0, 'the model was called for a one-letter slip');
+  eq(calls.route.length, 1, 'the card was run');
+  eq(json.answer, 'Created SIL-6 in Linear.', "the runner's own words");
+});
+
 await test('typing "no" cancels the card and sends nothing', async () => {
   const calls = installActionRoute({ ok: true });
   const { json, client } = await askVerdict('no', { waitingCards: ONE_CARD });

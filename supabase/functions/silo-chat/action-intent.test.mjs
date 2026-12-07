@@ -5,7 +5,9 @@
 // messages that must fall through to the ordinary answer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchActionIntent, matchCardVerdict, CARD_VERDICT_PATTERNS } from './action-intent-lib.mjs';
+import {
+  matchActionIntent, matchCardVerdict, CARD_VERDICT_PATTERNS, FUZZY_APPROVE, FUZZY_DECLINE,
+} from './action-intent-lib.mjs';
 
 test('a plain send of one purchase order is matched', () => {
   for (const message of [
@@ -177,5 +179,59 @@ test('each verdict pattern must match the whole message', () => {
     const src = re.source;
     assert.ok(src.startsWith('^'), `${name} is not anchored at the start`);
     assert.ok(src.endsWith('$'), `${name} is not anchored at the end`);
+  }
+});
+
+// A TYPO IS STILL A VERDICT -- live, 2026-12-07: "approe" went to the model,
+// cost a round, and came back with an apology about a button that does not
+// exist. Only a single word, only five letters or more, and only one edit (or
+// one transposition) away, so the SHORT verdicts stay exact.
+test('a single word one typo away from a long verdict still settles the card', () => {
+  for (const message of ['approe', 'aprove', 'approvee', 'aprpove', 'Approed', 'confrim', 'confirmd']) {
+    assert.deepEqual(matchCardVerdict(message), { verdict: 'approve' }, message);
+  }
+  for (const message of ['cancl', 'cancell', 'cnacel', 'canccel', 'discrd', 'nevermnd']) {
+    assert.deepEqual(matchCardVerdict(message), { verdict: 'cancel' }, message);
+  }
+});
+
+test('the short verdicts are never matched loosely', () => {
+  // "go", "no", "ok" and "yes" have dozens of ordinary words one edit away, so
+  // a typo of one of them is NOT a verdict -- it goes to the model, which is
+  // what happens today and costs a round, not a write.
+  for (const message of ['got', 'not', 'gos', 'nos', 'yess', 'oks', 'yeo', 'noe']) {
+    assert.equal(matchCardVerdict(message), null, message);
+  }
+});
+
+// THE GUARD THAT MAKES THE LOOSE MATCH SAFE: every word it forgives a typo in
+// is six letters or more. "go", "no", "ok" and "yes" have dozens of ordinary
+// words one edit away -- "got", "not", "oks", "yes"/"yet" -- so a short word
+// must never be added to those lists, and this is what says so.
+test('nothing short is ever matched loosely', () => {
+  for (const word of [...FUZZY_APPROVE, ...FUZZY_DECLINE]) {
+    assert.ok(word.length >= 6, `${word} is too short to forgive a typo in`);
+  }
+});
+
+test('an ordinary word is not a typo of a verdict', () => {
+  for (const message of [
+    'please', 'thanks', 'update', 'delete', 'remove', 'change', 'create', 'sales',
+    'report', 'status', 'invoice', 'refresh', 'tomorrow', 'whatever', 'candle', 'console',
+    // TWO edits away, which is never a typo worth RUNNING A WRITE for: a
+    // person asking about "approval" or whether something "conforms" is
+    // asking a question, not settling the card in front of them.
+    'approval', 'conforms', 'discount',
+  ]) {
+    assert.equal(matchCardVerdict(message), null, message);
+  }
+});
+
+test('a typo inside a longer message is still not a verdict', () => {
+  for (const message of [
+    'approe the other one', 'cancl that and send PO 341', 'did you aprove it?',
+    'please aprove', 'i think approe', 'aprove it',
+  ]) {
+    assert.equal(matchCardVerdict(message), null, message);
   }
 });
