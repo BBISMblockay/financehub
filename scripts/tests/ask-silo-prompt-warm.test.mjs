@@ -21,7 +21,7 @@ import {
   buildWarmPrefix, createPromptWarmHandler, MAX_WORKSPACES_PER_RUN, MIN_CALL_MS,
   RUN_BUDGET_MS, WARM_TIMEOUT_MS,
 } from '../../supabase/functions/silo-chat-prompt-warm/handler.mjs';
-import { promptPrefixSha256 } from '../../supabase/functions/silo-chat/prompt-cache-lib.mjs';
+import { prefixBlockHashes, promptPrefixSha256 } from '../../supabase/functions/silo-chat/prompt-cache-lib.mjs';
 import { normalizeReports } from '../../supabase/functions/silo-chat/silo-reports-lib.mjs';
 
 const CO = '11111111-1111-1111-1111-111111111111';
@@ -367,4 +367,32 @@ test('a candidate the budget cannot see through is deferred, never half-warmed',
   assert.equal(provider.calls.length, 0, 'a request was billed that could not have finished');
   assert.equal(db.state.inserts[0].row.outcome, 'deferred');
   assert.equal(body.warmed, 0);
+});
+
+// ── a mismatch has to be diagnosable (production, 2026-12-07) ──────────────
+// The first real window reported prefix_mismatch and the single hash could not
+// say whether the tools, the core or the workspace block had moved, so the only
+// diagnosis available was a guess. Each piece is now hashed on its own.
+
+test('a mismatch records a hash per piece, naming where the two paths differ', async () => {
+  const { db } = await run({ candidates: [candidate(CO, ['not-the-sha'])] });
+  const row = db.state.inserts[0].row;
+  assert.equal(row.outcome, 'prefix_mismatch');
+  const parts = row.detail?.parts;
+  assert.ok(parts, 'a mismatch with no per-piece hashes cannot be diagnosed');
+  assert.deepEqual(Object.keys(parts).sort(), ['block_0', 'block_1', 'tools'],
+    'the tool list and both hour-long blocks are each hashed');
+  assert.deepEqual(parts, await prefixBlockHashes(PREFIX), 'the hashes are of what it built');
+});
+
+test('the notes read is sorted totally, not just by time', async () => {
+  // created_at alone is not an order over these rows (Baseballism: 30 notes,
+  // 23 distinct timestamps), so the tied ones arrive in whatever order the
+  // plan gives -- which differed between this path and the answer path, and is
+  // not guaranteed to repeat between two questions either. A cached block has
+  // to be byte-identical to be cached at all.
+  const { db } = await run();
+  const notes = db.state.selects.find((s) => s.table === 'silo_chat_notes_v');
+  assert.deepEqual(notes.orders, [['created_at', true], ['id', true]],
+    'the notes order must be total, and the same one the answer path uses');
 });

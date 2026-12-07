@@ -78,6 +78,12 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   mismatch rather than breaking an answer. And anything that changes what the cached blocks CONTAIN must
   stay readable by the service role with an explicit company id: a `security_invoker` view that filters
   on `active_company_id()` returns nothing to the keep-alive, which is recorded as a mismatch and skipped.
+  **And every read either path makes must be TOTALLY ordered** -- `order by created_at` over rows with
+  tied timestamps is a nondeterministic read, so the cached block is not reproducible even by the same
+  question's next round, and the fingerprint reports it as a mismatch rather than as the bug it is
+  (2026-12-07: 30 notes, 23 distinct timestamps, every tick a mismatch). Add the primary key as the last
+  sort key. `prompt_prefix_parts` on the audit row and `detail.parts` on a mismatch carry a hash per
+  piece, so a disagreement names the tools list or the block rather than one digest for the whole prefix.
   Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.
