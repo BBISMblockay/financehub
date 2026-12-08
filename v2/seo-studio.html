@@ -290,10 +290,22 @@
   // ── Loads ────────────────────────────────────────────────────────────────
   const scoped = (q) => (_co?.id ? q.eq('company_entity_id', _co.id) : q);
 
+  /** One retry for a read that ran out of time. The recommendations query
+   * takes about 4.6 s of the 8 s a browser statement is allowed, so a slow
+   * moment on the database -- another company's sync, a cold cache -- pushes
+   * it over and the page showed nothing at all until the reader pressed
+   * Refresh themselves. Only a timeout is retried: a missing table or a
+   * refused read would fail the same way twice. */
+  async function readOrRetry(run) {
+    const first = await run();
+    if (!first.error || !/57014|statement timeout|canceling statement/i.test(String(first.error.message || first.error))) return first;
+    return run();
+  }
+
   async function loadAll() {
     const [recs, land, sc, tasks] = await Promise.all([
-      scoped(sb.from('seo_recommendations_v').select('*')).limit(2000),
-      scoped(sb.from('seo_keyword_landscape_v').select('keyword_id, keyword, device, provider, latest_observed_on, latest_top_results, our_serp_position')).limit(4000),
+      readOrRetry(() => scoped(sb.from('seo_recommendations_v').select('*')).limit(2000)),
+      readOrRetry(() => scoped(sb.from('seo_keyword_landscape_v').select('keyword_id, keyword, device, provider, latest_observed_on, latest_top_results, our_serp_position')).limit(4000)),
       scoped(sb.from('search_console_site_daily').select('day_date')).order('day_date', { ascending: false }).limit(1),
       scoped(sb.from('seo_tasks').select('id, title, approval_status, target_url, target_handle, created_at')).order('created_at', { ascending: false }).limit(500),
     ]);
@@ -310,8 +322,18 @@
     }
     S.runDay = S.landscape.reduce((m, r) => (r.latest_observed_on && (!m || r.latest_observed_on > m) ? r.latest_observed_on : m), null);
     S.queue = ST.groupByPage(S.recs);
+  }
+
+  /** Shopify's names and photos, AFTER the queue is on screen. They are two
+   * more round trips on top of a read that already takes seconds, and the
+   * queue reads perfectly well without them -- waiting for them only meant a
+   * reader watched a blank page for longer, and any slowness in them looked
+   * like the page failing to load. */
+  async function loadDecoration(wanted) {
     await loadTitles(S.queue);
-    await loadMedia(S.queue.slice(0, 24));
+    renderQueue();
+    await loadMedia(wanted);
+    renderQueue();
   }
 
   const ID_CHUNK = 150, PAGE = 1000, MAX_PAGES = 20;
@@ -863,9 +885,12 @@
       const chosen = S.queue.find(g => g.key === S.selected);
       const wanted = view.slice(0, S.shown);
       if (chosen && !wanted.includes(chosen)) wanted.push(chosen);
-      await loadMedia(wanted);
+      // The queue goes up at once; the open page's own Shopify settings are
+      // read before its detail, because the detail IS those settings.
       renderQueue();
+      if (chosen) await loadMedia([chosen]);
       await renderDetail();
+      await loadDecoration(wanted);
     } catch (e) {
       if (id !== loadId) return;
       setStatus(`Load failed: ${explain(e)}`, 'neg');

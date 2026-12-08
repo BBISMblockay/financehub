@@ -25,6 +25,9 @@
  *   ready            predicate evaluated in the page to decide "loaded"
  *   rpc              name -> rows (or a function of the args)
  *   broken           table names whose every read errors
+ *   failOnce         table -> message: the FIRST read of that table fails
+ *                    with code 57014 (a statement timeout), later reads are
+ *                    normal. For pages that retry a read that ran out of time
  *   gateTables       ['table'] -- every list read of those tables waits until
  *                    the page calls window.__RELEASE_TABLE__(table), so a
  *                    suite can act on the page while a read is in flight
@@ -397,6 +400,12 @@ window.__QUERIES__ = [];
       then:   function (res, rej) {
         var mc = missingColumn(q.columns);
         if (mc) return Promise.resolve({ data: null, error: { code: '42703', message: 'column ' + table + '.' + mc + ' does not exist' } }).then(res, rej);
+        var once = window.__FIXTURE_FAIL_ONCE__ && window.__FIXTURE_FAIL_ONCE__[table];
+        if (once) {
+          delete window.__FIXTURE_FAIL_ONCE__[table];
+          (window.__TIMED_OUT__ = window.__TIMED_OUT__ || []).push(table);
+          return Promise.resolve({ data: null, error: { code: '57014', message: once } }).then(res, rej);
+        }
         if (broken()) return Promise.resolve({ data: null, error: { message: 'fixture: ' + table + ' is unreadable' } }).then(res, rej);
         var got = rows();
         var out = { data: q.head ? null : got, error: null };
@@ -812,7 +821,7 @@ async function startSuite(options = {}) {
     Object.entries((opts && opts.rpc) || {}).forEach(([k, v]) => { rpcSrc[k] = String(v); });
     // Re-runs on every navigation of this page, reload included, so the
     // company fixtures below survive a reload the way real server state does.
-    await page.addInitScript(({ t, rpc, broken, missingColumns, cachedCompany, serverCompany, ensureGate, gateTables, edge, signedOut }) => {
+    await page.addInitScript(({ t, rpc, broken, failOnce, missingColumns, cachedCompany, serverCompany, ensureGate, gateTables, edge, signedOut }) => {
       if (signedOut) window.__FIXTURE_NO_SESSION__ = signedOut;
       window.__FIXTURE_TABLE_GATES__ = {};
       window.__TABLE_RELEASERS__ = {};
@@ -822,6 +831,7 @@ async function startSuite(options = {}) {
       window.__RELEASE_TABLE__ = (name) => { const r = window.__TABLE_RELEASERS__[name]; if (r) r(); };
       window.__FIXTURE_TABLES__ = t;
       window.__FIXTURE_BROKEN__ = broken;
+      window.__FIXTURE_FAIL_ONCE__ = failOnce;
       window.__FIXTURE_MISSING_COLUMNS__ = missingColumns;
       if (cachedCompany !== '__unset__') window.__FIXTURE_CACHED_COMPANY__ = cachedCompany;
       if (serverCompany) window.__FIXTURE_SERVER_COMPANY__ = serverCompany;
@@ -871,7 +881,7 @@ async function startSuite(options = {}) {
         };
       }
     }, {
-      t: tables, rpc: rpcSrc, broken: (opts && opts.broken) || [],
+      t: tables, rpc: rpcSrc, broken: (opts && opts.broken) || [], failOnce: (opts && opts.failOnce) || {},
       edge: (opts && opts.edge) || null,
       missingColumns: (opts && opts.missingColumns) || {},
       cachedCompany: (opts && 'cachedCompany' in opts) ? opts.cachedCompany : '__unset__',
