@@ -91,14 +91,43 @@ function coerce(value, schema) {
   return null;
 }
 
-function buildAttachment(schema) {
-  const item = schema?.items && typeof schema.items === 'object' ? schema.items : null;
+const MIME_NAMES = ['mimetype', 'contenttype', 'mediatype'];
+
+// A schema may name a shape instead of spelling it out: `{"$ref":
+// "#/$defs/Attachment"}` with the shape under `$defs` (JSON Schema 2019-09+)
+// or `definitions` (draft-07). Live, 2026-12-08: a mailbox server published
+// its attachment exactly this way, SILO read the item as shapeless and told a
+// person no sending tool was switched on. Only a pointer INTO THE SAME schema
+// is followed (`#/...`), a few hops at most, so a schema that points at itself
+// or at a URL is left unresolved rather than chased.
+export function resolveLocalRef(node, root) {
+  let current = node;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const ref = current && typeof current === 'object' && typeof current.$ref === 'string' ? current.$ref : null;
+    if (!ref) return current;
+    if (!ref.startsWith('#/') || !root || typeof root !== 'object') return null;
+    let target = root;
+    for (const raw of ref.slice(2).split('/')) {
+      const key = raw.replace(/~1/g, '/').replace(/~0/g, '~');
+      if (!target || typeof target !== 'object' || !Object.prototype.hasOwnProperty.call(target, key)) return null;
+      target = target[key];
+    }
+    current = target;
+  }
+  return null;
+}
+
+function buildAttachment(schema, root) {
+  const property = resolveLocalRef(schema, root);
+  const rawItem = property?.items && typeof property.items === 'object' ? property.items : null;
+  const item = rawItem ? resolveLocalRef(rawItem, root) : null;
   // A schema may offer several shapes for one attachment (bytes inline, a
   // hosted URL, an uploaded file id). SILO holds the bytes, so it takes the
   // first shape that accepts a filename AND inline content, and leaves the
   // others alone.
   const shapes = item
     ? [item, ...(Array.isArray(item.anyOf) ? item.anyOf : []), ...(Array.isArray(item.oneOf) ? item.oneOf : [])]
+        .map(entry => resolveLocalRef(entry, root))
     : [];
   for (const shape of shapes) {
     const properties = shape?.properties;
@@ -108,7 +137,16 @@ function buildAttachment(schema) {
     if (!nameKey || !contentKey) continue;
     // The bytes are NEVER stored in a proposal: both are placeholders the
     // runner fills from the single-use link it mints at send time.
-    return { ok: true, value: [{ [nameKey]: PDF_FILENAME, [contentKey]: PDF_BASE64 }] };
+    // Where the shape has a place to say what the file IS, say it: a server
+    // that is not told falls back to "unknown binary", and the recipient gets
+    // a file their mail client will not preview. A constrained field (an enum
+    // that does not list a PDF) is left alone rather than given a value the
+    // server would refuse.
+    const mimeKey = Object.keys(properties).find(k => MIME_NAMES.includes(normalizeKey(k)) && k !== nameKey && k !== contentKey);
+    const mimeSchema = mimeKey ? properties[mimeKey] : null;
+    const mimeOk = mimeSchema && mimeSchema.type === 'string'
+      && (!Array.isArray(mimeSchema.enum) || mimeSchema.enum.includes('application/pdf')) && mimeSchema.const === undefined;
+    return { ok: true, value: [{ [nameKey]: PDF_FILENAME, [contentKey]: PDF_BASE64, ...(mimeOk ? { [mimeKey]: 'application/pdf' } : {}) }] };
   }
   return { ok: false, reason: 'the sending tool does not publish an attachment shape SILO can put the purchase order into' };
 }
@@ -174,7 +212,7 @@ export function buildToolArguments({ schema, draft, purpose, shape = WRITE_SHAPE
     if (slot === 'attachments') {
       // Only where this capability's write actually carries a document.
       if (!wantsAttachment) continue;
-      const built = buildAttachment(propertySchema);
+      const built = buildAttachment(propertySchema, schema);
       if (!built.ok) return built;
       args[key] = built.value;
       filled.add(slot);

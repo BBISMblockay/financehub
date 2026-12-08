@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildToolArguments, capabilityFor, isFreeText, missingInputs, toolTakesSender,
+  resolveLocalRef,
 } from './action-registry.mjs';
 import { checkRecipients, hasPlaceholder, PDF_BASE64, PDF_FILENAME } from './connections-lib.mjs';
 
@@ -240,4 +241,92 @@ test('every registered input says where it is kept, or it cannot be saved', () =
       assert.equal(typeof input.question, 'function');
     }
   }
+});
+
+// ---- a shape named by reference (live, 2026-12-08) -----------------------
+// A mailbox server published its attachment as `items: {$ref: "#/$defs/..."}`.
+// Read as shapeless, the whole tool was refused and a person was told no
+// sending tool was switched on. The schema below is that server's shape with
+// the descriptions removed; nothing in the builder names the server.
+const REF_SCHEMA = {
+  type: 'object',
+  $defs: {
+    Attachment: {
+      type: 'object',
+      required: ['content'],
+      properties: {
+        id: { type: 'string', readOnly: true },
+        inline: { type: 'boolean' },
+        content: { type: 'string', format: 'byte' },
+        filename: { type: 'string' },
+        mimeType: { type: 'string' },
+      },
+    },
+  },
+  properties: {
+    to: { type: 'array', items: { type: 'string' } },
+    cc: { type: 'array', items: { type: 'string' } },
+    bcc: { type: 'array', items: { type: 'string' } },
+    subject: { type: 'string' },
+    body: { type: 'string' },
+    htmlBody: { type: 'string' },
+    attachments: { type: 'array', items: { $ref: '#/$defs/Attachment' } },
+    includeSignature: { type: 'boolean' },
+  },
+};
+
+test('an attachment shape named by $ref is followed, and the file says it is a PDF', () => {
+  const out = build(REF_SCHEMA);
+  assert.equal(out.ok, true, out.reason);
+  assert.deepEqual(out.arguments.attachments, [{ filename: PDF_FILENAME, content: PDF_BASE64, mimeType: 'application/pdf' }]);
+  assert.deepEqual(out.arguments.to, ['orders@factory.example']);
+  assert.equal(out.arguments.bcc, undefined);
+  assert.equal(out.arguments.htmlBody, undefined);
+  assert.equal(out.arguments.includeSignature, undefined);
+});
+
+test('draft-07 definitions, a $ref on the property itself, and a $ref inside anyOf all resolve', () => {
+  const draft07 = { ...REF_SCHEMA, $defs: undefined, definitions: REF_SCHEMA.$defs,
+    properties: { ...REF_SCHEMA.properties, attachments: { type: 'array', items: { $ref: '#/definitions/Attachment' } } } };
+  assert.equal(build(draft07).ok, true);
+  const onProperty = { ...REF_SCHEMA, $defs: { ...REF_SCHEMA.$defs, Files: { type: 'array', items: { $ref: '#/$defs/Attachment' } } },
+    properties: { ...REF_SCHEMA.properties, attachments: { $ref: '#/$defs/Files' } } };
+  assert.equal(build(onProperty).ok, true);
+  const inAnyOf = { ...REF_SCHEMA,
+    properties: { ...REF_SCHEMA.properties, attachments: { type: 'array', items: { anyOf: [{ type: 'object', properties: { fileId: { type: 'string' } } }, { $ref: '#/$defs/Attachment' }] } } } };
+  assert.equal(build(inAnyOf).ok, true);
+});
+
+test('a referenced item that itself offers several shapes has them all considered', () => {
+  const schema = { ...REF_SCHEMA,
+    $defs: { ...REF_SCHEMA.$defs, Either: { anyOf: [{ type: 'object', properties: { fileId: { type: 'string' } } }, { $ref: '#/$defs/Attachment' }] } },
+    properties: { ...REF_SCHEMA.properties, attachments: { type: 'array', items: { $ref: '#/$defs/Either' } } } };
+  assert.equal(build(schema).ok, true);
+});
+
+test('a reference SILO cannot follow is a refusal, never a guess or a hang', () => {
+  const pointing = (ref, defs = REF_SCHEMA.$defs) => ({ ...REF_SCHEMA, $defs: defs,
+    properties: { ...REF_SCHEMA.properties, attachments: { type: 'array', items: { $ref: ref } } } });
+  for (const schema of [
+    pointing('#/$defs/Missing'),
+    pointing('https://example.test/schema.json#/Attachment'),
+    pointing('#/$defs/Loop', { Loop: { $ref: '#/$defs/Loop' } }),
+    pointing('#/$defs/__proto__'),
+  ]) {
+    const out = build(schema);
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /attachment/);
+  }
+  assert.equal(resolveLocalRef({ $ref: '#/toString' }, {}), null, 'an inherited member is not a definition');
+  assert.equal(resolveLocalRef({ $ref: '#/$defs/Loop' }, { $defs: { Loop: { $ref: '#/$defs/Loop' } } }), null, 'a loop ends unresolved');
+  assert.equal(resolveLocalRef({ $ref: '#/a~1b/c~0d' }, { 'a/b': { 'c~d': { type: 'string' } } }).type, 'string');
+});
+
+test('a file type is only written where the shape takes a free one', () => {
+  const withMime = (mime) => ({ ...REF_SCHEMA, $defs: { Attachment: { ...REF_SCHEMA.$defs.Attachment,
+    properties: { ...REF_SCHEMA.$defs.Attachment.properties, mimeType: mime } } } });
+  assert.equal(build(withMime({ type: 'string', enum: ['image/png'] })).arguments.attachments[0].mimeType, undefined);
+  assert.equal(build(withMime({ type: 'string', enum: ['image/png', 'application/pdf'] })).arguments.attachments[0].mimeType, 'application/pdf');
+  // The older schema in this file publishes no type field: nothing is added.
+  assert.deepEqual(Object.keys(build(MAIL_SCHEMA).arguments.attachments[0]).sort(), ['content', 'filename']);
 });
