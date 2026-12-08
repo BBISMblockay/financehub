@@ -35,7 +35,7 @@ select
       select 1 from pg_constraint c
        where c.conrelid = to_regclass('public.silo_routines')
          and c.contype = 'c'
-         and pg_get_constraintdef(c) ilike '%level%raise%')
+         and pg_get_constraintdef(c.oid) ilike '%level%raise%')
       then 'CRITICAL: silo_routines.level is no longer pinned to raise -- a routine could act unattended'
     when not exists (
       select 1 from pg_index i join pg_class ic on ic.oid = i.indexrelid
@@ -59,7 +59,7 @@ select
       select 1 from pg_constraint c
        where c.conrelid = to_regclass('public.silo_routine_runs')
          and c.contype = 'c'
-         and pg_get_constraintdef(c) ilike '%action_id%')
+         and pg_get_constraintdef(c.oid) ilike '%action_id%')
       then 'BROKEN: a silo_routine_runs row can claim it raised a card with no card'
     else 'ok'
   end as silo_routines_record_check;
@@ -111,14 +111,27 @@ select
 -- is safe only because the registry predates this migration (20261205020000),
 -- and it is how product_cost_cache.sql checks its own job. Nothing here reads
 -- a table 20261208230000 creates.
+-- The registry holds the job's KEY, PURPOSE, SCHEDULE and overdue window; the
+-- COMMAND lives only in cron.job, which is why the base file joins the two by
+-- jobname. A registry row whose cron entry is gone is a routine that is
+-- "scheduled" and never runs, so both halves are checked.
 select
   case
     when not exists (select 1 from public.silo_cron_jobs where job_key = 'silo_routines_due')
       then 'MISSING: the silo_routines_due cron job is not defined -- no routine will ever fire'
     when not exists (
-      select 1 from public.silo_cron_jobs
-       where job_key = 'silo_routines_due'
-         and command = 'select public.silo_routines_tick();')
+      select 1 from public.silo_cron_jobs j join cron.job c on c.jobname = j.job_key
+       where j.job_key = 'silo_routines_due')
+      then 'BROKEN: silo_routines_due is in the registry with no cron entry -- nothing fires'
+    when not exists (
+      select 1 from public.silo_cron_jobs j join cron.job c on c.jobname = j.job_key
+       where j.job_key = 'silo_routines_due'
+         and c.command = 'select public.silo_routines_tick();')
       then 'DRIFT: silo_routines_due no longer calls silo_routines_tick()'
+    when not exists (
+      select 1 from public.silo_cron_jobs j join cron.job c on c.jobname = j.job_key
+       where j.job_key = 'silo_routines_due' and j.is_active and c.active
+         and c.schedule = j.schedule)
+      then 'BROKEN: silo_routines_due is inactive, or its cron schedule and the registry disagree'
     else 'ok'
   end as silo_routines_clock_check;
