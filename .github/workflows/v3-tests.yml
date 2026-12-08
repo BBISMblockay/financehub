@@ -72,9 +72,16 @@ jobs:
           set -u
           for m in smallsymbol noring nodirect bothkeys nogutter overprint novertical \
                    noshading rampbackwards datehorizontal novalues ignorefalse \
-                   alwaysvalues softfallback; do
-            if ! CHART_THEME_MUTATION="$m" node v3/tests/unit/chart-theme.test.js >/dev/null 2>&1; then
-              echo "::error::mutation $m did not break the suite -- the guard it removes is untested"
+                   alwaysvalues rawclickindex noorder otherisarow offkeepslabels \
+                   dateguessed shadedline clippedvalues ringeverything softfallback; do
+            out="$(CHART_THEME_MUTATION="$m" node v3/tests/unit/chart-theme.test.js 2>&1)" && rc=0 || rc=$?
+            # The suite exits 0 under a mutation only when it FAILED, and it
+            # throws 'no longer applies' when the line a mutation names has
+            # been rewritten -- so a stale mutation says so instead of
+            # quietly measuring nothing.
+            if [ "$rc" != "0" ] || ! printf '%s' "$out" | grep -q 'as it must'; then
+              echo "::error::mutation $m did not break the suite the way it must (exit $rc)"
+              printf '%s\n' "$out"
               exit 1
             fi
             echo "$m broke the suite, as it must"

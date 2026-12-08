@@ -35,7 +35,7 @@ const MUTATIONS = {
   // The markers go back under the 8px hit-target floor.
   smallsymbol: [THEME, 'symbol: 8,', 'symbol: 7,'],
   // The ring that separates touching fills is dropped.
-  noring: [ADAPTER, "borderWidth: (multi || (!asLine && cfg.stacked)) ? MARKS.ring : 0,", 'borderWidth: 0,'],
+  noring: [ADAPTER, 'borderWidth: ringed ? MARKS.ring : 0,', 'borderWidth: 0,'],
   // End labels never appear, so a multi-line chart is colour plus a legend.
   nodirect: [ADAPTER, 'const directLabels = multi && allLines', 'const directLabels = false && multi && allLines'],
   // End labels appear AND the legend stays -- the chart says everything twice.
@@ -60,6 +60,23 @@ const MUTATIONS = {
   ignorefalse: [ADAPTER, 'if (cfg.show_values === false) return false;', ''],
   // Values are printed on a long series, where they smear.
   alwaysvalues: [ADAPTER, 'return !multi && n > 0 && n <= MARKS.valueLabelMax;', 'return !multi;'],
+  // A click maps straight through the drawn index, which a horizontal chart
+  // has reversed -- so clicking the smallest bar filters by the largest.
+  rawclickindex: [ADAPTER, 'const i = order ? order[params.dataIndex] : params.dataIndex;', 'const i = params.dataIndex;'],
+  // The drawn order is not carried, so nothing CAN map a click back.
+  noorder: [ADAPTER, 'siloPointOrder: horizontal', 'siloPointOrderUnused: horizontal'],
+  // A donut's Other slice is offered as if it were one row of the result.
+  otherisarow: [ADAPTER, "siloPointOrder: data.map((d, i) => (d.siloSourceIndex === -1 ? -1 : i)),", 'siloPointOrder: data.map((d, i) => i),'],
+  // legend:'off' leaves the end labels printed, so Hide draws MORE furniture.
+  offkeepslabels: [ADAPTER, 'const directLabels = multi && allLines && !cfg.legend', "const directLabels = multi && allLines && cfg.legend !== 'on'"],
+  // A date category is judged by one label rather than the column's profile.
+  dateguessed: [ADAPTER, "const dateCategory = !!shaped.xIsDate\n      || labels.some((l) => DATE_RE.test(l))\n      || labels.every((l) => /^\\d{4}-\\d{2}$/.test(l) || l === '\u2014');", "const dateCategory = DATE_RE.test(String(labels[0] || ''));"],
+  // A single line gets the ranking's ramp and is stroked in its palest step.
+  shadedline: [ADAPTER, 'const rankedShading = horizontal && !cfg.stacked && !singleLine', 'const rankedShading = horizontal && !cfg.stacked'],
+  // A horizontal bar's value label is drawn into a 14px margin and clipped.
+  clippedvalues: [ADAPTER, '(horizontal && showValuesOnMarks(cfg, shaped, multi)) ? VALUE_LABEL_GUTTER', 'false ? VALUE_LABEL_GUTTER'],
+  // Every grouped bar gets a ring, including bars thinner than the ring.
+  ringeverything: [ADAPTER, '(multi && shaped.points.length <= RING_MAX_CATEGORIES)', 'multi'],
   // The adapter falls back to its own colours instead of refusing to load.
   softfallback: [ADAPTER, "throw new Error('chart-adapter: v2/beacon-chart-theme.js must load first');",
     "global.BeaconChartTheme = { MARKS: {}, SANS: '', MONO: '', isDark: () => false, theme: () => ({ palette: ['#3d63dd'] }) };"],
@@ -236,6 +253,57 @@ test('a long ranking falls back to vertical, where it still fits a tile', () => 
   eq(o.xAxis.type, 'category');
 });
 
+// ── A click goes back to the row it was drawn from ────────────────────
+console.log('\n── click maps back ──');
+
+test('clicking the smallest bar of a ranking filters by the smallest', () => {
+  const shaped = C.shape(ranked, { x_field: 'channel', y_field: 'net' }, { net: 'currency' });
+  const o = C.optionFor('bar', shaped, { x_field: 'channel', y_field: 'net' });
+  // Drawn bottom-to-top, so drawn index 0 is Faire -- the LAST of
+  // shaped.points. Straight through the index it used to read Retail.
+  eq(o.yAxis.data[0], 'Faire');
+  eq(C.pointForClick(shaped, o, { dataIndex: 0, name: 'Faire' }), 'Faire');
+  eq(C.pointForClick(shaped, o, { dataIndex: 4, name: 'Retail' }), 'Retail');
+});
+test('a vertical chart still maps straight through', () => {
+  const rows = days(6).map((r) => ({ day_date: r.day_date, retail: r.retail }));
+  const cfg = { x_field: 'day_date', y_field: 'retail', sort: 'x_asc', limit: 0 };
+  const shaped = C.shape(rows, cfg, {});
+  const o = C.optionFor('bar', shaped, cfg);
+  eq(C.pointForClick(shaped, o, { dataIndex: 0 }), shaped.points[0].label);
+});
+test('a donut\'s Other slice is not offered as a row', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ channel: 'C' + i, net: 1200 - i * 80 }));
+  const cfg = { x_field: 'channel', y_field: 'net', limit: 8 };
+  const shaped = C.shape(rows, cfg, {});
+  const o = C.optionFor('donut', shaped, cfg);
+  const otherAt = o.series[0].data.findIndex((d) => /^Other/.test(d.name));
+  truthy(otherAt >= 0, 'no Other slice');
+  eq(o.siloPointOrder[otherAt], -1, 'the Other slice is not marked as "no row"');
+  eq(C.pointForClick(shaped, o, { dataIndex: otherAt, name: 'Other (4)' }), null);
+  eq(C.pointForClick(shaped, o, { dataIndex: 0, name: 'C0' }), 'C0');
+});
+
+// ── The inspector's three states ──────────────────────────────────────
+console.log('\n── the inspector agrees with the chart ──');
+
+test('legend:off means neither a legend nor end labels', () => {
+  const o = lineOpt({ legend: 'off' });
+  truthy(!o.legend, 'legend:off drew a legend');
+  truthy(o.series.every((sr) => !sr.endLabel || sr.endLabel.show === false), 'Hide still printed end labels');
+  truthy(o.grid.right < 100, 'Hide still reserved the end-label gutter');
+});
+test('legend:on asks for a legend instead of the end labels', () => {
+  const o = lineOpt({ legend: 'on' });
+  truthy(!!o.legend, 'legend:on drew no legend');
+  truthy(o.series.every((sr) => !sr.endLabel || sr.endLabel.show === false), 'legend:on also printed end labels');
+});
+test('the Show-values box can report what the chart is really doing', () => {
+  const shaped = C.shape(ranked, { x_field: 'channel', y_field: 'net' }, {});
+  truthy(C.valuesOnMarks({}, shaped) === true, 'a five-bar chart reported no values');
+  truthy(C.valuesOnMarks({ show_values: false }, shaped) === false, 'show_values:false reported values');
+});
+
 // ── Values on the marks ───────────────────────────────────────────────
 console.log('\n── values on the marks ──');
 
@@ -256,6 +324,34 @@ test('several series do not, even when short -- they would overprint', () => {
 });
 test('show_values:false wins under the threshold', () => {
   truthy(rankOpt({ show_values: false }).series[0].label.show !== true, 'show_values:false was ignored');
+});
+test('a horizontal bar keeps room for the value it prints', () => {
+  // The label sits OUTSIDE the bar, and containLabel reserves space for axis
+  // labels only -- so without this the top-ranked figure is the clipped one.
+  truthy(rankOpt().grid.right >= 40, `gutter is ${rankOpt().grid.right}`);
+});
+test('a single series drawn AS a line is never shaded as a ranking', () => {
+  // A bar visual whose one measure is named in line_measures draws a line.
+  // The ramp's palest step is a near-invisible line, and the area fill under
+  // it is built from slot 0, so the two would not even agree.
+  const cfg = { x_field: 'channel', y_field: 'net', line_measures: ['net'] };
+  const o = C.optionFor('bar', C.shape(ranked, cfg, {}), cfg);
+  eq(o.series[0].type, 'line');
+  truthy(!o.series[0].colorBy, 'a line was coloured by data');
+  eq(o.color, C.theme().palette);
+});
+test('a grouped bar over many categories drops the ring, which would eat it', () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({ sku: 'S' + i, a: 100 + i, b: 60 + i }));
+  const cfg = { x_field: 'sku', measures: ['a', 'b'], y_field: 'a', limit: 0 };
+  const o = C.optionFor('bar', C.shape(rows, cfg, {}), cfg);
+  truthy(o.series.every((sr) => sr.itemStyle.borderWidth === 0), '20 categories of grouped bars kept a 2px ring');
+});
+test('a YYYY-MM category is time too, and stays vertical', () => {
+  const rows = [{ m: '2026-01', n: 40 }, { m: '2026-02', n: 90 }, { m: '2026-03', n: 20 }];
+  const cfg = { x_field: 'm', y_field: 'n', limit: 0 };
+  const o = C.optionFor('bar', C.shape(rows, cfg, {}), cfg);
+  eq(o.xAxis.type, 'category');
+  truthy(!o.series[0].colorBy, 'a month series was shaded as a ranking');
 });
 test('show_values:true still wins above it, up to 24 points', () => {
   const many = Array.from({ length: 20 }, (_, i) => ({ sku: 'S' + i, net: 1000 - i * 20 }));

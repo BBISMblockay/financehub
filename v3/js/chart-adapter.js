@@ -104,6 +104,18 @@
   // rest is the 6px the label stands off its own line end.
   const END_LABEL_GUTTER = 108;
 
+  // A 2px ring is a separator on a 20px bar and most of the fill on a 5px
+  // one. Past this many categories a grouped bar is thinner than the ring,
+  // so the bars would read as surface-coloured outlines; the category gap is
+  // separation enough at that width. Stacked segments keep the ring at any
+  // count, because their fills genuinely touch along their whole edge.
+  const RING_MAX_CATEGORIES = 12;
+
+  // Room for a horizontal bar's value label, drawn outside the bar. A
+  // compacted figure ('$412k') at 10px mono runs to about 44px, plus the
+  // label's own offset.
+  const VALUE_LABEL_GUTTER = 56;
+
   // Dimension names that describe a whole being split up, rather than a
   // list being ranked. Used only by recommend(); the user can pick donut
   // for anything.
@@ -498,6 +510,11 @@
 
     return {
       xField, yField, fields, points, series, truncated, totalRows,
+      // Whether the CATEGORY is time, taken from the column's own profile
+      // rather than guessed from a label. A bar chart over time stays
+      // vertical and is never shaded as a ranking: time reads left to
+      // right, and bottom-to-top is not a reading order anyone has.
+      xIsDate: (prof.find((c) => c.name === xField) || {}).type === 'date',
       droppedCount: dropped.length, remainder,
       aggregate: agg,
       // Set only when a ratio measure had to be averaged rather than pooled.
@@ -557,6 +574,15 @@
   }
 
   /**
+   * The same question, for an inspector that has to show what the chart is
+   * doing rather than what was configured. Takes a shaped result or nothing.
+   */
+  function valuesOnMarks(cfg, shaped) {
+    if (!shaped || !shaped.points) return !!(cfg || {}).show_values;
+    return showValuesOnMarks(cfg || {}, shaped, (shaped.series || []).length > 1);
+  }
+
+  /**
    * Can up to MARKS.directLabelMax line series be named at their ends
    * instead of in a legend?
    *
@@ -611,7 +637,16 @@
     // left-to-right and a date label is short by construction. Beyond ~20
     // bars horizontal stops fitting a tile, so a long ranking falls back to
     // vertical and keeps the old long-label trigger.
-    const dateCategory = DATE_RE.test(String(labels[0] || ''));
+    // Is the category TIME? Not a regex on the first label: that misses
+    // 'YYYY-MM' from to_char, 'Nov 2026', an ISO week, and any series whose
+    // first point is null (which renders as an em dash) -- and a date series
+    // drawn as a ranking reads bottom-to-top, which time does not.
+    //
+    // The column's own profile is the answer where there is one. The label
+    // test stays as a second chance for a date that arrived as text.
+    const dateCategory = !!shaped.xIsDate
+      || labels.some((l) => DATE_RE.test(l))
+      || labels.every((l) => /^\d{4}-\d{2}$/.test(l) || l === '—');
     const longLabels = labels.some((l) => l.length > 14);
     const rankable = kind === 'bar' && !multi && !dateCategory;
     const horizontal = rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels);
@@ -623,7 +658,12 @@
     // The value sorts are 'desc' and 'asc' (shape()'s default is 'desc');
     // 'x_asc', 'x_desc' and 'none' order by the label or by the query, which
     // is not a ranking.
-    const rankedShading = horizontal && !cfg.stacked
+    // ...and never when the one series is drawn as a LINE: a line stroked in
+    // the ramp's palest step is a near-invisible line, and its area fill is
+    // built from slot 0, so the two would not even agree.
+    const singleLine = kind === 'line'
+      || (Array.isArray(cfg.line_measures) && shaped.series.every((sr) => cfg.line_measures.includes(sr.field)));
+    const rankedShading = horizontal && !cfg.stacked && !singleLine
       && (cfg.sort === undefined || cfg.sort === 'desc' || cfg.sort === 'asc');
 
     // Direct end labels replace the legend for a small number of LINE
@@ -632,7 +672,13 @@
     // the labels would stack on one another.
     const allLines = kind === 'line'
       || shaped.series.every((sr) => Array.isArray(cfg.line_measures) && cfg.line_measures.includes(sr.field));
-    const directLabels = multi && allLines && cfg.legend !== 'on'
+    //
+    // The `legend` setting has three states, and all three are now reachable
+    // from the inspector: unset is this default, 'on' asks for a legend
+    // above the chart instead, and 'off' means NEITHER -- it used to mean
+    // "no legend", and leaving end labels printed under it would have made
+    // Hide draw more chart furniture than Show.
+    const directLabels = multi && allLines && !cfg.legend
       && shaped.series.length <= MARKS.directLabelMax
       && !shaped.hasSecondAxis
       && endLabelsFit(shaped);
@@ -702,6 +748,13 @@
       const asLine = kind === 'line' || named || (multi && sr.axis === 1);
       const data = horizontal ? sr.data.slice().reverse() : sr.data;
       const colour = t.palette[i % t.palette.length];
+      // Marks only overlap when several series share a category, or when
+      // bars are stacked -- and a ring is only worth having where the mark
+      // is wider than the ring. A line's symbols are 8px whatever the
+      // category count, so they always qualify.
+      const ringed = asLine
+        ? multi
+        : ((cfg.stacked && sameSemantic) || (multi && shaped.points.length <= RING_MAX_CATEGORIES));
       return {
         name: sr.field,
         type: asLine ? 'line' : 'bar',
@@ -755,8 +808,8 @@
         // otherwise blend into one dot.
         itemStyle: {
           borderRadius: !asLine ? (horizontal ? [0, MARKS.radius, MARKS.radius, 0] : [MARKS.radius, MARKS.radius, 0, 0]) : 0,
-          borderColor: (multi || (!asLine && cfg.stacked)) ? t.surface : undefined,
-          borderWidth: (multi || (!asLine && cfg.stacked)) ? MARKS.ring : 0,
+          borderColor: ringed ? t.surface : undefined,
+          borderWidth: ringed ? MARKS.ring : 0,
         },
         smooth: asLine ? 0.2 : false,
         symbol: 'circle',
@@ -837,8 +890,13 @@
         // End labels are drawn OUTSIDE the plot, so the right-hand margin
         // has to make room for the longest of them or ECharts clips it.
         // containLabel reserves space for axis labels, not for these.
+        // A horizontal bar prints its value to the RIGHT of the bar, outside
+        // the plot, and containLabel reserves space for axis labels only --
+        // so the longest bar's figure, the one the reader wants, is the one
+        // that gets clipped on a narrow tile.
         right: directLabels ? END_LABEL_GUTTER
-          : (shaped.hasSecondAxis ? 12 : 14),
+          : (horizontal && showValuesOnMarks(cfg, shaped, multi)) ? VALUE_LABEL_GUTTER
+            : (shaped.hasSecondAxis ? 12 : 14),
         top: (multi && !directLabels && cfg.legend !== 'off') ? 34 : 16,
         bottom: cfg.axis_label && !horizontal ? 4 : 4,
         containLabel: true,
@@ -846,6 +904,18 @@
       xAxis: horizontal ? valueAxes : catAxis,
       yAxis: horizontal ? catAxis : valueAxes,
       series,
+      // The DRAWN order, as source indexes into shaped.points.
+      //
+      // A horizontal chart reverses both its categories and its data,
+      // because ECharts puts index 0 at the BOTTOM of a category axis. An
+      // ECharts click hands back the drawn index, so anything that maps a
+      // click to the row behind it -- click-to-filter, drill-through -- has
+      // to undo that. Carried on the option rather than recomputed by the
+      // caller, so the orientation rule stays in one place; read it through
+      // pointForClick(). ECharts ignores option keys it does not know.
+      siloPointOrder: horizontal
+        ? shaped.points.map((_, i) => shaped.points.length - 1 - i)
+        : shaped.points.map((_, i) => i),
       // A ranking is coloured by MAGNITUDE: one hue, palest at the bottom of
       // the ranking and fullest at the top, rather than N categorical
       // identities for what is really one measure. Done through `colorBy:
@@ -879,6 +949,9 @@
       // computes them over the slices it was given, not the real total.
       name: `Other (${shaped.droppedCount})`,
       value: shaped.remainder[shaped.yField],
+      // Not a row of the result: it stands for the whole dropped tail, so
+      // pointForClick refuses it rather than filtering by one of them.
+      siloSourceIndex: -1,
       // A remainder is not an identity, so it is the theme's neutral and
       // never a palette slot.
       itemStyle: { color: t.other },
@@ -917,6 +990,9 @@
         textStyle: { color: t.ink2, fontSize: 11, fontFamily: SANS },
         itemWidth: 8, itemHeight: 8, itemGap: 10,
       },
+      // The drawn order for a donut is the points' own order, with -1 in the
+      // Other slot. See the note on pointForClick.
+      siloPointOrder: data.map((d, i) => (d.siloSourceIndex === -1 ? -1 : i)),
       series: [{
         type: 'pie',
         radius: ['62%', '84%'],
@@ -2044,10 +2120,34 @@
     return `<div class="dw-answer">${global.DOMPurify.sanitize(global.marked.parse(text), ANSWER_PURIFY)}</div>`;
   }
 
+  /**
+   * The point a click landed on, as the row the chart was drawn from.
+   *
+   * ECharts reports the DRAWN index. A horizontal chart draws its categories
+   * reversed, so on a ranked bar the drawn index 0 is the LAST of
+   * shaped.points -- clicking the smallest bar used to cross-filter the
+   * dashboard by the largest one. `siloPointOrder` on the option is the map
+   * back; without it this falls through to the drawn index, which is right
+   * for every vertical chart.
+   *
+   * Returns null where the click was on something that is not a row of the
+   * result -- a donut's "Other" slice stands for the whole dropped tail, and
+   * filtering by one of them would be a lie.
+   */
+  function pointForClick(shaped, option, params) {
+    if (!shaped || !params) return null;
+    const order = option && Array.isArray(option.siloPointOrder) ? option.siloPointOrder : null;
+    const i = order ? order[params.dataIndex] : params.dataIndex;
+    if (i === -1 || i === undefined) return null;
+    const point = shaped.points[i];
+    if (!point) return null;
+    return point.label;
+  }
+
   global.SiloChart = {
     VISUAL_TYPES: ['table', 'kpi', 'bar', 'line', 'donut', 'matrix', 'combo', 'heatmap', 'waterfall'],
     profileColumns, dimensionsOf, measuresOf,
-    recommend, shape, optionFor, validateVisual,
+    recommend, shape, optionFor, validateVisual, pointForClick, valuesOnMarks,
     grid2dOf, heatmapOption, waterfallOption,
     tableHtml, tableRows, tableCsv, matrixHtml, imagePlaceholderHtml, kpiHtml, kpiField, answerHtml, columnLabel,
     AGGREGATES, defaultAggregate, semanticOf, visibleColumns, ruleTone,

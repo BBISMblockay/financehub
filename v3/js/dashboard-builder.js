@@ -620,6 +620,11 @@
         `<option value="${esc(c.name)}"${c.name === selected ? ' selected' : ''}>${esc(window.SiloChart.columnLabel(c.name, semantics))}</option>`).join('');
 
       const shaped = rows ? window.SiloChart.shape(rows, cfg, semantics) : null;
+      // The box has to show what the chart is actually doing. Values on the
+      // marks are a DEFAULT for a short single series, so reading `checked`
+      // straight off cfg.show_values left the box unticked over a chart that
+      // was printing them.
+      const showValuesNow = window.SiloChart.valuesOnMarks(cfg, shaped);
       const activeX = shaped ? shaped.xField : cfg.x_field;
       const activeY = shaped ? shaped.yField : cfg.y_field;
       const activeMeasures = (Array.isArray(cfg.measures) && cfg.measures.length
@@ -801,8 +806,8 @@
           <div class="v3-visual-opts">${visualOpts}</div>
         </div>
         ${(isChart || isWaterfall) && w.visual_type !== 'donut' ? `
-        <label class="rb-col${cfg.show_values ? ' is-on' : ''}">
-          <input type="checkbox" id="inspShowValues" ${cfg.show_values ? 'checked' : ''} />
+        <label class="rb-col${showValuesNow ? ' is-on' : ''}">
+          <input type="checkbox" id="inspShowValues" ${showValuesNow ? 'checked' : ''} />
           Show the value on each point
         </label>` : ''}
         ${w.visual_type === 'bar' ? `
@@ -829,8 +834,9 @@
         <div class="bcn-field-group">
           <label class="bcn-label" for="inspLegend">Legend</label>
           <select class="bcn-field" id="inspLegend">
-            <option value=""${!cfg.legend ? ' selected' : ''}>Show (default for multiple measures)</option>
-            <option value="off"${cfg.legend === 'off' ? ' selected' : ''}>Hide</option>
+            <option value=""${!cfg.legend ? ' selected' : ''}>Default — names at the line ends</option>
+            <option value="on"${cfg.legend === 'on' ? ' selected' : ''}>A legend above the chart</option>
+            <option value="off"${cfg.legend === 'off' ? ' selected' : ''}>Neither</option>
           </select>
         </div>` : ''}`;
 
@@ -1384,7 +1390,11 @@
         else if (t.id === 'inspDrillTo') { patchConfig({ drill_to: t.value || undefined }); renderInspector(); }
         else if (t.id === 'inspDrillKey') patchConfig({ drill_key: t.value || undefined });
         else if (t.id === 'inspTotals') patchConfig({ totals: t.value || undefined });
-        else if (t.id === 'inspShowValues') patchConfig({ show_values: t.checked || undefined });
+        // `false`, not `undefined`, when it is unticked: the chart theme
+        // prints values on the marks of a short series BY DEFAULT, so
+        // `undefined` would fall back to that default and leave the labels
+        // on with the box unticked. The adapter distinguishes the two.
+        else if (t.id === 'inspShowValues') patchConfig({ show_values: t.checked ? true : false });
         else if (t.id === 'inspStacked') patchConfig({ stacked: t.checked || undefined });
         else if (t.id === 'inspAbbrev') patchConfig({ abbreviate: t.checked || undefined });
         else if (t.id === 'inspCompare') {

@@ -698,8 +698,14 @@ jobs:
         run: |
           set -u
           for m in flatlightness greyslot offband nearpair badhex slotcount flatramp rampturns invisiblerank huemid; do
-            if CHART_PALETTE_MUTATION="$m" node scripts/check-chart-palette.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the check -- the guard it removes is untested"
+            out="$(CHART_PALETTE_MUTATION="$m" node scripts/check-chart-palette.mjs 2>&1)" && rc=0 || rc=$?
+            # A non-zero exit is NOT enough. Exit 2 is "unknown mutation" and
+            # a throw out of loadTheme() is a crash: rename a key here, or
+            # move the theme file, and every mutation would "pass" while
+            # measuring nothing. Only exit 1 with a reported FAILURE counts.
+            if [ "$rc" != "1" ] || ! printf '%s' "$out" | grep -q 'chart palette: FAILED'; then
+              echo "::error::mutation $m did not fail the check the way it must (exit $rc)"
+              printf '%s\n' "$out"
               exit 1
             fi
             echo "$m failed the check, as it must"
