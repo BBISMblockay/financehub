@@ -153,8 +153,16 @@ export function checksMarkup(checks,period=''){
 
 export function mountJourneyMap(root,{report,analysis=null,journeyError=null,openOrders=null}){
   const map=journeyMap(report,analysis);
+  const range=reportRange(report);
+  const period=range?`${range.start} to ${range.end}`:'';
+  const checks=nextChecks(map,{exclusions:analysis?.exclusions||[],journeys:analysis?.journeys||null});
   if(!map||!map.eligible){
-    root.innerHTML=`<section class="bcn-card"><div class="bcn-card-body"><p class="attr-context">${esc(journeyError||'No complete customer journeys in this period, so there is nothing to map yet. The orders themselves are on the Orders tab.')}</p></div></section>`;
+    // NO eligible journey is the case the tracking-gap card exists for, not the one to hide it
+    // in: a period whose journeys are all pending or missing is exactly when a person needs the
+    // count, the reason by name and one step. The pictures are omitted because there is nothing
+    // to draw, and the generic line is kept only where there is no analysis to count at all.
+    const gap=checksMarkup(checks,period);
+    root.innerHTML=gap||`<section class="bcn-card"><div class="bcn-card-body"><p class="attr-context">${esc(journeyError||'No complete customer journeys in this period, so there is nothing to map yet. The orders themselves are on the Orders tab.')}</p></div></section>`;
     return null;
   }
   const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);
@@ -181,9 +189,6 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
   // "What to check next": the tab's answer, above the pictures that support it. Deterministic --
   // see silo-attribution-next-checks.js for the rules and the minimums. A period with too little
   // visit history shows the gap and one step instead of advice, never both.
-  const checks=nextChecks(map,{exclusions:analysis?.exclusions||[],journeys:analysis?.journeys||null});
-  const range=reportRange(report);
-  const period=range?`${range.start} to ${range.end}`:'';
   const checksCard=()=>checksMarkup(checks,period);
 
   // The drawing width is the card's own inner width, in CSS pixels, so the picture is the

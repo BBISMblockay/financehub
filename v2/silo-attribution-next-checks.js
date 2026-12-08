@@ -59,7 +59,9 @@ export function referringDomains(journeys,channel,orderIds,limit=MAX_DOMAINS){
 }
 
 export function nextChecks(map,{exclusions=[],journeys=null}={}){
-  if(!map)return null;
+  // No map, or no orders at all: a coverage line reading "0 of 0" is not a tracking gap, it is
+  // an empty period, and the page already says so in its own words.
+  if(!map||!map.total)return null;
   const eligible=map.eligible,total=map.total;
   const share=total?eligible/total:0;
   const coverage={eligible,total,share};

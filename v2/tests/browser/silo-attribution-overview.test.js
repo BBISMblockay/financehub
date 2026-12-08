@@ -59,6 +59,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
        const visits=[...seen.values()].sort((a,b)=>a.i-b.i).map(({v})=>[String(v.id).indexOf(PREFIX)===0?String(v.id).slice(PREFIX.length):v.id,v.occurredAt===undefined?null:v.occurredAt,
          index(combinations,[v.source==null?null:v.source,v.sourceType==null?null:v.sourceType,(v.utmParameters||{}).source==null?null:v.utmParameters.source,(v.utmParameters||{}).medium==null?null:v.utmParameters.medium,origin(v.referrerUrl)])]);
        const summary=j&&typeof j==='object'?[j.ready,(j.moments&&j.moments.pageInfo)||null,visits]:(j==null?null:j);
+       if(window.allPending)return [r.order_id,r.fetched_at,order.id,order.createdAt,hosts,[false,null,[]]];
        return [r.order_id,window.staleFixture?'changed':r.fetched_at,order.id,order.createdAt===undefined?null:order.createdAt,hosts,summary];
       });
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
@@ -376,6 +377,24 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // Spend failing never blanks the attribution; it says spend is unavailable.
   await page.evaluate(()=>{window.staleFixture=false;window.spendFail=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
   assert.equal(await page.locator('#spend').innerText(),'Unavailable');assert.match(await page.locator('#spendnote').innerText(),/spend read refused/);assert.match(await page.locator('.attr-journeys').textContent(),/88% of orders/);
+  // A period with orders whose journeys are ALL still pending has nothing to draw -- which is
+  // exactly when the tracking gap is worth stating, rather than one generic line. (#1603 cycle 1.)
+  await page.evaluate(()=>{window.allPending=true;});
+  await page.locator('#load').click();
+  await page.locator('#overview-tab').click();
+  await page.waitForFunction(()=>/0 of 8 orders/.test(document.querySelector('#journeymap')?.textContent||''),null,{timeout:20000});
+  const pending=await page.locator('#journeymap').innerText();
+  assert.match(pending,/What to check next/);
+  assert.match(pending,/0 of 8 orders have a full visit history/);
+  assert.match(pending,/Biggest gap: Pending journey \(8\)/);
+  assert.match(pending,/Shopify is still building these journeys/);
+  assert.equal(await page.locator('.attr-flowmap').count(),0,'and no empty picture beside it');
+  assert.equal(await page.locator('.attr-matrix').count(),0);
+  await page.evaluate(()=>{window.allPending=false;});
+  await page.locator('#load').click();
+  await page.waitForFunction(()=>document.querySelector('.attr-matrix')!==null,null,{timeout:20000});
+  await page.locator('#channels-tab').click();
+
   await page.evaluate(()=>{window.spendFail=false;window.emptyFixture=true;});await page.locator('#load').click();
   await page.waitForFunction(()=>/No identified channel journeys/.test(document.querySelector('.attr-journeys')?.textContent||''),null,{timeout:20000});
   assert.match(await page.locator('.attr-journeys').textContent(),/No identified channel journeys/);

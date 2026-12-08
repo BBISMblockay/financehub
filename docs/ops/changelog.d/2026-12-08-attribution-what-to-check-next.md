@@ -28,6 +28,10 @@ nothing changes spend.
 fields the journey read sends (classify reads it), it is never used to classify, and it is the
 only thing that can separate a partner from a checkout or self-referral.
 
-16 unit tests over two stores with different channel mixes and two thin ones, plus the card's own
+A period whose journeys are ALL pending or missing shows that same gap card rather than the old
+single generic line: the Overview has nothing to draw, which is exactly when the count, the reason
+by name and one step are worth stating (review cycle 1).
+
+17 unit tests over two stores with different channel mixes and two thin ones, plus the card's own
 markup; seven mutations (nocoverageblock, nominimums, tinyhandoff, domainpervisit, morethantwo,
-nohost, checkslast).
+nohost, checkslast, zeroeligible).

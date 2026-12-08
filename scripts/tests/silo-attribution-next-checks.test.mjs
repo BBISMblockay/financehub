@@ -199,7 +199,25 @@ test('the period comes from the days the report reconciled',()=>{
   assert.equal(reportRange(null),null);
 });
 
-test('no map, no card',()=>{assert.equal(nextChecks(null),null);});
+test('no map, no orders, no card',()=>{
+  assert.equal(nextChecks(null),null);
+  assert.equal(nextChecks({eligible:0,total:0,flow:{rows:[],cols:[],cells:[]}}),null,'an empty period is not a tracking gap');
+});
+
+test('a period whose journeys are ALL pending still gets the gap, the reason and a step',()=>{
+  // This is the case the card exists for. The Overview has nothing to draw, so it used to show
+  // one generic line -- exactly when a person most needs the count and the reason. (#1603 review.)
+  const {checks,map}=build([{times:40,visits:[meta(72),google(2)],ready:false}]);
+  assert.equal(map.eligible,0);
+  assert.equal(checks.items.length,0);
+  assert.deepEqual([checks.coverage.eligible,checks.coverage.total],[0,40]);
+  assert.equal(checks.blocked.reason,'Pending journey');
+  assert.equal(checks.blocked.count,40);
+  const html=checksMarkup(checks,'2026-09-01 to 2026-09-30');
+  assert.match(html,/0 of 40 orders have a full visit history/);
+  assert.match(html,/Biggest gap: Pending journey \(40\)/);
+  assert.match(html,/Shopify is still building these journeys/);
+});
 
 // ---- What the card actually says -----------------------------------------------------------
 // checksMarkup is a pure function of the rules' output, so the words on screen are asserted here

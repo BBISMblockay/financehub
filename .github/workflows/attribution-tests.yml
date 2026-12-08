@@ -244,6 +244,12 @@ jobs:
             v2/tests/browser/silo-attribution-overview.test.js
           # "What to check next" is the tab's ANSWER: under the three pictures it is a footnote
           # nobody scrolls to.
+          # A period with orders and NO eligible journey is the case the gap card exists for: the
+          # Overview has nothing to draw, which is exactly when the count, the reason and one step
+          # are worth stating. (#1603 review cycle 1.)
+          run zeroeligible v2/silo-attribution-journey-map-ui.js \
+            "s@    const gap=checksMarkup(checks,period);@    const gap='';@" \
+            v2/tests/browser/silo-attribution-overview.test.js
           run checkslast v2/silo-attribution-journey-map-ui.js \
             "s@root.innerHTML=strip+checksCard()@root.innerHTML=strip@; s@+card('Channels per order','',depth(map,money));@+card('Channels per order','',depth(map,money))+checksCard();@" \
             v2/tests/browser/silo-attribution-overview.test.js
