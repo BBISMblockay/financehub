@@ -141,7 +141,31 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   if (unrewritten) {
     throw new Error(`harness rewrite failed: ${unrewritten[1]} is still imported by path and node cannot resolve it`);
   }
-  writeFileSync(harnessPath, rewritten);
+  // GUARD-REMOVAL MUTATIONS (CI runs each and requires the suite to FAIL):
+  //   HANDLER_MUTATION=foundanyone    the found list is read without the person filter
+  //   HANDLER_MUTATION=foundshared    the found list goes into the workspace block
+  //   HANDLER_MUTATION=foundnoconv    a read is kept with no conversation to keep it for
+  //   HANDLER_MUTATION=foundtwice     the keep drops ignoreDuplicates
+  const MUTATIONS = {
+    foundanyone: [".eq('user_id', userData.user.id)\n          .order('found_at'", ".order('found_at'"],
+    foundshared: ['      connectionsSection,\n', '      connectionsSection: connectionsSection + foundSection,\n'],
+    foundnoconv: ["if (conversationId) {\n                try {\n                  const things", "if (true) {\n                try {\n                  const things"],
+    foundtwice: ["{ onConflict: 'user_id,conversation_id,ids_digest', ignoreDuplicates: true }", "{ onConflict: 'user_id,conversation_id,ids_digest' }"],
+    //   HANDLER_MUTATION=chipsalways   next-step buttons are returned where they are off
+    //   HANDLER_MUTATION=chipsintext   the block is left in the answer the person reads
+    //   HANDLER_MUTATION=nofit         a card goes out carrying a name the app will refuse
+    nofit: ['const fitted = fitToAllowed(askedArgs, proposeSchema as never);', 'const fitted = { arguments: askedArgs, taken: [] as Array<{ argument: string; to: string; only: boolean }>, choice: null as null | { argument: string; given: string | null; options: string[] } };'],
+    chipsalways: ['takeNextSteps(rawText, { allow: nextStepsOn })', 'takeNextSteps(rawText, { allow: true })'],
+    chipsintext: ['const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });', 'const text = rawText; const nextSteps = takeNextSteps(rawText, { allow: nextStepsOn }).steps;'],
+  };
+  let final = rewritten;
+  const mutation = process.env.HANDLER_MUTATION || '';
+  if (mutation) {
+    const pair = MUTATIONS[mutation];
+    if (!pair || !final.includes(pair[0])) throw new Error(`mutation ${mutation} did not apply`);
+    final = final.replace(pair[0], pair[1]);
+  }
+  writeFileSync(harnessPath, final);
 }
 try {
   await import(pathToFileURL(harnessPath).href);
@@ -204,6 +228,15 @@ function makeClient({
   // Insert errors that clear after the first attempt, so the "column is not
   // there yet" retry can be exercised.
   insertErrorOnce = null,
+  // silo_chat_found_items: what this conversation already found in a
+  // connected app. None by default.
+  foundItems = [],
+  foundItemsError = null,
+  // silo_action_capabilities: what SILO can do outside itself here. None by
+  // default, so every older test sees the prompt it always did.
+  capabilities = [],
+  // silo_mcp_results: each connection's stored tool list. None by default.
+  toolLists = [],
 } = {}) {
   const state = {
     builders: [],
@@ -215,6 +248,8 @@ function makeClient({
     // audit row, so it has to come after it.
     order: [],
     reportReads: [],
+    foundReads: [],
+    upserts: [],
     profileReads: 0,
     auditAttempts: 0,
   };
@@ -264,6 +299,20 @@ function makeClient({
       }));
       return { data: matching.slice(0, b._limit || 2), error: null };
     }
+    if (b._table === 'silo_chat_found_items') {
+      if (foundItemsError) return { data: null, error: foundItemsError };
+      if (b._op === 'upsert') return { data: null, error: null };
+      state.foundReads.push({ eq: b._eq, order: b._order, limit: b._limit });
+      // PostgREST honours the filters; so does this. A double that answered
+      // every conversation with every row would hide the scoping being pinned.
+      const want = Object.fromEntries(b._eq);
+      return {
+        data: foundItems.filter((row) => row.conversation_id === want.conversation_id && row.user_id === want.user_id),
+        error: null,
+      };
+    }
+    if (b._table === 'silo_action_capabilities') return { data: capabilities, error: null };
+    if (b._table === 'silo_mcp_results') return { data: toolLists, error: null };
     if (b._table === 'silo_chat_schema_catalog') return { data: catalog, error: null };
     if (b._table === 'silo_mcp_connections_v') return { data: connections, error: null };
     if (b._table === 'silo_chat_relation_use') {
@@ -327,6 +376,12 @@ function makeClient({
         b._op = 'insert';
         b._payload = payload;
         state.inserts.push({ table, payload });
+        return b;
+      },
+      upsert(payload, options) {
+        b._op = 'upsert';
+        b._payload = payload;
+        state.upserts.push({ table, payload, options });
         return b;
       },
       then(onOk, onErr) { return Promise.resolve(resolve(b)).then(onOk, onErr); },
@@ -3946,6 +4001,327 @@ await test('a ticket that cannot be filed does not cost the person their answer'
   eq(res.status, 200, 'status');
   eq(json.answer, "I can't do that from here.", 'answer');
   eq(json.reported, undefined, 'nothing was filed, so nothing is claimed');
+});
+
+console.log('\n-- what a conversation found in a connected app is kept for the next message --');
+
+// The page sends text only, so every id a read returned was gone one message
+// later and the answer was "which message id?". These run the real handler.
+const CONVERSATION = '5f0c1c2e-1111-4222-8333-444455556666';
+const READING_CONNECTION = [{ ...PILOT_CONNECTION[0], tool_allowlist: ['search_threads', 'send_email'] }];
+const FOUND_ROW = {
+  conversation_id: CONVERSATION,
+  user_id: USER.id,
+  connection_label: 'Mailbox',
+  tool: 'search_threads',
+  label: 'FedEx invoice 8-123-45678',
+  ids: { threadId: '1a250d734b1c63a0' },
+  found_when: '2026-12-07',
+  found_at: '2026-12-08T06:00:00Z',
+};
+const FOUND_HEAD = '## Found earlier in this conversation';
+const requestBlockOf = (sent) => sent[0].system[sent[0].system.length - 1].text;
+
+/** A model that reads a connected app once, then speaks. */
+function installReading(read, { status = 200 } = {}) {
+  const calls = { route: [], sent: [] };
+  let round = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/functions/v1/silo-action-run')) {
+      calls.route.push(JSON.parse(init.body));
+      return { ok: status === 200, status, json: async () => read, text: async () => '' };
+    }
+    if (String(url).includes('api.anthropic.com')) {
+      calls.sent.push(JSON.parse(init.body));
+      round += 1;
+      const answer = round === 1
+        ? {
+          content: [{
+            type: 'tool_use',
+            id: 'tu_read',
+            name: 'call_connected_tool',
+            input: { connection: 'Mailbox', tool: 'search_threads', arguments: { query: 'fedex' } },
+          }],
+          stop_reason: 'tool_use',
+        }
+        : say('Found two.');
+      return { ok: true, status: 200, json: async () => answer, text: async () => '' };
+    }
+    throw new Error(`unexpected outbound fetch in test: ${url}`);
+  };
+  return calls;
+}
+const SEARCH_RESULT = {
+  ok: true,
+  source: 'Mailbox',
+  tool: 'search_threads',
+  text: '',
+  structured: {
+    threads: [
+      { id: '1a250d734b1c63a0', subject: 'FedEx invoice 8-123-45678', date: '2026-12-07T15:00:00Z' },
+      { id: '1a250d734b1c63a1', subject: 'FedEx invoice 8-123-45679' },
+    ],
+  },
+};
+const foundUpserts = (client) => client.__state.upserts.filter((u) => u.table === 'silo_chat_found_items');
+
+await test('what was found earlier reaches the model, with its id, in the request block', async () => {
+  const model = installModel([say('Done.')]);
+  const { client } = await ask({ ...BASIC, conversation_id: CONVERSATION },
+    { connections: READING_CONNECTION, siloActionsEnabled: true, foundItems: [FOUND_ROW] });
+  const block = requestBlockOf(model.sent);
+  assert(block.includes(FOUND_HEAD), 'the found list is missing from the request block');
+  assert(block.includes('1a250d734b1c63a0'), 'the id the next call needs is missing');
+  assert(block.includes('FedEx invoice 8-123-45678'), 'the label is missing');
+  // Per person and per conversation, so never in the blocks a workspace shares.
+  for (const shared of model.sent[0].system.slice(0, -1)) {
+    assert(!shared.text.includes(FOUND_HEAD), 'the found list leaked into a block every person in the workspace shares');
+  }
+  const read = client.__state.foundReads[0];
+  eq(Object.fromEntries(read.eq), { conversation_id: CONVERSATION, user_id: USER.id }, 'the read is not scoped to this person and conversation');
+  eq(read.limit, 40, 'the read is unbounded');
+});
+
+await test('another conversation, or another person, sees none of it', async () => {
+  const model = installModel([say('Done.')]);
+  await ask({ ...BASIC, conversation_id: '99999999-1111-4222-8333-444455556666' },
+    { connections: READING_CONNECTION, siloActionsEnabled: true, foundItems: [FOUND_ROW] });
+  assert(!systemOf(model.sent).includes(FOUND_HEAD), 'another conversation was shown this one');
+  const other = installModel([say('Done.')]);
+  await ask({ ...BASIC, conversation_id: CONVERSATION },
+    { connections: READING_CONNECTION, siloActionsEnabled: true, foundItems: [{ ...FOUND_ROW, user_id: 'someone-else' }] });
+  assert(!systemOf(other.sent).includes(FOUND_HEAD), 'another person was shown this one');
+});
+
+await test('no conversation id, or an unusable one, reads nothing and changes nothing', async () => {
+  for (const conversation_id of [undefined, '', 'x', "abc'; drop table x; --", 'a'.repeat(80)]) {
+    const model = installModel([say('Done.')]);
+    const { client, json } = await ask({ ...BASIC, conversation_id },
+      { connections: READING_CONNECTION, siloActionsEnabled: true, foundItems: [FOUND_ROW] });
+    eq(json.answer, 'Done.', 'answer');
+    eq(client.__state.foundReads.length, 0, `the table was read for ${JSON.stringify(conversation_id)}`);
+    assert(!systemOf(model.sent).includes(FOUND_HEAD), 'a list appeared from nowhere');
+  }
+});
+
+await test('a workspace with nothing connected is not read for found things', async () => {
+  installModel([say('Done.')]);
+  const { client } = await ask({ ...BASIC, conversation_id: CONVERSATION }, { foundItems: [FOUND_ROW] });
+  eq(client.__state.foundReads.length, 0, 'read');
+});
+
+await test('the found list failing to load costs the memory, never the answer', async () => {
+  const model = installModel([say('Done.')]);
+  const { res, json } = await ask({ ...BASIC, conversation_id: CONVERSATION },
+    { connections: READING_CONNECTION, siloActionsEnabled: true, foundItemsError: { message: 'relation does not exist', code: '42P01' } });
+  eq(res.status, 200, 'status');
+  eq(json.answer, 'Done.', 'answer');
+  assert(!systemOf(model.sent).includes(FOUND_HEAD), 'a list was shown from a failed read');
+});
+
+await test('a connected read keeps what it found, as the person, for this conversation', async () => {
+  const calls = installReading(SEARCH_RESULT);
+  const { client, json } = await ask({ ...BASIC, conversation_id: CONVERSATION },
+    { connections: READING_CONNECTION, siloActionsEnabled: true });
+  eq(json.answer, 'Found two.', 'answer');
+  eq(calls.route.length, 1, 'the app was read once');
+  const kept = foundUpserts(client);
+  eq(kept.length, 1, 'one write');
+  eq(kept[0].options, { onConflict: 'user_id,conversation_id,ids_digest', ignoreDuplicates: true }, 'a thing found twice must not be kept twice, or fail the write');
+  const rows = kept[0].payload;
+  eq(rows.length, 2, 'both threads');
+  eq(rows.map((r) => r.ids), [{ id: '1a250d734b1c63a0' }, { id: '1a250d734b1c63a1' }], 'ids');
+  eq(rows.map((r) => r.position), [0, 1], 'the order the app gave them in');
+  for (const row of rows) {
+    eq(row.user_id, USER.id, 'owner');
+    eq(row.conversation_id, CONVERSATION, 'conversation');
+    eq(row.company_entity_id, COMPANY_A, 'company');
+    eq(row.connection_label, 'Mailbox', 'app');
+    eq(row.tool, 'search_threads', 'tool');
+  }
+  eq(rows[0].label, 'FedEx invoice 8-123-45678', 'label');
+  eq(rows[0].found_when, '2026-12-07', 'when');
+});
+
+await test('a read with no conversation, a failed read and a read that names nothing keep nothing', async () => {
+  installReading(SEARCH_RESULT);
+  const none = await ask(BASIC, { connections: READING_CONNECTION, siloActionsEnabled: true });
+  eq(foundUpserts(none.client).length, 0, 'kept without a conversation to keep it for');
+
+  installReading({ ok: false, error: 'Sign in again to reconnect this app.' });
+  const failed = await ask({ ...BASIC, conversation_id: CONVERSATION }, { connections: READING_CONNECTION, siloActionsEnabled: true });
+  eq(foundUpserts(failed.client).length, 0, 'kept from a read that failed');
+
+  installReading({ ok: true, source: 'Mailbox', tool: 'search_threads', text: 'No threads matched.', structured: null });
+  const empty = await ask({ ...BASIC, conversation_id: CONVERSATION }, { connections: READING_CONNECTION, siloActionsEnabled: true });
+  eq(foundUpserts(empty.client).length, 0, 'an empty write was sent');
+  eq(empty.json.answer, 'Found two.', 'answer');
+});
+
+await test('the keep failing does not cost the person their answer', async () => {
+  const calls = installReading(SEARCH_RESULT);
+  const client = makeClient({ connections: READING_CONNECTION, siloActionsEnabled: true });
+  const from = client.from;
+  client.from = (table) => {
+    const b = from(table);
+    if (table === 'silo_chat_found_items') b.upsert = () => { throw new Error('table missing'); };
+    return b;
+  };
+  currentClientFactory = () => client;
+  const res = await capturedHandler(request({ ...BASIC, conversation_id: CONVERSATION }));
+  const json = await res.json();
+  eq(res.status, 200, 'status');
+  eq(json.answer, 'Found two.', 'answer');
+  // And the model still got the read itself.
+  const results = calls.sent[1].messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((p) => p.type === 'tool_result');
+  assert(String(results[0].content).includes('1a250d734b1c63a0'), 'the read did not reach the model');
+});
+
+console.log('\n-- next steps are buttons, and only where SILO can act --');
+
+const CAPABILITY = [{ capability: 'call_connected_tool', noun: 'Use a connected app', needs_connection: true, active: true }];
+const WITH_ACTIONS = { connections: READING_CONNECTION, siloActionsEnabled: true, capabilities: CAPABILITY };
+const NEXT_BLOCK = '```silo-next\nSend a queued PO | send the queued PO email\nOpen settings | go to the Integrations page\n```';
+
+await test('the steps leave the answer and arrive beside it, and the log keeps the words only', async () => {
+  const model = installModel([say(`Not yet. That app sends purchase-order emails here.\n\n${NEXT_BLOCK}`)]);
+  const { json, client } = await ask(BASIC, WITH_ACTIONS);
+  eq(json.answer, 'Not yet. That app sends purchase-order emails here.', 'answer');
+  eq(json.next_steps, [{ label: 'Send a queued PO', ask: 'send the queued PO email' }], 'an errand was offered as a button, or a real step was lost');
+  eq(auditRow(client).answer, json.answer, 'the log row');
+  assert(requestBlockOf(model.sent).includes('## Next steps the person can press'), 'the model was never told the form');
+});
+
+await test('a workspace with no outside actions is not told about buttons, and a stray block is never shown', async () => {
+  const model = installModel([say(`Sales were up.\n\n${NEXT_BLOCK}`)]);
+  const { json } = await ask(BASIC);
+  eq(json.answer, 'Sales were up.', 'answer');
+  eq(json.next_steps, undefined, 'buttons');
+  assert(!systemOf(model.sent).includes('silo-next'), 'the prompt changed for a workspace the feature is off for');
+});
+
+await test('an answer with no steps carries none', async () => {
+  installModel([say('Sales were up.')]);
+  const { json } = await ask(BASIC, WITH_ACTIONS);
+  eq(json.next_steps, undefined, 'buttons');
+});
+
+console.log('\n-- setup is a pick: names are fitted to the app\'s own list before a card --');
+
+const TRACKER = [{
+  ...PILOT_CONNECTION[0],
+  id: '77777777-7777-4777-8777-777777777777',
+  label: 'Tracker',
+  tool_allowlist: ['list_teams', 'create_issue'],
+  write_allowlist: ['create_issue'],
+}];
+const TRACKER_TOOLS = [{
+  connection_id: TRACKER[0].id,
+  payload: {
+    tools: [{
+      name: 'create_issue',
+      description: 'Create an issue.',
+      input_schema: {
+        type: 'object',
+        properties: { team: { type: 'string', enum: ['SIL', 'Design', 'Design Ops'] }, title: { type: 'string' } },
+        required: ['team', 'title'],
+      },
+    }],
+  },
+}];
+const TRACKER_OPTS = { connections: TRACKER, toolLists: TRACKER_TOOLS, siloActionsEnabled: true, capabilities: CAPABILITY };
+
+/** A model that makes one tool call, then speaks. */
+function installOneCall(name, input, after = 'Pick one.') {
+  const calls = { route: [], sent: [], results: [] };
+  let round = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/functions/v1/silo-action-run')) {
+      const body = JSON.parse(init.body);
+      calls.route.push(body);
+      return {
+        ok: true, status: 200, text: async () => '',
+        json: async () => ({ ok: true, action: { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', via: 'Tracker', title: 'Create issue on Tracker', arguments: body.inputs?.arguments } }),
+      };
+    }
+    if (String(url).includes('api.anthropic.com')) {
+      const body = JSON.parse(init.body);
+      calls.sent.push(body);
+      for (const message of body.messages || []) {
+        for (const part of Array.isArray(message.content) ? message.content : []) {
+          if (part?.type === 'tool_result') calls.results.push(part);
+        }
+      }
+      round += 1;
+      const answer = round === 1
+        ? { content: [{ type: 'tool_use', id: 'tu_one', name, input }], stop_reason: 'tool_use' }
+        : say(after);
+      return { ok: true, status: 200, json: async () => answer, text: async () => '' };
+    }
+    throw new Error(`unexpected outbound fetch in test: ${url}`);
+  };
+  return calls;
+}
+
+await test('the model is shown the values the app allows', async () => {
+  const model = installModel([say('Done.')]);
+  await ask(BASIC, TRACKER_OPTS);
+  assert(systemOf(model.sent).includes('team*: string one of "SIL" | "Design" | "Design Ops"'), 'the allowed values never reached the prompt');
+  assert(toolNamesOf(model.sent).includes('offer_choice'), 'the choice tool was not offered');
+});
+
+await test('a near-miss name goes out as the app\'s own spelling, and the card says so', async () => {
+  const calls = installOneCall('propose_connected_write',
+    { connection: 'Tracker', tool: 'create_issue', arguments: { team: 'Silo', title: 'Fix the export' } }, 'It is waiting on the card.');
+  const { json, client } = await ask(BASIC, TRACKER_OPTS);
+  eq(calls.route.length, 1, 'one card');
+  eq(calls.route[0].inputs.arguments, { team: 'SIL', title: 'Fix the export' }, 'the card carried a name the app will refuse');
+  eq(calls.route[0].note, 'SILO used team: SIL.', 'the change was made silently');
+  eq(json.proposed_actions.length, 1, 'card');
+  eq(json.choice, undefined, 'a choice was offered beside the card');
+  eq(auditRow(client).diagnostics.context.outcome.state, 'card', 'outcome');
+});
+
+await test('a name the app does not have is buttons, and no card is raised', async () => {
+  const calls = installOneCall('propose_connected_write',
+    { connection: 'Tracker', tool: 'create_issue', arguments: { team: 'Marketing', title: 'Fix the export' } }, 'Which team should this go to?');
+  const { json, client } = await ask(BASIC, TRACKER_OPTS);
+  eq(calls.route.length, 0, 'a card was raised carrying a name the app will refuse');
+  eq(json.proposed_actions, undefined, 'card');
+  eq(json.choice, {
+    question: 'Which team?',
+    options: [{ label: 'SIL', ask: 'SIL' }, { label: 'Design', ask: 'Design' }, { label: 'Design Ops', ask: 'Design Ops' }],
+  }, 'choice');
+  assert(/NO CARD WAS MADE/.test(String(calls.results[0].content)), 'the model was not told');
+  eq(auditRow(client).diagnostics.context.outcome, { state: 'choice', reason: 'needs_pick' }, 'outcome');
+});
+
+await test('a required name nobody gave is the same pick', async () => {
+  installOneCall('propose_connected_write', { connection: 'Tracker', tool: 'create_issue', arguments: { title: 'Fix the export' } });
+  const { json } = await ask(BASIC, TRACKER_OPTS);
+  eq(json.choice?.question, 'Which team?', 'choice');
+});
+
+await test('a tool with no published list is proposed exactly as asked', async () => {
+  const calls = installOneCall('propose_connected_write',
+    { connection: 'Tracker', tool: 'create_issue', arguments: { team: 'Silo', title: 'x' } });
+  await ask(BASIC, { ...TRACKER_OPTS, toolLists: [] });
+  eq(calls.route[0].inputs.arguments, { team: 'Silo', title: 'x' }, 'arguments');
+  eq(calls.route[0].note, null, 'note');
+});
+
+await test('the model can hand the person buttons in place of a question', async () => {
+  installOneCall('offer_choice', { question: 'Which board?', options: [{ label: 'Ops' }, { label: 'Launches' }] }, 'Which board should this go on?');
+  const { json, client } = await ask(BASIC, TRACKER_OPTS);
+  eq(json.choice, { question: 'Which board?', options: [{ label: 'Ops', ask: 'Ops' }, { label: 'Launches', ask: 'Launches' }] }, 'choice');
+  eq(auditRow(client).diagnostics.context.outcome.state, 'choice', 'outcome');
+});
+
+await test('one option is not a choice', async () => {
+  const calls = installOneCall('offer_choice', { question: 'Which board?', options: [{ label: 'Ops' }] }, 'Using Ops.');
+  const { json } = await ask(BASIC, TRACKER_OPTS);
+  eq(json.choice, undefined, 'choice');
+  assert(/take it and say so/.test(String(calls.results[0].content)), 'the model was not told to take the only option');
 });
 
 console.log(`\n${run - failures}/${run} passed`);

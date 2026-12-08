@@ -182,6 +182,11 @@ import {
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { classifyRequestMode } from './request-mode-lib.mjs';
+import {
+  buildFoundSection, cleanConversationId, extractFoundItems, parseResultText, FOUND_PER_CONVERSATION,
+} from './found-items-lib.mjs';
+import { NEXT_STEPS_RULE, takeNextSteps } from './next-chips-lib.mjs';
+import { argumentNoun, cleanChoice, fitToAllowed } from './choice-lib.mjs';
 import { rewriteSlowShapes, timeoutHint } from './query-shape-lib.mjs';
 import { withKeepAlive } from './keepalive-lib.mjs';
 import { addUsage, createCreditMeter, estimateInputTokens, usageFromResponse } from './ai-credit-lib.mjs';
@@ -1923,7 +1928,27 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       title: String(row.title ?? ''),
       via: labelByConnection.get(String(row.connection_id ?? '')) || null,
     }));
-    const actionsSection = buildActionsSection({
+    // WHAT THIS CONVERSATION ALREADY FOUND in a connected app (found-items-lib).
+    // Read under the caller's own RLS -- the rows are theirs alone -- and only
+    // for a workspace that has something connected. Fail soft: a database the
+    // table has not reached, or a read that errors, is a conversation with no
+    // memory, which is what every conversation was before this.
+    const conversationId = cleanConversationId(body?.conversation_id);
+    let foundSection = '';
+    if (conversationId && (connectionRows ?? []).length) {
+      try {
+        const { data: foundRows, error: foundError } = await callerClient
+          .from('silo_chat_found_items')
+          .select('connection_label, tool, label, ids, found_when, found_at')
+          .eq('conversation_id', conversationId)
+          .eq('user_id', userData.user.id)
+          .order('found_at', { ascending: false })
+          .order('position', { ascending: true })
+          .limit(FOUND_PER_CONVERSATION);
+        if (!foundError) foundSection = buildFoundSection((foundRows ?? []) as Array<Record<string, unknown>>);
+      } catch { /* see above */ }
+    }
+    const actionsOnlySection = buildActionsSection({
       capabilities: (capabilityRows ?? []) as Array<Record<string, unknown>>,
       recent: ((recentActionRows ?? []) as Array<Record<string, unknown>>).map((row) => ({
         ...row,
@@ -1932,7 +1957,17 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       })),
       examples: ACTION_INTENT_EXAMPLES,
       connectionLabels: ((connectionRows ?? []) as Array<{ label?: string }>).map((row) => String(row.label ?? '')).filter(Boolean),
+      // The propose tools are handed over exactly when this section exists
+      // (see `tools` below), so the two cannot disagree about raising a card.
+      canPropose: Boolean(connectionsSection),
     });
+    // Per person and per conversation, so it rides in the request block with
+    // the action record, never in the workspace block everyone shares.
+    // NEXT STEPS AS BUTTONS ride with the outside actions for now: the same
+    // workspaces, so a workspace without them keeps the prompt it had.
+    const nextStepsOn = Boolean(actionsOnlySection);
+    const actionsSection = [actionsOnlySection, foundSection, nextStepsOn ? NEXT_STEPS_RULE : '']
+      .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester
     // asked carried the concept tools and prompt block -- and a text
@@ -2176,7 +2211,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // answer with nothing behind it from one a failed tool left empty-handed.
     const connectedReads = { ok: 0, failed: 0 };
     let lastToolFailure: { tool: string; error: string } | null = null;
-    const actionsPayload = () => (proposedActions.length ? { proposed_actions: proposedActions } : {});
+    // A PICK FOR THE PERSON (choice-lib.mjs): buttons under the answer in
+    // place of a question in prose. One per answer; the last one raised wins.
+    let pendingChoice: { question: string; options: Array<{ label: string; ask: string }> } | null = null;
+    const actionsPayload = () => ({
+      ...(proposedActions.length ? { proposed_actions: proposedActions } : {}),
+      ...(pendingChoice && !proposedActions.length ? { choice: pendingChoice } : {}),
+    });
 
     // Everything about HOW this answer was put together that is worth keeping:
     // which relations were in front of the model from the start, which it had
@@ -2242,9 +2283,14 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // cannot be present on one path and forgotten on the other -- which is
     // exactly how a guard like this usually rots.
     const finishWithAnswer = async (
-      text: string,
+      rawText: string,
       opts: { toolRounds: number; errorMessage?: string | null; partial?: string | null },
     ) => {
+      // The next-step block comes OUT of the words before anything reads
+      // them: the log, the claim check and the page all see the answer, and
+      // the steps travel beside it. Stripped even where the buttons are off,
+      // so a stray block is never shown as text.
+      const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
       const companyNow = await readActiveCompany();
       // Cannot establish it => cannot deliver. See readActiveCompany: letting an
       // unverifiable company through is the same outcome as not checking at all,
@@ -2294,6 +2340,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       const outcome = classifyOutcome({
         answer: text,
         proposedActions: proposedActions.length,
+        choice: Boolean(pendingChoice),
         successfulQueries: queryLog.filter((q) => q.ok === true).length,
         reportsUsed: siloReportsUsed.length,
         connectedReads,
@@ -2342,6 +2389,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         request_id: requestId,
         outcome: outcome.state,
         ...(reported ? { reported: true } : {}),
+        // Up to two things the person can press to send as their next message.
+        ...(nextSteps.length ? { next_steps: nextSteps } : {}),
         queries_run: queriesRun,
         successful_query_indices: queryLog.flatMap((q) => q.ok === true && typeof q.result_id === 'string'
           && /^R[1-9]\d*$/.test(q.result_id) ? [Number(q.result_id.slice(1)) - 1] : []),
@@ -2898,6 +2947,27 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               lastToolFailure = { tool: toolName, error: String(read?.error || `HTTP ${callRes.status}`) };
             } else {
               connectedReads.ok += 1;
+              // Keep the THINGS this read found, for the next message in this
+              // conversation. Inserted as the person, into rows only they can
+              // read; a failure here costs the memory, never the answer.
+              if (conversationId) {
+                try {
+                  const things = extractFoundItems(read.structured ?? parseResultText(read.text));
+                  if (things.length) {
+                    await callerClient.from('silo_chat_found_items').upsert(things.map((thing, position) => ({
+                      company_entity_id: companyAtStart.companyId,
+                      user_id: userData.user.id,
+                      conversation_id: conversationId,
+                      connection_label: String(read.source ?? label).slice(0, 80),
+                      tool: toolName.slice(0, 120),
+                      label: thing.label,
+                      ids: thing.ids,
+                      found_when: thing.when,
+                      position,
+                    })), { onConflict: 'user_id,conversation_id,ids_digest', ignoreDuplicates: true });
+                  }
+                } catch { /* see above */ }
+              }
               resultContent = JSON.stringify({
                 source: read.source,
                 tool: read.tool,
@@ -3020,6 +3090,22 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               resultContent = `Error: could not propose that send -- ${String((err as Error)?.message || err)}. Nothing was proposed.`;
             }
           }
+        } else if (use.name === 'offer_choice') {
+          // Several values fit and the model cannot tell which: the person
+          // gets buttons, not a paragraph. Nothing is read or written here.
+          const picked = cleanChoice({ question: use.input?.question, options: use.input?.options });
+          if (picked) {
+            pendingChoice = picked;
+            resultContent = JSON.stringify({
+              offered: true,
+              next_step: 'The options are under this answer as buttons. Say in ONE line what you need them to pick. Do not list the options again and do not ask anything else.',
+            });
+          } else {
+            resultContent = JSON.stringify({
+              offered: false,
+              next_step: 'No buttons were made: a choice needs a question and two to six distinct options. With one option, take it and say so. With more than six, ask in one line and name the closest few.',
+            });
+          }
         } else if (use.name === 'propose_connected_write') {
           // A card for any other write. Everything is checked by the runner --
           // the write allowlist, the server's own published schema, which
@@ -3028,9 +3114,37 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           // building a card of its own beside it.
           const label = String(use.input?.connection || '').trim();
           const toolName = String(use.input?.tool || '').trim();
-          const args = use.input?.arguments && typeof use.input.arguments === 'object'
+          const askedArgs = use.input?.arguments && typeof use.input.arguments === 'object'
             ? use.input.arguments as Record<string, unknown>
             : {};
+          // NAMES ARE CHECKED BEFORE THE CARD (choice-lib.mjs). Where the
+          // app's own schema limits an argument to a list, the value is fitted
+          // to that list: one fit is taken and noted on the card, none or
+          // several is buttons for the person. A card never goes out carrying
+          // a name the app will refuse ("Silo" for a team called "SIL").
+          const proposeOn = resolveConnection(connections, label) as { tools?: Array<{ name?: string; input_schema?: Record<string, unknown>; inputSchema?: Record<string, unknown> }> } | null;
+          const proposeTool = (proposeOn?.tools || []).find((t) => t?.name === toolName);
+          const proposeSchema = proposeTool?.input_schema ?? proposeTool?.inputSchema ?? null;
+          const fitted = fitToAllowed(askedArgs, proposeSchema as never);
+          if (fitted.choice) {
+            const noun = argumentNoun(fitted.choice.argument);
+            const picked = cleanChoice({ question: `Which ${noun}?`, options: fitted.choice.options });
+            if (picked) pendingChoice = picked;
+            resultContent = JSON.stringify({
+              proposed: false,
+              needs_pick: fitted.choice.argument,
+              allowed: fitted.choice.options.slice(0, 40),
+              next_step: picked
+                ? `NO CARD WAS MADE. ${label} only takes its own values for "${fitted.choice.argument}"${fitted.choice.given ? `, and "${fitted.choice.given}" is not one of them` : ''}. SILO has put the options under this answer as buttons. Say in ONE line that you need them to pick the ${noun}; do not list the options and do not propose again in this answer.`
+                : `NO CARD WAS MADE. ${label} only takes its own values for "${fitted.choice.argument}"${fitted.choice.given ? `, and "${fitted.choice.given}" is not one of them` : ''}. If what the person said picks exactly one of the allowed values, propose again with it. Otherwise ask them which, in one line, naming the closest few.`,
+            });
+            toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+            continue;
+          }
+          const args = fitted.arguments;
+          const takenNote = fitted.taken
+            .map((t) => (t.only ? `${argumentNoun(t.argument)}: ${t.to} (the only one)` : `${argumentNoun(t.argument)}: ${t.to}`))
+            .join('; ');
           // THE SAME TOOL ON THE SAME SYSTEM IS ALREADY WAITING -- no second
           // card, whatever the model decided. The arguments are deliberately
           // not part of this comparison: the live duplicate differed only in
@@ -3146,7 +3260,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 mode: 'draft',
                 capability: 'call_connected_tool',
                 inputs: { connection: label, tool: toolName, arguments: args },
-                note: String(use.input?.note || '').slice(0, 300) || null,
+                note: [String(use.input?.note || '').trim(), takenNote ? `SILO used ${takenNote}.` : '']
+                  .filter(Boolean).join(' ').slice(0, 300) || null,
               }),
             });
             const out = await routed.json().catch(() => ({}));

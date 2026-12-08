@@ -60,32 +60,45 @@ const STATUS_LINE = {
  *                     via?: string|null, external_url?: string|null }>,
  *    examples?: Record<string, string>,
  *    connectionLabels?: string[],
+ *    canPropose?: boolean,   // the model holds a propose tool in this request
  *  }} [input]
  *  @returns {string} */
-export function buildActionsSection({ capabilities = [], recent = [], examples = {}, connectionLabels = [] } = {}) {
+export function buildActionsSection({ capabilities = [], recent = [], examples = {}, connectionLabels = [], canPropose = false } = {}) {
   const live = (Array.isArray(capabilities) ? capabilities : [])
     .filter((row) => row && row.capability && row.active !== false);
   if (!live.length) return '';
 
   const lines = [
     '## What SILO can do outside itself in this workspace',
-    'These are real and switched on. SILO performs them on a card a person approves: the call is built from the',
-    'connected server\'s own published tool schema and made by SILO, NOT by you -- you neither make these calls nor',
-    'see them happen. So never tell someone SILO cannot do one of these, and never offer to do one yourself.',
-    'YOU CANNOT RAISE A CARD. The match happens before you are called, so by the time you are answering, either a',
-    'card was already raised or none will be for this message. NEVER say that a card will appear, is appearing, is',
-    'being set up, or that you are creating or sending anything -- you are not, and a person who is told to expect a',
-    'card that cannot come looks for something that is not there. Live, 2026-12-07: "a card for this should now',
-    'appear for you to approve" was said about a card nothing had raised.',
-    'When a message asks for one of these and you are the one answering, the request was not matched. Say plainly',
-    'that nothing has happened, and give the exact wording that does work -- it is the phrasing, never the person.',
+    'These are real and switched on. SILO performs each one on a card a person approves; the call itself is made',
+    'by SILO, NOT by you, and nothing outside this chat changes without that approval.',
+    'Never tell someone SILO cannot do one of these.',
+    'A plainly worded request is matched before you are called and its card is raised without you. So when a',
+    'request for one of these reaches YOU, no card exists yet, and it is yours to carry forward:',
+    ...(canPropose ? [
+      '1. A change in a connected system: get what the tool needs from what the person said, from "Found earlier in',
+      '   this conversation", or with a read tool, then call the propose tool. That is what raises the card. Do it',
+      '   in this answer; do not describe doing it.',
+      '2. Something the tool requires is still missing after you looked. Exactly one value fits: use it and say',
+      '   which on the card\'s note. Several of the system\'s own values fit: call offer_choice with them, which',
+      '   puts buttons under your answer. Only for what no tool can tell you, ask for that one thing in one line.',
+      '   Never ask for an id, and never ask for what a list call can tell you.',
+      '3. A change that "Stays inside SILO" has no propose tool: say nothing has happened yet and give the wording',
+      '   shown beside it below, which SILO matches directly.',
+    ] : [
+      'You hold no tool that raises a card in this workspace. Say plainly that nothing has happened yet, and give',
+      'the wording shown beside the action below, which SILO matches directly -- it is the phrasing, never the person.',
+    ]),
+    'A CARD EXISTS ONLY IF A PROPOSE TOOL RETURNED ONE IN THIS ANSWER. Then say, in one line, that it is waiting',
+    'on the card. Otherwise NEVER say that a card will appear, is appearing or is being set up, or that you are',
+    'creating or sending anything: a person told to expect a card that cannot come looks for something that is',
+    'not there. Live, 2026-12-07: "a card for this should now appear for you to approve" was said about a card',
+    'nothing had raised.',
     'HOW A WAITING CARD IS SETTLED, and both ways work without you: the person presses the button on the card, or',
     'they type a plain verdict in the chat ("approved", "yes", "do it" / "no", "cancel"), which SILO carries out',
-    'itself BEFORE you are called. So never say you cannot approve a card and never tell anyone to go and press',
-    'something: by the time you are answering, SILO has already declined to settle it. NEVER NAME A BUTTON. Each',
-    'card\'s button carries that action\'s own verb -- "Do it", "Send it", "Change it" -- and there is no button',
-    'called Approve anywhere in SILO. Live, 2026-12-07: a typed "approe" reached this prompt and the answer was',
-    '"that happens via the Approve button on the card", about a card whose button reads "Do it".',
+    'itself BEFORE you are called. So never say you cannot approve a card. NEVER NAME A BUTTON: each card\'s',
+    'button carries that action\'s own verb -- "Do it", "Send it", "Change it" -- and there is no button called',
+    'Approve anywhere in SILO; say "on the card" and nothing more specific.',
     'If a message that looks like a verdict reaches you, the card it meant is not the only one waiting, or it has',
     'expired, or the words carried something else as well. Say the card is still waiting, and that typing just',
     '"approved" or just "no" -- nothing else in the message -- settles the one card waiting on them.',

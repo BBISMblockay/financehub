@@ -53,6 +53,8 @@ on:
       - 'supabase/migrations/20261205150000_silo_action_capability_contract.sql'
       - 'supabase/migrations/20261205160000_silo_action_records_revoke_browser_writes.sql'
       - 'supabase/migrations/20261206004500_silo_action_follow_up_in_silo.sql'
+      - 'scripts/tests/ask-silo-found-items-database.test.mjs'
+      - 'supabase/migrations/20261208100000_silo_chat_found_items.sql'
       # The per-workspace schema map (20261206043000): its suite APPLIES the
       # migration, on real PostgreSQL. Review cycle 2 of #1561 found an edit
       # that had deleted a table the file's own backfill inserts into -- every
@@ -284,6 +286,44 @@ jobs:
           set -u
           for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # What a conversation found in a connected app (20261208100000), on real
+      # PostgreSQL as the signed-in member: only its owner reads a row, and a
+      # row cannot be written for another person or company.
+      - name: Run the found-items database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node --test scripts/tests/ask-silo-found-items-database.test.mjs
+      - name: The found-items guards, removed, must break it
+        run: |
+          set -u
+          for m in workspacewide anyowner anycompany unbounded editable twice idsonly anytool; do
+            if FOUND_ITEMS_MUTATION="$m" node --test scripts/tests/ask-silo-found-items-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: Run the found-items assertions
+        run: node --test supabase/functions/silo-chat/found-items.test.mjs
+      # Next steps as buttons: what may be shown, and that the block always
+      # leaves the answer.
+      - name: Run the next-step button assertions
+        run: node --test supabase/functions/silo-chat/next-chips.test.mjs
+      # Names fitted to the app's own list, and the one shape a choice travels in.
+      - name: Run the choice assertions
+        run: node --test supabase/functions/silo-chat/choice.test.mjs
+      # The handler's half of it, executed: who the list is read for, which
+      # prompt block it rides in, and what a read keeps.
+      - name: The handler's found-items guards, removed, must break it
+        run: |
+          set -u
+          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit; do
+            if HANDLER_MUTATION="$m" node supabase/functions/silo-chat/handler.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
