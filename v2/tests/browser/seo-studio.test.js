@@ -89,8 +89,9 @@ const tables = {
     R.eq(await cards.count(), 3, 'three queue entries: two pages and one needs-a-page');
     const first = await cards.nth(0).innerText();
     R.has(first, 'Backpacks');
-    R.has(first, '#3–4 on 2 tracked keywords');
-    R.has(first, 'Strong evidence');
+    R.has(first, '/collections/backpacks');
+    R.has(first, 'Strong');
+    R.has(first, '#3', 'the row carries the page\'s best observed rank');
     R.eq(await cards.nth(0).getAttribute('aria-current'), 'true', 'the top page opens by default');
     R.eq(await cards.nth(0).locator('img').first().getAttribute('src'), 'https://cdn.shopify.com/ronin-batbros.jpg', 'the collection\'s newest live release leads');
     R.eq(await page.locator('#queue img[src$="ronin-draft.jpg"]').count(), 0, 'a draft product is not shown as the collection');
@@ -99,8 +100,77 @@ const tables = {
     // A ranking absence is never presented as "we have no page".
     R.ok('a not-ranking entry is labelled as such', /no page ranking/i.test(queue));
     R.ok('and never claims a page is missing', !/needs a page|no page yet/i.test(queue));
-    R.ok('a not-ranking entry shows a labelled blank, never another page\'s photo', /not ranking/i.test(queue));
+    const needs = cards.nth(2);
+    R.eq(await needs.locator('img').count(), 0, 'a not-ranking entry shows a labelled blank, never another page\'s photo');
+    R.eq(await needs.locator('.ss-thumb--blank').count(), 1, 'and that blank is labelled');
     R.eq(await page.locator('#queue img[src^="javascript"]').count(), 0, 'a non-https image URL is never rendered');
+
+    // ── The queue's filters ─────────────────────────────────────────────
+    // All of it is client-side over rows already read: a filter must never
+    // send a query. Backpacks is strong with 4,000 impressions, Caps is
+    // moderate with 18,074, and the needs-a-page entry is early with 900.
+    const queries = () => page.evaluate(() => window.__QUERIES__.length);
+    const beforeFilters = await queries();
+    const count = () => cards.count();
+    const names = () => page.locator('#queue .ss-card-title').allInnerTexts();
+    const label = async () => (await page.locator('#queueCount').innerText()).toLowerCase();
+    const settle = async (n) => page.waitForFunction(
+      (want) => document.querySelectorAll('#queue [data-key]').length === want, n, { timeout: 4000 });
+
+    R.eq(await label(), '3 pages', 'with no filter the count is the whole queue');
+    R.eq(await page.locator('#btnClearFilters').isVisible(), false, 'and Clear is not offered');
+
+    await page.fill('#fSearch', 'caps');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Caps']), 'search matches title, path and keyword');
+    R.eq(await label(), '1 of 3', 'the count says how much is hidden');
+    R.eq(await page.locator('#btnClearFilters').isVisible(), true, 'Clear is offered once a filter is on');
+    await page.fill('#fSearch', 'baseball gifts for boys');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['baseball gifts for boys']), 'a keyword with no page of its own is searchable');
+    await page.fill('#fSearch', 'zzzz');
+    await settle(0);
+    R.has(await page.locator('#queue').innerText(), 'No page matches');
+
+    await page.click('#btnClearFilters');
+    await settle(3);
+    R.eq(await label(), '3 pages', 'Clear puts the whole queue back');
+
+    await page.selectOption('#fStatus', 'not_ranking');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['baseball gifts for boys']), 'status: no page ranking');
+    await page.selectOption('#fStatus', 'page');
+    await settle(2);
+    R.eq(JSON.stringify((await names()).sort()), JSON.stringify(['Backpacks', 'Caps']), 'status: ranking');
+    await page.selectOption('#fStatus', '');
+
+    await settle(3);
+    await page.selectOption('#fEvidence', 'strong');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks']), 'evidence: strong');
+    await page.selectOption('#fEvidence', '');
+
+    await settle(3);
+    await page.selectOption('#fImpressions', '10000');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Caps']), 'impressions: 10K+ keeps only the page that reaches it');
+    await page.selectOption('#fImpressions', '0');
+    await settle(3);
+
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Caps', 'baseball gifts for boys']), 'SILO\'s own order is the default');
+    await page.selectOption('#fSort', 'impressions');
+    await settle(3);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Caps', 'Backpacks', 'baseball gifts for boys']), 'sort: impressions');
+    await page.selectOption('#fSort', 'title');
+    await settle(3);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'baseball gifts for boys', 'Caps']), 'sort: A–Z, and case does not split the list');
+    await page.selectOption('#fSort', 'rank');
+    await settle(3);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Caps', 'baseball gifts for boys']), 'sort: best rank, and a page with no observed rank sorts last');
+    await page.click('#btnClearFilters');
+    await settle(3);
+    R.eq(await page.locator('#fSort').inputValue(), 'opportunity', 'Clear resets the sort too');
+    R.eq(await queries(), beforeFilters, 'filtering and sorting read nothing new');
 
     const detail = () => page.locator('#detail').innerText();
     let d = await detail();
@@ -118,7 +188,9 @@ const tables = {
     R.has(d, 'bl101.com');
     R.has(d, '(you)');
     R.has(d, 'Say “Baseball Backpacks” in the title, and cut the search description to one sentence');
-    R.has(d, 'You approve every edit. SILO never publishes.');
+    // The strip offers drafting only -- nothing on this page publishes.
+    R.eq((await page.locator('.ss-rec .bcn-btn').allInnerTexts()).join('|'), 'Draft with Ask SILO|Create draft task', 'the only two actions are drafts');
+    R.not(d, 'Publish');
     R.ok('a competitor title is rendered as text, not HTML', (await page.evaluate(() => window.__PWNED__)) === undefined);
     R.has(d, '<img src=x', 'the hostile title is shown escaped');
 
@@ -170,7 +242,9 @@ const tables = {
     R.has(d, '900');
     R.not(d, 'How the page shows in Google');
     R.has(d, 'Demand exists and no page of ours ranks.');
-    R.has(d, 'That is not proof we have no page');
+    // Absence is stated as what was observed, never as "we have no page".
+    R.has(d, 'No page of ours was in the observed results');
+    R.not(d, 'we have no page');
 
     // Drafting a task for it needs the person to say existing page or new.
     const inserts = () => page.evaluate(() => window.__QUERIES__.filter(x => x._op === 'insert').length);

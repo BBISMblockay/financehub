@@ -114,6 +114,30 @@ const writes = (page, op) => page.evaluate((o) => window.__QUERIES__.filter((x) 
     R.has(pub, 'Live since');
     R.has(pub, '30 days on Oct 3, 2026');
     R.eq(await page.locator('[data-task="live"] [data-act]').count(), 0, 'a published task offers no actions');
+
+    // ── Search, over the tasks already read ─────────────────────────────
+    await page.click('[data-filter="all"]');
+    const shownTitles = () => page.$$eval('#list .st-title', (h) => h.map(x => x.textContent.trim()));
+    const all = await shownTitles();
+    const reads = () => page.evaluate(() => window.__QUERIES__.length);
+    const readsBefore = await reads();
+    await page.fill('#search', 'hood');
+    R.eq((await shownTitles()).length, 1, 'search narrows the list');
+    R.has((await shownTitles())[0], 'Hoodies');
+    await page.fill('#search', 'collections/caps');
+    R.ok('it matches the page, not only the title', (await shownTitles()).length > 0);
+    await page.fill('#search', 'zzz');
+    R.has(await page.locator('#list').innerText(), 'No task matches this search', 'an empty list says the search did it');
+    await page.fill('#search', '');
+    R.eq(await shownTitles(), all, 'clearing it puts them all back');
+    R.eq(await reads(), readsBefore, 'and none of it read anything');
+
+    // The page no longer explains itself.
+    R.not(await page.locator('.st-wrap').innerText(), 'Approving never changes the website');
+    // A row's lead action is flat, not a filled primary.
+    await page.click('[data-filter="open"]');
+    R.eq(await page.locator('#list .st-actions .bcn-btn--primary').count(), 0, 'no filled button in a task row');
+    R.ok('the lead action is still there', (await page.locator('#list [data-act="approve"]').count()) > 0);
     await page.close();
 
     // ── A drafter who cannot approve ─────────────────────────────────────

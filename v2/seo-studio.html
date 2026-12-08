@@ -10,112 +10,109 @@
     /* SEO Studio: seo_recommendations_v read one PAGE at a time. The page
        adds no score of its own (seo-studio.js sums the view's), and every
        finding names its source, so an absent value never reads as fine. */
-    .ss-wrap { display:grid; grid-template-columns:minmax(300px, 380px) minmax(0, 1fr); gap:20px; padding:18px 20px 32px; align-items:start; }
+    .ss-wrap { display:grid; grid-template-columns:302px minmax(0, 1fr); gap:14px; padding:12px 14px 24px; align-items:start; }
     @media (max-width: 1100px) { .ss-wrap { grid-template-columns:1fr; } }
-    .ss-hero h1 { margin:0; font-size:28px; font-weight:800; letter-spacing:-0.02em; color:var(--bcn-ink); }
-    .ss-hero p { margin:4px 0 0; font-size:13.5px; color:var(--bcn-ink-2); }
-    .ss-fresh { font-family:var(--bcn-mono); font-size:10.5px; letter-spacing:.04em; color:var(--bcn-ink-3); text-transform:uppercase; }
-    .ss-queue { display:flex; flex-direction:column; gap:12px; }
-    .ss-queue-head { display:flex; justify-content:space-between; align-items:baseline; margin-top:6px; }
-    .ss-queue-head h2 { margin:0; font-size:15px; font-weight:700; }
-    .ss-card { all:unset; box-sizing:border-box; cursor:pointer; display:flex; gap:12px; padding:12px; background:var(--bcn-surface); border:1px solid var(--bcn-border); border-radius:8px; }
+    .ss-fresh { font-family:var(--bcn-mono); font-size:10px; letter-spacing:.05em; color:var(--bcn-ink-3); text-transform:uppercase; }
+    .ss-queue { display:flex; flex-direction:column; gap:8px; }
+    .ss-queue-head { display:flex; justify-content:space-between; align-items:baseline; }
+    .ss-queue-head h2 { margin:0; font-size:12.5px; font-weight:700; }
+    .ss-filters { display:flex; flex-direction:column; gap:6px; padding:8px; background:var(--bcn-surface); border:1px solid var(--bcn-border); border-radius:5px; }
+    .ss-filters .bcn-field { width:100%; font-size:11.5px; padding:4px 7px; min-width:0; height:auto; }
+    .ss-frow { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+    .ss-clear { all:unset; cursor:pointer; align-self:flex-start; font-size:11px; font-weight:600; color:var(--bcn-accent); }
+    .ss-clear:focus-visible { outline:2px solid var(--bcn-accent); outline-offset:2px; }
+    /* `all:unset` resets display, which drops the UA rule behind [hidden]. */
+    .ss-clear[hidden] { display:none; }
+    .ss-list { display:flex; flex-direction:column; gap:5px; }
+    .ss-card { all:unset; box-sizing:border-box; cursor:pointer; display:flex; gap:9px; align-items:center; padding:7px 9px; background:var(--bcn-surface); border:1px solid var(--bcn-border); border-left:3px solid transparent; border-radius:5px; }
     .ss-card:hover { border-color:var(--bcn-border-strong); }
     .ss-card:focus-visible { outline:2px solid var(--bcn-accent); outline-offset:2px; }
-    .ss-card[aria-current="true"] { border:2px solid var(--bcn-pos); padding:11px; }
-    .ss-card--lead { flex-direction:column; padding:0; overflow:hidden; gap:0; }
-    .ss-card--lead[aria-current="true"] { padding:0; }
-    .ss-card--lead .ss-card-body { padding:14px 16px; }
-    .ss-thumbs { display:flex; height:132px; background:var(--bcn-sunken, var(--bcn-bg)); }
-    .ss-thumbs img { flex:1 1 0; min-width:0; height:132px; object-fit:cover; }
-    .ss-thumb { width:88px; height:104px; flex-shrink:0; border-radius:6px; object-fit:cover; background:var(--bcn-sunken, var(--bcn-bg)); }
-    .ss-thumb--blank { display:flex; align-items:center; justify-content:center; font-family:var(--bcn-mono); font-size:10px; color:var(--bcn-ink-3); text-transform:uppercase; letter-spacing:.06em; text-align:center; padding:6px; box-sizing:border-box; }
-    .ss-card-body { display:flex; flex-direction:column; gap:5px; min-width:0; }
-    .ss-card-title { display:flex; justify-content:space-between; gap:8px; font-size:16px; font-weight:700; color:var(--bcn-ink); }
-    .ss-card-title .ss-n { font-family:var(--bcn-mono); font-size:11px; font-weight:500; color:var(--bcn-ink-3); }
-    .ss-path { font-family:var(--bcn-mono); font-size:11.5px; color:var(--bcn-ink-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .ss-pills { display:flex; flex-wrap:wrap; gap:6px; }
-    .ss-pill { font-size:11.5px; padding:2px 9px; border-radius:999px; background:var(--bcn-sunken, var(--bcn-bg)); color:var(--bcn-ink-2); white-space:nowrap; }
+    .ss-card[aria-current="true"] { border-color:var(--bcn-accent-border); border-left-color:var(--bcn-accent); background:var(--bcn-accent-soft); }
+    .ss-thumb { width:34px; height:34px; flex:0 0 34px; border-radius:4px; object-fit:cover; background:var(--bcn-sunken, var(--bcn-bg)); }
+    .ss-thumb--blank { display:grid; place-items:center; overflow:hidden; font-family:var(--bcn-mono); font-size:8px; line-height:1.15; color:var(--bcn-ink-3); text-transform:uppercase; text-align:center; padding:2px; box-sizing:border-box; }
+    .ss-card-body { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+    .ss-card-title { font-size:12.5px; font-weight:600; line-height:1.25; color:var(--bcn-ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .ss-path { font-family:var(--bcn-mono); font-size:10px; color:var(--bcn-ink-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .ss-pills { display:flex; flex-wrap:wrap; gap:4px; }
+    .ss-pill { font-size:9.5px; line-height:1.5; padding:1px 6px; border-radius:999px; background:var(--bcn-sunken, var(--bcn-bg)); color:var(--bcn-ink-2); white-space:nowrap; }
     .ss-pill--strong { background:var(--bcn-pos-soft); color:color-mix(in oklch, var(--bcn-pos) 70%, var(--bcn-ink)); font-weight:600; }
-    .ss-pill--moderate { background:color-mix(in oklch, var(--bcn-warn) 16%, var(--bcn-surface)); color:color-mix(in oklch, var(--bcn-warn) 55%, var(--bcn-ink)); font-weight:600; }
+    .ss-pill--moderate { background:color-mix(in oklch, var(--bcn-warn) 18%, var(--bcn-surface)); color:color-mix(in oklch, var(--bcn-warn) 55%, var(--bcn-ink)); font-weight:600; }
     .ss-pill--early { background:var(--bcn-sunken, var(--bcn-bg)); color:var(--bcn-ink-3); font-weight:600; }
     .ss-pill--needs { background:var(--bcn-accent-soft); color:var(--bcn-accent); font-weight:600; }
-    .ss-card-line { font-size:14px; font-weight:700; color:var(--bcn-ink); }
-    .ss-card-sub { font-family:var(--bcn-mono); font-size:11px; color:var(--bcn-ink-3); }
-    .ss-go { display:flex; justify-content:space-between; align-items:center; margin-top:4px; padding:8px 12px; border-radius:4px; background:var(--bcn-pos-soft); color:color-mix(in oklch, var(--bcn-pos) 70%, var(--bcn-ink)); font-size:13px; font-weight:600; }
-    .ss-more { all:unset; cursor:pointer; text-align:center; font-size:12.5px; font-weight:600; color:var(--bcn-accent); padding:6px; }
+    .ss-measure { display:flex; flex-direction:column; align-items:flex-end; gap:1px; flex-shrink:0; }
+    .ss-measure b { font-family:var(--bcn-mono); font-size:11.5px; font-weight:600; color:var(--bcn-ink); }
+    .ss-measure span { font-family:var(--bcn-mono); font-size:8.5px; letter-spacing:.04em; text-transform:uppercase; color:var(--bcn-ink-3); }
+    .ss-more { all:unset; cursor:pointer; text-align:center; font-size:11.5px; font-weight:600; color:var(--bcn-accent); padding:4px; }
 
-    .ss-detail { background:var(--bcn-surface); border:1px solid var(--bcn-border); border-radius:10px; padding:22px 26px; display:flex; flex-direction:column; gap:16px; min-width:0; }
-    .ss-top { display:flex; justify-content:space-between; gap:20px; flex-wrap:wrap; }
-    .ss-crumb { font-family:var(--bcn-mono); font-size:10.5px; letter-spacing:.08em; color:var(--bcn-ink-3); text-transform:uppercase; }
-    .ss-title { font-size:30px; font-weight:800; letter-spacing:-0.02em; color:var(--bcn-ink); margin:2px 0; }
-    .ss-url { font-family:var(--bcn-mono); font-size:12.5px; color:var(--bcn-ink-2); }
+    .ss-detail { background:var(--bcn-surface); border:1px solid var(--bcn-border); border-radius:6px; padding:14px 16px; display:flex; flex-direction:column; gap:11px; min-width:0; }
+    .ss-top { display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; align-items:flex-start; }
+    .ss-crumb { font-family:var(--bcn-mono); font-size:9.5px; letter-spacing:.07em; color:var(--bcn-ink-3); text-transform:uppercase; }
+    .ss-title { font-size:19px; font-weight:700; letter-spacing:-0.015em; color:var(--bcn-ink); margin:1px 0; }
+    .ss-url { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-2); }
     .ss-url a { color:inherit; }
-    .ss-steps { display:flex; align-items:flex-start; padding-top:8px; }
-    .ss-step { display:flex; flex-direction:column; align-items:center; gap:6px; width:84px; font-size:12px; color:var(--bcn-ink-3); }
-    .ss-dot { width:12px; height:12px; border-radius:50%; border:2px solid var(--bcn-border-strong); box-sizing:border-box; }
+    .ss-steps { display:flex; align-items:center; padding-top:2px; }
+    .ss-step { display:flex; align-items:center; gap:5px; font-size:10.5px; color:var(--bcn-ink-3); }
+    .ss-dot { width:8px; height:8px; border-radius:50%; border:1.5px solid var(--bcn-border-strong); box-sizing:border-box; }
     .ss-step.is-done .ss-dot, .ss-step.is-current .ss-dot { background:var(--bcn-pos); border-color:var(--bcn-pos); }
     .ss-step.is-current { color:var(--bcn-ink); font-weight:700; }
-    .ss-line { width:36px; height:2px; background:var(--bcn-border); margin-top:6px; }
+    .ss-line { width:22px; height:1.5px; background:var(--bcn-border); margin:0 7px; }
     .ss-line.is-done { background:var(--bcn-pos); }
-    .ss-steplabel { font-size:11.5px; color:var(--bcn-ink-3); text-align:right; margin-top:4px; }
-    .ss-tabs { display:flex; gap:26px; border-bottom:1px solid var(--bcn-border); }
-    .ss-tab { all:unset; cursor:pointer; padding:0 0 10px; font-size:14px; color:var(--bcn-ink-2); border-bottom:2px solid transparent; }
+    .ss-steplabel { font-family:var(--bcn-mono); font-size:9.5px; letter-spacing:.05em; text-transform:uppercase; color:var(--bcn-ink-3); text-align:right; margin-top:3px; }
+    .ss-tabs { display:flex; gap:18px; border-bottom:1px solid var(--bcn-border); }
+    .ss-tab { all:unset; cursor:pointer; padding:0 0 7px; font-size:12.5px; color:var(--bcn-ink-2); border-bottom:2px solid transparent; }
     .ss-tab[aria-selected="true"] { color:var(--bcn-ink); font-weight:700; border-bottom-color:var(--bcn-ink); }
     .ss-tab:focus-visible { outline:2px solid var(--bcn-accent); outline-offset:3px; }
     .ss-pane[hidden] { display:none; }
-    .ss-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:16px; }
+    .ss-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; }
     @media (max-width: 1300px) { .ss-grid { grid-template-columns:1fr; } }
-    .ss-box { border:1px solid var(--bcn-border); border-radius:8px; padding:18px; display:flex; flex-direction:column; gap:12px; min-width:0; }
+    .ss-box { border:1px solid var(--bcn-border); border-radius:5px; padding:12px; display:flex; flex-direction:column; gap:9px; min-width:0; }
     .ss-box--wide { grid-column:1 / -1; }
-    .ss-box-head { display:flex; justify-content:space-between; align-items:baseline; gap:12px; }
-    .ss-box-head h3 { margin:0; font-size:15px; font-weight:700; color:var(--bcn-ink); }
-    .ss-src { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); text-transform:uppercase; letter-spacing:.04em; white-space:nowrap; }
-    .ss-serp { border:1px solid var(--bcn-border); border-radius:8px; padding:14px 16px; display:flex; flex-direction:column; gap:4px; background:var(--bcn-bg); }
-    .ss-serp-url { font-size:12px; color:var(--bcn-ink-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .ss-serp-title { font-size:18px; color:var(--bcn-accent); }
-    .ss-serp-desc { font-size:13px; line-height:1.45; color:var(--bcn-ink-2); }
+    .ss-box-head { display:flex; flex-direction:column; gap:1px; text-align:center; }
+    .ss-box-head h3 { margin:0; font-size:12.5px; font-weight:700; color:var(--bcn-ink); }
+    .ss-src { font-family:var(--bcn-mono); font-size:9.5px; color:var(--bcn-ink-3); text-transform:uppercase; letter-spacing:.05em; }
+    .ss-serp { border:1px solid var(--bcn-border); border-radius:5px; padding:10px 11px; display:flex; flex-direction:column; gap:2px; background:var(--bcn-bg); }
+    .ss-serp-url { font-size:10.5px; color:var(--bcn-ink-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .ss-serp-title { font-size:14px; color:var(--bcn-accent); }
+    .ss-serp-desc { font-size:11.5px; line-height:1.4; color:var(--bcn-ink-2); }
     .ss-serp-desc.is-absent { font-style:italic; color:var(--bcn-ink-3); }
-    .ss-findings { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:9px; }
-    .ss-findings li { display:flex; gap:10px; align-items:flex-start; font-size:13px; color:var(--bcn-ink); }
-    .ss-findings .ss-mark { flex-shrink:0; width:9px; height:9px; margin-top:4px; border-radius:50%; box-sizing:border-box; }
-    .ss-mark--neg { background:var(--bcn-neg); } .ss-mark--pos { background:var(--bcn-pos); } .ss-mark--info { border:2px solid var(--bcn-ink-4); }
-    .ss-findings .ss-fsrc { font-family:var(--bcn-mono); font-size:10px; color:var(--bcn-ink-3); margin-left:4px; }
-    .ss-findings .bcn-btn { margin-left:auto; padding:3px 10px; font-size:12px; flex-shrink:0; }
-    .ss-tiles { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
-    .ss-tile { padding:14px; border-radius:8px; background:var(--bcn-bg); display:flex; flex-direction:column; gap:4px; }
+    .ss-findings { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+    .ss-findings li { display:flex; gap:8px; align-items:flex-start; font-size:11.5px; line-height:1.4; color:var(--bcn-ink); }
+    .ss-findings .ss-mark { flex-shrink:0; width:7px; height:7px; margin-top:4px; border-radius:50%; box-sizing:border-box; }
+    .ss-mark--neg { background:var(--bcn-neg); } .ss-mark--pos { background:var(--bcn-pos); } .ss-mark--info { border:1.5px solid var(--bcn-ink-4); }
+    .ss-findings .ss-fsrc { font-family:var(--bcn-mono); font-size:9px; color:var(--bcn-ink-3); margin-left:4px; }
+    .ss-findings .bcn-btn { margin-left:auto; padding:2px 8px; font-size:11px; flex-shrink:0; }
+    .ss-tiles { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+    .ss-tile { padding:9px 10px; border-radius:5px; background:var(--bcn-bg); display:flex; flex-direction:column; gap:1px; }
     .ss-tile--rank { background:var(--bcn-accent-soft); }
-    .ss-tile-k { font-family:var(--bcn-mono); font-size:10.5px; letter-spacing:.04em; color:var(--bcn-ink-3); text-transform:uppercase; }
+    .ss-tile-k { font-family:var(--bcn-mono); font-size:9.5px; letter-spacing:.04em; color:var(--bcn-ink-3); text-transform:uppercase; }
     .ss-tile--rank .ss-tile-k { color:var(--bcn-accent); }
-    .ss-big { font-family:var(--bcn-mono); font-size:38px; font-weight:600; line-height:1.05; color:var(--bcn-ink); }
-    .ss-big.is-absent { font-size:15px; font-weight:500; color:var(--bcn-ink-3); padding:10px 0; }
-    .ss-tile-s { font-size:12px; color:var(--bcn-ink-2); }
-    .ss-stats { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; padding-top:10px; border-top:1px solid var(--bcn-border); }
-    .ss-stat b { display:block; font-family:var(--bcn-mono); font-size:20px; font-weight:600; color:var(--bcn-ink); }
-    .ss-stat span { font-size:12px; color:var(--bcn-ink-2); }
-    .ss-note { font-size:12px; color:var(--bcn-ink-3); }
-    .ss-table { width:100%; border-collapse:collapse; font-size:13px; }
-    .ss-table th { text-align:left; font-family:var(--bcn-mono); font-size:10.5px; font-weight:500; letter-spacing:.04em; color:var(--bcn-ink-3); text-transform:uppercase; padding:6px 8px 6px 0; }
-    .ss-table td { padding:9px 8px 9px 0; border-top:1px solid var(--bcn-border); vertical-align:top; color:var(--bcn-ink); }
+    .ss-big { font-family:var(--bcn-mono); font-size:22px; font-weight:600; line-height:1.1; color:var(--bcn-ink); }
+    .ss-big.is-absent { font-size:12px; font-weight:500; color:var(--bcn-ink-3); padding:4px 0; }
+    .ss-tile-s { font-size:10.5px; color:var(--bcn-ink-2); }
+    .ss-stats { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; padding-top:8px; border-top:1px solid var(--bcn-border); }
+    .ss-stat b { display:block; font-family:var(--bcn-mono); font-size:15px; font-weight:600; color:var(--bcn-ink); }
+    .ss-stat span { font-size:10.5px; color:var(--bcn-ink-2); }
+    .ss-note { font-size:10.5px; color:var(--bcn-ink-3); }
+    .ss-table { width:100%; border-collapse:collapse; font-size:11.5px; }
+    .ss-table th { text-align:left; font-family:var(--bcn-mono); font-size:9.5px; font-weight:500; letter-spacing:.04em; color:var(--bcn-ink-3); text-transform:uppercase; padding:4px 8px 4px 0; }
+    .ss-table td { padding:6px 8px 6px 0; border-top:1px solid var(--bcn-border); vertical-align:top; color:var(--bcn-ink); }
     .ss-table td.num { font-family:var(--bcn-mono); font-weight:600; white-space:nowrap; }
     .ss-table tr.is-own td { background:var(--bcn-pos-soft); }
     .ss-table a { color:var(--bcn-ink); }
-    .ss-rec { display:flex; gap:18px; align-items:center; flex-wrap:wrap; padding:18px 20px; border-radius:8px; background:var(--bcn-pos-soft); border:1px solid var(--bcn-pos-border); }
-    .ss-rec-main { flex:1 1 380px; display:flex; flex-direction:column; gap:6px; min-width:0; }
-    .ss-rec-main h3 { margin:0; font-size:17px; font-weight:700; color:var(--bcn-ink); }
-    .ss-rec-main p { margin:0; font-size:13px; color:var(--bcn-ink-2); }
-    .ss-chips { display:flex; flex-wrap:wrap; gap:8px; }
-    .ss-chip { font-size:12px; padding:3px 10px; border-radius:4px; background:var(--bcn-surface); border:1px solid var(--bcn-pos-border); color:var(--bcn-ink); }
-    .ss-rec-act { display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
-    .ss-rec-act .ss-btns { display:flex; gap:10px; flex-wrap:wrap; justify-content:flex-end; }
-    .ss-btn-dark { display:inline-flex; align-items:center; padding:10px 16px; border-radius:4px; background:var(--bcn-band); color:var(--bcn-band-ink); font-size:14px; font-weight:700; text-decoration:none; border:0; cursor:pointer; }
-    .ss-btn-dark:hover { background:var(--bcn-band-hi); color:var(--bcn-band-ink); }
-    .ss-btn-dark:focus-visible { outline:2px solid var(--bcn-accent); outline-offset:2px; }
-    .ss-empty { padding:40px 20px; text-align:center; color:var(--bcn-ink-3); font-size:13.5px; }
-    .ss-empty b { display:block; color:var(--bcn-ink); font-size:15px; margin-bottom:6px; }
-    .ss-skel { background:var(--bcn-bg); border-radius:8px; min-height:120px; }
+    .ss-rec { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:10px 12px; border-radius:5px; background:var(--bcn-pos-soft); border:1px solid var(--bcn-pos-border); }
+    .ss-rec-main { flex:1 1 360px; display:flex; flex-direction:column; gap:5px; min-width:0; }
+    .ss-rec-main h3 { margin:0; font-size:13.5px; font-weight:700; color:var(--bcn-ink); }
+    .ss-rec-main p { margin:0; font-size:11.5px; color:var(--bcn-ink-2); }
+    .ss-chips { display:flex; flex-wrap:wrap; gap:6px; }
+    .ss-chip { font-size:10.5px; padding:2px 7px; border-radius:3px; background:var(--bcn-surface); border:1px solid var(--bcn-pos-border); color:var(--bcn-ink); }
+    .ss-rec-act { display:flex; gap:7px; flex-wrap:wrap; }
+    .ss-rec-act .bcn-btn { font-size:11.5px; padding:4px 10px; }
+    .ss-empty { padding:28px 16px; text-align:center; color:var(--bcn-ink-3); font-size:12px; }
+    .ss-empty b { display:block; color:var(--bcn-ink); font-size:13px; margin-bottom:5px; }
+    .ss-skel { background:var(--bcn-bg); border-radius:6px; min-height:72px; }
     dialog.ss-dialog { border:1px solid var(--bcn-border); border-radius:10px; padding:0; width:min(620px, 94vw); max-height:88vh; }
     dialog.ss-dialog::backdrop { background:rgba(0,0,0,.35); }
-    #status { margin:12px 20px 0; }
+    #status { margin:10px 14px 0; }
   </style>
   <link rel="stylesheet" href="seo-suite.css" />
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
@@ -140,15 +137,42 @@
 
     <div class="ss-wrap">
       <aside class="ss-queue" aria-label="Pages to work on">
-        <div class="ss-hero">
-          <h1>SEO Studio</h1>
-          <p>One page at a time: where it ranks, what Google shows, and what to change.</p>
-        </div>
         <div class="ss-queue-head">
           <h2>Up next</h2>
           <span class="ss-fresh" id="queueCount"></span>
         </div>
-        <div id="queue" class="ss-queue"><div class="ss-skel"></div><div class="ss-skel"></div></div>
+        <div class="ss-filters">
+          <input id="fSearch" class="bcn-field" type="search" placeholder="Search pages and keywords" aria-label="Search pages and keywords" />
+          <div class="ss-frow">
+            <select id="fStatus" class="bcn-field" aria-label="Status">
+              <option value="">All statuses</option>
+              <option value="not_ranking">No page ranking</option>
+              <option value="page">Ranking</option>
+            </select>
+            <select id="fEvidence" class="bcn-field" aria-label="Evidence">
+              <option value="">All evidence</option>
+              <option value="strong">Strong</option>
+              <option value="moderate">Moderate</option>
+              <option value="early">Early</option>
+            </select>
+          </div>
+          <div class="ss-frow">
+            <select id="fImpressions" class="bcn-field" aria-label="Impressions">
+              <option value="0">Any impressions</option>
+              <option value="1000">1K+</option>
+              <option value="10000">10K+</option>
+              <option value="50000">50K+</option>
+            </select>
+            <select id="fSort" class="bcn-field" aria-label="Sort">
+              <option value="opportunity">Sort: opportunity</option>
+              <option value="impressions">Sort: impressions</option>
+              <option value="rank">Sort: best rank</option>
+              <option value="title">Sort: A–Z</option>
+            </select>
+          </div>
+          <button type="button" class="ss-clear" id="btnClearFilters" hidden>Clear filters</button>
+        </div>
+        <div id="queue" class="ss-list"><div class="ss-skel"></div><div class="ss-skel"></div></div>
       </aside>
 
       <section class="ss-detail" id="detail" aria-live="polite">
@@ -184,7 +208,7 @@
         <textarea id="tRationale" class="bcn-field" rows="6" style="font-family:var(--bcn-mono);font-size:11px"></textarea></div>
     </div>
     <div class="bcn-card-foot" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
-      <span class="ss-note">Saves as a draft in Projects → SEO Recommendations. Nothing is approved or published from here.</span>
+      <span class="ss-note">Saves as a draft in Projects → SEO Recommendations.</span>
       <button id="btnTaskConfirm" class="bcn-btn bcn-btn--primary" type="button">Create draft task</button>
     </div>
   </div>
@@ -256,8 +280,9 @@
 
   let _co = null;
   const S = {
-    recs: [], landscape: [], queue: [], selected: null, tab: 'overview', shown: 6,
+    recs: [], landscape: [], queue: [], view: [], selected: null, tab: 'overview', shown: 12,
     scEnd: null, runDay: null, tasks: [], pubs: [], media: {}, collections: {}, pages: {},
+    f: { q: '', status: '', evidence: '', minImpr: 0, sort: 'opportunity' },
   };
 
   // ── Loads ────────────────────────────────────────────────────────────────
@@ -409,65 +434,96 @@
     return { lead, land, results, above, serpTitle, col, found, stats: ST.pageStats(page.scRows) };
   }
 
-  // ── Rendering ────────────────────────────────────────────────────────────
-  function thumb(g, big) {
-    const imgs = S.media[g.key] || [];
-    if (big) {
-      if (!imgs.length) return '';
-      return `<div class="ss-thumbs">${imgs.slice(0, 2).map(i => `<img src="${esc(i.image_url)}" alt="${esc(i.product_title || '')}" loading="lazy">`).join('')}</div>`;
+  // ── Filtering and sorting the queue ──────────────────────────────────────
+  /** The impressions a page is filtered and sorted on: the largest Search
+   * Console figure any of its rows carries. Null when Google returned none,
+   * which is not the same as zero -- such a page is only filtered out once a
+   * minimum is asked for. */
+  function groupImpressions(g) {
+    let best = null;
+    for (const r of g.rows || []) {
+      const v = r.sc_impressions_28d;
+      if (v != null && (best == null || Number(v) > best)) best = Number(v);
     }
+    return best;
+  }
+  function filtersActive() {
+    return !!(S.f.q || S.f.status || S.f.evidence || S.f.minImpr > 0 || S.f.sort !== 'opportunity');
+  }
+  /** The queue as the filters leave it. S.queue keeps SILO's own order, so
+   * clearing the filters restores it exactly. */
+  function applyFilters() {
+    const q = S.f.q.trim().toLowerCase();
+    let out = S.queue.filter((g) => {
+      if (S.f.status && g.kind !== S.f.status) return false;
+      if (S.f.evidence && g.evidence !== S.f.evidence) return false;
+      if (S.f.minImpr > 0) {
+        const im = groupImpressions(g);
+        if (im == null || im < S.f.minImpr) return false;
+      }
+      if (q) {
+        const hay = [g.title, g.path, ...(g.keywords || [])].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (S.f.sort === 'impressions') {
+      out = out.slice().sort((a, b) => (groupImpressions(b) ?? -1) - (groupImpressions(a) ?? -1));
+    } else if (S.f.sort === 'rank') {
+      // A page with no observed rank sorts last, never as rank 0.
+      out = out.slice().sort((a, b) => (a.bestRank?.position ?? 1e6) - (b.bestRank?.position ?? 1e6));
+    } else if (S.f.sort === 'title') {
+      out = out.slice().sort((a, b) => String(a.title).localeCompare(String(b.title)));
+    }
+    S.view = out;
+    return out;
+  }
+
+  // ── Rendering ────────────────────────────────────────────────────────────
+  function thumb(g) {
+    const imgs = S.media[g.key] || [];
     if (imgs[0]) return `<img class="ss-thumb" src="${esc(imgs[0].image_url)}" alt="${esc(imgs[0].product_title || '')}" loading="lazy">`;
-    return `<div class="ss-thumb ss-thumb--blank" aria-hidden="true">${esc(g.kind === 'not_ranking' ? 'Not ranking' : (KIND_LABEL[g.pageType] || 'Page'))}</div>`;
+    // No photo: a plain tile. The kind is on the pill beside it, and a word
+    // longer than "No page" does not fit 34px.
+    return `<div class="ss-thumb ss-thumb--blank" aria-hidden="true">${g.kind === 'not_ranking' ? 'No<br>page' : ''}</div>`;
   }
   function pills(g) {
     const kind = g.kind === 'not_ranking' ? '<span class="ss-pill ss-pill--needs">No page ranking</span>' : `<span class="ss-pill">${esc(KIND_LABEL[g.pageType] || 'Page')}</span>`;
-    return `<div class="ss-pills">${kind}${g.evidence ? `<span class="ss-pill ss-pill--${esc(g.evidence)}">${esc(EVIDENCE_WORD[g.evidence])}</span>` : ''}</div>`;
+    return `<div class="ss-pills">${kind}${g.evidence ? `<span class="ss-pill ss-pill--${esc(g.evidence)}">${esc(EVIDENCE_WORD[g.evidence].replace(' evidence', ''))}</span>` : ''}</div>`;
   }
-  function cardLine(g) {
-    if (g.kind === 'not_ranking') {
-      const row = g.rows[0];
-      return row.sc_impressions_28d != null ? `${shortNum(row.sc_impressions_28d)} impressions with no ranking page` : 'Demand with no ranking page';
-    }
-    const range = ST.rankRange(g);
-    const n = g.keywords.length;
-    return range ? `${range} on ${n} tracked keyword${n === 1 ? '' : 's'}` : `${n} tracked keyword${n === 1 ? '' : 's'}`;
-  }
-  function cardSub(g) {
-    const top = g.rows.slice().sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))[0];
-    const lbl = K.RECOMMENDATION_CLASS_LABELS[top.opportunity_class] || top.opportunity_class;
-    return g.bestRank ? `${lbl} · “${g.bestRank.keyword}”` : lbl;
+  /** The one number a row carries: where a page ranks, or the demand behind a
+   * search no page of ours answers. */
+  function measure(g) {
+    if (g.kind !== 'not_ranking' && g.bestRank) return `<div class="ss-measure"><b>#${esc(g.bestRank.position)}</b><span>rank</span></div>`;
+    const im = groupImpressions(g);
+    if (im != null) return `<div class="ss-measure"><b>${esc(shortNum(im))}</b><span>impr</span></div>`;
+    return '';
   }
   function renderQueue() {
-    const list = S.queue.slice(0, S.shown);
-    el('queueCount').textContent = S.queue.length ? `${S.queue.length} page${S.queue.length === 1 ? '' : 's'} with opportunities` : '';
+    const view = applyFilters();
+    const list = view.slice(0, S.shown);
+    el('btnClearFilters').hidden = !filtersActive();
+    el('queueCount').textContent = !S.queue.length ? ''
+      : (view.length === S.queue.length ? `${S.queue.length} page${S.queue.length === 1 ? '' : 's'}`
+        : `${view.length} of ${S.queue.length}`);
     if (!S.queue.length) {
       el('queue').innerHTML = `<div class="ss-empty"><b>Nothing to work on yet.</b>This needs a completed rank check (Keywords tab → Tracking) and some Search Console history.</div>`;
       return;
     }
-    el('queue').innerHTML = list.map((g, i) => {
+    if (!view.length) {
+      el('queue').innerHTML = `<div class="ss-empty"><b>No page matches.</b>Widen the filters.</div>`;
+      return;
+    }
+    el('queue').innerHTML = list.map((g) => {
       const current = S.selected === g.key ? 'true' : 'false';
-      if (i === 0) {
-        return `<button type="button" class="ss-card ss-card--lead" data-key="${esc(g.key)}" aria-current="${current}">
-          ${thumb(g, true)}
-          <div class="ss-card-body">
-            <div class="ss-card-title"><span>${esc(g.title)}</span><span class="ss-n">01</span></div>
-            <div class="ss-path">${esc(g.path || (g.keywords.join(', ')))}</div>
-            ${pills(g)}
-            <div class="ss-card-line">${esc(cardLine(g))}</div>
-            <div class="ss-card-sub">${esc(cardSub(g))}</div>
-            <div class="ss-go">Top opportunity<span aria-hidden="true">→</span></div>
-          </div></button>`;
-      }
       return `<button type="button" class="ss-card" data-key="${esc(g.key)}" aria-current="${current}">
-        ${thumb(g, false)}
+        ${thumb(g)}
         <div class="ss-card-body">
-          <div class="ss-card-title"><span>${esc(g.title)}</span><span class="ss-n">${String(i + 1).padStart(2, '0')}</span></div>
+          <div class="ss-card-title">${esc(g.title)}</div>
           <div class="ss-path">${esc(g.path || g.keywords.join(', '))}</div>
           ${pills(g)}
-          <div class="ss-card-line">${esc(cardLine(g))}</div>
-          <div class="ss-card-sub">${esc(cardSub(g))}</div>
-        </div></button>`;
-    }).join('') + (S.queue.length > S.shown ? `<button type="button" class="ss-more" id="btnMore">Show ${Math.min(6, S.queue.length - S.shown)} more</button>` : '');
+        </div>${measure(g)}</button>`;
+    }).join('') + (view.length > S.shown ? `<button type="button" class="ss-more" id="btnMore">Show ${Math.min(12, view.length - S.shown)} more</button>` : '');
   }
 
   /** Tasks aimed at this page: by URL, or by handle on a task with no URL. */
@@ -501,19 +557,19 @@
         ${x.action === 'inspect' ? `<button type="button" class="bcn-btn bcn-btn--ghost" id="btnInspect">Inspect page</button>` : ''}</li>`).join('')}</ul>` : '';
     const rankTile = g.bestRank
       ? `<div class="ss-tile ss-tile--rank"><div class="ss-tile-k">Rank check · ${esc(dayFmt(f.land?.latest_observed_on || S.runDay))}</div>
-           <div class="ss-big">#${g.bestRank.position}</div><div style="font-size:13px">“${esc(g.bestRank.keyword)}”</div>
-           <div class="ss-tile-s">${esc(g.bestRank.device ? g.bestRank.device[0].toUpperCase() + g.bestRank.device.slice(1) : '')}, one snapshot.</div></div>`
+           <div class="ss-big">#${g.bestRank.position}</div>
+           <div class="ss-tile-s">“${esc(g.bestRank.keyword)}”${g.bestRank.device ? `, ${esc(g.bestRank.device)}` : ''}</div></div>`
       : `<div class="ss-tile ss-tile--rank"><div class="ss-tile-k">Rank check</div><div class="ss-big is-absent">Not in the observed results</div></div>`;
     const st = f.stats;
-    const avgTile = `<div class="ss-tile"><div class="ss-tile-k">Google average · 28 days</div>
+    const avgTile = `<div class="ss-tile"><div class="ss-tile-k">Google avg · 28d</div>
         ${st && st.avgPosition != null ? `<div class="ss-big">${st.avgPosition}</div>` : `<div class="ss-big is-absent">Not returned by Google</div>`}
-        <div style="font-size:13px">Every search this page showed for</div>
-        <div class="ss-tile-s">Weighted by impressions${S.scEnd ? `. To ${esc(dayFmt(S.scEnd))}` : ''}.</div></div>`;
-    const statsHtml = st ? `<div class="ss-stats">
-        <div class="ss-stat"><b>${numFmt(st.impressions)}</b><span>impressions</span></div>
-        <div class="ss-stat"><b>${numFmt(st.clicks)}</b><span>clicks</span></div>
-        <div class="ss-stat"><b>${st.ctr == null ? '—' : (st.ctr * 100).toFixed(1) + '%'}</b><span>click rate</span></div></div>`
-      : `<div class="ss-note">Google returned no rows for this page in the window. That is not the same as no traffic.</div>`;
+        <div class="ss-tile-s">Weighted by impressions${S.scEnd ? `, to ${esc(dayFmt(S.scEnd))}` : ''}</div></div>`;
+    const statTiles = st ? `<div class="ss-tile"><div class="ss-tile-k">Impressions · 28d</div><div class="ss-big">${numFmt(st.impressions)}</div>
+          <div class="ss-tile-s">${numFmt(st.clicks)} clicks</div></div>
+        <div class="ss-tile"><div class="ss-tile-k">Click rate</div><div class="ss-big">${st.ctr == null ? '—' : (st.ctr * 100).toFixed(1) + '%'}</div>
+          <div class="ss-tile-s">Of the impressions above</div></div>`
+      : '';
+    const statsNote = st ? '' : `<div class="ss-note">Google returned no rows for this page in the window. That is not the same as no traffic.</div>`;
     const lead = f.lead;
     const ownPos = f.land?.our_serp_position ?? null;
     const aboveRows = f.above.map(a => `<tr><td class="num">#${a.position}</td><td><strong>${esc(a.domain)}</strong></td><td>${linkOrText(a.url, a.title || a.url)}</td></tr>`).join('');
@@ -526,11 +582,11 @@
         <div class="ss-serp"><div class="ss-serp-url">${esc(crumbs)}</div>
           <div class="ss-serp-title">${esc(f.serpTitle || g.title)}</div>${desc}</div>
         ${findingsHtml}</section>
-      <section class="ss-box"><div class="ss-box-head"><h3>Where it ranks</h3></div>
-        <div class="ss-tiles">${rankTile}${avgTile}</div>${statsHtml}
-        <div class="ss-note">A rank check and Google's average are different measures. Both are shown, never merged.</div></section>
-      <section class="ss-box ss-box--wide"><div class="ss-box-head"><h3>Who ranks above you for “${esc(lead)}”</h3>
+      <section class="ss-box"><div class="ss-box-head"><h3>Who ranks above you for “${esc(lead)}”</h3>
         <span class="ss-src">${esc([f.land?.device, dayFmt(f.land?.latest_observed_on)].filter(Boolean).join(' · '))}</span></div>${aboveHtml}</section>
+      <section class="ss-box ss-box--wide"><div class="ss-box-head"><h3>Where it ranks</h3>
+        <span class="ss-src">Rank check · Google 28 days</span></div>
+        <div class="ss-tiles" style="grid-template-columns:repeat(${st ? 4 : 2}, minmax(0, 1fr))">${rankTile}${avgTile}${statTiles}</div>${statsNote}</section>
     </div>${recHtml(g, f)}`;
   }
 
@@ -543,7 +599,7 @@
           <div class="ss-stat"><b>${numFmt(row.sc_impressions_28d)}</b><span>impressions${g.classes[0] === 'missing_category' ? ' (90 days)' : ' (28 days)'}</span></div>
           <div class="ss-stat"><b>${numFmt(row.sc_clicks_28d)}</b><span>clicks</span></div>
           <div class="ss-stat"><b>${row.search_console_avg_position_28d == null ? '—' : Number(row.search_console_avg_position_28d).toFixed(1)}</b><span>Google average position</span></div></div>
-        <div class="ss-note">No page of ours was in the observed results for ${g.keywords.length > 1 ? 'these searches' : 'this search'}. That is not proof we have no page: one may exist and rank below what the check reads. Look for an existing collection or product page before creating a new one. The demand shown is what Google returned; it hides some queries, so this is a floor.</div></section>
+        <div class="ss-note">No page of ours was in the observed results for ${g.keywords.length > 1 ? 'these searches' : 'this search'}.</div></section>
       <section class="ss-box"><div class="ss-box-head"><h3>Who ranks for “${esc(f.lead)}”</h3><span class="ss-src">${esc(dayFmt(f.land?.latest_observed_on))}</span></div>
         ${above ? `<table class="ss-table"><tbody>${above}</tbody></table>` : '<div class="ss-note">No rank check has observed this keyword yet.</div>'}</section>
     </div>${recHtml(g, f)}`;
@@ -564,9 +620,8 @@
           <span class="ss-chip">Before/after measured over 30 and 90 days</span></div>
       </div>
       <div class="ss-rec-act">
-        <div class="ss-btns"><a class="ss-btn-dark" href="${esc(ask)}">Draft improvements with Ask SILO</a>
-          <button type="button" class="bcn-btn" id="btnTask">Create draft task</button></div>
-        <div class="ss-note" style="color:var(--bcn-ink-2)">You approve every edit. SILO never publishes.</div>
+        <a class="bcn-btn bcn-btn--primary" href="${esc(ask)}">Draft with Ask SILO</a>
+        <button type="button" class="bcn-btn" id="btnTask">Create draft task</button>
       </div></section>`;
   }
 
@@ -626,9 +681,32 @@
 
   // ── Events ───────────────────────────────────────────────────────────────
   el('queue').addEventListener('click', async (e) => {
-    if (e.target.closest('#btnMore')) { S.shown += 6; await loadMedia(S.queue.slice(0, S.shown)); renderQueue(); return; }
+    if (e.target.closest('#btnMore')) { S.shown += 12; await loadMedia(S.view.slice(0, S.shown)); renderQueue(); return; }
     const card = e.target.closest('[data-key]');
     if (card) { S.tab = 'overview'; select(card.dataset.key); el('detail').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  });
+
+  /** Filtering is client-side over rows already loaded; it reads nothing new.
+   * A filter that hides the open page leaves it open -- the reader chose it. */
+  async function onFilterChange() {
+    S.f.q = el('fSearch').value || '';
+    S.f.status = el('fStatus').value || '';
+    S.f.evidence = el('fEvidence').value || '';
+    S.f.minImpr = Number(el('fImpressions').value) || 0;
+    S.f.sort = el('fSort').value || 'opportunity';
+    S.shown = 12;
+    renderQueue();
+    await loadMedia(S.view.slice(0, S.shown));
+    renderQueue();
+  }
+  ['fSearch', 'fStatus', 'fEvidence', 'fImpressions', 'fSort'].forEach((id) => {
+    el(id).addEventListener('input', onFilterChange);
+    el(id).addEventListener('change', onFilterChange);
+  });
+  el('btnClearFilters').addEventListener('click', () => {
+    el('fSearch').value = ''; el('fStatus').value = ''; el('fEvidence').value = '';
+    el('fImpressions').value = '0'; el('fSort').value = 'opportunity';
+    onFilterChange();
   });
   el('detail').addEventListener('click', async (e) => {
     const tab = e.target.closest('[data-tab]');
@@ -705,7 +783,8 @@
       const want = new URLSearchParams(location.search).get('page');
       S.selected = S.queue.find(g => g.key === want)?.key || S.queue[0]?.key || null;
       const at = S.queue.findIndex(g => g.key === S.selected);
-      if (at >= S.shown) { S.shown = at + 1; await loadMedia(S.queue.slice(0, S.shown)); }
+      if (at >= S.shown) { S.shown = at + 1; }
+      await loadMedia(S.queue.slice(0, S.shown));
       renderQueue();
       await renderDetail();
     } catch (e) {
