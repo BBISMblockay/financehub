@@ -166,9 +166,21 @@ begin
   -- so another source write waits for it. The one window where that is long is
   -- refresh_product_price_ref() at 09:40 UTC, which recomputes a trailing year
   -- in one call (~11 s on the biggest tenant, 1:40 am Pacific).
+  --
+  -- The rows are taken in COMPANY ORDER, through the subquery, because
+  -- product_cost_cache_warm_all() walks companies in the same order one at a
+  -- time: without a shared order the two lock the same rows in different
+  -- orders and deadlock. Every company has a row (seeded below, and kept by a
+  -- trigger on entities), so there is always a row to serialize on -- a
+  -- company whose state row did not exist yet would have had no lock, and its
+  -- first rebuild could have cleared the flag over an uncommitted first sync.
   update public.product_cost_cache_state
      set stale       = true,
-         stale_since = coalesce(stale_since, now());
+         stale_since = coalesce(stale_since, now())
+   where company_entity_id in (
+     select s.company_entity_id from public.product_cost_cache_state s
+      order by s.company_entity_id
+        for update);
   return null;
 end;
 $$;
@@ -182,6 +194,39 @@ comment on function public.product_cost_cache_mark_stale() is
   'catalog sync pay for this cache. It writes every state row unconditionally, '
   'which is what makes a concurrent rebuild wait rather than clear the flag '
   'over data it could not see.';
+
+-- Every company gets a state row up front, marked stale, so the row-lock
+-- protocol above always has a row to serialize on and the first rebuild of a
+-- brand-new workspace is not a special case.
+insert into public.product_cost_cache_state (company_entity_id, row_count, stale, stale_since)
+select e.id, 0, true, now() from public.entities e
+on conflict (company_entity_id) do nothing;
+
+create or replace function public.product_cost_cache_state_seed()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.product_cost_cache_state (company_entity_id, row_count, stale, stale_since)
+  select e.id, 0, true, now() from public.entities e
+  on conflict (company_entity_id) do nothing;
+  return null;
+end;
+$$;
+
+revoke all on function public.product_cost_cache_state_seed() from public, anon, authenticated;
+
+comment on function public.product_cost_cache_state_seed() is
+  'Gives every company a product_cost_cache_state row. A statement trigger on '
+  'entities: the staleness protocol locks that row, so a company without one '
+  'would have nothing to serialize a first rebuild against.';
+
+drop trigger if exists trg_entities_product_cost_state on public.entities;
+create trigger trg_entities_product_cost_state
+  after insert on public.entities
+  for each statement execute function public.product_cost_cache_state_seed();
 
 -- The sources, named once. Anything that resolves into the cost of record has
 -- to be here, or a change to it would be served stale: the PO lines and their
@@ -373,12 +418,16 @@ begin
         raise warning 'product_cost_cache_warm_all: % failed: %', v_company, sqlerrm;
     end;
   end loop;
-  -- A warning, never an exception. This whole sweep is ONE transaction: raising
-  -- here would roll back every company it had just built, and the migration
-  -- below calls it, so one failing workspace would roll the migration back too.
-  -- The count is the signal a caller can act on; the per-company reason is in
-  -- the server log.
-  if v_failed > 0 then
+  -- This whole sweep is ONE transaction, so raising when SOME companies failed
+  -- would roll back every company it had just built -- the failure would cost
+  -- more than it reports. It warns, and returns the count a caller can act on.
+  -- When NOTHING was built it raises, because then there is nothing to lose and
+  -- a sweep that silently achieves nothing is a cache that is never built: the
+  -- cron watchdog sees that the job ran, not what it did.
+  if v_failed > 0 and v_built = 0 then
+    raise exception 'product_cost_cache_warm_all: every company failed (% of them); see the server log for each',
+      v_failed using errcode = 'data_exception';
+  elsif v_failed > 0 then
     raise warning 'product_cost_cache_warm_all: % companies built, % failed (see the server log for each)',
       v_built, v_failed;
   end if;
@@ -430,11 +479,13 @@ select v.* from public.v_product_cost_live v
    -- would change with cache freshness. The live derivation is scoped by the
    -- policies under it, and po_lines' select policy is `using (true)`
    -- (20260521110000), so a SKU costed only from a PO line is visible across
-   -- tenants through that path. Naming the company here closes it for this view
-   -- whichever arm answers, and still lets a connection with no active company
-   -- (the service role, the SILO MCP) read every company as it did before.
-   and (v.company_entity_id = (select public.active_company_id())
-        or (select public.active_company_id()) is null);
+   -- tenants through that path. Naming the company here closes that for this
+   -- view whichever arm answers -- with NO exemption for a caller that has no
+   -- active company, because an authenticated session whose active company is
+   -- unset is exactly the caller that must not see another tenant's costs. A
+   -- connection that means to read every company (the service role, a
+   -- measurement) reads v_product_cost_live and names the company itself.
+   and v.company_entity_id = (select public.active_company_id());
 
 alter view public.v_product_cost set (security_invoker = true);
 
@@ -469,6 +520,19 @@ select public.silo_cron_define(
   1560
 );
 
--- And once now, so the first page load after this applies is already fast
--- rather than paying for the rebuild.
-select public.product_cost_cache_warm_all();
+-- NOT warmed from inside this file. The sweep is one transaction over every
+-- company, and this transaction already holds the trigger DDL locks taken above
+-- (`drop trigger` takes ACCESS EXCLUSIVE) on all seven source tables: warming
+-- here would block every tenant's writes to those tables for the length of the
+-- sweep, and auto-apply runs at whatever hour a merge lands. The first load of
+-- each workspace takes the live path -- which is exactly what it does today --
+-- and the 09:50 job builds the rest.
+
+-- Ask SILO's schema map has to know the new names, and the two cache tables are
+-- plumbing: v_product_cost is still the name to read, so they are hidden (which
+-- is also the allowlist the Developer API and SILO MCP read, 20261030110000).
+select public.refresh_chat_schema_catalog();
+
+update public.silo_chat_schema_catalog
+   set is_hidden = true
+ where relname in ('product_cost_cache', 'product_cost_cache_state');

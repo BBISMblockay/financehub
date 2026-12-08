@@ -40,13 +40,22 @@ Migration `20261208100000_product_cost_cache.sql`:
   argument; `product_cost_cache_write(company, force)` and
   `product_cost_cache_warm_all()` are service-role only.
   `silo_cron_define('product_cost_cache_refresh', …, '50 9 * * *', …)` runs the
-  sweep ten minutes after the nightly ticket-price refresh it reads.
+  sweep ten minutes after the nightly ticket-price refresh it reads. The
+  migration does **not** warm the cache itself: it holds the trigger DDL locks
+  on all seven source tables, and auto-apply runs at whatever hour a merge
+  lands, so warming there would block every tenant's writes to those tables for
+  the length of the sweep. The first load of each workspace takes the live path,
+  exactly as it does today.
+- `v_product_cost` now returns the **active company's** rows and nothing else,
+  whichever arm answers, with no exemption for a caller that has no active
+  company. A connection that means to read every company — the service role, a
+  measurement — reads `v_product_cost_live` and names the company itself.
 
 `/v2/product-margin.html` fires `refresh_product_cost_cache` without awaiting
 it, so the load that finds the cache stale is no slower than today and the next
 one is fast.
 
-Tests: `scripts/tests/product-cost-cache-database.test.mjs` — 39 checks on real
-PostgreSQL, 14 mutations, applying `20261206050000` → `20261207183000` →
+Tests: `scripts/tests/product-cost-cache-database.test.mjs` — 51 checks on real
+PostgreSQL, 27 mutations, applying `20261206050000` → `20261207183000` →
 `20261208100000` verbatim and then the new file twice; plus `nowarm` on
 `v2/tests/browser/product-margin.test.js`.

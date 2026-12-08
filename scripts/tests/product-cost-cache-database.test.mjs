@@ -16,7 +16,7 @@
 // What this proves:
 //   A  the cached rows ARE v_product_cost_live's rows -- every column, every
 //      SKU -- and v_product_cost serves them while the cache is current
-//   B  a write to ANY of the six sources the cost of record is a function of
+//   B  a write to ANY of the seven sources the cost of record is a function of
 //      marks the cache stale, and the view then answers from the live
 //      derivation, so the new answer is served immediately
 //   C  the staleness triggers are FOR EACH STATEMENT, because a catalog sync
@@ -46,6 +46,12 @@
 //   PRODUCT_COST_CACHE_MUTATION=forceignored    a forced rebuild trusts the flag anyway
 //   PRODUCT_COST_CACHE_MUTATION=stalenotcleared a rebuild leaves the cache marked stale
 //   PRODUCT_COST_CACHE_MUTATION=decisionnotasource a pick leaves the cache current
+//   PRODUCT_COST_CACHE_MUTATION=nostaterow      a company starts without a state row to lock
+//   PRODUCT_COST_CACHE_MUTATION=noseedtrigger   a NEW company starts without one
+//   PRODUCT_COST_CACHE_MUTATION=nolockorder     the trigger and the sweep lock in different orders
+//   PRODUCT_COST_CACHE_MUTATION=warmneverraises a sweep that builds nothing reports success
+//   PRODUCT_COST_CACHE_MUTATION=nullcompanyopen a caller with no active company reads every tenant
+//   PRODUCT_COST_CACHE_MUTATION=catalogvisible  the cache tables are offered to Ask SILO
 //   PRODUCT_COST_CACHE_MUTATION=markonlywhenfresh  an already-stale cache takes no lock
 //   PRODUCT_COST_CACHE_MUTATION=noforupdate     a rebuild reads the sources before taking the row
 //   PRODUCT_COST_CACHE_MUTATION=viewnogrants    the recreated view is left with no grant of its own
@@ -69,7 +75,11 @@ const MUTATIONS = {
   nostaleflag: [
     `  update public.product_cost_cache_state
      set stale       = true,
-         stale_since = coalesce(stale_since, now());
+         stale_since = coalesce(stale_since, now())
+   where company_entity_id in (
+     select s.company_entity_id from public.product_cost_cache_state s
+      order by s.company_entity_id
+        for update);
   return null;`,
     `  return null;`,
   ],
@@ -107,14 +117,50 @@ const MUTATIONS = {
     `'product_price_ref', 'company_settings', 'product_cost_decisions'`,
     `'product_price_ref', 'company_settings'`,
   ],
+  nostaterow: [
+    `insert into public.product_cost_cache_state (company_entity_id, row_count, stale, stale_since)
+select e.id, 0, true, now() from public.entities e
+on conflict (company_entity_id) do nothing;
+
+create or replace function public.product_cost_cache_state_seed()`,
+    `create or replace function public.product_cost_cache_state_seed()`,
+  ],
+  noseedtrigger: [
+    `create trigger trg_entities_product_cost_state
+  after insert on public.entities
+  for each statement execute function public.product_cost_cache_state_seed();`,
+    `-- no seed trigger`,
+  ],
+  nolockorder: [
+    `   where company_entity_id in (
+     select s.company_entity_id from public.product_cost_cache_state s
+      order by s.company_entity_id
+        for update);`,
+    `;`,
+  ],
+  warmneverraises: [
+    `  if v_failed > 0 and v_built = 0 then
+    raise exception 'product_cost_cache_warm_all: every company failed (% of them); see the server log for each',
+      v_failed using errcode = 'data_exception';
+  elsif v_failed > 0 then`,
+    `  if v_failed > 0 then`,
+  ],
+  nullcompanyopen: [
+    `   and v.company_entity_id = (select public.active_company_id());`,
+    `   and (v.company_entity_id = (select public.active_company_id())
+        or (select public.active_company_id()) is null);`,
+  ],
+  catalogvisible: [
+    `update public.silo_chat_schema_catalog
+   set is_hidden = true
+ where relname in ('product_cost_cache', 'product_cost_cache_state');`,
+    `-- left visible`,
+  ],
   markonlywhenfresh: [
-    `  update public.product_cost_cache_state
-     set stale       = true,
-         stale_since = coalesce(stale_since, now());`,
-    `  update public.product_cost_cache_state
-     set stale       = true,
-         stale_since = coalesce(stale_since, now())
-   where stale = false;`,
+    `         stale_since = coalesce(stale_since, now())
+   where company_entity_id in (`,
+    `         stale_since = coalesce(stale_since, now())
+   where stale = false and company_entity_id in (`,
   ],
   noforupdate: [
     `   where s.company_entity_id = p_company
@@ -143,8 +189,7 @@ grant select on public.v_product_cost to authenticated, service_role;`,
     ``,
   ],
   livecrosstenant: [
-    `   and (v.company_entity_id = (select public.active_company_id())
-        or (select public.active_company_id()) is null);`,
+    `   and v.company_entity_id = (select public.active_company_id());`,
     `;`,
   ],
   cacheunscoped: [
@@ -291,6 +336,20 @@ await db.exec(`
 create table public.silo_cron_jobs (
   job_key text primary key, schedule text, command text
 );
+-- Ask SILO's schema map. The real refresh_chat_schema_catalog() lists every
+-- readable table and view; is_hidden is also the allowlist the Developer API
+-- and the SILO MCP read (20261030110000), so a plumbing table left visible is
+-- a table a person could be handed.
+create table public.silo_chat_schema_catalog (
+  relname text primary key, is_hidden boolean not null default false
+);
+create or replace function public.refresh_chat_schema_catalog() returns void
+language sql as $$
+  insert into public.silo_chat_schema_catalog (relname)
+  select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relkind in ('r', 'v')
+  on conflict (relname) do nothing;
+$$;
 create or replace function public.silo_cron_define(
   p_job_key text, p_purpose text, p_schedule text, p_command text, p_overdue_minutes integer)
 returns void language sql as $$
@@ -397,11 +456,30 @@ await asCompany(CO);
 // ---------------------------------------------------------------------------
 // A. the cache IS the live answer
 // ---------------------------------------------------------------------------
-await t('A1 the migration built every company it has data for', async () => {
+await t('A0 every company has a state row, stale, and nothing was warmed', async () => {
+  // The migration deliberately does NOT sweep: it holds the trigger DDL locks
+  // on all seven source tables, so warming inside it would block every
+  // tenant's writes for the length of the sweep, at whatever hour a merge
+  // lands. The first load takes the live path, as it does today.
+  for (const co of [CO, CO_B, CO_C]) {
+    const st = await state(co);
+    assert.ok(st, `company ${co} has a state row`);
+    assert.equal(st.stale, true);
+  }
+  assert.equal((await all(`select 1 from public.product_cost_cache limit 1`)).length, 0,
+    'the migration warmed the cache inside its own transaction');
+});
+await t('A0b a company created later gets a state row too', async () => {
+  const CO_D = '44444444-4444-4444-4444-444444444444';
+  await db.exec(`insert into public.entities (id, title) values ('${CO_D}', 'Co D')`);
+  assert.ok(await state(CO_D), 'a new company has no row for the staleness protocol to lock');
+  await db.exec(`delete from public.product_cost_cache_state where company_entity_id = '${CO_D}'`);
+  await db.exec(`delete from public.entities where id = '${CO_D}'`);
+});
+await t('A1 the sweep builds every company it has data for', async () => {
+  await db.query(`select public.product_cost_cache_warm_all()`);
   const a = await state(CO);
   const b = await state(CO_B);
-  assert.ok(a, 'company A has a state row');
-  assert.ok(b, 'company B has a state row');
   assert.equal(a.stale, false);
   assert.equal(b.stale, false);
   assert.equal(Number(a.row_count), (await cacheRows(CO)).length);
@@ -639,6 +717,15 @@ await t('F5 the staleness trigger writes every state row, unconditionally', asyn
   assert.ok(!/where\s+stale\s*=\s*false/i.test(body),
     'the trigger skips rows that are already stale, so it takes no lock');
 });
+await t('F5b the trigger takes the rows in company order', async () => {
+  // product_cost_cache_warm_all() walks companies in the same order, one at a
+  // time. Without a shared order the two lock the same rows in different
+  // orders, and a source write deadlocks against the nightly sweep.
+  const def = await one(
+    `select pg_get_functiondef(to_regprocedure('public.product_cost_cache_mark_stale()')) as d`);
+  assert.match(String(def.d), /order by s\.company_entity_id\s+for update/,
+    'the staleness trigger locks the state rows in no particular order');
+});
 await t('F6 the rebuild takes the state row FOR UPDATE before it reads a source', async () => {
   const def = await one(
     `select pg_get_functiondef(to_regprocedure('public.product_cost_cache_write(uuid, boolean)')) as d`);
@@ -689,16 +776,17 @@ await t('G5 a stale cache serves only the reader\'s own company', async () => {
   await db.query(`select public.product_cost_cache_write($1, true)`, [CO]);
 });
 
-await t('G3 with no active company the view is the live answer for every company', async () => {
+await t('G3 a caller with no active company reads nothing, not everything', async () => {
+  // An authenticated session whose active company is unset is exactly the
+  // caller that must not see another tenant's costs, and the live arm's own
+  // policies would let it (po_lines is `using (true)`). A connection that
+  // means to read every company reads v_product_cost_live and names the
+  // company itself.
   await db.query(`select public.product_cost_cache_write($1, true)`, [CO]);
-  await db.query(`select public.product_cost_cache_write($1, true)`, [CO_B]);
+  await db.exec(`update public.product_cost_cache_state set stale = true where company_entity_id = '${CO_B}'`);
   await asCompany(null);
-  const rows = await viewRows();
-  const keys = rows.map((x) => `${x.company_entity_id}/${x.sku}`);
-  assert.deepEqual(keys, [...new Set(keys)], 'a SKU is served twice with no active company');
-  const live = [...await liveRows(CO), ...await liveRows(CO_B), ...await liveRows(CO_C)]
-    .map((x) => `${x.company_entity_id}/${x.sku}`).sort();
-  assert.deepEqual(keys.slice().sort(), live, 'the cross-company answer changed shape');
+  assert.equal((await viewRows()).length, 0, 'v_product_cost answered a caller with no company');
+  assert.ok((await liveRows(CO_B)).length > 0, 'and the live view still answers when named');
   await asCompany(CO);
 });
 
@@ -734,6 +822,18 @@ await t('H3 one failing company does not discard what the sweep built', async ()
   const n = await one(`select public.product_cost_cache_warm_all() as n`);
   assert.equal(Number(n.n), 2, 'the two healthy companies are reported as built');
   assert.ok((await cacheRows(CO)).length > 0, 'and their rows survived the failure');
+  await db.exec(`drop trigger pcc_break_t on public.product_cost_cache`);
+  await db.query(`select public.product_cost_cache_warm_all()`);
+});
+await t('H4 a sweep that builds NOTHING raises, so it cannot pass quietly', async () => {
+  // Nothing to lose by raising then, and the cron watchdog only sees that the
+  // job ran -- not that it achieved nothing.
+  await db.exec(`create or replace function public.pcc_break() returns trigger
+                 language plpgsql as $fn$ begin raise exception 'broken on purpose'; end; $fn$;`);
+  await db.exec(`create trigger pcc_break_t before insert on public.product_cost_cache
+                 for each row execute function public.pcc_break()`);
+  await db.exec(`update public.product_cost_cache_state set stale = true`);
+  await assert.rejects(() => db.query(`select public.product_cost_cache_warm_all()`));
   await db.exec(`drop trigger pcc_break_t on public.product_cost_cache`);
   await db.query(`select public.product_cost_cache_warm_all()`);
 });
@@ -781,6 +881,18 @@ await t('J2 the file applied twice left one of each object', async () => {
   assert.equal(n.c, 7, 'a second apply doubled the triggers');
   const live = await one(`select to_regclass('public.v_product_cost_live') is not null as ok`);
   assert.equal(live.ok, true, 'the live view survived the second apply under its new name');
+});
+
+await t('J3 Ask SILO is told the new names, and the cache tables are hidden', async () => {
+  const rows = await all(
+    `select relname, is_hidden from public.silo_chat_schema_catalog
+      where relname in ('product_cost_cache','product_cost_cache_state','v_product_cost','v_product_cost_live')
+      order by relname`);
+  const by = Object.fromEntries(rows.map((r) => [r.relname, r.is_hidden]));
+  assert.equal(by.v_product_cost, false, 'the name every reader uses is offered');
+  assert.equal(by.v_product_cost_live, false);
+  assert.equal(by.product_cost_cache, true, 'plumbing is hidden');
+  assert.equal(by.product_cost_cache_state, true);
 });
 
 // ---------------------------------------------------------------------------

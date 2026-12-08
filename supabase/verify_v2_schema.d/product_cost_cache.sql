@@ -5,6 +5,10 @@
 --
 -- WHAT COULD GO WRONG, in the order this checks it:
 --
+--   * A company has no state row. Checked by the TRIGGER that keeps it true,
+--     never by reading the table: a plain reference to a table this migration
+--     creates resolves at PLAN time, so between a merge and its apply it would
+--     abort the whole verify file instead of reporting.
 --   * A staleness trigger is gone. That is the one failure that serves a WRONG
 --     cost: the cache is only ever rebuilt because something marked it stale,
 --     and nothing else notices. Each source table is named here, so a trigger
@@ -23,12 +27,20 @@ select
       then 'MISSING: product_cost_cache (20261208100000 not applied); the Margin page resolves every cost on every read, ~980ms twice a load'
     when to_regclass('public.product_cost_cache_state') is null
       then 'MISSING: product_cost_cache_state (20261208100000 not applied); nothing can say whether the cache is current'
+    when to_regclass('public.v_product_cost') is null
+      then 'BROKEN: v_product_cost is gone. Every margin read and every Ask SILO question about cost reads that name'
     when to_regclass('public.v_product_cost_live') is null
       then 'BROKEN: v_product_cost_live is gone. It is the live derivation the cache is built from AND the fallback for a stale company'
     when to_regprocedure('public.product_cost_cache_write(uuid, boolean)') is null
        or to_regprocedure('public.refresh_product_cost_cache()') is null
        or to_regprocedure('public.product_cost_cache_warm_all()') is null
       then 'BROKEN: a product cost cache writer is gone; nothing rebuilds the cache and every margin read takes the live path'
+    when not exists (
+      select 1 from pg_trigger g
+       where g.tgrelid = to_regclass('public.entities')
+         and not g.tgisinternal
+         and g.tgfoid = to_regprocedure('public.product_cost_cache_state_seed()'))
+      then 'CRITICAL — entities has lost its product_cost_cache_state seed trigger. A company without a state row has no row for the staleness protocol to lock, so its first rebuild could clear the flag over a sync it could not see'
     when exists (
       select 1 from (values ('po_lines'), ('po_costing_lines'), ('shopify_product_skus'),
                            ('products_master'), ('product_price_ref'), ('company_settings'),
@@ -64,10 +76,10 @@ select
       then 'CRITICAL — row level security is off on a product cost cache table; one company would read another''s costs'
     when has_table_privilege('anon', 'public.product_cost_cache', 'select')
       then 'CRITICAL — anon can read product_cost_cache. Run: revoke all on public.product_cost_cache from anon;'
-    when has_table_privilege('anon', 'public.v_product_cost', 'select')
-       or has_table_privilege('anon', 'public.v_product_cost_live', 'select')
+    when has_table_privilege('anon', to_regclass('public.v_product_cost'), 'select')
+       or has_table_privilege('anon', to_regclass('public.v_product_cost_live'), 'select')
       then 'CRITICAL — anon can read the cost of record. Recreating v_product_cost makes a new relation, so it holds no grant of its own and falls back to Supabase''s defaults. Run: revoke all on public.v_product_cost, public.v_product_cost_live from anon;'
-    when not has_table_privilege('authenticated', 'public.v_product_cost', 'select')
+    when not has_table_privilege('authenticated', to_regclass('public.v_product_cost'), 'select')
       then 'BROKEN: authenticated cannot read v_product_cost; every margin read would fail with permission denied. Run: grant select on public.v_product_cost to authenticated;'
     when has_table_privilege('authenticated', 'public.product_cost_cache', 'insert')
        or has_table_privilege('authenticated', 'public.product_cost_cache', 'update')

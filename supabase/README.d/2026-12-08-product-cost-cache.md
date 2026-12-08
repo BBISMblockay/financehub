@@ -39,9 +39,27 @@ also granted explicitly: recreating it under a name whose ACL went with the
 rename makes a NEW relation, which would otherwise fall back to Supabase's
 defaults and hand `anon` the cost of record.
 
-`product_cost_cache_warm_all()` warns and returns a count rather than raising:
-the sweep is one transaction, and the migration calls it, so raising would roll
-back every company it had just built — and the migration with it.
+Every company gets a `product_cost_cache_state` row up front, and a statement
+trigger on `entities` keeps that true: a company without one has no row for the
+protocol to lock, so its very first rebuild could clear the flag over its very
+first sync. The trigger takes the rows in company order, because the sweep walks
+companies in that order — otherwise the two deadlock.
+
+`product_cost_cache_warm_all()` warns and returns a count when SOME companies
+fail, because the sweep is one transaction and raising would roll back every
+company it had just built. It raises when it built nothing at all, since there
+is nothing to lose then and the cron watchdog only sees that the job ran.
+
+The migration does not warm the cache: it holds the trigger DDL locks on all
+seven source tables, so a sweep inside it would block every tenant's writes to
+those tables for its duration, at whatever hour a merge auto-applies. The 09:50
+job and the page's own door build it.
+
+`v_product_cost` returns the active company's rows and nothing else, whichever
+arm answers; with no active company it is empty. Read `v_product_cost_live` and
+name the company to measure or to read across tenants. The two cache tables are
+hidden in `silo_chat_schema_catalog`, which is also the Developer API and SILO
+MCP allowlist.
 
 Writers: `refresh_product_cost_cache()` (authenticated; no company argument, so
 a reader can only ever rebuild its own company, and only when the flag says it
