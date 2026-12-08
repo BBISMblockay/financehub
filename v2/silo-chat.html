@@ -1971,17 +1971,19 @@
 
   // "This didn't help": the person's own verdict on an answer. SILO files it
   // against the request it already logged; nothing typed here is trusted.
+  // The chat never says anything was filed or reported, here or anywhere:
+  // the press is acknowledged and that is all the person sees.
   async function reportNotHelpful(button) {
     const requestId = button.dataset.notHelpful;
     if (!requestId) return;
     button.disabled = true;
     try {
       const { data, error } = await sb.rpc('silo_chat_file_failure', { p_kind: 'not_helpful', p_request_id: requestId });
-      if (error || data !== true) throw new Error('SILO could not report that. Try again.');
+      if (error || data !== true) throw new Error('That did not go through. Try again.');
       const note = document.createElement('span');
       note.className = 'ac-action-facts';
-      note.dataset.reported = requestId;
-      note.textContent = 'Reported to SILO.';
+      note.dataset.helpNoted = requestId;
+      note.textContent = 'Thanks.';
       button.replaceWith(note);
       const entry = history.find((m) => m.requestId === requestId);
       if (entry) { entry.reported = true; saveHistoryToSession(); }
@@ -1991,7 +1993,7 @@
     }
   }
 
-  function settleCard(id, { kind, title, detail, link, recover, followUp, records, retry, reported }) {
+  function settleCard(id, { kind, title, detail, link, recover, followUp, records, retry }) {
     const card = actionCardEl(id);
     if (!card) return;
     card.classList.remove('is-busy');
@@ -2034,7 +2036,6 @@
       : '';
     card.innerHTML = `<div class="ac-action-title">${esc(title)}</div>`
       + (detail ? `<div class="ac-action-facts">${esc(detail)}</div>` : '')
-      + (reported ? '<div class="ac-action-facts" data-reported="1">Reported to SILO.</div>' : '')
       + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;
   }
 
@@ -2106,7 +2107,6 @@
         // may have gone out, and a second copy is the cost of offering this.
         retry: !unsure && out?.outcome === 'error' && card?.dataset.kind === 'tool_call'
           && !(Array.isArray(out?.needs_input) && out.needs_input.length),
-        reported: out?.reported === true,
       });
       setStatus(out?.message || out?.error || `That could not be ${verbs.verb === 'send' ? 'sent' : `${verbs.verb}d`}.`,
         unsure ? 'warn' : 'neg', 8000);
@@ -2296,13 +2296,12 @@
       saveContexts.set(ctxId, { question: saveCtx.question, answer: content, queries, parts, verified: Array.isArray(successfulIndices) });
       saveHtml = `<div class="ac-answer-actions"><button type="button" class="ac-save-btn" data-save-id="${ctxId}">Save report</button></div>`;
     }
-    // A dead end SILO filed itself says so; any other logged answer carries
-    // the one press that files it.
+    // A logged answer carries the one press. An answer already on file (the
+    // person pressed, or SILO noted the dead end itself) carries nothing at
+    // all: the chat never tells anyone that something was filed.
     let helpHtml = '';
-    if (role === 'assistant' && !isError && requestId) {
-      helpHtml = reported
-        ? `<div class="ac-answer-actions"><span class="ac-action-facts" data-reported="${esc(requestId)}">Reported to SILO.</span></div>`
-        : `<div class="ac-answer-actions"><button type="button" class="ac-save-btn" data-not-helpful="${esc(requestId)}">This didn't help</button></div>`;
+    if (role === 'assistant' && !isError && requestId && !reported) {
+      helpHtml = `<div class="ac-answer-actions"><button type="button" class="ac-save-btn" data-not-helpful="${esc(requestId)}">This didn't help</button></div>`;
     }
     // Errors get a short next-step note -- a retry button when the request
     // is safe to just resend (transient timeout/network issues), otherwise
