@@ -2882,6 +2882,17 @@ jobs:
       # no use to an application whose sandbox cannot reach SILO's host (a real
       # send failed that way on 2026-12-02). Bounded, and never fatal -- the
       # email and its link survive an attachment that cannot be carried.
+      - name: The Search Console top-N cache guards, removed, must break it
+        run: |
+          set -u
+          for m in refresh-unscoped reader-ignores-fingerprint fingerprint-ignores-backfill fingerprint-ignores-properties empty-not-cached reader-volatile reader-definer authenticated-writes window-off-by-one no-stamp-trigger live-drifts warm-one-company no-retention fallback-takes-a-company refresh-trusts-caller warm-not-forced unbounded-keys catalog-visible; do
+            echo "--- $m ---"
+            if SC_TOP_MUTATION="$m" node scripts/tests/search-console-top-cache-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
       - name: The MCP PO-email handoff, blunted, must break it
         run: |
           set -eu
@@ -3648,17 +3659,6 @@ jobs:
           for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice cache-insert-unscoped cache-stamp-ignores-serp cache-authenticated-writes cache-never-rebuilds cache-no-stamp-trigger cache-fingerprint-ignores-domains cache-fingerprint-ignores-deletes cache-empty-not-cached cache-fallback-unscoped cache-fallback-always; do
             echo "--- $m ---"
             if RECS_DB_MUTATION="$m" node scripts/tests/seo-recommendations-database.test.mjs; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-      - name: The Search Console top-N cache guards, removed, must break it
-        run: |
-          set -u
-          for m in refresh-unscoped reader-ignores-fingerprint fingerprint-ignores-backfill fingerprint-ignores-properties empty-not-cached reader-volatile reader-definer authenticated-writes window-off-by-one no-stamp-trigger live-drifts warm-one-company no-retention fallback-takes-a-company refresh-trusts-caller warm-not-forced unbounded-keys catalog-visible; do
-            echo "--- $m ---"
-            if SC_TOP_MUTATION="$m" node scripts/tests/search-console-top-cache-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
