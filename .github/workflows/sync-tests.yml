@@ -467,6 +467,14 @@ on:
       - 'supabase/migrations/*seo_recommendations.sql'
       - 'supabase/migrations/*seo_landscape_28d_rollup.sql'
       - 'supabase/migrations/*seo_recommendations_cache.sql'
+      # The daily rollups and the report channel slicer that reads them, so
+      # that editing either migration alone still runs
+      # silo-daily-rollups-database.test.mjs -- the only thing that proves the
+      # slicer offers the same channels it offered before the rollup.
+      - 'supabase/migrations/*silo_daily_sales_rollups.sql'
+      - 'supabase/migrations/*silo_reports_on_daily_rollups.sql'
+      - 'supabase/migrations/*report_channels_from_orders_day.sql'
+      - 'supabase/verify_v2_schema.d/report_channels_from_orders_day.sql'
       - 'supabase/migrations/*ad_studio.sql'
       - 'supabase/migrations/*ad_ideas_testing_status.sql'
       - 'supabase/migrations/*ad_ideas_testing_element.sql'

@@ -1,6 +1,7 @@
 // The daily sales/orders rollups (20261204214500) and the six SILO reports
 // moved onto them (20261204215000), executed in a real PostgreSQL (PGlite):
-// both migrations verbatim, over the pre-migration objects they expect.
+// both migrations verbatim, over the pre-migration objects they expect, plus
+// 20261208060000 (the report channel slicer moved onto the orders rollup).
 //
 // What this pins, in order of what would hurt most if it broke:
 //
@@ -23,6 +24,10 @@
 //   6. The rebuild stays CHAINED inside refresh_wow_sales_daily_mv(), which is
 //      what the Shopify sync calls. A rollup nothing refreshes is a frozen
 //      number, which is worse than a slow one.
+//   7. The report channel slicer (20261208060000) offers THE SAME CHANNELS it
+//      offered when it read 90 days of orders -- the old definition is lifted
+//      verbatim out of 20261021200000 and both are run on the same data -- plus
+//      the remap, the 90-day edge, the cancelled-only channel and the live tail.
 //
 // Run:  npm ci --prefix scripts/tests/finance-db && node scripts/tests/silo-daily-rollups-database.test.mjs
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e?.message || e); process.exit(1); });
@@ -757,5 +762,189 @@ await test('the drift check names the break when the product chain is lost', asy
   assert.match(row.status, /no longer rebuilds silo_product_day/);
   await db.exec('rollback');
 });
+
+// ---------------------------------------------------------------------------
+// The report channel slicer moved onto the rollup (20261208060000).
+// ---------------------------------------------------------------------------
+// `silo_report_channels_v` was 8,426 ms on production to return twelve rows,
+// because it read 121,324 order rows to collect one column. It now reads
+// silo_orders_day_v. The rows it offers decide what a person can slice a report
+// by, so the only assertion that matters is that they did not change -- and the
+// old definition is lifted VERBATIM out of 20261021200000 under a second name,
+// rather than retyped, so the comparison cannot drift from what shipped.
+
+const SLICER_BEFORE = (() => {
+  const src = readFileSync('supabase/migrations/20261021200000_channel_report_units_and_slicer.sql', 'utf8');
+  const start = src.indexOf('create or replace view public.silo_report_channels_v');
+  if (start < 0) throw new Error('20261021200000 no longer carries the pre-rollup channel slicer');
+  const end = src.indexOf(';', start);
+  if (end < 0) throw new Error('could not find the end of the pre-rollup channel slicer');
+  return src.slice(start, end + 1)
+    .replace('public.silo_report_channels_v', 'public.silo_report_channels_before_v');
+})();
+const CHANNELS_VERIFY = readFileSync('supabase/verify_v2_schema.d/report_channels_from_orders_day.sql', 'utf8');
+//
+// MUTATIONS. CHANNELS_MUTATION rewrites the slicer migration before it is
+// applied, so that breaking the fix is proved to fail a check here:
+//
+//   CHANNELS_MUTATION=norollup   back on raw orders (the old, 8.4s definition)
+//   CHANNELS_MUTATION=notail     reads the rollup table, so a new channel waits
+//   CHANNELS_MUTATION=nobound    the 90-day window dropped
+//   CHANNELS_MUTATION=cancelled  cancelled-only channels offered as slices
+//   CHANNELS_MUTATION=rawname    the raw source_name offered, not the display name
+//   CHANNELS_MUTATION=definer    security_invoker dropped, so RLS stops applying
+const CHANNELS_MUT = process.env.CHANNELS_MUTATION || '';
+const CHANNELS = (() => {
+  let sql = readFileSync('supabase/migrations/20261208060000_report_channels_from_orders_day.sql', 'utf8');
+  if (CHANNELS_MUT === 'notail') {
+    // The rollup TABLE, not the reader view: same resolution, no live tail. The
+    // join is what silo_orders_day_v does on its rolled branch, so the only
+    // thing this mutation removes is the tail.
+    sql = sql.replace('public.silo_orders_day_v d',
+      `(select r.company_entity_id, r.day_date, r.is_cancelled,
+                coalesce(m.display_name, r.source_name) as resolved_channel_name, r.source_name
+           from public.silo_orders_day r
+           left join public.shopify_channel_map m
+             on m.company_entity_id = r.company_entity_id and m.source_name = r.source_name
+          where r.company_entity_id = (select public.active_company_id())) d`);
+  }
+  if (CHANNELS_MUT === 'nobound') sql = sql.replace(/where d\.day_date >= \(current_date - interval '90 days'\)::date/, 'where true');
+  if (CHANNELS_MUT === 'cancelled') sql = sql.replace('and d.is_cancelled = false', 'and true');
+  if (CHANNELS_MUT === 'rawname') sql = sql.replace(/d\.resolved_channel_name as channel,\s*\n\s*d\.resolved_channel_name as label/, 'd.source_name as channel,\n       d.source_name as label');
+  if (CHANNELS_MUT === 'definer') sql = sql.replace('with (security_invoker = true)', '');
+  if (CHANNELS_MUT === 'norollup') {
+    const start = sql.indexOf('create or replace view public.silo_report_channels_v');
+    sql = sql.slice(0, start) + SLICER_BEFORE.replace('public.silo_report_channels_before_v', 'public.silo_report_channels_v')
+            + '\n' + sql.slice(sql.indexOf(';', start) + 1);
+  }
+  return sql;
+})();
+
+// Orders near the real `now()`, because this view's window is 90 days back from
+// today rather than from the fixture's frozen TODAY. One of each case the
+// dropdown has to get right.
+const SEED = [
+  [CO_A, 'recent-web',     "now() - interval '5 days'",   null],
+  [CO_A, 'mapped-src',     "now() - interval '10 days'",  null],
+  [CO_A, 'ancient-only',   "now() - interval '200 days'", null],
+  [CO_A, 'cancelled-only', "now() - interval '7 days'",   "now() - interval '6 days'"],
+  [CO_B, 'b-only-channel', "now() - interval '5 days'",   null],
+];
+for (const [co, source, at, cancelled] of SEED) {
+  await q(`insert into shopify_orders(company_entity_id, shop_domain, order_id, source_name,
+      cancelled_at, shopify_processed_at, subtotal_price, total_discounts, total_tax,
+      total_shipping, total_price, line_item_count)
+    values($1, 'slicer.myshopify.com', $2, $3, ${cancelled || 'null'}, ${at}, 25, 0, 0, 0, 25, 1)`,
+    [co, `slicer-${co.slice(-1)}-${source}`, source]);
+}
+await q(`insert into shopify_channel_map values ($1, 'mapped-src', 'Mapped Channel')`, [CO_A]);
+await asAdmin('select public.refresh_wow_sales_daily_mv()');
+
+await db.exec(SLICER_BEFORE);
+await db.exec(CHANNELS);
+await db.exec('grant select on public.silo_report_channels_before_v to authenticated');
+
+const channelsFor = (co, view) =>
+  asUser(co, () => q(`select coalesce(json_agg(c order by c), '[]'::json) j from (
+      select distinct channel c from ${view}) t`)).then((r) => r[0].j);
+
+await test('the slicer offers exactly the channels it offered before the rollup', async () => {
+  for (const co of [CO_A, CO_B]) {
+    const before = await channelsFor(co, 'public.silo_report_channels_before_v');
+    const after = await channelsFor(co, 'public.silo_report_channels_v');
+    assert.deepEqual(after, before,
+      `the channel slicer must offer the same choices for ${co}; a speed fix that changes what a person can filter by is not a speed fix`);
+  }
+  // And it is not vacuously equal: the seeded channels are actually there.
+  const a = await channelsFor(CO_A, 'public.silo_report_channels_v');
+  assert.ok(a.includes('recent-web'), 'a recent channel must be offered');
+  assert.ok(a.includes('Mapped Channel'), 'a remapped channel must be offered by its display name');
+  assert.ok(!a.includes('mapped-src'), 'the raw source_name must not be offered alongside its display name');
+  assert.ok(!a.includes('ancient-only'), 'a channel last used 200 days ago is outside the 90-day bound');
+  assert.ok(!a.includes('cancelled-only'),
+    'a channel with nothing but cancelled orders offers a slice the report cannot show');
+});
+
+await test('one company never sees another company’s channels', async () => {
+  const a = await channelsFor(CO_A, 'public.silo_report_channels_v');
+  const b = await channelsFor(CO_B, 'public.silo_report_channels_v');
+  assert.ok(!a.includes('b-only-channel'), 'company A must not see company B’s channel');
+  assert.ok(b.includes('b-only-channel'), 'company B must see its own');
+  assert.ok(!b.includes('recent-web'), 'company B must not see company A’s channel');
+});
+
+await test('a channel remapped in Integrations takes effect without a sync', async () => {
+  // The resolution happens at READ time inside silo_orders_day_v, which is the
+  // reason the rollup stores source_name raw. If this ever regressed, renaming
+  // a channel would appear to do nothing until the next rebuild.
+  await db.exec('begin');
+  await q(`update shopify_channel_map set display_name = 'Renamed Channel'
+            where company_entity_id = $1 and source_name = 'mapped-src'`, [CO_A]);
+  const a = await channelsFor(CO_A, 'public.silo_report_channels_v');
+  assert.ok(a.includes('Renamed Channel'), 'a remap must show up on the next read');
+  assert.ok(!a.includes('Mapped Channel'), 'the old display name must be gone');
+  await db.exec('rollback');
+});
+
+await test('a brand-new channel is offered before the rollup catches up', async () => {
+  // The live tail. Without it, a channel’s first order would be in the report
+  // (silo_orders_day_v reads orders directly for days after the rollup) but
+  // missing from the dropdown that filters it.
+  await db.exec('begin');
+  await q(`insert into shopify_orders(company_entity_id, shop_domain, order_id, source_name,
+      cancelled_at, shopify_processed_at, subtotal_price, total_discounts, total_tax,
+      total_shipping, total_price, line_item_count)
+    values($1, 'slicer.myshopify.com', 'slicer-tail', 'first-order-ever', null, now(), 10, 0, 0, 0, 10, 1)`,
+    [CO_A]);
+  const a = await channelsFor(CO_A, 'public.silo_report_channels_v');
+  assert.ok(a.includes('first-order-ever'),
+    'a channel whose first order arrived after the last rebuild must still be offered');
+  await db.exec('rollback');
+});
+
+await test('the slicer is not reachable by anon and keeps security_invoker', async () => {
+  const [row] = await q(`select
+      (select 'security_invoker=true' = any (c.reloptions) from pg_class c
+        where c.oid = 'public.silo_report_channels_v'::regclass) invoker,
+      has_table_privilege('anon', 'public.silo_report_channels_v', 'select') anon_reads,
+      has_table_privilege('authenticated', 'public.silo_report_channels_v', 'select') auth_reads`);
+  assert.equal(row.invoker, true, 'the view carries no company filter of its own; RLS is the boundary');
+  assert.equal(row.anon_reads, false);
+  assert.equal(row.auth_reads, true);
+});
+
+await test('applying the slicer migration twice changes nothing', async () => {
+  const fingerprint = async () => (await asUser(CO_A, () =>
+    q(`select md5(string_agg(channel || '|' || label, ',' order by channel)) m
+         from public.silo_report_channels_v`)))[0].m;
+  const first = await fingerprint();
+  await db.exec(CHANNELS);
+  assert.equal(await fingerprint(), first, 'the migration must be idempotent');
+});
+
+await test('the drift check reports the slicer as ok', async () => {
+  const [row] = await q(CHANNELS_VERIFY);
+  assert.match(row.report_channels_rollup_check, /^OK: report channel slicer/);
+});
+
+await test('the drift check names the break when the slicer goes back on raw orders', async () => {
+  // The mutation that matters: putting the old definition back leaves every
+  // answer correct and only the speed wrong, so nothing else in this suite --
+  // or on the page -- would notice until it started timing out again.
+  await db.exec('begin');
+  await db.exec(SLICER_BEFORE.replace('public.silo_report_channels_before_v', 'public.silo_report_channels_v'));
+  const [row] = await q(CHANNELS_VERIFY);
+  assert.match(row.report_channels_rollup_check, /back on raw orders/);
+  await db.exec('rollback');
+});
+
+await test('the drift check names the break when the slicer loses security_invoker', async () => {
+  await db.exec('begin');
+  await db.exec('alter view public.silo_report_channels_v set (security_invoker = false)');
+  const [row] = await q(CHANNELS_VERIFY);
+  assert.match(row.report_channels_rollup_check, /CRITICAL: silo_report_channels_v is not security_invoker/);
+  await db.exec('rollback');
+});
+
 
 console.log(`\n${passed} checks passed`);
