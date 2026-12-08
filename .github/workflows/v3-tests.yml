@@ -26,6 +26,10 @@ on:
       - 'v2/nav-config.js'
       - 'v2/silo-chrome.js'
       - 'v2/beacon.css'
+      # chart-adapter.js REQUIRES this file at load time -- the theme is the
+      # only place a chart colour or a mark size is decided, and both the
+      # unit and the browser suites load it.
+      - 'v2/beacon-chart-theme.js'
       # The report page loads this to flag a report pinned to a literal
       # date, and report-date-freeze.test.js is the suite that holds it to
       # refusing every rewrite it is not sure of.
@@ -56,6 +60,33 @@ jobs:
       # checkout; if that ever stops being true, this job fails and says so.
       - name: Run unit suites
         run: node v3/tests/run.js --unit
+
+      # The chart theme's reading aids -- end labels instead of a legend,
+      # values on a short series' marks, a ranking drawn horizontal and
+      # shaded by magnitude -- are DEFAULTS, and each one is what stops
+      # identity being colour alone. A default nothing asserts becomes an
+      # option and then becomes absent, so each guard is removed in turn and
+      # the suite must notice.
+      - name: The chart-theme guards, removed, must break the suite
+        run: |
+          set -u
+          for m in smallsymbol noring nodirect bothkeys nogutter overprint novertical \
+                   noshading rampbackwards datehorizontal novalues ignorefalse \
+                   alwaysvalues rawclickindex noorder otherisarow offkeepslabels \
+                   dateguessed shadedline clippedvalues ringeverything sortignored \
+                   gapvsdata waterfallvalues softfallback; do
+            out="$(CHART_THEME_MUTATION="$m" node v3/tests/unit/chart-theme.test.js 2>&1)" && rc=0 || rc=$?
+            # The suite exits 0 under a mutation only when it FAILED, and it
+            # throws 'no longer applies' when the line a mutation names has
+            # been rewritten -- so a stale mutation says so instead of
+            # quietly measuring nothing.
+            if [ "$rc" != "0" ] || ! printf '%s' "$out" | grep -q 'as it must'; then
+              echo "::error::mutation $m did not break the suite the way it must (exit $rc)"
+              printf '%s\n' "$out"
+              exit 1
+            fi
+            echo "$m broke the suite, as it must"
+          done
 
   browser:
     name: Browser

@@ -4,7 +4,7 @@ const { loadV3 } = require('../lib/load');
 // roll-up and comparison. Omitting it does not throw -- the adapter falls
 // back -- which is worse: the suite would keep passing against arithmetic
 // the browser never runs.
-const g = loadV3(['report-params.js', 'field-semantics.js', 'metrics.js', 'chart-adapter.js']);
+const g = loadV3(['../../v2/beacon-chart-theme.js', 'report-params.js', 'field-semantics.js', 'metrics.js', 'chart-adapter.js']);
 const C = g.SiloChart, F = g.SiloFieldSemantics;
 let fails=0;
 const ok=(n,c)=>{ if(c) console.log('  ok  '+n); else {console.log('  FAIL '+n); fails++;} };

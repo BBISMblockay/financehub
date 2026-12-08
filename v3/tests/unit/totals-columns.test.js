@@ -110,9 +110,23 @@ const optionOf = (cfg) => {
   return C.optionFor(cfg.visual || 'bar', shaped, cfg);
 };
 
-test('value labels are off by default', () => {
+// Values ON the marks is now the DEFAULT for a short single series: at two
+// or ten bars the number is the point of the chart, and making the reader
+// estimate a bar against a gridline is the habit the Beacon chart theme
+// removes. The threshold is BeaconChartTheme.MARKS.valueLabelMax.
+test('a short single series prints its values on the marks', () => {
   const o = optionOf({ x_field: 'platform', y_field: 'spend' });
-  truthy(o.series.every((sr) => !sr.label || sr.label.show === false), 'labels on by default');
+  truthy(o.series.some((sr) => sr.label && sr.label.show === true), 'no labels on a two-bar chart');
+});
+test('an author can still turn them off under the threshold', () => {
+  const o = optionOf({ x_field: 'platform', y_field: 'spend', show_values: false });
+  truthy(o.series.every((sr) => !sr.label || sr.label.show === false), 'show_values:false ignored');
+});
+test('past the threshold they are off again unless asked for', () => {
+  const many = Array.from({ length: 18 }, (_, i) => ({ platform: 'p' + i, spend: i }));
+  const shaped = C.shape(many, { x_field: 'platform', y_field: 'spend', limit: 0 }, { spend: 'currency' });
+  const o = C.optionFor('bar', shaped, { limit: 0 });
+  truthy(o.series.every((sr) => !sr.label || sr.label.show === false), 'labels on an 18-bar chart');
 });
 test('show_values turns them on', () => {
   const o = optionOf({ x_field: 'platform', y_field: 'spend', show_values: true });

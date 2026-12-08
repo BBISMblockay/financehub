@@ -569,12 +569,20 @@
         body.innerHTML = '<div class="dw-chart" data-role="chart"></div>';
         const host = body.querySelector('[data-role="chart"]');
         const chart = echarts.init(host, null, { renderer: 'canvas' });
-        chart.setOption(window.SiloChart.optionFor(widget.visual_type, shaped, drawCfg), true);
+        const option = window.SiloChart.optionFor(widget.visual_type, shaped, drawCfg);
+        chart.setOption(option, true);
         // Click-to-filter and drill-through both start here: a click on a
         // point hands the page the dimension VALUE it was drawn from. The
         // page decides what that means -- neither is a chart concern.
         chart.on('click', (p) => {
-          onPointClick(widget, { field: shaped.xField, value: shaped.points[p.dataIndex] ? shaped.points[p.dataIndex].label : p.name });
+          // pointForClick undoes the horizontal chart's reversal, which the
+          // raw dataIndex does not: on a ranked bar the drawn index 0 is the
+          // LAST of shaped.points. It returns null where the click was not
+          // on a row of the result (a donut's "Other" slice), and the page
+          // is told nothing rather than filtered by a row that is not there.
+          const value = window.SiloChart.pointForClick(shaped, option, p);
+          if (value === null || value === undefined) return;
+          onPointClick(widget, { field: shaped.xField, value });
         });
         charts.set(widget.id, chart);
         // Say what the chart is actually showing. Grouping is invisible

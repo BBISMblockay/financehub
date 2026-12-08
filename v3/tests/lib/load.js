@@ -26,7 +26,16 @@ const V3_JS = path.join(REPO_ROOT, 'v3', 'js');
  * SiloFieldSemantics, so those must be loaded first -- exactly the order
  * the <script> tags use.
  */
-function loadV3(files) {
+/**
+ * Evaluate `files`, optionally rewriting each one's SOURCE first.
+ *
+ * `transform(src, file)` is the mutation-testing hook the browser harness
+ * already offers: a suite breaks one guard in the real shipped source and
+ * asserts that at least one of its own checks then fails. Without it a unit
+ * suite can only prove that the code passes, never that the assertions would
+ * notice if it stopped.
+ */
+function loadV3(files, transform) {
   const g = {};
   g.window = g;
   g.globalThis = g;
@@ -51,9 +60,13 @@ function loadV3(files) {
 
   vm.createContext(g);
   for (const f of files) {
-    const file = path.join(V3_JS, f);
+    // A name starting with '../' is a SHARED module outside v3/js --
+    // v2/beacon-chart-theme.js is the one today. It is resolved from v3/js
+    // so the spec reads the same as the page's own <script src>.
+    const file = f.startsWith('../') ? path.resolve(V3_JS, f) : path.join(V3_JS, f);
     if (!fs.existsSync(file)) throw new Error(`loadV3: no such module ${f} (looked in ${V3_JS})`);
-    vm.runInContext(fs.readFileSync(file, 'utf8'), g, { filename: file });
+    const src = fs.readFileSync(file, 'utf8');
+    vm.runInContext(transform ? transform(src, f) : src, g, { filename: file });
   }
   return g;
 }
@@ -66,6 +79,10 @@ function loadV3(files) {
  * arithmetic instead of the real path, which is how a KPI comparison test
  * can pass against code that no longer runs in the browser. */
 const PURE_MODULES = [
+  // The chart theme first: chart-adapter.js REQUIRES it at load time and
+  // throws without it, deliberately, so that a page cannot draw unmeasured
+  // colours. It lives in v2/ because v2 pages read the same theme.
+  '../../v2/beacon-chart-theme.js',
   'report-params.js',
   'field-semantics.js',
   'metrics.js',
