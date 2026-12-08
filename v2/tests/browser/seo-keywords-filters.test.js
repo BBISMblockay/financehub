@@ -105,6 +105,14 @@ const tables = {
     R.not(text, 'A keyword being here says nothing about rankings');
     R.not(text, 'Curated by SEO approvers');
     R.not(text, 'Depth counts every slot');
+
+    // ── The schedule line matches the workflow ──────────────────────────
+    // .github/workflows/seo-serp-sync.yml is cron "37 8-23/3 * * 1".
+    // The tracking card sits on another pane, so read the DOM, not what is
+    // on screen.
+    const allText = await page.evaluate(() => document.querySelector('.silo-main').textContent);
+    R.has(allText, 'Runs Mondays from 08:37 UTC');
+    R.not(allText, '09:15');
   } finally {
     await suite.close();
     if (R.summary().fail) process.exitCode = 1;

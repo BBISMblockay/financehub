@@ -297,6 +297,9 @@
   }
 
   el('search').addEventListener('input', () => { S.q = el('search').value || ''; render(); });
+  // A reload restores what the search box held, so read it before the first
+  // render rather than drawing a list the box says is filtered.
+  S.q = el('search').value || '';
   el('filters').addEventListener('click', (e) => {
     const b = e.target.closest('[data-filter]');
     if (!b) return;

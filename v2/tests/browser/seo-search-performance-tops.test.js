@@ -124,6 +124,14 @@ const shown = (page, sel) => page.$$eval(sel, (els) => els.filter(e => e.getBoun
     // The sort reorders the top 25 by clicks; it does not fetch a different
     // top, so the line has to keep saying which 25 these are.
     R.has(foot, 'Top 4 pages by clicks');
+    // Prior and Change are a comparison, so the line names what they compare
+    // against; without it nothing on the table says.
+    R.ok('the foot names the prior window the Change column measures against', / against \w+ \d+ → \w+ \d+/.test(foot));
+    const headTitles = await page.evaluate(() => [...document.querySelectorAll('#pagesBody')]
+      .flatMap(b => [...b.closest('table').querySelectorAll('thead th')].map(th => `${th.textContent.trim()}:${th.title}`)));
+    R.ok('and the Prior and Change columns themselves say what they hold',
+      headTitles.includes('Prior:Clicks in the period before this one')
+      && headTitles.includes('Change:Clicks against the period before this one'));
     await page.fill('#topsSearch', 'backpack');
     R.has(await page.locator('#topsFoot').innerText(), '2 of the top 4 pages by clicks');
     await page.fill('#topsSearch', 'zzz');

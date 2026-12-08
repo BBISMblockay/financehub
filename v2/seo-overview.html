@@ -148,7 +148,7 @@
             <div class="bcn-matrix-scroll">
               <table class="bcn-table seo-table-adv" id="pagesTable">
                 <thead><tr>
-                  <th>Page</th><th class="num">Clicks</th><th class="num adv">Prior</th><th class="num">Change</th>
+                  <th>Page</th><th class="num">Clicks</th><th class="num adv" title="Clicks in the period before this one">Prior</th><th class="num" title="Clicks against the period before this one">Change</th>
                   <th class="num">Impr.</th><th class="num">CTR</th><th class="num">Pos.</th><th class="num adv">Days</th>
                 </tr></thead>
                 <tbody id="pagesBody"><tr><td colspan="8" class="seo-empty">Loading…</td></tr></tbody>
@@ -159,7 +159,7 @@
             <div class="bcn-matrix-scroll">
               <table class="bcn-table seo-table-adv" id="queriesTable">
                 <thead><tr>
-                  <th>Query</th><th class="num">Clicks</th><th class="num adv">Prior</th><th class="num">Change</th>
+                  <th>Query</th><th class="num">Clicks</th><th class="num adv" title="Clicks in the period before this one">Prior</th><th class="num" title="Clicks against the period before this one">Change</th>
                   <th class="num">Impr.</th><th class="num">CTR</th><th class="num">Pos.</th><th class="num adv">Days</th>
                 </tr></thead>
                 <tbody id="queriesBody"><tr><td colspan="8" class="seo-empty">Loading…</td></tr></tbody>
@@ -459,7 +459,7 @@
     // The RPC returns the top 25 BY CLICKS; the sort reorders those, it does
     // not go and fetch the top by another measure. The line has to say so.
     window.__seoPagesFoot = [
-      `${rows.length === TOPS.pages.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.pages.length}`} pages by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}`,
+      `${rows.length === TOPS.pages.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.pages.length}`} pages by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}${o?.prior ? `, against ${dayFmt(w.prior_start)} → ${dayFmt(w.prior_end)}` : ', no prior-period data'}`,
       `impressions are page-level, not the site total above`,
       `${c.page_attributed_share == null ? 'An unmeasured share' : pctFmt(c.page_attributed_share, 1)} of clicks belong to a returned page row`,
       `"not returned" means no ingested row, which is not zero`,
@@ -487,7 +487,7 @@
     const cov = c.unattributed_query_click_share;
     const cap = Number(c.query_5000_row_days || 0);
     window.__seoQueriesFoot = [
-      `${rows.length === TOPS.queries.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.queries.length}`} queries by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}`,
+      `${rows.length === TOPS.queries.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.queries.length}`} queries by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}${o?.prior ? `, against ${dayFmt(w.prior_start)} → ${dayFmt(w.prior_end)}` : ', no prior-period data'}`,
       `${cov == null ? 'An unmeasured share' : pctFmt(cov, 1)} of clicks belong to no returned query row`,
       cap ? `${cap} of ${c.days_present} days returned exactly 5,000 rows` : '',
       `"not returned" means no ingested row, which is not zero`,
@@ -549,10 +549,13 @@
     }
   }
 
-  function onTopsFilter() {
+  function readTopsFilters() {
     TOPS.q = el('topsSearch').value || '';
     TOPS.min = Number(el('topsMinClicks').value) || 0;
     TOPS.sort = el('topsSort').value || 'clicks';
+  }
+  function onTopsFilter() {
+    readTopsFilters();
     renderTops();
   }
   ['topsSearch', 'topsMinClicks', 'topsSort'].forEach((id) => {
@@ -611,6 +614,9 @@
   });
 
   async function boot() {
+    // A reload restores what the filter controls held, so the state has to be
+    // read from them before the first render rather than assumed to be empty.
+    readTopsFilters();
     await rangeReady;
     const sess = await sb.auth.getSession();
     if (!sess?.data?.session) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }

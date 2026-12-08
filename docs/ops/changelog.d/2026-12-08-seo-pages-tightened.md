@@ -53,8 +53,26 @@ and were compared against 28-day figures unlabelled; the queue's rank showed the
 best keyword rather than the observed range; and the Keywords rankings foot
 counted the filtered rows as though they were the tracked set.
 
-**Measured.** All nine SEO browser suites green (seo-studio 91 checks,
-seo-tasks 46, seo-keywords-filters 20, seo-search-performance-tops 28), plus
+**Review cycle 2** found ten more, all fixed here. The two that could show a
+wrong number: `products_master` is one row per SKU, not per product, so the
+flat 600-row cap on the title read silently left the handles past it with a
+path-derived name — it is paged now; and the Keywords tracking foot said
+"Mondays, 09:15 UTC" while `seo-serp-sync.yml` is `cron: "37 8-23/3 * * 1"`,
+six Monday slots from 08:37. The rest: a reload restores the filter controls,
+so Studio, Search performance and Tasks now read them before the first render;
+the Top-results feet and the Prior/Change headers say which window they measure
+against; a Studio photo load that wrote something now repaints even if a newer
+one started; the four-tile row is a class, so a phone can rewrap it; the
+keyword-set facts worth keeping (a capped run asks the highest-priority, oldest
+keywords first; Depth 20 yields about 16-19 organic results) are back beside
+their own inputs rather than as a paragraph; Refresh opens the first page of
+the FILTERED queue; and a 90-day cluster total no longer clears a 28-day
+minimum or leads the impressions sort — it sorts last, the way a missing value
+does. Five mutations pin the new behaviour.
+
+**Measured.** All six SEO browser suites green (seo-studio 92 checks,
+seo-tasks 46, seo-keywords-filters 22, seo-search-performance-tops 30,
+seo-search-performance-range 17, seo-keywords-task 9), plus
 `scripts/tests/seo-overview.test.mjs`, `seo-suite.test.mjs`,
 `performance-suite.test.mjs` and `marketing-charts.test.mjs`. Every page was
 rendered in a real browser against the fake Supabase and read back against the
