@@ -41,8 +41,8 @@ const MUTATIONS = {
     "else appEl.appendChild(el(html));",
     "else { /* mutation: no tab bar */ }"],
   tabbarungated: ['/silo-chrome.js',
-    "const slots = PHONE_TABS.filter((t) => have.has(t.href)).map((t) => {",
-    "const slots = PHONE_TABS.map((t) => {"],
+    "const slots = phoneTabs().filter((t) => have.has(t.href)).map((t) => {",
+    "const slots = phoneTabs().map((t) => {"],
   nolabels: ['/silo-chrome.js',
     "      if (label) cell.setAttribute('data-label', label);\n        else cell.removeAttribute('data-label');",
     "      cell.removeAttribute('data-label');"],
@@ -55,12 +55,21 @@ const MUTATIONS = {
   gateremoves: ['/silo-chrome.js',
     "child.setAttribute('data-silo-desktop-hidden', '');",
     "child.remove();"],
+  labelunaligned: ['/silo-chrome.js',
+    "          const aligned = columnCount(tr) === labels.length;\n          labelRow(tr, aligned ? labels : []);",
+    "          labelRow(tr, labels);"],
+  gatehidesstatus: ['/silo-chrome.js',
+    "      if (child.classList.contains('bcn-status')) continue;",
+    "      /* mutation: the status line is swept too */"],
+  gatekeepsactions: ['/silo-chrome.js',
+    "          actions.setAttribute('data-silo-desktop-hidden', '');",
+    "          actions.removeAttribute('data-silo-desktop-hidden');"],
   tablestaystable: ['/v2-mobile.css',
     'table[data-mobile="rows"] {\n    width: 100%;\n    display: block;',
     'table[data-mobile="rows"] {\n    width: 100%;\n    display: table;'],
   tabbarondesktop: ['/v2-mobile.css',
-    '@media (min-width: 761px) {\n  .silo-tabbar,\n  .silo-desktop-only { display: none !important; }',
-    '@media (min-width: 761px) {\n  .silo-nothing { display: none !important; }'],
+    '@media (min-width: 760.02px) {\n  .silo-tabbar,\n  .silo-desktop-only { display: none !important; }',
+    '@media (min-width: 760.02px) {\n  .silo-nothing { display: none !important; }'],
 };
 const MUT = process.env.PHONE_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
@@ -204,25 +213,49 @@ const readTable = (page) => page.evaluate(() => {
     console.log('\n── phone, /v2/tasks.html: the table reads as rows ──');
     page = await suite.open('/v2/tasks.html', TASK_TABLES(), { cachedCompany: COMPANY, ready: tasksReady });
     await page.waitForTimeout(500);
-    const t = await readTable(page);
+    let t = await readTable(page);
 
     R.ok('the table lays out as blocks, not as a table', t.tableDisplay === 'block', t.tableDisplay);
     R.ok('its header row is hidden (each cell carries its own column name)', t.headerHidden, String(t.headerHidden));
     R.ok('the table no longer scrolls sideways', t.overflow <= 0 && t.scrollerOverflow <= 0,
       JSON.stringify({ table: t.overflow, scroller: t.scrollerOverflow }));
 
-    const shown = t.cells.filter((c) => c.display !== 'none');
-    R.ok('the first SHOWN cell is the row identity: no label, drawn as a heading',
-      shown[0] && shown[0].head && !shown[0].label && shown[0].text.includes('Stage the retail window'),
+    // The default "All tasks" view omits the Order cell its own <thead> still
+    // declares, so the row has 10 cells against 11 headers. Labelling it by
+    // position would put every value under the previous column's heading --
+    // which reads as real data. No label at all is the only honest answer.
+    let shown = t.cells.filter((c) => c.display !== 'none');
+    R.ok('a row whose cell count does not match the head carries NO labels',
+      t.cells.every((c) => !c.label), JSON.stringify(t.cells.map((c) => c.label)));
+    R.ok('it still gets its identity line, so the row has a heading',
+      shown[0] && shown[0].head && shown[0].text.includes('Stage the retail window'),
       JSON.stringify(shown[0]));
-    R.ok('the hidden Order column is not the identity cell',
-      !t.cells[0].head || t.cells[0].display !== 'none', JSON.stringify(t.cells[0]));
-    R.ok('every other shown cell carries its column name from the table head',
-      shown.slice(1).every((c) => !!c.label) && shown.some((c) => c.label === 'Priority'),
-      JSON.stringify(shown.map((c) => c.label)));
+
+    // "My tasks" renders the Order cell, so the row and the head agree and the
+    // labels are safe to write.
+    await page.click('#viewMyTab');
+    await page.waitForTimeout(250);
+    t = await readTable(page);
+    shown = t.cells.filter((c) => c.display !== 'none');
+    // The last column's header is empty (it holds the Edit button), so that
+    // cell carries no label -- a nameless column names nothing.
+    R.ok('once the row and the head agree, every NAMED column labels its cell',
+      shown.length > 3 && shown.slice(1, -1).every((c) => !!c.label) && !shown[shown.length - 1].label,
+      JSON.stringify(shown.map((c) => [c.text.slice(0, 12), c.label])));
+    R.ok('and each label is that cell\'s OWN column, not the one before it',
+      (() => {
+        const byText = (needle) => shown.find((c) => c.text.includes(needle));
+        const priority = shown.find((c) => c.label === 'Priority');
+        const status = shown.find((c) => c.label === 'Status');
+        return !!priority && /normal/i.test(priority.text) && !!status && /Open/.test(status.text)
+          && !!byText('Alex Rivera') && byText('Alex Rivera').label === 'Assignee';
+      })(),
+      JSON.stringify(shown.map((c) => [c.label, c.text.slice(0, 16)])));
+    R.ok('the hidden Order column is never the identity cell',
+      !t.cells.find((c) => c.head && c.display === 'none'), JSON.stringify(t.cells[0]));
     R.ok('the column name is what the cell actually renders before its value',
-      shown.slice(1).every((c) => c.beforeLabel && c.beforeLabel.includes(c.label)),
-      JSON.stringify(shown.slice(1).map((c) => [c.label, c.beforeLabel])));
+      shown.filter((c) => c.label).every((c) => c.beforeLabel && c.beforeLabel.includes(c.label)),
+      JSON.stringify(shown.map((c) => [c.label, c.beforeLabel])));
 
     // A page repaints its rows from its own query; the labels must follow the
     // DOM, not the load.
@@ -266,6 +299,33 @@ const readTable = (page) => page.evaluate(() => {
     R.ok('the page title stays, so the phone shows where it is', gate.headerVisible, String(gate.headerVisible));
     R.ok('the workspace is still in the DOM, hidden by attribute — widening the window brings it back',
       gate.workspaceInDom && gate.workspaceHiddenByAttribute && !gate.workspaceVisible, JSON.stringify(gate));
+
+    // The page's write paths still run (boot() follows ?fromConcept= and
+    // creates a PO), so the one element that reports what happened must
+    // survive the sweep -- and the header's own action controls must not.
+    const sweep = await page.evaluate(() => {
+      const status = document.querySelector('.silo-main > .bcn-status');
+      const actions = document.querySelector('header.bcn-header .bcn-header-actions');
+      // Something the page appends later: the suite strip repaints itself
+      // from the company/role reconciliation.
+      const late = document.createElement('div');
+      late.className = 'po-late-block';
+      late.textContent = 'late';
+      document.querySelector('.silo-main').appendChild(late);
+      return new Promise((done) => setTimeout(() => done({
+        statusInDom: !!status,
+        statusSwept: !!(status && status.hasAttribute('data-silo-desktop-hidden')),
+        actionsSwept: !!(actions && actions.hasAttribute('data-silo-desktop-hidden')),
+        actionsVisible: !!(actions && actions.offsetParent),
+        lateSwept: !!document.querySelector('.po-late-block[data-silo-desktop-hidden]'),
+      }), 200));
+    });
+    R.ok('the status line survives the sweep — a hidden write path must still be able to report',
+      sweep.statusInDom && !sweep.statusSwept, JSON.stringify(sweep));
+    R.ok('the kept header\'s action buttons are swept (Apply prior FOB rewrites every line cost)',
+      sweep.actionsSwept && !sweep.actionsVisible, JSON.stringify(sweep));
+    R.ok('a block the page appends later is swept too, while the gate is up',
+      sweep.lateSwept, JSON.stringify(sweep));
 
     // The same page, same DOM, at desktop width: everything back.
     await page.setViewportSize(DESKTOP);

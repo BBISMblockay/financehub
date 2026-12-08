@@ -385,7 +385,7 @@
    *           (presentation only, silo-chrome.js)
    */
   const NAV_ITEMS = [
-    { id: 'finance/menu', section: 'Start', label: 'Home', href: '/v2/finance.html', profiles: ['grandfathered', 'standard'] },
+    { id: 'finance/menu', section: 'Start', label: 'Home', href: '/v2/finance.html', profiles: ['grandfathered', 'standard'], phoneTab: { key: 'home', label: 'Home', order: 1 } },
     // Ask SILO is its own top-level section, right after Start, on both
     // profiles (Blake, 2026-10-08) -- the same shape as Accounting: a section
     // whose one row carries its name. It used to sit inside Reports /
@@ -398,7 +398,7 @@
     // featured: the sidebar draws this one-row section as a single accented
     // link (no expand step) so it stands out (Blake, 2026-10-08). Styling
     // only -- the same visibility filter applies.
-    { roles: EXEC_ROLES, grantTable: 'silo_chat_managers', id: 'reports/silo-chat', section: 'Ask SILO', label: 'Ask SILO', href: '/v2/silo-chat.html', profiles: ['grandfathered', 'standard'], featured: true },
+    { roles: EXEC_ROLES, grantTable: 'silo_chat_managers', id: 'reports/silo-chat', section: 'Ask SILO', label: 'Ask SILO', href: '/v2/silo-chat.html', profiles: ['grandfathered', 'standard'], featured: true, phoneTab: { key: 'ask', label: 'Ask', order: 2 } },
     // On Deck: prepared work waiting for a decision. Its first module is
     // transaction coding, so the row follows the finance gate the database
     // applies (on_deck_coding_access). Owner/admins without a finance
@@ -606,7 +606,7 @@
     // 2026-10-18, previously exec-only); custom
     // management remains an explicit Ask SILO route, and the builder stays
     // outside standard sections. Specialized v2 reports stay grandfathered-only.
-    { rolesStandard: ADMIN_ROLES, id: 'reports/dashboards', section: 'Reports', sectionStandard: 'Insights', label: 'Reports', labelStandard: 'Reports', href: '/v3/dashboards.html', profiles: ['grandfathered', 'standard'] },
+    { rolesStandard: ADMIN_ROLES, id: 'reports/dashboards', section: 'Reports', sectionStandard: 'Insights', label: 'Reports', labelStandard: 'Reports', href: '/v3/dashboards.html', profiles: ['grandfathered', 'standard'], phoneTab: { key: 'reports', label: 'Reports', order: 3 } },
     { roles: EXEC_ROLES, id: 'reports/builder', section: 'Reports', label: 'Report builder', href: '/v3/report-builder.html', profiles: ['grandfathered', 'standard'] },
     // Hidden from nav for now -- redo_returns only covers a small, recent
     // slice of Shopify's actual refund volume (Redo doesn't see all refunds,
@@ -943,7 +943,17 @@
       .filter((s) => s.items.length);
   }
 
+  /* The phone tab bar's destinations (silo-chrome.js draws it under 760px).
+     Declared ON the nav row with `phoneTab`, so an href lives in exactly one
+     place: change a row's href and the tab follows it. The bar still only
+     draws a slot the rendered sidebar actually contains, so every gate above
+     applies unchanged -- this list is the candidates, never the permission. */
+  const PHONE_TABS = NAV_ITEMS
+    .filter((i) => i.phoneTab && i.href)
+    .map((i) => ({ ...i.phoneTab, href: i.href, id: i.id }));
+
   global.SiloNav = {
+    PHONE_TABS,
     navSectionsForViewer,
     MODULES,
     loadModuleVisibility,

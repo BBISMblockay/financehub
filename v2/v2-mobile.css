@@ -696,7 +696,7 @@
 
 /* Above the phone layer there is no tab bar and no gate, whatever a page
    has added to the DOM. */
-@media (min-width: 761px) {
+@media (min-width: 760.02px) {
   .silo-tabbar,
   .silo-desktop-only { display: none !important; }
 }

@@ -524,6 +524,13 @@
         supabaseClient: db,
       });
     } catch (e) { console.warn('chrome did not mount', e); }
+    // The page the Planning menu actually opens. Building a scenario means
+    // editing many inputs side by side, so a phone is told rather than shown.
+    window.SiloChrome?.desktopOnly?.({
+      title: 'Planning Scenarios needs a computer',
+      note: 'Building a scenario means editing many inputs side by side.',
+      action: { label: 'Open Revenue projections', href: '/v2/projections-v2.html' },
+    });
     wire();
     restoreDraft();
     await loadAll();

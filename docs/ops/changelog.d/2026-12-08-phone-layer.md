@@ -38,12 +38,13 @@ nothing on a desktop changes:
 
 **Files touched.** `v2/v2-mobile.css` (new phone-layer section, additive),
 `v2/silo-chrome.js` (tab bar, row labeller, `desktopOnly`, two new exports),
-`v2/po-builder.html`, `v2/po-costing.html`, `v2/planning-scenarios.html` (one
-`desktopOnly` call each), `v2/po-report.html` (four tables adopt the
+`v2/po-builder.html`, `v2/po-costing.html`, `v2/planning-scenarios.html`,
+`v2/planning-scenarios-v2.html` (one `desktopOnly` call each),
+`v2/nav-config.js` (`phoneTab` on three rows, and `PHONE_TABS`), `v2/po-report.html` (the products and lines tables adopt the
 transform), `v2/tasks.html` (one table adopts it),
 `v2/tests/browser/mobile-phone-layer.test.js` (new).
 
-**What was measured.** 25 assertions at 390x780 and 1280x900: the bar's slots,
+**What was measured.** 30 assertions at 390x780 and 1280x900: the bar's slots,
 order, current page, 44px touch targets and position at the window's bottom;
 that Menu opens the one drawer; that no slot points anywhere the sidebar does
 not, and that a standard member without Ask SILO access gets no Ask slot; that
@@ -51,13 +52,53 @@ the adopted table lays out as blocks with its header row hidden, each shown
 cell rendering its column name before its value, and `scrollWidth` no longer
 exceeding `clientWidth`; that a row added after load is labelled too; that the
 gate hides the workspace by attribute while the page title stays, and that the
-same DOM at 1280px draws the workspace, no gate card and no tab bar. Eight
-mutations (`PHONE_MUTATION=notabbar|tabbarungated|nolabels|norowhead|nowatch|
-gateremoves|tablestaystable|tabbarondesktop`) each fail at least one
-assertion. Locally green beside it: tasks (3 suites), po- (6), nav (4),
+same DOM at 1280px draws the workspace, no gate card and no tab bar. Eleven mutations
+(`PHONE_MUTATION=notabbar|tabbarungated|nolabels|norowhead|nowatch|gateremoves|
+labelunaligned|gatehidesstatus|gatekeepsactions|tablestaystable|tabbarondesktop`)
+each fail at least one assertion. Locally green beside it: tasks (3 suites), po- (6), nav (4),
 beacon-row-squeeze, accounting-dialogs, planning-scenarios-ux.
 
-**Review cycles.** [filled in at merge.]
+**Review cycles.** Cycle 1 found nine things, six of them real, all fixed in
+the same PR:
+
+1. **Every phone label on `tasks.html` was the previous column's name.** Its
+   default "All tasks" view omits the Order `<td>` its own `<thead>` still
+   declares, so a row had 10 cells against 11 headers and positional labelling
+   shifted every value one column — "Attached to" read as **Title**, the status
+   control as **Notes**. The labeller now refuses to label a row whose column
+   count does not match the head (the identity cell is still marked, so the row
+   keeps its heading), and the suite asserts label-by-label in the "My tasks"
+   view, where the two agree.
+2. **The gate hid the page's only way to report what happened.** `.bcn-status`
+   was swept, while `po-builder.html`'s `boot()` still follows `?fromConcept=`
+   and creates a PO with its lines — so a phone could have created a PO and
+   seen neither the success nor the error. `.bcn-status` is now exempt.
+3. **The kept header still carried live write controls.** PO Builder's header
+   holds "Apply prior FOB", which rewrites the unit cost of every matching line
+   with no confirmation. `.bcn-header-actions` inside a kept header is now
+   swept; the title stays.
+4. **PO Report's shipments and bookings tables are no longer adopted.** Their
+   cells hold date inputs, selects and multi-line blocks, which the row
+   transform squeezes side by side at 390px. Products and lines keep it.
+5. **A block the page appends later is swept too**, for as long as the card is
+   up: `refreshSuiteStrips()` replaces the purchasing / projections tab strip
+   on the company-role reconciliation, and the replacement carried no
+   attribute, so the strip drew itself above the gate card on a deep link.
+6. **The 760/761 band is covered** — `min-width: 760.02px`, so fractional
+   widths from zoom cannot land between the two queries and draw the gate card
+   and the full workspace together.
+7. **The tab destinations moved into `v2/nav-config.js`** as `phoneTab` on the
+   row, per CLAUDE.md's rule that nav lives in one file. A row's href changed
+   there (as the projections rows' were on 2026-11-28) now moves its tab with
+   it instead of silently dropping it.
+8. **Planning Scenarios is gated on the page the menu actually opens** —
+   `planning-scenarios-v2.html`; the predecessor keeps its gate, and both
+   actions point at `projections-v2.html`, the page the nav serves.
+
+Not changed: the new suite is discovered by `v2/tests/run.js --browser`, which
+enumerates the directory, so it runs in all five CI browser shards; its eleven
+`PHONE_MUTATION` cases are run by hand, as every suite's but Affiliate
+Studio's are.
 
 **Applies on merge?** No migration, no edge function, no database change.
 Static files only; the Render static site redeploys from `main`.

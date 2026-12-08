@@ -254,7 +254,7 @@
               <details><summary>How quantities and export work</summary><p>One row per shipment, including unassigned shipments. Blank assigned quantities use the full PO line quantity, marked *; split shipments stay separate. Unknown quantities show —. CSV exports exactly the rows shown, with explicit quantity basis and blank unknown values. Formula-like text is prefixed with an apostrophe for spreadsheet safety.</p></details>
             </div>
             <div class="bcn-matrix-scroll">
-              <table class="bcn-table po-rpt-table po-rpt-table--shipments" data-mobile="rows">
+              <table class="bcn-table po-rpt-table po-rpt-table--shipments">
                 <thead><tr><th>PO / factory</th><th>Shipment status</th><th>Booking / container</th><th>Carrier / tracking</th><th>Shipment dates</th><th>Assigned products</th><th class="bcn-num">Units</th><th>Notes</th></tr></thead>
                 <tbody id="shipmentTbody"></tbody>
               </table>
@@ -280,7 +280,7 @@
               <div class="po-shipment-summary" id="bookingSummary" aria-live="polite"></div>
             </div>
             <div class="bcn-matrix-scroll">
-              <table class="bcn-table po-rpt-table po-rpt-table--bookings" data-mobile="rows">
+              <table class="bcn-table po-rpt-table po-rpt-table--bookings">
                 <thead><tr><th>Booking</th><th>Forwarder / mode</th><th>Container</th><th>POs on it</th><th>ETD</th><th>ETA</th><th>Actual arrival</th><th>Status</th><th class="bcn-num">Units</th><th></th></tr></thead>
                 <tbody id="bookingTbody"></tbody>
               </table>

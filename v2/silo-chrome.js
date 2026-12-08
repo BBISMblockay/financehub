@@ -860,14 +860,16 @@
     menu:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>',
   };
 
-  // Approve (silo_action_requests) joins this list when /v2/approve.html
-  // exists; until then a phone reaches cards through Ask SILO, which is where
-  // they are raised.
-  const PHONE_TABS = [
-    { key: 'home',    label: 'Home',    href: '/v2/finance.html' },
-    { key: 'ask',     label: 'Ask',     href: '/v2/silo-chat.html' },
-    { key: 'reports', label: 'Reports', href: '/v3/dashboards.html' },
-  ];
+  // The destinations are declared in nav-config.js (`phoneTab` on the row),
+  // not here: CLAUDE.md's rule is that nav lives in one file, and an href
+  // changed there -- which happened to the projections rows on 2026-11-28 --
+  // would otherwise silently drop a tab. Approve joins the list when
+  // /v2/approve.html exists; until then a phone reaches cards through Ask
+  // SILO, which is where they are raised.
+  function phoneTabs() {
+    const declared = (Nav && Nav.PHONE_TABS) || [];
+    return declared.slice().sort((a, b) => (a.order || 99) - (b.order || 99));
+  }
 
   function pathOf(href) {
     try { return new URL(href, location.origin).pathname; } catch { return String(href || ''); }
@@ -877,7 +879,7 @@
     const have = new Set(
       Array.from(sidebarEl.querySelectorAll('a[href]')).map((a) => pathOf(a.getAttribute('href')))
     );
-    const slots = PHONE_TABS.filter((t) => have.has(t.href)).map((t) => {
+    const slots = phoneTabs().filter((t) => have.has(t.href)).map((t) => {
       const on = currentPath === t.href;
       return `<a href="${t.href}"${on ? ' aria-current="page"' : ''}>${TAB_ICONS[t.key]}<span>${escHtml(t.label)}</span></a>`;
     });
@@ -926,7 +928,7 @@
     let head = null;
     for (const cell of tr.cells) {
       const span = Math.max(1, cell.colSpan || 1);
-      const label = span === 1 ? (labels[col] || '') : '';
+      const label = span === 1 ? (labels[col] || '') : '';   // '' when unaligned
       if (!head && span === 1 && !cellHidden(cell)) {
         // The row's identity: no label, drawn as the row's own heading.
         head = cell;
@@ -941,6 +943,12 @@
     }
   }
 
+  function columnCount(tr) {
+    let n = 0;
+    for (const cell of tr.cells) n += Math.max(1, cell.colSpan || 1);
+    return n;
+  }
+
   function labelPhoneRows(root) {
     const scope = root && root.querySelectorAll ? root : document;
     const tables = scope.querySelectorAll('table[data-mobile="rows"]');
@@ -948,7 +956,16 @@
       const labels = headerLabels(table);
       if (!labels.length) continue;
       for (const body of table.tBodies) {
-        for (const tr of body.rows) labelRow(tr, labels);
+        for (const tr of body.rows) {
+          // A row with a different number of columns than the head cannot be
+          // labelled by position, and a label that is off by one puts every
+          // value under the wrong heading -- which is worse than no label at
+          // all and reads as real data. tasks.html does exactly this: its
+          // default view omits the Order cell the head still declares.
+          // The identity cell is still marked, so the row keeps its heading.
+          const aligned = columnCount(tr) === labels.length;
+          labelRow(tr, aligned ? labels : []);
+        }
       }
     }
   }
@@ -978,22 +995,41 @@
   /* A page that cannot be used on a phone. Every block of the page's own
      column is hidden by ATTRIBUTE -- CSS acts on it only under 760px, so
      rotating a tablet or widening the window brings the page straight back,
-     and nothing is removed from the DOM or from the menu. `keep` names what
-     stays (the Beacon header by default) and `action` is the one thing that
-     still makes sense on a phone: a link, never a control.
-     One pass, at mount: a block the page appends later (a toast, a dialog)
-     is deliberately not swept. */
+     and nothing is removed from the DOM or from the menu.
+
+     Three things are deliberately NOT hidden:
+       - the page title, so the phone shows where it is;
+       - `.bcn-status`, the page's only way to report an error. A page whose
+         write paths still run (po-builder.html follows ?fromConcept= and
+         creates a PO) would otherwise succeed or fail in silence;
+       - the gate card itself.
+     And the kept header's ACTION controls are swept: PO Builder's header
+     carries "Apply prior FOB", which rewrites every line's unit cost with no
+     confirmation, and a gate that says "you cannot use this page here" must
+     not leave a mistap able to do that.
+
+     A block the page adds LATER is swept too (the suite strip repaints itself
+     from the company/role reconciliation), for as long as the card is there. */
+  function sweepForGate(host) {
+    for (const child of Array.from(host.children)) {
+      if (child.classList.contains('silo-utility')) continue;
+      if (child.classList.contains('silo-desktop-only')) continue;
+      if (child.classList.contains('bcn-status')) continue;
+      if (child.matches('header.bcn-header')) {
+        for (const actions of child.querySelectorAll('.bcn-header-actions')) {
+          actions.setAttribute('data-silo-desktop-hidden', '');
+        }
+        continue;
+      }
+      child.setAttribute('data-silo-desktop-hidden', '');
+    }
+  }
+
   function desktopOnly(options) {
     const o = options || {};
     const host = document.querySelector(o.into || '.silo-main') || document.body;
     if (host.querySelector(':scope > .silo-desktop-only')) return;
-    const keep = o.keep || 'header.bcn-header';
-    for (const child of Array.from(host.children)) {
-      if (child.classList.contains('silo-utility')) continue;
-      if (child.classList.contains('silo-desktop-only')) continue;
-      try { if (keep && child.matches(keep)) continue; } catch { /* bad selector: hide it */ }
-      child.setAttribute('data-silo-desktop-hidden', '');
-    }
+    sweepForGate(host);
     const action = o.action && o.action.href
       ? `<a class="bcn-btn bcn-btn--primary" href="${escHtml(o.action.href)}">${escHtml(o.action.label || 'Open')}</a>`
       : '';
@@ -1004,6 +1040,11 @@
          ${action}
        </section>`
     ));
+    if (typeof MutationObserver !== 'function') return;
+    new MutationObserver(() => {
+      if (!host.querySelector(':scope > .silo-desktop-only')) return;
+      sweepForGate(host);
+    }).observe(host, { childList: true });
   }
 
   function mount(opts) {
