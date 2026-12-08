@@ -24,12 +24,20 @@
 --
 -- So this counts the COMPARISON, `company_entity_id = ( SELECT
 -- active_company_id`, which is exactly 3 -- the rolled-through CTE, the rolled
--- branch and the live tail -- and it binds two things rather than one:
+-- branch and the live tail -- and it checks WHERE they sit as well as how many
+-- there are. Three arms, and which one catches what is worth being precise
+-- about, because it is easy to get backwards:
 --
---   * the total is EXACTLY 3, so a dropped filter AND a new unguarded branch
---     both report CRITICAL (a `< 3` threshold let a fourth branch through);
---   * EACH side of the UNION ALL carries at least one, so the live tail
---     cannot lose its filter while the rolled side keeps two.
+--   * EACH side of the UNION ALL must carry at least one. This is the arm that
+--     catches an UNGUARDED new branch -- such a branch adds no comparison at
+--     all, so no count can see it -- and the arm that stops the live tail
+--     losing its filter while the rolled side carries two.
+--   * The sides are EXACTLY 2. A third side is a shape this check has never
+--     been read against, so it says so rather than guessing.
+--   * The total is EXACTLY 3. This catches a filter going (2) and a branch
+--     being added WITH a filter (4). The second is a safe change, not a leak,
+--     and it is reported anyway, because a rewrite of this view should come
+--     and re-read this check rather than slip past it.
 --
 -- WHAT IT STILL CANNOT SEE, measured rather than assumed: the CTE and the
 -- rolled branch sit on the same side of the UNION ALL, so pulling the ROLLED
@@ -55,21 +63,28 @@ select
       then 'MISSING: silo_report_channels_v is gone; a channel slicer has no choices to offer'
     when to_regclass('public.silo_orders_day_v') is null
       then 'MISSING: silo_orders_day_v, which the channel slicer now reads (20261204214500 not applied)'
-    -- The FILTERS, not the mentions, and bound per UNION ALL side as well as
-    -- in total; see the header for exactly what that does and does not cover.
-    when (select count(*) from regexp_matches(
-            pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
-            'company_entity_id = \(+\s*SELECT active_company_id', 'gi')) <> 3
-      or exists (
+    -- A FILTER LOST. This is the leak, and it is the per-side arm that sees
+    -- the unguarded-branch form of it, not the count.
+    when exists (
            select 1
              from regexp_split_to_table(
                     pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
                     '\mUNION ALL\M') seg
             where seg !~* 'company_entity_id = \(+\s*SELECT active_company_id')
-      or (select count(*) from regexp_split_to_table(
+      or (select count(*) from regexp_matches(
+            pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
+            'company_entity_id = \(+\s*SELECT active_company_id', 'gi')) < 3
+      then 'CRITICAL — silo_orders_day_v has lost a company filter. It is not security_invoker, so those filters ARE the tenant boundary, and silo_report_channels_v would hand every workspace every other workspace''s channel names'
+    -- THE SHAPE CHANGED, every branch still filtered. Not a leak, and said as
+    -- a separate sentence on purpose: whoever reads this at 12:00 UTC should
+    -- not be told there is a live cross-tenant leak when there is not.
+    when (select count(*) from regexp_split_to_table(
             pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
             '\mUNION ALL\M')) <> 2
-      then 'CRITICAL — silo_orders_day_v has lost a company filter. It is not security_invoker, so those filters ARE the tenant boundary, and silo_report_channels_v would hand every workspace every other workspace''s channel names'
+      or (select count(*) from regexp_matches(
+            pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
+            'company_entity_id = \(+\s*SELECT active_company_id', 'gi')) <> 3
+      then 'BROKEN: silo_orders_day_v has a new shape -- more branches or more company filters than this check was written against. Every branch it can see is still filtered, so this is not a leak; re-read verify_v2_schema.d/report_channels_from_orders_day.sql against the new definition and update the two counts'
     when pg_get_viewdef(to_regclass('public.silo_report_channels_v')) not ilike '%silo_orders_day_v%'
       then 'BROKEN: silo_report_channels_v is not reading silo_orders_day_v. On raw orders it was 8.4s of an 8s budget; on the rollup TABLE it silently loses the live tail. Run 20261208060000_report_channels_from_orders_day.sql'
     when pg_get_viewdef(to_regclass('public.silo_report_channels_v')) not ilike '%interval%'

@@ -18,10 +18,22 @@ attempts at guarding them both failed open:
    filter and add one behaviour-free redundant comparison in the CTE — the total
    stays 3, the check says `OK`, and company A sees company B's channels.
 
-The guard now binds two things instead of one: the total is **exactly 3** (so a
-fourth, unguarded branch reports CRITICAL too, where `< 3` passed it), and **each
-side of the `UNION ALL`** carries at least one (so the live tail cannot lose its
-filter while the rolled side carries two). The one hole that remains is written
+The guard now binds three things instead of one, and which arm catches what is
+easy to get backwards:
+
+- **Each side of the `UNION ALL` carries at least one** filter. This is the arm
+  that catches a new *unguarded* branch — such a branch adds no comparison at
+  all, so no count can see it — and the arm that stops the live tail losing its
+  filter while the rolled side carries two.
+- **The sides are exactly 2.** A third side is a shape this check has never been
+  read against, so it says so rather than guess.
+- **The total is exactly 3.** This catches a filter going (2) and a branch added
+  *with* a filter (4). The second is a safe change, not a leak, and is reported
+  anyway so that a rewrite comes and re-reads the check.
+
+A lost filter and a changed shape are now two separate messages: whoever reads the
+12:00 UTC run should not be told there is a live cross-tenant leak when every
+branch the check can see is still filtered. The one hole that remains is written
 down in the fragment and pinned by a test named `KNOWN LIMIT`: the CTE and the
 rolled branch sit on the same side of the `UNION ALL` and cannot be told apart
 without splitting deparsed text on its indentation, which is not a contract. That
@@ -40,7 +52,10 @@ Also fixed, from the same review:
   rollback was genuine because there was no `q()` in the check, when the check
   calls `q()`; the real reason is that `q()` does not commit and `asUser()` does).
 
-35 checks in `scripts/tests/silo-daily-rollups-database.test.mjs`; ten mutations,
-all ten caught, plus the three new ones that exercise the new arms — the tail
-losing its filter while the total still reads 3, a fourth filter appearing, and
-the known limit.
+37 checks in `scripts/tests/silo-daily-rollups-database.test.mjs`; ten mutations,
+all ten caught, plus an unknown mutation name. New tests for the new arms: the
+tail losing its filter while the total still reads 3, a fourth filter appearing, a
+third branch reported as a new shape rather than a leak, and two `KNOWN LIMIT`
+cases — the CTE and the rolled branch cannot be told apart, and a filter written
+as a direct call instead of a scalar subquery reads as no filter at all (a false
+alarm, never a missed leak).

@@ -794,14 +794,30 @@ const CHANNELS_VERIFY = (() => {
   };
   const m = process.env.CHANNELS_MUTATION || '';
   if (m === 'castverify') sql = must(sql.replace(/to_regclass\('(public\.[a-z0-9_]+)'\)/g, "'$1'::regclass"), m);
-  if (m === 'countmentions') sql = must(sql.replace(/'company_entity_id = [^']*'(,\s*'gi')/g, "'active_company_id'$1"), m);
+  if (m === 'countmentions') {
+    // The LEAK arm as it was before this hardening: count the mentions of
+    // active_company_id, threshold 3. That is the real historical flaw -- it
+    // passes a healthy schema (the mentions are 6, because pg_get_viewdef
+    // writes an `AS active_company_id` alias on each scalar subquery) and then
+    // fails to see one filter of three being pulled. Only the leak arm is
+    // rewritten: moving the SHAPE arm to mentions too would report a healthy
+    // schema as broken, which fails closed and proves nothing.
+    const lost = sql.indexOf('-- A FILTER LOST');
+    const shape = sql.indexOf('-- THE SHAPE CHANGED');
+    if (lost < 0 || shape < lost) throw new Error('could not find the leak arm to rewrite');
+    const arm = sql.slice(lost, shape)
+      .replace(/seg !~\* '[^']*'/, "seg !~* 'active_company_id'")
+      .replace(/'company_entity_id = [^']*'(,\s*'gi')/, "'active_company_id'$1");
+    sql = must(sql.slice(0, lost) + arm + sql.slice(shape), m);
+  }
   if (m === 'totalonly') {
-    // The per-UNION-ALL-side arm removed, leaving only the total. The live tail
-    // could then lose its filter while the rolled side carried two.
-    sql = must(sql.replace(/\s*or exists \(\n(?:.*\n)*?            where seg !~\* 'company_entity_id = \\\(\+\\s\*SELECT active_company_id'\)/, ''), m);
+    // The per-UNION-ALL-side arm removed, leaving only the counts. The live
+    // tail could then lose its filter while the rolled side carried two.
+    sql = must(sql.replace(/exists \(\n(?:.*\n)*?            where seg !~\* 'company_entity_id = \\\(\+\\s\*SELECT active_company_id'\)\n      or /, ''), m);
   }
   if (m === 'atleast') {
-    // `<> 3` relaxed back to `< 3`, which let a fourth, unguarded branch pass.
+    // The total relaxed, so a branch added WITH a filter slips past the arm
+    // written to make a rewrite come and re-read this check.
     sql = must(sql.replace("'gi')) <> 3", "'gi')) < 3"), m);
   }
   return sql;
@@ -819,34 +835,42 @@ const CHANNELS_VERIFY = (() => {
 //   CHANNELS_MUTATION=castverify the drift check reaches objects by a ::regclass
 //                                cast, so a missing one raises instead of being
 //                                reported
-//   CHANNELS_MUTATION=countmentions the filter guard counts mentions of
-//                                active_company_id instead of the comparisons,
-//                                so losing one filter of three still reads OK
+//   CHANNELS_MUTATION=countmentions the guard as it was before the hardening --
+//                                mentions of active_company_id, counted against
+//                                the threshold that matches them -- which
+//                                passes a healthy schema and misses a pulled
+//                                filter
 //   CHANNELS_MUTATION=totalonly  the per-UNION-ALL-side arm dropped, so the live
 //                                tail can lose its filter unnoticed
-//   CHANNELS_MUTATION=atleast    the total relaxed from `<> 3` to `< 3`, so a
-//                                fourth, unguarded branch passes
 const CHANNELS_MUT = process.env.CHANNELS_MUTATION || '';
 const CHANNELS = (() => {
   let sql = readFileSync('supabase/migrations/20261208060000_report_channels_from_orders_day.sql', 'utf8');
+  // Same rule as CHANNELS_VERIFY: a needle that stops matching must throw, not
+  // quietly apply nothing and let the run go green. These are pinned to exact
+  // formatting in the migration, so a reformat is the realistic way they rot.
+  const must = (next, name) => {
+    if (next === sql) throw new Error(`CHANNELS_MUTATION=${name} matched nothing; the migration it rewrites was reformatted`);
+    return next;
+  };
   if (CHANNELS_MUT === 'notail') {
     // The rollup TABLE, not the reader view: same resolution, no live tail. The
     // join is what silo_orders_day_v does on its rolled branch, so the only
     // thing this mutation removes is the tail.
-    sql = sql.replace('public.silo_orders_day_v d',
+    sql = must(sql.replace('public.silo_orders_day_v d',
       `(select r.company_entity_id, r.day_date, r.is_cancelled,
                 coalesce(m.display_name, r.source_name) as resolved_channel_name, r.source_name
            from public.silo_orders_day r
            left join public.shopify_channel_map m
              on m.company_entity_id = r.company_entity_id and m.source_name = r.source_name
-          where r.company_entity_id = (select public.active_company_id())) d`);
+          where r.company_entity_id = (select public.active_company_id())) d`), 'notail');
   }
-  if (CHANNELS_MUT === 'nobound') sql = sql.replace(/where d\.day_date >= \(current_date - interval '90 days'\)::date/, 'where true');
-  if (CHANNELS_MUT === 'cancelled') sql = sql.replace('and d.is_cancelled = false', 'and true');
-  if (CHANNELS_MUT === 'rawname') sql = sql.replace(/d\.resolved_channel_name as channel,\s*\n\s*d\.resolved_channel_name as label/, 'd.source_name as channel,\n       d.source_name as label');
-  if (CHANNELS_MUT === 'definer') sql = sql.replace('with (security_invoker = true)', '');
+  if (CHANNELS_MUT === 'nobound') sql = must(sql.replace(/where d\.day_date >= \(current_date - interval '90 days'\)::date/, 'where true'), 'nobound');
+  if (CHANNELS_MUT === 'cancelled') sql = must(sql.replace('and d.is_cancelled = false', 'and true'), 'cancelled');
+  if (CHANNELS_MUT === 'rawname') sql = must(sql.replace(/d\.resolved_channel_name as channel,\s*\n\s*d\.resolved_channel_name as label/, 'd.source_name as channel,\n       d.source_name as label'), 'rawname');
+  if (CHANNELS_MUT === 'definer') sql = must(sql.replace('with (security_invoker = true)', ''), 'definer');
   if (CHANNELS_MUT && !['norollup', 'notail', 'nobound', 'cancelled', 'rawname', 'definer',
-                        'castverify', 'countmentions', 'totalonly', 'atleast'].includes(CHANNELS_MUT)) {
+                        'castverify', 'countmentions', 'totalonly',
+                        'atleast'].includes(CHANNELS_MUT)) {
     // A typo in a mutation name would otherwise apply NO mutation and pass
     // green, which in a CI loop reads as "that guard is untested".
     throw new Error(`unknown CHANNELS_MUTATION: ${CHANNELS_MUT}`);
@@ -1094,14 +1118,72 @@ await test('the drift check catches a FOURTH filter appearing, not just a third 
   const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
   const FILTER = /(\w+)\.company_entity_id = \(\s*SELECT active_company_id\(\) AS active_company_id\)/;
   const hit = def.match(FILTER);
+  assert.ok(hit, 'a company filter must be found; re-read silo_orders_day_v and the drift check');
   try {
     await db.exec(`create or replace view public.silo_orders_day_v as `
       + def.slice(0, hit.index + hit[0].length) + ` AND ${hit[0]}` + def.slice(hit.index + hit[0].length));
     const [bad] = await q(CHANNELS_VERIFY);
-    assert.match(bad.report_channels_rollup_check, /has lost a company filter/);
+    // A fourth FILTERED branch is a safe change, so this is the shape message,
+    // not the leak one. Reported all the same, so a rewrite re-reads the check.
+    assert.match(bad.report_channels_rollup_check, /has a new shape/);
   } finally {
     await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
   }
+  const [ok] = await q(CHANNELS_VERIFY);
+  assert.match(ok.report_channels_rollup_check, /^OK: report channel slicer/, 'left as it was found');
+});
+
+await test('the drift check reports a THIRD branch as a new shape, filtered or not', async () => {
+  // The exactly-two-sides arm. A third branch is a definition this check has
+  // never been read against: even fully filtered it may carry a join or a
+  // window the per-side regexp cannot judge, so the honest answer is "come and
+  // re-read this", not OK. Added here fully filtered on purpose, so what is
+  // being asserted is the SHAPE message and not a leak.
+  const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
+  const third = `${def.replace(/;\s*$/, '')}\nUNION ALL\n`
+    + `select r3.company_entity_id, r3.shop_domain, r3.source_name,\n`
+    + `       r3.source_name as resolved_channel_name, r3.day_date, r3.is_cancelled,\n`
+    + `       r3.orders, r3.units, r3.subtotal_price, r3.total_discounts, r3.total_tax,\n`
+    + `       r3.total_shipping, r3.total_price, false as is_live\n`
+    + `  from public.silo_orders_day r3\n`
+    + ` where r3.company_entity_id = ( SELECT active_company_id() AS active_company_id)\n`
+    + `   and false`;
+  try {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${third}`);
+    const [bad] = await q(CHANNELS_VERIFY);
+    assert.match(bad.report_channels_rollup_check, /has a new shape/,
+      'three sides is a shape this check has not been read against');
+    assert.doesNotMatch(bad.report_channels_rollup_check, /lost a company filter/,
+      'every branch is filtered, so it must not be reported as a leak');
+  } finally {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
+  }
+  const [ok] = await q(CHANNELS_VERIFY);
+  assert.match(ok.report_channels_rollup_check, /^OK: report channel slicer/, 'left as it was found');
+});
+
+await test('KNOWN LIMIT: a filter written as a direct call reads as no filter', async () => {
+  // Both count arms and the per-side arm look for the scalar-subquery form
+  // pg_get_viewdef renders today ("( SELECT active_company_id"). A branch
+  // filtered by a DIRECT call -- company_entity_id = active_company_id() --
+  // is filtered and safe, and every arm reads it as unfiltered, so the check
+  // cries CRITICAL. That is the safe direction (a false alarm, never a missed
+  // leak) and it is pinned here so whoever writes that form finds out why.
+  const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
+  const direct = def.replace(
+    /company_entity_id = \( SELECT active_company_id\(\) AS active_company_id\)/,
+    'company_entity_id = active_company_id()');
+  assert.notStrictEqual(direct, def, 'the scalar-subquery form must be there to rewrite');
+  try {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${direct}`);
+    const [bad] = await q(CHANNELS_VERIFY);
+    assert.match(bad.report_channels_rollup_check, /CRITICAL/,
+      'a form the arms do not recognise must fail loudly, not quietly pass');
+  } finally {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
+  }
+  const [ok] = await q(CHANNELS_VERIFY);
+  assert.match(ok.report_channels_rollup_check, /^OK: report channel slicer/, 'left as it was found');
 });
 
 await test('KNOWN LIMIT: the CTE and the rolled branch cannot be told apart', async () => {
@@ -1115,6 +1197,7 @@ await test('KNOWN LIMIT: the CTE and the rolled branch cannot be told apart', as
   const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
   const FILTER = /(\w+)\.company_entity_id = \(\s*SELECT active_company_id\(\) AS active_company_id\)/g;
   const hits = [...def.matchAll(FILTER)];
+  assert.equal(hits.length, 3, 'three filters expected; re-read silo_orders_day_v and the drift check');
   const [cte, rolled] = hits;
   let mutated = def.slice(0, rolled.index) + `${rolled[1]}.company_entity_id = ( SELECT ${rolled[1]}.company_entity_id)`
     + def.slice(rolled.index + rolled[0].length);
@@ -1130,6 +1213,8 @@ await test('KNOWN LIMIT: the CTE and the rolled branch cannot be told apart', as
   } finally {
     await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
   }
+  const [ok] = await q(CHANNELS_VERIFY);
+  assert.match(ok.report_channels_rollup_check, /^OK: report channel slicer/, 'left as it was found');
 });
 
 await test('the drift check says MISSING, rather than raising, when the view is gone', async () => {

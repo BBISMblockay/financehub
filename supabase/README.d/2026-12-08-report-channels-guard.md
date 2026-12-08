@@ -8,15 +8,17 @@ can and cannot promise matters, because two earlier shapes failed open:
 
 - a presence test fires only if every filter goes;
 - counting the comparison and requiring `< 3` passes when one is pulled and a
-  redundant one is added elsewhere, and passes a fourth unguarded branch.
+  redundant one is added elsewhere.
 
-It now requires the total to be **exactly 3** and **each side of the `UNION ALL`**
-to carry at least one. Remaining hole, pinned by a `KNOWN LIMIT` test: the CTE and
+It now requires **each side of the `UNION ALL`** to carry at least one filter —
+that arm, not the count, is what catches a new *unguarded* branch, which adds no
+comparison for any count to see — plus **exactly 2 sides** and a total of
+**exactly 3**. Remaining hole, pinned by a `KNOWN LIMIT` test: the CTE and
 the rolled branch are on the same side and cannot be separated without treating
 deparse indentation as a contract. **If you are editing one of these views, the
 rule is that every branch filters on `active_company_id()`** — the check is a
 backstop, not the rule.
 
-A changed count or a changed shape is reported as CRITICAL on purpose: a
-legitimate rewrite has to come and change this check, which is the only honest
-contract a text guard offers.
+A changed count or a changed shape is reported on purpose, so that a legitimate
+rewrite has to come and change this check — but as its own `BROKEN:` message, not
+as the `CRITICAL` leak, because every branch the check can see is still filtered.
