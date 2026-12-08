@@ -1,4 +1,4 @@
-# SEO Studio: the queue goes up before Shopify, and a timed-out read is retried
+## SEO Studio: the queue goes up before Shopify, and a timed-out read is retried
 
 **What was wrong.** Blake, minutes after #1600 went live: "Seo studio load failing
 now … Or multiple attempts." The page loaded on the second or third press of
