@@ -1,4 +1,4 @@
--- ── Connected-app answers are the asker's own (20261208110000) ──
+-- ── Connected-app answers are the asker's own (20261208131500) ──
 -- A row can hold what one person's mailbox search returned. BROKEN means a
 -- colleague in the same workspace could read it.
 select
@@ -13,7 +13,7 @@ select
        where p.polrelid = to_regclass('public.silo_mcp_results')
          and p.polcmd in ('r', '*')
          and pg_get_expr(p.polqual, p.polrelid) not ilike '%created_by = auth.uid()%')
-      then 'MISSING: silo_mcp_results is readable workspace-wide (20261208110000 not applied)'
+      then 'MISSING: silo_mcp_results is readable workspace-wide (20261208131500 not applied)'
     when exists (
       select 1 from pg_policy p
        where p.polrelid = to_regclass('public.silo_mcp_results')
