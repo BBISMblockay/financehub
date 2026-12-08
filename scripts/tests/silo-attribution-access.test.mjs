@@ -156,6 +156,18 @@ test('the coverage probe is a scoped read-only aggregate, never an unbounded tab
  assert.equal(h.queries[0].fn,'chat_run_readonly_query');
  assert.match(h.queries[0].query,/^select connection_id, min\(day\) as first_day, max\(day\) as last_day, count\(\*\) as days_collected, count\(\*\) filter \(where total_cents <> 0 or net_cents <> 0\) as funded_days from public\.shopify_attribution_days where company_entity_id='3bd934c9-4cdd-429b-9076-f8f6b45d4eb7'::uuid group by connection_id$/);
 });
+test('a company the SERVER names differently reaches the reads but draws nothing',async()=>{
+ // The four boot reads go out together (2026-12-08), so they are already in flight by the time
+ // the profile answers. What that narrows is deliberate and bounded: an id that is not a uuid and
+ // an UNRESOLVED company still ask nothing at all (above), while a server that names a different
+ // company than the cache -- a workspace switched in another tab in the milliseconds since
+ // ensureActiveCompany() read the same row -- is refused on the answer, with nothing offered and
+ // nothing drawn. These reads are read-only and RLS-scoped; what must never happen is DRAWING one
+ // company's journeys under another's name.
+ const h=harness(bb,other.id,{stores:named,coverage:namedCoverage,setting:['online']});
+ await assert.rejects(h.start(),/workspace changed|could not be confirmed/);
+ assert.deepEqual(h.offered,[],'no store is offered for a company the server did not confirm');
+});
 test('a company that is not resolved, or whose id is not a uuid, never reaches the coverage probe',async()=>{
  // The probe interpolates the company id into SQL. The pilot gate used to be
  // what made that safe (exact equality with one uuid); with the gate gone the

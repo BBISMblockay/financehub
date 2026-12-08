@@ -20,7 +20,29 @@ async function boot(){
   const {data,error}=await db.auth.getSession();if(error)throw error;
   if(!data.session){window.location.href='/pages/login.html';return;}
   const company=await cfg.ensureActiveCompany?.(db);if(!company?.id)throw Error('Select an active company first');
-  const profile=await db.from('profiles').select('role,active_company_id').eq('id',data.session.user.id).single();if(profile.error)throw profile.error;
+  // These four reads do not depend on each other, and the page cannot draw anything until the
+  // last of them is in: run them together. Serially they were four round trips before the first
+  // pixel of the report's own chrome, on top of the session and the active company.
+  //
+  // What must be settled BEFORE any of them goes out is the company itself. An id that is not a
+  // uuid is never interpolated into the coverage probe's SQL, and an UNRESOLVED company -- one
+  // where ensureActiveCompany() found the server disagreeing with the per-tab cache and fell back
+  // to the cache -- issues no read at all. That is checked here rather than in assertCompany
+  // below, because by the time the profile has answered the batch has already gone out.
+  // assertCompany still runs on the answer, so nothing is DRAWN for a company the server has not
+  // confirmed; what this pair of checks keeps is the stronger property that nothing is ASKED.
+  if(!/^[0-9a-f-]{36}$/i.test(company.id))throw Error('Invalid active company');
+  // An unresolved company gets the same refusal, and the same cleanup, as one that changes
+  // mid-session: assertCompany is a hoisted declaration below, and passing no profile makes its
+  // own mismatch branch the one that fires.
+  if(company._staleReconcile)assertCompany(null);
+  const [profile,storeRead,collectedRead,chosenRead]=await Promise.all([
+    db.from('profiles').select('role,active_company_id').eq('id',data.session.user.id).single(),
+    db.from('shopify_connections').select('id,shop_domain,shop_name').eq('company_entity_id',company.id).eq('is_active',true).order('shop_domain'),
+    db.rpc('chat_run_readonly_query',{query:`select connection_id, min(day) as first_day, max(day) as last_day, count(*) as days_collected, count(*) filter (where total_cents <> 0 or net_cents <> 0) as funded_days from public.shopify_attribution_days where company_entity_id='${company.id}'::uuid group by connection_id`}),
+    db.from('company_settings').select('attribution_store_ids').eq('company_entity_id',company.id).maybeSingle(),
+  ]);
+  if(profile.error)throw profile.error;
   window.SiloChrome?.mount({appEl:'#silo-app',active:'reports/silo-attribution',user:{email:data.session.user.email,role:profile.data.role},crumbs:['Marketing','Attribution'],supabaseClient:db});
   // Open to every workspace since 2026-11-13; it was a Baseballism pilot, gated
   // on that company's entity id. What this guard still enforces is the part
@@ -43,7 +65,7 @@ async function boot(){
    const check=async()=>{const current=await db.from('profiles').select('active_company_id').eq('id',data.session.user.id).single();if(current.error)throw current.error;assertCompany(current.data);};
    await check();const result=await action();await check();return result;
  }
-  const {data:connected,error:storeError}=await db.from('shopify_connections').select('id,shop_domain,shop_name').eq('company_entity_id',company.id).eq('is_active',true).order('shop_domain');if(storeError)throw storeError;
+  const {data:connected,error:storeError}=storeRead;if(storeError)throw storeError;
   if(!connected.length)throw Error('No active Shopify stores');
   // One row per store the attribution sync has collected: its oldest and newest collected day,
   // how many days it holds, and how many
@@ -51,8 +73,7 @@ async function boot(){
   // not chosen its stores yet (below); `last_day` is still what dates the period. Aggregated in the database
   // because the day table grows without bound and the 1000-row page cap would otherwise start
   // dropping stores from this list silently.
-  if(!/^[0-9a-f-]{36}$/i.test(company.id))throw Error('Invalid active company');
-  const {data:collected,error:collectedError}=await db.rpc('chat_run_readonly_query',{query:`select connection_id, min(day) as first_day, max(day) as last_day, count(*) as days_collected, count(*) filter (where total_cents <> 0 or net_cents <> 0) as funded_days from public.shopify_attribution_days where company_entity_id='${company.id}'::uuid group by connection_id`});
+  const {data:collected,error:collectedError}=collectedRead;
   if(collectedError)throw collectedError;
   if(!Array.isArray(collected))throw Error('Unexpected reporting result');
   const coverage=new Map(collected.map(row=>[row.connection_id,row]));
@@ -61,7 +82,6 @@ async function boot(){
   // migration is applied the read 42703s and the page keeps its previous behaviour rather than
   // failing. An id whose store is gone or deactivated is dropped, so a stale setting cannot empty
   // the picker.
-  const chosenRead=await db.from('company_settings').select('attribution_store_ids').eq('company_entity_id',company.id).maybeSingle();
   if(chosenRead.error && chosenRead.error.code!=='42703')throw chosenRead.error;
   const live=new Map(connected.map(store=>[store.id,store]));
   const chosen=(chosenRead.data?.attribution_store_ids||[]).map(id=>live.get(id)).filter(Boolean);

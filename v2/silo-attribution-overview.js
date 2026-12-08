@@ -1,3 +1,4 @@
+import {inFlight} from './silo-attribution-pool.js';
 // Read-only sensitivity analysis. Published ledger allocations remain authoritative.
 import {classify, journeyVisits, WINDOWS} from './silo-attribution-model.js';
 const DAY=86400000;
@@ -260,9 +261,7 @@ export async function loadJourneyRecords(db,companyId,connectionId,orders) {
     return records;
   };
   const records=[];
-  for(let i=0;i<batches.length;i+=6){
-    const done=await Promise.all(batches.slice(i,i+6).map(fetchBatch));
-    for(const part of done)records.push(...part);
-  }
+  // Six in flight, held there rather than rebuilt every six batches -- see silo-attribution-pool.js.
+  for(const part of await inFlight(batches,6,fetchBatch))records.push(...part);
   return records;
 }
