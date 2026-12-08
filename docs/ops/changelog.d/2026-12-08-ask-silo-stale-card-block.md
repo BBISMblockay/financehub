@@ -47,3 +47,26 @@ browser (`twocards`).
 **Known and deliberately not in this PR:** two proposals racing can still both pass the duplicate
 read and insert, because the one-open-per-tool index keys on the arguments digest. That needs a
 narrower unique index plus a runner change, predates this work, and is not what happened live.
+
+### Review cycle 1 — one real finding, fixed
+
+**The card handed back must be the one that COLLIDED, not the newest for that tool.** The index keys
+on the arguments digest as well as the tool, so two live cards for one tool with different arguments
+are legal — and the first version took the newest open row, then painted it with an approval button.
+Somebody asking to forward message A could have been offered, and approved, the card for message B.
+Fixed on both paths:
+
+- `silo-action-run` reads up to 20 open cards for that connection and tool and matches them on the
+  arguments (canonically, because the index digests Postgres's own JSON text and neither side's
+  `JSON.stringify` reproduces it), so what comes back is the ask that was refused or nothing. A
+  collision with an `approved` / `running` / `unknown` card now says it is under way, with no card
+  and no button, because its outcome is the runner's to write.
+- `silo-chat` keeps matching on the TOOL for refusing a second card — that is deliberate and is what
+  #1599 was for, a typo re-proposing one issue with an argument spelled differently — but it repaints
+  only when the arguments are the same ask. A card that is only the same tool is named in words, with
+  no button pretending to be the new ask.
+
+Four more mutations proved: `newestcard`, `inflightcard`, `rawtextmatch` (comparing the stored text
+instead of a canonical form) and `chatanyargs`. The two implementations are separate (one typed), so
+a test pins both sources to the key-sorting rule: a drift means one path paints a card the other
+would have refused.

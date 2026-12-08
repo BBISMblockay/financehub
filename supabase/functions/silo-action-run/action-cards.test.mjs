@@ -84,6 +84,9 @@ function clients({
   targetsError = null,
   tools = TOOLS,
   actionRow = null,
+  // Several open cards for one tool, which is legal: the index keys on the
+  // arguments too. Used to prove the collision is matched, not guessed.
+  actionRows = null,
 } = {}) {
   const calls = [];
   const inserted = [];
@@ -94,7 +97,7 @@ function clients({
     if (table === 'silo_mcp_connection_senders_v') return connectionViews.map(row => ({ id: row.id, sender_address: null }));
     if (table === 'silo_mcp_connection_defaults_v') return connectionViews.map(row => ({ id: row.id, tool_defaults: toolDefaults }));
     if (table === 'silo_mcp_results') return connectionViews.map(row => ({ connection_id: row.id, payload: { tools }, created_at: '2026-12-07T00:00:00Z' }));
-    if (table === 'silo_action_requests') return actionRow ? [actionRow] : [];
+    if (table === 'silo_action_requests') return actionRows || (actionRow ? [actionRow] : []);
     if (table === 'silo_mcp_connections') {
       return connectionViews.map(row => ({
         ...row,
@@ -130,10 +133,23 @@ function clients({
       const chain = {
         select: () => chain,
         eq: (column, value) => {
+          // A JSON-path filter is what the live client sends for the tool on a
+          // card (`detail->>tool`), and a stub that ignored it would answer a
+          // question about ONE tool with every card in the workspace -- which
+          // is how a guard gets pinned by a test that never exercised it.
+          if (column === 'detail->>tool') {
+            rows = rows.filter(row => String(row?.detail?.tool ?? '') === String(value));
+            return chain;
+          }
           rows = rows.filter(row => !(column in row) || row[column] === value);
           return chain;
         },
-        in: () => chain,
+        in: (column, values) => {
+          if (Array.isArray(values)) {
+            rows = rows.filter(row => !(column in row) || values.includes(row[column]));
+          }
+          return chain;
+        },
         // The word a person used, matched against what a capability declares
         // it is called -- the same containment the live client does, because a
         // stub that matched anything would not exercise the dispatch at all.
@@ -442,6 +458,76 @@ test('a card that is genuinely waiting comes BACK, instead of a sentence about i
   assert.equal(out.action.id, BLOCKING_CARD.id, 'a different card came back');
   assert.deepEqual(out.action.arguments, { name: 'Pack samples' });
   assert.equal(out.action.via, 'Tracker');
+});
+
+test('the card handed back is the one that COLLIDED, not the newest for that tool', async () => {
+  // REVIEW FINDING, cycle 1 on #1601, and it was right. The index keys on the
+  // arguments digest as well as the tool, so two live cards for one tool are
+  // legal -- and the first version took the newest open row, which would hand
+  // somebody asking for "Pack samples" a button that creates "Ship pallets".
+  const other = {
+    ...BLOCKING_CARD,
+    id: '66666666-6666-4666-8666-666666666667',
+    title: 'Create item on Tracker',
+    detail: { kind: 'tool_call', tool: 'create_item', arguments: { name: 'Ship pallets' } },
+  };
+  const h = handler({ clients: {
+    insertError: 'duplicate key value violates unique constraint "silo_action_requests_one_open_per_tool"',
+    // Newest first, the way the read orders them: the WRONG one is first.
+    actionRows: [other, BLOCKING_CARD],
+  } });
+  const out = await (await h.handle(draft(DRAFT_ITEM))).json();
+  assert.equal(out.already_waiting, true);
+  assert.equal(out.action.id, BLOCKING_CARD.id, 'a card for a different ask came back, with a button on it');
+  assert.deepEqual(out.action.arguments, { name: 'Pack samples' });
+});
+
+test('key order is not a different ask', async () => {
+  // The index digests Postgres's own JSON text, which is not what
+  // JSON.stringify writes here, so the match is made on a canonical form.
+  const h = handler({ clients: {
+    insertError: 'duplicate key value violates unique constraint "silo_action_requests_one_open_per_tool"',
+    actionRows: [{
+      ...BLOCKING_CARD,
+      detail: { kind: 'tool_call', tool: 'create_item', arguments: { board: 'Ops', name: 'Pack samples' } },
+    }],
+  } });
+  const res = await h.handle(draft({
+    capability: 'call_connected_tool',
+    inputs: { connection: 'Tracker', tool: 'create_item', 'tool_default:name': 'Pack samples', 'tool_default:board': 'Ops' },
+  }));
+  const out = await res.json();
+  assert.equal(out.already_waiting, true, 'the same ask written in another order was read as a different one');
+  assert.equal(out.action.id, BLOCKING_CARD.id);
+});
+
+test('a collision with a card ALREADY UNDER WAY offers no button', async () => {
+  // An approved card's outcome is the runner's to write. Painting it as a
+  // card to press would offer a second approval for work already going.
+  const h = handler({ clients: {
+    insertError: 'duplicate key value violates unique constraint "silo_action_requests_one_open_per_tool"',
+    actionRows: [{ ...BLOCKING_CARD, status: 'running' }],
+  } });
+  const res = await h.handle(draft(DRAFT_ITEM));
+  assert.equal(res.status, 409);
+  const out = await res.json();
+  assert.match(out.error, /already under way/);
+  assert.ok(!out.action, 'a card in flight was handed back as something to approve');
+});
+
+test('both paths judge "the same ask" by the same rule', async () => {
+  // silo-chat decides whether to PAINT a waiting card; this function decides
+  // WHICH card the database refused. They are separate implementations (one
+  // typed), so a drift between them means one paints a card the other would
+  // not. Both must sort the keys before comparing, because the index digests
+  // Postgres's own JSON text and neither side's stringify reproduces it.
+  const { readFile } = await import('node:fs/promises');
+  for (const rel of ['./handler.mjs', '../silo-chat/index.ts']) {
+    const src = await readFile(new URL(rel, import.meta.url), 'utf8');
+    assert.match(src, /function sameArguments/, `${rel} has no sameArguments`);
+    assert.match(src, /Object\.keys\([\s\S]{0,80}\)\s*\.sort\(\)/,
+      `${rel} compares arguments without sorting the keys, so the two paths can disagree`);
+  }
 });
 
 test('a refusal that is NOT the duplicate still refuses', async () => {

@@ -3552,8 +3552,19 @@ const WAITING_CARD = [{
   id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   title: 'Send the broken-export note',
   connection_id: PILOT_CONNECTION[0].id,
-  detail: { tool: 'send_email' },
+  // The arguments matter: a card is repainted only when it is the SAME ask,
+  // and these are the ones the proposing model below asks for.
+  detail: { tool: 'send_email', arguments: { to: 'someone@example.com' } },
   expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+}];
+
+// The same tool on the same system, for something ELSE. Legal: the database's
+// index keys on the arguments too, so this is not the card in the way.
+const OTHER_ARGUMENTS_CARD = [{
+  ...WAITING_CARD[0],
+  id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaabb',
+  title: 'Send the shipping note',
+  detail: { tool: 'send_email', arguments: { to: 'someone-else@example.com' } },
 }];
 
 /** A model that asks for one connected write, then speaks. */
@@ -3623,6 +3634,31 @@ await test('a waiting card is never proposed a second time', async () => {
   eq(out.already_waiting, true, 'the model was not told WHY, so it will try again');
   eq(out.card, 'Send the broken-export note', 'the refusal does not name the card that is waiting');
   assert(/below this answer/i.test(out.next_step), 'the model is not told the card is now on screen');
+  assert(/never tell them to look anywhere outside/i.test(out.next_step),
+    'nothing stops the model inventing somewhere else to look');
+});
+
+await test('a card for the same tool but a DIFFERENT ask is named, never painted', async () => {
+  // REVIEW FINDING, cycle 1 on #1601, and it was right. The guard matches the
+  // TOOL and not the arguments on purpose (#1599: a typo made the model
+  // re-propose one issue with an argument spelled differently, and the
+  // database's own index missed it) -- but painting on that match would hand
+  // somebody asking to mail B a button that mails A. So a card that is only
+  // the same TOOL is named in words, with no button pretending to be the new
+  // ask, and no second card is raised either.
+  const calls = installProposing('send_email');
+  const { json } = await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: OTHER_ARGUMENTS_CARD,
+  });
+  eq(calls.route.length, 0, 'a second card for the same tool was raised anyway');
+  eq((json.proposed_actions || []).length, 0,
+    'the card for a DIFFERENT ask was painted with a button, so approving it does the wrong thing');
+  const refusal = calls.results.find((r) => r.tool_use_id === 'tu_propose');
+  assert(refusal, 'the tool_use came back with NO tool_result, which the provider refuses outright');
+  const out = JSON.parse(refusal.content);
+  eq(out.proposed, false, 'the model was told a card was made');
+  eq(out.card, 'Send the shipping note', 'the refusal does not name the card that is in the way');
+  assert(/settling it/i.test(out.next_step), 'the model is not told what would unblock it');
   assert(/never tell them to look anywhere outside/i.test(out.next_step),
     'nothing stops the model inventing somewhere else to look');
 });

@@ -1011,6 +1011,35 @@ async function storeFinishedResponse(req: Request, requestId: string, status: nu
     });
   }
 }
+// THE SAME ASK, judged by the arguments rather than by the stored text. The
+// one-open-per-tool index digests `detail->>'arguments'`, which is Postgres's
+// own JSON text and not what JSON.stringify writes here (spacing, key order),
+// so both sides are compared on a canonical form. The same RULE as
+// `sameArguments` in silo-action-run/handler.mjs (typed here, so not a byte
+// copy), and the two MUST agree: this path decides whether to paint a waiting
+// card, that one decides which card the database refused, and a disagreement
+// means one of them paints a card the other would not. A test in
+// action-cards.test.mjs pins both sources.
+function canonicalArguments(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalArguments);
+  if (value && typeof value === 'object') {
+    return Object.keys(value as Record<string, unknown>).sort().reduce((out: Record<string, unknown>, key) => {
+      out[key] = canonicalArguments((value as Record<string, unknown>)[key]);
+      return out;
+    }, {});
+  }
+  return value === undefined ? null : value;
+}
+function sameArguments(a: unknown, b: unknown): boolean {
+  try {
+    return JSON.stringify(canonicalArguments(a ?? {})) === JSON.stringify(canonicalArguments(b ?? {}));
+  } catch (_err) {
+    // Unserialisable either side is not a match: a card nobody can compare is
+    // not a card to hand back.
+    return false;
+  }
+}
+
 Deno.serve(withKeepAlive(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return reply({ error: 'POST only' }, 405);
@@ -2826,6 +2855,29 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             : null);
           if (alreadyWaiting) {
             const waitingTitle = String(alreadyWaiting.title || 'that card');
+            // IS IT THE SAME ASK, OR ONLY THE SAME TOOL? Review finding,
+            // cycle 1 on #1601. The guard deliberately matches the TOOL and
+            // not the arguments (#1599: a typo made the model re-propose the
+            // same issue with one argument spelled differently, and the
+            // database's own index missed it). That is still right for
+            // REFUSING a second card -- but it is wrong for painting one,
+            // because two live cards for one tool with different arguments
+            // are legal, and somebody asking to forward message B must never
+            // be handed a button that forwards message A. So the card is
+            // repainted only when the arguments are the same ask; otherwise
+            // the waiting card is named in words, with no button pretending
+            // to be what they just asked for.
+            const sameAsk = sameArguments(alreadyWaiting.detail?.arguments, args);
+            if (!sameAsk) {
+              resultContent = JSON.stringify({
+                proposed: false,
+                already_waiting: true,
+                card: waitingTitle,
+                next_step: `NO CARD WAS MADE. A different card for ${toolName} on ${label} is still waiting -- "${waitingTitle}" -- and SILO raises one at a time for the same tool. Do not call any tool. Tell them in one line that this one is waiting on their decision, and that settling it (its own button, or typing approve or cancel) lets the new one be raised. Never tell them to look anywhere outside this chat.`,
+              });
+              toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+              continue;
+            }
             // SHOW IT AGAIN. Blake, 2026-12-08, on being told a card was
             // already waiting with no card on screen: "Idk why it feels so
             // locked down. It's not being helpful it's more blockful." The
