@@ -40,6 +40,7 @@
 //   MER_PUSHDOWN_MUTATION=rawlocation    the join stops slugifying the code
 //   MER_PUSHDOWN_MUTATION=ga4counted     GA4 rows are counted as spend
 //   MER_PUSHDOWN_MUTATION=fulljoinagain  the old full-join shape returns
+//   MER_PUSHDOWN_MUTATION=nozerofillonline a sales row with no amounts reports NULL revenue
 //   MER_PUSHDOWN_MUTATION=anonkept       anon keeps the SELECT it holds today
 //
 // The migration's `grant select … to authenticated, service_role` has NO
@@ -59,12 +60,16 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 const MUT = process.env.MER_PUSHDOWN_MUTATION || '';
 const MUTATIONS = {
   anonkept: [
-    `revoke all on public.v_marketing_mer_daily from public, anon;`,
-    `-- anon left as it was`,
+    `revoke all on public.v_marketing_mer_daily from public, anon, authenticated, service_role;`,
+    `revoke all on public.v_marketing_mer_daily from public, authenticated, service_role;`,
   ],
   nozerofill: [
     `  coalesce(sum(t.ad_spend), 0)                     as ad_spend,`,
     `  sum(t.ad_spend)                                  as ad_spend,`,
+  ],
+  nozerofillonline: [
+    `  coalesce(sum(t.online_net_sales), 0)             as online_net_sales,`,
+    `  sum(t.online_net_sales)                          as online_net_sales,`,
   ],
   linesnumeric: [
     `  coalesce(sum(t.online_order_lines), 0)::bigint   as online_order_lines`,
@@ -180,21 +185,26 @@ insert into public.sales_by_day (company_entity_id, day_date, sku, location_tag,
   ('${CO}',   current_date - 1, 'A', 'online_store', 320.00, 2),  -- revenue, no spend
   ('${CO}',   current_date - 9, 'A', 'online_store', 500.00, 1),  -- outside a 5-day window
   ('${CO}',   current_date - 3, 'D', 'Online Store', 999.00, 1),  -- unslugified: matches nothing
-  ('${CO_B}', current_date - 3, 'A', 'web',           60.00, 1);
+  ('${CO_B}', current_date - 3, 'A', 'web',           60.00, 1),
+  -- An online sale row with no amounts, on a day with no ad spend: the only
+  -- shape in which the revenue side's own zero-fill is load-bearing.
+  -- total_net_sales is nullable and nothing stops a sync writing one.
+  ('${CO}',   current_date - 6, 'E', 'online_store', null,    null);
 `);
 
 // The ORIGINAL view, verbatim, and its answer kept as a table.
 const before = await readFile(
   new URL('../../supabase/migrations/20260810230000_marketing_mer_view.sql', import.meta.url), 'utf8');
 await db.exec(before);
-// Production's copy of this view carries BOTH of these, because
+// Production's copy of this view carries BOTH of these at the FULL arwdDxtm
+// default, because
 // 20260810230000 granted nothing and so took Supabase's defaults -- measured
 // 2026-12-08: {postgres=…,anon=…,authenticated=…,service_role=…}. And
 // `create or replace view` keeps a relation's ACL where a drop and create
 // would lose it, so the fixture has to start where production is or H2 proves
 // nothing: anon has to be REVOKED by the migration, and authenticated's grant
 // has to survive it.
-await db.exec(`grant select on public.v_marketing_mer_daily to authenticated, anon`);
+await db.exec(`grant all on public.v_marketing_mer_daily to authenticated, anon`);
 await db.exec(`create table public.mer_before as select * from public.v_marketing_mer_daily`);
 const beforeCols = await all(
   `select a.attname, a.atttypid::regtype::text as typ from pg_attribute a
@@ -275,6 +285,16 @@ await t('B2b a platform row with no amounts reports 0, not NULL', async () => {
   assert.equal(Number(r.ad_spend), 0);
   assert.notEqual(r.ad_spend, null);
   assert.notEqual(r.platform_conversions, null);
+});
+await t('B2c an online row with no amounts reports 0 revenue, not NULL', async () => {
+  const r = await one(
+    `select * from public.v_marketing_mer_daily
+      where company_entity_id = $1 and day_date = current_date - 6`, [CO]);
+  assert.ok(r, 'the amount-less online day is missing');
+  assert.equal(Number(r.online_net_sales), 0);
+  assert.notEqual(r.online_net_sales, null, 'the page would render a blank MER');
+  assert.equal(Number(r.online_order_lines), 0);
+  assert.notEqual(r.online_order_lines, null);
 });
 await t('B3 a day with both sides sums each side once', async () => {
   const r = (await rows('public.v_marketing_mer_daily'))
@@ -368,6 +388,12 @@ await t('H2 anon is revoked, and the page\'s grant survived the replace', async 
   const au = await one(
     `select has_table_privilege('authenticated', to_regclass('public.v_marketing_mer_daily'), 'select') as ok`);
   assert.equal(au.ok, true, 'the rewrite dropped the grant the page needs');
+  // And the ACL now says only what is true: SELECT, not the whole default set.
+  for (const priv of ['insert', 'update', 'delete']) {
+    const w = await one(
+      `select has_table_privilege('authenticated', to_regclass('public.v_marketing_mer_daily'), $1) as ok`, [priv]);
+    assert.equal(w.ok, false, `authenticated still holds ${priv} from the Supabase default`);
+  }
 });
 
 // ── I. the drift fragment ────────────────────────────────────────────────

@@ -2460,7 +2460,7 @@ jobs:
       - name: Marketing MER pushdown regressions
         run: |
           node scripts/tests/marketing-mer-pushdown-database.test.mjs
-          for mutation in nozerofill linesnumeric groupbyday crosscompany anylocation rawlocation ga4counted fulljoinagain anonkept; do
+          for mutation in nozerofill linesnumeric groupbyday crosscompany anylocation rawlocation ga4counted fulljoinagain nozerofillonline anonkept; do
             if MER_PUSHDOWN_MUTATION="$mutation" node scripts/tests/marketing-mer-pushdown-database.test.mjs; then
               echo "::error::$mutation did not fail the marketing MER suite"
               exit 1

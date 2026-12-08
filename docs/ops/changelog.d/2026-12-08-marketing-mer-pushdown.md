@@ -27,7 +27,10 @@ held SELECT on this view since `20260810230000`, which granted nothing and so
 took Supabase's defaults (measured on production 2026-12-08). No row ever
 reached `anon` through it — it is `security_invoker` and the policies under it
 answer the caller — but every comparable view in this schema revokes `anon` by
-hand, so this one does too, and the roles that read it are granted by name.
+hand, so this one does too. The same default also gave `authenticated` and
+`service_role` the whole `arwdDxtm` set; those are revoked as well and SELECT is
+granted back by name, so the ACL now says only what is true (DML on an aggregate
+view is rejected regardless, so nothing is taken away).
 
 Nothing else changes. Same name, same columns in the same order and types, same
 zero-fill, a (company, day) present on only one side still appears, and
@@ -39,5 +42,6 @@ Tests: `scripts/tests/marketing-mer-pushdown-database.test.mjs` — 19 checks on
 real PostgreSQL. It applies the original view, materialises its answer, applies
 the new file over it and compares row for row, then pins the one-sided days, the
 `bigint` column, the tenant key in the location join, the slugified match, the
-GA4 exclusion, that `anon` is revoked, and that the day filter lands below the
-aggregate. 9 mutations, each proved to fail the suite.
+GA4 exclusion, that `anon` is revoked and `authenticated` holds SELECT alone,
+and that the day filter lands below the aggregate. 20 checks, 10 mutations, each
+proved to fail the suite.

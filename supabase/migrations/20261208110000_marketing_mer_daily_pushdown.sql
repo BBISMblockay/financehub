@@ -122,7 +122,12 @@ group by t.company_entity_id, t.day_date;
 -- been, and a public role holding SELECT on a revenue view is not a thing to
 -- leave to a default. Revoked here; the two roles that read it are granted by
 -- name, idempotently.
-revoke all on public.v_marketing_mer_daily from public, anon;
+-- The same default also handed `authenticated` and `service_role` the whole
+-- `arwdDxtm` set, which is why this revokes from them too before granting back
+-- the one privilege they use. DML on an aggregate view is rejected anyway, so
+-- nothing is being taken away -- what changes is that reading this file tells
+-- the truth about the ACL.
+revoke all on public.v_marketing_mer_daily from public, anon, authenticated, service_role;
 grant select on public.v_marketing_mer_daily to authenticated, service_role;
 
 comment on view public.v_marketing_mer_daily is

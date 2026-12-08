@@ -21,7 +21,9 @@ because `sum(bigint)` is numeric.
 that file granted nothing and took Supabase's defaults, and
 `create or replace view` keeps an existing ACL. Nothing reached `anon` through
 the view, but the drift fragment beside it reports CRITICAL when a public role
-holds SELECT on a revenue view, which is the right default to keep.
+holds SELECT on a revenue view, which is the right default to keep. The same
+default had also given `authenticated` and `service_role` the full `arwdDxtm`
+set, so those are revoked too and SELECT granted back by name.
 
 If a future edit reintroduces a full join, or groups by day without the company,
 `supabase/verify_v2_schema.d/marketing_mer_daily_pushdown.sql` says so by name —
