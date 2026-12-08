@@ -856,7 +856,14 @@
       S.selected = S.queue.find(g => g.key === want)?.key || view[0]?.key || S.queue[0]?.key || null;
       const at = view.findIndex(g => g.key === S.selected);
       if (at >= S.shown) { S.shown = at + 1; }
-      await loadMedia(S.queue.slice(0, S.shown));
+      // The photos belong to the rows that will be ON SCREEN, which is the
+      // FILTERED list: a reload that restores a filter whose first match sits
+      // past the unfiltered twelfth row would otherwise draw it blank and
+      // load nothing until a control changed.
+      const chosen = S.queue.find(g => g.key === S.selected);
+      const wanted = view.slice(0, S.shown);
+      if (chosen && !wanted.includes(chosen)) wanted.push(chosen);
+      await loadMedia(wanted);
       renderQueue();
       await renderDetail();
     } catch (e) {

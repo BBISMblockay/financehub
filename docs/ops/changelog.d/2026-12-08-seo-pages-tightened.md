@@ -70,9 +70,17 @@ the FILTERED queue; and a 90-day cluster total no longer clears a 28-day
 minimum or leads the impressions sort — it sorts last, the way a missing value
 does. Five mutations pin the new behaviour.
 
-**Measured.** All six SEO browser suites green (seo-studio 92 checks,
+**Automated review** then found one more, fixed here: at boot the queue asked
+for the photos of the first twelve rows of the UNFILTERED queue, so a reload
+that restored a filter whose matches sit past the first 24 pages drew them
+blank until a control changed. The new `seo-studio-restored-filter.test.js`
+serves the page with its search box already filled, the way a browser restores
+it, and pins both the first render and those photos.
+
+**Measured.** All seven SEO browser suites green (seo-studio 92 checks,
 seo-tasks 46, seo-keywords-filters 22, seo-search-performance-tops 30,
-seo-search-performance-range 17, seo-keywords-task 9), plus
+seo-search-performance-range 17, seo-keywords-task 9,
+seo-studio-restored-filter 6), plus
 `scripts/tests/seo-overview.test.mjs`, `seo-suite.test.mjs`,
 `performance-suite.test.mjs` and `marketing-charts.test.mjs`. Every page was
 rendered in a real browser against the fake Supabase and read back against the
