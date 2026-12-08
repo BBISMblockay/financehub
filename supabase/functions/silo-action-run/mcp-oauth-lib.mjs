@@ -371,11 +371,49 @@ export async function challengeFor(verifier) {
   return base64Url(new Uint8Array(digest));
 }
 
+/** Extra authorize parameters a server needs that no standard document
+ *  advertises. Live, 2026-12-08: an authorization server issues a refresh token
+ *  only when the request carries `access_type=offline` (and re-issues one only
+ *  with `prompt=consent`); it publishes neither fact, so the connection held an
+ *  access token and nothing to renew it with, and asked for a sign-in every
+ *  hour. Which server needs what is DATA (silo_mcp_catalog.authorize_params),
+ *  never a host name here.
+ *
+ *  The parameters SILO itself sets are the security of the flow: the client,
+ *  where the code is sent, the state that ties the answer to the request, PKCE,
+ *  the scope and the resource. A directory row may ADD to a request and may
+ *  never replace one of those, so they are refused here as well as by the
+ *  table's CHECK. */
+export const RESERVED_AUTHORIZE_PARAMS = Object.freeze([
+  'response_type', 'client_id', 'client_secret', 'redirect_uri', 'state', 'scope', 'resource',
+  'code_challenge', 'code_challenge_method', 'code', 'code_verifier', 'nonce', 'request', 'request_uri',
+  'response_mode', 'login_hint', 'id_token_hint',
+]);
+const AUTHORIZE_PARAM_KEY = /^[a-z][a-z0-9_]{0,39}$/;
+const AUTHORIZE_PARAM_VALUE = /^[A-Za-z0-9_.\- ]{1,80}$/;
+
+export function cleanAuthorizeParams(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const out = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (Object.keys(out).length >= 8) break;
+    if (!AUTHORIZE_PARAM_KEY.test(key) || RESERVED_AUTHORIZE_PARAMS.includes(key)) continue;
+    if (typeof value !== 'string' || !AUTHORIZE_PARAM_VALUE.test(value)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 /** The URL the person is sent to. `resource` is RFC 8707 and the MCP spec asks
  *  for it: it binds the token to this one server, so a token minted for one
  *  resource cannot be replayed at another. */
-export async function authorizeUrl({ metadata, clientId, verifier, nonce, scope }) {
+export async function authorizeUrl({ metadata, clientId, verifier, nonce, scope, extraParams = null }) {
   const url = new URL(metadata.authorizationEndpoint);
+  // What the directory says this server's sign-in needs beyond the standard:
+  // set FIRST, so nothing below can be displaced by it.
+  for (const [key, value] of Object.entries(cleanAuthorizeParams(extraParams))) {
+    url.searchParams.set(key, value);
+  }
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', clientId);
   url.searchParams.set('redirect_uri', CALLBACK_URL);

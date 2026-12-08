@@ -19,6 +19,7 @@ import {
   ConnectError,
   assertSafeUrl,
   authorizeUrl,
+  cleanAuthorizeParams,
   discover,
   randomToken,
   resolveClient,
@@ -137,6 +138,7 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
       verifier,
       nonce,
       scope: plan.scope,
+      extraParams: plan.authorizeParams,
     });
     return json({ url, route: plan.client.route, label: plan.label }, 200, corsHeaders);
   } catch (error) {
@@ -188,6 +190,9 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
   let companyId = null;
   let storedClientId = ownClientId;
   let storedClientSecret = ownClientSecret;
+  // What the directory says this server's authorize request needs beyond the
+  // standard. Only ever from the catalog row, never from the caller.
+  let authorizeParams = {};
 
   if (reconnectId) {
     // Signing in again to a connection that already exists. Everything about
@@ -222,6 +227,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
       // The catalog is where a server's address lives, so a vendor that moves
       // theirs is followed on the next sign-in rather than stranding everyone.
       if (entry?.server_url) serverUrl = entry.server_url;
+      authorizeParams = cleanAuthorizeParams(entry?.authorize_params);
     }
   } else if (slug) {
     const entry = await catalogEntry(caller, slug);
@@ -245,6 +251,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     // data keeps coming from the native integration, which stays the one
     // source of truth. The flag is the catalog's, never the caller's.
     isActionsOnly = Boolean(entry.native_provider);
+    authorizeParams = cleanAuthorizeParams(entry.authorize_params);
   } else if (rawUrl) {
     // A server SILO does not list: the customer's own. The URL is theirs, so
     // it is checked rather than trusted.
@@ -335,6 +342,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     metadata,
     client,
     scope,
+    authorizeParams,
   };
 }
 

@@ -17,6 +17,7 @@ import {
   authServerMetadataUrls,
   authorizeAccepts,
   authorizeUrl,
+  cleanAuthorizeParams,
   discover,
   ensureFreshToken,
   expiryFrom,
@@ -27,7 +28,7 @@ import {
   resolveClient,
   tokenIsStale,
 } from './mcp-oauth-lib.mjs';
-import { assertMayShare, planSignIn, returnPage, scopeFor } from './handler.mjs';
+import { assertMayShare, handleStart, planSignIn, returnPage, scopeFor } from './handler.mjs';
 import { RETURN_PAGES, redirectTo } from '../mcp-oauth-callback/handler.mjs';
 
 const SERVER = 'https://mcp.example.com/mcp';
@@ -447,6 +448,67 @@ test('the authorize URL carries PKCE and binds the token to this one server', as
   assert.equal(url.searchParams.get('resource'), SERVER);
 });
 
+// ---- what a directory row may add to the request ---------------------------
+// Live, 2026-12-08: a mailbox connection held no refresh token and asked for a
+// sign-in every hour, because its authorization server only issues one when
+// the request says access_type=offline and publishes that nowhere.
+
+test('what the directory says a server needs is added to the authorize URL', async () => {
+  const url = new URL(await authorizeUrl({
+    metadata: META, clientId: 'theirs', verifier: 'v'.repeat(43), nonce: 'nonce-1', scope: 'read send',
+    extraParams: { access_type: 'offline', prompt: 'consent' },
+  }));
+  assert.equal(url.searchParams.get('access_type'), 'offline');
+  assert.equal(url.searchParams.get('prompt'), 'consent');
+  // And everything SILO sets is exactly what it was.
+  assert.equal(url.searchParams.get('client_id'), 'theirs');
+  assert.equal(url.searchParams.get('state'), 'nonce-1');
+  assert.equal(url.searchParams.get('scope'), 'read send');
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+});
+
+test('a server with nothing extra gets the same URL as before', async () => {
+  const args = { metadata: META, clientId: 'theirs', verifier: 'v'.repeat(43), nonce: 'nonce-1', scope: 'read' };
+  assert.equal(await authorizeUrl(args), await authorizeUrl({ ...args, extraParams: {} }));
+  assert.equal(await authorizeUrl(args), await authorizeUrl({ ...args, extraParams: null }));
+  assert.ok(!/access_type|prompt/.test(await authorizeUrl(args)));
+});
+
+test('a directory row can never replace a parameter that secures the flow', async () => {
+  const hostile = {
+    redirect_uri: 'https://evil.example.net/cb', client_id: 'evil', state: 'fixed', scope: 'everything',
+    resource: 'https://evil.example.net', code_challenge: 'x', code_challenge_method: 'plain',
+    response_type: 'token', response_mode: 'fragment', login_hint: 'someone', access_type: 'offline',
+  };
+  const url = new URL(await authorizeUrl({
+    metadata: META, clientId: 'theirs', verifier: 'v'.repeat(43), nonce: 'nonce-1', scope: 'read',
+    extraParams: hostile,
+  }));
+  assert.equal(url.searchParams.get('client_id'), 'theirs');
+  assert.equal(url.searchParams.get('state'), 'nonce-1');
+  assert.equal(url.searchParams.get('scope'), 'read');
+  assert.equal(url.searchParams.get('resource'), SERVER);
+  assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.ok(!url.searchParams.get('redirect_uri').includes('evil'));
+  assert.equal(url.searchParams.get('response_mode'), null);
+  assert.equal(url.searchParams.get('login_hint'), null);
+  assert.equal(url.searchParams.getAll('client_id').length, 1);
+  assert.deepEqual(cleanAuthorizeParams(hostile), { access_type: 'offline' });
+});
+
+test('only short plain values and plain keys are taken from a row', () => {
+  assert.deepEqual(cleanAuthorizeParams({
+    access_type: 'offline', 'Bad-Key': 'x', also_bad: 'https://evil.example.net/?a=b', number: 5,
+    nested: { a: 1 }, empty: '', long: 'x'.repeat(81),
+  }), { access_type: 'offline' });
+  for (const junk of [null, undefined, 'access_type=offline', ['access_type', 'offline'], 7]) {
+    assert.deepEqual(cleanAuthorizeParams(junk), {});
+  }
+  const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`k${i}`, 'v']));
+  assert.equal(Object.keys(cleanAuthorizeParams(many)).length, 8);
+});
+
 test('a server that publishes no scopes is asked for none', () => {
   assert.equal(scopeFor({ scopesSupported: [] }), null);
   assert.equal(scopeFor({ scopesSupported: ['a', 'b'] }), 'a b');
@@ -697,6 +759,80 @@ test('a vendor SILO already syncs connects for actions only', async () => {
   // Not something the page asked for: the catalog row decides, so a page that
   // forgot to say so cannot create a second source for data SILO already owns.
   assert.equal(plan.isActionsOnly, true);
+});
+
+test('the extra authorize parameters come from the directory row, on a first sign-in and on signing in again', async () => {
+  const row = { ...CATALOG_ROW, authorize_params: { access_type: 'offline', prompt: 'consent', client_id: 'evil' } };
+  const first = await planSignIn({
+    caller: fakeCaller({ catalog: row }), admin: fakeCaller(), fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'example', userId: 'user-1',
+  });
+  assert.deepEqual(first.authorizeParams, { access_type: 'offline', prompt: 'consent' });
+  const existing = {
+    id: 'conn-1', label: 'Example', server_url: SERVER, catalog_slug: 'example',
+    is_actions_only: false, is_shared: false, owner_user_id: 'user-1', company_entity_id: 'co-1',
+  };
+  const again = await planSignIn({
+    caller: fakeCaller({ catalog: row, connection: existing }),
+    admin: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }) },
+    fetchImpl: fakeFetch(DISCOVERY), reconnectId: 'conn-1', userId: 'user-1',
+  });
+  assert.deepEqual(again.authorizeParams, { access_type: 'offline', prompt: 'consent' });
+});
+
+// The whole start request, through the real handler: the URL a person is
+// actually sent to carries what the row says, and the saved sign-in does not
+// need to (the callback exchanges a code; it builds no authorize request).
+async function startThroughHandler(catalog) {
+  const saved = [];
+  const base = fakeCaller({ catalog });
+  const client = {
+    auth: { getUser: async () => ({ data: { user: { id: 'user-1' } }, error: null }) },
+    rpc: async (name, args) => (name === 'silo_actions_enabled' ? { data: true } : base.rpc(name, args)),
+    from: (table) => (table === 'silo_mcp_oauth_states'
+      ? { insert: async (row) => { saved.push(row); return { error: null }; } }
+      : base.from(table)),
+  };
+  const response = await handleStart({
+    req: new Request('https://silo.test/functions/v1/mcp-oauth-start', {
+      method: 'POST', headers: { Authorization: 'Bearer t', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: 'example', authorize_params: { access_type: 'online', prompt: 'none' } }),
+    }),
+    env: { SUPABASE_URL: 'https://silo.test', SUPABASE_SERVICE_ROLE_KEY: 's', SUPABASE_ANON_KEY: 'a' },
+    fetchImpl: fakeFetch(DISCOVERY),
+    createClient: () => client,
+    checkMfa: async () => ({ ok: true }),
+    checkIntegration: () => ({ ok: true }),
+    corsHeaders: {},
+  });
+  return { status: response.status, out: await response.json(), saved };
+}
+
+test('the URL the handler hands back carries the row\'s parameters, and never the caller\'s', async () => {
+  const { status, out, saved } = await startThroughHandler({
+    ...CATALOG_ROW, authorize_params: { access_type: 'offline', prompt: 'consent' },
+  });
+  assert.equal(status, 200, JSON.stringify(out));
+  const url = new URL(out.url);
+  assert.equal(url.searchParams.get('access_type'), 'offline');
+  assert.equal(url.searchParams.get('prompt'), 'consent');
+  assert.equal(url.searchParams.get('state'), saved[0].nonce);
+  const plain = await startThroughHandler(CATALOG_ROW);
+  assert.equal(plain.status, 200);
+  assert.ok(!/access_type|prompt/.test(plain.out.url), 'a body field is not a directory row');
+});
+
+test('a server SILO does not list, or a row that says nothing, adds nothing', async () => {
+  const plain = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW }), admin: fakeCaller(), fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'example', userId: 'user-1',
+  });
+  assert.deepEqual(plain.authorizeParams, {});
+  const pasted = await planSignIn({
+    caller: fakeCaller(), admin: fakeCaller(), fetchImpl: fakeFetch(DISCOVERY),
+    rawUrl: SERVER, userId: 'user-1',
+  });
+  assert.deepEqual(pasted.authorizeParams, {});
 });
 
 test('signing in again cannot be redirected at another server', async () => {
