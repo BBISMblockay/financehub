@@ -27,8 +27,15 @@ name: Auto-apply migrations
 # Failure is a full stop, not a partial apply: a file goes to the database as
 # ONE request, so Postgres' implicit transaction rolls the whole file back on
 # the first error; later files do not run, and no function is deployed (the
-# deploy job needs this one). Re-running the run after fixing production by
-# hand is safe -- whatever got recorded is skipped on the second pass.
+# deploy step comes after the apply step in the same job). Re-running the run
+# after fixing production by hand is safe -- whatever got recorded is skipped
+# on the second pass, and a function deployed twice is the same function.
+#
+# ONE JOB, on purpose. The functions used to be deployed by calling
+# deploy-edge-function.yml once per function, which made each one its own job
+# with its own wait in GitHub's runner queue. On the merge of #1602 that was a
+# minute of work behind three waits totalling 7m42s, and the merge behind it
+# waited for all of it. Now a merge waits for a runner once.
 #
 # NO NEW CREDENTIAL. It applies through the Management API with the same
 # SUPABASE_ACCESS_TOKEN the deploy and drift-check workflows already use, so
@@ -59,9 +66,6 @@ concurrency:
 jobs:
   migrate:
     runs-on: ubuntu-latest
-    outputs:
-      functions: ${{ steps.changed.outputs.functions }}
-      have_functions: ${{ steps.changed.outputs.have_functions }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -135,13 +139,24 @@ jobs:
           echo "New migrations:"; cat new-migrations.txt || true
           echo "Functions to deploy:"; cat deploy-functions.txt || true
 
-          fns="$(jq -R -s -c 'split("\n") | map(select(length > 0))' < deploy-functions.txt)"
-          echo "functions=$fns" >> "$GITHUB_OUTPUT"
           if [ -s deploy-functions.txt ]; then
             echo "have_functions=true" >> "$GITHUB_OUTPUT"
           else
             echo "have_functions=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # Installed BEFORE anything is applied: if the CLI cannot be fetched the
+      # run stops with production untouched, instead of with a migration
+      # applied and the function that needs it missing (2026-12-07: a cron job
+      # existed for fifteen minutes before its function did, and every tick
+      # recorded a 404). The token is what stops "latest" being resolved
+      # through GitHub's unauthenticated rate limit, which is what failed then.
+      - name: Set up Supabase CLI
+        if: steps.changed.outputs.have_functions == 'true'
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # Decisions, refusals and the atomicity probe:
       # scripts/lib/apply-migrations-core.mjs (tested, no network, in the Unit job).
@@ -165,17 +180,20 @@ jobs:
             echo "No function changed in this push." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # Deploys through the existing workflow so the --no-verify-jwt list stays in
-  # one place. One function at a time, in case two of them share a file.
-  deploy-functions:
-    needs: migrate
-    if: needs.migrate.outputs.have_functions == 'true'
-    strategy:
-      max-parallel: 1
-      fail-fast: false
-      matrix:
-        function: ${{ fromJSON(needs.migrate.outputs.functions) }}
-    uses: ./.github/workflows/deploy-edge-function.yml
-    with:
-      function_name: ${{ matrix.function }}
-    secrets: inherit
+      # Runs only when the apply step succeeded: a function must never go out
+      # ahead of the table it reads. One at a time, a failure does not stop the
+      # ones after it, and the --no-verify-jwt list is READ from
+      # deploy-edge-function.yml so it still has exactly one home. All of that
+      # is in the script and pinned by scripts/tests/deploy-edge-functions.test.mjs.
+      - name: Deploy the changed functions
+        if: steps.changed.outputs.have_functions == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: mkquclffrvlzyecnabyf
+        run: bash scripts/deploy-edge-functions.sh deploy-functions.txt
+
+      - name: Confirm deployed versions
+        if: steps.changed.outputs.have_functions == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: supabase functions list --project-ref mkquclffrvlzyecnabyf || true

@@ -262,6 +262,7 @@ on:
       - 'scripts/tests/shopify-credentials-database.test.mjs'
       - 'v2/integrations.html'
       - '.github/workflows/deploy-edge-function.yml'
+      - 'scripts/deploy-edge-functions.sh'
       - 'supabase/functions/google-oauth-start/**'
       - 'supabase/functions/google-oauth-callback/**'
       - 'supabase/functions/tiktok-oauth-start/**'
@@ -1629,6 +1630,14 @@ jobs:
       # NOTHING. See .github/workflows/auto-apply-migrations.yml.
       - name: Auto-apply migrations stops before it can half-apply
         run: node scripts/tests/apply-migrations.test.mjs
+
+      # The other half of that same job: the functions the merge changed are
+      # deployed by a script inside it, not by one called workflow each. Runs
+      # the real script against a fake CLI: main only, the public list read
+      # from its one home, a failure not stopping the rest, no value that is
+      # not a slug reaching the shell.
+      - name: Merge deploys keep the rules of the workflow they replaced
+        run: node scripts/tests/deploy-edge-functions.test.mjs
 
       # The Management API rate-limits; run #2 lost 28 of 148 statements to a
       # 429 and reported them as "could not run". Pins the retry shape.
