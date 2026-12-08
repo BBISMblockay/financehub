@@ -1,6 +1,6 @@
 import {inFlight} from './silo-attribution-pool.js';
 // Read-only sensitivity analysis. Published ledger allocations remain authoritative.
-import {classify, journeyVisits, WINDOWS} from './silo-attribution-model.js';
+import {classify, journeyVisits, WINDOWS, domain} from './silo-attribution-model.js';
 const DAY=86400000;
 export const median=values=>{const a=values.filter(Number.isFinite).sort((a,b)=>a-b),n=a.length;return n?(a[Math.floor((n-1)/2)]+a[Math.floor(n/2)])/2:null;};
 const safe=n=>{if(!Number.isSafeInteger(n))throw Error('Unsafe revenue cents');return n;};
@@ -31,7 +31,7 @@ export function observedJourney(row,record) {
     const channel=v.id===a.visit_id?a.channel:v.id===a.introduced_visit_id?a.introduced_channel:c.channel;
     if(channel==='Direct'){direct++;return [];}
     if(!channel){if(c.reason==='Internal or checkout referral excluded')internal++;else unknown++;return [];}
-    return [{id:v.id,channel,time:Date.parse(v.occurredAt)}];
+    return [{id:v.id,channel,time:Date.parse(v.occurredAt),host:domain(v.referrerUrl)||domain(v.source)}];
   });
   if(!touches.length)return unavailable(direct&&!unknown?'Direct only':'No eligible non-direct touches');
   if(unknown)return unavailable('Unknown source in journey');
