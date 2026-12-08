@@ -1814,6 +1814,11 @@
         crumbs: ['Purchasing', 'Landed cost'],
         supabaseClient: db,
       });
+      window.SiloChrome.desktopOnly?.({
+        title: 'Landed Cost needs a computer',
+        note: 'Costing a PO line by line needs a wide screen.',
+        action: { label: 'Open PO Report', href: '/v2/po-report.html' },
+      });
     }
     document.addEventListener('DOMContentLoaded', boot);
   </script>

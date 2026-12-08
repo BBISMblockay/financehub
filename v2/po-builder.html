@@ -1450,6 +1450,14 @@
         crumbs: ['Purchasing', 'PO builder'],
         supabaseClient: sb,
       });
+      // Writing a PO and its lines needs a keyboard and a wide table. Under
+      // 760px the page says so and offers the list instead of rendering a
+      // workspace nobody can use; above it nothing changes.
+      window.SiloChrome.desktopOnly?.({
+        title: 'PO Builder needs a computer',
+        note: 'Writing a purchase order and its lines needs a wide screen.',
+        action: { label: 'Open PO Report', href: '/v2/po-report.html' },
+      });
     }
     boot();
   </script>

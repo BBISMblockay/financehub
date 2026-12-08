@@ -835,6 +835,253 @@
     if (paletteEl) paletteEl.hidden = true;
   }
 
+
+  /* ---- Phone layer (2026-12-08) ------------------------------------------
+     Three pieces, all of them no-ops above 760px (v2-mobile.css decides):
+
+       renderTabBar   a bottom bar with the four destinations a phone needs.
+                      A slot is drawn ONLY when the rendered sidebar actually
+                      contains that link, so every existing gate -- profile,
+                      role, department, grantTable -- applies here with no
+                      second copy of the rules, and a workspace that cannot
+                      see Ask SILO gets three tabs rather than a dead one.
+       labelPhoneRows writes each table cell's column name onto the cell, so
+                      `table[data-mobile="rows"]` can read as list rows
+                      instead of a sideways scroll. Driven off the table's own
+                      <thead>, re-run when the page repaints its rows.
+       desktopOnly    a page that genuinely needs a keyboard says so, and
+                      offers the one action that does work on a phone.
+     -------------------------------------------------------------------- */
+
+  const TAB_ICONS = {
+    home:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
+    ask:     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>',
+    reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="1"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/></svg>',
+    menu:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>',
+  };
+
+  // The destinations are declared in nav-config.js (`phoneTab` on the row),
+  // not here: CLAUDE.md's rule is that nav lives in one file, and an href
+  // changed there -- which happened to the projections rows on 2026-11-28 --
+  // would otherwise silently drop a tab. Approve joins the list when
+  // /v2/approve.html exists; until then a phone reaches cards through Ask
+  // SILO, which is where they are raised.
+  function phoneTabs() {
+    const declared = (Nav && Nav.PHONE_TABS) || [];
+    return declared.slice().sort((a, b) => (a.order || 99) - (b.order || 99));
+  }
+
+  function pathOf(href) {
+    try { return new URL(href, location.origin).pathname; } catch { return String(href || ''); }
+  }
+
+  function renderTabBar(sidebarEl, currentPath) {
+    const have = new Set(
+      Array.from(sidebarEl.querySelectorAll('a[href]')).map((a) => pathOf(a.getAttribute('href')))
+    );
+    const slots = phoneTabs().filter((t) => have.has(pathOf(t.href))).map((t) => {
+      const on = currentPath === pathOf(t.href);
+      // A key with no icon draws nothing rather than the word "undefined".
+      const icon = TAB_ICONS[t.key] || '';
+      return `<a href="${escHtml(t.href)}"${on ? ' aria-current="page"' : ''}>${icon}<span>${escHtml(t.label)}</span></a>`;
+    });
+    // The menu slot is the drawer, which every page has, so it is always last
+    // and always present. With no other slot the bar would duplicate the
+    // header's own menu button, so it is not drawn at all.
+    if (!slots.length) return '';
+    slots.push(
+      // A distinct action name, not "nav-toggle": that one already exists on
+      // the header button, and a suite that clicks it by attribute (v3's
+      // product-workflow does) would resolve two elements and fail.
+      `<a href="#" data-silo-action="nav-menu" aria-label="Open menu">${TAB_ICONS.menu}<span>Menu</span></a>`
+    );
+    return `<nav class="silo-tabbar" data-silo-tabbar aria-label="Sections">${slots.join('')}</nav>`;
+  }
+
+  function paintTabBar(appEl, sidebarEl) {
+    const html = renderTabBar(sidebarEl, location.pathname);
+    const existing = appEl.querySelector('[data-silo-tabbar]');
+    if (!html) { if (existing) existing.remove(); return; }
+    if (existing) existing.outerHTML = html;
+    else appEl.appendChild(el(html));
+  }
+
+  function headerLabels(table) {
+    const head = table.tHead;
+    if (!head || !head.rows.length) return [];
+    const row = head.rows[head.rows.length - 1];
+    const out = [];
+    for (const th of row.cells) {
+      const span = Math.max(1, th.colSpan || 1);
+      const text = (th.textContent || '').trim().replace(/\s+/g, ' ');
+      // A spanning header names no single column, so its columns get no label
+      // rather than the wrong one.
+      for (let i = 0; i < span; i++) out.push(span === 1 ? text : '');
+    }
+    return out;
+  }
+
+  function cellHidden(cell) {
+    if (cell.hidden) return true;
+    // The cell's OWN display, which is readable even inside a pane the page
+    // has hidden -- offsetParent would call every cell hidden there.
+    try { return getComputedStyle(cell).display === 'none'; } catch { return false; }
+  }
+
+  // The first cell the page is actually SHOWING, by index in tr.cells.
+  function firstShownCell(tr) {
+    for (let i = 0; i < tr.cells.length; i++) {
+      const cell = tr.cells[i];
+      if (Math.max(1, cell.colSpan || 1) !== 1) continue;
+      if (!cellHidden(cell)) return i;
+    }
+    return 0;
+  }
+
+  function labelRow(tr, labels, headIndex) {
+    let col = 0;
+    const head = headIndex >= 0 ? headIndex : firstShownCell(tr);
+    for (let i = 0; i < tr.cells.length; i++) {
+      const cell = tr.cells[i];
+      const span = Math.max(1, cell.colSpan || 1);
+      const label = span === 1 ? (labels[col] || '') : '';   // '' when unaligned
+      if (i === head && span === 1) {
+        // The row's identity: no label, drawn as the row's own heading.
+        cell.setAttribute('data-mobile-row-head', '');
+        cell.removeAttribute('data-label');
+      } else {
+        cell.removeAttribute('data-mobile-row-head');
+        if (label) cell.setAttribute('data-label', label);
+        else cell.removeAttribute('data-label');
+      }
+      col += span;
+    }
+  }
+
+  function columnCount(tr) {
+    let n = 0;
+    for (const cell of tr.cells) n += Math.max(1, cell.colSpan || 1);
+    return n;
+  }
+
+  // Only a phone renders a label, and a page can repaint a thousand rows on
+  // every keystroke (po-report's search re-renders both tbodies), so the work
+  // is not done at all above the breakpoint. 760px is the phone layer's own
+  // width, in one place.
+  const PHONE_MQ = '(max-width: 760px)';
+  function onPhone() {
+    try { return window.matchMedia(PHONE_MQ).matches; } catch { return true; }
+  }
+
+  function labelPhoneRows(root) {
+    if (!onPhone()) return;
+    const scope = root && root.querySelectorAll ? root : document;
+    const tables = scope.querySelectorAll('table[data-mobile="rows"]');
+    for (const table of tables) {
+      const labels = headerLabels(table);
+      if (!labels.length) continue;
+      for (const body of table.tBodies) {
+        // Which column holds the row's identity is a property of the TABLE
+        // (which columns the page is showing), so it is resolved once rather
+        // than with a getComputedStyle per row.
+        let headIndex = -1;
+        for (const tr of body.rows) {
+          if (headIndex < 0) headIndex = firstShownCell(tr);
+          // A row with a different number of columns than the head cannot be
+          // labelled by position, and a label that is off by one puts every
+          // value under the wrong heading -- which is worse than no label at
+          // all and reads as real data. tasks.html does exactly this: its
+          // default view omits the Order cell the head still declares.
+          // The identity cell is still marked, so the row keeps its heading.
+          const aligned = columnCount(tr) === labels.length;
+          labelRow(tr, aligned ? labels : [], headIndex);
+        }
+      }
+    }
+  }
+
+  // Pages repaint their own rows from a query, so the labels have to follow
+  // the DOM rather than the load. One observer for the document is cheaper
+  // than one per table and survives a table that appears later.
+  let phoneRowObserver = null;
+  function watchPhoneRows() {
+    if (phoneRowObserver || typeof MutationObserver !== 'function') return;
+    let queued = false;
+    phoneRowObserver = new MutationObserver((records) => {
+      if (queued) return;
+      const touched = records.some((r) => {
+        const t = r.target;
+        return t && t.closest && t.closest('table[data-mobile="rows"]');
+      }) || records.some((r) => Array.from(r.addedNodes).some(
+        (n) => n.nodeType === 1 && (n.matches?.('table[data-mobile="rows"]') || n.querySelector?.('table[data-mobile="rows"]'))
+      ));
+      if (!touched) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; labelPhoneRows(document); });
+    });
+    phoneRowObserver.observe(document.documentElement, { childList: true, subtree: true });
+    // Rotating a tablet, or dragging a window narrow, crosses the breakpoint
+    // with the rows already drawn and unlabelled.
+    try {
+      window.matchMedia(PHONE_MQ).addEventListener('change', () => labelPhoneRows(document));
+    } catch { /* older engines: the next repaint labels them */ }
+  }
+
+  /* A page that cannot be used on a phone. Every block of the page's own
+     column is hidden by ATTRIBUTE -- CSS acts on it only under 760px, so
+     rotating a tablet or widening the window brings the page straight back,
+     and nothing is removed from the DOM or from the menu.
+
+     Three things are deliberately NOT hidden:
+       - the page title, so the phone shows where it is;
+       - `.bcn-status`, the page's only way to report an error. A page whose
+         write paths still run (po-builder.html follows ?fromConcept= and
+         creates a PO) would otherwise succeed or fail in silence;
+       - the gate card itself.
+     And the kept header's ACTION controls are swept: PO Builder's header
+     carries "Apply prior FOB", which rewrites every line's unit cost with no
+     confirmation, and a gate that says "you cannot use this page here" must
+     not leave a mistap able to do that.
+
+     A block the page adds LATER is swept too (the suite strip repaints itself
+     from the company/role reconciliation), for as long as the card is there. */
+  function sweepForGate(host) {
+    for (const child of Array.from(host.children)) {
+      if (child.classList.contains('silo-utility')) continue;
+      if (child.classList.contains('silo-desktop-only')) continue;
+      if (child.classList.contains('bcn-status')) continue;
+      if (child.matches('header.bcn-header')) {
+        for (const actions of child.querySelectorAll('.bcn-header-actions')) {
+          actions.setAttribute('data-silo-desktop-hidden', '');
+        }
+        continue;
+      }
+      child.setAttribute('data-silo-desktop-hidden', '');
+    }
+  }
+
+  function desktopOnly(options) {
+    const o = options || {};
+    const host = document.querySelector(o.into || '.silo-main') || document.body;
+    if (host.querySelector(':scope > .silo-desktop-only')) return;
+    sweepForGate(host);
+    const action = o.action && o.action.href
+      ? `<a class="bcn-btn bcn-btn--primary" href="${escHtml(o.action.href)}">${escHtml(o.action.label || 'Open')}</a>`
+      : '';
+    host.appendChild(el(
+      `<section class="silo-desktop-only">
+         <h2>${escHtml(o.title || 'Open on a computer')}</h2>
+         <p>${escHtml(o.note || 'This page needs a bigger screen.')}</p>
+         ${action}
+       </section>`
+    ));
+    if (typeof MutationObserver !== 'function') return;
+    new MutationObserver(() => {
+      if (!host.querySelector(':scope > .silo-desktop-only')) return;
+      sweepForGate(host);
+    }).observe(host, { childList: true });
+  }
+
   function mount(opts) {
     opts = opts || {};
     const appEl = typeof opts.appEl === 'string' ? document.querySelector(opts.appEl) : opts.appEl;
@@ -918,6 +1165,7 @@
         if (!dept) return;
         const navEl = sidebar.querySelector('#siloSbNav');
         if (navEl) navEl.innerHTML = renderNavSections(navActive, dept, effectiveRole);
+        paintTabBar(appEl, sidebar);
         refreshSuiteStrips(mainEl, opts.active);
       });
     }
@@ -932,6 +1180,7 @@
         // navActive, not opts.active: a suite page's own id is not a sidebar
         // id, so repainting with it left no row highlighted at all.
         if (navEl) navEl.innerHTML = renderNavSections(navActive, getCachedDepartment(), effectiveRole, grantIds);
+        paintTabBar(appEl, sidebar);
         refreshSuiteStrips(mainEl, opts.active);
       });
     }
@@ -1078,6 +1327,10 @@
           const navEl = sidebar.querySelector('#siloSbNav');
           if (navEl) navEl.innerHTML = renderNavSections(
             navActive, getCachedDepartment(), effectiveRole, getCachedGrantIds());
+          // The phone's tab bar is built FROM the sidebar, so it follows the
+          // same repaint: a workspace on the other nav profile can offer a
+          // different set of slots.
+          paintTabBar(appEl, sidebar);
           // The Ad Studio strip for the same reason the sidebar is repainted:
           // one of its tabs is narrowed by nav profile, and first paint on a
           // deep link has no company yet, so it drew the smaller strip.
@@ -1224,6 +1477,15 @@
 
     backdrop.addEventListener('click', () => setNavOpen(false));
 
+    // The tab bar is a sibling of .silo-main, so the page-level handler below
+    // never sees it. Its Menu slot opens the SAME drawer the header does.
+    appEl.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-silo-tabbar] [data-silo-action="nav-menu"]');
+      if (!tab) return;
+      e.preventDefault();
+      setNavOpen(!appEl.classList.contains('silo-nav-open'));
+    });
+
     if (mainEl) {
       mainEl.addEventListener('click', (e) => {
         const t = e.target.closest('[data-silo-action]');
@@ -1259,6 +1521,10 @@
         openPalette();
       }
     });
+
+    paintTabBar(appEl, sidebar);
+    labelPhoneRows(document);
+    watchPhoneRows();
 
     return {};
   }
@@ -1302,5 +1568,5 @@
   // The tab strips read this so they filter on exactly what the sidebar did.
   function navContext() { return { ...navViewer }; }
 
-  window.SiloChrome = { mount, resolveNavProfile, navSectionsForCompany, navContext };
+  window.SiloChrome = { mount, resolveNavProfile, navSectionsForCompany, navContext, desktopOnly, labelPhoneRows };
 })();
