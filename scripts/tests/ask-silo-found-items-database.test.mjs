@@ -23,6 +23,7 @@
 //   FOUND_ITEMS_MUTATION=unbounded      the label CHECK is removed
 //   FOUND_ITEMS_MUTATION=editable       authenticated may update
 //   FOUND_ITEMS_MUTATION=twice          the once-per-conversation index is not unique
+//   FOUND_ITEMS_MUTATION=idsonly        a thing is told apart by its ids alone
 //
 // Run: node --test scripts/tests/ask-silo-found-items-database.test.mjs
 import assert from 'node:assert/strict';
@@ -101,6 +102,7 @@ switch (MUT) {
   case 'unbounded': mutate("check (length(label) between 1 and 140 and label !~ '[\\n\\r]')", 'check (true)'); break;
   case 'editable': sql += `\ngrant update on public.silo_chat_found_items to authenticated;
     create policy silo_chat_found_items_update on public.silo_chat_found_items for update to authenticated using (true) with check (true);\n`; break;
+  case 'idsonly': mutate("md5(coalesce(connection_label, '') || chr(31) || label || chr(31) || ids::text)", 'md5(ids::text)'); break;
   case 'twice': mutate('create unique index if not exists silo_chat_found_items_once_idx', 'create index if not exists silo_chat_found_items_once_idx'); break;
 }
 await db.exec(sql);
@@ -140,11 +142,28 @@ test('C: a row cannot be filed under somebody else or another company', async ()
 
 test('D: the same thing found twice in one conversation is one row, and saying so does not raise', async () => {
   await as(UA, A);
-  assert.match(String(await add(A, UA, 'again', { id: '1a250d734b1c63a0' })), /silo_chat_found_items_once_idx/);
+  const SAME = 'FedEx Billing Online, Invoice Ready for Payment';
+  assert.match(String(await add(A, UA, SAME, { id: '1a250d734b1c63a0' })), /silo_chat_found_items_once_idx/);
   assert.equal(await fails(`${INSERT} on conflict (user_id, conversation_id, ids_digest) do nothing`,
-    [A, UA, CONV, 'again', JSON.stringify({ id: '1a250d734b1c63a0' })]), null);
-  assert.equal(await add(A, UA, 'another conversation', { id: '1a250d734b1c63a0' }, 'aaaaaaaa-bbbb-cccc'), null);
+    [A, UA, CONV, SAME, JSON.stringify({ id: '1a250d734b1c63a0' })]), null);
+  assert.equal(await add(A, UA, SAME, { id: '1a250d734b1c63a0' }, 'aaaaaaaa-bbbb-cccc'), null, 'another conversation');
   assert.equal((await rows('select 1 from public.silo_chat_found_items')).length, 2);
+});
+
+// Review, cycle 1: keyed on the ids alone, a second app (or a second kind of
+// record) answering the same bare id was dropped without a word.
+test('D2: two different things that happen to share an id are both kept', async () => {
+  await as(UA, A);
+  assert.equal(await add(A, UA, 'Board: Launch plan', { id: '1' }, 'dddddddd-1111-2222'), null);
+  assert.equal(await add(A, UA, 'Team: Design', { id: '1' }, 'dddddddd-1111-2222'), null, 'another kind of record in the same app');
+  assert.equal(await fails(INSERT.replace("'Mailbox'", "'Tracker'"),
+    [A, UA, 'dddddddd-1111-2222', 'Board: Launch plan', JSON.stringify({ id: '1' })]), null, 'the same name and id in another app');
+  const kept = await rows(`select connection_label, label from public.silo_chat_found_items where conversation_id = 'dddddddd-1111-2222' order by connection_label, label`);
+  assert.deepEqual(kept, [
+    { connection_label: 'Mailbox', label: 'Board: Launch plan' },
+    { connection_label: 'Mailbox', label: 'Team: Design' },
+    { connection_label: 'Tracker', label: 'Board: Launch plan' },
+  ]);
 });
 
 test('E: a row is bounded', async () => {
@@ -164,7 +183,7 @@ test('F: nobody may edit a row; its owner may delete it; anon may do nothing', a
   await as(UC, A);
   await db.query('delete from public.silo_chat_found_items');
   await asSuper();
-  assert.equal((await one('select count(*)::int as n from public.silo_chat_found_items')).n, 2, 'a colleague deletes nothing');
+  assert.equal((await one('select count(*)::int as n from public.silo_chat_found_items')).n, 5, 'a colleague deletes nothing');
   await as(null, null, 'anon');
   assert.match(String(await fails('select 1 from public.silo_chat_found_items')), /permission denied/);
   await as(UA, A);

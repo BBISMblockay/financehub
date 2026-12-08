@@ -1,7 +1,7 @@
 // Next steps as buttons (next-chips-lib.mjs). Run: node --test next-chips.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { takeNextSteps, NEXT_STEPS_RULE, NEXT_LABEL_MAX } from './next-chips-lib.mjs';
+import { takeNextSteps, NEXT_STEPS_RULE, NEXT_LABEL_MAX, NEXT_ONLY_ANSWER, NOTHING_TO_SAY } from './next-chips-lib.mjs';
 
 const block = (...lines) => ['```silo-next', ...lines, '```'].join('\n');
 
@@ -62,10 +62,23 @@ test('control characters cannot ride a label, and an unclosed block still leaves
   assert.deepEqual(out.steps, [{ label: 'Do it [31m', ask: 'do it' }]);
 });
 
-test('an answer that is nothing but a block keeps its words and offers nothing', () => {
-  const out = takeNextSteps(block('Do it | do it'));
-  assert.deepEqual(out.steps, []);
-  assert.match(out.text, /Do it/);
+// Review, cycle 1: the block-only path stripped the fences and showed the raw
+// `label | request` line as the answer, with no button.
+test('an answer that is nothing but a block never shows the block: the buttons stay, under one plain line', () => {
+  const out = takeNextSteps(block('Send a queued PO | send the queued PO email'));
+  assert.equal(out.text, NEXT_ONLY_ANSWER);
+  assert.deepEqual(out.steps, [{ label: 'Send a queued PO', ask: 'send the queued PO email' }]);
+  for (const result of [
+    out,
+    takeNextSteps(block('Send a queued PO | send the queued PO email'), { allow: false }),
+    takeNextSteps(block('Open settings | go to the Integrations page')),
+    takeNextSteps('```silo-next\nDo it | do it'),
+  ]) {
+    assert.doesNotMatch(result.text, /silo-next|```|\|/, 'the block reached the person as text');
+    assert.ok(result.text.trim(), 'an empty bubble');
+  }
+  assert.equal(takeNextSteps(block('Open settings | go to the Integrations page')).text, NOTHING_TO_SAY);
+  assert.deepEqual(takeNextSteps(block('Do it | do it'), { allow: false }), { text: NOTHING_TO_SAY, steps: [] });
 });
 
 test('the rule tells the model the exact form this file reads', () => {

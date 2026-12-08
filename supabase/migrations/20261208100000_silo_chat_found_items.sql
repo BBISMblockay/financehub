@@ -35,7 +35,14 @@ create table if not exists public.silo_chat_found_items (
   tool text,
   label text not null,
   ids jsonb not null,
-  ids_digest text generated always as (md5(ids::text)) stored,
+  -- WHICH THING THIS IS: the app it came from, what it is called and the
+  -- app's own ids -- not the ids alone. Two apps, or two kinds of record in
+  -- one app, can each answer `{"id": "1"}`; keyed on the ids alone the second
+  -- was silently dropped and "that second item" had nothing behind it
+  -- (review, cycle 1).
+  ids_digest text generated always as (
+    md5(coalesce(connection_label, '') || chr(31) || label || chr(31) || ids::text)
+  ) stored,
   found_when text,
   position integer not null default 0,
   found_at timestamptz not null default now(),

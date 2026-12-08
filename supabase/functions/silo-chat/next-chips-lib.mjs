@@ -16,6 +16,10 @@ export const NEXT_STEPS_MAX = 2;
 export const NEXT_LABEL_MAX = 48;
 export const NEXT_ASK_MAX = 240;
 
+/** What the bubble says when the model wrote nothing but the block. */
+export const NEXT_ONLY_ANSWER = 'Here is what I can do next.';
+export const NOTHING_TO_SAY = 'I do not have an answer for that yet. Try asking it another way.';
+
 /** The instruction, for the request block. Short on purpose. */
 export const NEXT_STEPS_RULE = [
   '## Next steps the person can press',
@@ -48,7 +52,7 @@ export function takeNextSteps(text, { max = NEXT_STEPS_MAX, allow = true } = {})
     for (const line of String(body).split('\n')) lines.push(line);
     return '';
   }).replace(/\s+$/, '');
-  if (!allow) return { text: stripped, steps: [] };
+  if (!allow) return { text: stripped || NOTHING_TO_SAY, steps: [] };
 
   const steps = [];
   const seen = new Set();
@@ -67,8 +71,10 @@ export function takeNextSteps(text, { max = NEXT_STEPS_MAX, allow = true } = {})
     seen.add(key);
     steps.push({ label, ask });
   }
-  // An answer that was ONLY a block is not an answer: keep the original words
-  // rather than deliver an empty bubble with two buttons under it.
-  if (!stripped) return { text: source.replace(/```silo-next|```/g, '').trim(), steps: [] };
+  // AN ANSWER THAT WAS ONLY A BLOCK. The block still never reaches the person
+  // as text (review, cycle 1: stripping the fences left the raw
+  // `label | request` line in the bubble and no button). The buttons that
+  // passed are kept under one neutral line; with none, the line says so.
+  if (!stripped) return { text: steps.length ? NEXT_ONLY_ANSWER : NOTHING_TO_SAY, steps };
   return { text: stripped, steps };
 }
