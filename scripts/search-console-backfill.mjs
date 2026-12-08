@@ -152,6 +152,13 @@ async function main() {
   const { error: rollupError } = await supabase.rpc('refresh_search_console_query_rollup_mv');
   if (rollupError) console.error(`[search-console-backfill] search_console_query_rollup_mv refresh failed: ${rollupError.message}`);
   else console.log('[search-console-backfill] search_console_query_rollup_mv refreshed');
+  // A backfill restates days that are already there, so every cached top-N
+  // window is stale the moment it lands: the fingerprint watches synced_at for
+  // exactly this case (20261208080000). Warming here is what keeps the SEO
+  // overview page fast after a backfill instead of until the next nightly.
+  const { data: warmed, error: warmError } = await supabase.rpc('search_console_top_warm_all');
+  if (warmError) console.error(`[search-console-backfill] search_console_top_warm_all failed: ${warmError.message}`);
+  else console.log(`[search-console-backfill] search_console top-N cache warmed: ${warmed} keys`);
   if (hadError) process.exit(1);
 }
 

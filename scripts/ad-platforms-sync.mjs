@@ -499,6 +499,16 @@ async function main() {
     const { error: rollupError } = await supabase.rpc('refresh_search_console_query_rollup_mv');
     if (rollupError) console.error(`[ad-platforms-sync] search_console_query_rollup_mv refresh failed: ${rollupError.message}`);
     else console.log('[ad-platforms-sync] search_console_query_rollup_mv refreshed');
+    // And the top-N cache the SEO overview page reads (20261208080000). It has
+    // to be warmed HERE, as the service role: `authenticated` has an 8s
+    // statement_timeout, the 365-day aggregate is 12.9s at the 200 rows the
+    // cache stores, and a `set statement_timeout` inside a function does not
+    // raise the limit (20260915000000). Same failure policy as the rollup: the
+    // ingestion is the deliverable, and an unwarmed window still answers --
+    // slowly -- from the live aggregate.
+    const { data: warmed, error: warmError } = await supabase.rpc('search_console_top_warm_all');
+    if (warmError) console.error(`[ad-platforms-sync] search_console_top_warm_all failed: ${warmError.message}`);
+    else console.log(`[ad-platforms-sync] search_console top-N cache warmed: ${warmed} keys`);
   }
 
   console.log('[ad-platforms-sync] done', JSON.stringify(allResults, null, 2));
