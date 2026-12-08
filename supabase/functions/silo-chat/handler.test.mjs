@@ -3558,6 +3558,17 @@ const WAITING_CARD = [{
   expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
 }];
 
+// THE SAME ASK, as the runner actually stored it: it fills the connection's
+// saved defaults for required properties, so a card raised from `{to: ...}`
+// carries a `from` the model never named (review finding, cycle 2 on #1601).
+const DEFAULTED_CARD = [{
+  ...WAITING_CARD[0],
+  detail: {
+    tool: 'send_email',
+    arguments: { to: 'someone@example.com', from: 'ops@example.com', subject: 'Broken export' },
+  },
+}];
+
 // The same tool on the same system, for something ELSE. Legal: the database's
 // index keys on the arguments too, so this is not the card in the way.
 const OTHER_ARGUMENTS_CARD = [{
@@ -3568,7 +3579,7 @@ const OTHER_ARGUMENTS_CARD = [{
 }];
 
 /** A model that asks for one connected write, then speaks. */
-function installProposing(tool) {
+function installProposing(tool, toolArguments = { to: 'someone@example.com' }) {
   const calls = { route: [], sent: [], results: [] };
   let round = 0;
   globalThis.fetch = async (url, init) => {
@@ -3596,7 +3607,7 @@ function installProposing(tool) {
             type: 'tool_use',
             id: 'tu_propose',
             name: 'propose_connected_write',
-            input: { connection: 'Mailbox', tool, arguments: { to: 'someone@example.com' } },
+            input: { connection: 'Mailbox', tool, arguments: toolArguments },
           }],
           stop_reason: 'tool_use',
         }
@@ -3636,6 +3647,53 @@ await test('a waiting card is never proposed a second time', async () => {
   assert(/below this answer/i.test(out.next_step), 'the model is not told the card is now on screen');
   assert(/never tell them to look anywhere outside/i.test(out.next_step),
     'nothing stops the model inventing somewhere else to look');
+});
+
+await test('a saved default on the stored card is not a different ask', async () => {
+  // REVIEW FINDING, cycle 2 on #1601, and it was right. The model's arguments
+  // are not what a card stores: the runner fills the connection's saved
+  // defaults and trims what was supplied. Comparing the two for EQUALITY made
+  // the repeat of that very ask look like a different one -- "already
+  // waiting", with nothing to press, which is the flow this whole change
+  // exists to end. The test is containment: everything the model named is on
+  // the card, with the same value.
+  const calls = installProposing('send_email');
+  const { json } = await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: DEFAULTED_CARD,
+  });
+  eq(calls.route.length, 0, 'a second card for the same ask was raised');
+  eq((json.proposed_actions || []).length, 1,
+    'the card for this very ask was suppressed because it carried a default the model never named');
+  eq(json.proposed_actions[0].id, WAITING_CARD[0].id);
+  eq(json.proposed_actions[0].already_waiting, true);
+  // What the card sends is what the card says, so the extras ride along.
+  eq(json.proposed_actions[0].arguments.from, 'ops@example.com');
+});
+
+await test('whitespace is not a different ask', async () => {
+  // The runner trims every supplied value before storing a card, so an
+  // untrimmed repeat must still find it. Otherwise one stray space is enough
+  // to leave the person with "already waiting" and nothing to press.
+  const calls = installProposing('send_email', { to: '  someone@example.com ' });
+  const { json } = await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: WAITING_CARD,
+  });
+  eq(calls.route.length, 0, 'a second card was raised for the same ask');
+  eq((json.proposed_actions || []).length, 1, 'one stray space suppressed the card for this very ask');
+  eq(json.proposed_actions[0].id, WAITING_CARD[0].id);
+});
+
+await test('an argument the waiting card does not carry at all is a different ask', async () => {
+  // The card is for the same recipient, but the model has asked for a cc
+  // nobody put on that card: pressing it would send without the cc.
+  const calls = installProposing('send_email', { to: 'someone@example.com', cc: 'legal@example.com' });
+  const { json } = await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION,
+    siloActionsEnabled: true,
+    waitingCards: [{ ...WAITING_CARD[0], detail: { tool: 'send_email', arguments: { to: 'someone@example.com' } } }],
+  });
+  eq((json.proposed_actions || []).length, 0, 'a card that would drop an argument was painted as the ask');
+  eq(calls.route.length, 0, 'a second card for the same tool was raised anyway');
 });
 
 await test('a card for the same tool but a DIFFERENT ask is named, never painted', async () => {

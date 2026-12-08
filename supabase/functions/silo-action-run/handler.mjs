@@ -851,6 +851,8 @@ const SAME_TOOL_CARD_LIMIT = 20;
 // stored text. Reaching the caller of this means the database already refused
 // a duplicate, so an exactly-equal row exists; this finds it.
 function canonicalArguments(value) {
+  // Trimmed, because every supplied value is trimmed before it is stored.
+  if (typeof value === 'string') return value.trim();
   if (Array.isArray(value)) return value.map(canonicalArguments);
   if (value && typeof value === 'object') {
     return Object.keys(value).sort().reduce((out, key) => {

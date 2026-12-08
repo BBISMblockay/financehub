@@ -70,3 +70,22 @@ Four more mutations proved: `newestcard`, `inflightcard`, `rawtextmatch` (compar
 instead of a canonical form) and `chatanyargs`. The two implementations are separate (one typed), so
 a test pins both sources to the key-sorting rule: a drift means one path paints a card the other
 would have refused.
+
+### Review cycle 2 — one real finding, fixed
+
+**The model's arguments are not what a card stores.** The runner fills the connection's saved
+defaults for required properties and trims what was supplied, so a card raised from `{to: "A"}` can
+be stored as `{to: "A", from: "<saved>"}` — and comparing the two for EQUALITY in the chat guard made
+the repeat of that very ask look like a different one: "already waiting", with nothing to press,
+which is the flow this change exists to end.
+
+So the two paths now ask different questions on purpose, and the asymmetry is the point.
+`silo-action-run` recovers the row the index refused, which is an exact match. `silo-chat` asks
+whether what the model named FITS the waiting card: every argument it named must already be on the
+card with the same value, extras (the defaults) allowed. The card shows every argument it would send,
+so the extras are not hidden; and recomputing the defaults in the chat path instead would be a second
+builder of the runner's own payload, which is how two paths silently drift. Both sides also trim,
+because the runner does before it stores — one stray space was enough to suppress the card.
+
+Three more mutations proved (`equalityagain`, `missingkeyok`, `notrim` on each side), and the pin test
+now covers the trim rule and the asymmetry.

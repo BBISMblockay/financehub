@@ -527,7 +527,17 @@ test('both paths judge "the same ask" by the same rule', async () => {
     assert.match(src, /function sameArguments/, `${rel} has no sameArguments`);
     assert.match(src, /Object\.keys\([\s\S]{0,80}\)\s*\.sort\(\)/,
       `${rel} compares arguments without sorting the keys, so the two paths can disagree`);
+    assert.match(src, /typeof value === 'string'\) return value\.trim\(\)/,
+      `${rel} compares untrimmed text, and every supplied value is trimmed before it is stored`);
   }
+  // The two paths ask DIFFERENT questions on purpose, and that asymmetry is
+  // the cycle-2 finding: this file recovers the row the index refused, which
+  // is an exact match, while silo-chat decides whether what the model asked
+  // for FITS a card whose stored arguments may carry the connection's saved
+  // defaults. Equality there suppressed the card for the very same ask.
+  const chat = await readFile(new URL('../silo-chat/index.ts', import.meta.url), 'utf8');
+  assert.match(chat, /function askFitsCard/,
+    'silo-chat compares the model arguments for equality again, so a saved default reads as a different ask');
 });
 
 test('a refusal that is NOT the duplicate still refuses', async () => {

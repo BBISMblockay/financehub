@@ -1021,6 +1021,9 @@ async function storeFinishedResponse(req: Request, requestId: string, status: nu
 // means one of them paints a card the other would not. A test in
 // action-cards.test.mjs pins both sources.
 function canonicalArguments(value: unknown): unknown {
+  // Trimmed, because the runner trims every supplied value before it stores
+  // the card: untrimmed text here would read as a different ask.
+  if (typeof value === 'string') return value.trim();
   if (Array.isArray(value)) return value.map(canonicalArguments);
   if (value && typeof value === 'object') {
     return Object.keys(value as Record<string, unknown>).sort().reduce((out: Record<string, unknown>, key) => {
@@ -1038,6 +1041,30 @@ function sameArguments(a: unknown, b: unknown): boolean {
     // not a card to hand back.
     return false;
   }
+}
+
+// DOES WHAT THEY ASKED FOR FIT THE CARD THAT IS WAITING? Review finding,
+// cycle 2 on #1601, and it is right: the model's `arguments` are NOT what a
+// card stores. The runner fills the connection's saved defaults for required
+// properties and trims what was supplied, so a card raised from `{to: "A"}`
+// can be stored as `{to: "A", from: "<saved>"}` -- and comparing the two for
+// EQUALITY here would call the repeat of that very ask a different one, which
+// is the "already waiting, nothing to press" flow this whole change exists to
+// end. So the test is containment, not equality: every argument the model
+// named must already be on the card with the same value. The card itself
+// shows every argument it would send, so nothing is hidden by the extras.
+// Recomputing the defaults here instead would be a second builder of the
+// runner's own payload, which is how two paths silently drift apart.
+function askFitsCard(stored: unknown, asked: unknown): boolean {
+  const askedObj = asked && typeof asked === 'object' && !Array.isArray(asked)
+    ? asked as Record<string, unknown> : {};
+  const storedObj = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? stored as Record<string, unknown> : {};
+  for (const [key, value] of Object.entries(askedObj)) {
+    if (!(key in storedObj)) return false;
+    if (!sameArguments(storedObj[key], value)) return false;
+  }
+  return true;
 }
 
 Deno.serve(withKeepAlive(async (req: Request) => {
@@ -2867,7 +2894,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             // repainted only when the arguments are the same ask; otherwise
             // the waiting card is named in words, with no button pretending
             // to be what they just asked for.
-            const sameAsk = sameArguments(alreadyWaiting.detail?.arguments, args);
+            const sameAsk = askFitsCard(alreadyWaiting.detail?.arguments, args);
             if (!sameAsk) {
               resultContent = JSON.stringify({
                 proposed: false,
