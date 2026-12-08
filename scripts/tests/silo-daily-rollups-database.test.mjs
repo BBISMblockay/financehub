@@ -806,7 +806,10 @@ const CHANNELS_VERIFY = (() => {
     const shape = sql.indexOf('-- THE SHAPE CHANGED');
     if (lost < 0 || shape < lost) throw new Error('could not find the leak arm to rewrite');
     const arm = sql.slice(lost, shape)
-      .replace(/seg !~\* '[^']*'/, "seg !~* 'active_company_id'")
+      // The per-side arm did not exist before this hardening, so it goes too:
+      // leaving a weakened copy of it in place would let the LIVE-TAIL test
+      // catch this mutation and the mentions-only shape would never be pinned.
+      .replace(/exists \(\n(?:.*\n)*?            where seg !~\* '[^']*'\)\n      or /, '')
       .replace(/'company_entity_id = [^']*'(,\s*'gi')/, "'active_company_id'$1");
     sql = must(sql.slice(0, lost) + arm + sql.slice(shape), m);
   }
@@ -815,10 +818,17 @@ const CHANNELS_VERIFY = (() => {
     // tail could then lose its filter while the rolled side carried two.
     sql = must(sql.replace(/exists \(\n(?:.*\n)*?            where seg !~\* 'company_entity_id = \\\(\+\\s\*SELECT active_company_id'\)\n      or /, ''), m);
   }
+  if (m === 'unionall') {
+    // The split narrowed back to `UNION ALL`, which is what it was when cycle
+    // 2 found that a leg attached with a BARE `UNION` hides inside the last
+    // segment and reads as filtered.
+    sql = must(sql.replace(/'\\m\(UNION\|EXCEPT\|INTERSECT\)\( ALL\)\?\\M'/g,
+      "'\\mUNION ALL\\M'"), m);
+  }
   if (m === 'atleast') {
-    // The total relaxed, so a branch added WITH a filter slips past the arm
-    // written to make a rewrite come and re-read this check.
-    sql = must(sql.replace("'gi')) <> 3", "'gi')) < 3"), m);
+    // The upper bound relaxed by one, so a branch added WITH a filter slips
+    // past the arm written to make a rewrite come and re-read this check.
+    sql = must(sql.replace("'gi')) > 3", "'gi')) > 4"), m);
   }
   return sql;
 })();
@@ -840,6 +850,10 @@ const CHANNELS_VERIFY = (() => {
 //                                the threshold that matches them -- which
 //                                passes a healthy schema and misses a pulled
 //                                filter
+//   CHANNELS_MUTATION=unionall   the set-operation split narrowed back to
+//                                `UNION ALL`, so a bare-UNION leg hides
+//   CHANNELS_MUTATION=atleast    the upper bound relaxed, so a branch added
+//                                with a filter is no longer reported
 //   CHANNELS_MUTATION=totalonly  the per-UNION-ALL-side arm dropped, so the live
 //                                tail can lose its filter unnoticed
 const CHANNELS_MUT = process.env.CHANNELS_MUTATION || '';
@@ -870,7 +884,7 @@ const CHANNELS = (() => {
   if (CHANNELS_MUT === 'definer') sql = must(sql.replace('with (security_invoker = true)', ''), 'definer');
   if (CHANNELS_MUT && !['norollup', 'notail', 'nobound', 'cancelled', 'rawname', 'definer',
                         'castverify', 'countmentions', 'totalonly',
-                        'atleast'].includes(CHANNELS_MUT)) {
+                        'atleast', 'unionall'].includes(CHANNELS_MUT)) {
     // A typo in a mutation name would otherwise apply NO mutation and pass
     // green, which in a CI loop reads as "that guard is untested".
     throw new Error(`unknown CHANNELS_MUTATION: ${CHANNELS_MUT}`);
@@ -1126,6 +1140,37 @@ await test('the drift check catches a FOURTH filter appearing, not just a third 
     // A fourth FILTERED branch is a safe change, so this is the shape message,
     // not the leak one. Reported all the same, so a rewrite re-reads the check.
     assert.match(bad.report_channels_rollup_check, /has a new shape/);
+  } finally {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
+  }
+  const [ok] = await q(CHANNELS_VERIFY);
+  assert.match(ok.report_channels_rollup_check, /^OK: report channel slicer/, 'left as it was found');
+});
+
+await test('an UNGUARDED leg attached with a bare UNION is caught, not hidden', async () => {
+  // Found in cycle 2 by rewriting the view rather than by reading the check.
+  // pg_get_viewdef parenthesises the two UNION ALL legs and emits
+  // ") UNION SELECT ...", so a split on `UNION ALL` alone leaves the new leg
+  // INSIDE the last segment -- that segment still carries the tail's filter,
+  // the sides still count 2, and an unfiltered leg reads as OK. The split is on
+  // UNION / EXCEPT / INTERSECT, with or without ALL, for exactly this reason.
+  const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
+  const bare = `${def.replace(/;\s*$/, '')}\nUNION\n`
+    + `select r9.company_entity_id, r9.shop_domain, r9.source_name,\n`
+    + `       r9.source_name as resolved_channel_name, r9.day_date, r9.is_cancelled,\n`
+    + `       r9.orders, r9.units, r9.subtotal_price, r9.total_discounts, r9.total_tax,\n`
+    + `       r9.total_shipping, r9.total_price, false as is_live\n`
+    + `  from public.silo_orders_day r9`;
+  try {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${bare}`);
+    const [bad] = await q(CHANNELS_VERIFY);
+    assert.doesNotMatch(bad.report_channels_rollup_check, /^OK: report channel slicer/,
+      'an unfiltered leg must never read as OK, however it is attached');
+    assert.match(bad.report_channels_rollup_check, /CRITICAL/,
+      'and it is a live cross-tenant leak, so it is the CRITICAL message');
+    const leaked = await channelsFor(CO_A, 'public.silo_report_channels_v');
+    assert.ok(leaked.includes('b-only-channel'),
+      'and it must actually leak, or this check is guarding nothing');
   } finally {
     await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
   }

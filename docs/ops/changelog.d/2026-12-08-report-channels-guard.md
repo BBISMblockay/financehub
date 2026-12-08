@@ -21,15 +21,23 @@ attempts at guarding them both failed open:
 The guard now binds three things instead of one, and which arm catches what is
 easy to get backwards:
 
-- **Each side of the `UNION ALL` carries at least one** filter. This is the arm
-  that catches a new *unguarded* branch — such a branch adds no comparison at
-  all, so no count can see it — and the arm that stops the live tail losing its
-  filter while the rolled side carries two.
-- **The sides are exactly 2.** A third side is a shape this check has never been
-  read against, so it says so rather than guess.
-- **The total is exactly 3.** This catches a filter going (2) and a branch added
-  *with* a filter (4). The second is a safe change, not a leak, and is reported
-  anyway so that a rewrite comes and re-reads the check.
+- **Each set-operation leg carries at least one** filter. This is the arm that
+  catches a new *unguarded* branch — such a branch adds no comparison at all, so
+  no count can see it — and the arm that stops the live tail losing its filter
+  while the rolled side carries two. It splits on `UNION`, `EXCEPT` and
+  `INTERSECT`, with or without `ALL`: cycle 2 found that splitting on `UNION ALL`
+  alone hides a leg attached with a bare `UNION`, because the deparser emits
+  `) UNION SELECT …` and the leg then sits inside the last segment, which does
+  carry a filter. Pinned by a test and by a `unionall` mutation.
+- **The legs are exactly 2**, and the total is **at most 3**: a different number
+  of legs, or a branch added *with* a filter, is a safe change reported as its own
+  `BROKEN:` message, so a rewrite comes and re-reads the check instead of slipping
+  past it.
+- **The total going below 3 is CRITICAL**, with the per-leg arm, because the
+  commonest cause is a filter pulled from a branch that shares a leg with another
+  — the one leak the per-leg arm cannot see. A genuine rewrite to fewer branches
+  is reported as a leak too; that false alarm is the safe direction, and it is
+  written down rather than traded away.
 
 A lost filter and a changed shape are now two separate messages: whoever reads the
 12:00 UTC run should not be told there is a live cross-tenant leak when every
@@ -52,10 +60,11 @@ Also fixed, from the same review:
   rollback was genuine because there was no `q()` in the check, when the check
   calls `q()`; the real reason is that `q()` does not commit and `asUser()` does).
 
-37 checks in `scripts/tests/silo-daily-rollups-database.test.mjs`; ten mutations,
-all ten caught, plus an unknown mutation name. New tests for the new arms: the
+38 checks in `scripts/tests/silo-daily-rollups-database.test.mjs`; eleven
+mutations, all eleven caught, plus an unknown mutation name. New tests for the new arms: the
 tail losing its filter while the total still reads 3, a fourth filter appearing, a
 third branch reported as a new shape rather than a leak, and two `KNOWN LIMIT`
 cases — the CTE and the rolled branch cannot be told apart, and a filter written
 as a direct call instead of a scalar subquery reads as no filter at all (a false
-alarm, never a missed leak).
+alarm, never a missed leak). Cycle 2 added the bare-`UNION` leg above, which was
+a real fail-open and is the reason the split is wider than `UNION ALL`.

@@ -28,16 +28,26 @@
 -- there are. Three arms, and which one catches what is worth being precise
 -- about, because it is easy to get backwards:
 --
---   * EACH side of the UNION ALL must carry at least one. This is the arm that
+-- The split is on UNION, EXCEPT and INTERSECT, with or without ALL, not on
+-- `UNION ALL` alone. A new leg attached with a BARE `UNION` is deparsed as
+-- `) UNION SELECT ...`, so splitting on `UNION ALL` leaves it inside the last
+-- segment: the per-side arm sees a segment that does carry a filter, the sides
+-- still count 2, and an unfiltered leg reads as OK. Measured, not assumed.
+--
+--   * EACH side must carry at least one. This is the arm that
 --     catches an UNGUARDED new branch -- such a branch adds no comparison at
 --     all, so no count can see it -- and the arm that stops the live tail
 --     losing its filter while the rolled side carries two.
 --   * The sides are EXACTLY 2. A third side is a shape this check has never
 --     been read against, so it says so rather than guessing.
---   * The total is EXACTLY 3. This catches a filter going (2) and a branch
---     being added WITH a filter (4). The second is a safe change, not a leak,
---     and it is reported anyway, because a rewrite of this view should come
---     and re-read this check rather than slip past it.
+--   * The total going DOWN (< 3) is CRITICAL, with the per-side arm, because
+--     the commonest cause by far is a filter removed from a branch that shares
+--     a side with another -- the leak the per-side arm cannot see (see the
+--     ONE-filter test). A genuine rewrite to FEWER branches is reported as a
+--     leak too; that is a false alarm, and the safe direction.
+--   * The total going UP (> 3) is only a shape change: a branch added WITH a
+--     filter is safe, so it is a separate BROKEN message asking whoever
+--     rewrote the view to come and re-read this check.
 --
 -- WHAT IT STILL CANNOT SEE, measured rather than assumed: the CTE and the
 -- rolled branch sit on the same side of the UNION ALL, so pulling the ROLLED
@@ -69,7 +79,7 @@ select
            select 1
              from regexp_split_to_table(
                     pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
-                    '\mUNION ALL\M') seg
+                    '\m(UNION|EXCEPT|INTERSECT)( ALL)?\M') seg
             where seg !~* 'company_entity_id = \(+\s*SELECT active_company_id')
       or (select count(*) from regexp_matches(
             pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
@@ -80,11 +90,11 @@ select
     -- not be told there is a live cross-tenant leak when there is not.
     when (select count(*) from regexp_split_to_table(
             pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
-            '\mUNION ALL\M')) <> 2
+            '\m(UNION|EXCEPT|INTERSECT)( ALL)?\M')) <> 2
       or (select count(*) from regexp_matches(
             pg_get_viewdef(to_regclass('public.silo_orders_day_v')),
-            'company_entity_id = \(+\s*SELECT active_company_id', 'gi')) <> 3
-      then 'BROKEN: silo_orders_day_v has a new shape -- more branches or more company filters than this check was written against. Every branch it can see is still filtered, so this is not a leak; re-read verify_v2_schema.d/report_channels_from_orders_day.sql against the new definition and update the two counts'
+            'company_entity_id = \(+\s*SELECT active_company_id', 'gi')) > 3
+      then 'BROKEN: silo_orders_day_v has a new shape -- a different number of set-operation legs, or more company filters than this check was written against. Every branch it can see is still filtered, so this is not a leak; re-read verify_v2_schema.d/report_channels_from_orders_day.sql against the new definition and update the two counts'
     when pg_get_viewdef(to_regclass('public.silo_report_channels_v')) not ilike '%silo_orders_day_v%'
       then 'BROKEN: silo_report_channels_v is not reading silo_orders_day_v. On raw orders it was 8.4s of an 8s budget; on the rollup TABLE it silently loses the live tail. Run 20261208060000_report_channels_from_orders_day.sql'
     when pg_get_viewdef(to_regclass('public.silo_report_channels_v')) not ilike '%interval%'
