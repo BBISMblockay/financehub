@@ -95,6 +95,9 @@ on:
       - 'oauth/mcp-callback.html'
       - 'v2/mcp-connect.js'
       - 'scripts/tests/mcp-directory-database.test.mjs'
+      - 'scripts/tests/mcp-catalog-authorize-params-database.test.mjs'
+      - 'supabase/migrations/20261208220000_silo_mcp_catalog_authorize_params.sql'
+      - 'supabase/verify_v2_schema.d/silo_mcp_catalog_authorize_params.sql'
       # silo-chat ships a copy of this file (report-params-lib.mjs); the copy
       # check must run when the original changes.
       - 'v3/js/report-params.js'
@@ -246,6 +249,20 @@ jobs:
           set -u
           for m in dialectpeek dialectany nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl stripestilllisted newrowlogoless; do
             if MCP_DIRECTORY_MUTATION="$m" node --test scripts/tests/mcp-directory-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # What a directory row may add to a server's authorize request
+      # (20261208220000): never a parameter that secures the sign-in.
+      - name: Run the authorize-parameter database suite
+        run: node --test scripts/tests/mcp-catalog-authorize-params-database.test.mjs
+      - name: The authorize-parameter guards, removed, must break it
+        run: |
+          set -u
+          for m in reserved anyvalue anykey unchecked norow; do
+            if AUTHORIZE_PARAMS_MUTATION="$m" node --test scripts/tests/mcp-catalog-authorize-params-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
