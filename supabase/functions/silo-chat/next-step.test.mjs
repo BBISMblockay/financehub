@@ -243,6 +243,36 @@ test('the dead ends from real chats are each recognised, with their reason', () 
   assert.match(withTool.error, /Sign in again/);
 });
 
+test('a long answer that mentions a limit in passing is an answer', () => {
+  // The shape of the first live false alarm: a capability list, with one
+  // clause about what does not happen without a press, far below the opening.
+  const capabilities = [
+    'Here is what is available in the two connected apps right now.',
+    '',
+    '**Tracker**',
+    '- Look up issues, projects, teams, cycles and comments',
+    '- Create or update an issue, as a card you approve in the chat',
+    '',
+    '**Board**',
+    '- Look up workspaces, boards, items and updates',
+    '- Create an item, proposed as a card for you to approve',
+    '',
+    'A few things worth being direct about:',
+    "- Nothing happens until you approve the card. I can't just do things in either system on my own.",
+    '- If no card shows up, tell me exactly what you want and you\'ll have to do that part directly.',
+    '',
+    'What would you like to do?',
+  ].join('\n');
+  assert.ok(capabilities.length > 400);
+  assert.deepEqual(classifyOutcome({ answer: capabilities }), { state: 'answered', reason: 'no_lookup' });
+  // The same limit as the OPENING of a long answer is still a dead end.
+  const refusal = `I can't do that from here. ${'It would need a connection this workspace does not have. '.repeat(10)}`;
+  assert.ok(refusal.length > 400);
+  assert.deepEqual(classifyOutcome({ answer: refusal }), { state: 'dead_end', reason: 'cannot_do' });
+  const elsewhere = `Ask whoever manages this workspace to turn that on. ${'Then come back and ask again. '.repeat(20)}`;
+  assert.equal(classifyOutcome({ answer: elsewhere }).reason, 'go_elsewhere');
+});
+
 test('an answer that simply needed no lookup is an answer', () => {
   for (const answer of [
     'Net sales means sales after discounts and returns.',
