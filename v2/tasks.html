@@ -1070,12 +1070,15 @@
       const notesCell  = notes
         ? `<span title="${escHtml(notes)}">${escHtml(notes)}</span>`
         : '<span class="tm-muted">—</span>';
-      const orderCell = viewUserId
-        ? `<td class="tm-order-col" style="white-space:nowrap;">
-            <button class="tm-btn-edit" data-move-up="${escHtml(t.id)}" ${idx===0?'disabled':''} title="Move up">↑</button>
-            <button class="tm-btn-edit" data-move-down="${escHtml(t.id)}" ${idx===rows.length-1?'disabled':''} title="Move down">↓</button>
-          </td>`
-        : '';
+      // Always rendered, hidden by .tm-order-col when the view is not My
+      // tasks (setViewMode toggles it, same as the header cell). It used to be
+      // omitted entirely, which left the row one cell short of its own <thead>
+      // -- harmless on a desktop, but the phone layer labels cells by column
+      // position, so every value would have read under the previous heading.
+      const orderCell = `<td class="tm-order-col" style="white-space:nowrap;${viewUserId ? '' : 'display:none;'}">
+            ${viewUserId ? `<button class="tm-btn-edit" data-move-up="${escHtml(t.id)}" ${idx===0?'disabled':''} title="Move up">↑</button>
+            <button class="tm-btn-edit" data-move-down="${escHtml(t.id)}" ${idx===rows.length-1?'disabled':''} title="Move down">↓</button>` : ''}
+          </td>`;
 
       const statusSel = `<select class="tm-status-sel" data-id="${escHtml(t.id)}" aria-label="Status">
         <option value="open"${t.status === 'open' ? ' selected' : ''}>Open</option>

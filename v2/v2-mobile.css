@@ -529,12 +529,19 @@
    760px, not 900px: a tablet in portrait keeps the desktop table.
    ========================================================================== */
 
+/* Both pieces are OFF by default and switched on inside the phone query, so
+   there is no numeric band between two queries where neither rule applies and
+   an unstyled bar or a gate card over a live workspace could render. */
+.silo-tabbar,
+.silo-desktop-only { display: none; }
+
 @media (max-width: 760px) {
 
   /* ---- 1 · bottom tab bar --------------------------------------------- */
 
   .silo-tabbar {
     display: flex;
+    position: relative;        /* so z-index applies at all */
     flex: 0 0 auto;
     background: var(--bcn-surface);
     border-top: 1px solid var(--bcn-border);
@@ -588,6 +595,20 @@
     width: 100%;
     display: block;
     border: 0;
+    /* A page's own floor beats `width:100%` on a block table and the row would
+       still scroll sideways with every value off screen -- po-report sets
+       min-width 850px on products and 1400px on lines. !important because
+       those come from a page stylesheet loaded before this file. */
+    min-width: 0 !important;
+    max-width: 100% !important;
+    table-layout: auto;
+  }
+
+  /* The scroller around it has nothing left to scroll. */
+  .bcn-matrix-scroll:has(> table[data-mobile="rows"]),
+  .bcn-matrix-wrap:has(> table[data-mobile="rows"]) {
+    overflow-x: hidden;
+    min-width: 0;
   }
 
   table[data-mobile="rows"] thead { display: none; }
@@ -614,7 +635,13 @@
     padding: 2px 0;
     text-align: left;
     min-height: 0;
-    white-space: normal;
+    /* !important: pages carry these as INLINE styles on the cell (tasks.html
+       clips its title at 240px with an ellipsis), and an inline style beats
+       any stylesheet. On a phone the row is the width, so nothing is clipped. */
+    white-space: normal !important;
+    max-width: none !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
   }
 
   /* The label comes from the table's own <thead>, written onto each cell by
@@ -665,6 +692,14 @@
   table[data-mobile="rows"] tr[hidden],
   table[data-mobile="rows"] td[hidden] { display: none !important; }
 
+  /* Anything a page pins to the bottom of the phone viewport has to clear the
+     bar, which now owns the last ~50px (inventory's filter popover sat on top
+     of it). One number, so a page needs no rule of its own. */
+  .inv-popover,
+  .toast-wrap {
+    bottom: calc(52px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
   /* ---- 3 · a page that needs a computer ------------------------------- */
 
   .silo-desktop-only {
@@ -694,9 +729,10 @@
   [data-silo-desktop-hidden] { display: none !important; }
 }
 
-/* Above the phone layer there is no tab bar and no gate, whatever a page
-   has added to the DOM. */
-@media (min-width: 760.02px) {
+/* Above the phone layer there is no tab bar and no gate, whatever a page has
+   added to the DOM. The base rule above already hides both; this keeps the
+   hiding explicit against a page that sets its own display on either. */
+@media not all and (max-width: 760px) {
   .silo-tabbar,
   .silo-desktop-only { display: none !important; }
 }

@@ -41,10 +41,10 @@ nothing on a desktop changes:
 `v2/po-builder.html`, `v2/po-costing.html`, `v2/planning-scenarios.html`,
 `v2/planning-scenarios-v2.html` (one `desktopOnly` call each),
 `v2/nav-config.js` (`phoneTab` on three rows, and `PHONE_TABS`), `v2/po-report.html` (the products and lines tables adopt the
-transform), `v2/tasks.html` (one table adopts it),
+transform), `v2/tasks.html` (one table adopts it; the Order cell is always rendered),
 `v2/tests/browser/mobile-phone-layer.test.js` (new).
 
-**What was measured.** 30 assertions at 390x780 and 1280x900: the bar's slots,
+**What was measured.** 32 assertions at 390x780 and 1280x900: the bar's slots,
 order, current page, 44px touch targets and position at the window's bottom;
 that Menu opens the one drawer; that no slot points anywhere the sidebar does
 not, and that a standard member without Ask SILO access gets no Ask slot; that
@@ -96,9 +96,58 @@ the same PR:
    actions point at `projections-v2.html`, the page the nav serves.
 
 Not changed: the new suite is discovered by `v2/tests/run.js --browser`, which
-enumerates the directory, so it runs in all five CI browser shards; its eleven
+enumerates the directory, so it runs in all five CI browser shards; its
 `PHONE_MUTATION` cases are run by hand, as every suite's but Affiliate
 Studio's are.
+
+Cycle 2 found seven more, two of them worse than what they replaced:
+
+1. **The adopted PO Report tables kept their own width floor.** `po-report.css`
+   sets `min-width: 850px` on products and `1400px` on lines, which a
+   block-level table still obeys — so with `td` as a flex row, the label sat at
+   x≈0 and the value at x≈1390, every number off screen behind a sideways
+   scroll. Worse than the table before the PR. The phone layer now forces
+   `min-width: 0 !important` (the floors come from a page stylesheet loaded
+   before this file) and hides the scroller's horizontal overflow.
+2. **Cycle 1's alignment guard left Tasks with nameless rows.** Refusing to
+   label an unaligned row was right, but the default view is the unaligned one,
+   so a phone row became an unlabelled stack. `tasks.html` now always renders
+   the Order cell, hidden off My tasks exactly as its header cell already is,
+   so both views agree with their own `<thead>` and the identity line is the
+   task title in both.
+3. **The title was still clipped.** `tasks.html` carries
+   `max-width:240px;overflow:hidden;text-overflow:ellipsis` INLINE on the title
+   cell, and an inline style beats any stylesheet — so the row's own heading was
+   cut at 240px on a 390px screen. The phone layer overrides white-space,
+   max-width, overflow and text-overflow with `!important`.
+4. **Labelling now happens only on a phone.** It was running on every repaint
+   at every width, and `po-report`'s search re-renders both tbodies on every
+   keystroke over an unlimited line fetch — thousands of `setAttribute` plus a
+   forced style recalc per row, on desktop, where no label is ever drawn. Gated
+   on `matchMedia('(max-width: 760px)')`, with the identity column resolved once
+   per table instead of once per row, and a `change` listener so crossing the
+   breakpoint labels what is already on screen.
+5. **No numeric band between the queries.** Both pieces are now `display: none`
+   by default and switched on inside the phone query, with
+   `@media not all and (max-width: 760px)` keeping the suppression explicit —
+   so there is no width at which an unstyled bar, or the gate card over a live
+   workspace, can render.
+6. **The bar owns the bottom of the viewport.** It is `position: relative` (its
+   `z-index` did nothing on a static box), and anything a page pins to the
+   bottom on a phone is lifted above it — `inventory.html`'s filter popover sat
+   on top of it.
+7. **A tab href with a query or hash no longer drops its own tab:** both sides
+   of the match are normalized through `pathOf()`, and a tab key with no icon
+   draws nothing rather than the string `undefined`.
+
+Final: **32 assertions, 13 mutations** (`notabbar`, `tabbarungated`,
+`nolabels`, `norowhead`, `nowatch`, `gateremoves`, `labelunaligned`,
+`gatehidesstatus`, `gatekeepsactions`, `tablestaystable`, `tablekeepsfloor`,
+`cellkeepsclip`, `ordercellomitted`), each failing at least one assertion. The
+desktop suppression is double-guarded, so no single-pattern mutation can expose
+it; both widths are asserted instead. Green beside it: `tasks` (3), `po-` (6),
+`nav` (4), `inventory` (2), `planning-scenarios-ux`, `projections`, `--unit`
+(51).
 
 **Applies on merge?** No migration, no edge function, no database change.
 Static files only; the Render static site redeploys from `main`.

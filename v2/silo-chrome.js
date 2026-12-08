@@ -879,9 +879,11 @@
     const have = new Set(
       Array.from(sidebarEl.querySelectorAll('a[href]')).map((a) => pathOf(a.getAttribute('href')))
     );
-    const slots = phoneTabs().filter((t) => have.has(t.href)).map((t) => {
-      const on = currentPath === t.href;
-      return `<a href="${t.href}"${on ? ' aria-current="page"' : ''}>${TAB_ICONS[t.key]}<span>${escHtml(t.label)}</span></a>`;
+    const slots = phoneTabs().filter((t) => have.has(pathOf(t.href))).map((t) => {
+      const on = currentPath === pathOf(t.href);
+      // A key with no icon draws nothing rather than the word "undefined".
+      const icon = TAB_ICONS[t.key] || '';
+      return `<a href="${escHtml(t.href)}"${on ? ' aria-current="page"' : ''}>${icon}<span>${escHtml(t.label)}</span></a>`;
     });
     // The menu slot is the drawer, which every page has, so it is always last
     // and always present. With no other slot the bar would duplicate the
@@ -923,15 +925,25 @@
     try { return getComputedStyle(cell).display === 'none'; } catch { return false; }
   }
 
-  function labelRow(tr, labels) {
+  // The first cell the page is actually SHOWING, by index in tr.cells.
+  function firstShownCell(tr) {
+    for (let i = 0; i < tr.cells.length; i++) {
+      const cell = tr.cells[i];
+      if (Math.max(1, cell.colSpan || 1) !== 1) continue;
+      if (!cellHidden(cell)) return i;
+    }
+    return 0;
+  }
+
+  function labelRow(tr, labels, headIndex) {
     let col = 0;
-    let head = null;
-    for (const cell of tr.cells) {
+    const head = headIndex >= 0 ? headIndex : firstShownCell(tr);
+    for (let i = 0; i < tr.cells.length; i++) {
+      const cell = tr.cells[i];
       const span = Math.max(1, cell.colSpan || 1);
       const label = span === 1 ? (labels[col] || '') : '';   // '' when unaligned
-      if (!head && span === 1 && !cellHidden(cell)) {
+      if (i === head && span === 1) {
         // The row's identity: no label, drawn as the row's own heading.
-        head = cell;
         cell.setAttribute('data-mobile-row-head', '');
         cell.removeAttribute('data-label');
       } else {
@@ -949,14 +961,29 @@
     return n;
   }
 
+  // Only a phone renders a label, and a page can repaint a thousand rows on
+  // every keystroke (po-report's search re-renders both tbodies), so the work
+  // is not done at all above the breakpoint. 760px is the phone layer's own
+  // width, in one place.
+  const PHONE_MQ = '(max-width: 760px)';
+  function onPhone() {
+    try { return window.matchMedia(PHONE_MQ).matches; } catch { return true; }
+  }
+
   function labelPhoneRows(root) {
+    if (!onPhone()) return;
     const scope = root && root.querySelectorAll ? root : document;
     const tables = scope.querySelectorAll('table[data-mobile="rows"]');
     for (const table of tables) {
       const labels = headerLabels(table);
       if (!labels.length) continue;
       for (const body of table.tBodies) {
+        // Which column holds the row's identity is a property of the TABLE
+        // (which columns the page is showing), so it is resolved once rather
+        // than with a getComputedStyle per row.
+        let headIndex = -1;
         for (const tr of body.rows) {
+          if (headIndex < 0) headIndex = firstShownCell(tr);
           // A row with a different number of columns than the head cannot be
           // labelled by position, and a label that is off by one puts every
           // value under the wrong heading -- which is worse than no label at
@@ -964,7 +991,7 @@
           // default view omits the Order cell the head still declares.
           // The identity cell is still marked, so the row keeps its heading.
           const aligned = columnCount(tr) === labels.length;
-          labelRow(tr, aligned ? labels : []);
+          labelRow(tr, aligned ? labels : [], headIndex);
         }
       }
     }
@@ -990,6 +1017,11 @@
       requestAnimationFrame(() => { queued = false; labelPhoneRows(document); });
     });
     phoneRowObserver.observe(document.documentElement, { childList: true, subtree: true });
+    // Rotating a tablet, or dragging a window narrow, crosses the breakpoint
+    // with the rows already drawn and unlabelled.
+    try {
+      window.matchMedia(PHONE_MQ).addEventListener('change', () => labelPhoneRows(document));
+    } catch { /* older engines: the next repaint labels them */ }
   }
 
   /* A page that cannot be used on a phone. Every block of the page's own

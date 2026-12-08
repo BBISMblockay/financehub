@@ -26,7 +26,18 @@
  *                                 hiding it by attribute
  *   PHONE_MUTATION=tablestaystable  the list-row transform is off, so the
  *                                 table scrolls sideways again
- *   PHONE_MUTATION=tabbarondesktop  the bar is not hidden above 760px
+ *   PHONE_MUTATION=tablekeepsfloor  the page's own min-width stands, so every
+ *                                 value sits off screen behind a scroll
+ *   PHONE_MUTATION=cellkeepsclip  the page's inline max-width/ellipsis wins
+ *   PHONE_MUTATION=ordercellomitted  tasks.html omits a cell its own thead
+ *                                 declares, so labels shift by one
+ *   PHONE_MUTATION=labelunaligned  an unaligned row is labelled anyway
+ *   PHONE_MUTATION=gatehidesstatus  the gate hides the page's status line
+ *   PHONE_MUTATION=gatekeepsactions  the gate leaves header write buttons live
+ *
+ * The desktop suppression is deliberately double-guarded -- a base
+ * `display:none` plus the rule above the phone query -- so no single-pattern
+ * mutation can expose it; both widths are asserted instead.
  */
 'use strict';
 
@@ -41,14 +52,14 @@ const MUTATIONS = {
     "else appEl.appendChild(el(html));",
     "else { /* mutation: no tab bar */ }"],
   tabbarungated: ['/silo-chrome.js',
-    "const slots = phoneTabs().filter((t) => have.has(t.href)).map((t) => {",
+    "const slots = phoneTabs().filter((t) => have.has(pathOf(t.href))).map((t) => {",
     "const slots = phoneTabs().map((t) => {"],
   nolabels: ['/silo-chrome.js',
-    "      if (label) cell.setAttribute('data-label', label);\n        else cell.removeAttribute('data-label');",
-    "      cell.removeAttribute('data-label');"],
+    "        if (label) cell.setAttribute('data-label', label);\n        else cell.removeAttribute('data-label');",
+    "        cell.removeAttribute('data-label');"],
   norowhead: ['/silo-chrome.js',
-    "if (!head && span === 1 && !cellHidden(cell)) {",
-    "if (false) {"],
+    "      if (i === head && span === 1) {",
+    "      if (false) {"],
   nowatch: ['/silo-chrome.js',
     "    watchPhoneRows();",
     "    /* mutation: no observer */"],
@@ -56,8 +67,17 @@ const MUTATIONS = {
     "child.setAttribute('data-silo-desktop-hidden', '');",
     "child.remove();"],
   labelunaligned: ['/silo-chrome.js',
-    "          const aligned = columnCount(tr) === labels.length;\n          labelRow(tr, aligned ? labels : []);",
-    "          labelRow(tr, labels);"],
+    "          const aligned = columnCount(tr) === labels.length;\n          labelRow(tr, aligned ? labels : [], headIndex);",
+    "          labelRow(tr, labels, headIndex);"],
+  tablekeepsfloor: ['/v2-mobile.css',
+    "    min-width: 0 !important;\n    max-width: 100% !important;",
+    "    /* mutation: the page's own width floor stands */"],
+  cellkeepsclip: ['/v2-mobile.css',
+    "    white-space: normal !important;\n    max-width: none !important;",
+    "    white-space: normal;\n    max-width: none;"],
+  ordercellomitted: ['/tasks.html',
+    "const orderCell = `<td class=\"tm-order-col\" style=\"white-space:nowrap;${viewUserId ? '' : 'display:none;'}\">",
+    "const orderCell = viewUserId === null ? '' : `<td class=\"tm-order-col\" style=\"white-space:nowrap;\">"],
   gatehidesstatus: ['/silo-chrome.js',
     "      if (child.classList.contains('bcn-status')) continue;",
     "      /* mutation: the status line is swept too */"],
@@ -67,9 +87,6 @@ const MUTATIONS = {
   tablestaystable: ['/v2-mobile.css',
     'table[data-mobile="rows"] {\n    width: 100%;\n    display: block;',
     'table[data-mobile="rows"] {\n    width: 100%;\n    display: table;'],
-  tabbarondesktop: ['/v2-mobile.css',
-    '@media (min-width: 760.02px) {\n  .silo-tabbar,\n  .silo-desktop-only { display: none !important; }',
-    '@media (min-width: 760.02px) {\n  .silo-nothing { display: none !important; }'],
 };
 const MUT = process.env.PHONE_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
@@ -220,42 +237,70 @@ const readTable = (page) => page.evaluate(() => {
     R.ok('the table no longer scrolls sideways', t.overflow <= 0 && t.scrollerOverflow <= 0,
       JSON.stringify({ table: t.overflow, scroller: t.scrollerOverflow }));
 
-    // The default "All tasks" view omits the Order cell its own <thead> still
-    // declares, so the row has 10 cells against 11 headers. Labelling it by
-    // position would put every value under the previous column's heading --
-    // which reads as real data. No label at all is the only honest answer.
-    let shown = t.cells.filter((c) => c.display !== 'none');
-    R.ok('a row whose cell count does not match the head carries NO labels',
-      t.cells.every((c) => !c.label), JSON.stringify(t.cells.map((c) => c.label)));
-    R.ok('it still gets its identity line, so the row has a heading',
+    // Every row carries one cell per declared column in BOTH views now
+    // (tasks.html used to omit the Order cell off My tasks, which left the row
+    // one short of its own <thead> and shifted every label by one).
+    const shown = t.cells.filter((c) => c.display !== 'none');
+    R.ok('the row has one cell per declared column, so labels can be trusted',
+      t.cells.length === 11, String(t.cells.length));
+    R.ok('the identity line is the task title, not the hidden Order cell',
       shown[0] && shown[0].head && shown[0].text.includes('Stage the retail window'),
       JSON.stringify(shown[0]));
-
-    // "My tasks" renders the Order cell, so the row and the head agree and the
-    // labels are safe to write.
-    await page.click('#viewMyTab');
-    await page.waitForTimeout(250);
-    t = await readTable(page);
-    shown = t.cells.filter((c) => c.display !== 'none');
-    // The last column's header is empty (it holds the Edit button), so that
-    // cell carries no label -- a nameless column names nothing.
-    R.ok('once the row and the head agree, every NAMED column labels its cell',
-      shown.length > 3 && shown.slice(1, -1).every((c) => !!c.label) && !shown[shown.length - 1].label,
-      JSON.stringify(shown.map((c) => [c.text.slice(0, 12), c.label])));
-    R.ok('and each label is that cell\'s OWN column, not the one before it',
+    R.ok('each label is that cell\'s OWN column, not the one before it',
       (() => {
-        const byText = (needle) => shown.find((c) => c.text.includes(needle));
-        const priority = shown.find((c) => c.label === 'Priority');
-        const status = shown.find((c) => c.label === 'Status');
-        return !!priority && /normal/i.test(priority.text) && !!status && /Open/.test(status.text)
-          && !!byText('Alex Rivera') && byText('Alex Rivera').label === 'Assignee';
+        const by = (needle) => shown.find((c) => c.text.includes(needle));
+        return by('Alex Rivera')?.label === 'Assignee' && by('normal')?.label === 'Priority'
+          && by('Ops')?.label === 'Type' && by('Evergreen')?.label === 'Attached to';
       })(),
       JSON.stringify(shown.map((c) => [c.label, c.text.slice(0, 16)])));
-    R.ok('the hidden Order column is never the identity cell',
-      !t.cells.find((c) => c.head && c.display === 'none'), JSON.stringify(t.cells[0]));
+    // The last column's header is empty (it holds the Edit button), so that
+    // cell carries no label -- a nameless column names nothing.
+    R.ok('every NAMED column labels its cell, and the nameless one does not',
+      shown.slice(1, -1).every((c) => !!c.label) && !shown[shown.length - 1].label,
+      JSON.stringify(shown.map((c) => [c.text.slice(0, 12), c.label])));
     R.ok('the column name is what the cell actually renders before its value',
       shown.filter((c) => c.label).every((c) => c.beforeLabel && c.beforeLabel.includes(c.label)),
       JSON.stringify(shown.map((c) => [c.label, c.beforeLabel])));
+
+    // The guard itself: a row that does NOT match its head is left unlabelled
+    // rather than labelled one column out, which would read as real data.
+    const unaligned = await page.evaluate(async () => {
+      const body = document.querySelector('#tasksTable tbody');
+      const tr = body.rows[0];
+      tr.deleteCell(0);
+      for (const c of tr.cells) c.removeAttribute('data-label');
+      body.appendChild(document.createComment('poke'));
+      await new Promise((r) => setTimeout(r, 250));
+      return Array.from(tr.cells).filter((c) => c.hasAttribute('data-label')).length;
+    });
+    R.ok('a row whose cell count does not match the head is left unlabelled',
+      unaligned === 0, String(unaligned));
+
+    // The one v2 page whose tables carry their own width floor: po-report sets
+    // min-width 850px (products) and 1400px (lines), which a block table still
+    // obeys -- every value would sit off screen behind a sideways scroll.
+    await page.close();
+    page = await suite.open('/v2/tasks.html', TASK_TABLES(), { cachedCompany: COMPANY, ready: tasksReady });
+    await page.waitForTimeout(300);
+    const floor = await page.evaluate(() => {
+      const table = document.querySelector('#tasksTable');
+      table.classList.add('po-rpt-table', 'po-rpt-table--lines');
+      table.style.setProperty('min-width', '1400px');       // the page's own floor
+      const t = getComputedStyle(table);
+      return { minWidth: t.minWidth, width: table.getBoundingClientRect().width, win: window.innerWidth };
+    });
+    R.ok("the phone layer overrides a page's own table width floor",
+      floor.minWidth === '0px' && floor.width <= floor.win + 1, JSON.stringify(floor));
+
+    // tasks.html clips its title cell inline at 240px with an ellipsis, and an
+    // inline style beats a stylesheet: on a phone the row IS the width.
+    const clip = await page.evaluate(() => {
+      const cell = document.querySelector('#tasksTable tbody tr td[data-mobile-row-head]');
+      const cs = getComputedStyle(cell);
+      return { whiteSpace: cs.whiteSpace, maxWidth: cs.maxWidth, overflow: cs.overflow };
+    });
+    R.ok('the identity line is not clipped by the page\'s inline max-width',
+      clip.whiteSpace === 'normal' && clip.maxWidth === 'none', JSON.stringify(clip));
 
     // A page repaints its rows from its own query; the labels must follow the
     // DOM, not the load.
