@@ -66,7 +66,8 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'toolcardanyone', 'toolcardtwice', 'recordotherstep', 'oldsettleback', 'oldsettletwoarg',
   'batchhalfapproved', 'batchclaimsall', 'openonbatch', 'undoanyvalue', 'undoovershoot',
   'targetsstuck', 'undorace', 'legacyundo', 'legacypropose', 'undoclaimsput',
-  'keeptargetgrants'];
+  'keeptargetgrants',
+  'expireanycompany', 'expirelive', 'expireinflight', 'expireanon'];
 // RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
 // compared the record with the value its CALLER passed. 20261207180000 settles
 // per record from the card's own rows and the settle function takes no value at
@@ -750,13 +751,36 @@ if (MUT === 'keeptargetgrants') {
 await db.exec(grantSql);
 await db.exec(grantSql);
 
+// 20261208020000: expiry gets a writer. Before it, nothing ever moved a card
+// off `proposed`, and both one-open-card indexes count a card as open by
+// STATUS alone -- so a card that died hours ago held the slot forever and the
+// same ask could never be raised again by ANYONE in that workspace. Measured
+// on production 2026-12-08: every open card in the system (2 of 2) was already
+// past its deadline.
+let expireSql = await readFile(new URL('../../supabase/migrations/20261208020000_silo_action_expire_overdue.sql', import.meta.url), 'utf8');
+const expireMutate = (from, to) => {
+  assert.ok(expireSql.includes(from), `mutation ${MUT}: pattern not found in 20261208020000`);
+  expireSql = expireSql.split(from).join(to);
+};
+switch (MUT) {
+  // The sweep is SECURITY DEFINER, so its WHERE clause is the whole boundary.
+  // Each of these removes one line of it.
+  case 'expireanycompany': expireMutate('     where company_entity_id = public.active_company_id()', '     where true'); break;
+  case 'expirelive': expireMutate('       and expires_at < now()', '       and true'); break;
+  case 'expireinflight': expireMutate("       and status = 'proposed'", "       and status <> 'expired'"); break;
+  case 'expireanon': expireMutate('revoke all on function public.silo_action_expire_overdue() from anon;',
+    'grant execute on function public.silo_action_expire_overdue() to anon;'); break;
+}
+await db.exec(expireSql);
+await db.exec(expireSql);
+
 // One connection per company, saved through the RPC the page uses.
 await as(UA, A);
 const saved = await one(`select public.silo_mcp_connection_save(null, 'Mailbox', 'https://mcp.example.com/mail',
   array['search_threads','send_message'], array['send_message'], 'secret-token', true) as id`);
 await as(UB, B);
-await db.query(`select public.silo_mcp_connection_save(null, 'Theirs', 'https://mcp.example.com/other',
-  array['x'], array[]::text[], 'other-token', true)`);
+const theirs = await one(`select public.silo_mcp_connection_save(null, 'Theirs', 'https://mcp.example.com/other',
+  array['x'], array[]::text[], 'other-token', true) as id`);
 
 await test('A: a signed-in member reads the connections view', async () => {
   await as(UA, A);
@@ -2534,6 +2558,81 @@ await test('S: the CI loop runs exactly the mutations this suite knows', async (
   assert.deepEqual(missing, [], `these mutations run in no workflow: ${missing.join(', ')}`);
   assert.deepEqual(stale, [],
     `the loop names mutations this suite does not know, so each one only ever throws: ${stale.join(', ')}`);
+});
+
+
+await test('T: a past-deadline card stops occupying the one-open-card slot', async () => {
+  // Three cards in A and one in B, inserted as the service role so the test is
+  // about the sweep and not about who may propose.
+  await asService();
+  await db.query(`insert into public.silo_action_requests
+      (id, company_entity_id, capability, title, detail, connection_id, status,
+       requested_by, expires_at, approved_by, approved_at)
+    values
+      ('eeeeeeee-0000-4000-8000-00000000d001', $1, 'call_connected_tool', 'Dead one',
+       '{"tool":"dead_tool"}'::jsonb, $3, 'proposed', $5, now() - interval '2 hours', null, null),
+      ('eeeeeeee-0000-4000-8000-00000000d002', $1, 'call_connected_tool', 'Live one',
+       '{"tool":"live_tool"}'::jsonb, $3, 'proposed', $5, now() + interval '20 minutes', null, null),
+      ('eeeeeeee-0000-4000-8000-00000000d003', $1, 'call_connected_tool', 'In flight',
+       '{"tool":"flight_tool"}'::jsonb, $3, 'running', $5, now() - interval '2 hours', $5, now()),
+      ('eeeeeeee-0000-4000-8000-00000000d004', $2, 'call_connected_tool', 'Theirs, dead',
+       '{"tool":"dead_tool"}'::jsonb, $4, 'proposed', $6, now() - interval '2 hours', null, null)`,
+    [A, B, saved.id, theirs.id, UA, UB]);
+
+  await as(UA, A);
+  const closed = await one('select public.silo_action_expire_overdue() as n');
+  assert.equal(Number(closed.n), 1, 'exactly the one past-deadline proposed card in this workspace closes');
+
+  await asService();
+  const after = await rows(`select id, status from public.silo_action_requests
+     where id::text like 'eeeeeeee-0000-4000-8000-00000000d00%' order by id`);
+  assert.deepEqual(after.map(r => r.status), ['expired', 'proposed', 'running', 'proposed'],
+    'the dead card expires; the live one, the in-flight one and the other workspace’s are untouched');
+
+  // The point of all this: the slot is free, so the same ask can be raised again.
+  await as(UA, A);
+  const again = await fails(`insert into public.silo_action_requests
+      (company_entity_id, capability, title, detail, connection_id, requested_by)
+    values ($1, 'call_connected_tool', 'Dead one, again', '{"tool":"dead_tool"}'::jsonb, $2, $3)`,
+    [A, saved.id, UA]);
+  assert.equal(again, null, 'with the dead card closed, the identical ask is proposable again');
+});
+
+await test('U: the sweep is callable by a signed-in person and by nobody else', async () => {
+  await asSuper();
+  const who = await rows(`select r.rolname from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      cross join (values ('anon'), ('authenticated'), ('silo_revoked'), ('silo_integration')) v(rolname)
+      join pg_roles r on r.rolname = v.rolname
+     where n.nspname = 'public' and p.proname = 'silo_action_expire_overdue'
+       and has_function_privilege(r.rolname, p.oid, 'execute')
+     order by r.rolname`);
+  assert.deepEqual(who.map(r => r.rolname), ['authenticated'],
+    'only a signed-in person may run the sweep');
+  const def = await one(`select p.prosecdef, p.proconfig from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname = 'silo_action_expire_overdue'`);
+  assert.equal(def.prosecdef, true, 'definer: the blocking card may be a coworker’s');
+  assert.ok((def.proconfig || []).some(c => /^search_path=/.test(c)),
+    'a definer function pins its search_path');
+});
+
+await test('V: a workspace with no active company sweeps nothing', async () => {
+  // active_company_id() is null in a tab that never switched; a definer
+  // function whose filter went null-blind would walk the whole table.
+  await asService();
+  await db.query(`insert into public.silo_action_requests
+      (id, company_entity_id, capability, title, detail, connection_id, status, requested_by, expires_at)
+    values ('eeeeeeee-0000-4000-8000-00000000d005', $1, 'call_connected_tool', 'Dead, no tab',
+            '{"tool":"notab_tool"}'::jsonb, $2, 'proposed', $3, now() - interval '2 hours')`,
+    [A, saved.id, UA]);
+  await as(UA, '');
+  const closed = await one('select public.silo_action_expire_overdue() as n');
+  assert.equal(Number(closed.n), 0, 'no active company means no rows to close');
+  await asService();
+  const still = await one(`select status from public.silo_action_requests
+     where id = 'eeeeeeee-0000-4000-8000-00000000d005'`);
+  assert.equal(still.status, 'proposed', 'nothing was touched');
 });
 
 await db.close();

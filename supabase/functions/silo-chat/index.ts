@@ -2794,7 +2794,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           const { data: duplicates, error: duplicateError } = connectionId && toolName
             ? await callerClient
               .from('silo_action_requests')
-              .select('id, title')
+              .select('id, title, detail, expires_at')
               .eq('status', 'proposed')
               .eq('requested_by', userData.user.id)
               .eq('connection_id', connectionId)
@@ -2819,14 +2819,36 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             continue;
           }
           const alreadyWaiting = (Array.isArray(duplicates) && duplicates.length
-            ? duplicates[0] as { title?: string | null }
+            ? duplicates[0] as {
+              id?: string; title?: string | null; expires_at?: string | null;
+              detail?: { arguments?: unknown } | null;
+            }
             : null);
           if (alreadyWaiting) {
+            const waitingTitle = String(alreadyWaiting.title || 'that card');
+            // SHOW IT AGAIN. Blake, 2026-12-08, on being told a card was
+            // already waiting with no card on screen: "Idk why it feels so
+            // locked down. It's not being helpful it's more blockful." The
+            // model, with nothing to point at, invented somewhere to look.
+            // The SAME card is painted under this answer, carrying its own id,
+            // so pressing what comes back settles the one that was in the way.
+            proposedActions.push({
+              id: alreadyWaiting.id,
+              capability: 'call_connected_tool',
+              title: waitingTitle,
+              what: waitingTitle,
+              tool: toolName,
+              via: label,
+              kind: 'tool_call',
+              arguments: alreadyWaiting.detail?.arguments ?? args,
+              expires_at: alreadyWaiting.expires_at ?? null,
+              already_waiting: true,
+            });
             resultContent = JSON.stringify({
               proposed: false,
               already_waiting: true,
-              card: String(alreadyWaiting.title || 'that card'),
-              next_step: `NO NEW CARD WAS MADE, and none is needed: "${String(alreadyWaiting.title || 'that card')}" is already waiting for their approval, just above your last message, with nothing done yet. Do not call any tool. Tell them in one line that it is still waiting and that pressing its button -- or typing approve or cancel -- settles it.`,
+              card: waitingTitle,
+              next_step: `NO NEW CARD WAS MADE, and none was needed: "${waitingTitle}" was already waiting, and SILO has put that same card below this answer with nothing done yet. Do not call any tool. Tell them in one line that this is the card from before, not a new one, and that its button -- or typing approve or cancel -- settles it. Never tell them to look anywhere outside this chat.`,
             });
             // Pushed HERE and the loop continued, the way the duplicate-concept
             // guard does: a `continue` without this would leave the model's
@@ -2853,9 +2875,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             if (routed.ok && out?.ok && out?.action) {
               proposedActions.push(out.action);
               resultContent = JSON.stringify({
-                proposed: true,
+                proposed: !out.already_waiting,
+                already_waiting: out.already_waiting ? true : undefined,
                 action_id: out.action.id,
-                next_step: `Nothing has happened. ${toolName} on ${out.action.via} is waiting on the card above, with exactly the arguments shown, and SILO makes the call only when the person approves it. Tell them that in one line.`,
+                // The runner refuses a second card for an ask already waiting
+                // and hands back the one in the way (20261208020000). It is
+                // painted exactly like a new card, so the person gets a button
+                // instead of a sentence -- but it must not be described as new.
+                next_step: out.already_waiting
+                  ? `NO NEW CARD WAS MADE, and none was needed: "${out.action.title}" was already waiting, and SILO has put that same card below this answer with nothing done yet. Tell them in one line that this is the card from before, not a new one, and that its button -- or typing approve or cancel -- settles it. Never tell them to look anywhere outside this chat.`
+                  : `Nothing has happened. ${toolName} on ${out.action.via} is waiting on the card above, with exactly the arguments shown, and SILO makes the call only when the person approves it. Tell them that in one line.`,
               });
             } else if (routed.ok && out?.ok && Array.isArray(out?.needs_input) && out.needs_input.length) {
               // The server insists on something nobody has said. That is a

@@ -2160,6 +2160,21 @@
         ${retryHtml}
       </div>`;
     el('log').appendChild(wrap);
+    // ONE CARD PER ASK, AND IT IS THE NEWEST ONE. Since 20261208020000 the
+    // server hands the SAME card back when a question re-proposes something
+    // already waiting, so one id can appear in two messages. Every settle
+    // helper on this page resolves an id with `document.querySelector`, which
+    // finds the FIRST match -- so pressing the newest copy would paint the
+    // older one and leave the pressed card still offering its button, which
+    // is exactly the "nothing happened" confusion this change exists to end.
+    // The earlier copy is removed instead: the card MOVES down the thread.
+    wrap.querySelectorAll('[data-action-card]').forEach((card) => {
+      const id = card.getAttribute('data-action-card');
+      if (!id) return;
+      el('log').querySelectorAll(`[data-action-card="${CSS.escape(id)}"]`).forEach((node) => {
+        if (node !== card) node.remove();
+      });
+    });
     scrollToBottom();
   }
 

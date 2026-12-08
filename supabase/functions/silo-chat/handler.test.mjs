@@ -3608,13 +3608,23 @@ await test('a waiting card is never proposed a second time', async () => {
     connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: WAITING_CARD,
   });
   eq(calls.route.length, 0, 'the runner was asked for a second card for the same tool');
-  eq((json.proposed_actions || []).length, 0, 'a duplicate card was painted into the chat');
+  // THE CARD THAT IS IN THE WAY IS SHOWN AGAIN, not described. Told "a card is
+  // already waiting" with no card on screen, the model invented somewhere to
+  // look and the person had no way to settle anything (Blake, 2026-12-08:
+  // "it's more blockful"). It is the SAME card: same id, so pressing what
+  // comes back settles the one that was blocking.
+  eq((json.proposed_actions || []).length, 1, 'the waiting card was described instead of shown');
+  eq(json.proposed_actions[0].id, WAITING_CARD[0].id, 'a different card was painted');
+  eq(json.proposed_actions[0].already_waiting, true, 'it is painted as though it were new');
   const refusal = calls.results.find((r) => r.tool_use_id === 'tu_propose');
   assert(refusal, 'the tool_use came back with NO tool_result, which the provider refuses outright');
   const out = JSON.parse(refusal.content);
   eq(out.proposed, false, 'the model was told a card was made');
   eq(out.already_waiting, true, 'the model was not told WHY, so it will try again');
   eq(out.card, 'Send the broken-export note', 'the refusal does not name the card that is waiting');
+  assert(/below this answer/i.test(out.next_step), 'the model is not told the card is now on screen');
+  assert(/never tell them to look anywhere outside/i.test(out.next_step),
+    'nothing stops the model inventing somewhere else to look');
 });
 
 await test('the model is told about the waiting card before it tries', async () => {

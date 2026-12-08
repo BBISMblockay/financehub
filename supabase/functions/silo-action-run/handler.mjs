@@ -528,6 +528,28 @@ async function resolvePo({ caller, ref }) {
 }
 
 async function draftAction(options) {
+  // A DEAD CARD MUST NOT BLOCK A LIVE ASK (20261208020000). Both one-open-card
+  // indexes count a card as open by STATUS alone, and nothing ever moved an
+  // expired card off `proposed` -- so a card that died hours ago held the slot
+  // for the identical ask, for everyone in the workspace, forever. Found live
+  // 2026-12-08: both open cards in production were already past their
+  // deadline, one of them blocking a Gmail forward Blake kept being told was
+  // "already waiting".
+  //
+  // Swept HERE, once, before any of the four drafts, because every one of them
+  // inserts into the same table against the same indexes. The sweep is the
+  // database's (`silo_action_expire_overdue`, definer, scoped to this company
+  // and to past-deadline `proposed` rows only) because the card in the way may
+  // be a coworker's, which the caller's own RLS will not let them update.
+  //
+  // It is best-effort on purpose: if it fails, the draft below still runs and
+  // either succeeds or refuses exactly as it did before, so a sweep that could
+  // not run never takes away an action that would have worked.
+  try {
+    await options.caller.rpc('silo_action_expire_overdue', {});
+  } catch (_err) {
+    // Deliberately ignored -- see above.
+  }
   // A capability whose behaviour is entirely DECLARED has no entry in the code
   // registry: the row says which table, which column and which values, so the
   // draft is built from the row and nothing here knows what a purchase order
@@ -949,9 +971,53 @@ async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
     .maybeSingle();
   if (proposeError || !proposed) {
     const already = /one_open_per_tool|duplicate key/i.test(proposeError?.message || '');
-    throw new Refusal(already
-      ? `That is already waiting on a card in ${chosen.label}.`
-      : `That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+    if (!already) {
+      throw new Refusal(
+        `That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+    }
+    // HAND BACK THE CARD THAT IS IN THE WAY, rather than a sentence about it.
+    // Blake, 2026-12-08: told "a card is already waiting", with no card on
+    // screen and no way to settle one, the model filled the gap by inventing
+    // somewhere to look ("check your Gmail connection directly for a pending
+    // card"). A refusal a person cannot act on is worse than no answer.
+    //
+    // The index that refused the insert keys on this connection, this tool and
+    // a digest of these exact arguments, so the row it collided with is the
+    // same ask -- found here by connection and tool, newest first and totally
+    // ordered. If it cannot be read back (RLS: a coworker raised it), the old
+    // refusal still stands, which is what it said before this existed.
+    const { data: blocking } = await caller
+      .from('silo_action_requests')
+      .select('id,title,detail,expires_at,created_at')
+      .in('status', ['proposed', 'approved', 'running', 'unknown'])
+      .eq('connection_id', chosen.id)
+      .eq('detail->>tool', toolName)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .limit(1);
+    const open = Array.isArray(blocking) && blocking.length ? blocking[0] : null;
+    if (!open) throw new Refusal(`That is already waiting on a card in ${chosen.label}.`, 409);
+    return reply({
+      ok: true,
+      // The caller paints this card again and says nothing new was made. It
+      // is the SAME card, carrying its own id, so approving what comes back
+      // settles the one that was in the way.
+      already_waiting: true,
+      action: {
+        id: open.id,
+        capability: declared.capability,
+        title: String(open.title || title).slice(0, 200),
+        what: toolLabel(publishedTool, toolName),
+        tool: toolName,
+        via: chosen.label,
+        kind: 'tool_call',
+        arguments: open.detail?.arguments ?? args,
+        expires_at: open.expires_at ?? null,
+        note,
+      },
+      saved: [],
+      not_saved: [],
+    });
   }
 
   return reply({

@@ -387,6 +387,70 @@ test('a label no connection answers to is refused rather than resolved to anothe
   assert.match((await res.json()).error, /No connected system/);
 });
 
+// ---- a dead card must not block a live ask, and a live one must be SHOWN --
+//
+// Found live 2026-12-08: a card carries a 30-minute deadline and approve
+// refuses an expired one, but nothing ever moved an expired card off
+// `proposed`. Both one-open-card indexes count a card as open by status alone
+// and are scoped to the COMPANY, so a card that died hours ago blocked the
+// identical ask for everyone, forever. Blake: "Idk why it feels so locked
+// down. It's not being helpful it's more blockful."
+
+const BLOCKING_CARD = {
+  id: '66666666-6666-4666-8666-666666666666',
+  company_entity_id: COMPANY,
+  capability: 'call_connected_tool',
+  title: 'Create item on Tracker',
+  detail: { kind: 'tool_call', tool: 'create_item', arguments: { name: 'Pack samples' } },
+  connection_id: CONNECTION,
+  status: 'proposed',
+  expires_at: '2026-12-08T03:00:00Z',
+};
+
+const DRAFT_ITEM = {
+  capability: 'call_connected_tool',
+  inputs: { connection: 'Tracker', tool: 'create_item', 'tool_default:name': 'Pack samples' },
+};
+
+test('stale cards are closed before anything is drafted', async () => {
+  const h = handler();
+  await h.handle(draft(DRAFT_ITEM));
+  const sweep = h.calls.filter(c => c.name === 'silo_action_expire_overdue');
+  assert.equal(sweep.length, 1, 'the sweep did not run, so a dead card still holds the slot');
+  assert.equal(sweep[0].client, 'caller', 'the sweep must go through the caller, not the service role');
+  // BEFORE the insert, not after: afterwards is too late, the insert has
+  // already collided with the card that should have been closed.
+  const sweepAt = h.calls.findIndex(c => c.name === 'silo_action_expire_overdue');
+  const insertAt = h.calls.findIndex(c => c.table === 'silo_action_requests');
+  assert.ok(sweepAt >= 0 && insertAt >= 0 && sweepAt < insertAt, 'the sweep ran after the insert');
+});
+
+test('a card that is genuinely waiting comes BACK, instead of a sentence about it', async () => {
+  // Told "that is already waiting on a card", with no card on screen and no
+  // way to settle one, the model invented somewhere to look. The same card is
+  // handed back -- its own id -- so approving what comes back settles the one
+  // in the way.
+  const h = handler({ clients: {
+    insertError: 'duplicate key value violates unique constraint "silo_action_requests_one_open_per_tool"',
+    actionRow: BLOCKING_CARD,
+  } });
+  const res = await h.handle(draft(DRAFT_ITEM));
+  assert.equal(res.status, 200);
+  const out = await res.json();
+  assert.equal(out.ok, true);
+  assert.equal(out.already_waiting, true, 'the caller cannot tell this from a new card');
+  assert.equal(out.action.id, BLOCKING_CARD.id, 'a different card came back');
+  assert.deepEqual(out.action.arguments, { name: 'Pack samples' });
+  assert.equal(out.action.via, 'Tracker');
+});
+
+test('a refusal that is NOT the duplicate still refuses', async () => {
+  const h = handler({ clients: { insertError: 'permission denied for table silo_action_requests' } });
+  const res = await h.handle(draft(DRAFT_ITEM));
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /could not be put in front of you/);
+});
+
 const TOOL_ACTION = {
   id: ACTION, company_entity_id: COMPANY, capability: 'call_connected_tool',
   title: 'create_item on Tracker',

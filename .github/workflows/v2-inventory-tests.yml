@@ -527,6 +527,18 @@ jobs:
             fi
           done
 
+      # The card handed back when the same ask is already waiting: one id can
+      # now reach the page from two messages, and every settle helper resolves
+      # an id with querySelector, which finds the FIRST node.
+      - name: Already-waiting card repaint guards (mutations)
+        run: |
+          set -u
+          for m in twocards; do
+            if ASK_SILO_REPAINT_MUTATION="$m" node v2/tests/browser/ask-silo-waiting-card-repaint.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
       # The header's own guards, which until now ran in no workflow at all:
       # removing a button must not take its feature with it.
       - name: Ask SILO header guards (mutations)
