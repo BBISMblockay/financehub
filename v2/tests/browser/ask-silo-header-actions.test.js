@@ -72,9 +72,13 @@ const r = createReporter('ask-silo-header-actions');
     // themes and the ghost button's own hover still does the work.
     stroke: el.querySelector('.ac-btn-ico svg')?.getAttribute('stroke') || null,
   })));
-  // Five since 2026-12-07: History joined them, between Tools and New chat.
-  r.test('five actions remain', () => r.eq(actions.length, 5));
-  r.test('in the order they were', () => r.eq(actions.map((a) => a.id).join(','), 'btnSaved,btnNotes,btnTools,btnHistory,btnNewChat'));
+  // Five since 2026-12-07, when History joined them between Tools and New
+  // chat; six since 2026-12-08, when Routines joined on the same terms (it is
+  // an <a>, because it leaves the page rather than opening an overlay here --
+  // the assertions below about icons, colour and layout hold for it too).
+  r.test('six actions remain', () => r.eq(actions.length, 6));
+  r.test('in the order they were', () => r.eq(actions.map((a) => a.id).join(','),
+    'btnSaved,btnNotes,btnTools,btnHistory,lnkRoutines,btnNewChat'));
   r.ok('every one has exactly one icon', actions.every((a) => a.icons === 1));
   r.ok('every one keeps its words', actions.every((a) => a.label.length > 2));
   r.ok('the icons inherit the button\'s colour', actions.every((a) => a.stroke === 'currentColor'));
