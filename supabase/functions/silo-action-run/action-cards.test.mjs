@@ -1058,6 +1058,51 @@ await test('a WRITE on a connection known to speak the newest dialect goes out t
   assert.deepEqual(fetchImpl.seen.map((r) => [r.method, r.modern]), [['tools/call', true]]);
 });
 
+await test('a WRITE on a remembered newest dialect is never sent twice on a bare 400', async () => {
+  // Review cycle 1 of #1614, P1. A status alone does not prove the tool did
+  // nothing: a mailbox can accept the message and a later step still answer
+  // 400. Falling back to the handshake would call the tool a second time.
+  for (const [status, body] of [[400, 'Bad Request'], [400, JSON.stringify({ error: { code: -32602, message: 'bad arguments' } })], [404, 'gone'], [500, 'oops']]) {
+    const seen = [];
+    const fetchImpl = async (_url, init) => {
+      const sent = JSON.parse(init.body);
+      seen.push(sent.method);
+      if (sent.method === 'tools/call' && seen.filter((m) => m === 'tools/call').length === 1) {
+        return { ok: false, status, headers: { get: () => 'application/json' }, text: async () => body };
+      }
+      const result = sent.method === 'initialize' ? { protocolVersion: '2025-06-18' } : { content: [{ type: 'text', text: 'Sent. id: 18f2abc' }] };
+      return { ok: true, status: 200, headers: { get: (n) => (n === 'content-type' ? 'application/json' : null) },
+        text: async () => JSON.stringify({ jsonrpc: '2.0', id: sent.id, result }) };
+    };
+    const known = [{ ...CONNECTION_VIEW, protocol_dialect: 'modern', protocol_dialect_at: '2026-12-01T00:00:00Z' }];
+    const h = handler({ clients: { actionRow: TOOL_ACTION, connectionViews: known }, fetchImpl });
+    const res = await h.handle(request({ action_id: ACTION }));
+    assert.notEqual(res.status, 200, `status ${status}`);
+    assert.deepEqual(seen, ['tools/call'], `a ${status} (${body.slice(0, 20)}) sent the approved write again`);
+  }
+});
+
+await test('...but a server that says it could not make sense of the request is asked the old way', async () => {
+  const seen = [];
+  const fetchImpl = async (_url, init) => {
+    const sent = JSON.parse(init.body);
+    const modern = init.headers['mcp-protocol-version'] >= '2026-07-28';
+    seen.push([sent.method, modern]);
+    if (modern) {
+      return { ok: false, status: 400, headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ jsonrpc: '2.0', id: sent.id, error: { code: -32600, message: 'Invalid Request: no session' } }) };
+    }
+    const result = sent.method === 'initialize' ? { protocolVersion: '2025-06-18' } : { content: [{ type: 'text', text: 'Created. id: 18f2abc' }] };
+    return { ok: true, status: 200, headers: { get: (n) => (n === 'content-type' ? 'application/json' : n === 'mcp-session-id' ? 's1' : null) },
+      text: async () => JSON.stringify({ jsonrpc: '2.0', id: sent.id, result }) };
+  };
+  const known = [{ ...CONNECTION_VIEW, protocol_dialect: 'modern', protocol_dialect_at: '2026-12-01T00:00:00Z' }];
+  const h = handler({ clients: { actionRow: TOOL_ACTION, connectionViews: known }, fetchImpl });
+  await h.handle(request({ action_id: ACTION }));
+  assert.deepEqual(seen.filter(([m]) => m === 'tools/call'), [['tools/call', true], ['tools/call', false]]);
+  assert.deepEqual(dialectWrites(h).map((c) => c.update.protocol_dialect), ['legacy']);
+});
+
 await test('a run that failed is reported with the card’s id and nothing else', async () => {
   const h = handler({ clients: { actionRow: TOOL_ACTION }, fetchImpl: fetchStub({ refuse: true }) });
   const res = await h.handle(request({ action_id: ACTION }));

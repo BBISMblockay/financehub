@@ -952,8 +952,33 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
     }
   }
 
-  clearTimeout(timer);
-  const text = await response.text();
+  // THE DEADLINE COVERS THE BODY TOO, here as in the stream above. Headers are
+  // not an answer: a server (or a proxy in front of one) that sends a status
+  // and then stalls its body used to leave this await pending with the timer
+  // already cleared, so nothing ever ended the call -- and a probe's short
+  // wait was no wait at all. Review cycle 1 of #1614. Raced against the
+  // signal rather than left to the body reader, because not every body
+  // honours an abort.
+  let text;
+  try {
+    text = await new Promise((resolve, reject) => {
+      const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      if (controller.signal.aborted) { onAbort(); return; }
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve().then(() => response.text()).then(resolve, reject)
+        .finally(() => controller.signal.removeEventListener('abort', onAbort));
+    });
+  } catch (error) {
+    const aborted = controller.signal.aborted
+      || (error && (error.name === 'AbortError' || error.name === 'TimeoutError'));
+    throw new McpError(
+      aborted
+        ? 'the server stopped partway through answering, so SILO does not know whether it acted'
+        : `could not read the server's answer: ${String(error?.message || error)}`,
+      { kind: aborted ? 'timeout' : 'error', phase });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!response.ok) {
     // A status often carries a JSON-RPC error beside it, and THAT is the part
     // worth keeping: a code and a `data` the server chose, rather than prose.
@@ -1165,11 +1190,18 @@ export function asksForCapabilities(failure) {
   return false;
 }
 
+/** JSON-RPC codes a server answers with when it could not make sense of the
+ *  REQUEST: parse error, invalid request, method not found, and the header
+ *  disagreement measured on a real stateless server. Each is the server
+ *  saying it never reached the tool. */
+const SHAPE_REFUSAL_CODES = new Set([-32700, -32600, -32601, -32020]);
+
 /**
  * A call that went out in the newest dialect FIRST came back refused. Is that
- * the server's answer, or only its answer to a shape it does not speak?
+ * the server's answer, or only its answer to a shape it does not speak? The
+ * handshake path RE-SENDS, so this decides whether a tool may be called twice.
  *
- * PROBING (a read, to a server nobody has a note on): nothing the newest
+ * A READ (`read`), to a server nobody has a note on: nothing the newest
  * dialect was told is final, because a server that keeps sessions answers a
  * request with no session in whatever way it likes -- 400, 404, even 401 --
  * and a 401 taken at face value here would mark a healthy sign-in as expired.
@@ -1178,19 +1210,28 @@ export function asksForCapabilities(failure) {
  * the one that counts. Only a rate limit stands: asking again would spend an
  * allowance that is already gone.
  *
- * REMEMBERED modern (read or write): the memory can be wrong -- a server
- * moved, or the address points somewhere else now. Only a server judging the
- * SHAPE before the tool ran (a 400, and not one asking for capabilities this
- * request already carried) goes back through the handshake. Anything else is
- * an answer: a credential refusal, a timeout, a tool that ran.
+ * A READ on a REMEMBERED modern note: any refusal goes back through the
+ * handshake (the memory can be wrong -- a server moved, the address points
+ * elsewhere now). A timeout stands; the full wait was already spent.
+ *
+ * A WRITE is only ever sent newest-first on a remembered note, and it is sent
+ * again ONLY on proof it did not run: a JSON-RPC error the server put in
+ * place of a result, carrying one of the codes that mean "I could not make
+ * sense of this request". A bare status proves nothing -- a tool can send an
+ * email and a later step can still answer 400 -- so an unstructured refusal
+ * is the answer, exactly as it was before any of this existed. Review cycle 1
+ * of #1614: without this an approved send could have gone out twice.
  */
-export function modernAnswerIsNotFinal({ error, known, probe }) {
+export function modernAnswerIsNotFinal({ error, known, read }) {
   if (!(error instanceof McpError)) return false;
   // "Too many requests" is about how often, never about the shape.
   if (error.status === 429) return false;
-  if (!known && probe === true) return true;
-  if (error.kind === 'timeout') return false;
-  return error.preflight === true && error.status === 400 && !asksForCapabilities(error);
+  if (read === true) {
+    if (!known) return true;
+    return error.kind !== 'timeout' && error.preflight === true && !asksForCapabilities(error);
+  }
+  const code = error.data && typeof error.data === 'object' ? error.data.code : null;
+  return error.preflight === true && SHAPE_REFUSAL_CODES.has(code);
 }
 
 /** How long a probe waits. A server that keeps sessions may simply never
@@ -1229,7 +1270,8 @@ export async function callTool({
   // a server nobody has a note on is asked in the newest dialect first -- but
   // only by a caller that says this call is a READ, because the fallback
   // below re-sends, and a server SILO has never spoken to may do anything
-  // with a shape it does not know. A write to an unknown server keeps the
+  // with a shape it does not know (see modernAnswerIsNotFinal for what a
+  // write may and may not be sent twice on). A write to an unknown server keeps the
   // handshake path, which has been proven on real vendors; by then a read or
   // the connection's own tool-list check has normally settled the question.
   probe = false,
@@ -1244,7 +1286,7 @@ export async function callTool({
       });
       return { ...out, dialect: 'modern' };
     } catch (error) {
-      if (!modernAnswerIsNotFinal({ error, known: dialect === 'modern', probe })) throw error;
+      if (!modernAnswerIsNotFinal({ error, known: dialect === 'modern', read: probe === true })) throw error;
       suffix = '-relearn';
     }
   }
