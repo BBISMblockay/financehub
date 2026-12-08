@@ -1,3 +1,4 @@
+import {inFlight} from './silo-attribution-pool.js';
 import {classify,journeyVisits} from './silo-attribution-model.js';
 import {trendChart,platformMark} from './silo-attribution-visuals.js';
 export {platformMark};
@@ -131,11 +132,8 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
   };
   const rows=[];
   try{onProgress?.(0,controls.length);}catch{/* a broken signal never fails a report */}
-  for(let i=0;i<controls.length;i+=4){
-    const batch=await Promise.all(controls.slice(i,i+4).map(c=>loadDay(c.day)));
-    for(const part of batch)rows.push(...part);
-    try{onProgress?.(Math.min(i+4,controls.length),controls.length);}catch{}
-  }
+  const parts=await inFlight(controls,4,c=>loadDay(c.day),onProgress);
+  for(const part of parts)rows.push(...part);
   return summarize(rows,controls,windowDays);
 }
 // `ai` is the optional AI summary card ({setData, clear}) from
@@ -261,13 +259,20 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
     root.querySelectorAll('#overview dialog[open],#journeys dialog[open]').forEach(d=>d.close());
     status('');busy(true);loading('Reading your orders day by day…');
     try{
+      // Ad spend does not depend on a single order, so it is asked for NOW, alongside the ledger,
+      // instead of after it. It used to wait for the last day of orders to land before its own
+      // request even left the page, which put two waits end to end for no reason. Inside the try:
+      // a read that refuses on the spot belongs to the same failure path as the ledger's.
+      // The catch is only to keep an early rejection from going unobserved while the ledger is
+      // still reading; Promise.allSettled below is what reads the outcome.
+      const spendPending=spend(args);spendPending.catch(()=>{});
       const result=await load({...args,onProgress:(done,total)=>{if(current===sequence)loading('Reading your orders day by day…',done,total);}});
       if(current!==sequence)return;report=result;page=0;
       loading('Matching journeys and ad spend…');
       draw();
       $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('journeys').textContent='';
       $('journeymap').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Mapping customer journeys…</p>';
-      const [j,s]=await Promise.allSettled([journeys(result.orders,args),spend(args).then(raw=>summarizeSpend(raw,{start:args.start,end:args.end,currency:result.currency}))]);
+      const [j,s]=await Promise.allSettled([journeys(result.orders,args),spendPending.then(raw=>summarizeSpend(raw,{start:args.start,end:args.end,currency:result.currency}))]);
       if(current!==sequence)return;
       const why=r=>r.status==='rejected'?(r.reason?.message||String(r.reason)):null;
       drawSpend(s.value,why(s));

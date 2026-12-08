@@ -33,7 +33,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.route('**/pages/config.js',r=>r.fulfill({contentType:'text/javascript',body:`window.__SILO_CONFIG__={SUPABASE_URL:'synthetic',SUPABASE_ANON_KEY:'synthetic',ensureActiveCompany:async()=>({id:'${company}',entity_key:'baseballism'})};`}));
   await page.route('**/lib/supabase-js.min.js',r=>r.fulfill({contentType:'text/javascript',body:`
    window.fixture=${JSON.stringify({rows,records,controls,company,store})};
-   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>(window.slowRpc?await new Promise(r=>setTimeout(r,window.slowRpc)):0,{data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
+   // Every read this page makes, in order, with its start and its end: what proves the boot
+   // reads overlap and that ad spend is asked for alongside the orders rather than after them.
+   window.callLog=[];const log=e=>window.callLog.push(e);
+   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>{const tag=/as days_collected/.test(args&&args.query||'')?'coverage':/jsonb_array_elements/.test(args&&args.query||'')?'ledger-day':/shopify_attribution_orders/.test(args&&args.query||'')?'journeys':name;log('start '+tag);await new Promise(r=>setTimeout(r,window.slowRpc||2));const out={data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
     // Both report reads go through the reporting engine: the ledger rows, and the journeys
     // projected to the fields the rollup classifies.
     :/as days_collected/.test(args&&args.query||'')?[{connection_id:fixture.store,first_day:'2026-08-01',last_day:'2026-09-30',days_collected:61,funded_days:61}]
@@ -61,8 +64,8 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
       return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
     })()]
-    :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()}),from(table){const filters={};let mode='select',payload;
-    const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(resolve){
+    :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()};log('end '+tag);return out;},from(table){log('start '+table);const filters={};let mode='select',payload;
+    const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(settle){const resolve=v=>{setTimeout(()=>{log('end '+table);settle(v);},2);};
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});
      let data=[];if(table==='profiles')data=typeof filters.id==='string'?{role:'admin',active_company_id:fixture.company}:[{id:'synthetic-user',name:'Synthetic reviewer'}];
      if(table==='entity_memberships')data=filters.user_id?{user_id:'synthetic-user'}:[{user_id:'synthetic-user'}];
@@ -87,6 +90,27 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
      resolve({data,count:Array.isArray(data)?data.length:null});}};return q;}})};` }));
   const url=`http://127.0.0.1:${server.address().port}/v2/silo-attribution.html?start=2026-09-30&end=2026-09-30`;
   await page.goto(url);await page.waitForSelector('.attr-map-card',{timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
+
+  // ---- How long the page waits before it can show anything (2026-12-07) -------------------
+  // Blake: "attribution still loading too slow to show ui". Two of the waits were self-inflicted
+  // and neither showed up in any assertion about what the page DRAWS, so they are pinned here as
+  // the order of the reads themselves.
+  const log=await page.evaluate(()=>window.callLog.slice());
+  const first=entry=>log.indexOf(entry);
+  // 1. The four boot reads are one round trip, not four. Each one is started before ANY of them
+  //    has answered; serially, the page had six round trips to get through before the report's
+  //    own chrome could be mounted at all.
+  const bootReads=['profiles','shopify_connections','coverage','company_settings'];
+  for(const read of bootReads)assert.ok(first('start '+read)>=0,'boot reads '+read);
+  const lastStart=Math.max(...bootReads.map(r=>first('start '+r)));
+  const firstEnd=Math.min(...bootReads.map(r=>first('end '+r)));
+  assert.ok(lastStart<firstEnd,
+    'every boot read starts before the first one answers (saw '+JSON.stringify(log.slice(0,12))+')');
+  // 2. Ad spend does not depend on a single order, so its first read goes out BEFORE the first
+  //    day of the ledger, not after the last one. It used to be two waits end to end.
+  assert.ok(first('start shopify_channel_map')>=0&&first('start ledger-day')>=0,'both reads happen');
+  assert.ok(first('start shopify_channel_map')<first('start ledger-day'),
+    'the spend read is in flight alongside the orders (saw '+JSON.stringify(log)+')');
 
   // ---- Overview: the four journey pictures, ahead of the other three tabs ------------------
   // Additive (2026-12-07). It opens first, and it took nothing off the tabs behind it.
@@ -338,7 +362,9 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // Spend failing never blanks the attribution; it says spend is unavailable.
   await page.evaluate(()=>{window.staleFixture=false;window.spendFail=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
   assert.equal(await page.locator('#spend').innerText(),'Unavailable');assert.match(await page.locator('#spendnote').innerText(),/spend read refused/);assert.match(await page.locator('.attr-journeys').textContent(),/88% of orders/);
-  await page.evaluate(()=>{window.spendFail=false;window.emptyFixture=true;});await page.locator('#load').click();await page.waitForSelector('.attr-journeys',{state:'attached'});assert.match(await page.locator('.attr-journeys').textContent(),/No identified channel journeys/);
+  await page.evaluate(()=>{window.spendFail=false;window.emptyFixture=true;});await page.locator('#load').click();
+  await page.waitForFunction(()=>/No identified channel journeys/.test(document.querySelector('.attr-journeys')?.textContent||''),null,{timeout:20000});
+  assert.match(await page.locator('.attr-journeys').textContent(),/No identified channel journeys/);
   // A marketplace channel's own ad spend, with no hand-set link anywhere: the
   // platform is matched to the channel by the channel's own name, shows under
   // that name, and says so. A channel nothing answers to (Faire) never appears.

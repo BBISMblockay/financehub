@@ -35,6 +35,7 @@ jobs:
       - run: node --test scripts/tests/silo-attribution-overview.test.mjs
       - run: node --test scripts/tests/silo-attribution-journey-map.test.mjs
       - run: node --test scripts/tests/silo-attribution-spend.test.mjs
+      - run: node --test scripts/tests/silo-attribution-pool.test.mjs
       - run: node --test scripts/tests/silo-attribution-access.test.mjs scripts/tests/nav-profile.test.mjs
       # Each mutation breaks one guarantee of the Overview tab's journey map and must fail the
       # suite that claims it. The map is read-only arithmetic over journeys the page already
@@ -78,6 +79,30 @@ jobs:
           run flowfolded v2/silo-attribution-journey-map-ui.js \
             's@const source=map.flow..map.matrix;@const source=map.matrix;@'
           run uncappedheight v2/silo-attribution-journey-map-ui.js 's/let height=Math.min(maxHeight,Math.max(240,padTop+padBottom+rows\*rowHeight));/let height=Math.max(240,padTop+padBottom+rows*rowHeight);/'
+          exit $fail
+
+      # The request window both big reads go through. A window that is merely NOT WRONG -- right
+      # answers, in order, under the cap -- can still be slow in exactly the way this page was,
+      # so these break the TIMING guarantee, not the arithmetic.
+      - name: Request window mutations
+        run: |
+          set -u
+          fail=0
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if node --test scripts/tests/silo-attribution-pool.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
+          # Back to lock-step waves: correct, in order, under the cap, and idle for as long as
+          # each wave's slowest request takes. That is the fault this file exists to fix.
+          run lockstep v2/silo-attribution-pool.js \
+            's@  await Promise.all(Array.from({length:Math.max(1,Math.min(limit,items.length))},runner));@  const L=Math.max(1,Math.min(limit,items.length));for(let i=0;i<items.length;i+=L){const part=await Promise.all(items.slice(i,i+L).map((it,k)=>work(it,i+k)));part.forEach((v,k)=>{out[i+k]=v;done++;try{onDone?.(done,items.length);}catch{}});}@'
+          # An unbounded window is a wide burst of concurrent report RPCs, which is what made the
+          # WoW report cancel its own queries.
+          run unbounded v2/silo-attribution-pool.js \
+            's@{length:Math.max(1,Math.min(limit,items.length))}@{length:items.length}@'
+          # Results in FINISHING order silently reorder the period: the ledger and the journey
+          # read both concatenate these into one report.
+          run finishorder v2/silo-attribution-pool.js 's@out\[i\]=await work(items\[i\],i);@out[done]=await work(items[i],i);@'
+          # Progress counted on STARTS tells the person 31 of 31 days are read while four are
+          # still in flight.
+          run startprogress v2/silo-attribution-pool.js 's@onDone?.(done,items.length);@onDone?.(next,items.length);@'
           exit $fail
 
   # The two browser suites over the page itself. They existed and NO workflow ran
@@ -159,5 +184,18 @@ jobs:
             v2/tests/browser/silo-attribution-overview.test.js
           run shrunkflow v2/silo-attribution.css \
             's|^.attr-flowmap{display:block;overflow:visible|.attr-flowmap{display:block;max-width:100%;overflow:visible|' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # Blake, 2026-12-07: "attribution still loading too slow to show ui". Both of these are
+          # invisible to every assertion about what the page DRAWS -- the page is correct either
+          # way, just slower -- so they are pinned by the order of the reads instead.
+          # One of the four boot reads taken on its own is another round trip before the report's
+          # chrome can be mounted at all.
+          run serialboot v2/silo-attribution-page.js \
+            "s@    db.from('company_settings').select('attribution_store_ids').eq('company_entity_id',company.id).maybeSingle(),@    Promise.resolve({data:null,error:null}),@; s@const \[profile,storeRead,collectedRead,chosenRead\]=await Promise.all(\[@const chosenRead=await db.from('company_settings').select('attribution_store_ids').eq('company_entity_id',company.id).maybeSingle();const [profile,storeRead,collectedRead,ignored]=await Promise.all([@" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # Ad spend asked for only once the last day of orders is in puts two waits end to end,
+          # for a read that depends on neither.
+          run spendafter v2/silo-attribution-report.js \
+            's@const spendPending=spend(args);spendPending.catch(()=>{});@@; s@spendPending.then(raw=>@spend(args).then(raw=>@' \
             v2/tests/browser/silo-attribution-overview.test.js
           exit $fail
