@@ -23,7 +23,19 @@ async function boot(){
   // These four reads do not depend on each other, and the page cannot draw anything until the
   // last of them is in: run them together. Serially they were four round trips before the first
   // pixel of the report's own chrome, on top of the session and the active company.
+  //
+  // What must be settled BEFORE any of them goes out is the company itself. An id that is not a
+  // uuid is never interpolated into the coverage probe's SQL, and an UNRESOLVED company -- one
+  // where ensureActiveCompany() found the server disagreeing with the per-tab cache and fell back
+  // to the cache -- issues no read at all. That is checked here rather than in assertCompany
+  // below, because by the time the profile has answered the batch has already gone out.
+  // assertCompany still runs on the answer, so nothing is DRAWN for a company the server has not
+  // confirmed; what this pair of checks keeps is the stronger property that nothing is ASKED.
   if(!/^[0-9a-f-]{36}$/i.test(company.id))throw Error('Invalid active company');
+  // An unresolved company gets the same refusal, and the same cleanup, as one that changes
+  // mid-session: assertCompany is a hoisted declaration below, and passing no profile makes its
+  // own mismatch branch the one that fires.
+  if(company._staleReconcile)assertCompany(null);
   const [profile,storeRead,collectedRead,chosenRead]=await Promise.all([
     db.from('profiles').select('role,active_company_id').eq('id',data.session.user.id).single(),
     db.from('shopify_connections').select('id,shop_domain,shop_name').eq('company_entity_id',company.id).eq('is_active',true).order('shop_domain'),

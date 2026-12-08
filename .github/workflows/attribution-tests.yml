@@ -112,6 +112,18 @@ jobs:
           run swallowfailure v2/silo-attribution-pool.js 's@  if(failure)throw failure;@@'
           exit $fail
 
+      # The four boot reads go out together, so a company that is not settled must be refused
+      # BEFORE the batch rather than on the profile's answer.
+      - name: Boot gate mutation
+        run: |
+          set -u
+          fail=0
+          cp v2/silo-attribution-page.js /tmp/orig.js
+          sed -i 's@  if(company._staleReconcile)assertCompany(null);@@' v2/silo-attribution-page.js
+          if node --test scripts/tests/silo-attribution-access.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION staleasks PASSED"; fail=1; else echo "mutation staleasks caught"; fi
+          cp /tmp/orig.js v2/silo-attribution-page.js
+          exit $fail
+
   # The two browser suites over the page itself. They existed and NO workflow ran
   # them (found 2026-12-07 while rebuilding the page): every assertion about what
   # the page shows was green by never executing. They are self-contained -- a
