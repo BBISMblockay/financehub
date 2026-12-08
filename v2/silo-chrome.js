@@ -890,7 +890,10 @@
     // header's own menu button, so it is not drawn at all.
     if (!slots.length) return '';
     slots.push(
-      `<a href="#" data-silo-action="nav-toggle" aria-label="Open menu">${TAB_ICONS.menu}<span>Menu</span></a>`
+      // A distinct action name, not "nav-toggle": that one already exists on
+      // the header button, and a suite that clicks it by attribute (v3's
+      // product-workflow does) would resolve two elements and fail.
+      `<a href="#" data-silo-action="nav-menu" aria-label="Open menu">${TAB_ICONS.menu}<span>Menu</span></a>`
     );
     return `<nav class="silo-tabbar" data-silo-tabbar aria-label="Sections">${slots.join('')}</nav>`;
   }
@@ -1477,7 +1480,7 @@
     // The tab bar is a sibling of .silo-main, so the page-level handler below
     // never sees it. Its Menu slot opens the SAME drawer the header does.
     appEl.addEventListener('click', (e) => {
-      const tab = e.target.closest('[data-silo-tabbar] [data-silo-action="nav-toggle"]');
+      const tab = e.target.closest('[data-silo-tabbar] [data-silo-action="nav-menu"]');
       if (!tab) return;
       e.preventDefault();
       setNavOpen(!appEl.classList.contains('silo-nav-open'));

@@ -44,7 +44,7 @@ nothing on a desktop changes:
 transform), `v2/tasks.html` (one table adopts it; the Order cell is always rendered),
 `v2/tests/browser/mobile-phone-layer.test.js` (new).
 
-**What was measured.** 32 assertions at 390x780 and 1280x900: the bar's slots,
+**What was measured.** 33 assertions at 390x780 and 1280x900: the bar's slots,
 order, current page, 44px touch targets and position at the window's bottom;
 that Menu opens the one drawer; that no slot points anywhere the sidebar does
 not, and that a standard member without Ask SILO access gets no Ask slot; that
@@ -140,7 +140,13 @@ Cycle 2 found seven more, two of them worse than what they replaced:
    of the match are normalized through `pathOf()`, and a tab key with no icon
    draws nothing rather than the string `undefined`.
 
-Final: **32 assertions, 13 mutations** (`notabbar`, `tabbarungated`,
+CI then caught one more that neither cycle did: the Menu slot carried
+`data-silo-action="nav-toggle"`, the header button's own action name, so
+`v3/tests/browser/product-workflow.test.js` — which clicks that attribute —
+resolved two elements and failed on strict mode. The slot is now `nav-menu`,
+and the suite asserts exactly one element carries `nav-toggle`.
+
+Final: **33 assertions, 13 mutations** (`notabbar`, `tabbarungated`,
 `nolabels`, `norowhead`, `nowatch`, `gateremoves`, `labelunaligned`,
 `gatehidesstatus`, `gatekeepsactions`, `tablestaystable`, `tablekeepsfloor`,
 `cellkeepsclip`, `ordercellomitted`), each failing at least one assertion. The

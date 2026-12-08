@@ -200,10 +200,16 @@ const readTable = (page) => page.evaluate(() => {
       JSON.stringify({ top: tabs.top, h: tabs.height, win: tabs.windowHeight, mainBottom: tabs.mainBottom }));
 
     // Menu is the SAME drawer the header opens — not a second navigation.
-    await page.click('[data-silo-tabbar] [data-silo-action="nav-toggle"]');
+    await page.click('[data-silo-tabbar] [data-silo-action="nav-menu"]');
     await page.waitForTimeout(120);
     R.ok('the Menu slot opens the existing nav drawer',
       await page.$eval('#silo-app', (n) => n.classList.contains('silo-nav-open')));
+    // The bar must not add a SECOND element carrying the header button's own
+    // action name: v3's product-workflow suite clicks that attribute, and a
+    // duplicate turned it into a strict-mode violation (CI, 2026-12-08).
+    R.ok('exactly one element carries data-silo-action="nav-toggle"',
+      await page.$$eval('[data-silo-action="nav-toggle"]', (n) => n.length) === 1,
+      String(await page.$$eval('[data-silo-action="nav-toggle"]', (n) => n.length)));
     await page.keyboard.press('Escape');
     await page.close();
 
