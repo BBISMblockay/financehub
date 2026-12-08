@@ -30,56 +30,34 @@
 (function (global) {
   'use strict';
 
-  // ── Palette ──────────────────────────────────────────────────────────
-  // Explicit hex, not the beacon oklch() tokens read off :root. ECharts
-  // does not just paint these strings -- zrender parses them to derive
-  // hover/emphasis shades, and its parser predates oklch(), so an oklch
-  // token comes back null and the hover state renders transparent. Hex
-  // keeps every derived state working. Hues are matched to beacon's
-  // accent/pos/warn/neg by eye so a chart sits next to a KPI band without
-  // clashing.
-  // Hues keep their ORDER and their identities across the two themes,
-  // because two indexes are load-bearing and not free to move: [0] is the
-  // single-series colour every one-measure chart draws in, and [1] is the
-  // increase colour the waterfall and the sparkline read directly. The
-  // retune since 2026-09-10 is chroma only -- the 2019-era default for a
-  // categorical palette was eight fully saturated hues at one lightness,
-  // which fight each other and glow against a white tile.
-  const PALETTE_LIGHT = ['#3d63dd', '#12a67a', '#e07f2e', '#7f5ad0', '#d24d68', '#0f92ab', '#a4842c', '#77869a'];
-  const PALETTE_DARK  = ['#7ba3ff', '#3fd2a4', '#f6a961', '#b08cf0', '#ff7f96', '#4ac2d6', '#d8b45e', '#98a5b6'];
+  // ── Theme ────────────────────────────────────────────────────────────
+  // Every colour, font and mark size comes from v2/beacon-chart-theme.js,
+  // which is the ONE place a chart colour is decided and the file
+  // scripts/check-chart-palette.mjs measures in CI. This module had carried
+  // its own copies; the two then drifted apart from beacon's tokens (ink
+  // #26303d against beacon's #070c10, and a dark ground of #2b3038 painted
+  // inside a tile that is really #0f1519 — a visibly lighter grey box).
+  //
+  // Required, not optional. A fallback copy here would be a second palette
+  // for the CI check to miss, which is the whole failure this replaces, so
+  // a page that forgets the script tag gets a loud error instead of
+  // unmeasured colours.
+  const BCT = global.BeaconChartTheme;
+  if (!BCT) {
+    throw new Error('chart-adapter: v2/beacon-chart-theme.js must load first');
+  }
 
-  // `grid` is a STRUCTURAL line (a border, a tooltip edge). `gridline` is
-  // the scale behind the data and is deliberately far lighter: a gridline
-  // as dark as a border competes with the series drawn over it.
-  // `pos`/`neg` are the directional pair -- an increase and a decrease --
-  // held here rather than hardcoded at each of the four call sites that
-  // used to carry their own copy.
-  const INK_LIGHT = {
-    ink: '#26303d', ink2: '#5b6673', ink3: '#8a94a3',
-    grid: '#e2e6eb', gridline: '#eff2f6', surface: '#ffffff',
-    pos: '#12a67a', neg: '#d24d68',
-  };
-  const INK_DARK = {
-    ink: '#eef1f5', ink2: '#9aa6b4', ink3: '#798494',
-    grid: '#333c47', gridline: '#2b333d', surface: '#2b3038',
-    pos: '#3fd2a4', neg: '#ff7f96',
-  };
-
-  // One definition of each font stack. Words render in the UI sans and
-  // numbers in the mono, which is the split beacon.css already uses for
-  // KPI values and table figures -- category names and legend entries had
-  // been set in mono too, and a chart whose every label is monospaced
-  // reads as a terminal rather than as a report.
-  const SANS = '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
-  const MONO = '"IBM Plex Mono", ui-monospace, monospace';
+  const MARKS = BCT.MARKS;
+  const SANS = BCT.SANS;
+  const MONO = BCT.MONO;
 
   /**
    * A hex colour at a given alpha, as rgba().
    *
-   * Only ever fed the palette and ink constants above, which are all
-   * 6-digit hex by construction (see the note on why they are not the
-   * beacon oklch() tokens), so there is no 3-digit or named-colour path
-   * to get wrong.
+   * Only ever fed the palette and ink constants from the theme, which are
+   * all 6-digit hex by construction (see that file's note on why they are
+   * not the beacon oklch() tokens), so there is no 3-digit or
+   * named-colour path to get wrong.
    */
   function withAlpha(hex, a) {
     const h = String(hex).replace('#', '');
@@ -106,16 +84,8 @@
     };
   }
 
-  function isDark() {
-    const attr = document.documentElement.getAttribute('data-theme');
-    if (attr === 'dark') return true;
-    if (attr === 'light') return false;
-    return !!(global.matchMedia && global.matchMedia('(prefers-color-scheme: dark)').matches);
-  }
-  function theme() {
-    const dark = isDark();
-    return { dark, palette: dark ? PALETTE_DARK : PALETTE_LIGHT, ...(dark ? INK_DARK : INK_LIGHT) };
-  }
+  const isDark = BCT.isDark;
+  const theme = BCT.theme;
 
   // ── Column profiling ─────────────────────────────────────────────────
   // Postgres hands jsonb numerics back as JS numbers, but a numeric column
@@ -123,6 +93,16 @@
   // a string. So the check is "does every non-null value parse as a finite
   // number", not typeof.
   const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ]|$)/;
+
+  // Past this many bars a horizontal ranking is taller than any tile it sits
+  // in, so the orientation flips back and long names truncate again. 20 is
+  // the point at which a 320px-tall tile still gives each bar ~14px.
+  const HORIZONTAL_MAX_BARS = 20;
+
+  // Room kept at the right-hand edge for the direct end labels. A name plus
+  // a compacted figure ('Wholesale  $1.2M') at 11px runs to about 100px; the
+  // rest is the 6px the label stands off its own line end.
+  const END_LABEL_GUTTER = 108;
 
   // Dimension names that describe a whole being split up, rather than a
   // list being ranked. Used only by recommend(); the user can pick donut
@@ -559,6 +539,59 @@
     };
   }
 
+  /**
+   * Should the values be printed ON the marks?
+   *
+   * Yes by default for a single series of at most MARKS.valueLabelMax
+   * points: at that size the number IS the chart and an axis the reader has
+   * to estimate against is the dated habit. `show_values` still asks for
+   * them above that, up to 24 points, and `show_values: false` still turns
+   * them off below it -- an author's explicit choice wins either way, which
+   * is why this distinguishes `false` from absent.
+   */
+  function showValuesOnMarks(cfg, shaped, multi) {
+    const n = shaped.points.length;
+    if (cfg.show_values === false) return false;
+    if (cfg.show_values) return n <= 24;
+    return !multi && n > 0 && n <= MARKS.valueLabelMax;
+  }
+
+  /**
+   * Can up to MARKS.directLabelMax line series be named at their ends
+   * instead of in a legend?
+   *
+   * Only when their last values are far enough apart to be legible side by
+   * side. ECharts' endLabel has no collision avoidance ACROSS series, so two
+   * series finishing within a few percent of each other print one label over
+   * the other -- strictly worse than the legend it replaced. The threshold
+   * is a share of the value range the chart actually spans, not an absolute
+   * number, because the same gap is readable on one scale and invisible on
+   * another.
+   */
+  const END_LABEL_MIN_GAP = 0.08;
+
+  function endLabelsFit(shaped) {
+    const lasts = shaped.series.map((sr) => {
+      for (let i = sr.data.length - 1; i >= 0; i -= 1) {
+        const v = toNumber(sr.data[i]);
+        if (v !== null) return v;
+      }
+      return null;
+    });
+    if (lasts.some((v) => v === null)) return false;
+    const all = shaped.series.flatMap((sr) => sr.data.map(toNumber)).filter((v) => v !== null);
+    if (!all.length) return false;
+    const span = Math.max(...all) - Math.min(...all);
+    // A flat chart (every value identical) has no room between any two
+    // labels at all, so it keeps its legend.
+    if (!(span > 0)) return false;
+    const sorted = lasts.slice().sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i += 1) {
+      if ((sorted[i] - sorted[i - 1]) / span < END_LABEL_MIN_GAP) return false;
+    }
+    return true;
+  }
+
   function axisChartOption(kind, shaped, t, config) {
     const cfg = config || {};
     // Stacking only makes sense when every series measures the same
@@ -567,9 +600,42 @@
     const sameSemantic = new Set(shaped.series.map((sr) => sr.semantic)).size <= 1;
     const labels = shaped.points.map((p) => (p.label === null || p.label === undefined ? '—' : String(p.label)));
     const multi = shaped.series.length > 1;
-    // Horizontal bars are for long category names, and only make sense with
-    // a single series -- a grouped horizontal bar with two axes is a mess.
-    const horizontal = kind === 'bar' && !multi && labels.some((l) => l.length > 14);
+    // Horizontal bars only make sense with a single series -- a grouped
+    // horizontal bar with two axes is a mess.
+    //
+    // A RANKED bar -- one measure over a text category -- goes horizontal
+    // whatever its label lengths, because that is the orientation in which a
+    // category name cannot truncate: vertically, 'Mens Vintage Flannel' gets
+    // a 22-character ellipsis and the reader has to hover a bar to learn
+    // which product it is. A DATE category stays vertical: time reads
+    // left-to-right and a date label is short by construction. Beyond ~20
+    // bars horizontal stops fitting a tile, so a long ranking falls back to
+    // vertical and keeps the old long-label trigger.
+    const dateCategory = DATE_RE.test(String(labels[0] || ''));
+    const longLabels = labels.some((l) => l.length > 14);
+    const rankable = kind === 'bar' && !multi && !dateCategory;
+    const horizontal = rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels);
+    // A ranking is MAGNITUDE, not eight identities: one hue stepped by value
+    // reads as an order, where eight hues read as eight unrelated things.
+    // Only when the bars are actually sorted -- an unsorted bar chart that
+    // happens to be horizontal is not a ranking, and shading it by value
+    // would imply an order the chart does not have.
+    // The value sorts are 'desc' and 'asc' (shape()'s default is 'desc');
+    // 'x_asc', 'x_desc' and 'none' order by the label or by the query, which
+    // is not a ranking.
+    const rankedShading = horizontal && !cfg.stacked
+      && (cfg.sort === undefined || cfg.sort === 'desc' || cfg.sort === 'asc');
+
+    // Direct end labels replace the legend for a small number of LINE
+    // series. Bars keep their legend: "named at its own end" has no meaning
+    // for a grouped bar, where every series ends at the same category and
+    // the labels would stack on one another.
+    const allLines = kind === 'line'
+      || shaped.series.every((sr) => Array.isArray(cfg.line_measures) && cfg.line_measures.includes(sr.field));
+    const directLabels = multi && allLines && cfg.legend !== 'on'
+      && shaped.series.length <= MARKS.directLabelMax
+      && !shaped.hasSecondAxis
+      && endLabelsFit(shaped);
 
     const catAxis = {
       type: 'category',
@@ -642,26 +708,56 @@
         yAxisIndex: horizontal ? undefined : sr.axis,
         xAxisIndex: horizontal ? sr.axis : undefined,
         data,
-        barMaxWidth: 30,
-        barCategoryGap: '34%',
+        barMaxWidth: MARKS.barMaxWidth,
+        barCategoryGap: MARKS.barCategoryGap,
+        // One hue per BAR rather than one per series, for a ranking. See the
+        // option's `color` below, which supplies the ramp those bars index
+        // into.
+        colorBy: (rankedShading && !asLine) ? 'data' : undefined,
         // Stacking is a BAR idea: stacked lines read as an area chart
         // nobody asked for, and a stacked rate is meaningless. So it only
         // applies to bars, and only when every series shares a semantic --
         // stacking dollars on top of a ratio would draw a number that does
         // not exist.
         stack: (!asLine && cfg.stacked && sameSemantic) ? 'total' : undefined,
-        // Value labels are off by default: on a 40-point series they
-        // collide into a grey smear. Shown only when asked, and only where
-        // there is room.
-        label: (cfg.show_values && shaped.points.length <= 24) ? {
+        // Values go ON THE MARKS wherever there are few enough of them to
+        // read -- under MARKS.valueLabelMax points in a single series. At
+        // that size the number is the point of the chart and making the
+        // reader trace a bar back to a gridline to estimate it is the
+        // "spreadsheet chart" habit this theme is removing.
+        //
+        // Above that, or across several series where the labels would
+        // overprint each other, they stay off unless asked for: on a
+        // 40-point series they collide into a grey smear. `show_values`
+        // keeps its old meaning -- ask for them anywhere up to 24 points --
+        // and an author can turn them off under the threshold too, which is
+        // why this tests for `=== false` rather than falsiness.
+        label: (showValuesOnMarks(cfg, shaped, multi) ? {
           show: true,
           position: horizontal ? 'right' : 'top',
           fontSize: 10,
           fontFamily: MONO,
           color: t.ink3,
           formatter: (p) => compact(p.value, sr.semantic || shaped.semantic),
-        } : { show: false },
-        itemStyle: { borderRadius: !asLine ? (horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]) : 0 },
+        } : { show: false }),
+        // The rounded data END is anchored to the baseline: a bar's far
+        // corners curve and the end sitting on the axis stays square, so the
+        // bar still reads as measured from zero.
+        //
+        // Stacked segments and adjacent bars get a surface-coloured ring,
+        // which is what separates two touching fills into two marks instead
+        // of one blended shape. Only where marks actually touch: a ring
+        // around a lone bar is a bar with a white outline.
+        // Marks only overlap when there is more than one series, or when
+        // bars are stacked. A ring around a lone bar is a bar with a white
+        // outline, which is why this is conditional and not a default. A
+        // line's ring lands on its symbols, where two series crossing would
+        // otherwise blend into one dot.
+        itemStyle: {
+          borderRadius: !asLine ? (horizontal ? [0, MARKS.radius, MARKS.radius, 0] : [MARKS.radius, MARKS.radius, 0, 0]) : 0,
+          borderColor: (multi || (!asLine && cfg.stacked)) ? t.surface : undefined,
+          borderWidth: (multi || (!asLine && cfg.stacked)) ? MARKS.ring : 0,
+        },
         smooth: asLine ? 0.2 : false,
         symbol: 'circle',
         // A dot on every point was the other half of the dated look, and
@@ -673,9 +769,27 @@
         // point with no symbol renders an empty chart, which is not a
         // style choice but a blank tile.
         showSymbol: asLine && shaped.points.length <= 2,
-        symbolSize: 7,
-        lineStyle: asLine ? { width: 2.25, cap: 'round', join: 'round' } : undefined,
+        // 8px, not 7: a marker a person is expected to hover for a number is
+        // a hit target, and 8 is the floor for one.
+        symbolSize: MARKS.symbol,
+        lineStyle: asLine ? { width: MARKS.line, cap: 'round', join: 'round' } : undefined,
         emphasis: asLine ? { focus: 'series', scale: 1.5 } : undefined,
+        // DIRECT LABELS. Up to MARKS.directLabelMax line series are named at
+        // their own end with their latest value, and the legend is dropped
+        // (see the legend below). That is what stops identity being colour
+        // alone -- the accessibility requirement the contrast check leans on
+        // -- and it stops the eye travelling to a key and back for every
+        // series. Suppressed when two ends would overprint, which endLabel
+        // does not detect for itself.
+        endLabel: (asLine && directLabels) ? {
+          show: true,
+          distance: 6,
+          fontSize: 11,
+          fontWeight: 600,
+          fontFamily: SANS,
+          color: colour,
+          formatter: (p) => `${columnLabel(sr.field)}  ${compact(p.value, sr.semantic || shaped.semantic)}`,
+        } : { show: false },
         // Only fill under a single line. Stacked translucent fills across
         // several series read as one muddy shape. The fill FADES to the
         // axis rather than sitting at a flat opacity -- a flat block of
@@ -709,21 +823,50 @@
             </div>`).join('');
         },
       },
-      legend: (multi && cfg.legend !== 'off') ? {
+      // No legend where the series name themselves at their ends. Past
+      // MARKS.directLabelMax, or where two ends would overprint, it returns:
+      // four names in the plot is a reading aid, eight is a second chart.
+      legend: (multi && !directLabels && cfg.legend !== 'off') ? {
         type: 'scroll', top: 0, left: 'center',
         icon: 'circle',
         textStyle: { color: t.ink2, fontSize: 11, fontFamily: SANS },
         itemWidth: 8, itemHeight: 8, itemGap: 16,
       } : undefined,
       grid: {
-        left: 8, right: shaped.hasSecondAxis ? 12 : 14,
-        top: (multi && cfg.legend !== 'off') ? 34 : 16,
+        left: 8,
+        // End labels are drawn OUTSIDE the plot, so the right-hand margin
+        // has to make room for the longest of them or ECharts clips it.
+        // containLabel reserves space for axis labels, not for these.
+        right: directLabels ? END_LABEL_GUTTER
+          : (shaped.hasSecondAxis ? 12 : 14),
+        top: (multi && !directLabels && cfg.legend !== 'off') ? 34 : 16,
         bottom: cfg.axis_label && !horizontal ? 4 : 4,
         containLabel: true,
       },
       xAxis: horizontal ? valueAxes : catAxis,
       yAxis: horizontal ? catAxis : valueAxes,
       series,
+      // A ranking is coloured by MAGNITUDE: one hue, palest at the bottom of
+      // the ranking and fullest at the top, rather than N categorical
+      // identities for what is really one measure. Done through `colorBy:
+      // 'data'` plus a per-bar ramp as the option's own colour list, which
+      // leaves `series[].data` as plain numbers -- an itemStyle per data
+      // point would make every caller that reads a value out of the option
+      // (the preview, the tests, the CSV) unwrap an object first.
+      //
+      // The ramp is reversed along with the labels, because a horizontal
+      // category axis puts index 0 at the BOTTOM.
+      ...(rankedShading ? {
+        // `sort: 'desc'` leaves the labels largest-first and they are then
+        // reversed for the axis, so index 0 is the SMALLEST bar and the
+        // palest step belongs there. `sort: 'asc'` arrives the other way
+        // round and the ramp is reversed to match -- without this the
+        // shading would run against the ranking, which is worse than no
+        // shading at all.
+        color: cfg.sort === 'asc'
+          ? BCT.sequential(Math.max(labels.length, 2), t.dark).slice().reverse()
+          : BCT.sequential(Math.max(labels.length, 2), t.dark),
+      } : null),
     };
   }
 
@@ -736,7 +879,9 @@
       // computes them over the slices it was given, not the real total.
       name: `Other (${shaped.droppedCount})`,
       value: shaped.remainder[shaped.yField],
-      itemStyle: { color: t.dark ? '#5c6674' : '#aeb7c2' },
+      // A remainder is not an identity, so it is the theme's neutral and
+      // never a palette slot.
+      itemStyle: { color: t.other },
     }] : []);
     // The hole is the one piece of chart real estate that costs nothing,
     // and it is exactly where the reader's eye lands. An empty one makes
@@ -779,7 +924,7 @@
         avoidLabelOverlap: true,
         label: { show: false },
         labelLine: { show: false },
-        itemStyle: { borderColor: t.surface, borderWidth: 2, borderRadius: 4 },
+        itemStyle: { borderColor: t.surface, borderWidth: MARKS.ring, borderRadius: MARKS.radius },
         emphasis: { scaleSize: 5 },
         data,
       }],
@@ -845,9 +990,10 @@
         textStyle: { color: t.ink3, fontSize: 10.5, fontFamily: MONO },
         formatter: (v) => compact(v, semantic),
         inRange: {
-          color: diverging
-            ? [t.neg, t.dark ? '#2b3038' : '#f2f4f7', t.pos]
-            : [t.dark ? '#1e3450' : '#eaf0fc', t.palette[0]],
+          // Both ramps come from the theme: the diverging one has a
+          // NEUTRAL middle (a hue there reads as a third direction) and the
+          // sequential one runs from the mode's pale end up to slot 0.
+          color: diverging ? BCT.diverging(t.dark) : BCT.sequential(2, t.dark),
         },
       },
       series: [{
@@ -856,7 +1002,7 @@
         label: { show: false },
         // Surface-coloured borders read as GAPS between cells, which is
         // what turns a solid block of colour into a grid of tiles.
-        itemStyle: { borderColor: t.surface, borderWidth: 2, borderRadius: 3 },
+        itemStyle: { borderColor: t.surface, borderWidth: MARKS.ring, borderRadius: 3 },
         emphasis: { itemStyle: { borderColor: t.ink, borderWidth: 2 } },
         progressive: 0,
       }],
@@ -907,9 +1053,9 @@
 
     const bar = (name, data, color) => ({
       name, type: 'bar', stack: 'wf', data,
-      itemStyle: { color, borderRadius: [4, 4, 0, 0] },
+      itemStyle: { color, borderRadius: [MARKS.radius, MARKS.radius, 0, 0] },
       barMaxWidth: 36,
-      barCategoryGap: '34%',
+      barCategoryGap: MARKS.barCategoryGap,
       label: cfg.show_values && labels.length <= 24 ? {
         show: true, position: 'top', fontSize: 10,
         fontFamily: MONO, color: t.ink3,

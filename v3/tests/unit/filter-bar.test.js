@@ -8,7 +8,7 @@
 const { loadV3 } = require('../lib/load');
 const { createReporter } = require('../lib/assert');
 
-const g = loadV3(['report-params.js', 'field-semantics.js', 'metrics.js', 'chart-adapter.js', 'filter-bar.js']);
+const g = loadV3(['../../v2/beacon-chart-theme.js', 'report-params.js', 'field-semantics.js', 'metrics.js', 'chart-adapter.js', 'filter-bar.js']);
 const FB = g.SiloFilterBar;
 const R = createReporter('filter-bar');
 const { test, eq, truthy } = R;

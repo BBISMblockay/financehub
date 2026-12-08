@@ -16,7 +16,7 @@ const { loadV3, REPO_ROOT } = require('../lib/load');
 // report-params.js and filter-bar.js come first: the period picker pairs the
 // report's date declarations through them, and loading the schedule modules
 // without them exercises the "no picker" path instead of the real one.
-const g = loadV3(['report-params.js', 'field-semantics.js', 'metrics.js', 'chart-adapter.js',
+const g = loadV3(['../../v2/beacon-chart-theme.js', 'report-params.js', 'field-semantics.js', 'metrics.js', 'chart-adapter.js',
   'filter-bar.js', 'report-schedule-plan.js', 'report-email-schedule.js',
   'report-email-schedule-ui.js', 'report-email-schedule-mount.js']);
 const S = g.SiloReportEmailSchedule;

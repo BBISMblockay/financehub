@@ -164,6 +164,9 @@ on:
       # (scripts/lib/shared-file-fragments.mjs). check-shared-fragments.mjs is
       # what keeps the convention from decaying, and it reads all of these.
       - 'scripts/check-shared-fragments.mjs'
+      # The chart theme and the check that measures it.
+      - 'v2/beacon-chart-theme.js'
+      - 'scripts/check-chart-palette.mjs'
       - 'scripts/build-post-merge.mjs'
       - 'scripts/verify-schema-remote.mjs'
       - 'docs/ops/CHANGELOG.md'
@@ -681,6 +684,26 @@ jobs:
           done
       - name: Shared-file fragments
         run: node --test scripts/tests/shared-file-fragments.test.mjs
+
+      # Every chart colour in SILO comes from v2/beacon-chart-theme.js, and
+      # this measures that file: the lightness band, the chroma floor,
+      # colourblind separation under the Machado-Oliveira-Fernandes
+      # simulation, the normal-vision floor, contrast against each mode's
+      # real surface, and the ramps. The palette it replaced failed two of
+      # those checks in production for over a year because nothing measured
+      # it -- a colour was picked by eye and shipped.
+      - name: Chart palette measures up
+        run: node scripts/check-chart-palette.mjs
+      - name: The chart-palette guards, removed, must break it
+        run: |
+          set -u
+          for m in flatlightness greyslot offband nearpair badhex slotcount flatramp rampturns invisiblerank huemid; do
+            if CHART_PALETTE_MUTATION="$m" node scripts/check-chart-palette.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the check -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the check, as it must"
+          done
 
       - name: Collections sync
         run: node scripts/tests/collections-sync.test.mjs
