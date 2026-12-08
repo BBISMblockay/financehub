@@ -55,7 +55,7 @@ on:
       - 'supabase/migrations/20261206004500_silo_action_follow_up_in_silo.sql'
       - 'scripts/tests/ask-silo-found-items-database.test.mjs'
       - 'scripts/tests/silo-mcp-results-owner-read-database.test.mjs'
-      - 'supabase/migrations/20261208110000_silo_mcp_results_owner_read.sql'
+      - 'supabase/migrations/20261208131500_silo_mcp_results_owner_read.sql'
       - 'supabase/verify_v2_schema.d/silo_mcp_results_owner_read.sql'
       - 'supabase/migrations/20261208100000_silo_chat_found_items.sql'
       # The per-workspace schema map (20261206043000): its suite APPLIES the
@@ -311,7 +311,7 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-      # A stored connected-app answer (20261208110000) is read only by the
+      # A stored connected-app answer (20261208131500) is read only by the
       # person it was fetched for; a tool list also by whoever may use the
       # connection.
       - name: Run the connected-answer read suite

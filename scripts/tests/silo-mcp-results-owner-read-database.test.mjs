@@ -1,4 +1,4 @@
-// 20261208110000_silo_mcp_results_owner_read.sql on real PostgreSQL (PGlite),
+// 20261208131500_silo_mcp_results_owner_read.sql on real PostgreSQL (PGlite),
 // applied TWICE, the way apply_all_post_merge.sql re-runs a file.
 //
 // silo_mcp_results keeps what a connected app answered. A connection is one
@@ -100,12 +100,12 @@ insert into public.silo_mcp_results (company_entity_id, connection_id, source, t
 `);
 
 const verify = readSharedText('verify');
-const start = verify.indexOf("-- ── Connected-app answers are the asker's own (20261208110000) ──");
+const start = verify.indexOf("-- ── Connected-app answers are the asker's own (20261208131500) ──");
 assert.ok(start > 0, 'the owner-read check must be in the verify fragments');
 const check = verify.slice(start, verify.indexOf(';', start) + 1);
 const said = async () => { await asSuper(); return Object.values((await rows(check))[0])[0]; };
 
-let sql = await readFile(new URL('../../supabase/migrations/20261208110000_silo_mcp_results_owner_read.sql', import.meta.url), 'utf8');
+let sql = await readFile(new URL('../../supabase/migrations/20261208131500_silo_mcp_results_owner_read.sql', import.meta.url), 'utf8');
 if (MUT) {
   const [from, to] = MUTATIONS[MUT];
   assert.ok(sql.includes(from), `mutation ${MUT} must apply`);
