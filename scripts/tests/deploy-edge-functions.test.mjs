@@ -177,5 +177,23 @@ test('the workflow is wired the way the script assumes', () => {
   ok(/github-token:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/.test(jobs), 'the CLI lookup must be authenticated');
 });
 
+test('a diff that cannot be read stops the run instead of reading as "nothing changed"', () => {
+  // The two lists everything else acts on come from `git diff`. Each used to
+  // head a pipeline ending in `|| true`, there for grep's "no match" exit --
+  // which forgave git failing too: both lists empty, nothing applied, nothing
+  // deployed, green run. So: no `git diff` line may feed a pipe, on its own
+  // line or a continuation of it.
+  const wf = read('.github/workflows/auto-apply-migrations.yml').replace(/^\s*#.*$/gm, '').replace(/\\\n\s*/g, ' ');
+  const diffs = wf.split('\n').filter((line) => /\bgit diff\b/.test(line));
+  eq(diffs.length, 2, 'git diff lines in the workflow');
+  for (const line of diffs) {
+    ok(!/\|/.test(line), `a git diff feeds a pipeline, so its failure can be forgiven: ${line.trim()}`);
+    ok(/>\s*\S+\.txt\s*$/.test(line), `a git diff does not write straight to a file: ${line.trim()}`);
+  }
+  ok(/set -euo pipefail[\s\S]*git diff/.test(wf), 'the step is not running with errexit');
+  ok(/DIFF_OUTCOME:\s*\$\{\{\s*steps\.changed\.outcome\s*\}\}/.test(wf),
+    'the summary cannot tell a failed diff from a push that changed no function');
+});
+
 console.log(`\n${count - failures}/${count} checks passed`);
 process.exit(failures ? 1 : 0);
