@@ -786,7 +786,7 @@ jobs:
       - name: Product margin, and the cost-above-price guard (mutations)
         run: |
           set -u
-          for m in zerocost nofreight localfilter nopush; do
+          for m in zerocost nofreight localfilter nopush nowarm; do
             out="$(PRODUCT_MARGIN_MUTATION="$m" node v2/tests/browser/product-margin.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

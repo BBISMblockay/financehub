@@ -13454,7 +13454,12 @@ select
       then 'CRITICAL: a signed-in caller can run the cross-tenant price refresh'
     -- The ceiling itself. Without this expression every candidate is accepted
     -- again, which is exactly the state that read COGS at 94% of revenue.
-    when position('ticket_unit * c.max_ratio' in pg_get_viewdef(to_regclass('public.v_product_cost'))) = 0
+    -- Read from v_product_cost_live: 20261208120000 renamed the derivation to
+    -- that name and left v_product_cost as the cache-or-live union, whose own
+    -- definition is a column list and therefore never contains this expression.
+    when position('ticket_unit * c.max_ratio' in
+           coalesce(pg_get_viewdef(coalesce(to_regclass('public.v_product_cost_live'),
+                                            to_regclass('public.v_product_cost'))), '')) = 0
       then 'BROKEN — v_product_cost no longer refuses a cost at or above the selling price'
     -- GROSS, not net: judged after discounts, a clearance sale would lose its
     -- real cost and its real loss.
