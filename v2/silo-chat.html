@@ -1007,6 +1007,17 @@
     if (btn) btn.classList.toggle('is-on', activeWorkflow === 'product_concept');
   }
 
+  // One id per conversation, so SILO can keep what this conversation found
+  // in a connected app (an email, a board) and use it on the next message
+  // instead of asking for an id. Opaque and random; "New chat" starts another.
+  let conversationId = null;
+  function currentConversationId() {
+    if (!conversationId) {
+      try { conversationId = crypto.randomUUID(); } catch { conversationId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`; }
+    }
+    return conversationId;
+  }
+
   function saveHistoryToSession() {
     // The identity is written INTO the blob, not only into the key, so a
     // restore is refused on a mismatch even if the key somehow lines up.
@@ -1017,6 +1028,7 @@
         company_id: identity.companyId,
         messages: history,
         pending: pendingTurn,
+        conversation_id: conversationId,
       }));
     } catch {}
   }
@@ -1057,12 +1069,16 @@
       ? { request_id: p.request_id, asked_at: Number(p.asked_at) }
       : null;
     history = saved.messages;
+    // The same conversation after a reload keeps what it had found.
+    conversationId = typeof saved.conversation_id === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(saved.conversation_id)
+      ? saved.conversation_id : null;
     history.forEach((m, i) => {
       if (m.role === 'assistant') {
         const question = [...history.slice(0, i)].reverse().find(x => x.role === 'user')?.content || '';
         renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices, actions: m.actions, requestId: m.requestId, reported: m.reported });
         // Only the newest: an older offer was either taken or talked past.
         if (m.signIn && i === history.length - 1) renderSignInCard(m.signIn, question);
+        if ((m.nextSteps || m.choice) && i === history.length - 1) renderNextSteps(m.nextSteps, m.choice);
       } else {
         renderMessage({ role: 'user', content: m.content, images: m.imageUrls });
       }
@@ -1452,6 +1468,15 @@
     if (signInBtn) {
       const card = signInBtn.closest('[data-sign-in-card]');
       await startChatSignIn(card);
+      return;
+    }
+    const nextStep = ev.target.closest('[data-next-ask]');
+    if (nextStep) {
+      // A press sends the step as the person's own next message. sendMessage
+      // takes the row away as it accepts the message, and leaves it where it
+      // refuses one (an answer still on its way).
+      const ask = nextStep.dataset.nextAsk || '';
+      if (ask) await sendMessage(ask);
       return;
     }
     const signInSkip = ev.target.closest('[data-sign-in-skip]');
@@ -1872,6 +1897,33 @@
   // ---- One press instead of instructions ---------------------------------
   // An app that needs signing in is a button, here, where the request was
   // made. The request is kept and asked again when the person comes back.
+  // Up to two things the person can press to send as their next message.
+  // Only ever under the NEWEST answer: a step offered three answers ago was
+  // offered about a conversation that has since moved on.
+  // A CHOICE is the same thing with a question over it and up to six options:
+  // SILO needs one of the app's own values and the person picks it by pressing.
+  function renderNextSteps(steps, choice) {
+    document.querySelectorAll('#log [data-next-steps]').forEach((node) => node.remove());
+    const picking = choice && Array.isArray(choice.options) && choice.options.length;
+    const usable = (picking ? choice.options : Array.isArray(steps) ? steps : [])
+      .filter((step) => step && typeof step.label === 'string' && typeof step.ask === 'string' && step.label && step.ask)
+      .slice(0, picking ? 6 : 2);
+    if (!usable.length) return;
+    const row = document.createElement('div');
+    row.className = 'ac-action-acts';
+    row.dataset.nextSteps = picking ? 'choice' : '1';
+    for (const step of usable) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ac-save-btn';
+      btn.dataset.nextAsk = step.ask;
+      btn.textContent = step.label;
+      row.appendChild(btn);
+    }
+    el('log').appendChild(row);
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+
   function renderSignInCard(signIn, question) {
     if (!signIn || !signIn.connection_id) return;
     document.querySelectorAll('#log [data-sign-in-card]').forEach((node) => node.remove());
@@ -2661,6 +2713,7 @@
           // disagreement -- it can never widen what the asker may see.
           company_entity_id: identity.companyId,
           // So "it failed at 7:09 PM" is this person's clock, not the server's.
+          conversation_id: currentConversationId(),
           time_zone: (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; } })(),
           ...(skipSignIn ? { skip_sign_in: true } : {}),
         }),
@@ -2789,12 +2842,15 @@
       if (loggedId) historyEntry.requestId = loggedId;
       if (data.reported === true) historyEntry.reported = true;
       if (data.sign_in && data.sign_in.connection_id) historyEntry.signIn = data.sign_in;
+      if (Array.isArray(data.next_steps) && data.next_steps.length) historyEntry.nextSteps = data.next_steps.slice(0, 2);
+      if (data.choice && Array.isArray(data.choice.options) && data.choice.options.length) historyEntry.choice = data.choice;
       history.push(historyEntry);
       unansweredEntry = null;
       saveHistoryToSession();
       const question = [...history].reverse().find(m => m.role === 'user')?.content || '';
       renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices, actions: data.proposed_actions, requestId: loggedId, reported: data.reported === true });
       if (historyEntry.signIn) renderSignInCard(historyEntry.signIn, question);
+      renderNextSteps(historyEntry.nextSteps, historyEntry.choice);
       if (data.retry_action && data.retry_action.action_id) renderRetryCard(data.retry_action);
       // A VERDICT THE SERVER SETTLED ITSELF. Typing "approved" used to reach
       // the model like any other question; now SILO runs the one waiting card
@@ -2941,6 +2997,9 @@
     // running, with a half-built history and two replies racing to append to
     // it. One turn at a time; the text is left in the box rather than eaten.
     if (activeTurn) { setStatus('Still working on your last question — one at a time.', 'info', 3000); return; }
+    // Whatever was offered under the last answer was offered before this
+    // message; it goes the moment the person says something else.
+    document.querySelectorAll('#log [data-next-steps]').forEach((node) => node.remove());
 
     // A question that failed with no answer stays in `history` so "Try again"
     // can resend it. Typing something else instead is the user abandoning it,
@@ -3450,6 +3509,7 @@
     removeTyping();
     el('btnSend').disabled = false;
     history = [];
+    conversationId = null;
     clearHistorySession();
     setWorkflow(null);
     mountEmptyState();

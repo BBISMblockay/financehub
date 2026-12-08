@@ -274,10 +274,31 @@ await test('an inactive capability is not even fetched', () => {
 // looking for a card that could not come. The model is never the thing that
 // raises a card, and the prompt has to say so rather than describe the card
 // appearing as if it were watching it happen.
-await test('the model is told it cannot raise a card, and never to promise one', () => {
+// 2026-12-08: that sentence then outlived its truth. A propose tool arrived 43
+// minutes after it, and the section went on saying "YOU CANNOT RAISE A CARD"
+// to a model holding the tool that raises one -- so it hedged and refused.
+// The section now says one thing, and which thing depends on the tools.
+await test('a model holding a propose tool is told to use it, and never that it cannot raise a card', () => {
+  const out = buildActionsSection({ capabilities: CAPS, examples: ACTION_INTENT_EXAMPLES, canPropose: true });
+  assert.ok(!/YOU CANNOT RAISE A CARD/.test(out), 'the contradiction is back');
+  assert.match(out, /call the propose tool/);
+  assert.ok(!/You hold no tool that raises a card/.test(out));
+  assert.match(out, /Never ask for an id/);
+});
+
+await test('a model with no propose tool is told so, and what wording SILO matches', () => {
   const out = buildActionsSection({ capabilities: CAPS, examples: ACTION_INTENT_EXAMPLES });
-  assert.match(out, /YOU CANNOT RAISE A CARD/);
-  assert.ok(!/and the card appears/i.test(out),
-    'a sentence that describes the card appearing is read as a promise it will');
-  assert.match(out, /NEVER say that a card will appear/i);
+  assert.match(out, /You hold no tool that raises a card/);
+  assert.ok(!/call the propose tool/.test(out), 'a tool it does not hold was offered');
+});
+
+await test('either way a card is never promised unless a propose tool returned one', () => {
+  for (const canPropose of [true, false]) {
+    const out = buildActionsSection({ capabilities: CAPS, examples: ACTION_INTENT_EXAMPLES, canPropose });
+    assert.ok(!/and the card appears/i.test(out),
+      'a sentence that describes the card appearing is read as a promise it will');
+    assert.match(out, /NEVER say that a card will appear/i);
+    assert.match(out, /A CARD EXISTS ONLY IF A PROPOSE TOOL RETURNED ONE IN THIS ANSWER/);
+    assert.match(out, /NEVER NAME A BUTTON/);
+  }
 });

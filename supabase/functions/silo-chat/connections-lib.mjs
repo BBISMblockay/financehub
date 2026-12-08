@@ -58,6 +58,32 @@ export const CONNECTION_TOOLS = [
       required: ['connection', 'tool'],
     },
   },
+  {
+    // A PICK, NOT A PARAGRAPH. Live, 2026-12-07: "Which board should this go
+    // on?" was asked in prose, three messages running. When several of the
+    // app's own values fit, the person gets them as buttons.
+    name: 'offer_choice',
+    description: 'Put two to six options under your answer as buttons, when something a connected tool needs could be several of that system\'s own values and you cannot tell which the person means. Use the values a read tool returned, never invented ones. Pressing a button sends that option as their next message. With exactly ONE possible value, do not ask: use it and say which on the card\'s note.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'What they are picking, in a few words: "Which board?"' },
+        options: {
+          type: 'array',
+          description: 'Two to six options, each the name a person would recognise.',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string', description: 'The button text.' },
+              ask: { type: 'string', description: 'Optional: the message pressing it sends, if different from the label.' },
+            },
+            required: ['label'],
+          },
+        },
+      },
+      required: ['question', 'options'],
+    },
+  },
 ];
 
 // The prompt section. Only the allowlisted tools are described, because a
@@ -87,7 +113,13 @@ export function buildConnectionsSection(connections) {
         const required = new Set(Array.isArray(schema.input_schema.required) ? schema.input_schema.required : []);
         const fields = Object.entries(properties).slice(0, 25).map(([key, value]) => {
           const type = value && typeof value === 'object' && typeof value.type === 'string' ? value.type : 'any';
-          return `${key}${required.has(key) ? '*' : ''}: ${type}`;
+          // THE APP'S OWN ALLOWED VALUES, where it publishes a short list.
+          // Without them the model guessed "Silo" for a team called "SIL".
+          const allowed = value && typeof value === 'object' && Array.isArray(value.enum)
+            && value.enum.length && value.enum.length <= 12 && value.enum.every((v) => typeof v === 'string' && v.length <= 40)
+            ? ` one of ${value.enum.map((v) => JSON.stringify(v)).join(' | ')}`
+            : '';
+          return `${key}${required.has(key) ? '*' : ''}: ${type}${allowed}`;
         });
         if (fields.length) lines.push(`  arguments: { ${fields.join(', ')} }  (* = required)`);
       } else if (schema && !schema.input_schema) {
