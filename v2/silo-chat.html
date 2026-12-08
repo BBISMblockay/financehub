@@ -907,6 +907,21 @@
   let pendingTurn = null;          // { request_id, asked_at } while in flight
   let restoredPending = null;      // the same, read back on boot
 
+  // A SIGN-IN LEAVES THIS PAGE AND COMES BACK TO IT. The question that needed
+  // the sign-in is written down before the redirect and asked again on the
+  // way back, so nobody has to retype it. Read here, at once, because the
+  // Tools module strips both parameters from the address bar when it mounts.
+  const SIGN_IN_RESUME_PREFIX = 'silo_chat_after_sign_in_v1';
+  const SIGN_IN_RESUME_MS = 15 * 60 * 1000;
+  const MCP_RETURN = (() => {
+    try {
+      const p = new URLSearchParams(location.search);
+      return { connected: p.get('mcp_connected'), failed: p.get('mcp_error') };
+    } catch { return { connected: null, failed: null }; }
+  })();
+  // "Answer without it": the person's own press, good for one request.
+  let skipSignInNext = false;
+
   // A refresh (accidental, or the "refresh the page" prompt on an error
   // bubble) used to wipe the whole conversation -- history only ever lived
   // in this JS variable. sessionStorage is tab-scoped, which is exactly
@@ -1045,7 +1060,9 @@
     history.forEach((m, i) => {
       if (m.role === 'assistant') {
         const question = [...history.slice(0, i)].reverse().find(x => x.role === 'user')?.content || '';
-        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices, actions: m.actions });
+        renderMessage({ role: 'assistant', content: m.content, queries: m.queries, concepts: m.concepts, sources: m.sources, saveCtx: { question }, credit: m.credit, siloReports: m.siloReports, successfulIndices: m.successfulIndices, actions: m.actions, requestId: m.requestId, reported: m.reported });
+        // Only the newest: an older offer was either taken or talked past.
+        if (m.signIn && i === history.length - 1) renderSignInCard(m.signIn, question);
       } else {
         renderMessage({ role: 'user', content: m.content, images: m.imageUrls });
       }
@@ -1431,11 +1448,37 @@
       }
       return;
     }
+    const signInBtn = ev.target.closest('[data-sign-in]');
+    if (signInBtn) {
+      const card = signInBtn.closest('[data-sign-in-card]');
+      await startChatSignIn(card);
+      return;
+    }
+    const signInSkip = ev.target.closest('[data-sign-in-skip]');
+    if (signInSkip) {
+      const card = signInSkip.closest('[data-sign-in-card]');
+      const question = card?.dataset.question || '';
+      card?.remove();
+      if (question) { skipSignInNext = true; await sendMessage(question); }
+      return;
+    }
+    const redraft = ev.target.closest('[data-redraft]');
+    if (redraft) {
+      await redraftAction(redraft.dataset.redraft, redraft);
+      return;
+    }
+    const notHelpful = ev.target.closest('[data-not-helpful]');
+    if (notHelpful) {
+      await reportNotHelpful(notHelpful);
+      return;
+    }
     const askDismiss = ev.target.closest('[data-ask-dismiss]');
     if (askDismiss) {
       // Nothing was written, so there is nothing to record: the card goes.
       askDismiss.closest('[data-ask-card]')?.remove();
       askDismiss.closest('[data-pick-card]')?.remove();
+      askDismiss.closest('[data-sign-in-card]')?.remove();
+      askDismiss.closest('[data-retry-card]')?.remove();
       return;
     }
     const dismiss = ev.target.closest('[data-dismiss-action]');
@@ -1826,7 +1869,129 @@
     }
   }
 
-  function settleCard(id, { kind, title, detail, link, recover, followUp, records }) {
+  // ---- One press instead of instructions ---------------------------------
+  // An app that needs signing in is a button, here, where the request was
+  // made. The request is kept and asked again when the person comes back.
+  function renderSignInCard(signIn, question) {
+    if (!signIn || !signIn.connection_id) return;
+    document.querySelectorAll('#log [data-sign-in-card]').forEach((node) => node.remove());
+    const wrap = document.createElement('div');
+    wrap.className = 'ac-action';
+    wrap.dataset.signInCard = signIn.connection_id;
+    wrap.dataset.label = signIn.label || '';
+    wrap.dataset.question = question || '';
+    wrap.innerHTML = `<div class="ac-action-title">${esc(signIn.label || 'This app')} needs signing in</div>
+      <div class="ac-action-acts">
+        <button type="button" class="ac-save-btn" data-sign-in="1">Sign in</button>
+        <button type="button" class="ac-save-btn" data-sign-in-skip="1">Answer without it</button>
+      </div>`;
+    el('log').appendChild(wrap);
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+
+  async function startChatSignIn(card) {
+    if (!card) return;
+    if (!_mcp || typeof _mcp.signIn !== 'function') {
+      setStatus('Open Tools to sign in to that app.', 'warn', 6000);
+      return;
+    }
+    // Written down BEFORE the page leaves, scoped to this person and company
+    // like the conversation itself, and only good for a few minutes.
+    try {
+      if (card.dataset.question) {
+        sessionStorage.setItem(scopeKey(SIGN_IN_RESUME_PREFIX), JSON.stringify({
+          v: 1,
+          user_id: identity.userId,
+          company_id: identity.companyId,
+          question: card.dataset.question,
+          at: Date.now(),
+        }));
+      }
+    } catch { /* the sign-in still works; the question is simply asked again by hand */ }
+    card.classList.add('is-busy');
+    try {
+      await _mcp.signIn(card.dataset.signInCard, card.dataset.label || undefined);
+    } finally {
+      // Still here means the redirect did not happen, and the module has
+      // already said why.
+      card.classList.remove('is-busy');
+    }
+  }
+
+  /** Back from a sign-in: ask the kept question again, once. A sign-in that
+   *  failed drops it -- the module reports the failure, and re-asking would
+   *  only meet the same wall. */
+  function takeSignInResume() {
+    let kept = null;
+    try {
+      const raw = sessionStorage.getItem(scopeKey(SIGN_IN_RESUME_PREFIX));
+      sessionStorage.removeItem(scopeKey(SIGN_IN_RESUME_PREFIX));
+      kept = raw ? JSON.parse(raw) : null;
+    } catch { kept = null; }
+    if (!MCP_RETURN.connected || MCP_RETURN.failed) return null;
+    if (!kept || kept.v !== 1 || kept.user_id !== identity.userId
+      || (kept.company_id || null) !== (identity.companyId || null)) return null;
+    if (!(Date.now() - Number(kept.at) < SIGN_IN_RESUME_MS)) return null;
+    const question = typeof kept.question === 'string' ? kept.question.trim() : '';
+    return question ? question.slice(0, 4000) : null;
+  }
+
+  // "Try again" on something that did not go out: the runner raises a NEW
+  // card from what the old one already held. Nothing is sent by this press;
+  // the new card is approved like any other.
+  async function redraftAction(actionId, button) {
+    if (!actionId) return;
+    if (button) button.disabled = true;
+    try {
+      const out = await callActionRun({ mode: 'redraft', action_id: actionId });
+      if (!out?.action) throw new Error(out?.message || 'SILO could not prepare that again.');
+      button?.closest('[data-retry-card]')?.remove();
+      button?.remove();
+      renderMessage({ role: 'assistant', content: 'Nothing has gone out yet. It is on the card below.', actions: [out.action] });
+      loadWaitingWork();
+    } catch (error) {
+      if (button) button.disabled = false;
+      setStatus(String(error?.message || error), 'error', 7000);
+    }
+  }
+
+  function renderRetryCard(retry) {
+    if (!retry || !retry.action_id) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'ac-action';
+    wrap.dataset.retryCard = retry.action_id;
+    wrap.innerHTML = `<div class="ac-action-title">${esc(retry.title || 'Try it again')}</div>
+      <div class="ac-action-acts">
+        <button type="button" class="ac-save-btn" data-redraft="${esc(retry.action_id)}">Try again</button>
+        <button type="button" class="ac-save-btn" data-ask-dismiss="1">Not now</button>
+      </div>`;
+    el('log').appendChild(wrap);
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+
+  // "This didn't help": the person's own verdict on an answer. SILO files it
+  // against the request it already logged; nothing typed here is trusted.
+  async function reportNotHelpful(button) {
+    const requestId = button.dataset.notHelpful;
+    if (!requestId) return;
+    button.disabled = true;
+    try {
+      const { data, error } = await sb.rpc('silo_chat_file_failure', { p_kind: 'not_helpful', p_request_id: requestId });
+      if (error || data !== true) throw new Error('SILO could not report that. Try again.');
+      const note = document.createElement('span');
+      note.className = 'ac-action-facts';
+      note.dataset.reported = requestId;
+      note.textContent = 'Reported to SILO.';
+      button.replaceWith(note);
+      const entry = history.find((m) => m.requestId === requestId);
+      if (entry) { entry.reported = true; saveHistoryToSession(); }
+    } catch (error) {
+      button.disabled = false;
+      setStatus(String(error?.message || error), 'error', 6000);
+    }
+  }
+
+  function settleCard(id, { kind, title, detail, link, recover, followUp, records, retry, reported }) {
     const card = actionCardEl(id);
     if (!card) return;
     card.classList.remove('is-busy');
@@ -1846,6 +2011,11 @@
     const recoverHtml = recover
       ? `<div class="ac-action-acts"><button type="button" class="ac-save-btn" data-recover-action="${esc(id)}">Find existing</button></div>`
       : '';
+    // Raise it again from what the card already held. Offered only where the
+    // runner said it definitely did not go out.
+    const retryHtml = retry
+      ? `<div class="ac-action-acts"><button type="button" class="ac-save-btn" data-redraft="${esc(id)}">Try again</button></div>`
+      : '';
     // The write happened outside SILO; this asks what should change INSIDE it.
     // Only after a success, because a change here would otherwise assert
     // something SILO does not know happened.
@@ -1864,7 +2034,8 @@
       : '';
     card.innerHTML = `<div class="ac-action-title">${esc(title)}</div>`
       + (detail ? `<div class="ac-action-facts">${esc(detail)}</div>` : '')
-      + recordsHtml + linkHtml + recoverHtml + followUpHtml;
+      + (reported ? '<div class="ac-action-facts" data-reported="1">Reported to SILO.</div>' : '')
+      + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;
   }
 
 
@@ -1931,6 +2102,11 @@
         // it needs SILO's own marker on the record it may have created.
         recover: out?.recoverable === true,
         records: out?.per_record || null,
+        // ONLY a definite failure of a connected-app card. Anything unsure
+        // may have gone out, and a second copy is the cost of offering this.
+        retry: !unsure && out?.outcome === 'error' && card?.dataset.kind === 'tool_call'
+          && !(Array.isArray(out?.needs_input) && out.needs_input.length),
+        reported: out?.reported === true,
       });
       setStatus(out?.message || out?.error || `That could not be ${verbs.verb === 'send' ? 'sent' : `${verbs.verb}d`}.`,
         unsure ? 'warn' : 'neg', 8000);
@@ -2054,7 +2230,7 @@
     }
   }
 
-  function renderMessage({ role, content, queries, isError, retryable, saveCtx, images, concepts, sources, suggestWorkflow, credit, siloReports, successfulIndices, actions }) {
+  function renderMessage({ role, content, queries, isError, retryable, saveCtx, images, concepts, sources, suggestWorkflow, credit, siloReports, successfulIndices, actions, requestId, reported }) {
     el('emptyState')?.remove();
     const wrap = document.createElement('div');
     wrap.className = `ac-msg ac-msg--${isError ? 'error' : role}`;
@@ -2120,6 +2296,14 @@
       saveContexts.set(ctxId, { question: saveCtx.question, answer: content, queries, parts, verified: Array.isArray(successfulIndices) });
       saveHtml = `<div class="ac-answer-actions"><button type="button" class="ac-save-btn" data-save-id="${ctxId}">Save report</button></div>`;
     }
+    // A dead end SILO filed itself says so; any other logged answer carries
+    // the one press that files it.
+    let helpHtml = '';
+    if (role === 'assistant' && !isError && requestId) {
+      helpHtml = reported
+        ? `<div class="ac-answer-actions"><span class="ac-action-facts" data-reported="${esc(requestId)}">Reported to SILO.</span></div>`
+        : `<div class="ac-answer-actions"><button type="button" class="ac-save-btn" data-not-helpful="${esc(requestId)}">This didn't help</button></div>`;
+    }
     // Errors get a short next-step note -- a retry button when the request
     // is safe to just resend (transient timeout/network issues), otherwise
     // a refresh hint (e.g. auth expired -- retrying won't fix that).
@@ -2157,6 +2341,7 @@
         ${queriesHtml}
         ${sourcesHtml}
         ${saveHtml}
+        ${helpHtml}
         ${retryHtml}
       </div>`;
     el('log').appendChild(wrap);
@@ -2407,6 +2592,8 @@
   async function askSilo() {
     const requestId = newRequestId();
     const askedAt = Date.now();
+    const skipSignIn = skipSignInNext;
+    skipSignInNext = false;
     const controller = new AbortController();
     const turn = { requestId, generation: conversationGeneration, controller };
     activeTurn = turn;
@@ -2474,6 +2661,9 @@
           // the authoritative value itself and uses this only to REFUSE a
           // disagreement -- it can never widen what the asker may see.
           company_entity_id: identity.companyId,
+          // So "it failed at 7:09 PM" is this person's clock, not the server's.
+          time_zone: (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; } })(),
+          ...(skipSignIn ? { skip_sign_in: true } : {}),
         }),
       });
       let data = await res.json();
@@ -2594,11 +2784,19 @@
       if (data.proposed_actions && data.proposed_actions.length) historyEntry.actions = data.proposed_actions;
       if (data.ai_credit) historyEntry.credit = data.ai_credit;
       if (data.silo_reports_used && data.silo_reports_used.length) historyEntry.siloReports = data.silo_reports_used;
+      // Only an answer the server LOGGED can be reported: the id is the
+      // pointer the report is filed against. An unlogged one gets no button.
+      const loggedId = typeof data.request_id === 'string' && data.audit_logged !== false ? data.request_id : null;
+      if (loggedId) historyEntry.requestId = loggedId;
+      if (data.reported === true) historyEntry.reported = true;
+      if (data.sign_in && data.sign_in.connection_id) historyEntry.signIn = data.sign_in;
       history.push(historyEntry);
       unansweredEntry = null;
       saveHistoryToSession();
       const question = [...history].reverse().find(m => m.role === 'user')?.content || '';
-      renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices, actions: data.proposed_actions });
+      renderMessage({ role: 'assistant', content: data.answer, queries: data.queries_run, saveCtx: { question }, concepts: data.concepts, sources: data.sources, suggestWorkflow: data.suggest_workflow, credit: data.ai_credit, siloReports: data.silo_reports_used, successfulIndices: data.successful_query_indices, actions: data.proposed_actions, requestId: loggedId, reported: data.reported === true });
+      if (historyEntry.signIn) renderSignInCard(historyEntry.signIn, question);
+      if (data.retry_action && data.retry_action.action_id) renderRetryCard(data.retry_action);
       // A VERDICT THE SERVER SETTLED ITSELF. Typing "approved" used to reach
       // the model like any other question; now SILO runs the one waiting card
       // and hands back the runner's own answer, so the card above is painted
@@ -3939,10 +4137,17 @@
     // went away. Last because everything above has to be on screen first --
     // the restored conversation, the chrome, the composer -- and not awaited
     // because it can sit polling for minutes, and boot() must not.
+    // Always taken, so a kept question never outlives the visit it was for.
+    const afterSignIn = takeSignInResume();
     if (restoredPending) {
       const pending = restoredPending;
       restoredPending = null;
       resumePendingAnswer(pending);
+    } else if (afterSignIn) {
+      // Back from signing in: the offer is spent, and the question the person
+      // already asked goes up again without being retyped.
+      document.querySelectorAll('#log [data-sign-in-card]').forEach((node) => node.remove());
+      sendMessage(afterSignIn);
     }
   }
 

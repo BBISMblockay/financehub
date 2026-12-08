@@ -235,6 +235,29 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       }
     }
 
+    // RAISE A CARD AGAIN FROM WHAT IT ALREADY HOLDS. A card that failed, timed
+    // out or was cancelled still carries its whole ask -- the tool and every
+    // argument -- so "try again" is one press and nothing is retyped. Blake,
+    // 2026-12-07, asked for a message id that was sitting in the row that had
+    // failed ten minutes earlier: "brutal".
+    //
+    // It SENDS NOTHING and trusts nothing on the old row. The stored tool and
+    // arguments go back through draftAction, which re-reads the allowlists,
+    // the connection and the server's published schema as they are NOW, so a
+    // tool switched off since, or a connection removed, is refused exactly as
+    // a first ask would be. What comes out is a new `proposed` card.
+    if (String(body?.mode || '') === 'redraft') {
+      const redraftId = String(body?.action_id || '').trim();
+      if (!/^[0-9a-f-]{36}$/i.test(redraftId)) return reply({ error: 'Say which card to raise again.' }, 400);
+      try {
+        return await redraftAction({ actionId: redraftId, caller, admin, userId: identity.user.id, now });
+      } catch (error) {
+        if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
+        console.error('[silo-action-run] redraft failed', { message: String(error?.message || error) });
+        return reply({ error: 'SILO could not raise that again. Nothing was proposed.' }, 500);
+      }
+    }
+
     // LOOK FOR WHAT A LOST REPLY LEFT BEHIND. Read-only: it searches a
     // read-allowlisted tool for SILO's own marker, and the only thing it can
     // change in SILO is an action that is already 'unknown'.
@@ -283,31 +306,31 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         throw new Refusal(`That action is ${action.status}.`, 409);
       }
       if (action.capability === 'create_tracker_issue') {
-        return await runRecordWrite({
+        return await reportIfFailed(await runRecordWrite({
           action, admin, fetchImpl, now, userId: identity.user.id,
-        });
+        }), { caller, actionId: action.id });
       }
       // A card for ANY tool a workspace switched on. The same run as the
       // tracker's -- one claim, one call, one settled run -- with a looser
       // proof: a comment or an update names no new record, so the proof is
       // that the server accepted the call rather than an id it never returns.
       if (action.capability === 'call_connected_tool') {
-        return await runRecordWrite({
+        return await reportIfFailed(await runRecordWrite({
           action, admin, fetchImpl, now, userId: identity.user.id, proofKind: 'reply',
-        });
+        }), { caller, actionId: action.id });
       }
       // A change to one of SILO's OWN records. No connected system, no
       // credential: the database function does the update under this person's
       // own token, against the column the capability declares, and settles the
       // action by the row count rather than by the attempt.
       if (!['send_po_email'].includes(action.capability)) {
-        return await runSiloRecordWrite({ action, caller });
+        return await reportIfFailed(await runSiloRecordWrite({ action, caller }), { caller, actionId: action.id });
       }
 
-      return await sendPoEmail({
+      return await reportIfFailed(await sendPoEmail({
         action, caller, admin, env, fetchImpl, now, supabaseUrl,
         userId: identity.user.id,
-      });
+      }), { caller, actionId: action.id });
     } catch (error) {
       if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
       console.error('[silo-action-run] failed', { action_id: actionId, message: String(error?.message || error) });
@@ -316,6 +339,37 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
   };
 }
 
+
+/**
+ * A RUN THAT DID NOT WORK IS A TICKET BACK TO THE SILO TEAM.
+ *
+ * Every way a run ends comes back through here as the Response the page will
+ * read, so this is the one place that sees all of them. Where the answer is
+ * not `ok`, the database is asked to file it -- and is handed only the card's
+ * id. It reads the tool, the error and the outcome from the card and its run
+ * itself, and files nothing unless that card is this person's own and really
+ * did settle `failed` or `unknown`. So a refusal before anything ran (an
+ * expired card, someone who may not approve) reports nothing, which is right:
+ * those are answers, not faults.
+ *
+ * Best-effort, and the run's own answer is never altered: `reported: true` is
+ * ADDED so the card can say "Reported to SILO", and a ticket that could not be
+ * filed leaves the response exactly as the run wrote it.
+ */
+async function reportIfFailed(response, { caller, actionId }) {
+  try {
+    const out = await response.clone().json();
+    if (out?.ok === true) return response;
+    const { data: filed, error } = await caller.rpc('silo_chat_file_failure', {
+      p_kind: 'card_failed',
+      p_action_id: actionId,
+    });
+    if (error || filed !== true) return response;
+    return reply({ ...out, reported: true }, response.status);
+  } catch {
+    return response;
+  }
+}
 
 // ---- the no-model routes ------------------------------------------------
 // Everything below reads SILO's own rows under the CALLER's token and writes
@@ -570,6 +624,50 @@ async function draftAction(options) {
     throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
   }
   return draftPoEmail({ ...options, capability });
+}
+
+/** The old card, read as the CALLER, turned back into the ask that made it. */
+async function redraftAction({ actionId, caller, admin, userId, now }) {
+  const { data: old, error } = await caller
+    .from('silo_action_requests')
+    .select('id,capability,detail,status,expires_at,connection_id,requested_by')
+    .eq('id', actionId)
+    .maybeSingle();
+  if (error || !old) throw new Refusal('That card is not available in this workspace.', 404);
+  // Your own card only. Raising a coworker's ask again would put a card in
+  // front of you that you never asked for, under your name.
+  if (old.requested_by !== userId) throw new Refusal('Only the person who raised a card can raise it again.', 403);
+  const lapsed = old.status === 'proposed' && old.expires_at && new Date(old.expires_at).getTime() <= now().getTime();
+  if (!['failed', 'expired', 'cancelled'].includes(old.status) && !lapsed) {
+    // Done, running, waiting or UNKNOWN. Unknown above all: the call may have
+    // gone out, and a second card is how something is sent twice.
+    throw new Refusal(old.status === 'unknown'
+      ? 'SILO cannot tell whether that went out, so it will not raise it again. Check the app first.'
+      : `That card is ${old.status}, so there is nothing to raise again.`, 409);
+  }
+  const detail = old.detail && typeof old.detail === 'object' ? old.detail : {};
+  if (old.capability !== 'call_connected_tool' || detail.kind !== 'tool_call'
+      || typeof detail.tool !== 'string' || !detail.tool
+      || !detail.arguments || typeof detail.arguments !== 'object') {
+    throw new Refusal('That one is rebuilt from a SILO record, so ask for it again in your own words.', 409);
+  }
+  // The connection it went through, by the label the caller can see. A
+  // connection that is gone or no longer theirs is not visible, and the draft
+  // then refuses rather than picking another one for them.
+  const { data: via } = old.connection_id
+    ? await caller.from('silo_mcp_connections_v').select('id,label').eq('id', old.connection_id).maybeSingle()
+    : { data: null };
+  if (!via?.label) throw new Refusal('The app that card went through is no longer connected here.', 409);
+  return draftAction({
+    capability: 'call_connected_tool',
+    targetRef: '',
+    targetRefs: null,
+    noun: '',
+    inputs: { connection: via.label, tool: detail.tool, arguments: detail.arguments },
+    saveInputs: false,
+    note: null,
+    caller, admin, userId,
+  });
 }
 
 const CODE_CAPABILITIES = new Set(['send_po_email', 'create_tracker_issue', 'file_invoice_as_payment_request']);
@@ -1573,6 +1671,18 @@ async function saveInput({ input, inputs, context, caller }) {
 }
 
 // One read from a connected server, stored with its source and its as_of.
+/** A failure worth asking a READ again for: the request never got an answer
+ *  (a dropped connection, DNS, a reset) or a gateway said it was briefly
+ *  unavailable. Never a refusal -- 401, 403, 404, a bad argument -- which is
+ *  the server's considered answer, and never a timeout, which the person has
+ *  already waited out. Exported for its test. */
+export function isReadBlip(error) {
+  if (!(error instanceof McpError)) return false;
+  if (error.kind !== 'error') return false;
+  const status = error.status;
+  return status === null || status === undefined || status === 502 || status === 503 || status === 504;
+}
+
 async function callConnectedTool({ label, connectionId, toolName, args, caller, admin, fetchImpl, now, userId }) {
   if (!toolName) throw new Refusal('Say which tool to call.', 400);
 
@@ -1625,10 +1735,24 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
 
   let outcome;
   try {
-    outcome = await callTool({
-      fetchImpl, url: connection.server_url, token,
-      toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}`,
-    });
+    try {
+      outcome = await callTool({
+        fetchImpl, url: connection.server_url, token,
+        toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}`,
+      });
+    } catch (error) {
+      // A BLIP IS RETRIED ONCE BEFORE ANYONE HEARS ABOUT IT. This is a READ --
+      // mayCall above refused anything on the write allowlist -- so asking
+      // twice changes nothing on the far side, which is the whole reason it is
+      // safe here and nowhere else in this file. Only for a connection that
+      // dropped or a gateway that was briefly unavailable (isReadBlip): a
+      // refusal is an answer, and a timeout has already cost twenty seconds.
+      if (!isReadBlip(error)) throw error;
+      outcome = await callTool({
+        fetchImpl, url: connection.server_url, token,
+        toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}:retry`,
+      });
+    }
   } catch (error) {
     const message = error instanceof McpError ? error.message : String(error?.message || error);
     await recordCallFailure({ admin, connection, error, message, now });

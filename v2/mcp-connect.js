@@ -645,6 +645,10 @@
        *  identifies it; the catalog row carries native_provider, and the
        *  server decides what the connection becomes. */
       connectActionsFor(slug) { return startSignIn({ slug }); },
+      /** Sign in again to a connection that already exists, from somewhere
+       *  other than its row: Ask SILO offers this in the chat itself when a
+       *  request names an app that needs it. Same press, same path. */
+      signIn(connectionId, label) { return startSignIn({ connection_id: connectionId }, label); },
     };
   }
 

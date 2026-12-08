@@ -3803,5 +3803,150 @@ await test('an expired card blocks nothing', async () => {
   eq(calls.route.length, 1, 'an expired card was treated as waiting');
 });
 
+console.log('\n-- the next step, from SILO\'s own records --');
+
+// The 2026-12-08 plan's first PR. Each of these used to be a model round that
+// ended in instructions: "did it go?" answered from a request-start snapshot,
+// a sign-in notice written as a paragraph, and a dead end nobody heard about.
+// They are run here through the real handler because the lib tests cannot see
+// whether the handler ASKS the lib, in which order, or what it does next.
+
+const FAILED_CARD = [{
+  id: '55555555-5555-4555-8555-555555555555',
+  capability: 'call_connected_tool',
+  title: 'Forward email on Mailbox',
+  status: 'failed',
+  detail: { kind: 'tool_call', tool: 'forward', arguments: { to: 'someone@example.com', messageId: 'abc' } },
+  connection_id: '88888888-8888-4888-8888-888888888888',
+  created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+  expires_at: new Date(Date.now() + 25 * 60_000).toISOString(),
+}];
+const askNext = (text, opts = {}, extra = {}) => ask(
+  { history: [{ role: 'user', content: text }], request_id: REQUEST_ID, ...extra },
+  { connections: PILOT_CONNECTION, siloActionsEnabled: true, ...opts },
+);
+
+await test('"did it go?" is answered from the action record, with no model call', async () => {
+  const calls = installActionRoute({ ok: true });
+  const { json, client } = await askNext('did it go?', { waitingCards: FAILED_CARD });
+  eq(calls.model, 0, 'the model was called to read the action record');
+  eq(calls.route.length, 0, 'asking how it went must not run or raise anything');
+  eq(json.route, 'status', 'route');
+  assert(/^No\. "Forward email on Mailbox" did not go through/.test(json.answer), `answer: ${json.answer}`);
+  eq(json.retry_action, { action_id: FAILED_CARD[0].id, title: 'Forward email on Mailbox' }, 'the one press on offer');
+  // Only this person's own cards, only recent ones, and in a total order:
+  // this route describes what it picks as "yours".
+  const read = client.__state.builders.find((b) => b._table === 'silo_action_requests' && b._op === 'select');
+  assert(read._eq.some(([col, val]) => col === 'requested_by' && val === USER.id), 'the read is not limited to the caller');
+  assert(read._gt.some(([col]) => col === 'created_at'), 'the read has no time window');
+  eq(read._order, [['created_at', false], ['id', true]], 'the read is not totally ordered');
+  eq(wrote(client, 'silo_chat_audit_log').length, 0, 'a free answer is not a logged model answer');
+});
+
+await test('"try again" asks the runner for a new card and sends nothing itself', async () => {
+  const fresh = { id: '44444444-4444-4444-8444-444444444444', capability: 'call_connected_tool', kind: 'tool_call', title: 'Forward email on Mailbox' };
+  const calls = installActionRoute({ ok: true, action: fresh });
+  const { json } = await askNext('try again', { waitingCards: FAILED_CARD });
+  eq(calls.model, 0, 'model');
+  eq(calls.route, [{ mode: 'redraft', action_id: FAILED_CARD[0].id }], 'the runner is asked to redraft that card and nothing else');
+  eq(json.proposed_actions, [fresh], 'the new card is what comes back');
+  assert(/Nothing has happened yet/.test(json.answer), `answer: ${json.answer}`);
+});
+
+await test('an outcome SILO cannot confirm is never raised again by typing', async () => {
+  const calls = installActionRoute({ ok: true, action: { id: 'x' } });
+  await askNext('try again', { waitingCards: [{ ...FAILED_CARD[0], status: 'unknown' }] });
+  eq(calls.route.length, 0, 'an unknown outcome was sent to the runner to be raised again');
+});
+
+await test('with nothing recent, or switched off, the question is an ordinary one', async () => {
+  let calls = installActionRoute({ ok: true });
+  await askNext('did it go?', { waitingCards: [] });
+  assert(calls.model >= 1, 'no card to describe, so the model answers');
+  calls = installActionRoute({ ok: true });
+  const { json } = await askNext('did it go?', { waitingCards: FAILED_CARD, siloActionsEnabled: false });
+  assert(calls.model >= 1, 'a workspace that is not switched on gets the ordinary answer');
+  eq(json.route, undefined, 'and no status route');
+});
+
+const NEEDS_SIGN_IN = [{ ...PILOT_CONNECTION[0], needs_reauth: true, last_error: 'Sign in again to reconnect this app.' }];
+
+await test('an app that needs signing in is answered with the sign-in, before any model call', async () => {
+  const calls = installActionRoute({ ok: true });
+  const { json, client } = await askNext('find the carrier invoices in Mailbox', { connections: NEEDS_SIGN_IN });
+  eq(calls.model, 0, 'the model was called for a request SILO knew could not run');
+  eq(calls.route.length, 0, 'runner');
+  eq(json.sign_in, { connection_id: NEEDS_SIGN_IN[0].id, label: 'Mailbox' }, 'which connection to sign in to');
+  eq(json.route, 'fix', 'route');
+  eq(wrote(client, 'silo_chat_audit_log').length, 0, 'nothing was answered, so nothing is logged or charged');
+});
+
+await test('a workspace that is not switched on is never offered a sign-in', async () => {
+  const calls = installActionRoute({ ok: true });
+  const { json } = await askNext('find the carrier invoices in Mailbox', { connections: NEEDS_SIGN_IN, siloActionsEnabled: false });
+  assert(calls.model >= 1, 'the ordinary answer');
+  eq(json.sign_in, undefined, 'a door that is not there was offered');
+});
+
+await test('"answer without it" is honoured, and a working app is never held back', async () => {
+  let calls = installActionRoute({ ok: true });
+  let out = await askNext('find the carrier invoices in Mailbox', { connections: NEEDS_SIGN_IN }, { skip_sign_in: true });
+  assert(calls.model >= 1, 'the person said answer anyway and was shown the button again');
+  eq(out.json.sign_in, undefined, 'sign_in');
+  calls = installActionRoute({ ok: true });
+  out = await askNext('find the carrier invoices in Mailbox', { connections: PILOT_CONNECTION });
+  assert(calls.model >= 1, 'a connection that works was held back');
+  // A truthy string is not the person's press.
+  calls = installActionRoute({ ok: true });
+  out = await askNext('find the carrier invoices in Mailbox', { connections: NEEDS_SIGN_IN }, { skip_sign_in: 'true' });
+  eq(calls.model, 0, 'anything but true skipped the sign-in');
+});
+
+await test('every logged answer records which state it ended in', async () => {
+  installModel([
+    { content: [{ type: 'tool_use', id: 'tu_1', name: 'run_sql', input: { query: 'select 1 as n' } }], stop_reason: 'tool_use' },
+    say('Net sales were 12 [R1].'),
+  ]);
+  const { json, client } = await ask(BASIC, { rpcResults: [{ n: 12 }] });
+  eq(json.outcome, 'answered', 'the reply says how it ended');
+  eq(json.request_id, REQUEST_ID, 'and which request it was');
+  eq(auditRow(client).diagnostics.context.outcome.state, 'answered', 'the log row carries the state where the database reads it');
+  eq(json.reported, undefined, 'an answer is not a ticket');
+  assert(!client.__state.rpcCalls.some((c) => c.name === 'silo_chat_file_failure'), 'an answer with evidence filed a ticket');
+});
+
+await test('a dead end is filed with a pointer and nothing else', async () => {
+  installModel([say("I can't do that from here.")]);
+  const { json, client } = await ask(BASIC, { rpcResults: (n, args) => (args && args.p_kind ? true : []) });
+  eq(json.outcome, 'dead_end', 'outcome');
+  eq(json.reported, true, 'the person is told it was reported');
+  eq(auditRow(client).diagnostics.context.outcome, { state: 'dead_end', reason: 'cannot_do' }, 'the log row says what kind');
+  const filed = client.__state.rpcCalls.filter((c) => c.name === 'silo_chat_file_failure');
+  eq(filed.length, 1, 'filed once');
+  eq(filed[0].args, { p_kind: 'dead_end', p_request_id: REQUEST_ID }, 'the database is handed a pointer; it reads the rest itself');
+  // The row must exist before the function is asked to read it.
+  const order = client.__state.order;
+  assert(order.includes('audit'), 'no log row was written');
+});
+
+await test('a dead end with no log row is not reported, and the answer still arrives', async () => {
+  installModel([say("I can't do that from here.")]);
+  const { json, client } = await ask(BASIC, {
+    auditError: { message: 'insert refused' },
+    rpcResults: (n, args) => (args && args.p_kind ? true : []),
+  });
+  eq(json.answer, "I can't do that from here.", 'answer');
+  eq(json.reported, undefined, 'reported');
+  assert(!client.__state.rpcCalls.some((c) => c.name === 'silo_chat_file_failure'), 'a ticket was filed against a row that does not exist');
+});
+
+await test('a ticket that cannot be filed does not cost the person their answer', async () => {
+  installModel([say("I can't do that from here.")]);
+  const { res, json } = await ask(BASIC, { rpcError: (n, args) => (args && args.p_kind ? { message: 'function missing' } : null) });
+  eq(res.status, 200, 'status');
+  eq(json.answer, "I can't do that from here.", 'answer');
+  eq(json.reported, undefined, 'nothing was filed, so nothing is claimed');
+});
+
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);
