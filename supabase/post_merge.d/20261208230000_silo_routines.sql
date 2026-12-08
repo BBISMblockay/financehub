@@ -1,0 +1,11 @@
+-- 20261208230000: routines. A card SILO has already carried out can be KEPT,
+-- and the clock raises the same card again, `proposed`, attributed to the
+-- person who kept it -- so a person still presses it and silo_action_approve
+-- still decides who may. The firing is SQL only (pg_cron -> silo_routines_tick,
+-- the way silo_cron_watchdog runs), so there is no edge function in this path.
+-- `level` is pinned to 'raise' by a CHECK: acting unattended would spend the
+-- owner's stored vendor credential with nobody present. It also lifts
+-- silo_action_approve's authority CASE into silo_action_authority_ok, so the
+-- clock can ask about a NAMED person, and gives the card-expiry sweep a
+-- company argument (silo_action_expire_overdue_for) so one writer covers both.
+\ir ../migrations/20261208230000_silo_routines.sql
