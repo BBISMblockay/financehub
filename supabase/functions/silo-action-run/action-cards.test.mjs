@@ -15,7 +15,8 @@
 //      invents no property and fills no value nobody gave it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHandler } from './handler.mjs';
+import { createHandler, isReadBlip } from './handler.mjs';
+import { McpError } from './mcp-client.mjs';
 
 const COMPANY = '11111111-1111-4111-8111-111111111111';
 const OTHER_COMPANY = '1111111a-1111-4111-8111-111111111111';
@@ -87,6 +88,8 @@ function clients({
   // Several open cards for one tool, which is legal: the index keys on the
   // arguments too. Used to prove the collision is matched, not guessed.
   actionRows = null,
+  // What the database answers when asked to file a ticket.
+  fileFailure = { data: true, error: null },
 } = {}) {
   const calls = [];
   const inserted = [];
@@ -122,6 +125,7 @@ function clients({
       if (name === 'silo_action_apply_record_write') return { data: applyResult, error: applyError };
       if (name === 'silo_action_run_start') return { data: { run_id: RUN, acquired: true }, error: null };
       if (name === 'silo_action_run_settle') return { data: { run_id: RUN }, error: null };
+      if (name === 'silo_chat_file_failure') return fileFailure;
       return { data: null, error: null };
     },
     from: (table) => {
@@ -179,10 +183,13 @@ function clients({
         update: (payload) => {
           const updates = { table, payload, updated: true };
           inserted.push(updates);
-          return {
-            eq: () => Promise.resolve({ error: null }),
+          // Any number of filters, then awaited: marking a connection as
+          // needing a sign-in filters on the id AND the token it judged.
+          const updated = {
+            eq: () => updated,
             then: (resolve) => Promise.resolve({ error: null }).then(resolve),
           };
+          return updated;
         },
         maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
         then: (resolve) => Promise.resolve({ data: rows, error: null }).then(resolve),
@@ -746,4 +753,187 @@ await test('a tool card is titled in words, not in the tool its server named', a
   assert.equal(out.action.title, 'Forward on Gmail');
   assert.equal(out.action.what, 'Forward');
   assert.equal(out.action.tool, 'forward', 'and the tool itself is still named for the runner');
+});
+
+// ---------------------------------------------------------------------------
+// Try again, one retry for a read, and a failed run as a ticket (2026-12-08)
+// ---------------------------------------------------------------------------
+// Three ways Ask SILO stopped handing work back to the person. Each test is a
+// way one of them could hurt: a card raised again for something that may have
+// already gone out, a write sent twice in the name of a retry, a ticket filed
+// with something the caller said rather than something the record holds.
+
+const FAILED_CARD = {
+  id: ACTION, company_entity_id: COMPANY, capability: 'call_connected_tool',
+  title: 'Create item on Tracker',
+  detail: { kind: 'tool_call', tool: 'create_item', arguments: { name: 'Pack samples', board: 'Ops' }, tool_properties: ['name', 'board'] },
+  target_id: null, connection_id: CONNECTION, status: 'failed', requested_by: USER, expires_at: '2026-12-06T23:00:00Z',
+};
+const redraft = (id = ACTION) => request({ mode: 'redraft', action_id: id });
+
+await test('try again raises a NEW card from the old one, with its own arguments and nothing retyped', async () => {
+  const h = handler({ clients: { actionRow: FAILED_CARD } });
+  const res = await h.handle(redraft());
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.action.kind, 'tool_call');
+  assert.deepEqual(out.action.arguments, { name: 'Pack samples', board: 'Ops' });
+  assert.equal(out.action.via, 'Tracker');
+  const made = h.inserted.find(row => row.table === 'silo_action_requests' && !row.updated);
+  assert.ok(made, 'no card was proposed');
+  assert.equal(made.payload.detail.tool, 'create_item');
+  assert.equal(made.payload.requested_by, USER);
+  // It is a proposal. Nothing was sent to the connected app.
+  assert.equal(h.fetchImpl.seen.filter(c => c.method === 'tools/call').length, 0);
+});
+
+await test('a card whose outcome is unknown, done, running or still waiting is never raised again', async () => {
+  for (const status of ['unknown', 'done', 'running', 'approved', 'partial']) {
+    const h = handler({ clients: { actionRow: { ...FAILED_CARD, status } } });
+    const res = await h.handle(redraft());
+    assert.equal(res.status, 409, `a ${status} card was raised again`);
+    assert.equal(h.inserted.filter(row => row.table === 'silo_action_requests' && !row.updated).length, 0);
+  }
+  // Waiting and still inside its deadline: there is already a card to press.
+  const live = handler({ clients: { actionRow: { ...FAILED_CARD, status: 'proposed', expires_at: '2026-12-07T00:20:00Z' } } });
+  assert.equal((await live.handle(redraft())).status, 409);
+  // Waiting but past its deadline is a dead card, and may be raised again.
+  const lapsed = handler({ clients: { actionRow: { ...FAILED_CARD, status: 'proposed', expires_at: '2026-12-06T23:00:00Z' } } });
+  assert.equal((await lapsed.handle(redraft())).status, 200);
+});
+
+await test('somebody else’s card, a card rebuilt from a SILO record, and a missing one are refused', async () => {
+  const theirs = handler({ clients: { actionRow: { ...FAILED_CARD, requested_by: '99999999-9999-4999-8999-999999999999' } } });
+  assert.equal((await theirs.handle(redraft())).status, 403);
+  const record = handler({ clients: { actionRow: { ...FAILED_CARD, capability: 'send_po_email', detail: { po_name: 'PO-9' } } } });
+  const refused = await record.handle(redraft());
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /ask for it again/);
+  // A record card that happens to carry tool-shaped detail is still a record
+  // card: what it is comes from its capability, not from what its detail holds.
+  const dressed = handler({ clients: { actionRow: { ...FAILED_CARD, capability: 'set_po_status' } } });
+  assert.equal((await dressed.handle(redraft())).status, 409);
+  const none = handler();
+  assert.equal((await none.handle(redraft())).status, 404);
+  assert.equal((await none.handle(request({ mode: 'redraft', action_id: 'nope' }))).status, 400);
+});
+
+await test('try again goes back through the gates as they are NOW', async () => {
+  // The tool was switched off for writing since the card was raised.
+  const off = handler({ clients: { actionRow: FAILED_CARD, connectionViews: [{ ...CONNECTION_VIEW, write_allowlist: [] }] } });
+  const res = await off.handle(redraft());
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /not one of the tools/);
+  // The connection is gone, or no longer this person's to see.
+  const gone = handler({ clients: { actionRow: FAILED_CARD, connectionViews: [] } });
+  const goneRes = await gone.handle(redraft());
+  assert.equal(goneRes.status, 409);
+  assert.match((await goneRes.json()).error, /no longer connected/);
+});
+
+await test('try again goes back to the SAME app, even where another one holds that tool', async () => {
+  const two = [CONNECTION_VIEW, { ...CONNECTION_VIEW, id: SECOND, label: 'Second tracker' }];
+  const h = handler({ clients: { actionRow: { ...FAILED_CARD, connection_id: SECOND }, connectionViews: two } });
+  const res = await h.handle(redraft());
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.action.via, 'Second tracker');
+  const made = h.inserted.find(row => row.table === 'silo_action_requests' && !row.updated);
+  assert.equal(made.payload.connection_id, SECOND);
+});
+
+// A server that drops the first tool call and answers the second.
+function blipOnce({ status = null } = {}) {
+  let toolCalls = 0;
+  const impl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'tools/call') {
+      toolCalls += 1;
+      impl.toolCalls = toolCalls;
+      if (toolCalls === 1) {
+        if (status === null) throw new Error('socket hang up');
+        return { ok: false, status, headers: { get: () => 'text/plain' }, text: async () => 'upstream unavailable' };
+      }
+    }
+    const result = body.method === 'initialize'
+      ? { protocolVersion: '2025-06-18', serverInfo: { name: 'fake' } }
+      : { content: [{ type: 'text', text: '3 items' }] };
+    return {
+      ok: true, status: 200,
+      headers: { get: (n) => (n === 'content-type' ? 'application/json' : null) },
+      text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, result }),
+    };
+  };
+  impl.toolCalls = 0;
+  return impl;
+}
+const read = () => request({ mode: 'call', connection: 'Tracker', tool: 'get_items', arguments: { q: 'open' } });
+
+await test('a read that hits a dropped connection is asked once more, and the person hears nothing', async () => {
+  for (const status of [null, 502, 503, 504]) {
+    const fetchImpl = blipOnce({ status });
+    const h = handler({ fetchImpl });
+    const res = await h.handle(read());
+    const out = await res.json();
+    assert.equal(res.status, 200, `status ${status}: ${JSON.stringify(out)}`);
+    assert.equal(out.text, '3 items');
+    assert.equal(fetchImpl.toolCalls, 2);
+  }
+});
+
+await test('a refusal is an answer, not a blip: it is asked once', async () => {
+  for (const status of [400, 401, 403, 404, 429]) {
+    const fetchImpl = blipOnce({ status });
+    const h = handler({ fetchImpl });
+    const res = await h.handle(read());
+    assert.equal(res.status, 502, `status ${status}`);
+    assert.equal(fetchImpl.toolCalls, 1, `a ${status} was retried`);
+  }
+});
+
+await test('only an unanswered or briefly-unavailable request counts as a blip', () => {
+  assert.equal(isReadBlip(new McpError('could not reach the server', { kind: 'error' })), true);
+  assert.equal(isReadBlip(new McpError('503', { kind: 'error', status: 503 })), true);
+  assert.equal(isReadBlip(new McpError('500', { kind: 'error', status: 500 })), false, 'a 500 is the server failing, not being away');
+  assert.equal(isReadBlip(new McpError('slow', { kind: 'timeout' })), false, 'a timeout has already cost the person twenty seconds');
+  assert.equal(isReadBlip(new McpError('no', { kind: 'refused', status: 403 })), false);
+  assert.equal(isReadBlip(new Error('socket hang up')), false, 'only the client’s own classification is trusted');
+});
+
+await test('a WRITE is never sent twice in the name of a retry', async () => {
+  const fetchImpl = blipOnce();
+  const h = handler({ clients: { actionRow: TOOL_ACTION }, fetchImpl });
+  const res = await h.handle(request({ action_id: ACTION }));
+  assert.notEqual(res.status, 200);
+  assert.equal(fetchImpl.toolCalls, 1, 'an approved write was sent a second time');
+});
+
+await test('a run that failed is reported with the card’s id and nothing else', async () => {
+  const h = handler({ clients: { actionRow: TOOL_ACTION }, fetchImpl: fetchStub({ refuse: true }) });
+  const res = await h.handle(request({ action_id: ACTION }));
+  const out = await res.json();
+  assert.equal(res.status, 502, 'the run’s own status is kept');
+  assert.equal(out.status, 'failed');
+  assert.equal(out.reported, true);
+  const filed = h.calls.filter(c => c.name === 'silo_chat_file_failure');
+  assert.equal(filed.length, 1);
+  assert.equal(filed[0].client, 'caller', 'filed as the person, so the database can check the card is theirs');
+  assert.deepEqual(filed[0].args, { p_kind: 'card_failed', p_action_id: ACTION });
+});
+
+await test('a run that worked files nothing, and a ticket that could not be filed changes nothing', async () => {
+  const fine = handler({ clients: { actionRow: TOOL_ACTION } });
+  const ok = await (await fine.handle(request({ action_id: ACTION }))).json();
+  assert.equal(ok.ok, true);
+  assert.ok(!('reported' in ok));
+  assert.equal(fine.calls.filter(c => c.name === 'silo_chat_file_failure').length, 0);
+
+  for (const fileFailure of [{ data: false, error: null }, { data: null, error: { message: 'permission denied' } }]) {
+    const h = handler({ clients: { actionRow: TOOL_ACTION, fileFailure }, fetchImpl: fetchStub({ refuse: true }) });
+    const res = await h.handle(request({ action_id: ACTION }));
+    const out = await res.json();
+    assert.equal(res.status, 502);
+    assert.equal(out.status, 'failed');
+    assert.ok(!('reported' in out), 'the card would say it was reported when it was not');
+  }
 });

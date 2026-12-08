@@ -1,0 +1,280 @@
+// Three things Ask SILO can answer from its OWN records, with no model call:
+//
+//   1. "did it go?" / "I don't see it" / "try again" -- the state of the last
+//      card this person raised is a row in silo_action_requests, not something
+//      to reason about. Sent to the model it cost three rounds over a
+//      97,000-token prompt (2026-12-07) and came back as "check the board
+//      directly", because the model only holds a snapshot from the start of
+//      the request.
+//   2. a request that names a connected app SILO already knows needs signing
+//      in. The model was called anyway, the tool failed, and the answer was a
+//      paragraph telling the person to find whoever manages connections.
+//   3. what state a finished answer ended in, so "it keeps blocking me" is a
+//      number per workspace rather than an impression.
+//
+// Like action-intent-lib.mjs these are MATCHERS, not classifiers: closed lists,
+// anchored to the whole message, and they answer only when there is nothing to
+// judge. Everything else falls through to the ordinary answer, which is what
+// happens today. No vendor and no company is named anywhere in this file.
+
+// ---- 1. a question about the last card ------------------------------------
+
+// The whole message, and nothing else. Each alternative is something a person
+// types when they are looking for the result of what they just approved.
+const ASK_STATUS = /^(?:so\s+|ok(?:ay)?\s+|and\s+|hey\s+|um\s+)?(?:did (?:it|that|this) (?:go|send|work|post|save|happen)(?: through| out)?|did (?:it|that|this) get (?:sent|created|posted|made|done)|(?:was|is) (?:it|that) (?:sent|done|created|posted)|has (?:it|that) (?:gone|sent|been sent|been created)(?: yet| through| out)?|i (?:do not|don'?t|cant|can'?t|cannot) see (?:it|that|anything|(?:the |a |my |any )?(?:card|button))|(?:where|wheres|where'?s|where is|where did) (?:it|that|the card|my card|the button)(?: go| gone)?|(?:there is|there'?s) no (?:card|button)|what happened(?: to (?:it|that|the card))?|nothing happened|it did ?n[o']?t (?:go|send|work)(?: through)?|still (?:waiting|nothing)|any update|status)(?:\s+yet)?\s*[?.!]*$/i;
+
+// Asking for the same thing again, in as many words. Only ever re-raises a
+// CARD -- a proposal a person still has to press -- so a false positive costs
+// one "Not now".
+const ASK_RETRY = /^(?:ok(?:ay)?\s+|please\s+|can you\s+|just\s+)?(?:try (?:it |that )?(?:again|now)|how about now|what about now|now try|retry(?: it| that)?|re-?send(?: it| that)?|do (?:it|that) again|send (?:it|that) again|one more time|again)(?:\s+please|\s+now)?\s*[?.!]*$/i;
+
+export const STATUS_ASK_PATTERNS = { ASK_STATUS, ASK_RETRY };
+
+export function matchStatusAsk(message) {
+  const text = String(message || '').trim();
+  // A one-line question. Anything longer has something else in it.
+  if (!text || text.length > 60) return null;
+  if (ASK_RETRY.test(text)) return { ask: 'retry' };
+  if (ASK_STATUS.test(text)) return { ask: 'status' };
+  return null;
+}
+
+// How long ago a card may have been raised and still be "it". Past this the
+// question is about something else, and the ordinary answer takes it.
+export const STATUS_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+const clock = (iso, timeZone) => {
+  // No zone, no time: a clock time in the server's zone reads as the person's
+  // own and is wrong by hours.
+  if (!timeZone) return '';
+  const at = new Date(iso || '');
+  if (Number.isNaN(at.getTime())) return '';
+  try {
+    return at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone });
+  } catch {
+    return '';   // not a zone this runtime knows
+  }
+};
+
+/** A run's stored error as one plain sentence. The stored text is the
+ *  runner's own and already written for a person; this only makes sure it
+ *  ends like a sentence and is not a wall. */
+export function plainReason(error) {
+  const text = String(error || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const short = text.length > 240 ? `${text.slice(0, 237).trimEnd()}...` : text;
+  const sentence = short.charAt(0).toUpperCase() + short.slice(1);
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+/**
+ * What to say about the last card, from its row and its newest run. Pure, so
+ * every state has a test: this is the answer a person gets instead of a model
+ * guessing, and each sentence must be true of the row it was built from.
+ *
+ * Returns { answer, show, retry }:
+ *   show  -- paint the card again (it is still waiting to be pressed)
+ *   retry -- offer Try again (it ended without doing anything and its
+ *            arguments are on the row)
+ */
+export function describeAction(row, run, { now = new Date(), timeZone = null, canRetry = false } = {}) {
+  const what = String(row?.title || 'That').trim() || 'That';
+  const status = String(row?.status || '');
+  const expired = status === 'expired'
+    || (status === 'proposed' && row?.expires_at && new Date(row.expires_at).getTime() <= now.getTime());
+  const reason = plainReason(run?.error || row?.error);
+  const when = clock(run?.finished_at || row?.settled_at || row?.updated_at, timeZone);
+  const at = when ? ` at ${when}` : '';
+
+  if (expired) {
+    return {
+      answer: `Nothing happened. "${what}" was never pressed and its card timed out.`,
+      show: false,
+      retry: canRetry,
+    };
+  }
+  if (status === 'proposed') {
+    return {
+      answer: `Not yet. "${what}" is waiting on the card below, and nothing happens until you press it.`,
+      show: true,
+      retry: false,
+    };
+  }
+  if (status === 'approved' || status === 'running') {
+    return { answer: `"${what}" was approved and is still running. SILO will show the result on its card.`, show: false, retry: false };
+  }
+  if (status === 'done') {
+    const link = typeof run?.evidence === 'string' && /^https?:\/\//i.test(run.evidence) ? ` ${run.evidence}` : '';
+    return { answer: `Yes. "${what}" went through${at}.${link}`, show: false, retry: false };
+  }
+  if (status === 'partial') {
+    return { answer: `Partly. "${what}" changed some of its records${at} and not others. The action history lists which.`, show: false, retry: false };
+  }
+  if (status === 'cancelled') {
+    return { answer: `No. "${what}" was cancelled before it ran, so nothing changed.`, show: false, retry: canRetry };
+  }
+  if (status === 'unknown') {
+    return {
+      answer: `SILO cannot tell. "${what}" was sent${at} and the answer never came back${reason ? `: ${reason}` : '.'} Check the app before trying again, so it does not go twice.`,
+      show: false,
+      retry: false,
+    };
+  }
+  if (status === 'failed') {
+    return {
+      answer: `No. "${what}" did not go through${at}${reason ? `: ${reason}` : '.'}`,
+      show: false,
+      retry: canRetry,
+    };
+  }
+  return null;
+}
+
+/** Only a card whose whole ask is on its own row can be raised again without
+ *  asking anybody anything: a call to a connected app's tool, which stores the
+ *  tool and every argument. The others are rebuilt from a SILO record that may
+ *  have moved since, and have their own ways back. */
+export function canRetryAction(row, { now = new Date() } = {}) {
+  const detail = row?.detail && typeof row.detail === 'object' ? row.detail : null;
+  const wholeAsk = row?.capability === 'call_connected_tool'
+    && detail?.kind === 'tool_call'
+    && typeof detail.tool === 'string' && detail.tool.length > 0
+    && !!detail.arguments && typeof detail.arguments === 'object';
+  if (!wholeAsk) return false;
+  const status = String(row?.status || '');
+  if (['failed', 'expired', 'cancelled'].includes(status)) return true;
+  // A card nobody pressed, past its deadline, that nothing has swept yet.
+  return status === 'proposed' && !!row?.expires_at
+    && new Date(row.expires_at).getTime() <= now.getTime();
+}
+
+/** The card as the page paints it, rebuilt from the row. Only for the kinds
+ *  whose card is fully described by the row; null otherwise, and the answer is
+ *  then words alone. */
+export function cardFromRow(row, connectionLabel) {
+  if (!row?.id) return null;
+  const detail = row.detail && typeof row.detail === 'object' ? row.detail : {};
+  if (row.capability === 'call_connected_tool' && detail.kind === 'tool_call') {
+    return {
+      id: row.id,
+      capability: row.capability,
+      title: String(row.title || '').slice(0, 200),
+      tool: detail.tool,
+      via: connectionLabel || 'the connected app',
+      kind: 'tool_call',
+      arguments: detail.arguments && typeof detail.arguments === 'object' ? detail.arguments : {},
+      expires_at: row.expires_at ?? null,
+    };
+  }
+  if (row.capability === 'send_po_email') {
+    return {
+      id: row.id,
+      capability: row.capability,
+      title: String(row.title || '').slice(0, 200),
+      po_name: detail.po_name ?? null,
+      to: detail.to ?? null,
+      cc: Array.isArray(detail.cc) ? detail.cc : [],
+      subject: detail.subject ?? null,
+      via: detail.connection_label || connectionLabel || null,
+      expires_at: row.expires_at ?? null,
+    };
+  }
+  return null;
+}
+
+// ---- 2. a request that names an app which needs signing in ----------------
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Managing the connection itself is not a request to use it.
+const ABOUT_THE_CONNECTION = /\b(remove|delete|disconnect|unlink|revoke|uninstall)\b/i;
+
+/**
+ * The ONE connection this message names that SILO already knows cannot be
+ * used until its owner signs in again. Null when the message names none, or
+ * more than one, or one that works.
+ *
+ * `connections` are rows of silo_mcp_connections_v, which RLS has already cut
+ * down to this person's own and the workspace's shared ones.
+ *
+ * A connection made on top of a native integration (`is_actions_only`) is
+ * skipped: SILO's own synced data answers questions that name that app, and
+ * holding "what were sales on <app> last week" behind a sign-in would be this
+ * route blocking the very thing it exists to unblock.
+ */
+export function matchSignInNeed(message, connections) {
+  const text = String(message || '');
+  if (!text.trim() || text.length > 600) return null;
+  if (ABOUT_THE_CONNECTION.test(text)) return null;
+  const named = [];
+  for (const row of Array.isArray(connections) ? connections : []) {
+    const label = String(row?.label || '').trim();
+    // A one- or two-letter label would match half the dictionary.
+    if (label.length < 3 || row?.enabled === false || row?.is_actions_only === true) continue;
+    // The label as a whole word: not followed or preceded by a letter or digit.
+    const pattern = new RegExp(`(^|[^a-z0-9])${escapeRegExp(label.toLowerCase())}($|[^a-z0-9])`, 'i');
+    if (pattern.test(text.toLowerCase())) named.push(row);
+  }
+  // Two apps named is a request that needs both, and which to fix first is not
+  // something to guess. The ordinary answer takes it.
+  if (named.length !== 1) return null;
+  const row = named[0];
+  if (!(row.needs_reauth === true || row.has_token === false)) return null;
+  return { connection_id: row.id, label: String(row.label).trim() };
+}
+
+// ---- 3. what state an answer ended in --------------------------------------
+
+// Wording that hands the work back to the person. Deliberately about the SHAPE
+// of the sentence, not its subject: nothing here knows what was asked for.
+const REFUSAL = /\b(?:i (?:can(?:'|’)?t|cannot|can not|am unable to|(?:'|’)?m unable to|am not able to|(?:'|’)?m not able to|do(?: not|n(?:'|’)?t) have (?:a way|access|the ability|any way|permission)|have no way)|i(?:'|’)?m unable to|there(?:'|’)?s no way for me|(?:that|this) (?:is not|isn(?:'|’)?t) something i can)\b/i;
+const ASKS_FOR_ID = /\b(?:which|what(?:'|’)?s the|what is the|provide the|give me the|share the|need the)\b[^.?!]{0,40}\b(?:id|identifier)\b/i;
+const GO_ELSEWHERE = /\b(?:ask (?:whoever|your admin|an admin|the admin|someone)|contact (?:your admin|an admin|support)|you(?:'|’)?ll (?:need|have) to (?:do (?:this|that|it) )?(?:yourself|manually|directly)|check (?:it |(?:the|your) [a-z. ]{1,30} )?directly|go to the [a-z ]{1,30} page)\b/i;
+const SIGN_IN = /\b(?:sign(?:ing)? in again|re-?authenticat\w*|re-?connect(?:ed|ing)?\b|needs? (?:to be )?(?:re-?connected|signed in))/i;
+
+export const OUTCOME_STATES = ['answered', 'report', 'card', 'choice', 'fix', 'dead_end'];
+export const DEAD_END_REASONS = ['needs_sign_in', 'tool_error', 'asked_for_id', 'go_elsewhere', 'cannot_do'];
+
+/**
+ * One of six states for a finished answer, from what the request DID plus, for
+ * the last one only, how the answer is worded.
+ *
+ * The order is the definition. A card, a choice or a fix is what it is
+ * whatever the words around it say. After that, evidence wins: an answer that
+ * ran a query or read a connected app and came back with something is an
+ * answer, even if it also says there is something else it cannot do. Only an
+ * answer with NOTHING behind it is tested for the wording of a dead end -- so
+ * this can be wrong only by calling a thin answer "answered", never by filing
+ * a ticket against an answer that had figures in it.
+ */
+export function classifyOutcome({
+  answer = '',
+  proposedActions = 0,
+  choice = false,
+  fix = false,
+  successfulQueries = 0,
+  reportsUsed = 0,
+  connectedReads = { ok: 0, failed: 0 },
+  lastToolFailure = null,
+} = {}) {
+  if (proposedActions > 0) return { state: 'card', reason: 'proposed' };
+  if (choice) return { state: 'choice', reason: 'needs_pick' };
+  if (fix) return { state: 'fix', reason: 'one_press' };
+  if (reportsUsed > 0) return { state: 'report', reason: 'silo_report' };
+  if (successfulQueries > 0 || (connectedReads?.ok || 0) > 0) return { state: 'answered', reason: 'evidence' };
+
+  const text = String(answer || '');
+  const failure = lastToolFailure && typeof lastToolFailure === 'object' ? lastToolFailure : null;
+  const tool = failure?.tool ? { tool: String(failure.tool).slice(0, 120) } : {};
+  const error = failure?.error ? { error: String(failure.error).slice(0, 500) } : {};
+  if ((connectedReads?.failed || 0) > 0) {
+    const signIn = SIGN_IN.test(String(failure?.error || '')) || SIGN_IN.test(text);
+    return { state: 'dead_end', reason: signIn ? 'needs_sign_in' : 'tool_error', ...tool, ...error };
+  }
+  if (ASKS_FOR_ID.test(text)) return { state: 'dead_end', reason: 'asked_for_id' };
+  if (GO_ELSEWHERE.test(text)) return { state: 'dead_end', reason: 'go_elsewhere' };
+  if (REFUSAL.test(text)) return { state: 'dead_end', reason: 'cannot_do' };
+  // Nothing was looked up and nothing was refused: a greeting, an explanation
+  // of how SILO works, a definition. That is an answer.
+  return { state: 'answered', reason: 'no_lookup' };
+}

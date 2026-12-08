@@ -68,6 +68,12 @@ on:
       - 'supabase/migrations/20261207041500_silo_chat_prompt_warm.sql'
       - 'scripts/tests/ask-silo-prompt-warm.test.mjs'
       - 'scripts/tests/ask-silo-prompt-warm-database.test.mjs'
+      # Failure tickets (20261208050000): the queue a dead end, a failed card
+      # or "This didn't help" is filed into. Its suite APPLIES the migration
+      # and files as the signed-in member, because every guarantee in it is
+      # about what a caller may NOT say for themselves.
+      - 'supabase/migrations/20261208050000_ask_silo_failure_tickets.sql'
+      - 'scripts/tests/ask-silo-failure-tickets-database.test.mjs'
       # Click-to-connect (20261205073000): the directory the person picks a
       # server out of, the two halves of the sign-in, the client document that
       # is SILO's own client_id, and the module on the Ask SILO page.
@@ -250,6 +256,13 @@ jobs:
       - name: Run the action-intent matcher's assertions
         run: node --test supabase/functions/silo-chat/action-intent.test.mjs
 
+      # What Ask SILO answers from its own records with no model round: the
+      # question about the last card, an app that needs signing in, and which
+      # of six states an answer ended in. The non-matches are the point here
+      # too, and the last four tests pin the wiring in index.ts.
+      - name: Run the next-step assertions
+        run: node --test supabase/functions/silo-chat/next-step.test.mjs
+
       # The shared draft rules are vendored into both halves; this pins them
       # byte for byte, with the migration's registration and its grants.
       - name: Run the Ask SILO actions pins
@@ -269,6 +282,23 @@ jobs:
           set -u
           for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # The ticket queue on real PostgreSQL. The function is granted to every
+      # signed-in member, so what it accepts is an assertion: each mutation
+      # lets a caller say something for themselves and must turn the suite red.
+      - name: Run the failure-ticket database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node --test scripts/tests/ask-silo-failure-tickets-database.test.mjs
+      - name: The ticket queue's guards, removed, must break it
+        run: |
+          set -u
+          for m in anycard anystatus anyanswer saidso doublecount memberreads browserwrites editfacts invoker anonfiles; do
+            if FAILURE_TICKETS_MUTATION="$m" node --test scripts/tests/ask-silo-failure-tickets-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

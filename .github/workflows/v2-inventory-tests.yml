@@ -527,6 +527,19 @@ jobs:
             fi
           done
 
+      # Sign in from the chat, Try again, and reporting an answer: the kept
+      # question is asked once and only for the person who kept it, an outcome
+      # SILO cannot confirm is never offered again, and a report carries a
+      # pointer and nothing typed.
+      - name: Ask SILO next-step guards (mutations)
+        run: |
+          set -u
+          for m in noresume resumeonfail resumeanyone skipnotsent skipsticks retryunsure retryruns reportsays reportunlogged; do
+            if ASK_SILO_NEXT_STEP_MUTATION="$m" node v2/tests/browser/ask-silo-next-step.test.js >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
       # The card handed back when the same ask is already waiting: one id can
       # now reach the page from two messages, and every settle helper resolves
       # an id with querySelector, which finds the FIRST node.

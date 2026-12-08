@@ -208,6 +208,9 @@ import {
   buildConnectionsSection, checkRecipients, CONNECTION_TOOLS, hasPlaceholder, mayPropose, PDF_BASE64, resolveConnection,
 } from './connections-lib.mjs';
 import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchCardVerdict } from './action-intent-lib.mjs';
+import {
+  STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, matchSignInNeed, matchStatusAsk,
+} from './next-step-lib.mjs';
 import { buildActionsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
 
 import {
@@ -1386,6 +1389,158 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
     }
 
+    // ---- The last card, from the record ----------------------------------
+    // "did it go?", "I don't see it", "try again". What became of a card is a
+    // row SILO wrote itself; a model can only guess at it from a snapshot
+    // taken when the request began, and on 2026-12-07 that guess was three
+    // rounds over a 97,000-token prompt ending in "check the board directly".
+    //
+    // Narrow the same way the verdict route is: the whole message must be the
+    // question (matchStatusAsk), and it is only answered about a card this
+    // person raised THEMSELVES in the last two hours. No such card, and the
+    // message is an ordinary question, answered as it is today.
+    //
+    // It changes nothing by itself. "try again" raises a CARD -- through the
+    // runner, which re-checks the allowlist, the connection and the published
+    // schema exactly as it did the first time -- and a card is a proposal a
+    // person still has to press.
+    // Asked once for the two routes below, which between them run on every
+    // message: the gate is a round trip and its answer cannot change mid-request.
+    let actionsOnMemo: Promise<boolean> | null = null;
+    const actionsOnOnce = () => (actionsOnMemo ??= (async () => {
+      const { data } = await callerClient.rpc('silo_actions_enabled', {});
+      return data === true;
+    })());
+    const statusAsk = activeWorkflow ? null : matchStatusAsk(question);
+    if (statusAsk) {
+      try {
+        if (await actionsOnOnce()) {
+          const { data: recent, error: recentError } = await callerClient
+            .from('silo_action_requests')
+            .select('id,capability,title,detail,status,expires_at,connection_id,error,settled_at,updated_at,created_at')
+            .eq('requested_by', userData.user.id)
+            .gt('created_at', new Date(Date.now() - STATUS_WINDOW_MS).toISOString())
+            // Total order: two cards raised in the same instant must not make
+            // "the last one" depend on which the database returned first.
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .limit(1);
+          const last = !recentError && Array.isArray(recent) ? recent[0] as Record<string, unknown> | undefined : undefined;
+          if (last?.id) {
+            const { data: runs } = await callerClient
+              .from('silo_action_runs')
+              .select('id,outcome,error,evidence,started_at,finished_at')
+              .eq('action_request_id', last.id)
+              .order('started_at', { ascending: false })
+              .order('id', { ascending: true })
+              .limit(1);
+            const run = Array.isArray(runs) ? runs[0] as Record<string, unknown> | undefined : undefined;
+            let label: string | null = null;
+            if (last.connection_id) {
+              const { data: via } = await callerClient
+                .from('silo_mcp_connections_v')
+                .select('label')
+                .eq('id', last.connection_id)
+                .maybeSingle();
+              label = typeof (via as { label?: string } | null)?.label === 'string' ? (via as { label: string }).label : null;
+            }
+            const retryable = canRetryAction(last);
+            const timeZone = typeof body?.time_zone === 'string' && /^[A-Za-z_+\-/0-9]{1,64}$/.test(body.time_zone)
+              ? body.time_zone : null;
+            const said = describeAction(last, run, { timeZone, canRetry: retryable });
+
+            if (statusAsk.ask === 'retry' && retryable) {
+              const again = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${jwt}`,
+                  apikey: SUPABASE_ANON_KEY,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ mode: 'redraft', action_id: last.id }),
+              });
+              const out = await again.json().catch(() => ({}));
+              if (again.ok && out?.ok && out?.action) {
+                return reply({
+                  answer: out.already_waiting
+                    ? `It is already waiting. "${out.action.title}" is on the card below, and nothing happens until you press it.`
+                    : `Nothing has happened yet. "${out.action.title}" is on a fresh card below, with the same details as before.`,
+                  proposed_actions: [out.action],
+                  queries_run: [],
+                  route: 'status',
+                }, 200);
+              }
+              // The runner would not raise it again and said why. That is the
+              // answer: its sentence is about this card and this connection.
+              const why = typeof out?.error === 'string' && out.error ? out.error : '';
+              if (why) {
+                return reply({
+                  answer: `That could not be raised again: ${why}`,
+                  queries_run: [],
+                  route: 'status',
+                }, 200);
+              }
+            } else if (statusAsk.ask === 'status' && said) {
+              const card = said.show ? cardFromRow(last, label) : null;
+              // A card that is waiting but cannot be drawn from its row is
+              // described in words; pointing at "the card below" with no card
+              // below is the dead end this route exists to remove.
+              if (!said.show || card) {
+                return reply({
+                  answer: said.answer,
+                  ...(card ? { proposed_actions: [card] } : {}),
+                  ...(said.retry ? { retry_action: { action_id: last.id, title: String(last.title || '') } } : {}),
+                  queries_run: [],
+                  route: 'status',
+                }, 200);
+              }
+            }
+          }
+        }
+      } catch (error) {
+        // A route that could not be taken is not an error for the person:
+        // the full answer below is still coming.
+        console.error('[silo-chat] status route failed', { message: String((error as Error)?.message || error) });
+      }
+    }
+
+    // ---- An app that needs signing in, before any model call --------------
+    // SILO already knows a connection cannot be used: the row says so. It used
+    // to call the model anyway, the tool failed, and the answer was a
+    // paragraph telling the person to find whoever manages connections
+    // (2026-12-07 21:01) -- then "reauthenticated" cost four more rounds to
+    // redo the search. Now the reply IS the fix: a sign-in button in the chat,
+    // and the page asks the same question again when the person is back.
+    //
+    // Only when the message names exactly ONE such connection as a whole word,
+    // and never one that sits on top of a native integration (SILO's own data
+    // answers those). `skip_sign_in` is the person saying "answer anyway",
+    // which the card offers, so a label that is also an ordinary word can
+    // never hold a question hostage.
+    if (!activeWorkflow && body?.skip_sign_in !== true) {
+      try {
+        if (await actionsOnOnce()) {
+          const { data: appRows, error: appError } = await callerClient
+            .from('silo_mcp_connections_v')
+            .select('id,label,enabled,needs_reauth,has_token,is_actions_only')
+            .eq('enabled', true)
+            .order('label')
+            .order('id');
+          const need = appError ? null : matchSignInNeed(question, appRows ?? []);
+          if (need) {
+            return reply({
+              answer: `${need.label} needs you to sign in again. Your request runs as soon as you're back.`,
+              sign_in: need,
+              queries_run: [],
+              route: 'fix',
+            }, 200);
+          }
+        }
+      } catch (error) {
+        console.error('[silo-chat] sign-in route failed', { message: String((error as Error)?.message || error) });
+      }
+    }
+
     // ---- The free route ------------------------------------------------
     // A message that plainly says one action on one thing is carried out by
     // SILO itself: silo-action-run builds the card from SILO's own rows and
@@ -2016,6 +2171,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // page needs to show the card and call the runner. Nothing here has
     // happened yet -- that is the point.
     const proposedActions: Array<Record<string, unknown>> = [];
+    // What the connected apps did for this request: how many reads came back,
+    // how many did not, and the last one that did not. It is what tells an
+    // answer with nothing behind it from one a failed tool left empty-handed.
+    const connectedReads = { ok: 0, failed: 0 };
+    let lastToolFailure: { tool: string; error: string } | null = null;
     const actionsPayload = () => (proposedActions.length ? { proposed_actions: proposedActions } : {});
 
     // Everything about HOW this answer was put together that is worth keeping:
@@ -2127,6 +2287,18 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       const aiCredit = creditMeter
         ? await creditMeter.settle({ usage: addUsage(creditUsage), outcome: 'succeeded' })
         : { status: 'not_metered' };
+      // WHICH OF SIX STATES THIS ANSWER ENDED IN (next-step-lib.mjs), kept on
+      // the log row so "it keeps blocking me" is a number per workspace. An
+      // answer with evidence behind it is never called a dead end, whatever
+      // else it says it cannot do.
+      const outcome = classifyOutcome({
+        answer: text,
+        proposedActions: proposedActions.length,
+        successfulQueries: queryLog.filter((q) => q.ok === true).length,
+        reportsUsed: siloReportsUsed.length,
+        connectedReads,
+        lastToolFailure,
+      });
       const audited = await logAudit(callerClient!, {
         requestId,
         question,
@@ -2139,6 +2311,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         model: requestModel,
         diagnostics: buildDiagnostics(queryLog, {
           ...contextLog(),
+          outcome,
           claim_flags: claimFlags,
           // false means no forced stop, NOT proof the analysis is complete.
           partial: Boolean(opts.partial),
@@ -2146,8 +2319,29 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }),
       });
       await noteRelationUse(callerClient!, requestId, relationsQueried);
+      // A DEAD END IS A TICKET BACK TO THE SILO TEAM. The function is handed a
+      // pointer to this request and reads what kind of dead end it was from
+      // the row just written, so nothing this code or its caller says about
+      // it is trusted. Best-effort: a ticket that could not be filed must not
+      // cost the person their answer, and without the log row there is
+      // nothing for it to read.
+      let reported = false;
+      if (outcome.state === 'dead_end' && audited && requestId) {
+        try {
+          const { data: filed } = await callerClient!.rpc('silo_chat_file_failure', {
+            p_kind: 'dead_end',
+            p_request_id: requestId,
+          });
+          reported = filed === true;
+        } catch { /* see above */ }
+      }
       return reply({
         answer,
+        // Which request this was, so "This didn't help" can point at it, and
+        // what state it ended in.
+        request_id: requestId,
+        outcome: outcome.state,
+        ...(reported ? { reported: true } : {}),
         queries_run: queriesRun,
         successful_query_indices: queryLog.flatMap((q) => q.ok === true && typeof q.result_id === 'string'
           && /^R[1-9]\d*$/.test(q.result_id) ? [Number(q.result_id.slice(1)) - 1] : []),
@@ -2700,7 +2894,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               // an allowlist, a sign-in or the server itself, and none of
               // those gets better by asking again.
               resultContent = `Error: ${read?.error || `the connected system could not be read (HTTP ${callRes.status})`}`;
+              connectedReads.failed += 1;
+              lastToolFailure = { tool: toolName, error: String(read?.error || `HTTP ${callRes.status}`) };
             } else {
+              connectedReads.ok += 1;
               resultContent = JSON.stringify({
                 source: read.source,
                 tool: read.tool,
@@ -2715,6 +2912,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             }
           } catch (err) {
             resultContent = `Error: the connected system could not be reached -- ${String((err as Error)?.message || err)}`;
+            connectedReads.failed += 1;
+            lastToolFailure = { tool: toolName, error: String((err as Error)?.message || err) };
           }
         } else if (use.name === 'propose_po_email_send') {
           // Writes a card. Sends nothing. Everything checked here is checked
