@@ -856,6 +856,33 @@ function idInText(body) {
   return null;
 }
 
+// THE NEW DIALECT SAYS THE REQUEST TWICE, AND REFUSES ONE THAT DOES NOT.
+//
+// Measured 2026-12-08 against a real stateless server, with no credential
+// (its tool list is public). With the modern revision in the version header:
+//
+//   version header alone                          -> 400 -32020 "Header mismatch"
+//   + mcp-method equal to the body's method       -> 200 for tools/list
+//   tools/call with mcp-method but no mcp-name    -> 400 -32020 "Header mismatch"
+//   + mcp-name equal to params.name               -> past the header check
+//   + mcp-name naming a DIFFERENT tool            -> 400 -32020 "Header mismatch"
+//
+// So the server routes on the headers and checks them against the body. Found
+// live: a forward card was refused for capabilities, promoted to the new
+// dialect exactly as designed, and then failed on this.
+//
+// NEVER in the old dialect. A server speaking it has not asked for these, and
+// the last time a modern header went out beside a legacy body a vendor that
+// had been working answered -32020 (#1587). Both headers are derived from the
+// body that is being sent, so they cannot disagree with it.
+export function modernRoutingHeaders(protocolVersion, body) {
+  if (!isModern(protocolVersion)) return {};
+  const method = typeof body?.method === 'string' ? body.method : '';
+  if (!method) return {};
+  const name = typeof body?.params?.name === 'string' ? body.params.name : '';
+  return { 'mcp-method': method, ...(name ? { 'mcp-name': name } : {}) };
+}
+
 async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect', onServerRequest = null, protocolVersion = PROTOCOL_VERSION }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -866,6 +893,7 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
       headers: {
         ...JSON_HEADERS,
         'mcp-protocol-version': protocolVersion || PROTOCOL_VERSION,
+        ...modernRoutingHeaders(protocolVersion || PROTOCOL_VERSION, body),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
       },
