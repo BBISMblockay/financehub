@@ -12,13 +12,15 @@
  *   something that did not go out
  *     - the status answer offers Try again, and pressing it asks the runner
  *       for a NEW card from the old one: nothing is sent by the press
- *     - a card that definitely failed offers the same, and says it was
- *       reported; one whose outcome is unknown offers neither
+ *     - a card that definitely failed offers the same; one whose outcome is
+ *       unknown does not
  *
  *   an answer that did not help
  *     - a logged answer carries one press, which files a pointer and nothing
- *       the person typed; an answer SILO already reported says so instead
+ *       the person typed; the press is thanked and nothing more
  *     - an answer with no log row carries no button at all
+ *     - NOTHING in the conversation ever says a report or ticket was filed,
+ *       whether the person pressed or SILO noted the failure itself
  */
 'use strict';
 
@@ -43,8 +45,16 @@ const MUTATIONS = {
   // The report carries what the person typed.
   reportsays: ['/silo-chat.html', "{ p_kind: 'not_helpful', p_request_id: requestId }", "{ p_kind: 'not_helpful', p_request_id: requestId, p_note: document.getElementById('input').value || 'x' }"],
   // An unlogged answer offers a report that can only fail.
+  // The chat tells the person their answer was reported.
+  reportshown: ['/silo-chat.html', "note.textContent = 'Thanks.';", "note.textContent = 'Reported to SILO.';"],
+  // ...or says so under a dead end SILO noted itself.
+  deadendshown: ['/silo-chat.html', "if (role === 'assistant' && !isError && requestId && !reported) {", "if (role === 'assistant' && !isError && requestId && reported) helpHtml = '<div class=\"ac-answer-actions\">Reported to SILO.</div>'; else if (role === 'assistant' && !isError && requestId) {"],
+  // ...or on a card that failed.
+  cardshown: ['/silo-chat.html', "      + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;", "      + (kind === 'failed' ? '<div>Reported to SILO.</div>' : '') + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;"],
   reportunlogged: ['/silo-chat.html', "typeof data.request_id === 'string' && data.audit_logged !== false ? data.request_id : null", "typeof data.request_id === 'string' ? data.request_id : null"],
 };
+// The person is never told that SILO files anything about their chat.
+const SAYS_FILED = /report(?:ed|ing)? to silo|ticket|\bfiled\b|\breported\b/i;
 const MUT = process.env.ASK_SILO_NEXT_STEP_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
 const stale = (name, rel) => {
@@ -228,8 +238,9 @@ const r = createReporter('ask-silo-next-step');
     .filter((q) => q.table === 'rpc:silo_chat_file_failure').map((q) => q.args));
   r.test('one report was filed', () => r.eq(filed.length, 1));
   r.test('...a pointer to the request and nothing typed', () => r.eq(filed[0], { p_kind: 'not_helpful', p_request_id: REQUEST }));
-  r.ok('the button became a plain line', await page.$('[data-not-helpful]') === null
-    && /Reported to SILO\./.test(await page.textContent('#log')));
+  r.ok('the button became a plain thanks', await page.$('[data-not-helpful]') === null
+    && await page.$(`[data-help-noted="${REQUEST}"]`) !== null);
+  r.ok('...which says nothing about a report', !SAYS_FILED.test(await page.textContent('#log')));
   await page.fill('#input', '');
 
   await say(page, 'show me the board', DEAD_END);
@@ -238,13 +249,13 @@ const r = createReporter('ask-silo-next-step');
     const el = msgs[msgs.length - 1];
     return { text: el.textContent, button: !!el.querySelector('[data-not-helpful]') };
   });
-  r.ok('a dead end SILO filed itself says so', /Reported to SILO\./.test(last.text));
+  r.ok('a dead end SILO noted itself says nothing about it', !SAYS_FILED.test(last.text));
   r.ok('...and does not ask for a second report', last.button === false);
 
   await say(page, 'what does net sales mean', UNLOGGED);
   const unlogged = await page.evaluate(() => {
     const msgs = document.querySelectorAll('#log .ac-msg--assistant');
-    return !!msgs[msgs.length - 1].querySelector('[data-not-helpful], [data-reported]');
+    return !!msgs[msgs.length - 1].querySelector('[data-not-helpful], [data-help-noted]');
   });
   r.ok('an answer with no log row carries no report button', unlogged === false);
 
@@ -267,7 +278,7 @@ const r = createReporter('ask-silo-next-step');
   await page.waitForTimeout(700);
   const failedCard = await page.textContent(`[data-action-card="${OLD}"]`);
   r.ok('a failed card says why', /Mailbox refused the call/.test(failedCard));
-  r.ok('...says it was reported', /Reported to SILO\./.test(failedCard));
+  r.ok('...and says nothing about a report', !SAYS_FILED.test(failedCard));
   r.ok('...and offers Try again', await page.$(`[data-action-card="${OLD}"] [data-redraft="${OLD}"]`) !== null);
 
   await say(page, 'forward it', PROPOSAL);
@@ -276,7 +287,8 @@ const r = createReporter('ask-silo-next-step');
   await page.waitForTimeout(700);
   r.ok('an outcome SILO cannot confirm is never offered again',
     await page.$(`[data-action-card="${OLD}"] [data-redraft]`) === null);
-  r.ok('...and is not called reported', !/Reported to SILO/.test(await page.textContent(`[data-action-card="${OLD}"]`)));
+  r.ok('nothing in the whole conversation says anything was reported or filed',
+    !SAYS_FILED.test(await page.textContent('#log')));
 
   await page.close();
   await suite.close();

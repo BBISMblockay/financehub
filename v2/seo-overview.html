@@ -518,6 +518,21 @@
       // finalised window, which ends before today; the quick pick stays lit.
       const w = ov.data?.window || {};
       if (w.start && w.end) dateRange.apply({ start: w.start, end: w.end, preset: dateRange.get().preset });
+      // Warm the two top-N windows ALONGSIDE reading them, never before. The
+      // nightly sync warms the four presets for every company as the service
+      // role (20261208080000), so the reads below are normally the cache; this
+      // is for a custom range and for the minutes after a sync. It is fired
+      // and not awaited on purpose: awaiting it would make a window the warm
+      // cannot finish -- `authenticated` is capped at 8s -- cost the aggregate
+      // twice, serially, and this page's whole complaint was waiting. Its
+      // result is deliberately discarded; a warm that fails leaves the read on
+      // the live aggregate, which is what it did before.
+      if (end && Number(ov.data?.freshness?.property_count || 1) === 1) {
+        for (const kind of ['page', 'query']) {
+          sb.rpc('search_console_top_refresh', { p_kind: kind, p_days: days, p_end: end })
+            .then(() => {}, () => {});
+        }
+      }
       const [pages, queries] = end && Number(ov.data?.freshness?.property_count || 1) === 1
         ? await Promise.all([
           sb.rpc('search_console_top_pages', { p_days: days, p_end: end, p_limit: 25 }),

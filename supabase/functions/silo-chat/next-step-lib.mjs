@@ -227,10 +227,15 @@ export function matchSignInNeed(message, connections) {
 
 // Wording that hands the work back to the person. Deliberately about the SHAPE
 // of the sentence, not its subject: nothing here knows what was asked for.
-const REFUSAL = /\b(?:i (?:can(?:'|’)?t|cannot|can not|am unable to|(?:'|’)?m unable to|am not able to|(?:'|’)?m not able to|do(?: not|n(?:'|’)?t) have (?:a way|access|the ability|any way|permission)|have no way)|i(?:'|’)?m unable to|there(?:'|’)?s no way for me|(?:that|this) (?:is not|isn(?:'|’)?t) something i can)\b/i;
+const REFUSAL = /\b(?:i (?:can(?:'|’)?t|cannot|can not|am unable to|(?:'|’)?m unable to|am not able to|(?:'|’)?m not able to|do(?: not|n(?:'|’)?t) have (?:a way|access|the ability|any way|permission)|have no way)|i(?:'|’)?m unable to|there(?:'|’)?s no way for me|(?:that|this)(?: is not| isn(?:'|’)?t|(?:'|’)s not) something i(?: can|(?:'|’)m able to| am able to))\b/i;
 const ASKS_FOR_ID = /\b(?:which|what(?:'|’)?s the|what is the|provide the|give me the|share the|need the)\b[^.?!]{0,40}\b(?:id|identifier)\b/i;
 const GO_ELSEWHERE = /\b(?:ask (?:whoever|your admin|an admin|the admin|someone)|contact (?:your admin|an admin|support)|you(?:'|’)?ll (?:need|have) to (?:do (?:this|that|it) )?(?:yourself|manually|directly)|check (?:it |(?:the|your) [a-z. ]{1,30} )?directly|go to the [a-z ]{1,30} page)\b/i;
 const SIGN_IN = /\b(?:sign(?:ing)? in again|re-?authenticat\w*|re-?connect(?:ed|ing)?\b|needs? (?:to be )?(?:re-?connected|signed in))/i;
+
+/** An answer this short is read whole for refusal wording; a longer one only
+ *  in its opening. */
+export const WORDING_WHOLE_MAX = 400;
+export const WORDING_LEAD = 240;
 
 export const OUTCOME_STATES = ['answered', 'report', 'card', 'choice', 'fix', 'dead_end'];
 export const DEAD_END_REASONS = ['needs_sign_in', 'tool_error', 'asked_for_id', 'go_elsewhere', 'cannot_do'];
@@ -272,8 +277,16 @@ export function classifyOutcome({
     return { state: 'dead_end', reason: signIn ? 'needs_sign_in' : 'tool_error', ...tool, ...error };
   }
   if (ASKS_FOR_ID.test(text)) return { state: 'dead_end', reason: 'asked_for_id' };
-  if (GO_ELSEWHERE.test(text)) return { state: 'dead_end', reason: 'go_elsewhere' };
-  if (REFUSAL.test(text)) return { state: 'dead_end', reason: 'cannot_do' };
+  // A REFUSAL IS WHAT THE ANSWER IS, NOT A PHRASE SOMEWHERE IN IT. The first
+  // real answer after this shipped (2026-12-08 05:41) was a full list of what
+  // SILO can do in two connected apps; six paragraphs down it said "I can't
+  // just do stuff in either system proactively", and that one clause filed it
+  // as a dead end and printed "Reported to SILO." under a good answer. So the
+  // wording is read only where an answer says what it is: the whole of a
+  // short one, or the opening of a long one.
+  const verdict = text.length <= WORDING_WHOLE_MAX ? text : text.slice(0, WORDING_LEAD);
+  if (GO_ELSEWHERE.test(verdict)) return { state: 'dead_end', reason: 'go_elsewhere' };
+  if (REFUSAL.test(verdict)) return { state: 'dead_end', reason: 'cannot_do' };
   // Nothing was looked up and nothing was refused: a greeting, an explanation
   // of how SILO works, a definition. That is an answer.
   return { state: 'answered', reason: 'no_lookup' };

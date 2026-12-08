@@ -95,6 +95,19 @@ await run('WINDOW_DAYS = 3; runLoad()');
 resolveOld({ data: { ...fixture, current: { clicks: 999999 } } });
 await oldLoad;
 assert.equal(element('kClicks').textContent, '100');
-assert.equal(calls.filter(x => x.name !== 'search_console_overview').length, 2);
-assert.ok(calls.filter(x => x.name !== 'search_console_overview').every(x => x.args.p_end === '2026-09-08' && x.args.p_days === 3));
+// Four calls, not two: each top-N list has a warm DISPATCHED beside it
+// (20261208080000). The warm is fired and not awaited -- awaiting one that
+// cannot finish inside the role's 8s cap would make a cold window pay the
+// aggregate twice, serially -- so what is pinned here is that both warms go
+// out with the reads, and that all four carry the newer window rather than the
+// abandoned one.
+const others = calls.filter(x => x.name !== 'search_console_overview');
+assert.equal(others.length, 4);
+assert.ok(others.every(x => x.args.p_end === '2026-09-08' && x.args.p_days === 3));
+assert.deepEqual(others.map(x => x.name), [
+  'search_console_top_refresh', 'search_console_top_refresh',
+  'search_console_top_pages', 'search_console_top_queries',
+], 'both warms are dispatched alongside the reads, in that order');
+assert.deepEqual(others.filter(x => x.name === 'search_console_top_refresh').map(x => x.args.p_kind),
+  ['page', 'query'], 'one refresh per kind');
 console.log('SEO overview rendering, missing data, ambiguity, errors and request ordering passed');

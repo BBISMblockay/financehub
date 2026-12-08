@@ -90,6 +90,9 @@ function clients({
   actionRows = null,
   // What the database answers when asked to file a ticket.
   fileFailure = { data: true, error: null },
+  // A database the dialect migration has not reached: the two columns do not
+  // exist, so naming either is an error, exactly as PostgREST answers.
+  dialectColumnMissing = false,
 } = {}) {
   const calls = [];
   const inserted = [];
@@ -134,8 +137,12 @@ function clients({
       // The stub filters on eq, because the behaviour under test READS a
       // declaration by name: a stub that hands back the first row whatever was
       // asked for would prove the dispatch that is the point of the test.
+      let missing = false;
       const chain = {
-        select: () => chain,
+        select: (columns) => {
+          if (dialectColumnMissing && table === 'silo_mcp_connections' && /protocol_dialect/.test(String(columns || ''))) missing = true;
+          return chain;
+        },
         eq: (column, value) => {
           // A JSON-path filter is what the live client sends for the tool on a
           // card (`detail->>tool`), and a stub that ignored it would answer a
@@ -183,6 +190,10 @@ function clients({
         update: (payload) => {
           const updates = { table, payload, updated: true };
           inserted.push(updates);
+          calls.push({ client: isAdmin ? 'admin' : 'caller', table, update: payload });
+          if (dialectColumnMissing && table === 'silo_mcp_connections' && 'protocol_dialect' in payload) {
+            throw new Error('column "protocol_dialect" does not exist');
+          }
           // Any number of filters, then awaited: marking a connection as
           // needing a sign-in filters on the id AND the token it judged.
           const updated = {
@@ -191,7 +202,9 @@ function clients({
           };
           return updated;
         },
-        maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
+        maybeSingle: async () => (missing
+          ? { data: null, error: { message: 'column silo_mcp_connections.protocol_dialect does not exist' } }
+          : { data: rows[0] ?? null, error: null }),
         then: (resolve) => Promise.resolve({ data: rows, error: null }).then(resolve),
       };
       return chain;
@@ -881,14 +894,133 @@ await test('a read that hits a dropped connection is asked once more, and the pe
   }
 });
 
+// A server SILO has spoken to before, in the dialect it spoke. Without this a
+// read asks in the newest dialect first and the handshake second, which is
+// its own behaviour with its own tests below.
+const knownLegacy = () => [{ ...CONNECTION_VIEW, protocol_dialect: 'legacy', protocol_dialect_at: new Date().toISOString() }];
+const dialectWrites = (h) => h.calls.filter((c) => c.table === 'silo_mcp_connections' && c.update && 'protocol_dialect' in c.update);
+
 await test('a refusal is an answer, not a blip: it is asked once', async () => {
   for (const status of [400, 401, 403, 404, 429]) {
     const fetchImpl = blipOnce({ status });
-    const h = handler({ fetchImpl });
+    const h = handler({ fetchImpl, clients: { connectionViews: knownLegacy() } });
     const res = await h.handle(read());
     assert.equal(res.status, 502, `status ${status}`);
     assert.equal(fetchImpl.toolCalls, 1, `a ${status} was retried`);
   }
+});
+
+// ── the dialect a server speaks, learned once and used for reads ──────────
+// A server in the two shapes that exist: one that keeps a session and refuses
+// a request with none, and one that keeps none and reads its client's
+// capabilities off every request -- withholding content from a client that
+// did not send them, which is what the live mail server did to every search.
+function dialectServer({ stateless, refuseWith = 400 }) {
+  const seen = [];
+  const answer = (body, result) => ({
+    ok: true, status: 200,
+    headers: { get: (n) => (n === 'content-type' ? 'application/json' : n === 'mcp-session-id' ? 's1' : null) },
+    text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, result }),
+  });
+  const impl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const modern = init.headers['mcp-protocol-version'] >= '2026-07-28';
+    seen.push({ method: body.method, modern, session: init.headers['mcp-session-id'] || null });
+    if (body.method === 'initialize') return answer(body, { protocolVersion: '2025-06-18', serverInfo: { name: 'fake' } });
+    if (body.method !== 'tools/call') return answer(body, {});
+    if (stateless) {
+      const told = body.params?._meta?.['io.modelcontextprotocol/clientCapabilities'];
+      return answer(body, { content: [{ type: 'text', text: told ? '3 items' : 'withheld' }] });
+    }
+    if (modern || !init.headers['mcp-session-id']) {
+      return { ok: false, status: refuseWith, headers: { get: () => 'text/plain' }, text: async () => 'no session' };
+    }
+    return answer(body, { content: [{ type: 'text', text: '3 items' }] });
+  };
+  impl.seen = seen;
+  return impl;
+}
+
+await test('a read to a server nobody has a note on asks in the newest dialect first, and remembers', async () => {
+  const fetchImpl = dialectServer({ stateless: true });
+  const h = handler({ fetchImpl });
+  const res = await h.handle(read());
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.text, '3 items', 'the server was told what this client can do, so it withheld nothing');
+  assert.deepEqual(fetchImpl.seen.map((r) => r.method), ['tools/call'], 'no handshake was needed');
+  assert.deepEqual(dialectWrites(h).map((c) => c.update.protocol_dialect), ['modern']);
+});
+
+await test('a server that keeps sessions refuses the newest dialect, is asked the old way, and that is remembered', async () => {
+  const fetchImpl = dialectServer({ stateless: false });
+  const h = handler({ fetchImpl });
+  const res = await h.handle(read());
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.text, '3 items');
+  assert.deepEqual(fetchImpl.seen.filter((r) => r.method === 'tools/call').map((r) => r.modern), [true, false]);
+  assert.deepEqual(dialectWrites(h).map((c) => c.update.protocol_dialect), ['legacy']);
+});
+
+await test('a server that answers the newest dialect with 401 is not taken at its word: the sign-in is left alone', async () => {
+  // A server that keeps sessions may answer a request carrying none however
+  // it likes. Believing a 401 here would mark a healthy sign-in as expired.
+  for (const refuseWith of [401, 403, 404, 405]) {
+    const fetchImpl = dialectServer({ stateless: false, refuseWith });
+    const h = handler({ fetchImpl });
+    const res = await h.handle(read());
+    assert.equal(res.status, 200, `status ${refuseWith}`);
+    const marked = h.calls.filter((c) => c.table === 'silo_mcp_connections' && c.update && !('protocol_dialect' in c.update)
+      && (c.update.needs_reauth === true || c.update.last_error));
+    assert.equal(marked.length, 0, `a ${refuseWith} to the probe was recorded against the connection`);
+  }
+});
+
+await test('"too many requests" is an answer in any dialect: it is not asked again', async () => {
+  const fetchImpl = dialectServer({ stateless: false, refuseWith: 429 });
+  const h = handler({ fetchImpl });
+  const res = await h.handle(read());
+  assert.equal(res.status, 502);
+  assert.equal(fetchImpl.seen.filter((r) => r.method === 'tools/call').length, 1);
+});
+
+await test('a remembered dialect is used straight away, with nothing asked twice and nothing written', async () => {
+  const legacy = dialectServer({ stateless: false });
+  const hl = handler({ fetchImpl: legacy, clients: { connectionViews: knownLegacy() } });
+  assert.equal((await hl.handle(read())).status, 200);
+  assert.deepEqual(legacy.seen.filter((r) => r.method === 'tools/call').map((r) => r.modern), [false]);
+  assert.equal(dialectWrites(hl).length, 0);
+
+  const modern = dialectServer({ stateless: true });
+  const hm = handler({ fetchImpl: modern, clients: { connectionViews: [{ ...CONNECTION_VIEW, protocol_dialect: 'modern', protocol_dialect_at: '2026-01-01T00:00:00Z' }] } });
+  assert.equal((await (await hm.handle(read())).json()).text, '3 items');
+  assert.deepEqual(modern.seen.map((r) => r.method), ['tools/call']);
+  assert.equal(dialectWrites(hm).length, 0);
+});
+
+await test('an old note that a server speaks the old dialect is checked again, so a vendor that moved on is picked up', async () => {
+  const fetchImpl = dialectServer({ stateless: true });
+  const stale = [{ ...CONNECTION_VIEW, protocol_dialect: 'legacy', protocol_dialect_at: '2026-01-01T00:00:00Z' }];
+  const h = handler({ fetchImpl, clients: { connectionViews: stale } });
+  assert.equal((await (await h.handle(read())).json()).text, '3 items');
+  assert.deepEqual(dialectWrites(h).map((c) => c.update.protocol_dialect), ['modern']);
+});
+
+await test('a remembered newest dialect the server no longer speaks falls back once and is corrected', async () => {
+  const fetchImpl = dialectServer({ stateless: false });
+  const wrong = [{ ...CONNECTION_VIEW, protocol_dialect: 'modern', protocol_dialect_at: new Date().toISOString() }];
+  const h = handler({ fetchImpl, clients: { connectionViews: wrong } });
+  assert.equal((await (await h.handle(read())).json()).text, '3 items');
+  assert.deepEqual(dialectWrites(h).map((c) => c.update.protocol_dialect), ['legacy']);
+});
+
+await test('a database without the dialect columns costs nothing: the read still answers', async () => {
+  const fetchImpl = dialectServer({ stateless: false });
+  const h = handler({ fetchImpl, clients: { dialectColumnMissing: true } });
+  const res = await h.handle(read());
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).text, '3 items');
 });
 
 await test('only an unanswered or briefly-unavailable request counts as a blip', () => {
@@ -906,6 +1038,69 @@ await test('a WRITE is never sent twice in the name of a retry', async () => {
   const res = await h.handle(request({ action_id: ACTION }));
   assert.notEqual(res.status, 200);
   assert.equal(fetchImpl.toolCalls, 1, 'an approved write was sent a second time');
+});
+
+await test('a WRITE to a server nobody has a note on never tries the newest dialect first', async () => {
+  // The fallback re-sends, and a server SILO has never spoken to may do
+  // anything with a shape it does not know. A read may find out; a write waits.
+  const fetchImpl = dialectServer({ stateless: false });
+  const h = handler({ clients: { actionRow: TOOL_ACTION }, fetchImpl });
+  await h.handle(request({ action_id: ACTION }));
+  assert.deepEqual(fetchImpl.seen.filter((r) => r.method === 'tools/call').map((r) => r.modern), [false]);
+  assert.equal(dialectWrites(h).length, 0, 'a write that learned nothing writes no note');
+});
+
+await test('a WRITE on a connection known to speak the newest dialect goes out that way, once', async () => {
+  const fetchImpl = dialectServer({ stateless: true });
+  const known = [{ ...CONNECTION_VIEW, protocol_dialect: 'modern', protocol_dialect_at: '2026-01-01T00:00:00Z' }];
+  const h = handler({ clients: { actionRow: TOOL_ACTION, connectionViews: known }, fetchImpl });
+  await h.handle(request({ action_id: ACTION }));
+  assert.deepEqual(fetchImpl.seen.map((r) => [r.method, r.modern]), [['tools/call', true]]);
+});
+
+await test('a WRITE on a remembered newest dialect is never sent twice on a bare 400', async () => {
+  // Review cycle 1 of #1614, P1. A status alone does not prove the tool did
+  // nothing: a mailbox can accept the message and a later step still answer
+  // 400. Falling back to the handshake would call the tool a second time.
+  for (const [status, body] of [[400, 'Bad Request'], [400, JSON.stringify({ error: { code: -32602, message: 'bad arguments' } })], [404, 'gone'], [500, 'oops']]) {
+    const seen = [];
+    const fetchImpl = async (_url, init) => {
+      const sent = JSON.parse(init.body);
+      seen.push(sent.method);
+      if (sent.method === 'tools/call' && seen.filter((m) => m === 'tools/call').length === 1) {
+        return { ok: false, status, headers: { get: () => 'application/json' }, text: async () => body };
+      }
+      const result = sent.method === 'initialize' ? { protocolVersion: '2025-06-18' } : { content: [{ type: 'text', text: 'Sent. id: 18f2abc' }] };
+      return { ok: true, status: 200, headers: { get: (n) => (n === 'content-type' ? 'application/json' : null) },
+        text: async () => JSON.stringify({ jsonrpc: '2.0', id: sent.id, result }) };
+    };
+    const known = [{ ...CONNECTION_VIEW, protocol_dialect: 'modern', protocol_dialect_at: '2026-12-01T00:00:00Z' }];
+    const h = handler({ clients: { actionRow: TOOL_ACTION, connectionViews: known }, fetchImpl });
+    const res = await h.handle(request({ action_id: ACTION }));
+    assert.notEqual(res.status, 200, `status ${status}`);
+    assert.deepEqual(seen, ['tools/call'], `a ${status} (${body.slice(0, 20)}) sent the approved write again`);
+  }
+});
+
+await test('...but a server that says it could not make sense of the request is asked the old way', async () => {
+  const seen = [];
+  const fetchImpl = async (_url, init) => {
+    const sent = JSON.parse(init.body);
+    const modern = init.headers['mcp-protocol-version'] >= '2026-07-28';
+    seen.push([sent.method, modern]);
+    if (modern) {
+      return { ok: false, status: 400, headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ jsonrpc: '2.0', id: sent.id, error: { code: -32600, message: 'Invalid Request: no session' } }) };
+    }
+    const result = sent.method === 'initialize' ? { protocolVersion: '2025-06-18' } : { content: [{ type: 'text', text: 'Created. id: 18f2abc' }] };
+    return { ok: true, status: 200, headers: { get: (n) => (n === 'content-type' ? 'application/json' : n === 'mcp-session-id' ? 's1' : null) },
+      text: async () => JSON.stringify({ jsonrpc: '2.0', id: sent.id, result }) };
+  };
+  const known = [{ ...CONNECTION_VIEW, protocol_dialect: 'modern', protocol_dialect_at: '2026-12-01T00:00:00Z' }];
+  const h = handler({ clients: { actionRow: TOOL_ACTION, connectionViews: known }, fetchImpl });
+  await h.handle(request({ action_id: ACTION }));
+  assert.deepEqual(seen.filter(([m]) => m === 'tools/call'), [['tools/call', true], ['tools/call', false]]);
+  assert.deepEqual(dialectWrites(h).map((c) => c.update.protocol_dialect), ['legacy']);
 });
 
 await test('a run that failed is reported with the card’s id and nothing else', async () => {
