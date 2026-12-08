@@ -850,7 +850,12 @@ test('the handler decides tools from authorization, never from selected guidance
   // this workspace HAS an enabled, allowlisted connection (authorization) and
   // never because of how a question was worded. connectionsSection is built
   // from the connection rows alone -- see connections-lib.mjs.
-  has(SRC, 'const tools = connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;', 'index.ts');
+  // Action mode (2026-12-07) only ever REMOVES tools, and it reaches the
+  // connected ones by the same gate as every other request: an empty
+  // connectionsSection means no connected tool, whatever the question says.
+  has(SRC, 'const tools = actionMode && connectionsSection', 'index.ts');
+  has(SRC, ': connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;', 'index.ts');
+  has(SRC, '? [...CONNECTION_TOOLS]', 'index.ts');
   // The one other input to the tool list: whether there is a SILO report to run.
   has(SRC, "const baseTools = siloReports.length ? TOOLS : TOOLS.filter((t) => t.name !== 'run_silo_report');", 'index.ts');
   has(SRC, "const conceptsEnabled = activeWorkflow === 'product_concept' || actingOnConcept;", 'index.ts');

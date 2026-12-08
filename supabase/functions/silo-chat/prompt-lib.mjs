@@ -376,6 +376,31 @@ const MODULE_TEXT = { marketing: MARKETING_GUIDANCE, seo: SEO_GUIDANCE, affiliat
  *    showConceptHint?: boolean, now?: Date,
  *  }} [opts]
  *  @returns {{ core: string, request: string }} */
+/** What the model is told when this request was routed as an outward
+ *  instruction and carries no map of the company's data. */
+export const ACTION_MODE_PROMPT = `THIS REQUEST CARRIES NO MAP OF THIS COMPANY'S DATA, ON PURPOSE.
+SILO read this message as an instruction to do one thing in a connected system -- raise a card for it -- and that needs no database, so none was loaded and you have no tool that can query one. Everything about the company's own numbers is therefore UNKNOWN to you right now. That is not an empty database and it is not a broken one.
+So: do the thing that was asked, through the connected systems listed above, with the arguments this message gives you. If what was asked actually needs something only SILO knows -- a figure, a record, a list from the business -- do not guess it, do not leave it blank and do not call it zero. Say in one line that you did not look it up, and that asking for it as a question ("what were sales last week?") is what pulls the data in. Nothing else about how you work changes.`;
+
+/** What the model is told when a card of this person's own is still waiting.
+ *  LIVE, 2026-12-07: a person typed "conform" at a waiting card, the typo
+ *  guard correctly refused to read an ordinary word as approval, the message
+ *  went to the model -- and the model raised a SECOND card for the same issue.
+ *  Two identical cards, and the first left to expire. The handler refuses the
+ *  duplicate whatever this says; this is what stops the attempt. */
+export function buildWaitingCardsSection(cards = []) {
+  const rows = cards
+    .map((card) => ({ title: String(card?.title || '').trim(), via: String(card?.via || '').trim() }))
+    .filter((card) => card.title);
+  if (!rows.length) return '';
+  return `A CARD OF THEIRS IS ALREADY WAITING FOR THEIR APPROVAL. Nothing on it has happened yet:
+${rows.map((card) => `- "${card.title}"${card.via ? ` (through ${card.via})` : ''}`).join('\n')}
+
+DO NOT PROPOSE ANOTHER CARD FOR ANY OF THESE. It is already in front of them, above your last message, and SILO refuses a second card for the same tool on the same system -- so a second attempt wastes their money and tells them nothing.
+
+If their message reads as approving it, declining it, or a misspelling of either, raise NOTHING and call NO tool: say in one line that it is still waiting, and that pressing the button on the card -- each card's button carries its own verb -- or typing "approve" or "cancel" settles it. If they are asking for something genuinely different, do that, and mention in the same line that the earlier card is still waiting.`;
+}
+
 function buildSystemParts({
   notes = [],
   // The map, in its two halves. `schemaCardsSection` changes with every
@@ -401,6 +426,16 @@ function buildSystemParts({
   // with no outside actions, which is what makes the core's "where no such
   // section is present" true rather than a hint.
   actionsSection = '',
+  // THIS REQUEST CARRIES NO DATABASE MAP (2026-12-07). Set when the request
+  // was routed as a one-line outward instruction (request-mode-lib.mjs): the
+  // schema sections are empty and no tool can query SILO, so the model has to
+  // be TOLD, or it reads an absent map as an empty database and answers a
+  // question about the business from nothing. The one thing this block must
+  // achieve is that "I did not look" is said out loud.
+  actionMode = false,
+  // Cards of this person's own that are still waiting, newest first. Per
+  // PERSON, so it belongs in the request block and never in the workspace one.
+  waitingCards = [],
   now = new Date(),
 } = {}) {
   const brandNotes = notes.filter((n) => n.category === 'brand');
@@ -453,9 +488,12 @@ WHEN THE PERIOD ASKED FOR HAS NO ROWS, SAY SO BEFORE YOU ANSWER ANYTHING ELSE. D
     + (reportsSection ? `\n\n${reportsSection}` : '')
     + brandBlock + strategyBlock + notesBlock
     + (connectionsSection ? `\n\n${connectionsSection}` : '')).replace(/^\n+/, '');
-  const request = ((schemaSection || schemaCardsSection) + dateBlock
+  const actionModeBlock = actionMode ? `\n\n${ACTION_MODE_PROMPT}` : '';
+  const waitingSection = buildWaitingCardsSection(waitingCards);
+  const waitingBlock = waitingSection ? `\n\n${waitingSection}` : '';
+  const request = ((schemaSection || schemaCardsSection) + dateBlock + actionModeBlock
     + guidanceBlock + conceptBlock
-    + (actionsSection ? `\n\n${actionsSection}` : '')).replace(/^\n+/, '');
+    + (actionsSection ? `\n\n${actionsSection}` : '') + waitingBlock).replace(/^\n+/, '');
   return { core: CORE_PROMPT, workspace, request };
 }
 
