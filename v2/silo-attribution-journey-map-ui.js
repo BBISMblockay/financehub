@@ -5,6 +5,7 @@
 // "what does a journey look like at all". Every figure comes from journeyMap(), which is a
 // cut of the journeys the page already decoded -- no new query, no second model.
 import {journeyMap,colorScale} from './silo-attribution-journey-map.js';
+import {nextChecks,reportRange} from './silo-attribution-next-checks.js';
 import {duration} from './silo-attribution-overview-ui.js';
 import {platformMark} from './silo-attribution-visuals.js';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -121,10 +122,47 @@ function depth(map,money){
 }
 
 // root: the Overview tab. `openOrders(title, orderIds)` raises the page-level orders dialog.
+// The card itself, as markup: a pure function of the rules' output, so what it says can be
+// asserted without a browser -- the same reason flowLayout is exported below.
+export function checksMarkup(checks,period=''){
+  if(!checks)return '';
+  const head=`<div class="attr-view-head"><div class="attr-lead"><span class="attr-lead-text"><strong>What to check next</strong>${period?` ${esc(period)}`:''}</span></div></div>`;
+  if(checks.blocked){
+    const {reason,count,step}=checks.blocked;
+    return `<section class="bcn-card attr-map-card attr-checks"><div class="bcn-card-body">${head}
+     <p class="attr-check-gap"><span class="bcn-pill">${num(checks.coverage.eligible)} of ${num(checks.coverage.total)} orders have a full visit history</span>${reason?` <span class="attr-context">Biggest gap: ${esc(reason)} (${num(count)})</span>`:''}</p>
+     <p class="attr-check-step">${esc(step)}</p></div></section>`;
+  }
+  if(!checks.items.length)return '';
+  const suggestion=item=>{
+    const counts=`<span class="bcn-pill attr-check-count">Starts ${num(item.starts)}</span><span class="bcn-pill attr-check-count">Closes ${num(item.closes)}</span>`;
+    const where=item.kind==='starts'
+      ? `<p class="attr-check-where">Biggest handoff: <strong>${esc(item.channel)}</strong> \u2192 <strong>${esc(item.partner.channel)}</strong>, ${num(item.partner.count)} ${item.partner.count===1?'order':'orders'}.</p>`
+      : `<p class="attr-check-where">Began at: ${item.origins.map(o=>`<strong>${esc(o.channel)}</strong> (${num(o.count)})`).join(', ')}.</p>`;
+    const domains=item.domains.length
+      ? `<ul class="attr-check-domains">${item.domains.map(d=>`<li><span class="bcn-mono">${esc(d.domain)}</span> <span class="attr-context">${num(d.count)}</span></li>`).join('')}</ul>`
+      : '';
+    return `<li class="attr-check"><p class="attr-check-head"><strong>${esc(item.channel)}</strong> ${item.kind==='starts'?'starts more orders than it closes':'closes more orders than it starts'} ${counts}</p>
+     ${where}<p class="attr-check-step">${esc(item.step)}</p>${domains}
+     <p><button class="bcn-btn attr-check-open" data-check="${esc(String(item.kind))}" data-channel="${esc(item.channel)}">Open these orders</button></p></li>`;
+  };
+  return `<section class="bcn-card attr-map-card attr-checks"><div class="bcn-card-body">${head}
+   <ul class="attr-check-list">${checks.items.map(suggestion).join('')}</ul>
+   <p class="attr-context attr-check-foot">An observed handoff is not proof that a channel caused the sale.</p></div></section>`;
+}
+
 export function mountJourneyMap(root,{report,analysis=null,journeyError=null,openOrders=null}){
   const map=journeyMap(report,analysis);
+  const range=reportRange(report);
+  const period=range?`${range.start} to ${range.end}`:'';
+  const checks=nextChecks(map,{exclusions:analysis?.exclusions||[],journeys:analysis?.journeys||null});
   if(!map||!map.eligible){
-    root.innerHTML=`<section class="bcn-card"><div class="bcn-card-body"><p class="attr-context">${esc(journeyError||'No complete customer journeys in this period, so there is nothing to map yet. The orders themselves are on the Orders tab.')}</p></div></section>`;
+    // NO eligible journey is the case the tracking-gap card exists for, not the one to hide it
+    // in: a period whose journeys are all pending or missing is exactly when a person needs the
+    // count, the reason by name and one step. The pictures are omitted because there is nothing
+    // to draw, and the generic line is kept only where there is no analysis to count at all.
+    const gap=checksMarkup(checks,period);
+    root.innerHTML=gap||`<section class="bcn-card"><div class="bcn-card-body"><p class="attr-context">${esc(journeyError||'No complete customer journeys in this period, so there is nothing to map yet. The orders themselves are on the Orders tab.')}</p></div></section>`;
     return null;
   }
   const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);
@@ -148,12 +186,17 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
    <details class="attr-fold" id="flowfold"${flowOpen?' open':''}><summary class="attr-fold-head"><span class="attr-lead-text"><strong>${title}</strong> ${lead}</span></summary>
    <div class="attr-fold-body"><div class="attr-view-head">${extra}</div>${body}</div></details></div></section>`;
 
+  // "What to check next": the tab's answer, above the pictures that support it. Deterministic --
+  // see silo-attribution-next-checks.js for the rules and the minimums. A period with too little
+  // visit history shows the gap and one step instead of advice, never both.
+  const checksCard=()=>checksMarkup(checks,period);
+
   // The drawing width is the card's own inner width, in CSS pixels, so the picture is the
   // same size on a laptop and on a 32-inch monitor rather than being stretched to fill it.
   const flowWidth=()=>Math.max(560,Math.min(1100,(root.clientWidth||900)-44));
   let lastWidth=flowWidth();
   function draw(){
-    root.innerHTML=strip
+    root.innerHTML=strip+checksCard()
      +foldedCard('Where orders start and close',
         `${num(map.eligible)} of ${num(map.total)} orders have a full visit history.`,
         `<div id="flowbox">${flowSvg(map,color,money,crossOnly,flowWidth())}</div>`,
@@ -203,7 +246,18 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
     if(!cell||!openOrders)return;
     openOrders(`${start} started · ${close} closed`,cell.orderIds,`${num(cell.count)} orders · ${money(cell.net_cents)} in sales.`);
   };
-  root.addEventListener('click',event=>{const el=event.target.closest('[data-start]');if(el)openCell(el);});
+  // The suggestion's own drill-down: the orders the counts on it were taken from, nothing wider.
+  const openCheck=el=>{
+    const item=(checks?.items||[]).find(i=>i.kind===el.dataset.check&&i.channel===el.dataset.channel);
+    if(!item||!openOrders)return;
+    const title=item.kind==='starts'
+      ? `${item.channel} started \u00b7 ${item.partner.channel} closed`
+      : `${item.channel} closed \u00b7 began elsewhere`;
+    openOrders(title,item.orderIds,`${num(item.orderIds.length)} orders${period?` \u00b7 ${period}`:''}.`);
+  };
+  root.addEventListener('click',event=>{
+    const check=event.target.closest('[data-check]');if(check){openCheck(check);return;}
+    const el=event.target.closest('[data-start]');if(el)openCell(el);});
   root.addEventListener('keydown',event=>{
     if(event.key!=='Enter'&&event.key!==' ')return;
     const el=event.target.closest('[data-start]');if(!el)return;event.preventDefault();openCell(el);

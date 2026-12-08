@@ -18,7 +18,7 @@ export function tracking(raw={}) {
   }
   return result;
 }
-function domain(value) { try { return new URL(value).hostname.toLowerCase(); } catch { return ''; } }
+export function domain(value) { try { return new URL(value).hostname.toLowerCase(); } catch { return ''; } }
 function path(value) { try { return new URL(value,'https://invalid.local').pathname.replace(/\/$/,'')||'/'; } catch { return ''; } }
 export function classify(v, {ownHosts=[]}={}) {
   ownHosts = new Set(ownHosts.map(h=>String(h).toLowerCase()));

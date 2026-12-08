@@ -59,6 +59,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
        const visits=[...seen.values()].sort((a,b)=>a.i-b.i).map(({v})=>[String(v.id).indexOf(PREFIX)===0?String(v.id).slice(PREFIX.length):v.id,v.occurredAt===undefined?null:v.occurredAt,
          index(combinations,[v.source==null?null:v.source,v.sourceType==null?null:v.sourceType,(v.utmParameters||{}).source==null?null:v.utmParameters.source,(v.utmParameters||{}).medium==null?null:v.utmParameters.medium,origin(v.referrerUrl)])]);
        const summary=j&&typeof j==='object'?[j.ready,(j.moments&&j.moments.pageInfo)||null,visits]:(j==null?null:j);
+       if(window.allPending)return [r.order_id,r.fetched_at,order.id,order.createdAt,hosts,[false,null,[]]];
        return [r.order_id,window.staleFixture?'changed':r.fetched_at,order.id,order.createdAt===undefined?null:order.createdAt,hosts,summary];
       });
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
@@ -116,14 +117,26 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // Additive (2026-12-07). It opens first, and it took nothing off the tabs behind it.
   assert.equal(await page.locator('#v-overview').isVisible(),true,'Overview is the tab a visit lands on');
   assert.equal(await page.locator('#v-channels').isVisible(),false);
-  assert.equal(await page.locator('.attr-map-card').count(),3,'flow, matrix, depth -- the time-to-order lanes were dropped 2026-12-07');
+  assert.equal(await page.locator('.attr-map-card').count(),4,'what to check next, flow, matrix, depth -- the time-to-order lanes were dropped 2026-12-07');
+  // "What to check next" (2026-12-08) is the tab's answer and sits above the pictures that
+  // support it. This fixture holds 8 orders, which is far below the volume any recommendation
+  // needs, so the honest card here is the tracking gap and one step -- never advice.
+  const checks=page.locator('.attr-checks');
+  assert.equal(await checks.count(),1);
+  assert.ok((await page.locator('.attr-map-card').first().getAttribute('class')).includes('attr-checks'),'it is the first card on the tab');
+  assert.match(await checks.innerText(),/What to check next/);
+  assert.match(await checks.innerText(),/7 of 8 orders have a full visit history/);
+  assert.match(await checks.innerText(),/Pending journey \(1\)/);
+  assert.equal(await checks.locator('[data-check]').count(),0,'no drill-down, because there is no recommendation');
+  assert.equal(/more orders than it/.test(await checks.innerText()),false,'and no channel is named either way');
+  assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.attr-checks>.bcn-card-body>.attr-view-head')).justifyContent),'center','its title is centred like the others');
   assert.equal(await page.locator('.attr-lanes').count(),0,'the lanes card is gone, its medians stay in the callouts');
   // The flow is folded away, so the tab opens on the handoff matrix. It is in the DOM shut.
   const fold=page.locator('#flowfold');
   assert.equal(await fold.count(),1,'the flow is the first card, folded');
   assert.equal(await page.evaluate(()=>document.getElementById('flowfold').open),false,'and it opens shut');
   assert.equal(await page.locator('.attr-flowmap').isVisible(),false,'nothing of the flow is on screen until it is opened');
-  assert.ok((await page.locator('.attr-map-card').nth(1).innerText()).includes('Channel handoffs'),'the matrix is the first card you can read');
+  assert.ok((await page.locator('.attr-map-card').nth(2).innerText()).includes('Channel handoffs'),'and the matrix is the first PICTURE you can read, behind the checks card and the shut fold');
   await fold.locator('summary').click();
   await page.waitForTimeout(80);
   assert.equal(await page.locator('.attr-flowmap').isVisible(),true,'pressing the summary opens it');
@@ -196,7 +209,9 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     const table=document.querySelector('.attr-matrix');
     const heads=[...table.querySelectorAll('thead th')];
     const names=[...table.querySelectorAll('.attr-rowname>span')];
-    const head=document.querySelector('.attr-map-card>.bcn-card-body>.attr-view-head');
+    // The MATRIX's own head: since 2026-12-08 the first .attr-map-card on the tab is the checks
+    // card, so a document-wide selector here would measure the wrong one.
+    const head=table.closest('.attr-map-card').querySelector(':scope>.bcn-card-body>.attr-view-head');
     return {
       clipped:heads.filter(h=>h.scrollWidth>h.clientWidth+1).map(h=>h.textContent.trim()),
       spilled:names.filter(s=>s.getBoundingClientRect().right>s.closest('th').getBoundingClientRect().right+1)
@@ -362,6 +377,24 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // Spend failing never blanks the attribution; it says spend is unavailable.
   await page.evaluate(()=>{window.staleFixture=false;window.spendFail=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
   assert.equal(await page.locator('#spend').innerText(),'Unavailable');assert.match(await page.locator('#spendnote').innerText(),/spend read refused/);assert.match(await page.locator('.attr-journeys').textContent(),/88% of orders/);
+  // A period with orders whose journeys are ALL still pending has nothing to draw -- which is
+  // exactly when the tracking gap is worth stating, rather than one generic line. (#1603 cycle 1.)
+  await page.evaluate(()=>{window.allPending=true;});
+  await page.locator('#load').click();
+  await page.locator('#overview-tab').click();
+  await page.waitForFunction(()=>/0 of 8 orders/.test(document.querySelector('#journeymap')?.textContent||''),null,{timeout:20000});
+  const pending=await page.locator('#journeymap').innerText();
+  assert.match(pending,/What to check next/);
+  assert.match(pending,/0 of 8 orders have a full visit history/);
+  assert.match(pending,/Biggest gap: Pending journey \(8\)/);
+  assert.match(pending,/Shopify is still building these journeys/);
+  assert.equal(await page.locator('.attr-flowmap').count(),0,'and no empty picture beside it');
+  assert.equal(await page.locator('.attr-matrix').count(),0);
+  await page.evaluate(()=>{window.allPending=false;});
+  await page.locator('#load').click();
+  await page.waitForFunction(()=>document.querySelector('.attr-matrix')!==null,null,{timeout:20000});
+  await page.locator('#channels-tab').click();
+
   await page.evaluate(()=>{window.spendFail=false;window.emptyFixture=true;});await page.locator('#load').click();
   await page.waitForFunction(()=>/No identified channel journeys/.test(document.querySelector('.attr-journeys')?.textContent||''),null,{timeout:20000});
   assert.match(await page.locator('.attr-journeys').textContent(),/No identified channel journeys/);

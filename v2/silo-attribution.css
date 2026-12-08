@@ -201,3 +201,16 @@ table.bcn-table.attr-depth .attr-bar-track{display:block;width:140px;height:8px}
 
 @media(max-width:760px){
 }
+
+/* "What to check next" — the Overview tab's answer, above the pictures that support it. */
+.attr-checks .attr-check-list{list-style:none;margin:0;padding:0;display:grid;gap:14px}
+.attr-checks .attr-check{border-left:3px solid var(--bcn-accent);padding:0 0 0 12px}
+.attr-checks .attr-check>p{margin:0 0 6px}
+.attr-checks .attr-check>p:last-child{margin-bottom:0}
+.attr-checks .attr-check-count{margin-left:6px;font-family:'IBM Plex Mono',ui-monospace,monospace}
+.attr-checks .attr-check-step{color:var(--bcn-ink)}
+.attr-checks .attr-check-where{color:var(--bcn-ink-2)}
+.attr-checks .attr-check-domains{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-wrap:wrap;gap:4px 16px}
+.attr-checks .attr-check-domains li{display:flex;gap:6px;align-items:baseline}
+.attr-checks .attr-check-gap{margin:0 0 6px}
+.attr-checks .attr-check-foot{margin:12px 0 0}
