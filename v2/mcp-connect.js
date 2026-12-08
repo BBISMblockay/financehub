@@ -232,8 +232,15 @@
           : 'No tools chosen yet';
         const actions = row.needs_reauth || !row.has_token
           ? `<button class="bcn-btn bcn-btn--primary bcn-btn--sm" data-mcp-signin="${esc(row.id)}">Sign in</button>`
+          // A working connection can be signed in to again WITHOUT removing
+          // it. Removing is the only other way to get a fresh sign-in, and for
+          // a connection made with the workspace's own client it throws that
+          // client away (live, 2026-12-08). Signing in again keeps the row,
+          // its tool choices and its client; mcp-oauth-start reads all three
+          // from the stored connection.
           : `<button class="bcn-btn bcn-btn--sm" data-mcp-tools="${esc(row.id)}">Tools</button>
-             <button class="bcn-btn bcn-btn--sm" data-mcp-toggle="${esc(row.id)}">${row.enabled ? 'Turn off' : 'Turn on'}</button>`;
+             <button class="bcn-btn bcn-btn--sm" data-mcp-toggle="${esc(row.id)}">${row.enabled ? 'Turn off' : 'Turn on'}</button>
+             <button class="bcn-btn bcn-btn--sm" data-mcp-signin="${esc(row.id)}">Sign in again</button>`;
         return `<div class="mcp-row" data-mcp-row="${esc(row.id)}">
           <div class="mcp-row-id">${markHtml({ ...entry, name: row.label })}
             <div class="mcp-row-name"><b>${esc(row.label)}</b><span>${esc(whose(row))}</span></div>
