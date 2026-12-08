@@ -1,4 +1,4 @@
-// 20261208050000_ask_silo_failure_tickets.sql on real PostgreSQL (PGlite),
+// 20261208070000_ask_silo_failure_tickets.sql on real PostgreSQL (PGlite),
 // applied TWICE the way the rebuild re-runs a file.
 //
 // The queue holds what went wrong for customers across EVERY workspace, and it
@@ -152,7 +152,7 @@ insert into public.silo_chat_audit_log (company_entity_id, created_by, request_i
    '{"context":{"outcome":{"state":"dead_end","reason":"asked_for_id","tool":"search_threads"}}}');
 `);
 
-let sql = await readFile(new URL('../../supabase/migrations/20261208050000_ask_silo_failure_tickets.sql', import.meta.url), 'utf8');
+let sql = await readFile(new URL('../../supabase/migrations/20261208070000_ask_silo_failure_tickets.sql', import.meta.url), 'utf8');
 const mutate = (from, to) => {
   const before = sql;
   sql = sql.replace(from, to);
@@ -305,7 +305,7 @@ await test('I: nobody, nowhere and nonsense file nothing; anon cannot call it', 
 
 await test('J: the verify check answers ok here and MISSING where absent', async () => {
   const verify = readSharedText('verify');
-  const marker = '-- ── Ask SILO failure tickets (20261208050000) ──';
+  const marker = '-- ── Ask SILO failure tickets (20261208070000) ──';
   assert.ok(verify.includes(marker), 'the check is not in the composed verify file');
   const from = verify.slice(verify.indexOf(marker));
   const end = '\n  end as ask_silo_failure_tickets_check;';

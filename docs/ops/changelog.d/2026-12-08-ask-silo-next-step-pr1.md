@@ -15,7 +15,7 @@ ended in a refusal, a sign-in notice or a question back.
 - **Every answer is counted.** Each logged answer records which of six states it ended in
   (`diagnostics.context.outcome`), so the blocked rate is a number.
 - **Failures are tickets.** A dead end, a card that failed and a pressed "This didn't help" are
-  filed to `silo_chat_failure_tickets` (migration 20261208050000), readable by platform admins
+  filed to `silo_chat_failure_tickets` (migration 20261208070000), readable by platform admins
   only. The chat says "Reported to SILO."
 
 Files: `supabase/functions/silo-chat/next-step-lib.mjs` (+ test), `silo-chat/index.ts`,

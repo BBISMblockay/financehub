@@ -68,11 +68,11 @@ on:
       - 'supabase/migrations/20261207041500_silo_chat_prompt_warm.sql'
       - 'scripts/tests/ask-silo-prompt-warm.test.mjs'
       - 'scripts/tests/ask-silo-prompt-warm-database.test.mjs'
-      # Failure tickets (20261208050000): the queue a dead end, a failed card
+      # Failure tickets (20261208070000): the queue a dead end, a failed card
       # or "This didn't help" is filed into. Its suite APPLIES the migration
       # and files as the signed-in member, because every guarantee in it is
       # about what a caller may NOT say for themselves.
-      - 'supabase/migrations/20261208050000_ask_silo_failure_tickets.sql'
+      - 'supabase/migrations/20261208070000_ask_silo_failure_tickets.sql'
       - 'scripts/tests/ask-silo-failure-tickets-database.test.mjs'
       # Click-to-connect (20261205073000): the directory the person picks a
       # server out of, the two halves of the sign-in, the client document that

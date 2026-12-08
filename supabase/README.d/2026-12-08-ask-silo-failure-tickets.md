@@ -1,4 +1,4 @@
-## Ask SILO failure tickets (20261208050000)
+## Ask SILO failure tickets (20261208070000)
 
 Blake, 2026-12-08: "If ask silo fails or can't deliver a request that should be a ticket placed
 back to us and Claude code as something to review fix or debug."
@@ -31,7 +31,7 @@ It answers `false`, and writes nothing, when the pointer is not the caller's or 
 what the kind claims. The same record filed twice is one occurrence.
 
 **Replay.** `create table if not exists`, `create or replace function`, policies dropped and
-recreated. `supabase/post_merge.d/20261208050000_ask_silo_failure_tickets.sql` includes it.
+recreated. `supabase/post_merge.d/20261208070000_ask_silo_failure_tickets.sql` includes it.
 
 **Verify.** `supabase/verify_v2_schema.d/ask_silo_failure_tickets.sql`: the table, RLS on, both
 policies platform-admin, no client insert/delete, the function definer and not anon-executable.

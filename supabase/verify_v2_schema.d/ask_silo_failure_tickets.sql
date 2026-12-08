@@ -1,4 +1,4 @@
--- ── Ask SILO failure tickets (20261208050000) ──
+-- ── Ask SILO failure tickets (20261208070000) ──
 -- Each predicate is a way this could quietly become something else: a queue a
 -- workspace admin can read (it holds other workspaces' failures), a table a
 -- browser can insert into (a ticket would then be whatever a caller typed), a
@@ -7,7 +7,7 @@
 select
   case
     when to_regclass('public.silo_chat_failure_tickets') is null
-      then 'MISSING: silo_chat_failure_tickets (20261208050000 not applied)'
+      then 'MISSING: silo_chat_failure_tickets (20261208070000 not applied)'
     when not (select c.relrowsecurity from pg_class c
                where c.oid = to_regclass('public.silo_chat_failure_tickets'))
       then 'BROKEN: silo_chat_failure_tickets has row level security off'
