@@ -342,6 +342,13 @@
   }
 
   async function loadAll() {
+    // Rebuild the resolved-cost cache if a write upstream has marked it stale
+    // (20261208090000). Fired, not awaited: both reads below are correct either
+    // way -- they fall back to the live resolution -- and awaiting a ~1s
+    // rebuild would make the load that triggers it slower than it is today.
+    // What it buys is the NEXT load: resolving the cost of record is ~980ms of
+    // each of these two reads, paid twice per load before this.
+    db.rpc('refresh_product_cost_cache').then(() => {}, () => {});
     await Promise.all([loadSummary(), loadRows(true)]);
   }
 

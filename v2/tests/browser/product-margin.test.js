@@ -27,6 +27,7 @@
  *   PRODUCT_MARGIN_MUTATION=nofreight   the "no freight" qualifier is dropped
  *   PRODUCT_MARGIN_MUTATION=localfilter filtering is done in the browser, not the database
  *   PRODUCT_MARGIN_MUTATION=nopush      the push flag is never sent with a pick
+ *   PRODUCT_MARGIN_MUTATION=nowarm      the page never asks for a cost-cache rebuild
  */
 'use strict';
 
@@ -46,6 +47,9 @@ const MUTATIONS = {
   nopush: ['/product-margin.html',
     "p_push: el('rlPush').checked, p_note: null,",
     'p_push: false, p_note: null,'],
+  nowarm: ['/product-margin.html',
+    "db.rpc('refresh_product_cost_cache').then(() => {}, () => {});",
+    ''],
 };
 const MUT = process.env.PRODUCT_MARGIN_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -97,6 +101,7 @@ const r = createReporter('product-margin');
         return all;
       },
       set_product_cost: () => ({ id: 'dec-1' }),
+      refresh_product_cost_cache: () => 0,
     },
     ready: () => document.querySelectorAll('#pmRows tr').length > 0,
   });
@@ -104,6 +109,20 @@ const r = createReporter('product-margin');
   const calls = () => page.evaluate(() => (window.__QUERIES__ || [])
     .filter((q) => String(q.table || '').startsWith('rpc:'))
     .map((q) => ({ name: String(q.table).slice(4), args: q.args })));
+
+  // ── warm. the page asks for the cost-cache rebuild, first ──────────────
+  // 20261208090000 stores the resolved cost of record; both reads below fall
+  // back to the live resolution when it is stale, so the page is correct
+  // either way -- which is exactly why nothing but this assertion would notice
+  // the call going missing and every load paying the ~980ms resolution twice.
+  // What it does NOT prove is that the call is not awaited: these rpc stubs
+  // answer synchronously, so a zero-latency stub cannot tell "fired" from
+  // "awaited". The order below is what it pins.
+  const warmCalls = (await calls()).map((c) => c.name);
+  r.ok('the page asks for a cost-cache rebuild', warmCalls.includes('refresh_product_cost_cache'));
+  r.ok('it asks before it reads, not after',
+    warmCalls.indexOf('refresh_product_cost_cache') < warmCalls.indexOf('product_margin_summary'),
+    warmCalls.join(', '));
 
   // ── A. a SKU with no cost is a dash, not a zero ────────────────────────
   const cells = await page.$$eval('#pmRows tr', (trs) => trs.map((tr) => ({
