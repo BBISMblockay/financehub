@@ -269,6 +269,9 @@ test('a long answer that mentions a limit in passing is an answer', () => {
   const refusal = `I can't do that from here. ${'It would need a connection this workspace does not have. '.repeat(10)}`;
   assert.ok(refusal.length > 400);
   assert.deepEqual(classifyOutcome({ answer: refusal }), { state: 'dead_end', reason: 'cannot_do' });
+  // Seen in the replay: a long answer whose first words are the refusal.
+  const opens = `No, that's not something I'm able to do. ${'Two separate limits are at play here. '.repeat(12)}`;
+  assert.deepEqual(classifyOutcome({ answer: opens }), { state: 'dead_end', reason: 'cannot_do' });
   const elsewhere = `Ask whoever manages this workspace to turn that on. ${'Then come back and ask again. '.repeat(20)}`;
   assert.equal(classifyOutcome({ answer: elsewhere }).reason, 'go_elsewhere');
 });

@@ -227,7 +227,7 @@ export function matchSignInNeed(message, connections) {
 
 // Wording that hands the work back to the person. Deliberately about the SHAPE
 // of the sentence, not its subject: nothing here knows what was asked for.
-const REFUSAL = /\b(?:i (?:can(?:'|’)?t|cannot|can not|am unable to|(?:'|’)?m unable to|am not able to|(?:'|’)?m not able to|do(?: not|n(?:'|’)?t) have (?:a way|access|the ability|any way|permission)|have no way)|i(?:'|’)?m unable to|there(?:'|’)?s no way for me|(?:that|this) (?:is not|isn(?:'|’)?t) something i can)\b/i;
+const REFUSAL = /\b(?:i (?:can(?:'|’)?t|cannot|can not|am unable to|(?:'|’)?m unable to|am not able to|(?:'|’)?m not able to|do(?: not|n(?:'|’)?t) have (?:a way|access|the ability|any way|permission)|have no way)|i(?:'|’)?m unable to|there(?:'|’)?s no way for me|(?:that|this)(?: is not| isn(?:'|’)?t|(?:'|’)s not) something i(?: can|(?:'|’)m able to| am able to))\b/i;
 const ASKS_FOR_ID = /\b(?:which|what(?:'|’)?s the|what is the|provide the|give me the|share the|need the)\b[^.?!]{0,40}\b(?:id|identifier)\b/i;
 const GO_ELSEWHERE = /\b(?:ask (?:whoever|your admin|an admin|the admin|someone)|contact (?:your admin|an admin|support)|you(?:'|’)?ll (?:need|have) to (?:do (?:this|that|it) )?(?:yourself|manually|directly)|check (?:it |(?:the|your) [a-z. ]{1,30} )?directly|go to the [a-z ]{1,30} page)\b/i;
 const SIGN_IN = /\b(?:sign(?:ing)? in again|re-?authenticat\w*|re-?connect(?:ed|ing)?\b|needs? (?:to be )?(?:re-?connected|signed in))/i;
