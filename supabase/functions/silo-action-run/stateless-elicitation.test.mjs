@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { answerInputRequests, asksForCapabilities, callTool, pickAllowOnce } from './mcp-client.mjs';
+import { answerInputRequests, asksForCapabilities, callTool, modernRoutingHeaders, pickAllowOnce } from './mcp-client.mjs';
 
 const META = 'io.modelcontextprotocol/clientCapabilities';
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
@@ -70,6 +70,22 @@ function statelessServer({ field = APPROVAL_FIELD, initVersion = '2026-07-28' } 
       return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: initVersion, capabilities: {} } });
     }
     if (body.method === 'notifications/initialized') return plain({});
+    // THE REAL SERVER'S HEADER CHECK, measured 2026-12-08: a request in the
+    // modern revision must name its method in a header, and a tools/call its
+    // tool, each equal to the body. The fake refuses the way the real one does,
+    // or a client that forgets them passes here and fails in production.
+    if (init.headers['mcp-protocol-version'] >= '2026-07-28') {
+      const methodOk = init.headers['mcp-method'] === body.method;
+      const nameOk = body.method !== 'tools/call' || init.headers['mcp-name'] === body.params?.name;
+      if (!methodOk || !nameOk) {
+        return {
+          ok: false,
+          status: 400,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32020, message: 'Header mismatch' } }),
+        };
+      }
+    }
     if (body.method === 'tools/call') {
       const capability = body.params?._meta?.[META];
       if (!capability?.elicitation?.form) {
@@ -116,6 +132,37 @@ test('every tools/call carries the capability, so a stateless server does not re
     assert.equal(entry.body.params._meta[VERSION_KEY], '2026-07-28');
     assert.equal(entry.headers['mcp-protocol-version'], '2026-07-28');
   }
+});
+
+test('a modern request names its method and its tool in headers that match the body', async () => {
+  const { fetchImpl, posted } = statelessServer();
+  await call(fetchImpl);
+  const calls = posted.filter(entry => entry.body.method === 'tools/call');
+  assert.equal(calls.length, 2);
+  for (const entry of calls) {
+    assert.equal(entry.headers['mcp-method'], 'tools/call');
+    assert.equal(entry.headers['mcp-name'], 'forward');
+  }
+});
+
+test('the old dialect never carries the modern routing headers', async () => {
+  // A legacy server has not asked for them, and a modern header beside a
+  // legacy body is what broke a working vendor in #1587.
+  assert.deepEqual(modernRoutingHeaders('2025-06-18', { method: 'tools/call', params: { name: 'forward' } }), {});
+  const { fetchImpl, posted } = statelessServer();
+  await call(fetchImpl);
+  for (const entry of posted.filter(e => e.headers['mcp-protocol-version'] < '2026-07-28')) {
+    assert.equal('mcp-method' in entry.headers, false);
+    assert.equal('mcp-name' in entry.headers, false);
+  }
+  assert.ok(posted.some(e => e.body.method === 'initialize'), 'the handshake was among them');
+});
+
+test('the routing headers are read off the body, and a method with no tool sends no name', () => {
+  assert.deepEqual(modernRoutingHeaders('2026-07-28', { method: 'tools/list', params: {} }), { 'mcp-method': 'tools/list' });
+  assert.deepEqual(modernRoutingHeaders('2026-07-28', { method: 'tools/call', params: { name: 'forward' } }),
+    { 'mcp-method': 'tools/call', 'mcp-name': 'forward' });
+  assert.deepEqual(modernRoutingHeaders('2026-07-28', {}), {});
 });
 
 test('the replay carries the server\'s own requestState and the one-time yes', async () => {
