@@ -81,6 +81,8 @@ on:
       - 'supabase/functions/mcp-oauth-callback/**'
       - 'supabase/migrations/20261205073000_mcp_directory_click_to_connect.sql'
       - 'supabase/migrations/20261205090000_mcp_directory_dtc_curation.sql'
+      - 'supabase/migrations/20261208090000_silo_mcp_connection_protocol_dialect.sql'
+      - 'supabase/verify_v2_schema.d/silo_mcp_connection_protocol_dialect.sql'
       - 'supabase/migrations/20261205100000_mcp_connection_redirect_uri.sql'
       - 'supabase/migrations/20261205110000_mcp_directory_sign_in_measured.sql'
       - 'supabase/migrations/20261205120000_mcp_directory_incompatible_removed.sql'
@@ -237,7 +239,7 @@ jobs:
       - name: The click-to-connect guards, removed, must break it
         run: |
           set -u
-          for m in nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl stripestilllisted newrowlogoless; do
+          for m in dialectpeek dialectany nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl stripestilllisted newrowlogoless; do
             if MCP_DIRECTORY_MUTATION="$m" node --test scripts/tests/mcp-directory-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

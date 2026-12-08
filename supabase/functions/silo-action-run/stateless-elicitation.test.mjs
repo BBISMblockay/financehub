@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { answerInputRequests, asksForCapabilities, callTool, modernRoutingHeaders, pickAllowOnce } from './mcp-client.mjs';
+import { answerInputRequests, asksForCapabilities, callTool, McpError, modernAnswerIsNotFinal, modernRoutingHeaders, pickAllowOnce } from './mcp-client.mjs';
 
 const META = 'io.modelcontextprotocol/clientCapabilities';
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
@@ -506,4 +506,49 @@ test('a request method SILO does not implement declines by name', () => {
   });
   assert.equal(answered.declined, true);
   assert.match(answered.reason, /sampling\/createMessage/);
+});
+
+// ── newest dialect first, for a read to a server nobody has a note on ─────
+test('a server that never answers the newest dialect costs a probe a short wait, not the read', async () => {
+  const seen = [];
+  const fetchImpl = (_url, init) => {
+    const body = JSON.parse(init.body);
+    const modern = init.headers['mcp-protocol-version'] >= '2026-07-28';
+    seen.push([body.method, modern]);
+    if (modern) {
+      // Silence, until the client gives up.
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      });
+    }
+    if (body.method === 'initialize') {
+      return Promise.resolve(plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }));
+    }
+    if (body.method === 'notifications/initialized') return Promise.resolve(plain({}));
+    return Promise.resolve(plain({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: '3 items' }] } }));
+  };
+  const out = await callTool({
+    fetchImpl, url: 'https://example.invalid/mcp', token: 't', toolName: 'search', args: {}, timeoutMs: 300, probe: true,
+  });
+  assert.equal(out.text, '3 items');
+  assert.equal(out.dialect, 'legacy', 'and what worked is what the caller is told to remember');
+  assert.deepEqual(seen.filter(([method]) => method === 'tools/call'), [['tools/call', true], ['tools/call', false]]);
+});
+
+test('what a refused newest-dialect call means depends on who is asking', () => {
+  const refused = (status, extra = {}) => new McpError('no', { kind: 'refused', status, preflight: true, ...extra });
+  const timeout = new McpError('slow', { kind: 'timeout', phase: 'call' });
+  const ran = new McpError('the tool reported a failure', { kind: 'refused', phase: 'call' });
+  // A probe: nothing is final but a rate limit.
+  for (const error of [refused(400), refused(401), refused(404), timeout, ran]) {
+    assert.equal(modernAnswerIsNotFinal({ error, known: false, probe: true }), true);
+  }
+  assert.equal(modernAnswerIsNotFinal({ error: refused(429), known: false, probe: true }), false);
+  // A remembered dialect: only a refusal of the SHAPE goes back to the handshake.
+  assert.equal(modernAnswerIsNotFinal({ error: refused(400), known: true, probe: false }), true);
+  for (const error of [refused(401), refused(403), refused(429), timeout, ran,
+    refused(400, { data: { requiredCapabilities: { elicitation: { form: {} } } } })]) {
+    assert.equal(modernAnswerIsNotFinal({ error, known: true, probe: true }), false);
+  }
+  assert.equal(modernAnswerIsNotFinal({ error: new Error('x'), known: false, probe: true }), false);
 });

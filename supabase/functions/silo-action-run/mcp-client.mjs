@@ -1165,6 +1165,47 @@ export function asksForCapabilities(failure) {
   return false;
 }
 
+/**
+ * A call that went out in the newest dialect FIRST came back refused. Is that
+ * the server's answer, or only its answer to a shape it does not speak?
+ *
+ * PROBING (a read, to a server nobody has a note on): nothing the newest
+ * dialect was told is final, because a server that keeps sessions answers a
+ * request with no session in whatever way it likes -- 400, 404, even 401 --
+ * and a 401 taken at face value here would mark a healthy sign-in as expired.
+ * So is silence: such a server may never answer at all, which is why a probe
+ * waits only PROBE_TIMEOUT_MS. The handshake path asks again and ITS answer is
+ * the one that counts. Only a rate limit stands: asking again would spend an
+ * allowance that is already gone.
+ *
+ * REMEMBERED modern (read or write): the memory can be wrong -- a server
+ * moved, or the address points somewhere else now. Only a server judging the
+ * SHAPE before the tool ran (a 400, and not one asking for capabilities this
+ * request already carried) goes back through the handshake. Anything else is
+ * an answer: a credential refusal, a timeout, a tool that ran.
+ */
+export function modernAnswerIsNotFinal({ error, known, probe }) {
+  if (!(error instanceof McpError)) return false;
+  // "Too many requests" is about how often, never about the shape.
+  if (error.status === 429) return false;
+  if (!known && probe === true) return true;
+  if (error.kind === 'timeout') return false;
+  return error.preflight === true && error.status === 400 && !asksForCapabilities(error);
+}
+
+/** How long a probe waits. A server that keeps sessions may simply never
+ *  answer a request that carries none, and a read must not spend its whole
+ *  budget finding that out -- nor do so again on the next read, which is why
+ *  a probe that times out still settles the question (the handshake path
+ *  answers, and that is what gets remembered). */
+export const PROBE_TIMEOUT_MS = 6000;
+
+/** What a stored dialect may be. 'modern' means STATELESS modern: no
+ *  handshake at all, which is the only kind worth remembering -- a server
+ *  that answers the handshake needs it every time, so there is nothing to
+ *  skip. */
+export const KNOWN_DIALECTS = ['modern', 'legacy'];
+
 export async function callTool({
   fetchImpl,
   url,
@@ -1173,10 +1214,48 @@ export async function callTool({
   args,
   timeoutMs = 20000,
   requestId = 'silo',
+  // WHAT THIS SERVER SPOKE LAST TIME, kept on the connection by the caller:
+  // 'modern', 'legacy', or null for "nobody knows yet".
+  //
+  // Without it the new dialect is only ever reached through a refusal, and a
+  // READ is never refused: it is answered, in the old dialect, by a server
+  // that was never told what this client can do. Live, 2026-12-08: a mail
+  // server that needs the new dialect answered every search with its content
+  // withheld and only a count, while a send on the same connection (refused,
+  // promoted) went through.
+  dialect = null,
+  // NEWEST FIRST, WHERE ASKING TWICE IS HARMLESS. Blake, 2026-12-08: "when we
+  // update something should always be that vendor's latest and greatest." So
+  // a server nobody has a note on is asked in the newest dialect first -- but
+  // only by a caller that says this call is a READ, because the fallback
+  // below re-sends, and a server SILO has never spoken to may do anything
+  // with a shape it does not know. A write to an unknown server keeps the
+  // handshake path, which has been proven on real vendors; by then a read or
+  // the connection's own tool-list check has normally settled the question.
+  probe = false,
 }) {
-  const session = await openSession({ fetchImpl, url, token, timeoutMs, requestId });
+  const stateless = { mode: 'modern', sessionId: null, protocolVersion: MODERN_PROTOCOL_VERSION };
+  let suffix = '';
+  if (dialect === 'modern' || (probe === true && dialect !== 'legacy')) {
+    try {
+      const out = await callInDialect({
+        fetchImpl, url, token, toolName, args, requestId, session: stateless,
+        timeoutMs: dialect === 'modern' ? timeoutMs : Math.min(timeoutMs, PROBE_TIMEOUT_MS),
+      });
+      return { ...out, dialect: 'modern' };
+    } catch (error) {
+      if (!modernAnswerIsNotFinal({ error, known: dialect === 'modern', probe })) throw error;
+      suffix = '-relearn';
+    }
+  }
+  const session = await openSession({ fetchImpl, url, token, timeoutMs, requestId: `${requestId}${suffix}` });
+  // Only a stateless server is worth remembering as modern (see KNOWN_DIALECTS).
+  const settled = session.mode === 'modern' && !session.sessionId ? 'modern' : 'legacy';
   try {
-    return await callInDialect({ fetchImpl, url, token, toolName, args, timeoutMs, requestId, session });
+    const out = await callInDialect({
+      fetchImpl, url, token, toolName, args, timeoutMs, requestId: `${requestId}${suffix}`, session,
+    });
+    return { ...out, dialect: settled };
   } catch (error) {
     // THE ONE RETRY, and the server asked for it. A refusal naming the
     // capabilities it required means this server wants the stateless dialect's
@@ -1192,10 +1271,11 @@ export async function callTool({
       && error.preflight === true
       && asksForCapabilities(error);
     if (!promotable) throw error;
-    return await callInDialect({
-      fetchImpl, url, token, toolName, args, timeoutMs, requestId: `${requestId}-again`,
+    const out = await callInDialect({
+      fetchImpl, url, token, toolName, args, timeoutMs, requestId: `${requestId}${suffix}-again`,
       session: { mode: 'modern', sessionId: session.sessionId, protocolVersion: MODERN_PROTOCOL_VERSION },
     });
+    return { ...out, dialect: 'modern' };
   }
 }
 

@@ -28,7 +28,7 @@
 // that said plainly, because the far side may or may not have sent it -- and
 // the email stays claimed in SILO, where a person can put it back.
 
-import { callTool, listTools, McpError, pickRecordProof } from './mcp-client.mjs';
+import { callTool as callToolInDialect, listTools, McpError, pickRecordProof } from './mcp-client.mjs';
 // One place refreshes a token, and one place decides that a sign-in is over.
 // All three reads of a connection's credential below go through it, because
 // the alternative is three slightly different answers to "has this expired?".
@@ -41,6 +41,52 @@ import {
   buildToolArguments, capabilityFor, missingArgumentFromRefusal, missingInputs, needsAsInputs,
   newMarker, toolTakesSender, withMarker, WRITE_SHAPES,
 } from './action-registry.mjs';
+
+/** EVERY CALL STARTS IN THE DIALECT THIS SERVER LAST ASKED FOR.
+ *
+ *  The client reaches the stateless dialect only through a refusal, and a
+ *  READ is never refused -- so a server that needs it answered every search
+ *  in the old dialect, with its content withheld (live, 2026-12-08), while a
+ *  send on the same connection was refused, promoted and went through. What a
+ *  server asked for is therefore kept on the connection and used for the next
+ *  call, read or write. A READ to a server nobody has a note on asks in the
+ *  newest dialect first (`probe`); a write to one never does.
+ *
+ *  FAIL SOFT, both ways, and on purpose: this is its own small read and its
+ *  own small write, never a column added to the selects that carry the
+ *  credential. A database that does not have the column yet, or a failed
+ *  update, costs exactly what it cost before this existed -- one refused
+ *  round trip -- and never a call. */
+/** A remembered 'legacy' is asked again after this long, so a vendor that
+ *  moves to the newer dialect is picked up without anyone reconnecting. */
+const DIALECT_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function callTool({ admin, connectionId, probe = false, now = () => new Date(), ...call }) {
+  let known = null;
+  try {
+    const { data, error } = await admin.from('silo_mcp_connections')
+      .select('protocol_dialect,protocol_dialect_at').eq('id', connectionId).maybeSingle();
+    if (!error && data?.protocol_dialect === 'modern') known = 'modern';
+    if (!error && data?.protocol_dialect === 'legacy') {
+      const at = Date.parse(data.protocol_dialect_at || '');
+      if (Number.isFinite(at) && now().getTime() - at < DIALECT_RECHECK_MS) known = 'legacy';
+    }
+  } catch { /* see above */ }
+  const outcome = await callToolInDialect({ ...call, dialect: known, probe });
+  const used = outcome?.dialect === 'modern' ? 'modern' : outcome?.dialect === 'legacy' ? 'legacy' : null;
+  // Written only when something was LEARNED: a server that spoke the newest
+  // dialect, a remembered one that no longer does, or a probe that settled on
+  // the handshake. An ordinary call to a known server costs no write at all.
+  const learned = (used === 'modern' && known !== 'modern')
+    || (used === 'legacy' && (known === 'modern' || (probe === true && known === null)));
+  if (learned) {
+    try {
+      await admin.from('silo_mcp_connections')
+        .update({ protocol_dialect: used, protocol_dialect_at: now().toISOString() }).eq('id', connectionId);
+    } catch { /* see above */ }
+  }
+  return outcome;
+}
 
 /** A server that answers 401 or 403 to a call made with a token it issued has
  *  JUDGED that credential: that is the one failure the person can fix, and it
@@ -1737,6 +1783,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
   try {
     try {
       outcome = await callTool({
+        admin, connectionId: connection.id, probe: true, now,
         fetchImpl, url: connection.server_url, token,
         toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}`,
       });
@@ -1749,6 +1796,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
       // refusal is an answer, and a timeout has already cost twenty seconds.
       if (!isReadBlip(error)) throw error;
       outcome = await callTool({
+        admin, connectionId: connection.id, probe: true, now,
         fetchImpl, url: connection.server_url, token,
         toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}:retry`,
       });
@@ -2103,6 +2151,8 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId, proofKind
   let outcome;
   try {
     outcome = await callTool({
+      admin,
+      connectionId: connection.id,
       fetchImpl,
       url: connection.server_url,
       token,
@@ -2349,6 +2399,10 @@ async function recoverUnknownAction({ actionId, caller, admin, fetchImpl, now, u
   let outcome;
   try {
     outcome = await callTool({
+      admin,
+      connectionId: full.id,
+      probe: true,
+      now,
       fetchImpl,
       url: full.server_url,
       token,
@@ -2497,6 +2551,8 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
   let outcome;
   try {
     outcome = await callTool({
+      admin,
+      connectionId: connection.id,
       fetchImpl,
       url: connection.server_url,
       token: sendToken,
