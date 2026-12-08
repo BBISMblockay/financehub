@@ -566,7 +566,7 @@
       </tr>${open ? `<tr class="sk-detail"><td colspan="9">${renderDetail(r)}</td></tr>` : ''}`;
     }).join('');
     const observed = rows.filter(r => r.latest_observed_on).length;
-    el('rkFoot').innerHTML = `${rows.length} keywords, ${observed} observed on ${device} by ${provider === 'manual' ? 'a manual check' : 'the weekly fetch'} · `
+    el('rkFoot').innerHTML = `${rows.length} keyword${rows.length === 1 ? '' : 's'} shown, ${observed} observed on ${device} by ${provider === 'manual' ? 'a manual check' : 'the weekly fetch'} · `
       + `“never” and “not in top N” are not “unranked”`;
   }
   el('rkDevice').addEventListener('change', renderRankings);

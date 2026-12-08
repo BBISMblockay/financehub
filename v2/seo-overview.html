@@ -393,6 +393,7 @@
     const missing = Number(w.days_requested || 0) - rows.length;
     el('chartFoot').innerHTML = [
       `${rows.length} of ${w.days_requested} requested days ingested`,
+      volume ? 'site-level impressions' : 'position is impression-weighted, never summed',
       missing > 0 ? `${missing} day${missing === 1 ? '' : 's'} not ingested (not zero)` : '',
       capped ? `${capped} day${capped === 1 ? '' : 's'} returned exactly 5,000 query rows` : '',
     ].filter(Boolean).join(' · ');
@@ -419,7 +420,10 @@
     });
     const by = {
       clicks: (a, b) => (Number(b.clicks) || 0) - (Number(a.clicks) || 0),
-      change: (a, b) => (Number(b.clicks_change) || 0) - (Number(a.clicks_change) || 0),
+      // "not returned" is not a flat change: it sorts last, never among the
+      // zeroes, the way the position comparator treats a missing position.
+      change: (a, b) => (b.clicks_change == null ? -Infinity : Number(b.clicks_change))
+        - (a.clicks_change == null ? -Infinity : Number(a.clicks_change)),
       impressions: (a, b) => (Number(b.impressions) || 0) - (Number(a.impressions) || 0),
       ctr: (a, b) => (Number(b.ctr) || 0) - (Number(a.ctr) || 0),
       // A row Google returned no position for sorts last, never as position 0.
@@ -428,7 +432,9 @@
     return by ? out.slice().sort(by) : out;
   }
   function renderTops() {
-    TOPS.on = !!(TOPS.q.trim() || TOPS.min > 0 || TOPS.sort !== 'clicks');
+    // Only a search or a minimum can hide a row; a sort cannot. Counting the
+    // sort here would blame the reader's controls for a window with no data.
+    TOPS.on = !!(TOPS.q.trim() || TOPS.min > 0);
     renderPages(topsRows(TOPS.pages), TOPS.o);
     renderQueries(topsRows(TOPS.queries), TOPS.o);
   }
@@ -438,8 +444,9 @@
       el('pagesBody').innerHTML = `<tr><td colspan="8" class="seo-empty">${TOPS.on ? 'No page matches these filters.' : 'No page rows returned for this window.'}</td></tr>`;
       window.__seoPagesFoot = TOPS.on ? '' : 'No returned pages in this window.';
       if (TOPS_TAB === 'pages') syncTopsFoot();
+      return;
     }
-    else el('pagesBody').innerHTML = rows.map(r => `<tr>
+    el('pagesBody').innerHTML = rows.map(r => `<tr>
       <td class="path" title="${esc(r.page)}">${esc(r.page_path || r.page)}</td>
       <td class="num">${numFmt(r.clicks)}</td>
       <td class="num adv">${r.prior_clicks == null ? '<span class="delta-na">—</span>' : numFmt(r.prior_clicks)}</td>
@@ -449,8 +456,11 @@
       <td class="num">${posFmt(r.position)}</td>
       <td class="num adv" title="Days in the window on which Google returned a row for this page">${r.days_present}/${c.days_present ?? '—'}</td>
     </tr>`).join('');
+    // The RPC returns the top 25 BY CLICKS; the sort reorders those, it does
+    // not go and fetch the top by another measure. The line has to say so.
     window.__seoPagesFoot = [
-      `${rows.length} page${rows.length === 1 ? '' : 's'} shown · ${dayFmt(w.start)} → ${dayFmt(w.end)}`,
+      `${rows.length === TOPS.pages.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.pages.length}`} pages by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}`,
+      `impressions are page-level, not the site total above`,
       `${c.page_attributed_share == null ? 'An unmeasured share' : pctFmt(c.page_attributed_share, 1)} of clicks belong to a returned page row`,
       `"not returned" means no ingested row, which is not zero`,
     ].join(' · ');
@@ -461,8 +471,10 @@
     if (!rows.length) {
       el('queriesBody').innerHTML = `<tr><td colspan="8" class="seo-empty">${TOPS.on ? 'No query matches these filters.' : 'No query rows returned for this window.'}</td></tr>`;
       window.__seoQueriesFoot = TOPS.on ? '' : 'No returned queries in this window.';
+      if (TOPS_TAB === 'queries') syncTopsFoot();
+      return;
     }
-    else el('queriesBody').innerHTML = rows.map(r => `<tr>
+    el('queriesBody').innerHTML = rows.map(r => `<tr>
       <td class="q" title="${esc(r.query)}">${esc(r.query)}</td>
       <td class="num">${numFmt(r.clicks)}</td>
       <td class="num adv">${r.prior_clicks == null ? '<span class="delta-na">—</span>' : numFmt(r.prior_clicks)}</td>
@@ -475,7 +487,7 @@
     const cov = c.unattributed_query_click_share;
     const cap = Number(c.query_5000_row_days || 0);
     window.__seoQueriesFoot = [
-      `${rows.length} quer${rows.length === 1 ? 'y' : 'ies'} shown · ${dayFmt(w.start)} → ${dayFmt(w.end)}`,
+      `${rows.length === TOPS.queries.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.queries.length}`} queries by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}`,
       `${cov == null ? 'An unmeasured share' : pctFmt(cov, 1)} of clicks belong to no returned query row`,
       cap ? `${cap} of ${c.days_present} days returned exactly 5,000 rows` : '',
       `"not returned" means no ingested row, which is not zero`,

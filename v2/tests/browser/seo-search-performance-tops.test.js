@@ -42,9 +42,12 @@ const topPages = () => [
   ['/collections/backpacks', 220, 9, 4000, 0.011, 12.0],
   ['/collections/caps', 150, -20, 8000, 0.021, 7.5],
   ['/products/ronin-backpack', 40, 31, 12000, 0.031, 3.2],
+  // No row in the prior window: the RPC returns null, and the page renders
+  // it as "not returned" — absent, not a flat zero.
+  ['/collections/new-drop', 30, null, 900, 0.004, 22.0],
 ].map(([p, clicks, change, impressions, ctr, position]) => ({
-  page: 'https://example.com' + p, page_path: p, clicks, prior_clicks: clicks - change,
-  clicks_change: change, clicks_change_pct: change / 100, impressions, ctr, position, days_present: 28,
+  page: 'https://example.com' + p, page_path: p, clicks, prior_clicks: change == null ? null : clicks - change,
+  clicks_change: change, clicks_change_pct: change == null ? null : change / 100, impressions, ctr, position, days_present: 28,
 }));
 const topQueries = () => [
   ['baseball backpacks', 210, 1000],
@@ -87,7 +90,8 @@ const shown = (page, sel) => page.$$eval(sel, (els) => els.filter(e => e.getBoun
     const paths = () => page.$$eval('#pagesTable tbody td.path', (t) => t.map(x => x.textContent));
     const queries = () => page.$$eval('#queriesTable tbody td.q', (t) => t.map(x => x.textContent));
 
-    R.eq(await paths(), ['/collections/backpacks', '/collections/caps', '/products/ronin-backpack'], 'clicks, highest first, by default');
+    R.eq(await paths(), ['/collections/backpacks', '/collections/caps', '/products/ronin-backpack', '/collections/new-drop'], 'clicks, highest first, by default');
+    R.has(await page.locator('#pagesBody').innerText(), 'not returned', 'a page absent from the prior window says so');
 
     await page.fill('#topsSearch', 'backpack');
     R.eq(await paths(), ['/collections/backpacks', '/products/ronin-backpack'], 'search matches the page path');
@@ -102,21 +106,32 @@ const shown = (page, sel) => page.$$eval(sel, (els) => els.filter(e => e.getBoun
     await page.selectOption('#topsMinClicks', '0');
 
     await page.selectOption('#topsSort', 'impressions');
-    R.eq(await paths(), ['/products/ronin-backpack', '/collections/caps', '/collections/backpacks'], 'sort: impressions');
+    R.eq(await paths(), ['/products/ronin-backpack', '/collections/caps', '/collections/backpacks', '/collections/new-drop'], 'sort: impressions');
     await page.selectOption('#topsSort', 'ctr');
-    R.eq(await paths(), ['/products/ronin-backpack', '/collections/caps', '/collections/backpacks'], 'sort: CTR');
+    R.eq(await paths(), ['/products/ronin-backpack', '/collections/caps', '/collections/backpacks', '/collections/new-drop'], 'sort: CTR');
     await page.selectOption('#topsSort', 'position');
-    R.eq(await paths(), ['/products/ronin-backpack', '/collections/caps', '/collections/backpacks'], 'sort: position, best first');
+    R.eq(await paths(), ['/products/ronin-backpack', '/collections/caps', '/collections/backpacks', '/collections/new-drop'], 'sort: position, best first');
     await page.selectOption('#topsSort', 'change');
-    R.eq(await paths(), ['/products/ronin-backpack', '/collections/backpacks', '/collections/caps'], 'sort: change, and a fall sorts last');
+    R.eq(await paths(), ['/products/ronin-backpack', '/collections/backpacks', '/collections/caps', '/collections/new-drop'],
+      'sort: change — a fall sorts below a rise, and "not returned" below both, never among the zeroes');
     await page.selectOption('#topsSort', 'clicks');
-    R.eq(await paths(), ['/collections/backpacks', '/collections/caps', '/products/ronin-backpack'], 'back to clicks');
+    R.eq(await paths(), ['/collections/backpacks', '/collections/caps', '/products/ronin-backpack', '/collections/new-drop'], 'back to clicks');
 
     R.eq(await rpcs(), before, 'none of it asked the database for anything');
 
     // ── 3. The foot line is facts about this window, not an explainer ───
     const foot = await page.locator('#topsFoot').innerText();
-    R.has(foot, '3 pages shown');
+    // The sort reorders the top 25 by clicks; it does not fetch a different
+    // top, so the line has to keep saying which 25 these are.
+    R.has(foot, 'Top 4 pages by clicks');
+    await page.fill('#topsSearch', 'backpack');
+    R.has(await page.locator('#topsFoot').innerText(), '2 of the top 4 pages by clicks');
+    await page.fill('#topsSearch', 'zzz');
+    R.eq((await page.locator('#topsFoot').innerText()).trim(), '', 'a table emptied by a filter carries no foot');
+    await page.fill('#topsSearch', '');
+    await page.selectOption('#topsSort', 'change');
+    R.eq(await paths(), ['/products/ronin-backpack', '/collections/backpacks', '/collections/caps', '/collections/new-drop'], 'sort: change again');
+    await page.selectOption('#topsSort', 'clicks');
     R.not(foot, 'does not prove');
     R.not(foot, 'the API does not guarantee');
     R.eq(await page.locator('#topsFoot').evaluate(e => e.tagName), 'DIV', 'and it is not tucked behind a disclosure');

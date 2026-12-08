@@ -60,7 +60,7 @@ const tables = {
   seo_projects: [{ id: 'proj-1', company_entity_id: CO, name: 'SEO Recommendations', created_at: '2026-09-26T00:00:00Z' }],
   shopify_collections: [
     { company_entity_id: CO, shopify_collection_id: BP_COL, handle: 'backpacks', title: 'Backpacks', description: '<p>Built for ballplayers.</p>', seo_title_override: null, seo_description_override: LONG_DESC, products_count: 19, missing_since: null, updated_at: '2026-09-26' },
-    { company_entity_id: CO, shopify_collection_id: CAPS_COL, handle: 'caps', title: 'Caps', description: '', seo_title_override: null, seo_description_override: null, products_count: 46, missing_since: null, updated_at: '2026-09-26' },
+    { company_entity_id: CO, shopify_collection_id: CAPS_COL, handle: 'caps', title: 'Ball Caps', description: '', seo_title_override: null, seo_description_override: null, products_count: 46, missing_since: null, updated_at: '2026-09-26' },
   ],
   shopify_collection_products: [
     { company_entity_id: CO, shopify_collection_id: BP_COL, shopify_product_id: 'p1', position: 1, missing_since: null },
@@ -91,7 +91,10 @@ const tables = {
     R.has(first, 'Backpacks');
     R.has(first, '/collections/backpacks');
     R.has(first, 'Strong');
-    R.has(first, '#3', 'the row carries the page\'s best observed rank');
+    R.has(first, '#3–4', 'the row carries the whole observed range, not just the best keyword');
+    const needsRow = await cards.nth(2).innerText();
+    R.has(needsRow, '900');
+    R.has(needsRow.toLowerCase(), 'impr 28d', 'an impressions figure names the window it covers');
     R.eq(await cards.nth(0).getAttribute('aria-current'), 'true', 'the top page opens by default');
     R.eq(await cards.nth(0).locator('img').first().getAttribute('src'), 'https://cdn.shopify.com/ronin-batbros.jpg', 'the collection\'s newest live release leads');
     R.eq(await page.locator('#queue img[src$="ronin-draft.jpg"]').count(), 0, 'a draft product is not shown as the collection');
@@ -122,7 +125,16 @@ const tables = {
 
     await page.fill('#fSearch', 'caps');
     await settle(1);
-    R.eq(JSON.stringify(await names()), JSON.stringify(['Caps']), 'search matches title, path and keyword');
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps']), 'search matches the path');
+    await page.fill('#fSearch', 'ball c');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps']), 'and Shopify\'s own title');
+    // That title is read for the WHOLE queue at load -- titles only, no
+    // photos -- so searching one finds a page the reader has not paged down
+    // to yet. A fixture small enough to fit on screen cannot show the
+    // difference, so the read itself is what is pinned.
+    R.ok('Shopify\'s titles are read for every page in the queue, not only the rows on screen',
+      await page.evaluate(() => window.__QUERIES__.some(q => q.table === 'shopify_collections' && String(q.columns) === 'handle, title')));
     R.eq(await label(), '1 of 3', 'the count says how much is hidden');
     R.eq(await page.locator('#btnClearFilters').isVisible(), true, 'Clear is offered once a filter is on');
     await page.fill('#fSearch', 'baseball gifts for boys');
@@ -141,7 +153,7 @@ const tables = {
     R.eq(JSON.stringify(await names()), JSON.stringify(['baseball gifts for boys']), 'status: no page ranking');
     await page.selectOption('#fStatus', 'page');
     await settle(2);
-    R.eq(JSON.stringify((await names()).sort()), JSON.stringify(['Backpacks', 'Caps']), 'status: ranking');
+    R.eq(JSON.stringify((await names()).sort()), JSON.stringify(['Backpacks', 'Ball Caps']), 'status: ranking');
     await page.selectOption('#fStatus', '');
 
     await settle(3);
@@ -153,20 +165,20 @@ const tables = {
     await settle(3);
     await page.selectOption('#fImpressions', '10000');
     await settle(1);
-    R.eq(JSON.stringify(await names()), JSON.stringify(['Caps']), 'impressions: 10K+ keeps only the page that reaches it');
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps']), 'impressions: 10K+ keeps only the page that reaches it');
     await page.selectOption('#fImpressions', '0');
     await settle(3);
 
-    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Caps', 'baseball gifts for boys']), 'SILO\'s own order is the default');
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Ball Caps', 'baseball gifts for boys']), 'SILO\'s own order is the default');
     await page.selectOption('#fSort', 'impressions');
     await settle(3);
-    R.eq(JSON.stringify(await names()), JSON.stringify(['Caps', 'Backpacks', 'baseball gifts for boys']), 'sort: impressions');
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps', 'Backpacks', 'baseball gifts for boys']), 'sort: impressions');
     await page.selectOption('#fSort', 'title');
     await settle(3);
-    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'baseball gifts for boys', 'Caps']), 'sort: A–Z, and case does not split the list');
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Ball Caps', 'baseball gifts for boys']), 'sort: A–Z, and case does not split the list');
     await page.selectOption('#fSort', 'rank');
     await settle(3);
-    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Caps', 'baseball gifts for boys']), 'sort: best rank, and a page with no observed rank sorts last');
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Ball Caps', 'baseball gifts for boys']), 'sort: best rank, and a page with no observed rank sorts last');
     await page.click('#btnClearFilters');
     await settle(3);
     R.eq(await page.locator('#fSort').inputValue(), 'opportunity', 'Clear resets the sort too');
@@ -224,7 +236,7 @@ const tables = {
 
     // Caps: no description and no intro are named; no Google rows is not zero.
     await cards.nth(1).click();
-    await page.waitForFunction(() => document.querySelector('#detail .ss-title')?.textContent === 'Caps' && !!document.querySelector('#detail .ss-rec'));
+    await page.waitForFunction(() => document.querySelector('#detail .ss-title')?.textContent === 'Ball Caps' && !!document.querySelector('#detail .ss-rec'));
     d = await detail();
     R.has(d, 'No search description set.');
     R.has(d, 'No introduction on the page.');

@@ -157,7 +157,7 @@
             </select>
           </div>
           <div class="ss-frow">
-            <select id="fImpressions" class="bcn-field" aria-label="Impressions">
+            <select id="fImpressions" class="bcn-field" aria-label="Impressions on the biggest keyword">
               <option value="0">Any impressions</option>
               <option value="1000">1K+</option>
               <option value="10000">10K+</option>
@@ -308,10 +308,36 @@
     }
     S.runDay = S.landscape.reduce((m, r) => (r.latest_observed_on && (!m || r.latest_observed_on > m) ? r.latest_observed_on : m), null);
     S.queue = ST.groupByPage(S.recs);
+    await loadTitles(S.queue);
     await loadMedia(S.queue.slice(0, 24));
   }
 
   const ID_CHUNK = 150, PAGE = 1000, MAX_PAGES = 20;
+  /** Shopify's own name for every page in the queue, read once at load.
+   * Without this a group keeps the name derived from its path until its
+   * photos are read, which happens for the rows on screen only -- so a search
+   * for a collection whose title differs from its handle ("Spring Clearance"
+   * at /collections/sale-items) matched nothing until the reader had paged
+   * down to it. Titles only: the photos stay lazy. */
+  async function loadTitles(groups) {
+    const cols = [...new Set(groups.map(g => ST.collectionHandle(g.path)).filter(Boolean))];
+    const prods = [...new Set(groups.map(g => ST.productHandle(g.path)).filter(Boolean))];
+    const byHandle = {};
+    for (let i = 0; i < cols.length; i += ID_CHUNK) {
+      const r = await scoped(sb.from('shopify_collections').select('handle, title')
+        .in('handle', cols.slice(i, i + ID_CHUNK)).is('missing_since', null)).limit(ID_CHUNK * 2);
+      for (const row of (r.error ? [] : r.data || [])) if (row.title && !byHandle['c:' + row.handle]) byHandle['c:' + row.handle] = row.title;
+    }
+    for (let i = 0; i < prods.length; i += ID_CHUNK) {
+      const r = await scoped(sb.from('products_master').select('shopify_handle, product_title')
+        .in('shopify_handle', prods.slice(i, i + ID_CHUNK))).limit(ID_CHUNK * 4);
+      for (const row of (r.error ? [] : r.data || [])) if (row.product_title && !byHandle['p:' + row.shopify_handle]) byHandle['p:' + row.shopify_handle] = row.product_title;
+    }
+    for (const g of groups) {
+      const t = byHandle['c:' + ST.collectionHandle(g.path)] || byHandle['p:' + ST.productHandle(g.path)];
+      if (t) g.title = t;
+    }
+  }
   /** Every row a paged query returns; null when a page fails, so a partial
    * read is never presented as the whole. */
   async function readAll(pageAt) {
@@ -435,10 +461,11 @@
   }
 
   // ── Filtering and sorting the queue ──────────────────────────────────────
-  /** The impressions a page is filtered and sorted on: the largest Search
-   * Console figure any of its rows carries. Null when Google returned none,
-   * which is not the same as zero -- such a page is only filtered out once a
-   * minimum is asked for. */
+  /** The impressions a page is filtered and sorted on: the largest figure any
+   * ONE of its keywords carries, never the page's total -- the detail pane's
+   * "Impressions · 28d" tile sums Search Console's own page rows and is a
+   * different measure. Null when Google returned none, which is not the same
+   * as zero, so such a page is only filtered out once a minimum is asked for. */
   function groupImpressions(g) {
     let best = null;
     for (const r of g.rows || []) {
@@ -446,6 +473,13 @@
       if (v != null && (best == null || Number(v) > best)) best = Number(v);
     }
     return best;
+  }
+  /** Which window that number covers. seo_recommendations_v carries the
+   * cluster's 90-DAY total in sc_impressions_28d for a missing_category row
+   * and the 28-day figure for every other class, so the two are never
+   * comparable and the label has to say which one a row is showing. */
+  function impressionsWindow(g) {
+    return (g.classes || []).includes('missing_category') ? '90d' : '28d';
   }
   function filtersActive() {
     return !!(S.f.q || S.f.status || S.f.evidence || S.f.minImpr > 0 || S.f.sort !== 'opportunity');
@@ -494,9 +528,12 @@
   /** The one number a row carries: where a page ranks, or the demand behind a
    * search no page of ours answers. */
   function measure(g) {
-    if (g.kind !== 'not_ranking' && g.bestRank) return `<div class="ss-measure"><b>#${esc(g.bestRank.position)}</b><span>rank</span></div>`;
+    if (g.kind !== 'not_ranking' && g.bestRank) {
+      const range = ST.rankRange(g) || `#${g.bestRank.position}`;
+      return `<div class="ss-measure"><b>${esc(range)}</b><span>rank</span></div>`;
+    }
     const im = groupImpressions(g);
-    if (im != null) return `<div class="ss-measure"><b>${esc(shortNum(im))}</b><span>impr</span></div>`;
+    if (im != null) return `<div class="ss-measure"><b>${esc(shortNum(im))}</b><span>impr ${esc(impressionsWindow(g))}</span></div>`;
     return '';
   }
   function renderQueue() {
@@ -688,7 +725,21 @@
 
   /** Filtering is client-side over rows already loaded; it reads nothing new.
    * A filter that hides the open page leaves it open -- the reader chose it. */
-  async function onFilterChange() {
+  let mediaTimer = null, mediaRun = 0;
+  /** Photos for the rows now on screen. Held back until typing stops, and
+   * only the newest call may draw, so an eight-character search cannot leave
+   * eight overlapping reads racing to repaint the queue. */
+  function loadMediaSoon() {
+    clearTimeout(mediaTimer);
+    const run = ++mediaRun;
+    mediaTimer = setTimeout(async () => {
+      const want = S.view.slice(0, S.shown);
+      if (!want.some(g => !(g.key in S.media))) return;
+      await loadMedia(want);
+      if (run === mediaRun) renderQueue();
+    }, 250);
+  }
+  function onFilterChange() {
     S.f.q = el('fSearch').value || '';
     S.f.status = el('fStatus').value || '';
     S.f.evidence = el('fEvidence').value || '';
@@ -696,8 +747,7 @@
     S.f.sort = el('fSort').value || 'opportunity';
     S.shown = 12;
     renderQueue();
-    await loadMedia(S.view.slice(0, S.shown));
-    renderQueue();
+    loadMediaSoon();
   }
   ['fSearch', 'fStatus', 'fEvidence', 'fImpressions', 'fSort'].forEach((id) => {
     el(id).addEventListener('input', onFilterChange);
