@@ -58,6 +58,11 @@ on:
       - 'supabase/migrations/20261208131500_silo_mcp_results_owner_read.sql'
       - 'supabase/verify_v2_schema.d/silo_mcp_results_owner_read.sql'
       - 'supabase/migrations/20261208100000_silo_chat_found_items.sql'
+      # Routines (20261208230000): a card a person approved, raised again by
+      # the clock. The firing is SQL, so the database suite is where it lives.
+      - 'supabase/migrations/20261208230000_silo_routines.sql'
+      - 'supabase/verify_v2_schema.d/silo_routines.sql'
+      - 'v2/routines.html'
       # The per-workspace schema map (20261206043000): its suite APPLIES the
       # migration, on real PostgreSQL. Review cycle 2 of #1561 found an edit
       # that had deleted a table the file's own backfill inserts into -- every
@@ -304,7 +309,7 @@ jobs:
       - name: The migration's guards, removed, must break it
         run: |
           set -u
-          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon; do
+          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineanycompany routinenolease routineopenignored routinealreadyset routineauthority routineclientwrites routineceiling routineunsettled routinecadencesql routineraisegrant; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

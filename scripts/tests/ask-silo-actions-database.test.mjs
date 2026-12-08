@@ -67,7 +67,10 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'batchhalfapproved', 'batchclaimsall', 'openonbatch', 'undoanyvalue', 'undoovershoot',
   'targetsstuck', 'undorace', 'legacyundo', 'legacypropose', 'undoclaimsput',
   'keeptargetgrants',
-  'expireanycompany', 'expirelive', 'expireinflight', 'expireanon'];
+  'expireanycompany', 'expirelive', 'expireinflight', 'expireanon',
+  'routineanycompany', 'routinenolease', 'routineopenignored', 'routinealreadyset',
+  'routineauthority', 'routineclientwrites', 'routineceiling', 'routineunsettled',
+  'routinecadencesql', 'routineraisegrant'];
 // RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
 // compared the record with the value its CALLER passed. 20261207180000 settles
 // per record from the card's own rows and the settle function takes no value at
@@ -2633,6 +2636,541 @@ await test('V: a workspace with no active company sweeps nothing', async () => {
   const still = await one(`select status from public.silo_action_requests
      where id = 'eeeeeeee-0000-4000-8000-00000000d005'`);
   assert.equal(still.status, 'proposed', 'nothing was touched');
+});
+
+// ──────────────────────────────────────────────────────────────────────────
+// ROUTINES (20261208230000). A card a person already approved, raised again
+// by the clock. The whole firing path is SQL -- raising a card reaches nothing
+// outside the database -- so this is where it is proved.
+//
+// What the routine tests prove:
+//   W  the SQL cadence agrees with the JavaScript one, including across both
+//      DST changes, in five zones
+//   X  a routine is saved from the caller's OWN card, one that actually ran,
+//      and never from a batch, a stranger's, or a capability they may not act on
+//   Y  nobody but the clock writes either table -- in particular the slot
+//   Z  a routine is its owner's and the workspace admin's, and nobody else's
+//  AA  a firing raises the same card, attributed to the owner, with its record
+//      row, and records one `raised` run
+//  AB  the first tick ARMS the routine and fires nothing
+//  AC  every skip is a reason: a card already waiting, a record already in
+//      that state, the ceiling, lost authority (which pauses it), a workspace
+//      switched off, a tool no longer allowed, a record that is gone
+//  AD  the slot is a lease: a second pass in the same minute raises nothing
+//  AE  the firing and the tick are the clock's alone
+//  AF  the authority CASE here lists exactly what silo_action_approve's does
+// ──────────────────────────────────────────────────────────────────────────
+
+// Stubs for what the routines migration leans on and this fixture does not
+// have: the workspace-admin test, the company's zone, and the cron manifest.
+await asSuper();
+await db.exec(`
+create or replace function public.is_entity_admin(p_entity_id uuid) returns boolean
+  language sql stable as $$ select auth.uid() = '${UC}'::uuid and p_entity_id = '${A}'::uuid $$;
+create or replace function public.silo_company_timezone(p_company_entity_id uuid) returns text
+  language sql stable as $$ select 'America/Los_Angeles'::text $$;
+create table if not exists public.test_cron_calls (
+  id serial primary key, job_key text, outcome text, steps integer, detail jsonb);
+create or replace function public.silo_cron_define(p_job_key text, p_purpose text, p_schedule text,
+    p_command text, p_overdue_minutes integer) returns void language plpgsql as $$
+  begin insert into public.test_cron_calls (job_key, outcome, detail)
+    values (p_job_key, 'defined', jsonb_build_object('schedule', p_schedule, 'command', p_command)); end $$;
+create or replace function public.silo_cron_run_start(p_job_key text) returns uuid
+  language sql as $$ select '99999999-0000-4000-8000-000000000001'::uuid $$;
+create or replace function public.silo_cron_run_finish(p_run uuid, p_outcome text,
+    p_steps integer default 0, p_detail jsonb default '{}'::jsonb) returns void language plpgsql as $$
+  begin insert into public.test_cron_calls (job_key, outcome, steps, detail)
+    values ('silo_routines_due', p_outcome, p_steps, p_detail); end $$;
+`);
+
+let routineSql = await readFile(new URL('../../supabase/migrations/20261208230000_silo_routines.sql', import.meta.url), 'utf8');
+const routineMutate = (from, to) => {
+  assert.ok(routineSql.includes(from), `mutation ${MUT}: pattern not found in 20261208230000`);
+  routineSql = routineSql.split(from).join(to);
+};
+switch (MUT) {
+  // The save path stops caring whose card it is.
+  case 'routineanycompany': routineMutate(`  if v_card.company_entity_id is distinct from public.active_company_id()
+     or v_card.requested_by is distinct from v_user then`, '  if false then'); break;
+  // The lease: the claim stops being a compare-and-swap, so two passes in one
+  // minute both raise.
+  case 'routinenolease': routineMutate(`       set next_run_at = public.silo_routine_next_run_at(s.cadence_preset, s.timezone, v_now),
+           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`,
+    `       set next_run_at = s.next_run_at,
+           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`); break;
+  // A card already waiting no longer stops a firing.
+  case 'routineopenignored': routineMutate("        if v_open then v_reason := 'card_waiting'; end if;", '        if false then null; end if;'); break;
+  // A record already holding the value gets a card anyway.
+  case 'routinealreadyset': routineMutate("        elsif v_holds is not distinct from (r.detail->>'becomes') then\n          v_reason := 'already_set';", '        elsif false then\n          null;'); break;
+  // The owner's authority stops being re-asked at firing time.
+  case 'routineauthority': routineMutate(`      if v_reason is null and public.silo_action_authority_ok(
+           r.created_by, r.company_entity_id, r.capability, r.target_id, r.connection_id) is not true then`,
+    '      if false then'); break;
+  // The browser may write the tables after all -- which means the slot.
+  case 'routineclientwrites': routineMutate('revoke insert, update, delete on table public.silo_routines from authenticated;',
+    'grant insert, update, delete on table public.silo_routines to authenticated;'); break;
+  // The ceiling stops counting.
+  case 'routineceiling': routineMutate('        if v_today >= r.max_firings_per_day then', '        if false then'); break;
+  // A card nobody ever pressed may be kept as a routine.
+  case 'routineunsettled': routineMutate("  if v_card.status not in ('done', 'partial') then", '  if false then'); break;
+  // The cadence math loses its day offset: every answer is today, not the
+  // next slot. Only the parity test sees this.
+  case 'routinecadencesql': routineMutate('      v_cand := ((v_day + n) + make_interval(hours => v_hour, mins => v_minute)) at time zone v_tz;',
+    '      v_cand := ((v_day + 0) + make_interval(hours => v_hour, mins => v_minute)) at time zone v_tz;'); break;
+  // The firing is callable by anybody signed in.
+  case 'routineraisegrant': routineMutate('revoke all on function public.silo_routines_raise_due(integer) from public, anon, authenticated;',
+    'grant execute on function public.silo_routines_raise_due(integer) to authenticated;'); break;
+}
+await db.exec(routineSql);
+await db.exec(routineSql);
+
+const CARD_DONE = 'eeeeeeee-0000-4000-8000-00000000f001';   // UA's own, carried out
+const CARD_OPEN = 'eeeeeeee-0000-4000-8000-00000000f002';   // never answered
+const CARD_BATCH = 'eeeeeeee-0000-4000-8000-00000000f003';  // several records
+const CARD_THEIRS = 'eeeeeeee-0000-4000-8000-00000000f004'; // UC's, in A
+const RPO2 = 'cccccccc-0000-4000-8000-000000000002';
+const RPO3 = 'cccccccc-0000-4000-8000-000000000003';
+
+// As the owner, not service_role: this fixture never granted service_role the
+// table privileges the real project has, and the point here is routines.
+await asSuper();
+await db.query(`insert into public.po_headers (id, company_entity_id, po_name, status)
+  values ($1, $2, 'Incotexco-481', 'Draft'), ($3, $2, 'Incotexco-482', 'Draft')`, [RPO2, A, RPO3]);
+// Earlier sections moved the fixture's first purchase order about. A routine
+// whose record already holds the value it would set is a SKIP (which is its own
+// test below), so this section starts it where the card's `now` says it is.
+await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO]);
+// Four cards to save routines from, inserted as the service role because this
+// section is about routines, not about who may propose.
+await db.query(`insert into public.silo_action_requests
+    (id, company_entity_id, capability, title, detail, target_table, target_id, status,
+     requested_by, approved_by, approved_at, settled_at, expires_at)
+  values
+    ($1, $5, 'set_po_status', 'Move Incotexco-480 to Sent to Factory',
+     '{"kind":"record_write","record":"Incotexco-480","field":"status","now":"Draft","becomes":"Sent to Factory","becomes_label":"Sent to Factory"}'::jsonb,
+     'po_headers', $6, 'done', $9, $9, now(), now(), now() + interval '30 minutes'),
+    ($2, $5, 'set_po_status', 'Move Incotexco-481 to Sent to Factory',
+     '{"kind":"record_write","record":"Incotexco-481","field":"status","now":"Draft","becomes":"Sent to Factory"}'::jsonb,
+     'po_headers', $7, 'proposed', $9, null, null, null, now() + interval '30 minutes'),
+    ($3, $5, 'set_po_status', 'Move two POs to Sent to Factory',
+     '{"kind":"record_write","record":"2 purchase-order steps","field":"status","becomes":"Sent to Factory"}'::jsonb,
+     null, null, 'done', $9, $9, now(), now(), now() + interval '30 minutes'),
+    ($4, $5, 'set_po_status', 'Move Incotexco-482 to Sent to Factory',
+     '{"kind":"record_write","record":"Incotexco-482","field":"status","now":"Draft","becomes":"Sent to Factory"}'::jsonb,
+     'po_headers', $8, 'done', $10, $10, now(), now(), now() + interval '30 minutes')`,
+  [CARD_DONE, CARD_OPEN, CARD_BATCH, CARD_THEIRS, A, PO, RPO2, RPO3, UA, UC]);
+await db.query(`insert into public.silo_action_request_targets
+    (company_entity_id, action_id, capability, target_table, target_id, label, status, settled_at)
+  values ($1, $2, 'set_po_status', 'po_headers', $3, 'Incotexco-480', 'done', now()),
+         ($1, $4, 'set_po_status', 'po_headers', $5, 'Incotexco-481', 'pending', null),
+         ($1, $6, 'set_po_status', 'po_headers', $5, 'A', 'done', now()),
+         ($1, $6, 'set_po_status', 'po_headers', $3, 'B', 'done', now()),
+         ($1, $7, 'set_po_status', 'po_headers', $8, 'Incotexco-482', 'done', now())`,
+  [A, CARD_DONE, PO, CARD_OPEN, RPO2, CARD_BATCH, CARD_THEIRS, RPO3]);
+// The open card has to go, or the routine's own first firing skips on it.
+await db.query(`update public.silo_action_requests set status = 'cancelled' where id = $1`, [CARD_OPEN]);
+
+await test('W: the SQL cadence agrees with the JavaScript one, zone for zone', async () => {
+  const { computeNextRunAt } = await import('../lib/report-email-deliver-core.mjs');
+  const cadences = ['daily_0600', 'weekdays_0700', 'monday_0700', 'month_first_0700',
+    'daily_0030', 'weekdays_2359', 'daily_9999', 'nonsense_0700', 'weekdays_1200'];
+  const zones = ['America/Los_Angeles', 'America/New_York', 'UTC', 'Asia/Tokyo', 'Pacific/Auckland'];
+  const froms = [
+    '2026-03-07T12:00:00Z', '2026-03-08T09:00:00Z',   // spring forward (US)
+    '2026-11-01T05:30:00Z', '2026-10-31T20:00:00Z',   // fall back (US)
+    '2026-04-04T12:00:00Z', '2026-09-26T12:00:00Z',   // both NZ changes
+    '2026-12-12T18:00:00Z', '2026-12-13T18:00:00Z',   // Sat and Sun
+    '2026-12-31T23:30:00Z', '2026-02-27T12:00:00Z', '2028-02-28T12:00:00Z',
+  ];
+  let checked = 0;
+  for (const cadence of cadences) {
+    for (const tz of zones) {
+      for (const from of froms) {
+        const sqlAnswer = await one(
+          'select public.silo_routine_next_run_at($1, $2, $3::timestamptz) as at',
+          [cadence, tz, from]);
+        const jsAnswer = computeNextRunAt(cadence, tz, new Date(from));
+        assert.equal(new Date(sqlAnswer.at).toISOString(), new Date(jsAnswer).toISOString(),
+          `${cadence} in ${tz} from ${from}: the clock and the browser must agree`);
+        checked += 1;
+      }
+    }
+  }
+  assert.ok(checked >= 400, `the parity fixtures must be worth running (${checked})`);
+  // And a cadence of nothing is no schedule at all, rather than tomorrow.
+  const none = await one('select public.silo_routine_next_run_at(null, $1, now()) as at', ['UTC']);
+  assert.equal(none.at, null, 'no cadence means no slot');
+});
+
+await test('X: a routine is kept from your own card, and one that actually ran', async () => {
+  await as(UA, A);
+  const made = await one(
+    `select public.silo_routine_save_from_action($1, 'Move 480 every weekday', 'weekdays_0700', null, 'clock') as id`,
+    [CARD_DONE]);
+  assert.ok(made.id, 'the card the caller approved and SILO carried out may be kept');
+  const row = await one('select * from public.silo_routines where id = $1', [made.id]);
+  assert.equal(row.capability, 'set_po_status');
+  assert.equal(row.target_id, PO, 'the record is copied from the card');
+  assert.equal(row.card_title, 'Move Incotexco-480 to Sent to Factory', 'the card keeps its own words');
+  assert.equal(row.detail.becomes, 'Sent to Factory', 'the arguments are the approved ones, copied');
+  assert.equal(row.target_label, 'Incotexco-480', 'the record row’s label comes with it');
+  assert.equal(row.next_run_at, null, 'the clock arms it, not the caller');
+  assert.equal(row.level, 'raise', 'a routine raises a card and nothing else');
+
+  const again = await fails(
+    `select public.silo_routine_save_from_action($1, 'Twice', 'daily_0600', null, 'clock')`, [CARD_DONE]);
+  assert.ok(again && /already_a_routine/.test(again), 'one routine per thing, per person');
+
+  const theirs = await fails(
+    `select public.silo_routine_save_from_action($1, 'Not mine', 'daily_0600', null, 'clock')`, [CARD_THEIRS]);
+  assert.ok(theirs && /not_your_action/.test(theirs), 'a routine runs as its owner, so it is saved from their own card');
+
+  const unpressed = await fails(
+    `select public.silo_routine_save_from_action($1, 'Never ran', 'daily_0600', null, 'clock')`, [CARD_OPEN]);
+  assert.ok(unpressed && /action_not_done/.test(unpressed), 'a card nobody pressed proves nothing');
+
+  const batch = await fails(
+    `select public.silo_routine_save_from_action($1, 'Several', 'daily_0600', null, 'clock')`, [CARD_BATCH]);
+  assert.ok(batch && /batch_not_supported/.test(batch), 'several records is a query at firing time, not stored arguments');
+
+  const badCadence = await fails(
+    `select public.silo_routine_save_from_action($1, 'Odd', 'hourly_0600', null, 'clock')`, [CARD_DONE]);
+  assert.ok(badCadence && /bad_cadence/.test(badCadence), 'an unknown cadence is refused where it can still be said');
+
+  // Another workspace's member cannot reach the card at all.
+  await as(UB, B);
+  const outside = await fails(
+    `select public.silo_routine_save_from_action($1, 'Theirs', 'daily_0600', null, 'clock')`, [CARD_DONE]);
+  assert.ok(outside && /not_your_action/.test(outside), 'another workspace sees no card to keep');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [made.id]);
+});
+
+await test('Y: nobody but the clock writes a routine, and nobody writes the slot', async () => {
+  await as(UA, A);
+  const forged = await fails(`insert into public.silo_routines
+      (company_entity_id, name, card_title, capability, detail, firing, cadence_preset, created_by)
+    values ($1, 'Forged', 'Forged', 'set_po_status', '{}'::jsonb, 'clock', 'daily_0600', $2)`, [A, UA]);
+  assert.ok(forged && /permission denied|policy/i.test(forged), 'there is no insert route for a client');
+
+  const made = await one(
+    `select public.silo_routine_save_from_action($1, 'For the slot test', 'weekdays_0700', null, 'clock') as id`,
+    [CARD_DONE]);
+  const moved = await fails('update public.silo_routines set next_run_at = now() where id = $1', [made.id]);
+  assert.ok(moved && /permission denied|policy/i.test(moved), 'a client must not bring a slot forward');
+  const removed = await fails('delete from public.silo_routines where id = $1', [made.id]);
+  assert.ok(removed && /permission denied|policy/i.test(removed), 'removal goes through the function too');
+  const run = await fails(`insert into public.silo_routine_runs (company_entity_id, routine_id, outcome)
+    values ($1, $2, 'raised')`, [A, made.id]);
+  assert.ok(run && /permission denied|policy/i.test(run), 'the run log is the clock’s');
+
+  // The function route works for the same person.
+  await db.query('select public.silo_routine_set_paused($1, true, $2)', [made.id, 'Not now']);
+  const paused = await one('select is_paused, paused_reason from public.silo_routines where id = $1', [made.id]);
+  assert.equal(paused.is_paused, true);
+  assert.equal(paused.paused_reason, 'Not now');
+  await db.query('select public.silo_routine_delete($1)', [made.id]);
+});
+
+await test('Z: a routine is its owner’s and the workspace admin’s', async () => {
+  await as(UA, A);
+  const made = await one(
+    `select public.silo_routine_save_from_action($1, 'Visible to whom', 'weekdays_0700', null, 'clock') as id`,
+    [CARD_DONE]);
+  assert.equal((await rows('select id from public.silo_routines')).length, 1, 'the owner sees it');
+
+  await as(UC, A);   // the workspace admin in this fixture
+  assert.equal((await rows('select id from public.silo_routines')).length, 1,
+    'an admin can find the thing raising cards in their workspace');
+  await db.query('select public.silo_routine_set_paused($1, true, $2)', [made.id, 'Admin stopped it']);
+
+  await as(UB, B);
+  assert.equal((await rows('select id from public.silo_routines')).length, 0, 'another workspace sees none of it');
+  const theirReach = await fails('select public.silo_routine_delete($1)', [made.id]);
+  assert.ok(theirReach && /not_yours/.test(theirReach), 'and cannot reach it by id');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_set_paused($1, false)', [made.id]);
+  await db.query('select public.silo_routine_delete($1)', [made.id]);
+});
+
+// The firing path. Every one of these forces the slot into the past as the
+// owner of the database (no client may write it, which is test Y) and then
+// calls the clock's own function, so what runs is the real wiring.
+const forceDue = async (id) => {
+  await asSuper();
+  await db.query(`update public.silo_routines set next_run_at = now() - interval '1 minute' where id = $1`, [id]);
+};
+const fire = async () => {
+  await asSuper();
+  return (await one('select public.silo_routines_raise_due(50) as out')).out;
+};
+const lastRun = async (id) => {
+  await asSuper();
+  return one(`select outcome, reason, action_id from public.silo_routine_runs
+     where routine_id = $1 order by fired_at desc, id desc limit 1`, [id]);
+};
+
+await test('AB: the first tick arms a new routine and fires nothing', async () => {
+  await as(UA, A);
+  const made = await one(
+    `select public.silo_routine_save_from_action($1, 'Weekday move', 'weekdays_0700', null, 'clock') as id`,
+    [CARD_DONE]);
+  const armed = await fire();
+  assert.equal(Number(armed.armed), 1, 'the slot is filled in');
+  assert.equal(Number(armed.raised), 0, 'and nothing is raised on the minute it was saved');
+  await asSuper();
+  const row = await one('select next_run_at, last_run_at from public.silo_routines where id = $1', [made.id]);
+  assert.ok(row.next_run_at && new Date(row.next_run_at) > new Date(), 'the first run is its first whole slot');
+  assert.equal(row.last_run_at, null, 'arming is not a firing');
+  assert.equal((await rows('select id from public.silo_routine_runs where routine_id = $1', [made.id])).length, 0,
+    'and it leaves no run in the log');
+  // Left in place for AA.
+  globalThis.__routine = made.id;
+});
+
+await test('AA: a firing raises the same card, as the person whose routine it is', async () => {
+  const id = globalThis.__routine;
+  await forceDue(id);
+  const out = await fire();
+  assert.equal(Number(out.raised), 1, 'the card is raised');
+
+  const run = await lastRun(id);
+  assert.equal(run.outcome, 'raised');
+  assert.ok(run.action_id, 'a raised run carries the card it raised');
+
+  const card = await one('select * from public.silo_action_requests where id = $1', [run.action_id]);
+  assert.equal(card.status, 'proposed', 'a routine raises a proposal, never an approval');
+  assert.equal(card.requested_by, UA, 'attributed to the person whose routine it is');
+  assert.equal(card.company_entity_id, A);
+  assert.equal(card.capability, 'set_po_status');
+  assert.equal(card.target_id, PO, 'the record the routine was saved from');
+  assert.equal(card.title, 'Move Incotexco-480 to Sent to Factory', 'the card keeps the words it had');
+  assert.equal(card.detail.becomes, 'Sent to Factory', 'and the arguments a person already approved');
+  assert.equal(card.detail.routine_id, id, 'the card says which routine raised it');
+  assert.equal(card.detail.now, 'Draft', 'what the record holds NOW is re-read, not copied from last time');
+  assert.ok(new Date(card.expires_at) > new Date(), 'and it has the ordinary deadline');
+
+  const targets = await rows('select target_id, label, status from public.silo_action_request_targets where action_id = $1', [run.action_id]);
+  assert.equal(targets.length, 1, 'one record row, as every card of one has');
+  assert.equal(targets[0].target_id, PO);
+  assert.equal(targets[0].label, 'Incotexco-480', 'the label the card was saved with');
+
+  // THE POINT: the card is now an ordinary one, so the ordinary approval works.
+  await as(UA, A);
+  const approved = await one('select public.silo_action_approve($1, null) as out', [run.action_id]);
+  assert.equal(approved.out.status, 'approved', 'a person presses it through the path that was already there');
+});
+
+await test('AD: the slot is a lease, so a second pass in the same minute raises nothing', async () => {
+  const id = globalThis.__routine;
+  // Clear the card the last test approved, or this would skip on it instead.
+  await asSuper();
+  await db.query(`update public.silo_action_requests set status = 'done', settled_at = now()
+     where capability = 'set_po_status' and target_id = $1 and status in ('proposed','approved','running')`, [PO]);
+  await db.query(`update public.silo_action_request_targets set status = 'done', settled_at = now()
+     where target_id = $1 and status = 'pending'`, [PO]);
+  await db.query(`update public.silo_routines set max_firings_per_day = 24 where id = $1`, [id]);
+
+  await forceDue(id);
+  const first = await fire();
+  const second = await fire();
+  assert.equal(Number(first.raised), 1, 'the pass that claims the slot raises it');
+  assert.equal(Number(second.raised), 0, 'the next pass finds the slot already advanced');
+  assert.equal(Number(second.considered), 0, 'and does not even consider it');
+});
+
+await test('AC: every skip is a reason — waiting, already set, the ceiling, authority, the record', async () => {
+  const id = globalThis.__routine;
+
+  // 1. A card is still waiting for the same thing (AD left one proposed).
+  await forceDue(id);
+  await fire();
+  let run = await lastRun(id);
+  assert.equal(run.outcome, 'skipped');
+  assert.equal(run.reason, 'card_waiting', 'one open card per thing, and the skip says so');
+
+  // 2. The record already holds what the routine would set.
+  await asSuper();
+  await db.query(`update public.silo_action_requests set status = 'cancelled'
+     where capability = 'set_po_status' and target_id = $1 and status = 'proposed'`, [PO]);
+  await db.query(`update public.po_headers set status = 'Sent to Factory' where id = $1`, [PO]);
+  await forceDue(id);
+  await fire();
+  run = await lastRun(id);
+  assert.equal(run.reason, 'already_set', 'nothing to do is not a card');
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO]);
+
+  // 3. The ceiling, counted over this company's own day.
+  await as(UA, A);
+  await db.query('select public.silo_routine_update($1, null, null, null, 1)', [id]);
+  await asSuper();
+  await db.query(`insert into public.silo_routine_runs (company_entity_id, routine_id, outcome, action_id, fired_at)
+    values ($1, $2, 'raised', $3, now())`, [A, id, CARD_DONE]);
+  await forceDue(id);
+  await fire();
+  run = await lastRun(id);
+  assert.equal(run.reason, 'daily_ceiling', 'a routine stops at its ceiling instead of filling a chat');
+  await as(UA, A);
+  await db.query('select public.silo_routine_update($1, null, null, null, 24)', [id]);
+
+  // 4. The owner may no longer do this. The routine PAUSES.
+  await asSuper();
+  await db.exec(`create or replace function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
+    returns boolean language sql stable as $$ select false $$;`);
+  await forceDue(id);
+  await fire();
+  run = await lastRun(id);
+  assert.equal(run.reason, 'authority_lost', 'authority is re-asked at every firing');
+  const paused = await one('select is_paused, paused_reason from public.silo_routines where id = $1', [id]);
+  assert.equal(paused.is_paused, true, 'and losing it stops the routine rather than failing every morning');
+  assert.ok(/no longer/i.test(paused.paused_reason || ''), 'with a reason a person can read');
+  // Put the gate back as the fixture had it.
+  await db.exec(`create or replace function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
+    returns boolean language sql stable as $$
+      select p_user = '${UA}'::uuid and p_company = '${A}'::uuid
+         and (p_po is null or p_po <> 'cccccccc-0000-4000-8000-0000000000ff'::uuid) $$;`);
+  await as(UA, A);
+  await db.query('select public.silo_routine_set_paused($1, false)', [id]);
+
+  // 5. A workspace switched off acts nowhere, routine or not.
+  await asSuper();
+  await db.query(`update public.entities set meta = '{}'::jsonb where id = $1`, [A]);
+  await forceDue(id);
+  await fire();
+  run = await lastRun(id);
+  assert.equal(run.reason, 'actions_off', 'the pilot flag governs a routine exactly as it governs a question');
+  await db.query(`update public.entities set meta = '{"ask_silo_actions":"on"}'::jsonb where id = $1`, [A]);
+
+  // 6. The record is gone.
+  await asSuper();
+  await db.query(`insert into public.silo_action_requests
+      (id, company_entity_id, capability, title, detail, target_table, target_id, status,
+       requested_by, approved_by, approved_at, settled_at)
+    values ($1, $2, 'set_po_status', 'Move Incotexco-481 to Sent to Factory',
+      '{"kind":"record_write","record":"Incotexco-481","field":"status","now":"Draft","becomes":"Sent to Factory"}'::jsonb,
+      'po_headers', $3, 'done', $4, $4, now(), now())`,
+    ['eeeeeeee-0000-4000-8000-00000000f005', A, RPO2, UA]);
+  await as(UA, A);
+  const gone = await one(
+    `select public.silo_routine_save_from_action($1, 'Move 481', 'daily_0600', null, 'clock') as id`,
+    ['eeeeeeee-0000-4000-8000-00000000f005']);
+  await asSuper();
+  await db.query('delete from public.po_headers where id = $1', [RPO2]);
+  await forceDue(gone.id);
+  await fire();
+  run = await lastRun(gone.id);
+  assert.equal(run.reason, 'record_gone', 'a card pointing at nothing is not raised');
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [gone.id]);
+});
+
+await test('AC: a tool the connection no longer offers for writing is a skip, not a card', async () => {
+  // A tool card: no SILO record, a connection and arguments instead.
+  await asSuper();
+  await db.query(`insert into public.silo_action_requests
+      (id, company_entity_id, capability, title, detail, connection_id, status,
+       requested_by, approved_by, approved_at, settled_at)
+    values ($1, $2, 'call_connected_tool', 'Send the weekly note',
+      '{"kind":"tool_call","tool":"send_message","arguments":"{\\"to\\":\\"a@example.com\\"}"}'::jsonb,
+      $3, 'done', $4, $4, now(), now())`,
+    ['eeeeeeee-0000-4000-8000-00000000f006', A, saved.id, UA]);
+  await as(UA, A);
+  const made = await one(
+    `select public.silo_routine_save_from_action($1, 'Weekly note', 'monday_0700', null, 'clock') as id`,
+    ['eeeeeeee-0000-4000-8000-00000000f006']);
+
+  await asSuper();
+  await db.query(`update public.silo_mcp_connections set write_allowlist = array[]::text[] where id = $1`, [saved.id]);
+  await forceDue(made.id);
+  await fire();
+  let run = await lastRun(made.id);
+  assert.equal(run.reason, 'tool_not_allowed', 'a tool an admin took off the write list raises nothing');
+
+  await asSuper();
+  await db.query(`update public.silo_mcp_connections set write_allowlist = array['send_message'] where id = $1`, [saved.id]);
+  await forceDue(made.id);
+  await fire();
+  run = await lastRun(made.id);
+  assert.equal(run.outcome, 'raised', 'put back, it raises the card again');
+  const card = await one('select detail, connection_id, target_id from public.silo_action_requests where id = $1', [run.action_id]);
+  assert.equal(card.connection_id, saved.id);
+  assert.equal(card.target_id, null, 'a tool card names no SILO record');
+  assert.equal(card.detail.arguments, '{"to":"a@example.com"}', 'and carries the arguments verbatim');
+  assert.equal((await rows('select id from public.silo_action_request_targets where action_id = $1', [run.action_id])).length, 0,
+    'nothing in SILO to list');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [made.id]);
+});
+
+await test('AE: the firing and the clock are nobody’s but the database’s', async () => {
+  await asSuper();
+  for (const fn of ['silo_routines_raise_due', 'silo_routines_tick']) {
+    const who = await rows(`select r.rolname from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+        cross join (values ('anon'), ('authenticated'), ('silo_revoked'), ('silo_integration')) v(rolname)
+        join pg_roles r on r.rolname = v.rolname
+       where n.nspname = 'public' and p.proname = $1
+         and has_function_privilege(r.rolname, p.oid, 'execute')
+       order by r.rolname`, [fn]);
+    assert.deepEqual(who.map(x => x.rolname), [],
+      `${fn} is the clock's: no client role may run it`);
+    const def = await one(`select p.prosecdef, p.proconfig from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname = $1`, [fn]);
+    assert.equal(def.prosecdef, true, `${fn} has no caller, so it is definer`);
+    assert.ok((def.proconfig || []).some(c => /^search_path=/.test(c)), `${fn} pins its search_path`);
+  }
+  // The company-scoped sweep is the clock's too; the one the browser calls is
+  // still the browser's (test U).
+  const sweep = await rows(`select r.rolname from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      cross join (values ('anon'), ('authenticated')) v(rolname)
+      join pg_roles r on r.rolname = v.rolname
+     where n.nspname = 'public' and p.proname = 'silo_action_expire_overdue_for'
+       and has_function_privilege(r.rolname, p.oid, 'execute')`);
+  assert.deepEqual(sweep.map(x => x.rolname), [], 'a sweep that takes any company is not a client’s to call');
+});
+
+await test('AF: the authority check lists exactly what the approve path checks', async () => {
+  await asSuper();
+  const defs = await rows(`select p.proname, pg_get_functiondef(p.oid) as def from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname in ('silo_action_authority_ok', 'silo_action_approve')`);
+  const authorities = (name) => {
+    const def = defs.find(d => d.proname === name)?.def || '';
+    assert.ok(def, `${name} must exist`);
+    // A SET: approve's body names some of these twice (the CASE, and the
+    // comment above it), and what matters is which authorities each path
+    // knows, not how often it says so.
+    return [...new Set([...def.matchAll(/when\s+'([a-z_]+)'\s+then/g)].map(m => m[1]))].sort();
+  };
+  assert.deepEqual(authorities('silo_action_authority_ok'), authorities('silo_action_approve'),
+    'a routine must judge the owner by exactly the authorities approval judges the approver by; ' +
+    'an authority in one and not the other is a gate that only one path enforces');
+  // And an unrecognised authority is NULL, which every caller treats as no.
+  const unknown = await one(`select public.silo_action_authority_ok($1, $2, 'file_invoice_as_payment_request', null, null) as ok`, [UA, A]);
+  assert.equal(unknown.ok, true, 'local_only is recognised and needs nothing');
+});
+
+await test('AG: the clock records its tick the way every other job does', async () => {
+  await asSuper();
+  await db.query('delete from public.test_cron_calls where job_key = $1 and outcome <> $2', ['silo_routines_due', 'defined']);
+  const res = await one('select public.silo_routines_tick() as out');
+  assert.ok(res.out, 'the tick answers with its summary');
+  const recorded = await one(`select outcome, steps, detail from public.test_cron_calls
+     where job_key = 'silo_routines_due' and outcome <> 'defined' order by id desc limit 1`);
+  assert.ok(['ok', 'skipped'].includes(recorded.outcome), 'one run row, with an outcome the watchdog understands');
+  assert.ok(recorded.detail && 'raised' in recorded.detail, 'and the summary is kept with it');
+
+  // The job is in the manifest, on a cadence that can honour a wall-clock minute.
+  const defined = await one(`select detail from public.test_cron_calls
+     where job_key = 'silo_routines_due' and outcome = 'defined' order by id desc limit 1`);
+  assert.equal(defined.detail.command, 'select public.silo_routines_tick();', 'the clock calls the tick and nothing else');
+  assert.match(defined.detail.schedule, /^\d+-\d+\/10 \* \* \* \*$/,
+    'every ten minutes: a cadence is a wall-clock minute, so an hourly clock could be 59 minutes late');
 });
 
 await db.close();

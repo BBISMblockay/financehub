@@ -399,6 +399,14 @@
     // link (no expand step) so it stands out (Blake, 2026-10-08). Styling
     // only -- the same visibility filter applies.
     { roles: EXEC_ROLES, grantTable: 'silo_chat_managers', id: 'reports/silo-chat', section: 'Ask SILO', label: 'Ask SILO', href: '/v2/silo-chat.html', profiles: ['grandfathered', 'standard'], featured: true, phoneTab: { key: 'ask', label: 'Ask', order: 2 } },
+    // Routines (20261208230000): the cards somebody keeps, and the log of what
+    // the clock did with them. A `tabOf` row, so the sidebar is UNCHANGED --
+    // Ask SILO stays the single accented link it was asked to be (featured
+    // above draws a one-row section that way, and a second drawn row here
+    // would turn it back into an ordinary expandable group). The page is
+    // reached from Ask SILO's own header, and this row is what gives it the
+    // same gate and keeps "Jump to" able to find it by name.
+    { roles: EXEC_ROLES, grantTable: 'silo_chat_managers', id: 'reports/routines', section: 'Ask SILO', label: 'Routines', href: '/v2/routines.html', profiles: ['grandfathered', 'standard'], tabOf: 'reports/silo-chat' },
     // On Deck: prepared work waiting for a decision. Its first module is
     // transaction coding, so the row follows the finance gate the database
     // applies (on_deck_coding_access). Owner/admins without a finance
