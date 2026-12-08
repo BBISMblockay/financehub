@@ -38,6 +38,11 @@ const tables = {
     rec({ keyword: 'baseball backpack', device: 'mobile', our_position: 4, our_url: `${SITE}/collections/backpacks?srsltid=BBB`, sc_clicks_28d: 12, sc_impressions_28d: 3000, score: 300, evidence_strength: 'moderate' }),
     rec({ keyword: 'caps', device: 'desktop', our_position: 4, our_url: `${SITE}/collections/caps`, sc_clicks_28d: 46, sc_impressions_28d: 18074, score: 400, evidence_strength: 'moderate', competitor_domain: 'lids.com' }),
     rec({ opportunity_class: 'absent_with_demand', keyword: 'baseball gifts for boys', device: 'desktop', our_position: null, our_url: null, our_page_type: null, sc_clicks_28d: 0, sc_impressions_28d: 900, score: 90, evidence_strength: 'early', suggested_action: 'Demand exists and no page of ours ranks.' }),
+    // A missing_category row carries the CLUSTER'S 90-DAY total in
+    // sc_impressions_28d, so 60,000 here is not comparable with the 28-day
+    // figures above -- it must not win an impressions sort or clear a
+    // 28-day minimum.
+    rec({ opportunity_class: 'missing_category', keyword: 'vintage jerseys', device: 'desktop', our_position: null, our_url: null, our_page_type: null, sc_clicks_28d: 0, sc_impressions_28d: 60000, score: 5, evidence_strength: 'early', suggested_action: 'A category with demand and no page of ours observed.' }),
   ],
   seo_keyword_landscape_v: [
     { company_entity_id: CO, keyword: 'baseball backpacks', device: 'desktop', provider: 'dataforseo', latest_observed_on: '2026-09-26', our_serp_position: 3, latest_top_results: results(3, 'Backpacks | Baseballism Online') },
@@ -60,7 +65,7 @@ const tables = {
   seo_projects: [{ id: 'proj-1', company_entity_id: CO, name: 'SEO Recommendations', created_at: '2026-09-26T00:00:00Z' }],
   shopify_collections: [
     { company_entity_id: CO, shopify_collection_id: BP_COL, handle: 'backpacks', title: 'Backpacks', description: '<p>Built for ballplayers.</p>', seo_title_override: null, seo_description_override: LONG_DESC, products_count: 19, missing_since: null, updated_at: '2026-09-26' },
-    { company_entity_id: CO, shopify_collection_id: CAPS_COL, handle: 'caps', title: 'Caps', description: '', seo_title_override: null, seo_description_override: null, products_count: 46, missing_since: null, updated_at: '2026-09-26' },
+    { company_entity_id: CO, shopify_collection_id: CAPS_COL, handle: 'caps', title: 'Ball Caps', description: '', seo_title_override: null, seo_description_override: null, products_count: 46, missing_since: null, updated_at: '2026-09-26' },
   ],
   shopify_collection_products: [
     { company_entity_id: CO, shopify_collection_id: BP_COL, shopify_product_id: 'p1', position: 1, missing_since: null },
@@ -86,11 +91,16 @@ const tables = {
 
     const queue = await page.locator('#queue').innerText();
     const cards = page.locator('#queue [data-key]');
-    R.eq(await cards.count(), 3, 'three queue entries: two pages and one needs-a-page');
+    R.eq(await cards.count(), 4, 'four queue entries: two pages and two with no page of ours ranking');
     const first = await cards.nth(0).innerText();
     R.has(first, 'Backpacks');
-    R.has(first, '#3–4 on 2 tracked keywords');
-    R.has(first, 'Strong evidence');
+    R.has(first, '/collections/backpacks');
+    R.has(first, 'Strong');
+    R.has(first, '#3–4', 'the row carries the whole observed range, not just the best keyword');
+    const needsRow = await cards.nth(2).innerText();
+    R.has(needsRow, '900');
+    R.has(needsRow.toLowerCase(), 'impr 28d', 'an impressions figure names the window it covers');
+    R.has((await cards.nth(3).innerText()).toLowerCase(), 'impr 90d', 'and a missing-category cluster says it is a 90-day total');
     R.eq(await cards.nth(0).getAttribute('aria-current'), 'true', 'the top page opens by default');
     R.eq(await cards.nth(0).locator('img').first().getAttribute('src'), 'https://cdn.shopify.com/ronin-batbros.jpg', 'the collection\'s newest live release leads');
     R.eq(await page.locator('#queue img[src$="ronin-draft.jpg"]').count(), 0, 'a draft product is not shown as the collection');
@@ -99,8 +109,86 @@ const tables = {
     // A ranking absence is never presented as "we have no page".
     R.ok('a not-ranking entry is labelled as such', /no page ranking/i.test(queue));
     R.ok('and never claims a page is missing', !/needs a page|no page yet/i.test(queue));
-    R.ok('a not-ranking entry shows a labelled blank, never another page\'s photo', /not ranking/i.test(queue));
+    const needs = cards.nth(2);
+    R.eq(await needs.locator('img').count(), 0, 'a not-ranking entry shows a labelled blank, never another page\'s photo');
+    R.eq(await needs.locator('.ss-thumb--blank').count(), 1, 'and that blank is labelled');
     R.eq(await page.locator('#queue img[src^="javascript"]').count(), 0, 'a non-https image URL is never rendered');
+
+    // ── The queue's filters ─────────────────────────────────────────────
+    // All of it is client-side over rows already read: a filter must never
+    // send a query. Backpacks is strong with 4,000 impressions, Caps is
+    // moderate with 18,074, and the needs-a-page entry is early with 900.
+    const queries = () => page.evaluate(() => window.__QUERIES__.length);
+    const beforeFilters = await queries();
+    const count = () => cards.count();
+    const names = () => page.locator('#queue .ss-card-title').allInnerTexts();
+    const label = async () => (await page.locator('#queueCount').innerText()).toLowerCase();
+    const settle = async (n) => page.waitForFunction(
+      (want) => document.querySelectorAll('#queue [data-key]').length === want, n, { timeout: 4000 });
+
+    R.eq(await label(), '4 pages', 'with no filter the count is the whole queue');
+    R.eq(await page.locator('#btnClearFilters').isVisible(), false, 'and Clear is not offered');
+
+    await page.fill('#fSearch', 'caps');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps']), 'search matches the path');
+    await page.fill('#fSearch', 'ball c');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps']), 'and Shopify\'s own title');
+    // That title is read for the WHOLE queue at load -- titles only, no
+    // photos -- so searching one finds a page the reader has not paged down
+    // to yet. A fixture small enough to fit on screen cannot show the
+    // difference, so the read itself is what is pinned.
+    R.ok('Shopify\'s titles are read for every page in the queue, not only the rows on screen',
+      await page.evaluate(() => window.__QUERIES__.some(q => q.table === 'shopify_collections' && String(q.columns) === 'handle, title')));
+    R.eq(await label(), '1 of 4', 'the count says how much is hidden');
+    R.eq(await page.locator('#btnClearFilters').isVisible(), true, 'Clear is offered once a filter is on');
+    await page.fill('#fSearch', 'baseball gifts for boys');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['baseball gifts for boys']), 'a keyword with no page of its own is searchable');
+    await page.fill('#fSearch', 'zzzz');
+    await settle(0);
+    R.has(await page.locator('#queue').innerText(), 'No page matches');
+
+    await page.click('#btnClearFilters');
+    await settle(4);
+    R.eq(await label(), '4 pages', 'Clear puts the whole queue back');
+
+    await page.selectOption('#fStatus', 'not_ranking');
+    await settle(2);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['baseball gifts for boys', 'vintage jerseys']), 'status: no page ranking');
+    await page.selectOption('#fStatus', 'page');
+    await settle(2);
+    R.eq(JSON.stringify((await names()).sort()), JSON.stringify(['Backpacks', 'Ball Caps']), 'status: ranking');
+    await page.selectOption('#fStatus', '');
+
+    await settle(4);
+    await page.selectOption('#fEvidence', 'strong');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks']), 'evidence: strong');
+    await page.selectOption('#fEvidence', '');
+
+    await settle(4);
+    await page.selectOption('#fImpressions', '10000');
+    await settle(1);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps']), 'impressions: 10K+ keeps only the page that reaches it on a 28-day figure, so the 90-day cluster total is not counted as 60,000');
+    await page.selectOption('#fImpressions', '0');
+    await settle(4);
+
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Ball Caps', 'baseball gifts for boys', 'vintage jerseys']), 'SILO\'s own order is the default');
+    await page.selectOption('#fSort', 'impressions');
+    await settle(4);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Ball Caps', 'Backpacks', 'baseball gifts for boys', 'vintage jerseys']), 'sort: impressions, and a 90-day total sorts after every 28-day figure instead of leading');
+    await page.selectOption('#fSort', 'title');
+    await settle(4);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Ball Caps', 'baseball gifts for boys', 'vintage jerseys']), 'sort: A–Z, and case does not split the list');
+    await page.selectOption('#fSort', 'rank');
+    await settle(4);
+    R.eq(JSON.stringify(await names()), JSON.stringify(['Backpacks', 'Ball Caps', 'baseball gifts for boys', 'vintage jerseys']), 'sort: best rank, and a page with no observed rank sorts last');
+    await page.click('#btnClearFilters');
+    await settle(4);
+    R.eq(await page.locator('#fSort').inputValue(), 'opportunity', 'Clear resets the sort too');
+    R.eq(await queries(), beforeFilters, 'filtering and sorting read nothing new');
 
     const detail = () => page.locator('#detail').innerText();
     let d = await detail();
@@ -118,7 +206,9 @@ const tables = {
     R.has(d, 'bl101.com');
     R.has(d, '(you)');
     R.has(d, 'Say “Baseball Backpacks” in the title, and cut the search description to one sentence');
-    R.has(d, 'You approve every edit. SILO never publishes.');
+    // The strip offers drafting only -- nothing on this page publishes.
+    R.eq((await page.locator('.ss-rec .bcn-btn').allInnerTexts()).join('|'), 'Draft with Ask SILO|Create draft task', 'the only two actions are drafts');
+    R.not(d, 'Publish');
     R.ok('a competitor title is rendered as text, not HTML', (await page.evaluate(() => window.__PWNED__)) === undefined);
     R.has(d, '<img src=x', 'the hostile title is shown escaped');
 
@@ -152,7 +242,7 @@ const tables = {
 
     // Caps: no description and no intro are named; no Google rows is not zero.
     await cards.nth(1).click();
-    await page.waitForFunction(() => document.querySelector('#detail .ss-title')?.textContent === 'Caps' && !!document.querySelector('#detail .ss-rec'));
+    await page.waitForFunction(() => document.querySelector('#detail .ss-title')?.textContent === 'Ball Caps' && !!document.querySelector('#detail .ss-rec'));
     d = await detail();
     R.has(d, 'No search description set.');
     R.has(d, 'No introduction on the page.');
@@ -170,7 +260,9 @@ const tables = {
     R.has(d, '900');
     R.not(d, 'How the page shows in Google');
     R.has(d, 'Demand exists and no page of ours ranks.');
-    R.has(d, 'That is not proof we have no page');
+    // Absence is stated as what was observed, never as "we have no page".
+    R.has(d, 'No page of ours was in the observed results');
+    R.not(d, 'we have no page');
 
     // Drafting a task for it needs the person to say existing page or new.
     const inserts = () => page.evaluate(() => window.__QUERIES__.filter(x => x._op === 'insert').length);

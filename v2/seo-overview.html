@@ -9,7 +9,7 @@
   <style>
     /* Freshness and coverage still render above KPIs; secondary facts collapse
        behind one control so the first screen is not a wall of mono (2026-11-20). */
-    .seo-strip { margin:14px 18px 0; padding:10px 14px; font-family:var(--bcn-mono); font-size:11px; color:var(--bcn-ink-2); border:1px solid var(--bcn-border); border-radius:8px; background:var(--bcn-surface); }
+    .seo-strip { margin:10px 14px 0; padding:8px 12px; font-family:var(--bcn-mono); font-size:11px; color:var(--bcn-ink-2); border:1px solid var(--bcn-border); border-radius:8px; background:var(--bcn-surface); }
     .seo-strip--alert { border-color:color-mix(in srgb, var(--bcn-warn) 35%, var(--bcn-border)); }
     .seo-strip-primary { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:baseline; }
     .seo-strip b { color:var(--bcn-ink); font-weight:600; }
@@ -22,28 +22,46 @@
     .seo-strip-detail { display:flex; flex-direction:column; gap:6px; line-height:1.55; color:var(--bcn-ink-3); }
     .bcn-kpi-band { flex-wrap:wrap; }
     .bcn-kpi-delta { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
-    .seo-content { padding:16px 18px 36px; display:grid; gap:16px; max-width:1180px; }
+    .seo-content { padding:12px 14px 24px; display:grid; gap:12px; max-width:1180px; }
     .seo-tops-pane { display:none; }
     .seo-tops-pane.is-active { display:block; }
-    .seo-foot-details { margin:0; padding:8px 14px 10px; border-top:1px solid var(--bcn-border); font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); line-height:1.5; }
-    .seo-foot-details summary { cursor:pointer; color:var(--bcn-ink-2); font-weight:600; }
-    .seo-table-adv th.num, .seo-table-adv td.num.adv { display:none; }
-    .seo-table-adv.seo-table-adv--on th.num, .seo-table-adv.seo-table-adv--on td.num.adv { display:table-cell; }
+    /* One line of facts about THIS window, never an explanation of the page. */
+    .seo-foot-line { margin:0; padding:6px 12px 8px; border-top:1px solid var(--bcn-border); font-family:var(--bcn-mono); font-size:10px; color:var(--bcn-ink-3); line-height:1.5; }
+    .seo-foot-line:empty { display:none; }
+    .seo-tops-filters { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px; border-bottom:1px solid var(--bcn-border); }
+    .seo-tops-filters .bcn-field { font-size:11.5px; padding:4px 7px; height:auto; width:auto; }
+    .seo-tops-filters input { flex:1 1 200px; min-width:140px; max-width:340px; }
+    .seo-tops-filters select { flex:0 0 auto; min-width:130px; }
+    /* "More columns" hides the EXTRA columns only. Without the .adv on the
+       header selector this hid every numeric header while its cells stayed,
+       so Clicks, Change, Impr., CTR and Pos. read as unlabelled numbers. */
+    .seo-table-adv th.num.adv, .seo-table-adv td.num.adv { display:none; }
+    .seo-table-adv.seo-table-adv--on th.num.adv, .seo-table-adv.seo-table-adv--on td.num.adv { display:table-cell; }
     .seo-chart-wrap { position:relative; width:100%; }
+    /* The chart keeps its shape but never takes half the screen. The shared
+       marketing-charts.css caps it at 280px and loads after this block, so
+       the override needs the extra class to win. */
+    .seo-content .seo-chart-wrap svg { max-height:200px; }
     .seo-legend { display:flex; gap:16px; font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); margin-bottom:6px; flex-wrap:wrap; }
     .seo-legend i { display:inline-block; width:14px; height:3px; vertical-align:middle; margin-right:6px; border-radius:2px; }
     .seo-legend i.dash { height:0; border-top:2px dashed var(--bcn-ink-3); }
     .seo-legend i.dot { width:8px; height:8px; border-radius:50%; background:var(--bcn-warn); }
-    .seo-empty { padding:28px; text-align:center; color:var(--bcn-ink-3); font-family:var(--bcn-mono); font-size:11.5px; }
+    .seo-empty { padding:20px; text-align:center; color:var(--bcn-ink-3); font-family:var(--bcn-mono); font-size:11px; }
     .seo-foot { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); line-height:1.5; }
     .seo-foot b { color:var(--bcn-ink-2); font-weight:600; }
-    .bcn-table td.num, .bcn-table th.num { text-align:right; font-family:var(--bcn-mono); }
+    .bcn-table td.num, .bcn-table th.num { text-align:right; font-family:var(--bcn-mono); white-space:nowrap; }
+    /* Beacon's table header is right-aligned by default and wants
+       .bcn-th-left for text columns; these tables never carried it, so every
+       word header sat over left-aligned cells. */
+    .bcn-table th { text-align:left; }
+    .bcn-table th.num { text-align:right; }
+    table.bcn-table th, table.bcn-table td { padding-top:6px; padding-bottom:6px; font-size:11.5px; }
     .bcn-table td.path { max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--bcn-mono); font-size:11px; }
     .bcn-table td.q { max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .delta-pos { color:var(--bcn-pos); }
     .delta-neg { color:var(--bcn-neg); }
     .delta-na  { color:var(--bcn-ink-3); }
-    #status { margin:12px 18px 0; }
+    #status { margin:10px 14px 0; }
   </style>
   <link rel="stylesheet" href="marketing-charts.css" />
   <link rel="stylesheet" href="seo-suite.css" />
@@ -97,7 +115,7 @@
           <div class="seo-legend" id="legend"></div>
           <div class="seo-chart-wrap" id="chartWrap"><div class="seo-empty">Loading…</div></div>
         </div>
-        <details class="seo-foot-details" id="chartFootWrap"><summary>How to read this chart</summary><div class="seo-foot" id="chartFoot"></div></details>
+        <div class="seo-foot-line" id="chartFoot"></div>
       </div>
 
       <div class="bcn-card">
@@ -112,11 +130,25 @@
           </div>
         </div>
         <div class="bcn-card-body" style="padding:0">
+          <div class="seo-tops-filters">
+            <input id="topsSearch" class="bcn-field" type="search" placeholder="Search these rows" aria-label="Search these rows" />
+            <select id="topsMinClicks" class="bcn-field" aria-label="Minimum clicks">
+              <option value="0">Any clicks</option><option value="1">1+ clicks</option>
+              <option value="10">10+</option><option value="100">100+</option>
+            </select>
+            <select id="topsSort" class="bcn-field" aria-label="Sort">
+              <option value="clicks">Sort: clicks</option>
+              <option value="change">Sort: change</option>
+              <option value="impressions">Sort: impressions</option>
+              <option value="ctr">Sort: CTR</option>
+              <option value="position">Sort: position</option>
+            </select>
+          </div>
           <div class="seo-tops-pane is-active" data-tops-pane="pages">
             <div class="bcn-matrix-scroll">
               <table class="bcn-table seo-table-adv" id="pagesTable">
                 <thead><tr>
-                  <th>Page</th><th class="num">Clicks</th><th class="num adv">Prior</th><th class="num">Change</th>
+                  <th>Page</th><th class="num">Clicks</th><th class="num adv" title="Clicks in the period before this one">Prior</th><th class="num" title="Clicks against the period before this one">Change</th>
                   <th class="num">Impr.</th><th class="num">CTR</th><th class="num">Pos.</th><th class="num adv">Days</th>
                 </tr></thead>
                 <tbody id="pagesBody"><tr><td colspan="8" class="seo-empty">Loading…</td></tr></tbody>
@@ -127,7 +159,7 @@
             <div class="bcn-matrix-scroll">
               <table class="bcn-table seo-table-adv" id="queriesTable">
                 <thead><tr>
-                  <th>Query</th><th class="num">Clicks</th><th class="num adv">Prior</th><th class="num">Change</th>
+                  <th>Query</th><th class="num">Clicks</th><th class="num adv" title="Clicks in the period before this one">Prior</th><th class="num" title="Clicks against the period before this one">Change</th>
                   <th class="num">Impr.</th><th class="num">CTR</th><th class="num">Pos.</th><th class="num adv">Days</th>
                 </tr></thead>
                 <tbody id="queriesBody"><tr><td colspan="8" class="seo-empty">Loading…</td></tr></tbody>
@@ -135,7 +167,7 @@
             </div>
           </div>
         </div>
-        <details class="seo-foot-details" id="topsFootWrap"><summary>About these rows</summary><div class="seo-foot" id="topsFoot"></div></details>
+        <div class="seo-foot-line" id="topsFoot"></div>
       </div>
     </div>
   </main>
@@ -358,10 +390,13 @@
       + (areaA ? `<path class="mkt-area-primary" d="${areaA}" fill="url(#${gradId})"/>` : '')
       + `<path class="seo-line-b" d="${pathB}"/><path class="seo-line-a" d="${pathA}"/>${xl}${caps}</svg>`;
     const capped = rows.filter(r => r.query_5000_rows).length;
-    el('chartFoot').innerHTML = `${rows.length} ingested days shown of ${w.days_requested} requested. `
-      + `${volume ? 'Impressions are site-level (one per query shown).' : 'Position is an impression-weighted average; never sum it.'} `
-      + (capped ? `<b>${capped} day${capped === 1 ? '' : 's'} returned exactly 5,000 query rows (not proof of a cap).</b> ` : '')
-      + `A day with no row is not ingested, not zero.`;
+    const missing = Number(w.days_requested || 0) - rows.length;
+    el('chartFoot').innerHTML = [
+      `${rows.length} of ${w.days_requested} requested days ingested`,
+      volume ? 'site-level impressions' : 'position is impression-weighted, never summed',
+      missing > 0 ? `${missing} day${missing === 1 ? '' : 's'} not ingested (not zero)` : '',
+      capped ? `${capped} day${capped === 1 ? '' : 's'} returned exactly 5,000 query rows` : '',
+    ].filter(Boolean).join(' · ');
   }
 
   // ── Tables ─────────────────────────────────────────────────────────────
@@ -372,14 +407,46 @@
     const cls = Number(r.clicks_change) > 0 ? 'delta-pos' : Number(r.clicks_change) < 0 ? 'delta-neg' : 'delta-na';
     return `<td class="num ${cls}">${sign}${numFmt(r.clicks_change)}${ch == null ? '' : ` (${sign}${(Number(ch) * 100).toFixed(0)}%)`}</td>`;
   }
+  /** The rows the two tables show. Both RPCs return at most 25 rows, already
+   * read; searching, the minimum and the sort are applied here and fetch
+   * nothing. TOPS.on says a filter is on, so an empty table can say why. */
+  const TOPS = { pages: [], queries: [], o: null, q: '', min: 0, sort: 'clicks', on: false };
+  function topsRows(rows) {
+    const q = TOPS.q.trim().toLowerCase();
+    let out = (rows || []).filter((r) => {
+      if (TOPS.min > 0 && !(Number(r.clicks) >= TOPS.min)) return false;
+      if (q && !String(r.page_path || r.page || r.query || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const by = {
+      clicks: (a, b) => (Number(b.clicks) || 0) - (Number(a.clicks) || 0),
+      // "not returned" is not a flat change: it sorts last, never among the
+      // zeroes, the way the position comparator treats a missing position.
+      change: (a, b) => (b.clicks_change == null ? -Infinity : Number(b.clicks_change))
+        - (a.clicks_change == null ? -Infinity : Number(a.clicks_change)),
+      impressions: (a, b) => (Number(b.impressions) || 0) - (Number(a.impressions) || 0),
+      ctr: (a, b) => (Number(b.ctr) || 0) - (Number(a.ctr) || 0),
+      // A row Google returned no position for sorts last, never as position 0.
+      position: (a, b) => (a.position == null ? 1e6 : Number(a.position)) - (b.position == null ? 1e6 : Number(b.position)),
+    }[TOPS.sort];
+    return by ? out.slice().sort(by) : out;
+  }
+  function renderTops() {
+    // Only a search or a minimum can hide a row; a sort cannot. Counting the
+    // sort here would blame the reader's controls for a window with no data.
+    TOPS.on = !!(TOPS.q.trim() || TOPS.min > 0);
+    renderPages(topsRows(TOPS.pages), TOPS.o);
+    renderQueries(topsRows(TOPS.queries), TOPS.o);
+  }
   function renderPages(rows, o) {
     const w = o?.window || {}; const c = o?.current || {};
     if (!rows.length) {
-      el('pagesBody').innerHTML = `<tr><td colspan="8" class="seo-empty">No page rows returned for this window.</td></tr>`;
-      window.__seoPagesFoot = 'No returned pages in this window.';
+      el('pagesBody').innerHTML = `<tr><td colspan="8" class="seo-empty">${TOPS.on ? 'No page matches these filters.' : 'No page rows returned for this window.'}</td></tr>`;
+      window.__seoPagesFoot = TOPS.on ? '' : 'No returned pages in this window.';
       if (TOPS_TAB === 'pages') syncTopsFoot();
+      return;
     }
-    else el('pagesBody').innerHTML = rows.map(r => `<tr>
+    el('pagesBody').innerHTML = rows.map(r => `<tr>
       <td class="path" title="${esc(r.page)}">${esc(r.page_path || r.page)}</td>
       <td class="num">${numFmt(r.clicks)}</td>
       <td class="num adv">${r.prior_clicks == null ? '<span class="delta-na">—</span>' : numFmt(r.prior_clicks)}</td>
@@ -389,32 +456,42 @@
       <td class="num">${posFmt(r.position)}</td>
       <td class="num adv" title="Days in the window on which Google returned a row for this page">${r.days_present}/${c.days_present ?? '—'}</td>
     </tr>`).join('');
-    window.__seoPagesFoot = `Top ${rows.length} returned pages by clicks, ${dayFmt(w.start)} → ${dayFmt(w.end)}; prior column is the same page over ${dayFmt(w.prior_start)} → ${dayFmt(w.prior_end)}. `
-      + `Page-to-site aggregate click ratio: <b>${c.page_attributed_share == null ? 'an unmeasured share' : pctFmt(c.page_attributed_share, 1)}</b> in this window; this does not prove per-page coverage. `
-      + `<b>"not returned" means no ingested row for that item, which is not zero; source-day gaps may also contribute</b> — the API does not guarantee every row. Impressions here are page-level (one per URL shown) and are not comparable to the site total.`;
+    // The RPC returns the top 25 BY CLICKS; the sort reorders those, it does
+    // not go and fetch the top by another measure. The line has to say so.
+    window.__seoPagesFoot = [
+      `${rows.length === TOPS.pages.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.pages.length}`} pages by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}${o?.prior ? `, against ${dayFmt(w.prior_start)} → ${dayFmt(w.prior_end)}` : ', no prior-period data'}`,
+      `impressions are page-level, not the site total above`,
+      `${c.page_attributed_share == null ? 'An unmeasured share' : pctFmt(c.page_attributed_share, 1)} of clicks belong to a returned page row`,
+      `"not returned" means no ingested row, which is not zero`,
+    ].join(' · ');
     if (TOPS_TAB === 'pages') syncTopsFoot();
   }
   function renderQueries(rows, o) {
     const w = o?.window || {}; const c = o?.current || {};
     if (!rows.length) {
-      el('queriesBody').innerHTML = `<tr><td colspan="8" class="seo-empty">No query rows returned for this window.</td></tr>`;
-      window.__seoQueriesFoot = 'No returned queries in this window.';
+      el('queriesBody').innerHTML = `<tr><td colspan="8" class="seo-empty">${TOPS.on ? 'No query matches these filters.' : 'No query rows returned for this window.'}</td></tr>`;
+      window.__seoQueriesFoot = TOPS.on ? '' : 'No returned queries in this window.';
+      if (TOPS_TAB === 'queries') syncTopsFoot();
+      return;
     }
-    else el('queriesBody').innerHTML = rows.map(r => `<tr>
+    el('queriesBody').innerHTML = rows.map(r => `<tr>
       <td class="q" title="${esc(r.query)}">${esc(r.query)}</td>
       <td class="num">${numFmt(r.clicks)}</td>
-      <td class="num">${r.prior_clicks == null ? '<span class="delta-na">—</span>' : numFmt(r.prior_clicks)}</td>
+      <td class="num adv">${r.prior_clicks == null ? '<span class="delta-na">—</span>' : numFmt(r.prior_clicks)}</td>
       ${changeCell(r)}
       <td class="num">${numFmt(r.impressions)}</td>
       <td class="num">${pctFmt(r.ctr)}</td>
       <td class="num">${posFmt(r.position)}</td>
-      <td class="num" title="Days in the window on which Google returned a row for this query">${r.days_present}/${c.days_present ?? '—'}</td>
+      <td class="num adv" title="Days in the window on which Google returned a row for this query">${r.days_present}/${c.days_present ?? '—'}</td>
     </tr>`).join('');
     const cov = c.unattributed_query_click_share;
     const cap = Number(c.query_5000_row_days || 0);
-    window.__seoQueriesFoot = `Top ${rows.length} returned queries by clicks, ${dayFmt(w.start)} → ${dayFmt(w.end)}; prior column is the same query over ${dayFmt(w.prior_start)} → ${dayFmt(w.prior_end)}. `
-      + `<b>${cov == null ? 'An unmeasured share' : pctFmt(cov, 1)} of this window's clicks belong to no returned query row</b> (Google may anonymise or otherwise omit queries; the cause is unknown)${cap ? `; <b>${cap} of ${c.days_present} days returned exactly 5,000 rows</b>; this does not confirm an API cap` : ''}. `
-      + `A query that is "not returned" in the prior window was not necessarily unsearched. These rows are never joined to pages: no query here can be said to have brought traffic to any page.`;
+    window.__seoQueriesFoot = [
+      `${rows.length === TOPS.queries.length ? `Top ${rows.length}` : `${rows.length} of the top ${TOPS.queries.length}`} queries by clicks · ${dayFmt(w.start)} → ${dayFmt(w.end)}${o?.prior ? `, against ${dayFmt(w.prior_start)} → ${dayFmt(w.prior_end)}` : ', no prior-period data'}`,
+      `${cov == null ? 'An unmeasured share' : pctFmt(cov, 1)} of clicks belong to no returned query row`,
+      cap ? `${cap} of ${c.days_present} days returned exactly 5,000 rows` : '',
+      `"not returned" means no ingested row, which is not zero`,
+    ].filter(Boolean).join(' · ');
     if (TOPS_TAB === 'queries') syncTopsFoot();
   }
 
@@ -452,14 +529,15 @@
       renderStrip(OVERVIEW);
       renderKpis(OVERVIEW);
       renderChart(OVERVIEW);
-      renderPages(pages.data || [], OVERVIEW);
-      renderQueries(queries.data || [], OVERVIEW);
+      TOPS.pages = pages.data || []; TOPS.queries = queries.data || []; TOPS.o = OVERVIEW;
+      renderTops();
       const c = OVERVIEW?.current || {};
       setStatus(`${c.days_present ?? 0} days loaded (final data through ${OVERVIEW?.freshness?.max_day || '—'}).`, 'pos', 4000);
     } catch (e) {
       if (id !== loadId) return;
       OVERVIEW = null;
-      renderKpis(null); renderChart(null); renderPages([], null); renderQueries([], null);
+      TOPS.pages = []; TOPS.queries = []; TOPS.o = null;
+      renderKpis(null); renderChart(null); renderTops();
       // 42883 = the RPCs are not applied yet; say which migration, rather
       // than a bare error, since the page and the migration can ship apart.
       const msg = String(e?.message || e);
@@ -471,6 +549,19 @@
     }
   }
 
+  function readTopsFilters() {
+    TOPS.q = el('topsSearch').value || '';
+    TOPS.min = Number(el('topsMinClicks').value) || 0;
+    TOPS.sort = el('topsSort').value || 'clicks';
+  }
+  function onTopsFilter() {
+    readTopsFilters();
+    renderTops();
+  }
+  ['topsSearch', 'topsMinClicks', 'topsSort'].forEach((id) => {
+    el(id).addEventListener('input', onTopsFilter);
+    el(id).addEventListener('change', onTopsFilter);
+  });
   document.querySelectorAll('.bcn-tab[data-tops]').forEach(tab => {
     tab.addEventListener('click', () => {
       TOPS_TAB = tab.dataset.tops;
@@ -523,6 +614,9 @@
   });
 
   async function boot() {
+    // A reload restores what the filter controls held, so the state has to be
+    // read from them before the first render rather than assumed to be empty.
+    readTopsFilters();
     await rangeReady;
     const sess = await sb.auth.getSession();
     if (!sess?.data?.session) { window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }

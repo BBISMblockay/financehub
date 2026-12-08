@@ -9,37 +9,40 @@
   <style>
     /* SEO Tasks: every seo_tasks row in one list, with the decision each one
        is waiting on. Rules in seo-tasks.js; the boundary is RLS. */
-    .st-wrap { padding:18px 20px 32px; display:flex; flex-direction:column; gap:14px; max-width:1100px; }
+    .st-wrap { padding:12px 14px 24px; display:flex; flex-direction:column; gap:10px; max-width:1100px; }
+    .st-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    .st-bar .bcn-field { font-size:11.5px; padding:4px 7px; height:auto; width:auto; flex:1 1 200px; min-width:140px; max-width:300px; }
     .st-filters { display:flex; gap:8px; flex-wrap:wrap; }
-    .st-chip { all:unset; cursor:pointer; font-size:12.5px; padding:5px 12px; border-radius:999px; border:1px solid var(--bcn-border); background:var(--bcn-surface); color:var(--bcn-ink-2); }
+    .st-chip { all:unset; cursor:pointer; font-size:11.5px; padding:4px 10px; border-radius:999px; border:1px solid var(--bcn-border); background:var(--bcn-surface); color:var(--bcn-ink-2); }
     .st-chip[aria-pressed="true"] { background:var(--bcn-band); color:var(--bcn-band-ink); border-color:var(--bcn-band); }
     .st-chip:focus-visible { outline:2px solid var(--bcn-accent); outline-offset:2px; }
     .st-chip b { font-family:var(--bcn-mono); font-weight:600; margin-left:4px; }
-    .st-list { display:flex; flex-direction:column; gap:10px; }
-    .st-task { background:var(--bcn-surface); border:1px solid var(--bcn-border); border-radius:8px; padding:14px 16px; display:flex; flex-direction:column; gap:8px; }
+    .st-list { display:flex; flex-direction:column; gap:6px; }
+    .st-task { background:var(--bcn-surface); border:1px solid var(--bcn-border); border-radius:5px; padding:10px 12px; display:flex; flex-direction:column; gap:6px; }
     .st-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; flex-wrap:wrap; }
-    .st-title { font-size:15px; font-weight:700; color:var(--bcn-ink); margin:0; }
-    .st-meta { font-family:var(--bcn-mono); font-size:11px; color:var(--bcn-ink-3); display:flex; gap:12px; flex-wrap:wrap; }
+    .st-title { font-size:13.5px; font-weight:700; color:var(--bcn-ink); margin:0; }
+    .st-meta { font-family:var(--bcn-mono); font-size:10px; color:var(--bcn-ink-3); display:flex; gap:12px; flex-wrap:wrap; }
     .st-meta a { color:var(--bcn-ink-2); }
-    .st-pill { font-family:var(--bcn-mono); font-size:10.5px; letter-spacing:.04em; text-transform:uppercase; padding:3px 9px; border-radius:999px; white-space:nowrap; background:var(--bcn-bg); color:var(--bcn-ink-2); }
+    .st-pill { font-family:var(--bcn-mono); font-size:9.5px; letter-spacing:.04em; text-transform:uppercase; padding:2px 8px; border-radius:999px; white-space:nowrap; background:var(--bcn-bg); color:var(--bcn-ink-2); }
     .st-pill--proposed { background:color-mix(in oklch, var(--bcn-warn) 16%, var(--bcn-surface)); color:color-mix(in oklch, var(--bcn-warn) 55%, var(--bcn-ink)); }
     .st-pill--approved { background:var(--bcn-accent-soft); color:var(--bcn-accent); }
     .st-pill--published { background:var(--bcn-pos-soft); color:color-mix(in oklch, var(--bcn-pos) 70%, var(--bcn-ink)); }
     .st-pill--rejected { background:color-mix(in oklch, var(--bcn-neg) 12%, var(--bcn-surface)); color:var(--bcn-neg); }
-    .st-proposal { display:grid; grid-template-columns:150px 1fr; gap:4px 12px; font-size:13px; }
-    .st-proposal dt { font-family:var(--bcn-mono); font-size:10.5px; letter-spacing:.04em; text-transform:uppercase; color:var(--bcn-ink-3); padding-top:2px; }
+    .st-proposal { display:grid; grid-template-columns:130px 1fr; gap:3px 12px; font-size:12px; }
+    .st-proposal dt { font-family:var(--bcn-mono); font-size:9.5px; letter-spacing:.04em; text-transform:uppercase; color:var(--bcn-ink-3); padding-top:2px; }
     .st-proposal dd { margin:0; color:var(--bcn-ink); white-space:pre-wrap; word-break:break-word; }
     .st-proposal dd.is-empty { color:var(--bcn-ink-3); font-style:italic; }
-    .st-note { font-size:12.5px; color:var(--bcn-ink-2); }
-    .st-reject { font-size:12.5px; color:var(--bcn-neg); }
-    .st-actions { display:flex; gap:8px; flex-wrap:wrap; }
-    .st-rationale summary { cursor:pointer; font-size:12px; color:var(--bcn-ink-3); }
+    .st-note { font-size:11.5px; color:var(--bcn-ink-2); }
+    .st-reject { font-size:11.5px; color:var(--bcn-neg); }
+    .st-actions { display:flex; gap:6px; flex-wrap:wrap; }
+    .st-actions .bcn-btn { font-size:11.5px; padding:4px 10px; }
+    .st-rationale summary { cursor:pointer; font-size:11px; color:var(--bcn-ink-3); }
     .st-rationale pre { margin:6px 0 0; font-family:var(--bcn-mono); font-size:11px; white-space:pre-wrap; color:var(--bcn-ink-2); }
-    .st-empty { padding:40px 20px; text-align:center; color:var(--bcn-ink-3); font-size:13.5px; }
-    .st-empty b { display:block; color:var(--bcn-ink); font-size:15px; margin-bottom:6px; }
+    .st-empty { padding:28px 16px; text-align:center; color:var(--bcn-ink-3); font-size:12px; }
+    .st-empty b { display:block; color:var(--bcn-ink); font-size:13px; margin-bottom:5px; }
     dialog.st-dialog { border:1px solid var(--bcn-border); border-radius:10px; padding:0; width:min(620px, 94vw); max-height:88vh; }
     dialog.st-dialog::backdrop { background:rgba(0,0,0,.35); }
-    #status { margin:12px 20px 0; }
+    #status { margin:10px 14px 0; }
   </style>
   <link rel="stylesheet" href="seo-suite.css" />
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
@@ -63,8 +66,10 @@
     <div class="bcn-status" id="status" hidden></div>
 
     <div class="st-wrap">
-      <p class="st-note" style="margin:0">Every SEO task: draft it in Studio, approve it here, make the change in Shopify, then record when it went live so SILO can measure before and after. Approving never changes the website.</p>
-      <div class="st-filters" id="filters" role="group" aria-label="Filter tasks"></div>
+      <div class="st-bar">
+        <div class="st-filters" id="filters" role="group" aria-label="Filter tasks"></div>
+        <input id="search" class="bcn-field" type="search" placeholder="Search tasks" aria-label="Search tasks" />
+      </div>
       <div class="st-list" id="list"><div class="st-empty">Loading…</div></div>
     </div>
   </main>
@@ -110,7 +115,7 @@
   <div class="bcn-card" style="margin:0;border:0">
     <div class="bcn-card-header"><h2>Mark as published</h2><button class="bcn-btn bcn-btn--ghost" type="button" data-close>Close</button></div>
     <div class="bcn-card-body">
-      <p class="st-note" style="margin-top:0">Record this only once the change is live on the website. SILO measures the page's search results from this date, so it should be when the change went live, not when you record it.</p>
+      <p class="st-note" style="margin-top:0">Use the date the change went live: SILO measures the page from it.</p>
       <div class="bcn-field-group"><label class="bcn-label" for="pWhen">Went live</label><input id="pWhen" type="datetime-local" class="bcn-field" /></div>
       <div class="bcn-field-group"><label class="bcn-label" for="pNote">Note (optional)</label><input id="pNote" class="bcn-field" placeholder="e.g. changed in Shopify admin, collection SEO settings" /></div>
       <div class="bcn-status bcn-status--neg" id="pError" role="alert" hidden></div>
@@ -163,7 +168,7 @@
   const refusedMsg = 'Not saved: you do not have permission to change this task.';
 
   let _co = null, _user = null;
-  const S = { tasks: [], pubs: [], names: {}, canApprove: false, filter: 'open', current: null };
+  const S = { tasks: [], pubs: [], names: {}, canApprove: false, filter: 'open', q: '', current: null };
   const scoped = q => (_co?.id ? q.eq('company_entity_id', _co.id) : q);
 
   const FILTERS = [
@@ -210,10 +215,12 @@
       `<button type="button" class="st-chip" data-filter="${k}" aria-pressed="${S.filter === k}">${esc(label)}<b>${n(c)}</b></button>`).join('');
   }
 
+  // A row's lead action is flat, not filled: a column of filled buttons
+  // shouts louder than the tasks themselves.
   const ACTION_BTN = {
-    approve: ['Approve', 'bcn-btn--primary'],
-    submit: ['Send for approval', 'bcn-btn--primary'],
-    publish: ['Mark published', 'bcn-btn--primary'],
+    approve: ['Approve', ''],
+    submit: ['Send for approval', ''],
+    publish: ['Mark published', ''],
     edit: ['Edit', 'bcn-btn--ghost'],
     withdraw: ['Withdraw', 'bcn-btn--ghost'],
     unapprove: ['Withdraw approval', 'bcn-btn--ghost'],
@@ -257,9 +264,13 @@
 
   function render() {
     renderFilters();
-    const rows = T.sort(S.tasks, S.pubs).filter(t => inFilter(T.stage(t, S.pubs)));
+    // The search runs over the tasks already read, so it asks for nothing.
+    const q = S.q.trim().toLowerCase();
+    const rows = T.sort(S.tasks, S.pubs)
+      .filter(t => inFilter(T.stage(t, S.pubs)))
+      .filter(t => !q || [t.title, t.target_url, t.target_handle, t.proposed_title].some(v => String(v || '').toLowerCase().includes(q)));
     el('list').innerHTML = rows.length ? rows.map(taskHtml).join('') : (S.tasks.length
-      ? `<div class="st-empty"><b>Nothing here.</b>No task is in this state.</div>`
+      ? `<div class="st-empty"><b>Nothing here.</b>${q ? 'No task matches this search in this state.' : 'No task is in this state.'}</div>`
       : `<div class="st-empty"><b>No SEO tasks yet.</b>Open a page in <a href="/v2/seo-studio.html">Studio</a> and choose “Create draft task”.</div>`);
     const c = T.counts(S.tasks, S.pubs);
     el('subtitle').textContent = `${c.proposed} waiting for approval · ${c.approved} approved, not published · ${S.canApprove ? 'you can approve' : 'you can draft and edit your own tasks'}`;
@@ -285,6 +296,10 @@
     await update(id, r.patch);
   }
 
+  el('search').addEventListener('input', () => { S.q = el('search').value || ''; render(); });
+  // A reload restores what the search box held, so read it before the first
+  // render rather than drawing a list the box says is filtered.
+  S.q = el('search').value || '';
   el('filters').addEventListener('click', (e) => {
     const b = e.target.closest('[data-filter]');
     if (!b) return;

@@ -10,16 +10,28 @@
     /* The page's one rule, carried by the words in every cell: an absent
        value is not a zero. Three absences get three strings (see
        seo-keywords.js), and a cost is printed BEFORE the switch that spends it. */
-    .sk-content { padding:12px 18px 32px; display:grid; gap:12px; }
+    .sk-content { padding:10px 14px 24px; display:grid; gap:10px; }
+    table.bcn-table th, table.bcn-table td { padding-top:6px; padding-bottom:6px; font-size:11.5px; }
+    .sk-filters { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px; border-bottom:1px solid var(--bcn-border); }
+    .sk-filters .bcn-field { font-size:11.5px; padding:4px 7px; height:auto; width:auto; }
+    .sk-filters input { flex:1 1 200px; min-width:140px; max-width:340px; }
+    .sk-filters select { flex:0 0 auto; min-width:130px; }
     .sk-grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
     @media (max-width: 980px) { .sk-grid2 { grid-template-columns:1fr; } }
-    .sk-strip { margin:12px 18px 0; padding:10px 14px; display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; font-family:var(--bcn-mono); font-size:11px; color:var(--bcn-ink-2); }
+    /* .bcn-card is a flex COLUMN, so the strip has to say row or its facts
+       stack and centre themselves. */
+    .sk-strip { margin:10px 14px 0; padding:8px 12px; display:flex; flex-direction:row; flex-wrap:wrap; gap:4px 18px; align-items:baseline; font-family:var(--bcn-mono); font-size:11px; color:var(--bcn-ink-2); }
     .sk-strip b { color:var(--bcn-ink); font-weight:600; }
     .sk-strip .pos { color:var(--bcn-pos); } .sk-strip .warn { color:var(--bcn-warn); } .sk-strip .neg { color:var(--bcn-neg); }
-    .sk-empty { padding:28px; text-align:center; color:var(--bcn-ink-3); font-family:var(--bcn-mono); font-size:11.5px; }
-    .sk-foot { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); line-height:1.5; }
+    .sk-empty { padding:20px; text-align:center; color:var(--bcn-ink-3); font-family:var(--bcn-mono); font-size:11.5px; }
+    .sk-foot { font-family:var(--bcn-mono); font-size:10px; color:var(--bcn-ink-3); line-height:1.5; }
     .sk-foot b { color:var(--bcn-ink-2); font-weight:600; }
     .bcn-table td.num, .bcn-table th.num { text-align:right; font-family:var(--bcn-mono); }
+    /* Beacon's table header is right-aligned by default and wants
+       .bcn-th-left for text columns; these tables never carried it, so every
+       word header sat over left-aligned cells. */
+    .bcn-table th { text-align:left; }
+    .bcn-table th.num { text-align:right; }
     .bcn-table td.mono { font-family:var(--bcn-mono); font-size:11px; }
     .bcn-table td.kw { max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .bcn-table td.actions { white-space:nowrap; text-align:right; }
@@ -62,7 +74,7 @@
     dialog.sk-dialog::backdrop { background:rgba(0,0,0,.35); }
     dialog.sk-dialog .bcn-card-body { max-height:60vh; overflow:auto; }
     .sk-cand td.src { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-3); white-space:nowrap; }
-    #status { margin:12px 18px 0; }
+    #status { margin:10px 14px 0; }
     .sk-rec-group { border-top:1px solid var(--bcn-line, #eee); }
     .sk-rec-group:first-child { border-top:0; }
     .sk-rec-group-head { padding:10px 16px 4px; font-weight:700; font-size:12.5px; }
@@ -84,7 +96,6 @@
     <header class="bcn-header">
       <div>
         <div class="bcn-header-title">Keywords</div>
-        <div id="subtitle" style="font-family:var(--bcn-mono);font-size:11px;color:var(--bcn-ink-3)">Keyword set · competitors · observed rankings · weekly tracking · recommendations</div>
       </div>
       <div class="bcn-header-actions">
         <button id="btnRefresh" class="bcn-btn bcn-btn--ghost">Refresh</button>
@@ -95,7 +106,7 @@
 
     <section class="bcn-card sk-strip" id="strip" aria-live="polite"><span>Loading…</span></section>
 
-    <div class="bcn-tabs" style="margin:12px 18px 0">
+    <div class="bcn-tabs" style="margin:10px 14px 0">
       <button class="bcn-tab bcn-tab--active" data-pane="keywords">Keywords</button>
       <button class="bcn-tab" data-pane="rankings">Rankings</button>
       <button class="bcn-tab" data-pane="competitors">Competitors</button>
@@ -116,6 +127,13 @@
             </div>
           </div>
           <div class="bcn-card-body" style="padding:0">
+            <div class="sk-filters">
+              <input id="kwSearch" class="bcn-field" type="search" placeholder="Search keywords" aria-label="Search keywords" />
+              <select id="kwStatus" class="bcn-field" aria-label="Status">
+                <option value="">All statuses</option><option value="active">Active</option><option value="paused">Paused</option>
+              </select>
+              <select id="kwSource" class="bcn-field" aria-label="Source"><option value="">All sources</option></select>
+            </div>
             <div class="bcn-matrix-scroll">
               <table class="bcn-table">
                 <thead><tr><th>Keyword</th><th>Source</th><th>Status</th><th></th></tr></thead>
@@ -123,7 +141,6 @@
               </table>
             </div>
           </div>
-          <div class="bcn-card-foot sk-foot" id="kwFoot">A keyword being here says nothing about rankings. When the weekly cap is smaller than the set, the oldest keywords in the set are asked about first.</div>
         </div>
       </div>
 
@@ -137,6 +154,14 @@
                 <select id="rkDevice" class="bcn-field"><option value="desktop">Desktop</option><option value="mobile">Mobile</option></select></div>
               <div class="bcn-field-group"><label class="bcn-label">Source</label>
                 <select id="rkProvider" class="bcn-field"><option value="dataforseo">Weekly fetch (DataForSEO)</option><option value="manual">Manual checks</option></select></div>
+              <div class="bcn-field-group"><label class="bcn-label" for="rkSearch">Search</label>
+                <input id="rkSearch" class="bcn-field" type="search" placeholder="Keyword" style="min-width:160px" /></div>
+              <div class="bcn-field-group"><label class="bcn-label" for="rkState">Showing</label>
+                <select id="rkState" class="bcn-field">
+                  <option value="">All keywords</option>
+                  <option value="observed">Observed</option>
+                  <option value="unobserved">Never observed</option>
+                </select></div>
             </div>
           </div>
           <div class="bcn-card-body" style="padding:0">
@@ -174,7 +199,6 @@
                 </table>
               </div>
             </div>
-            <div class="bcn-card-foot sk-foot">Curated by SEO approvers. A commercial competitor sells to the same customer; a search competitor is whoever appears on your results pages, which the right-hand table derives from observations.</div>
           </div>
           <div class="bcn-card">
             <div class="bcn-card-header">
@@ -210,7 +234,7 @@
                 <label class="sk-switch" style="font-weight:500"><input type="checkbox" id="trMobile" checked /> Mobile</label>
               </div>
               <div class="sk-inline" style="margin-bottom:10px">
-                <div class="bcn-field-group"><label class="bcn-label">Depth</label><input id="trDepth" class="bcn-field bcn-field--mono" type="number" min="10" max="100" value="20" style="width:90px" /></div>
+                <div class="bcn-field-group"><label class="bcn-label" title="Depth counts every slot on the results page, so 20 yields about 16-19 organic results">Depth</label><input id="trDepth" title="Depth counts every slot on the results page, so 20 yields about 16-19 organic results" class="bcn-field bcn-field--mono" type="number" min="10" max="100" value="20" style="width:90px" /></div>
                 <div class="bcn-field-group"><label class="bcn-label">Max keywords / run</label><input id="trMaxKw" class="bcn-field bcn-field--mono" type="number" min="1" max="1000" value="300" style="width:110px" /></div>
                 <div class="bcn-field-group"><label class="bcn-label">Max cost / run ($)</label><input id="trMaxCost" class="bcn-field bcn-field--mono" type="number" min="0.01" step="0.01" value="2.00" style="width:110px" /></div>
                 <div class="bcn-field-group"><label class="bcn-label">Priority</label>
@@ -222,7 +246,7 @@
                 <span id="trWho" class="sk-foot"></span>
               </div>
             </div>
-            <div class="bcn-card-foot sk-foot">Runs Mondays (09:15 UTC, with a catch-up at 15:15 UTC) for the United States, English, Google. Depth counts every slot on the page, so 20 yields about 16-19 organic results. Cost is what the provider charges SILO; the caps stop a run from spending more than you set.</div>
+            <div class="bcn-card-foot sk-foot">Runs Mondays from 08:37 UTC, then every 3 hours until one run completes · a capped run asks about the highest-priority, oldest keywords first · United States, English, Google</div>
           </div>
           <div class="bcn-card">
             <div class="bcn-card-header"><h2>Recent runs</h2></div>
@@ -309,7 +333,7 @@
         <textarea id="rtRationale" class="bcn-field" rows="5" style="font-family:var(--bcn-mono);font-size:11px"></textarea></div>
     </div>
     <div class="bcn-card-foot" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
-      <span class="sk-foot">Saves as a draft in Projects → SEO Recommendations. Nothing is approved or published from here.</span>
+      <span class="sk-foot">Saves as a draft in Projects → SEO Recommendations.</span>
       <button id="btnRtConfirm" class="bcn-btn bcn-btn--primary">Create draft task</button>
     </div>
   </div>
@@ -393,10 +417,39 @@
   }
 
   // ── Keywords ─────────────────────────────────────────────────────────────
+  /** The keyword set as the filter bar leaves it. Every row is already
+   * loaded, so this reads nothing. */
+  function filteredKeywords() {
+    const q = (el('kwSearch').value || '').trim().toLowerCase();
+    const st = el('kwStatus').value || '';
+    const src = el('kwSource').value || '';
+    return S.keywords.filter(k => {
+      if (st === 'active' && !k.is_active) return false;
+      if (st === 'paused' && k.is_active) return false;
+      if (src && String(k.source || '') !== src) return false;
+      if (q && !String(k.keyword || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+  function syncKwSources() {
+    const sel = el('kwSource');
+    const want = [...new Set(S.keywords.map(k => k.source).filter(Boolean))].sort();
+    const have = [...sel.options].slice(1).map(o => o.value);
+    if (JSON.stringify(have) === JSON.stringify(want)) return;
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">All sources</option>'
+      + want.map(v => `<option value="${esc(v)}">${esc(SOURCE_LABEL[v] || v)}</option>`).join('');
+    sel.value = want.includes(keep) ? keep : '';
+  }
   function renderKeywords() {
-    el('kwCount').textContent = S.keywords.length ? `(${S.keywords.length})` : '';
+    syncKwSources();
+    const rows = filteredKeywords();
+    el('kwCount').textContent = S.keywords.length
+      ? (rows.length === S.keywords.length ? `(${S.keywords.length})` : `(${rows.length} of ${S.keywords.length})`)
+      : '';
     if (!S.keywords.length) { el('kwBody').innerHTML = `<tr><td colspan="4" class="sk-empty">No keywords yet. Press “Suggest keywords” to build the list from Search Console, your collections and upcoming launches, or add one by hand.</td></tr>`; return; }
-    el('kwBody').innerHTML = S.keywords.map(k => `<tr data-id="${k.id}">
+    if (!rows.length) { el('kwBody').innerHTML = `<tr><td colspan="4" class="sk-empty">No keyword matches these filters.</td></tr>`; return; }
+    el('kwBody').innerHTML = rows.map(k => `<tr data-id="${k.id}">
       <td class="kw" title="${esc(k.keyword)}">${esc(k.keyword)}</td>
       <td class="mono">${esc(SOURCE_LABEL[k.source] || k.source)}</td>
       <td>${k.is_active ? '<span class="bcn-pill bcn-pill--pos">active</span>' : '<span class="bcn-pill">paused</span>'}</td>
@@ -458,7 +511,7 @@
       <td class="num">${posFmt(c.our_position)}</td>
     </tr>`).join('') : `<tr><td colspan="6" class="sk-empty">Nothing new to suggest${inSet ? ` (${inSet} candidate${inSet === 1 ? ' is' : 's are'} already in the set)` : ''}.</td></tr>`;
     const cov = (data || []).find(c => c.coverage_note)?.coverage_note;
-    el('candFoot').innerHTML = `${S.candidates.length} new candidate${S.candidates.length === 1 ? '' : 's'}${inSet ? `, ${inSet} already in the set` : ''}. ${cov ? esc(cov) + ' ' : ''}A blank SC position means the term is not a returned query, never position 0.`;
+    el('candFoot').innerHTML = `${S.candidates.length} new candidate${S.candidates.length === 1 ? '' : 's'}${inSet ? `, ${inSet} already in the set` : ''}. ${cov ? esc(cov) + ' ' : ''}A blank SC position means the term is not a returned query.`;
     el('candAll').checked = true;
     el('dlgSuggest').showModal();
     setStatus(`${S.candidates.length} candidates.`, 'pos', 2500);
@@ -477,9 +530,18 @@
   // ── Rankings ─────────────────────────────────────────────────────────────
   function renderRankings() {
     const device = el('rkDevice').value, provider = el('rkProvider').value;
-    const rows = S.landscape.filter(r => r.device === device && r.provider === provider);
+    const q = (el('rkSearch').value || '').trim().toLowerCase();
+    const state = el('rkState').value || '';
+    const rows = S.landscape.filter(r => {
+      if (r.device !== device || r.provider !== provider) return false;
+      if (state === 'observed' && !r.latest_observed_on) return false;
+      if (state === 'unobserved' && r.latest_observed_on) return false;
+      if (q && !String(r.keyword || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const filtered = !!(q || state);
     if (!rows.length) {
-      el('rkBody').innerHTML = `<tr><td colspan="9" class="sk-empty">${S.keywords.length ? `No ${provider === 'manual' ? 'manual check' : 'weekly fetch'} has observed a ${device} results page yet. ${provider === 'manual' ? '' : 'Switch tracking on under Tracking; the first run is on Monday.'}` : 'Add keywords first.'}</td></tr>`;
+      el('rkBody').innerHTML = `<tr><td colspan="9" class="sk-empty">${filtered ? 'No keyword matches these filters.' : S.keywords.length ? `No ${provider === 'manual' ? 'manual check' : 'weekly fetch'} has observed a ${device} results page yet. ${provider === 'manual' ? '' : 'Switch tracking on under Tracking; the first run is on Monday.'}` : 'Add keywords first.'}</td></tr>`;
       el('rkFoot').innerHTML = ''; return;
     }
     el('rkBody').innerHTML = rows.map(r => {
@@ -504,12 +566,17 @@
       </tr>${open ? `<tr class="sk-detail"><td colspan="9">${renderDetail(r)}</td></tr>` : ''}`;
     }).join('');
     const observed = rows.filter(r => r.latest_observed_on).length;
-    el('rkFoot').innerHTML = `${rows.length} keywords, ${observed} observed on ${device} by ${provider === 'manual' ? 'a manual check' : 'the weekly fetch'} (United States, English, Google). `
-      + `<b>“Never observed” means no run has looked; “not in top N observed” means we were outside the ${provider === 'manual' ? 'checked' : 'fetched'} page on that date; neither is “unranked”.</b> `
-      + `A position is one dated snapshot: two fetches minutes apart have disagreed, so read movement over several runs. The SC column is Google's impression-weighted average, a different measure, shown beside the observed rank and never merged with it.`;
+    el('rkFoot').innerHTML = `${rows.length} keyword${rows.length === 1 ? '' : 's'} shown, ${observed} observed on ${device} by ${provider === 'manual' ? 'a manual check' : 'the weekly fetch'} · `
+      + `“never” and “not in top N” are not “unranked”`;
   }
   el('rkDevice').addEventListener('change', renderRankings);
   el('rkProvider').addEventListener('change', renderRankings);
+  el('rkSearch').addEventListener('input', renderRankings);
+  el('rkState').addEventListener('change', renderRankings);
+  ['kwSearch', 'kwStatus', 'kwSource'].forEach((id) => {
+    el(id).addEventListener('input', renderKeywords);
+    el(id).addEventListener('change', renderKeywords);
+  });
 
   function featuresFor(r) {
     if (!r.latest_run_id) return [];
@@ -674,7 +741,7 @@
     </tr>`).join('');
     const ownTypes = K.pageTypeSummary(S.pageTypes.filter(t => t.run_id === runId && t.is_own_domain));
     const ownLine = ownTypes.length ? `<b>Your own top-10 results by page type:</b> ${ownTypes.map(x => `${esc(x.page_type)} ${x.keywords}`).join(' · ')}. ` : '';
-    el('shFoot').innerHTML = `Latest completed ${device} run (${dayFmt(share[0].observed_on)}): domains counted against the <b>${denom} keywords that run observed</b>, never against the whole set. Your own storefront is excluded from the table. ${ownLine}“Ranks with” classifies the ranking URL (collection, product, article, home, page, video), not the page's content; hover a chip for an example. A marketplace or media site here is a search competitor without being a commercial one.`;
+    el('shFoot').innerHTML = `Latest ${device} run ${dayFmt(share[0].observed_on)} · counted against the <b>${denom} keywords it observed</b>, your own storefront excluded${ownLine ? ' · ' + ownLine : ''}`;
   }
   el('shDevice').addEventListener('change', renderCompetitors);
   async function addCompetitor(domain, relationship, note) {
@@ -729,7 +796,7 @@
       const state = r.completed_at ? `<span class="bcn-pill bcn-pill--pos">complete</span>${fail ? ` <span class="sk-muted">${fail} unanswered</span>` : ''}` : `<span class="bcn-pill bcn-pill--accent">collecting</span> <span class="sk-muted">${pend} pending</span>`;
       return `<tr><td class="mono">${dayFmt(r.observed_on)}</td><td>${esc(r.device)}${r.provider === 'manual' ? ' (manual)' : ''}</td><td class="num">${r.keyword_count ?? ''}</td><td class="num">${r.result_count ?? ''}</td><td class="num">${r.cost_usd == null ? '' : usd(r.cost_usd)}</td><td>${state}</td></tr>`;
     }).join('');
-    el('runFoot').innerHTML = `Latest ${S.runs.length} runs. “Unanswered” keywords are ones the provider could not return a page for; they have no observation for that run rather than a zero.`;
+    el('runFoot').innerHTML = `Latest ${S.runs.length} runs · “unanswered” is no observation, not a zero`;
   }
   el('btnTrSave').addEventListener('click', async () => {
     const f = formSchedule();
@@ -796,13 +863,7 @@
         </table>
       </div>
     </div>`).join('');
-    el('recFoot').innerHTML = `Each row's SC clicks/impressions carries its own window — (28d) for every class except Missing category, which has no SERP run to anchor a 28-day figure to and shows the cluster's combined 90-day total instead, marked (90d). `
-      + `<b>Score</b> = Search Console impressions (28d, or that 90-day total for Missing category) × rank-gap-to-target `
-      + `(target #3 for Page one/Defend-style gap, #10 for Page two and a Content brief keyword ranked past #10; Defend's gap is 4 − our position, since defending #1 protects more click volume than defending #3), `
-      + `halved when the opportunity rests on a single SERP run (observation_runs &lt; 2). Absent with demand and Missing category have no current rank and score on impressions alone. `
-      + `<b>Evidence</b> is exactly strong / moderate / early — never a percentage or a numeric confidence: early means a single run, or (for Missing category) no clicks yet; strong means 2+ runs and nonzero clicks; everything else is moderate. `
-      + `A page type classifies the ranking URL, never the content — a title/H1 difference shown in a task's rationale is a hypothesis to test, not a stated cause. `
-      + `Defend's “at risk” reflects the transition between the two most recent runs only, never a trend.`;
+    el('recFoot').innerHTML = `Rows marked (90d) have no SERP run to anchor 28 days to · evidence is strong, moderate or early, never a percentage`;
   }
   el('btnRecRefresh').addEventListener('click', async () => { setStatus('Loading…', 'info'); await loadRecommendations(); setStatus('Loaded.', 'pos', 1500); });
   el('recBody').addEventListener('click', (e) => {
