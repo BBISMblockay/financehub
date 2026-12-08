@@ -156,33 +156,126 @@ test('a form offering only a standing permission declines, and nothing is sent',
   assert.equal(posted.filter(entry => entry.body.method === 'tools/call').length, 1);
 });
 
-test('a server that will not negotiate the newer revision is spoken to in the older one', async () => {
+test('the handshake is spoken in the old dialect, so a strict server does not reject it', async () => {
+  // A REAL REGRESSION, 2026-12-07: the first version of this negotiation asked
+  // for the new revision in the old handshake's header, and a vendor that had
+  // been working answered -32020 "the request headers and body disagree".
+  const posted = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const headerVersion = init.headers['mcp-protocol-version'];
+    posted.push({ body, headerVersion });
+    if (body.method === 'initialize') {
+      if (headerVersion >= '2026-07-28') {
+        return {
+          ok: false,
+          status: 400,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          text: async () => JSON.stringify({
+            jsonrpc: '2.0',
+            error: {
+              code: -32020,
+              message: 'Bad Request: the request headers and body disagree: an initialize request (legacy handshake) was sent with a modern MCP-Protocol-Version header',
+            },
+          }),
+        };
+      }
+      return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {} } });
+    }
+    if (body.method === 'notifications/initialized') return plain({});
+    // An old-dialect server: no `_meta` is wanted, and the session id is.
+    assert.equal(body.params._meta, undefined, 'an old server is not sent the new dialect\'s metadata');
+    assert.equal(init.headers['mcp-session-id'], 's1');
+    return plain({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'SIL-5' }] } });
+  };
+  const out = await call(fetchImpl);
+  assert.equal(out.text, 'SIL-5');
+
+  const handshakes = posted.filter(entry => entry.body.method === 'initialize');
+  assert.equal(handshakes.length, 1, 'one handshake, in the dialect the handshake belongs to');
+  assert.equal(handshakes[0].headerVersion, '2025-06-18');
+  assert.equal(handshakes[0].body.params.protocolVersion, '2025-06-18', 'header and body agree');
+  for (const entry of posted) assert.ok(entry.headerVersion < '2026-07-28', 'nothing carries the newer header');
+});
+
+test('a server that refuses the handshake is a stateless one, and is spoken to as such', async () => {
   const posted = [];
   const fetchImpl = async (_url, init) => {
     const body = JSON.parse(init.body);
     posted.push(body);
     if (body.method === 'initialize') {
-      if (body.params.protocolVersion === '2026-07-28') {
-        return plain({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unsupported protocol version' } });
-      }
-      return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {} } });
+      return plain({ jsonrpc: '2.0', id: body.id, error: { code: -32600, message: 'this server does not use initialize' } });
     }
-    if (body.method === 'notifications/initialized') return plain({});
-    return plain({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'ok' }] } });
+    assert.ok(body.params._meta, 'the stateless dialect carries its metadata');
+    return plain(done(body.id));
   };
   const out = await call(fetchImpl);
-  assert.equal(out.text, 'ok');
-  const handshakes = posted.filter(body => body.method === 'initialize');
-  assert.deepEqual(handshakes.map(body => body.params.protocolVersion), ['2026-07-28', '2025-06-18']);
-  const sent = posted.find(body => body.method === 'tools/call');
-  assert.equal(sent.params._meta[VERSION_KEY], '2025-06-18', 'the revision both ends agreed on');
+  assert.match(out.text, /Forwarded/);
+  assert.equal(posted.filter(body => body.method === 'notifications/initialized').length, 0);
 });
 
-test('a server that answers with its own revision is taken at its word', async () => {
-  const { fetchImpl, posted } = statelessServer({ initVersion: '2025-11-25' });
-  await call(fetchImpl);
-  const sent = posted.find(entry => entry.body.method === 'tools/call').body;
-  assert.equal(sent.params._meta[VERSION_KEY], '2025-11-25');
+test('a refusal that names the capabilities it wanted is answered in the other dialect, once', async () => {
+  // The server answers an old-dialect handshake, so SILO starts there, and then
+  // refuses the call for want of capabilities it can only be told about in the
+  // new dialect. Nothing was sent, so saying it again properly is the fix.
+  const posted = [];
+  let refusals = 0;
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    posted.push(body);
+    if (body.method === 'initialize') {
+      return plain({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-11-25', capabilities: {} } });
+    }
+    if (body.method === 'notifications/initialized') return plain({});
+    if (!body.params._meta?.[META]?.elicitation?.form) {
+      refusals += 1;
+      return {
+        ok: false,
+        status: 400,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          error: {
+            code: -32021,
+            message: 'Action could not be completed. This action requires user confirmation, which this client does not support.',
+            data: { requiredCapabilities: { elicitation: { form: {} } } },
+          },
+        }),
+      };
+    }
+    if (body.params.inputResponses) return plain(done(body.id));
+    return plain(inputRequired(body.id));
+  };
+  const out = await call(fetchImpl);
+  assert.match(out.text, /Forwarded/);
+  assert.equal(refusals, 1, 'refused once, then answered in the dialect it asked for');
+  const calls = posted.filter(body => body.method === 'tools/call');
+  assert.equal(calls.length, 3, 'the refused one, the question, the replay');
+  assert.equal(calls[0].params._meta, undefined);
+  assert.equal(calls[1].params._meta[VERSION_KEY], '2026-07-28');
+});
+
+test('a credential refusal is never retried as a dialect problem', async () => {
+  let handshakes = 0;
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      handshakes += 1;
+      return {
+        ok: false,
+        status: 401,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => 'unauthorized',
+      };
+    }
+    throw new Error('nothing should be called after a 401');
+  };
+  await assert.rejects(call(fetchImpl), (error) => {
+    assert.match(error.message, /Sign in again/);
+    return true;
+  });
+  assert.equal(handshakes, 1);
 });
 
 test('a server that keeps asking is stopped rather than answered forever', async () => {

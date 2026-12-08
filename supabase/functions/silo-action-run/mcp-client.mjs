@@ -18,15 +18,37 @@
 // answers the call with the question and takes the answer on a replay. See
 // requestMeta and callTool.
 
-// THE REVISION SILO ASKS FOR, and the one before it.
+// TWO DIALECTS, AND WHY A SERVER MUST NOT BE SPOKEN TO IN BOTH AT ONCE.
 //
-// 2026-07-28 is the revision that carries the confirmation shape below, and a
-// server that does not know it answers `initialize` with one it does know --
-// which is the negotiation the spec describes, and what `negotiate` does. The
-// fallback is tried only when a server ERRORS on the newer one rather than
-// answering with its own.
-const PROTOCOL_VERSION = '2026-07-28';
-const FALLBACK_PROTOCOL_VERSION = '2025-06-18';
+// The older revisions open with a handshake: `initialize`, a session id in a
+// header, `notifications/initialized`, then calls. The newer one has no
+// handshake at all -- it is stateless, and every request carries who the
+// client is and what it can do in `params._meta`.
+//
+// They do not mix, and a strict server says so. The first version of this
+// negotiation asked for the NEW revision in the OLD handshake's header and a
+// real server answered:
+//
+//   -32020 "Bad Request: the request headers and body disagree: an initialize
+//    request (legacy handshake) was sent with a modern MCP-Protocol-Version
+//    header"
+//
+// (measured 2026-12-07, and it broke a vendor that had been working). So the
+// handshake is always spoken in the OLD dialect, and the dialect for everything
+// after it is whatever THAT SERVER answered with -- not what SILO prefers. A
+// server that refuses the handshake outright is a new-dialect server, which is
+// exactly what having no handshake looks like from the outside.
+const MODERN_PROTOCOL_VERSION = '2026-07-28';
+const LEGACY_PROTOCOL_VERSION = '2025-06-18';
+// The default header: the handshake's own dialect, because the handshake is
+// the first thing any connection sends.
+const PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSION;
+
+/** Revisions are dated, so they sort. Anything from the stateless revision
+ *  onwards speaks the new dialect. */
+function isModern(version) {
+  return typeof version === 'string' && version >= MODERN_PROTOCOL_VERSION;
+}
 const JSON_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 
 // What SILO tells a server it can do. `elicitation` is the server's way of
@@ -988,27 +1010,50 @@ export async function readStreamFor({ response, id, onServerRequest, signal = nu
  * that rejects rather than negotiates, and it was the behaviour every vendor
  * here had before this file asked for a newer one.
  */
-async function negotiate({ fetchImpl, url, token, timeoutMs, requestId }) {
-  const handshake = (version) => rpc({
-    fetchImpl, url, token, timeoutMs, protocolVersion: version,
-    body: {
-      jsonrpc: '2.0', id: `${requestId}-init`, method: 'initialize',
-      params: { protocolVersion: version, capabilities: CLIENT_CAPABILITIES, clientInfo: CLIENT_INFO },
-    },
-  });
+/**
+ * The dialect this server speaks, measured rather than assumed.
+ *
+ * The handshake goes out in the OLD dialect, header and body agreeing, because
+ * that is the only shape a server of either kind can read: an old server needs
+ * it, and a new one either answers it anyway or rejects it as a shape it does
+ * not use. Whatever comes back decides the rest:
+ *
+ *   mode 'legacy' -- the session id and the revision the server answered with.
+ *   mode 'modern' -- no session, `_meta` on every request, new header.
+ *
+ * A refusal that is about the CREDENTIAL (401, 403) is still a refusal; only a
+ * 400, which is a server judging the SHAPE, means try the other dialect.
+ */
+async function openSession({ fetchImpl, url, token, timeoutMs, requestId }) {
+  const modern = { mode: 'modern', sessionId: null, protocolVersion: MODERN_PROTOCOL_VERSION };
 
-  let asked = PROTOCOL_VERSION;
-  let init = await handshake(asked);
-  if (init.message?.error) {
-    asked = FALLBACK_PROTOCOL_VERSION;
-    init = await handshake(asked);
+  let init;
+  try {
+    init = await rpc({
+      fetchImpl, url, token, timeoutMs, protocolVersion: LEGACY_PROTOCOL_VERSION,
+      body: {
+        jsonrpc: '2.0', id: `${requestId}-init`, method: 'initialize',
+        params: {
+          protocolVersion: LEGACY_PROTOCOL_VERSION,
+          capabilities: CLIENT_CAPABILITIES,
+          clientInfo: CLIENT_INFO,
+        },
+      },
+    });
+  } catch (error) {
+    if (error instanceof McpError && error.status === 400) return modern;
+    throw error;
   }
-  if (init.message?.error) {
-    throw new McpError(`the server refused the connection: ${init.message.error.message || 'no reason given'}`,
-      { kind: 'refused', data: init.message.error });
-  }
+
+  // A server that answers the handshake with an error is not broken: a
+  // stateless server has no handshake to answer.
+  if (init.message?.error) return modern;
+
   const answered = init.message?.result?.protocolVersion;
-  const protocolVersion = typeof answered === 'string' && answered ? answered : asked;
+  const protocolVersion = typeof answered === 'string' && answered ? answered : LEGACY_PROTOCOL_VERSION;
+  if (isModern(protocolVersion)) {
+    return { mode: 'modern', sessionId: init.sessionId, protocolVersion };
+  }
 
   // Best effort: a server that does not want the notification simply ignores
   // it, and a failure here must not look like a failed send.
@@ -1019,7 +1064,34 @@ async function negotiate({ fetchImpl, url, token, timeoutMs, requestId }) {
     });
   } catch { /* ignored on purpose -- see above */ }
 
-  return { sessionId: init.sessionId, protocolVersion };
+  return { mode: 'legacy', sessionId: init.sessionId, protocolVersion };
+}
+
+/** One request's shape, in the dialect this session settled on. `_meta` is
+ *  sent only to a server that asked for the revision which requires it:
+ *  everything SILO says about itself otherwise went in the handshake. */
+function dressed({ session, params }) {
+  if (session.mode !== 'modern') return params;
+  return { ...params, _meta: requestMeta(MODERN_PROTOCOL_VERSION) };
+}
+
+/**
+ * Whether a refusal is the server saying "you did not tell me what you can
+ * do" -- the one failure that is answered by speaking the other dialect
+ * rather than by giving up.
+ *
+ * It is the server's own words that decide, never which server it is: a
+ * `requiredCapabilities` in the error's data, or a message that names the
+ * capability it wanted. Nothing was done when this comes back -- the server
+ * refuses BEFORE it acts, which is what makes a second attempt safe.
+ */
+export function asksForCapabilities(failure) {
+  const data = failure?.data;
+  if (data && typeof data === 'object' && data.requiredCapabilities) return true;
+  if (data?.error?.data?.requiredCapabilities) return true;
+  const code = failure?.code ?? failure?.data?.code;
+  if (code === -32021) return true;
+  return /requiredCapabilities|form elicitation/i.test(String(failure?.message || ''));
 }
 
 export async function callTool({
@@ -1031,12 +1103,33 @@ export async function callTool({
   timeoutMs = 20000,
   requestId = 'silo',
 }) {
-  const { sessionId, protocolVersion } = await negotiate({ fetchImpl, url, token, timeoutMs, requestId });
+  const session = await openSession({ fetchImpl, url, token, timeoutMs, requestId });
+  try {
+    return await callInDialect({ fetchImpl, url, token, toolName, args, timeoutMs, requestId, session });
+  } catch (error) {
+    // THE ONE RETRY, and the server asked for it. A refusal naming the
+    // capabilities it required means this server wants the stateless dialect's
+    // `_meta` and judged the request before acting, so nothing was sent and
+    // saying the same thing in the other dialect is the whole fix. Done once,
+    // only from the old dialect to the new, and only for a refusal.
+    const promotable = session.mode !== 'modern'
+      && error instanceof McpError
+      && error.kind === 'refused'
+      && asksForCapabilities(error);
+    if (!promotable) throw error;
+    return await callInDialect({
+      fetchImpl, url, token, toolName, args, timeoutMs, requestId: `${requestId}-again`,
+      session: { mode: 'modern', sessionId: session.sessionId, protocolVersion: MODERN_PROTOCOL_VERSION },
+    });
+  }
+}
 
-  // Why the server may stop and ask, and what SILO is allowed to answer, is
-  // in answerElicitation and answerInputRequests above. Recorded here so a
-  // decline can be reported as a refusal with its reason rather than as an
-  // empty answer.
+async function callInDialect({ fetchImpl, url, token, toolName, args, timeoutMs, requestId, session }) {
+  const { sessionId, protocolVersion } = session;
+
+  // Why the server may stop and ask, and what SILO is allowed to answer, is in
+  // answerElicitation and answerInputRequests above. Recorded here so a decline
+  // can be reported as a refusal with its reason rather than as an empty answer.
   let declinedBecause = null;
 
   // SHAPE ONE: the server pushes `elicitation/create` as its own request while
@@ -1069,14 +1162,10 @@ export async function callTool({
     onServerRequest,
     body: {
       jsonrpc: '2.0', id, method: 'tools/call',
-      params: {
-        name: toolName,
-        arguments: args,
-        ...extra,
-        // Said on every call, because a stateless server holds no handshake
-        // to remember it by. See requestMeta.
-        _meta: requestMeta(protocolVersion),
-      },
+      params: dressed({
+        session,
+        params: { name: toolName, arguments: args, ...extra },
+      }),
     },
   });
 
@@ -1140,18 +1229,30 @@ export async function callTool({
 // silently widen what SILO is willing to call. The allowlist stays the gate;
 // this is only the schemas, so a draft can be built in the server's own shape.
 export async function listTools({ fetchImpl, url, token, timeoutMs = 15000, requestId = 'silo' }) {
-  const { sessionId, protocolVersion } = await negotiate({ fetchImpl, url, token, timeoutMs, requestId });
+  const session = await openSession({ fetchImpl, url, token, timeoutMs, requestId });
 
-  const listed = await rpc({
-    fetchImpl, url, token, timeoutMs, sessionId, protocolVersion,
+  const ask = (current) => rpc({
+    fetchImpl, url, token, timeoutMs,
+    sessionId: current.sessionId, protocolVersion: current.protocolVersion,
     body: {
       jsonrpc: '2.0', id: `${requestId}-list`, method: 'tools/list',
       // A stateless server wants the client's capabilities here too, and the
       // list it returns can depend on them: the sending tools are the ones it
       // withholds from a client that cannot be asked. See requestMeta.
-      params: { _meta: requestMeta(protocolVersion) },
+      params: dressed({ session: current, params: {} }),
     },
   });
+
+  let listed;
+  try {
+    listed = await ask(session);
+  } catch (error) {
+    if (session.mode === 'modern' || !(error instanceof McpError) || !asksForCapabilities(error)) throw error;
+    listed = await ask({ mode: 'modern', sessionId: session.sessionId, protocolVersion: MODERN_PROTOCOL_VERSION });
+  }
+  if (listed.message?.error && asksForCapabilities(listed.message.error) && session.mode !== 'modern') {
+    listed = await ask({ mode: 'modern', sessionId: session.sessionId, protocolVersion: MODERN_PROTOCOL_VERSION });
+  }
   if (listed.message?.error) {
     throw new McpError(`the server would not list its tools: ${listed.message.error.message || 'no reason given'}`,
       { kind: 'refused', data: listed.message.error });
