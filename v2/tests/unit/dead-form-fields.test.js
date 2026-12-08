@@ -117,7 +117,8 @@ r.test('the keyword table has as many header cells as body cells', () => {
   if (!head) throw new Error('keyword table head not found');
   const headCells = (head[1].match(/<th/g) || []).length;
   const colspans = [...keywords.matchAll(/id="kwBody"[\s\S]*?colspan="(\d+)"/g)].map((m) => Number(m[1]));
-  const body = /el\('kwBody'\)\.innerHTML = S\.keywords\.map[\s\S]*?\.join\(''\);/.exec(keywords);
+  // The renderer maps whatever list the filters hand it, not S.keywords.
+  const body = /el\('kwBody'\)\.innerHTML = \w+\.map\(\w+ =>[\s\S]*?\.join\(''\);/.exec(keywords);
   if (!body) throw new Error('keyword row renderer not found');
   const bodyCells = (body[0].match(/<td/g) || []).length;
   if (headCells !== bodyCells) throw new Error(`${headCells} header cells vs ${bodyCells} row cells`);
