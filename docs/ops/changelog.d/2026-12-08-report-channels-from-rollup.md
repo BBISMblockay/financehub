@@ -42,19 +42,44 @@ were run side by side on production over every company that has orders and
 full-joined on (company, channel): zero rows on either side only — 12, 7, 1, 7 and
 9 channels respectively. `scripts/tests/silo-daily-rollups-database.test.mjs` pins
 the same comparison in a real PostgreSQL over a channel remap, a cancelled-only
-channel, the 90-day edge, the live tail and both tenants.
+channel, the 90-day edge, the live tail and both tenants, and over the leak that
+removing that filter causes. Eleven checks, six mutations, all six caught.
 
-Two things the migration's header spells out for whoever touches it next. The
-window is now the company's own calendar day rather than an instant 90×24 h back,
-which can differ by one local day at the boundary for a channel whose only order
-in three months is that old — and the report behind the slicer is cut the same
-way, so the two now agree where before they could disagree. And the live tail's
-bound must stay a scalar subquery over the reader's own company: joined in per
-company instead, the planner cannot make it an index condition, and that mistake
-measured 2,135 ms against 89 ms while scanning 825,704 rows it had no need to see.
+Three things the migration's header spells out for whoever touches it next.
 
-One deliberate narrowing: `silo_orders_day_v` filters to `active_company_id()` on
-both branches, so a session with no active company — the service role, a platform
-job — now reads nothing here instead of every company's channels. The only caller
-is the filter bar in a browser; the grant is left as it was so that the day
-something else reads it, it fails visibly rather than crossing a tenant line.
+- The bound was an **instant** 90×24 h back and is now a **date**,
+  `current_date - 90`, against the rollup's `day_date`. `current_date` is the
+  *session's* date (UTC for a PostgREST session), so this is not a company-day
+  window and is not claimed to be one: at the edge it can include or exclude one
+  local day, for a channel whose only order in three months is that old. The old
+  definition was cut off UTC `now()` and had the same class of edge, which is why
+  the two still return the same rows. `public.silo_business_today()` would make it
+  exact and is **deliberately not used**, because it would change which channels
+  are offered at the edge and the one claim this change rests on is that it
+  changes none. Worth doing on its own, with its own before/after.
+- The live tail's bound inside `silo_orders_day_v` must stay a **scalar subquery**
+  over the reader's own company: joined in per company instead, the planner cannot
+  make it an index condition, and that mistake measured **2,135 ms against 89 ms**
+  while scanning 825,704 rows it had no need to see.
+- **Fail-soft:** a company with no rollup rows reads its orders directly through
+  the tail. Still right, just at the old cost — a missing rollup must not empty a
+  dropdown.
+
+**Where the tenant boundary actually is**, since the obvious reading is wrong and
+the first review found this stated wrongly here. `silo_orders_day_v` carries no
+`with (security_invoker = ...)`, so PostgreSQL's default of **false** applies: it
+runs as its owner, RLS on `silo_orders_day` and `shopify_channel_map` is bypassed
+through it, and the boundary is that view's own explicit
+`company_entity_id = active_company_id()` filter. (Checked on production —
+`reloptions` is null. `20261204214500`'s comment claims the default is true; it is
+not.) So the drift check reports **CRITICAL** if that filter ever goes missing —
+the change that would really leak — and a test proves the leak does happen when it
+is removed. `silo_report_channels_v` keeps `security_invoker = true` because the
+frozen verify base asserts it and because it is what would carry RLS if the rollup
+view were ever made invoker, not because it isolates tenants today.
+
+One consequence of that filter: a session with no active company — the service
+role, a platform job — now reads nothing here instead of every company's channels.
+The only caller is the filter bar in a browser; the grant is left as it was so that
+the day something else reads it, it fails visibly rather than crossing a tenant
+line.

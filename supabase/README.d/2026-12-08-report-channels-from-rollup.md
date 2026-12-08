@@ -11,14 +11,24 @@ to be reached for one column. An index does not fix that: `shopify_orders`' page
 are almost never all-visible (the sync upserts constantly), so an index-only scan
 still fetched 119,046 of 121,324 rows from the heap. 89 ms first run, 4 ms warm.
 
-Two rules for anyone editing it:
+Three rules for anyone editing it:
 
-- The window is the company's own **calendar day**, the grain the rollup is kept
-  at, not an instant 90×24 h back. Sales by Channel is cut the same way.
+- The bound is `current_date - 90` against the rollup's `day_date`.
+  `current_date` is the **session's** date, not the company's, so this is a
+  90-day window to within a local day — the same imprecision the old `now()`
+  bound had. `public.silo_business_today()` would make it exact and is
+  deliberately not used here, because it would change which channels are offered
+  at the edge.
 - The live tail's bound inside `silo_orders_day_v` is a **scalar subquery** over
   the reader's own company. That is what lets the planner make it an index
   condition; a bound joined in per company measured 2,135 ms against 89 ms.
+- A company with no rollup rows reads its orders directly through the tail: still
+  right, just at the old cost. A missing rollup must not empty a dropdown.
 
-A session with no active company (service role, platform job) reads nothing here,
-because `silo_orders_day_v` filters to `active_company_id()`. The only caller is
-`v3/dashboard.html`'s filter bar, in a browser.
+**The tenant boundary is not this view's `security_invoker`.**
+`silo_orders_day_v` carries no `with (security_invoker = ...)`, so the PostgreSQL
+default of **false** applies — it runs as its owner, RLS is bypassed through it,
+and its own explicit `company_entity_id = active_company_id()` filter is the
+boundary. The drift check reports CRITICAL if that filter goes missing. One
+consequence: a session with no active company (service role, platform job) reads
+nothing here. The only caller is `v3/dashboard.html`'s filter bar, in a browser.

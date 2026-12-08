@@ -48,11 +48,20 @@
 -- in a real PostgreSQL, over a remap, a cancelled-only channel, the 90-day
 -- edge and the live tail.
 --
--- WHAT IT COSTS. The window is now the company's own calendar day rather than
--- an instant 90*24 h back, because that is the grain the rollup is kept at.
--- At the boundary that can differ by one local day -- for a channel whose only
--- order in three months is that old. The report behind the slicer is cut the
--- same way, so the two now agree where before they could disagree.
+-- WHAT IT COSTS, exactly. The bound was an INSTANT 90*24 h back; it is now a
+-- DATE, current_date - 90, compared against the rollup's day_date, which is the
+-- company's own calendar day. current_date is the SESSION's date -- UTC for a
+-- PostgREST `authenticated` session -- so this is not a company-day window and
+-- is not claimed to be one: at the edge it can include or exclude one local
+-- day, for a channel whose only order in three months is that old. The old
+-- definition was cut off UTC `now()` and had the same class of edge, which is
+-- why the two still return the same rows today.
+--
+-- public.silo_business_today() is the project's company-day function and would
+-- make the window exact. It is DELIBERATELY not used here: it would change
+-- which channels are offered at the edge, and the one claim this migration
+-- rests on is that it changes none. Worth doing on its own, with its own
+-- before/after.
 --
 -- The tail is what keeps a brand-new channel honest: silo_orders_day_v reads
 -- shopify_orders directly for any day after the rollup, so a channel's first
@@ -69,12 +78,24 @@
 -- just costs what it used to. That is the correct direction for a dropdown: a
 -- missing rollup must not empty it.
 --
--- One deliberate narrowing: silo_orders_day_v filters to active_company_id()
--- on both branches, so a session with no active company -- the service role,
--- a platform job -- now reads nothing here instead of every company's
--- channels. Nothing reads it that way (the only caller is v3/dashboard.html's
--- filter bar, in a browser), and the grant stays as it was so that the day
--- something does, it fails visibly rather than crossing a tenant line.
+-- WHERE THE TENANT BOUNDARY NOW IS, because the obvious reading is wrong.
+-- silo_orders_day_v carries no `with (security_invoker = ...)`, so PostgreSQL's
+-- default applies and it is FALSE -- it runs as its owner and RLS on
+-- silo_orders_day and shopify_channel_map is bypassed THROUGH it. Checked on
+-- production: its reloptions are null. (20261204214500's own comment says the
+-- default is true; it is not.) The boundary is therefore that view's explicit
+-- `company_entity_id = active_company_id()` filter, present on both of its
+-- branches, and the verify fragment reports CRITICAL if it ever goes missing.
+-- This view keeps security_invoker = true because the frozen verify base
+-- asserts it and because it is what would carry RLS if the rollup view were
+-- ever made invoker -- not because it is what isolates tenants today.
+--
+-- One deliberate narrowing out of the same fact: that filter means a session
+-- with NO active company -- the service role, a platform job -- now reads
+-- nothing here instead of every company's channels. Nothing reads it that way
+-- (the only caller is v3/dashboard.html's filter bar, in a browser), and the
+-- grant stays as it was so that the day something does, it fails visibly
+-- rather than crossing a tenant line.
 --
 -- Generic by construction: no company, entity_key or id appears anywhere here.
 
@@ -102,7 +123,8 @@ comment on view public.silo_report_channels_v is
   'Per-company channel choices for a report channel slicer. channel is the value a query filters on '
   '(it is matched against shopify_orders_v.resolved_channel_name) and label is for display; they are '
   'the same string, since a resolved channel name is already the display name. Served from '
-  'silo_orders_day_v -- the same rollup Sales by Channel reads -- bounded to the last 90 company '
-  'days, cancelled orders excluded, so the dropdown offers exactly what the report can slice. '
+  'silo_orders_day_v -- the same rollup Sales by Channel reads -- bounded to the last 90 days by '
+  'the session date, cancelled orders excluded, so the dropdown offers exactly what the report '
+  'can slice. '
   'Reading 90 days of shopify_orders for this cost 8.4s of an 8s budget (2026-12-08). '
   'security_invoker: RLS on the rollup and on shopify_channel_map is the tenant boundary.';
