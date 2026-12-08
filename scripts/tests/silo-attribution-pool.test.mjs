@@ -61,3 +61,24 @@ test('one failed request fails the read', async()=>{
   await assert.rejects(inFlight([1,2,3,4],2,async(n)=>{if(n===3)throw Error('canceling statement due to statement timeout');return n;}),
     /statement timeout/);
 });
+
+test('the first failure stops the window: no queued request is dispatched after it', async()=>{
+  const c=controlled(5);
+  const items=[0,1,2,3,4];
+  let reject;
+  const work=(item,i)=>i===0?new Promise((_,no)=>{reject=()=>no(Error('canceling statement due to statement timeout'));}):c.work(item,i);
+  const run=inFlight(items,2,work);
+  const settled=run.then(()=>'resolved',e=>e.message);
+  await settle();
+  assert.deepEqual(c.started,[1],'item 0 is the one that will fail; item 1 is the other worker');
+  reject();
+  await settle();await settle();
+  // Item 1 is still in flight. Nothing beyond it may be taken: the old wave loop stopped
+  // scheduling after a failed wave, and firing the rest of a 31-day report at a database that has
+  // just timed out only overlaps the person's retry with reads nobody is waiting for.
+  assert.deepEqual(c.started,[1],'no later item starts while the failure stands');
+  // And the request that WAS in flight settles before the error is raised.
+  c.release[1]();
+  assert.equal(await settled,'canceling statement due to statement timeout');
+  assert.deepEqual(c.started,[1],'and none start after it either');
+});

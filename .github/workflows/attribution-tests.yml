@@ -103,6 +103,13 @@ jobs:
           # Progress counted on STARTS tells the person 31 of 31 days are read while four are
           # still in flight.
           run startprogress v2/silo-attribution-pool.js 's@onDone?.(done,items.length);@onDone?.(next,items.length);@'
+          # A window that keeps dequeueing after one request has failed fires the rest of a 31-day
+          # report at a database that has just timed out, and overlaps the person's retry with
+          # reads nobody is waiting for. The wave loop this replaced stopped scheduling; so does
+          # this. (#1598 review cycle 1.)
+          run keepdispatching v2/silo-attribution-pool.js 's@      if(failure)return;@@'
+          # And the failure that stopped it must still be the report's failure.
+          run swallowfailure v2/silo-attribution-pool.js 's@  if(failure)throw failure;@@'
           exit $fail
 
   # The two browser suites over the page itself. They existed and NO workflow ran
