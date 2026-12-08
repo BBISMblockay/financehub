@@ -3142,6 +3142,21 @@ jobs:
       - name: Execute SEO recommendations view regressions
         run: node scripts/tests/seo-recommendations-database.test.mjs
 
+      # The Search Console top-N cache (20261208080000). The two top-N RPCs
+      # read 125k-230k daily rows to return 25, and the 90-day pick measured
+      # 9.4s cold against the 8s authenticated limit, so the page failed. The
+      # cache is keyed on (kind, days, end_day) because the page offers four
+      # windows and a custom range. What the suite holds to: the cached list is
+      # the live list row for row, a hit does not run the live aggregate at
+      # all, a window is invalidated by a new day, by a backfill that only
+      # moves synced_at and by a change of property, an empty window is cached
+      # rather than rebuilt every load, one company never reads or deletes
+      # another's, and the readers stay STABLE and invoker so Ask SILO's
+      # SELECT-only engine can still call them.
+      # Mutations: SC_TOP_MUTATION=refresh-unscoped | reader-ignores-fingerprint | fingerprint-ignores-backfill | fingerprint-ignores-properties | empty-not-cached | reader-volatile | reader-definer | authenticated-writes | window-off-by-one | union-not-branch | no-stamp-trigger
+      - name: Execute Search Console top-N cache regressions
+        run: node scripts/tests/search-console-top-cache-database.test.mjs
+
       # Marketing tests (20261013120000): a test's design is frozen once it has
       # started (so a conclusion still describes what ran), a concluded test
       # carries both an outcome and what was learned, and the link to the
@@ -3626,6 +3641,17 @@ jobs:
           for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice cache-insert-unscoped cache-stamp-ignores-serp cache-authenticated-writes cache-never-rebuilds cache-no-stamp-trigger cache-fingerprint-ignores-domains cache-fingerprint-ignores-deletes cache-empty-not-cached cache-fallback-unscoped cache-fallback-always; do
             echo "--- $m ---"
             if RECS_DB_MUTATION="$m" node scripts/tests/seo-recommendations-database.test.mjs; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The Search Console top-N cache guards, removed, must break it
+        run: |
+          set -u
+          for m in refresh-unscoped reader-ignores-fingerprint fingerprint-ignores-backfill fingerprint-ignores-properties empty-not-cached reader-volatile reader-definer authenticated-writes window-off-by-one union-not-branch no-stamp-trigger; do
+            echo "--- $m ---"
+            if SC_TOP_MUTATION="$m" node scripts/tests/search-console-top-cache-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

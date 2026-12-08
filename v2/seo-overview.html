@@ -518,6 +518,19 @@
       // finalised window, which ends before today; the quick pick stays lit.
       const w = ov.data?.window || {};
       if (w.start && w.end) dateRange.apply({ start: w.start, end: w.end, preset: dateRange.get().preset });
+      // Warm the two top-N windows before reading them. Aggregated live they
+      // are 1.7-9.4s for the biggest tenant and the 90-day pick was cancelled
+      // by the 8s limit on a cold cache; warmed, the read is the cache. The
+      // refresh is fail-soft on purpose: if it errors or is cancelled, the
+      // read below falls back to the live aggregate, which is what it did
+      // before, so a slow load never becomes a failed one.
+      if (end && Number(ov.data?.freshness?.property_count || 1) === 1) {
+        await Promise.allSettled([
+          sb.rpc('search_console_top_refresh', { p_kind: 'page', p_days: days, p_end: end }),
+          sb.rpc('search_console_top_refresh', { p_kind: 'query', p_days: days, p_end: end }),
+        ]);
+        if (id !== loadId) return;
+      }
       const [pages, queries] = end && Number(ov.data?.freshness?.property_count || 1) === 1
         ? await Promise.all([
           sb.rpc('search_console_top_pages', { p_days: days, p_end: end, p_limit: 25 }),

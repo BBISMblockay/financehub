@@ -95,6 +95,17 @@ await run('WINDOW_DAYS = 3; runLoad()');
 resolveOld({ data: { ...fixture, current: { clicks: 999999 } } });
 await oldLoad;
 assert.equal(element('kClicks').textContent, '100');
-assert.equal(calls.filter(x => x.name !== 'search_console_overview').length, 2);
-assert.ok(calls.filter(x => x.name !== 'search_console_overview').every(x => x.args.p_end === '2026-09-08' && x.args.p_days === 3));
+// Four calls, not two: each top-N list is WARMED and then read
+// (20261208080000). Aggregated live the 90-day pick measured 9.4s against the
+// 8s limit, so the page asks search_console_top_refresh first and the read is
+// the cache. Both pairs must carry the newer window, never the abandoned one.
+const others = calls.filter(x => x.name !== 'search_console_overview');
+assert.equal(others.length, 4);
+assert.ok(others.every(x => x.args.p_end === '2026-09-08' && x.args.p_days === 3));
+assert.deepEqual(others.map(x => x.name), [
+  'search_console_top_refresh', 'search_console_top_refresh',
+  'search_console_top_pages', 'search_console_top_queries',
+], 'both windows are warmed BEFORE either is read, or the read takes the slow path');
+assert.deepEqual(others.filter(x => x.name === 'search_console_top_refresh').map(x => x.args.p_kind),
+  ['page', 'query'], 'one refresh per kind');
 console.log('SEO overview rendering, missing data, ambiguity, errors and request ordering passed');
