@@ -51,7 +51,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse'];
+const MUTS = ['dialectundecided', 'dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -902,4 +902,15 @@ await test('R: the remembered MCP dialect belongs to the service role alone, and
   assert.equal(view.length, 1, 'the owner still sees their connection');
   assert.ok(!('protocol_dialect' in view[0]), 'and the view does not carry the note');
   await db.exec('reset role;');
+
+  // The drift check that runs on production after every merge: every column
+  // of a column-granted table is granted or deliberately withheld. 20261208090000
+  // shipped these two columns as neither, and nothing here ran that check, so it
+  // was first seen as CRITICAL on main. It is run here against this schema, so a
+  // column added to this table without a decision fails before the merge.
+  const gStart = verify.indexOf('with withheld(table_name, column_name) as (');
+  assert.ok(gStart > 0, 'the column-grant check must be in the verify file');
+  let grants = verify.slice(gStart, verify.indexOf('end as status;', gStart) + 'end as status'.length);
+  if (MUT === 'dialectundecided') grants = grants.replace("('silo_mcp_connections','protocol_dialect'),", '');
+  assert.equal((await one(grants)).status, 'ok', 'no column of the connections table is left undecided');
 });

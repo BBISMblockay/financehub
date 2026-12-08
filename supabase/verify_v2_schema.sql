@@ -12065,7 +12065,14 @@ with withheld(table_name, column_name) as (
     -- row, so granting these would widen the table for nothing.
     ('silo_mcp_connections','oauth_client_id'),
     ('silo_mcp_connections','oauth_redirect_uri'),
-    ('silo_mcp_connections','oauth_token_endpoint')
+    ('silo_mcp_connections','oauth_token_endpoint'),
+    -- Which MCP dialect the server speaks and when that was learned
+    -- (20261208090000). silo-action-run's own note, read and written with
+    -- the service role only; the page has no use for it and the view does
+    -- not carry it. scripts/tests/mcp-directory-database.test.mjs fails if
+    -- either is ever granted.
+    ('silo_mcp_connections','protocol_dialect'),
+    ('silo_mcp_connections','protocol_dialect_at')
 ), granted as (
   select p.table_name, p.column_name
     from information_schema.column_privileges p
