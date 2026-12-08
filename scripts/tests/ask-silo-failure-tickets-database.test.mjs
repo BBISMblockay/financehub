@@ -32,6 +32,8 @@
 //   FAILURE_TICKETS_MUTATION=anyanswer     the answer no longer has to be the caller's own
 //   FAILURE_TICKETS_MUTATION=saidso        a dead end is taken on the caller's word, not the log's
 //   FAILURE_TICKETS_MUTATION=doublecount   the same record reported twice counts twice
+//   FAILURE_TICKETS_MUTATION=samplesdecide "already counted" is read off the ten samples on show
+//   FAILURE_TICKETS_MUTATION=sourcesreadable a member can read what was counted
 //   FAILURE_TICKETS_MUTATION=memberreads   the read policy stops asking for a platform admin
 //   FAILURE_TICKETS_MUTATION=browserwrites authenticated is granted insert
 //   FAILURE_TICKETS_MUTATION=editfacts     a platform admin may rewrite a ticket's facts
@@ -46,7 +48,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { readSharedText } from '../lib/shared-file-fragments.mjs';
 
 const MUT = process.env.FAILURE_TICKETS_MUTATION || '';
-const MUTS = ['anycard', 'anystatus', 'anyanswer', 'saidso', 'doublecount', 'memberreads',
+const MUTS = ['anycard', 'anystatus', 'anyanswer', 'saidso', 'doublecount', 'samplesdecide', 'sourcesreadable', 'memberreads',
   'browserwrites', 'editfacts', 'invoker', 'anonfiles'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
@@ -162,8 +164,13 @@ if (MUT === 'anycard') mutate('and (a.requested_by = v_user or a.approved_by = v
 if (MUT === 'anystatus') mutate("and a.status in ('failed', 'unknown');", ';');
 if (MUT === 'anyanswer') mutate('and l.created_by = v_user', '');
 if (MUT === 'saidso') mutate("if coalesce(v_outcome->>'state', '') <> 'dead_end' then", 'if false then');
-if (MUT === 'doublecount') mutate("where (v_sample ? 'action_id' and s->>'action_id' = v_sample->>'action_id')", 'where false and (true');
-if (MUT === 'doublecount') mutate("or (v_sample ? 'request_id' and s->>'request_id' = v_sample->>'request_id')", ')');
+// The key is what refuses a second count; without it every report is a new row.
+if (MUT === 'doublecount') mutate('  if v_new = 0 then\n    return true;\n  end if;', '');
+// The old shape: "already counted" read off the ten samples on show.
+if (MUT === 'samplesdecide') mutate("  values (v_ticket.id, v_source)\n  on conflict (ticket_id, source_id) do nothing;\n  get diagnostics v_new = row_count;",
+  "  values (v_ticket.id, gen_random_uuid());\n  v_new := case when exists (select 1 from jsonb_array_elements(v_ticket.samples) s where s->>'action_id' = v_source::text or s->>'request_id' = v_source::text) then 0 else 1 end;");
+// A member can read which cards and answers were counted, across workspaces.
+if (MUT === 'sourcesreadable') mutate('revoke all on public.silo_chat_failure_ticket_sources from anon, authenticated;', 'grant select on public.silo_chat_failure_ticket_sources to authenticated;\nalter table public.silo_chat_failure_ticket_sources disable row level security;');
 if (MUT === 'memberreads') mutate('for select to authenticated\n  using (public.is_platform_admin());', 'for select to authenticated\n  using (true);');
 if (MUT === 'browserwrites') {
   sql += `
@@ -287,6 +294,52 @@ await test('H: a closed ticket reopens when the failure comes back', async () =>
   assert.equal(t.status, 'open');
   assert.equal(t.resolved_at, null);
   assert.equal(t.occurrences, 3);
+});
+
+await test('K: what was counted outlives the ten samples on show', async () => {
+  // Review of #1609, cycle 1. The ticket shows ten samples; it used to decide
+  // "already counted" from those same ten, so the eleventh report pushed the
+  // first out and reporting that first card again counted it twice.
+  await asSuper();
+  const more = Array.from({ length: 11 }, (_, i) => `cccccccc-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`);
+  for (const id of more) {
+    await db.query(`insert into public.silo_action_requests (id, company_entity_id, capability, title, detail, status, requested_by, approved_by)
+      values ($1, $2, 'call_connected_tool', 'Forward email', '{"kind":"tool_call","tool":"forward"}', 'failed', $3, $3)`, [id, A, UA]);
+    await db.query(`insert into public.silo_action_runs (action_request_id, outcome, error)
+      values ($1, 'refused', 'the server refused the call: Header mismatch for request 77')`, [id]);
+  }
+  await as(UA, A);
+  for (const id of more) assert.equal(await file('card_failed', { action: id }), true);
+  const before = (await tickets()).find((t) => t.kind === 'card_failed');
+  assert.equal(before.samples.length, 10, 'the samples on show are capped at ten');
+  assert.ok(!before.samples.some((s) => s.action_id === CARD_FAILED), 'the first card should have left the ten shown');
+  await asSuper();
+  const counted = (await one('select count(*)::int as n from public.silo_chat_failure_ticket_sources where ticket_id = $1', [before.id])).n;
+  assert.equal(before.occurrences, counted, 'occurrences is the number of distinct cards counted');
+
+  await as(UA, A);
+  assert.equal(await file('card_failed', { action: CARD_FAILED }), true, 'a repeat is still acknowledged');
+  assert.equal(await file('card_failed', { action: more[0] }), true);
+  const after = (await tickets()).find((t) => t.kind === 'card_failed');
+  assert.equal(after.occurrences, before.occurrences, 'a card whose sample was evicted was counted a second time');
+  assert.deepEqual(after.samples, before.samples, 'a repeat changed the samples');
+  assert.equal(after.last_seen_at.getTime(), before.last_seen_at.getTime(), 'a repeat is not a new sighting');
+
+  // Two reports of one card arriving together: whichever commits second finds
+  // the key already there. PGlite is one session, so the interleaving itself
+  // cannot be run here; what can be is the state the second one meets -- a
+  // counted source the samples do not show -- which is exactly the case above
+  // -- and that the key is the primary key, so the database enforces it.
+  await asSuper();
+  const pk = await one(`select pg_get_constraintdef(c.oid) as def from pg_constraint c
+                         where c.conrelid = 'public.silo_chat_failure_ticket_sources'::regclass and c.contype = 'p'`);
+  assert.equal(pk.def, 'PRIMARY KEY (ticket_id, source_id)');
+
+  // And nobody but the function reads it: it names cards and answers across workspaces.
+  await as(UA, A);
+  assert.ok(await fails('select 1 from public.silo_chat_failure_ticket_sources'), 'a member read what was counted');
+  await as(UP, A);
+  assert.ok(await fails('select 1 from public.silo_chat_failure_ticket_sources'), 'the sources are not a second queue');
 });
 
 await test('I: nobody, nowhere and nonsense file nothing; anon cannot call it', async () => {

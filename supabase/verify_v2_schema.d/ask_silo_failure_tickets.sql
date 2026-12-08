@@ -26,6 +26,13 @@ select
       then 'BROKEN: authenticated may insert into or delete from the ticket queue'
     when has_table_privilege('anon', to_regclass('public.silo_chat_failure_tickets'), 'select')
       then 'BROKEN: anon may read the ticket queue'
+    when to_regclass('public.silo_chat_failure_ticket_sources') is null
+      then 'MISSING: silo_chat_failure_ticket_sources (20261208070000 not applied whole)'
+    when not (select c.relrowsecurity from pg_class c
+               where c.oid = to_regclass('public.silo_chat_failure_ticket_sources'))
+      or has_table_privilege('authenticated', to_regclass('public.silo_chat_failure_ticket_sources'), 'select')
+      or has_table_privilege('anon', to_regclass('public.silo_chat_failure_ticket_sources'), 'select')
+      then 'BROKEN: silo_chat_failure_ticket_sources is readable by a client role'
     when to_regprocedure('public.silo_chat_file_failure(text, uuid, uuid, text)') is null
       then 'MISSING: silo_chat_file_failure'
     when not (select p.prosecdef from pg_proc p

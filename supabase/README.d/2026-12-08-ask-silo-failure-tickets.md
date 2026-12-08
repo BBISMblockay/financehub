@@ -30,6 +30,12 @@ can call it, it accepts POINTERS and reads the facts itself:
 It answers `false`, and writes nothing, when the pointer is not the caller's or does not show
 what the kind claims. The same record filed twice is one occurrence.
 
+**`silo_chat_failure_ticket_sources`** -- one row per card or answer a ticket has counted,
+primary key `(ticket_id, source_id)`. `samples` is ten rows for a person to look at;
+this is the record of what was counted, so a card reported again after its sample left the ten
+is still one occurrence, and so are two reports arriving together. `occurrences` is the row
+count. RLS on, no policy, no client grant: only the function touches it.
+
 **Replay.** `create table if not exists`, `create or replace function`, policies dropped and
 recreated. `supabase/post_merge.d/20261208070000_ask_silo_failure_tickets.sql` includes it.
 

@@ -297,7 +297,7 @@ jobs:
       - name: The ticket queue's guards, removed, must break it
         run: |
           set -u
-          for m in anycard anystatus anyanswer saidso doublecount memberreads browserwrites editfacts invoker anonfiles; do
+          for m in anycard anystatus anyanswer saidso doublecount samplesdecide sourcesreadable memberreads browserwrites editfacts invoker anonfiles; do
             if FAILURE_TICKETS_MUTATION="$m" node --test scripts/tests/ask-silo-failure-tickets-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

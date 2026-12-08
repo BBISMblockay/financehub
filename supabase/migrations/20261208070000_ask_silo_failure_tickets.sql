@@ -81,6 +81,24 @@ grant select on public.silo_chat_failure_tickets to authenticated;
 grant update (status, resolved_at, resolved_by, resolution_note)
   on public.silo_chat_failure_tickets to authenticated;
 
+-- WHAT HAS BEEN COUNTED, kept for good. `samples` above is ten rows for a
+-- person to look at; it cannot also be the record of what was counted, because
+-- the eleventh report pushes the first one out and reporting that first card
+-- again would then count it twice (review of #1609, cycle 1). One row here per
+-- card or answer a ticket has counted; `occurrences` is the number of rows.
+-- The primary key is what makes "already counted" true under two reports at
+-- once as well as under one after another.
+create table if not exists public.silo_chat_failure_ticket_sources (
+  ticket_id uuid not null references public.silo_chat_failure_tickets(id) on delete cascade,
+  source_id uuid not null,
+  counted_at timestamptz not null default now(),
+  primary key (ticket_id, source_id)
+);
+
+-- Written by the function below and read by nobody else: no policy, no grant.
+alter table public.silo_chat_failure_ticket_sources enable row level security;
+revoke all on public.silo_chat_failure_ticket_sources from anon, authenticated;
+
 -- The same error with a different id, count or timestamp in it is the same
 -- failure. Lower-cased, ids and numbers folded to '#', whitespace collapsed,
 -- and cut short so a long vendor message cannot make every ticket unique.
@@ -119,6 +137,8 @@ declare
   v_ticket public.silo_chat_failure_tickets%rowtype;
   v_outcome jsonb;
   v_action public.silo_action_requests%rowtype;
+  v_source uuid;
+  v_new integer;
 begin
   -- No session or no workspace is nobody to attribute a failure to.
   if v_user is null or v_company is null then
@@ -151,6 +171,7 @@ begin
     v_reason := coalesce(v_reason, v_action.status);
     v_fingerprint := 'card_failed:' || coalesce(v_tool, '') || ':' || public.silo_chat_failure_fingerprint_text(v_error);
     v_sample := jsonb_build_object('action_id', v_action.id);
+    v_source := v_action.id;
 
   elsif p_kind in ('dead_end', 'not_helpful') then
     if p_request_id is null then
@@ -183,6 +204,7 @@ begin
       v_fingerprint := 'not_helpful:' || p_request_id::text;
     end if;
     v_sample := jsonb_build_object('request_id', p_request_id);
+    v_source := p_request_id;
     if p_kind = 'not_helpful' and nullif(btrim(coalesce(p_note, '')), '') is not null then
       v_sample := v_sample || jsonb_build_object('note', left(btrim(p_note), 500));
     end if;
@@ -194,41 +216,34 @@ begin
   v_sample := v_sample || jsonb_build_object(
     'at', now(), 'company_entity_id', v_company, 'user_id', v_user);
 
+  -- The ticket exists before anything is counted, and its row is held for the
+  -- rest of this call: two reports of one failure arriving together queue here
+  -- rather than each believing it is first.
+  insert into public.silo_chat_failure_tickets
+    (fingerprint, kind, reason, tool_name, error_text, samples)
+  values
+    (v_fingerprint, p_kind, v_reason, v_tool, nullif(v_error, ''), '[]'::jsonb)
+  on conflict (fingerprint) do nothing;
+
   select * into v_ticket
     from public.silo_chat_failure_tickets t
    where t.fingerprint = v_fingerprint
      for update;
 
-  if not found then
-    insert into public.silo_chat_failure_tickets
-      (fingerprint, kind, reason, tool_name, error_text, samples)
-    values
-      (v_fingerprint, p_kind, v_reason, v_tool, nullif(v_error, ''), jsonb_build_array(v_sample))
-    on conflict (fingerprint) do update
-      set occurrences = public.silo_chat_failure_tickets.occurrences + 1,
-          last_seen_at = now(),
-          status = 'open', resolved_at = null, resolved_by = null,
-          samples = (
-            select coalesce(jsonb_agg(s.value order by s.ordinality), '[]'::jsonb)
-              from jsonb_array_elements(jsonb_build_array(v_sample) || public.silo_chat_failure_tickets.samples)
-                   with ordinality as s(value, ordinality)
-             where s.ordinality <= 10);
-    return true;
-  end if;
-
   -- THE SAME RECORD REPORTED TWICE IS ONE OCCURRENCE. A second press of "This
-  -- didn't help", or a retried request, must not make one failure look like
-  -- two.
-  if exists (
-    select 1 from jsonb_array_elements(v_ticket.samples) s
-     where (v_sample ? 'action_id' and s->>'action_id' = v_sample->>'action_id')
-        or (v_sample ? 'request_id' and s->>'request_id' = v_sample->>'request_id')
-  ) then
+  -- didn't help", a retried request, or a card reported again long after its
+  -- sample left the ten shown: the key refuses it and nothing changes.
+  insert into public.silo_chat_failure_ticket_sources (ticket_id, source_id)
+  values (v_ticket.id, v_source)
+  on conflict (ticket_id, source_id) do nothing;
+  get diagnostics v_new = row_count;
+  if v_new = 0 then
     return true;
   end if;
 
   update public.silo_chat_failure_tickets t
-     set occurrences = t.occurrences + 1,
+     set occurrences = (select count(*) from public.silo_chat_failure_ticket_sources c
+                         where c.ticket_id = t.id),
          last_seen_at = now(),
          -- A failure that comes back after it was closed is open again.
          status = 'open', resolved_at = null, resolved_by = null,
