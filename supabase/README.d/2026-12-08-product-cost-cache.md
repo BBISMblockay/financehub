@@ -1,4 +1,4 @@
-## `product_cost_cache` / `product_cost_cache_state` (20261208090000)
+## `product_cost_cache` / `product_cost_cache_state` (20261208100000)
 
 The resolved cost of record per (company, sku), stored instead of derived on
 every read. `v_product_cost` is unchanged in name, columns and order; it serves

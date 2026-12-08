@@ -111,7 +111,7 @@ const r = createReporter('product-margin');
     .map((q) => ({ name: String(q.table).slice(4), args: q.args })));
 
   // ── warm. the page asks for the cost-cache rebuild, first ──────────────
-  // 20261208090000 stores the resolved cost of record; both reads below fall
+  // 20261208100000 stores the resolved cost of record; both reads below fall
   // back to the live resolution when it is stale, so the page is correct
   // either way -- which is exactly why nothing but this assertion would notice
   // the call going missing and every load paying the ~980ms resolution twice.
