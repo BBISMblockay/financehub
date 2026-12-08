@@ -29,6 +29,8 @@
 //      person and the workspace named, and no browser role may ask it
 //
 // Mutations (CI runs each and requires the suite to FAIL):
+//   MCP_DIRECTORY_MUTATION=dialectpeek the remembered MCP dialect joins the browser's column grant
+//   MCP_DIRECTORY_MUTATION=dialectany  the remembered MCP dialect may hold any text
 //   MCP_DIRECTORY_MUTATION=nativetile   the view stops withholding a natively covered vendor
 //   MCP_DIRECTORY_MUTATION=secretgrant  the refresh token joins the browser's column grant
 //   MCP_DIRECTORY_MUTATION=statepeek    the sign-in-in-flight table is granted to the browser
@@ -49,7 +51,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse'];
+const MUTS = ['dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -858,4 +860,46 @@ await test('Q: monday is handed the MCP server, not its web login', async () => 
     `select verified_note, verified_at from public.silo_mcp_catalog where slug = 'monday'`);
   assert.match(row.verified_note, /\/sse/, 'the note says what it used to point at');
   assert.equal(new Date(row.verified_at).toISOString().slice(0, 10), '2026-12-07');
+});
+
+await test('R: the remembered MCP dialect belongs to the service role alone, and is one of two words', async () => {
+  // 20261208090000. The note silo-action-run keeps about which dialect a
+  // server speaks lives on the table that holds credentials, so the one thing
+  // that must not happen is a browser role reading or setting it.
+  const { readSharedText } = await import('../lib/shared-file-fragments.mjs');
+  const verify = readSharedText('verify');
+  const start = verify.indexOf('-- ── MCP dialect remembered per connection (20261208090000) ──');
+  assert.ok(start > 0, 'the dialect check must be in the verify fragments');
+  const check = verify.slice(start, verify.indexOf(';', start) + 1);
+  const said = async () => Object.values(await one(check))[0];
+
+  await db.exec('reset role;');
+  assert.match(await said(), /^MISSING: .*20261208090000 not applied/, 'before the migration the check says so, and does not abort');
+
+  let dialect = await readFile(new URL('../../supabase/migrations/20261208090000_silo_mcp_connection_protocol_dialect.sql', import.meta.url), 'utf8');
+  if (MUT === 'dialectpeek') dialect += '\ngrant select (protocol_dialect) on public.silo_mcp_connections to authenticated;\n';
+  if (MUT === 'dialectany') {
+    const from = "check (protocol_dialect is null or protocol_dialect in ('modern', 'legacy'))";
+    assert.ok(dialect.includes(from), 'mutation dialectany: pattern not found');
+    dialect = dialect.replace(from, 'check (true)');
+  }
+  await db.exec(dialect);
+  await db.exec(dialect);
+  assert.match(await said(), /^ok: /);
+
+  await asService();
+  const id = (await one(
+    `insert into public.silo_mcp_connections (company_entity_id, label, server_url, auth_token, owner_user_id)
+     values ($1, 'Dialect probe', 'https://mcp.example/mcp', 't', $2) returning id`, [A, UA])).id;
+  await db.query(`update public.silo_mcp_connections set protocol_dialect = 'modern', protocol_dialect_at = now() where id = $1`, [id]);
+  assert.match(String(await fails(`update public.silo_mcp_connections set protocol_dialect = 'newest' where id = $1`, [id])),
+    /protocol_dialect_check/, 'only the two words the client knows');
+
+  await as(UA, A);
+  assert.match(String(await fails('select protocol_dialect from public.silo_mcp_connections')), /permission denied/);
+  assert.match(String(await fails(`update public.silo_mcp_connections set protocol_dialect = 'legacy'`)), /permission denied/);
+  const view = await rows('select * from public.silo_mcp_connections_v where id = $1', [id]);
+  assert.equal(view.length, 1, 'the owner still sees their connection');
+  assert.ok(!('protocol_dialect' in view[0]), 'and the view does not carry the note');
+  await db.exec('reset role;');
 });
