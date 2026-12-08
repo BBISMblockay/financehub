@@ -1,6 +1,6 @@
 // scripts/tests/product-cost-cache-database.test.mjs
 //
-// 20261208100000 on real PostgreSQL (PGlite), applied after 20261206050000 and
+// 20261208120000 on real PostgreSQL (PGlite), applied after 20261206050000 and
 // 20261207183000 -- the chain that defines the cost of record today -- and then
 // applied TWICE the way apply_all_post_merge.sql re-runs every file. All three
 // migration files run VERBATIM.
@@ -371,7 +371,7 @@ for (const file of chain) {
 }
 
 let sql = await readFile(
-  new URL('../../supabase/migrations/20261208100000_product_cost_cache.sql', import.meta.url), 'utf8');
+  new URL('../../supabase/migrations/20261208120000_product_cost_cache.sql', import.meta.url), 'utf8');
 const needle = (name) => {
   const [from] = MUTATIONS[name];
   if (!sql.includes(from)) {

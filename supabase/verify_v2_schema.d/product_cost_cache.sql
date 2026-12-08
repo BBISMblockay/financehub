@@ -1,4 +1,4 @@
--- ── The resolved product cost cache (20261208100000) ─────────────────────────
+-- ── The resolved product cost cache (20261208120000) ─────────────────────────
 -- Every object is reached through to_regclass()/to_regprocedure(), never a
 -- literal cast: a literal is resolved when the STATEMENT IS PARSED, so a branch
 -- written to say "this is missing" never runs and the whole fragment raises.
@@ -24,9 +24,9 @@
 select
   case
     when to_regclass('public.product_cost_cache') is null
-      then 'MISSING: product_cost_cache (20261208100000 not applied); the Margin page resolves every cost on every read, ~980ms twice a load'
+      then 'MISSING: product_cost_cache (20261208120000 not applied); the Margin page resolves every cost on every read, ~980ms twice a load'
     when to_regclass('public.product_cost_cache_state') is null
-      then 'MISSING: product_cost_cache_state (20261208100000 not applied); nothing can say whether the cache is current'
+      then 'MISSING: product_cost_cache_state (20261208120000 not applied); nothing can say whether the cache is current'
     when to_regclass('public.v_product_cost') is null
       then 'BROKEN: v_product_cost is gone. Every margin read and every Ask SILO question about cost reads that name'
     when to_regclass('public.v_product_cost_live') is null
@@ -60,7 +60,7 @@ select
                  where g.tgrelid = to_regclass('public.' || t.src)
                    and not g.tgisinternal
                    and g.tgfoid = to_regprocedure('public.product_cost_cache_mark_stale()'))
-           ) || ' has lost its product_cost_cache staleness trigger. The cache is rebuilt only because a write marks it stale, so a changed cost would be served as current until the nightly job. Re-apply 20261208100000'
+           ) || ' has lost its product_cost_cache staleness trigger. The cache is rebuilt only because a write marks it stale, so a changed cost would be served as current until the nightly job. Re-apply 20261208120000'
     when exists (
       select 1 from pg_trigger g
        where g.tgfoid = to_regprocedure('public.product_cost_cache_mark_stale()')
@@ -68,7 +68,7 @@ select
          and g.tgtype & 1 = 1)
       then 'BROKEN: a product_cost_cache staleness trigger is FOR EACH ROW. A catalog sync writes tens of thousands of rows in one statement; this must be statement level'
     when pg_get_viewdef(to_regclass('public.v_product_cost')) not ilike '%product_cost_cache%'
-      then 'BROKEN: v_product_cost is not reading product_cost_cache. That is the whole speed-up (~980ms per read, twice a page load). Run 20261208100000'
+      then 'BROKEN: v_product_cost is not reading product_cost_cache. That is the whole speed-up (~980ms per read, twice a page load). Run 20261208120000'
     when pg_get_viewdef(to_regclass('public.v_product_cost')) not ilike '%v_product_cost_live%'
       then 'CRITICAL — v_product_cost has lost its live arm. A company whose cache is stale or never built would see NO cost of record rather than a slow one, and the Margin page would read zero COGS as though nothing were costed'
     when not exists (select 1 from pg_class c where c.oid = to_regclass('public.product_cost_cache') and c.relrowsecurity)
@@ -95,5 +95,5 @@ select
       then 'BROKEN: authenticated cannot execute refresh_product_cost_cache; the Margin page would never warm its own cache'
     when not exists (select 1 from public.silo_cron_jobs j where j.job_key = 'product_cost_cache_refresh')
       then 'BROKEN: the nightly product_cost_cache_refresh job is not defined, so nothing rebuilds the cache for a workspace nobody opens'
-    else 'OK: resolved product cost cache (20261208100000)'
+    else 'OK: resolved product cost cache (20261208120000)'
   end as product_cost_cache_check;

@@ -13454,7 +13454,7 @@ select
       then 'CRITICAL: a signed-in caller can run the cross-tenant price refresh'
     -- The ceiling itself. Without this expression every candidate is accepted
     -- again, which is exactly the state that read COGS at 94% of revenue.
-    -- Read from v_product_cost_live: 20261208100000 renamed the derivation to
+    -- Read from v_product_cost_live: 20261208120000 renamed the derivation to
     -- that name and left v_product_cost as the cache-or-live union, whose own
     -- definition is a column list and therefore never contains this expression.
     when position('ticket_unit * c.max_ratio' in

@@ -7,7 +7,7 @@ slow reads was the same work: resolving the cost of record for every SKU
 load. The sales side was never the cost — the same 30-day aggregate over
 `sales_by_day` is 53 ms.
 
-Migration `20261208100000_product_cost_cache.sql`:
+Migration `20261208120000_product_cost_cache.sql`:
 
 - `product_cost_cache` holds the resolved row per (company, sku) — the same 28
   columns `v_product_cost` returns, in the same order — and
@@ -57,5 +57,5 @@ one is fast.
 
 Tests: `scripts/tests/product-cost-cache-database.test.mjs` — 51 checks on real
 PostgreSQL, 27 mutations, applying `20261206050000` → `20261207183000` →
-`20261208100000` verbatim and then the new file twice; plus `nowarm` on
+`20261208120000` verbatim and then the new file twice; plus `nowarm` on
 `v2/tests/browser/product-margin.test.js`.
