@@ -518,3 +518,185 @@
     min-height: 40px;
   }
 }
+
+/* ==========================================================================
+   PHONE LAYER (2026-12-08) — the shared behaviour Beacon never had.
+   Everything below is inside a phone media query, so nothing above 760px
+   changes. Three pieces:
+     1. .silo-tabbar          bottom tab bar, drawn by silo-chrome.js
+     2. [data-mobile="rows"]  a table reads as list rows, not a side-scroller
+     3. .silo-desktop-only    a page that cannot work on a phone says so
+   760px, not 900px: a tablet in portrait keeps the desktop table.
+   ========================================================================== */
+
+@media (max-width: 760px) {
+
+  /* ---- 1 · bottom tab bar --------------------------------------------- */
+
+  .silo-tabbar {
+    display: flex;
+    flex: 0 0 auto;
+    background: var(--bcn-surface);
+    border-top: 1px solid var(--bcn-border);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    z-index: 200;
+  }
+
+  .silo-tabbar a {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 2px 7px;
+    text-decoration: none;
+    color: var(--bcn-ink-3);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    background: none;
+    border: 0;
+    position: relative;
+  }
+
+  .silo-tabbar a svg { width: 18px; height: 18px; }
+
+  .silo-tabbar a span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .silo-tabbar a[aria-current="page"] {
+    color: var(--bcn-accent);
+    box-shadow: inset 0 2px 0 var(--bcn-accent);
+  }
+
+  /* The drawer sits above the bar, and the bar must not cover the page's own
+     bottom content: .silo-main is a flex sibling, so it shortens by itself. */
+  .silo-sidebar { z-index: 220; }
+
+  /* ---- 2 · a table as list rows --------------------------------------- */
+
+  table[data-mobile="rows"] {
+    width: 100%;
+    display: block;
+    border: 0;
+  }
+
+  table[data-mobile="rows"] thead { display: none; }
+  table[data-mobile="rows"] tbody,
+  table[data-mobile="rows"] tfoot { display: block; }
+
+  table[data-mobile="rows"] tr {
+    display: block;
+    border-top: 1px solid var(--bcn-border);
+    background: var(--bcn-surface);
+    padding: 9px 12px 10px;
+  }
+
+  table[data-mobile="rows"] tbody tr:last-child {
+    border-bottom: 1px solid var(--bcn-border);
+  }
+
+  table[data-mobile="rows"] td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    border: 0;
+    padding: 2px 0;
+    text-align: left;
+    min-height: 0;
+    white-space: normal;
+  }
+
+  /* The label comes from the table's own <thead>, written onto each cell by
+     silo-chrome.js. A cell with no label (an action cell, a spanning cell)
+     simply has no label line. */
+  table[data-mobile="rows"] td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--bcn-ink-3);
+    font-family: var(--bcn-font);
+  }
+
+  /* The row's identity line: the first cell the page actually shows, marked
+     by the labeller rather than by :first-child -- a table whose first column
+     is hidden (tasks.html hides "Order") would otherwise put the heading
+     treatment on an invisible cell and label the title. */
+  table[data-mobile="rows"] td[data-mobile-row-head] {
+    display: block;
+    font-weight: 600;
+    font-size: 13.5px;
+    color: var(--bcn-ink);
+    padding-bottom: 4px;
+  }
+
+  table[data-mobile="rows"] td[data-mobile-row-head]::before { content: none; }
+
+  /* A number cell keeps Beacon's mono column treatment. */
+  table[data-mobile="rows"] td.num,
+  table[data-mobile="rows"] td.bcn-num {
+    font-family: var(--bcn-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* An empty-state cell spans the row; keep it readable, not centred off
+     screen (see purchasing-suite-ui-fixes). */
+  table[data-mobile="rows"] td[colspan] {
+    display: block;
+    text-align: left;
+    color: var(--bcn-ink-3);
+  }
+
+  /* A row the page hid stays hidden: `display:block` above would beat the
+     hidden ATTRIBUTE otherwise. */
+  table[data-mobile="rows"] tr[hidden],
+  table[data-mobile="rows"] td[hidden] { display: none !important; }
+
+  /* ---- 3 · a page that needs a computer ------------------------------- */
+
+  .silo-desktop-only {
+    display: block;
+    margin: 14px 12px;
+    padding: 16px;
+    background: var(--bcn-surface);
+    border: 1px solid var(--bcn-border);
+    border-radius: var(--bcn-radius);
+  }
+
+  .silo-desktop-only h2 {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--bcn-ink);
+  }
+
+  .silo-desktop-only p {
+    margin: 0 0 12px;
+    font-size: 12.5px;
+    color: var(--bcn-ink-3);
+  }
+
+  .silo-desktop-only .bcn-btn { min-height: 44px; }
+
+  [data-silo-desktop-hidden] { display: none !important; }
+}
+
+/* Above the phone layer there is no tab bar and no gate, whatever a page
+   has added to the DOM. */
+@media (min-width: 761px) {
+  .silo-tabbar,
+  .silo-desktop-only { display: none !important; }
+}
