@@ -24,7 +24,7 @@
 --
 -- WHY NOT A FINGERPRINT, which is what the two caches shipped earlier today use
 -- (20261208043000, 20261208080000). Measured: the cheapest honest fingerprint
--- over the six sources -- max(updated_at) and a row count for each -- is
+-- over the sources -- max(updated_at) and a row count for each -- is
 -- **810 ms** for this tenant, because shopify_product_skus alone is 64,926 rows
 -- and products_master 21,585. A currency check that costs as much as the thing
 -- it guards is not a cache. So currency is a FLAG, and the writes that can move
@@ -155,9 +155,20 @@ security definer
 set search_path = public
 as $$
 begin
+  -- EVERY state row, EVERY time -- not only the rows that say they are current.
+  -- The write is the point: product_cost_cache_write() takes the same row FOR
+  -- UPDATE before it reads a single source, so one of the two always waits for
+  -- the other. A trigger that skipped an already-stale row would take no lock,
+  -- and a rebuild could then read a snapshot from before an uncommitted sync,
+  -- commit stale = false, and serve pre-sync costs as current until the next
+  -- unrelated write. The cost of always writing is contention: a transaction
+  -- that writes a source holds these rows (one per company) until it commits,
+  -- so another source write waits for it. The one window where that is long is
+  -- refresh_product_price_ref() at 09:40 UTC, which recomputes a trailing year
+  -- in one call (~11 s on the biggest tenant, 1:40 am Pacific).
   update public.product_cost_cache_state
-     set stale = true, stale_since = now()
-   where stale = false;
+     set stale       = true,
+         stale_since = coalesce(stale_since, now());
   return null;
 end;
 $$;
@@ -168,7 +179,9 @@ comment on function public.product_cost_cache_mark_stale() is
   'Marks every company''s product_cost_cache stale. A statement trigger on each '
   'table the cost of record is a function of; it cannot see which rows changed '
   'and does not try, because a row-level trigger would make a 65,000-row '
-  'catalog sync pay for this cache.';
+  'catalog sync pay for this cache. It writes every state row unconditionally, '
+  'which is what makes a concurrent rebuild wait rather than clear the flag '
+  'over data it could not see.';
 
 -- The sources, named once. Anything that resolves into the cost of record has
 -- to be here, or a change to it would be served stale: the PO lines and their
@@ -176,20 +189,20 @@ comment on function public.product_cost_cache_mark_stale() is
 -- ticket-price table the above-price guard reads (20261207183000), and the
 -- workspace's own precedence and tolerance settings.
 --
--- product_cost_decisions -- a person's pick -- is deliberately NOT in this
--- list. It gets a ROW trigger below that rebuilds straight away instead, which
--- a pick can afford (it is one row, and the person is waiting). It cannot have
--- both: PostgreSQL fires row triggers before statement-level AFTER triggers,
--- so a statement trigger here would mark the cache stale again immediately
--- after that rebuild cleared the flag, and the next read would go live for
--- nothing.
+-- A person's pick (product_cost_decisions) is one of them, and is marked the
+-- same way as the rest rather than rebuilding in the picker's own transaction.
+-- That is deliberate: a stale cache is served from v_product_cost_live, which
+-- resolves the pick, so the person sees the cost they just chose on their very
+-- next read -- without paying a full forced rebuild inside the click, and
+-- without a row trigger that would rebuild once per row when a company is
+-- deleted (product_cost_decisions cascades) or a backfill writes in bulk.
 do $$
 declare
   v_table text;
 begin
   foreach v_table in array array[
     'po_lines', 'po_costing_lines', 'shopify_product_skus', 'products_master',
-    'product_price_ref', 'company_settings'
+    'product_price_ref', 'company_settings', 'product_cost_decisions'
   ] loop
     if to_regclass('public.' || v_table) is null then
       raise exception 'product_cost_cache: source table public.% is missing', v_table;
@@ -249,9 +262,17 @@ begin
   -- runs the same resolution.
   perform pg_advisory_xact_lock(hashtextextended('product_cost_cache:' || p_company::text, 0));
 
+  -- FOR UPDATE, and before the sources are read: this is the other half of the
+  -- staleness trigger's unconditional write. Either this gets the row first --
+  -- and a source write in flight then waits, and marks the cache stale again
+  -- after this commits -- or the source write got there first, and this waits
+  -- for it to commit and so reads a snapshot that contains it. Reading the
+  -- sources before taking the row is what would let a rebuild clear the flag
+  -- over data it never saw.
   select s.stale into v_stale
     from public.product_cost_cache_state s
-   where s.company_entity_id = p_company;
+   where s.company_entity_id = p_company
+     for update;
 
   if not p_force and v_stale is not null and v_stale = false then
     return -1;
@@ -331,6 +352,11 @@ begin
      where exists (select 1 from public.product_price_ref r where r.company_entity_id = e.id)
         or exists (select 1 from public.po_lines pl where pl.company_entity_id = e.id)
         or exists (select 1 from public.shopify_product_skus s where s.company_entity_id = e.id)
+        -- A workspace costed only in the SILO catalogue, or only by a person's
+        -- pick, has a cost of record too, and would otherwise never be warmed.
+        or exists (select 1 from public.products_master pm
+                    where pm.company_entity_id = e.id and pm.unit_cost is not null and pm.unit_cost > 0)
+        or exists (select 1 from public.product_cost_decisions d where d.company_entity_id = e.id)
      order by 1
   loop
     begin
@@ -347,9 +373,14 @@ begin
         raise warning 'product_cost_cache_warm_all: % failed: %', v_company, sqlerrm;
     end;
   end loop;
+  -- A warning, never an exception. This whole sweep is ONE transaction: raising
+  -- here would roll back every company it had just built, and the migration
+  -- below calls it, so one failing workspace would roll the migration back too.
+  -- The count is the signal a caller can act on; the per-company reason is in
+  -- the server log.
   if v_failed > 0 then
-    raise exception 'product_cost_cache_warm_all: % companies built, % failed (see the server log for each)',
-      v_built, v_failed using errcode = 'data_exception';
+    raise warning 'product_cost_cache_warm_all: % companies built, % failed (see the server log for each)',
+      v_built, v_failed;
   end if;
   return v_built;
 end;
@@ -394,9 +425,25 @@ union all
 select v.* from public.v_product_cost_live v
  where not exists (select 1 from public.product_cost_cache_state s
                     where s.company_entity_id = (select public.active_company_id())
-                      and s.stale = false);
+                      and s.stale = false)
+   -- The arms have to agree about WHOSE rows they are, or a reader's row set
+   -- would change with cache freshness. The live derivation is scoped by the
+   -- policies under it, and po_lines' select policy is `using (true)`
+   -- (20260521110000), so a SKU costed only from a PO line is visible across
+   -- tenants through that path. Naming the company here closes it for this view
+   -- whichever arm answers, and still lets a connection with no active company
+   -- (the service role, the SILO MCP) read every company as it did before.
+   and (v.company_entity_id = (select public.active_company_id())
+        or (select public.active_company_id()) is null);
 
 alter view public.v_product_cost set (security_invoker = true);
+
+-- `create or replace view` under a name whose ACL went with the rename makes a
+-- NEW relation: without this it would hold no grant of its own and fall back to
+-- Supabase's defaults, which hand anon select on the cost of record -- the grant
+-- 20261206050000 and 20261207183000 both revoked by hand.
+revoke all on public.v_product_cost from public, anon;
+grant select on public.v_product_cost to authenticated, service_role;
 
 comment on view public.v_product_cost is
   'The cost of record per (company, sku): a person''s pick, else the '
@@ -407,43 +454,7 @@ comment on view public.v_product_cost is
   'rejected_sources. Never imputed.';
 
 -- ---------------------------------------------------------------------------
--- 6. A pick shows at once.
--- ---------------------------------------------------------------------------
--- set_product_cost() writes product_cost_decisions, and this rebuilds that
--- company's cache in the same transaction, so the person who just picked a cost
--- sees it on the next read rather than paying the 980 ms rebuild at the moment
--- they act. ROW level, because a pick is one row; the bulk sources upstream are
--- the ones that cannot afford a row trigger.
-create or replace function public.product_cost_decision_rebuild()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_company uuid := coalesce(new.company_entity_id, old.company_entity_id);
-begin
-  if v_company is not null then
-    perform public.product_cost_cache_write(v_company, true);
-  end if;
-  return null;
-end;
-$$;
-
-revoke all on function public.product_cost_decision_rebuild() from public, anon, authenticated;
-
-drop trigger if exists trg_product_cost_decisions_rebuild on public.product_cost_decisions;
-create trigger trg_product_cost_decisions_rebuild
-  after insert or update or delete on public.product_cost_decisions
-  for each row execute function public.product_cost_decision_rebuild();
-
-comment on function public.product_cost_decision_rebuild() is
-  'Rebuilds one company''s product_cost_cache as soon as a pick is written, so '
-  'the cost of record a person just chose is served from the cache rather than '
-  'making them wait for the next read to notice.';
-
--- ---------------------------------------------------------------------------
--- 7. Nightly, and once now.
+-- 6. Nightly, and once now.
 -- ---------------------------------------------------------------------------
 -- Ten minutes after the ticket-price refresh (20261207183000, 09:40), because
 -- the ticket price is one of the inputs: rebuilding before it would cache a

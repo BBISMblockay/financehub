@@ -20,15 +20,22 @@ Migration `20261208100000_product_cost_cache.sql`:
   falling back to the live derivation while it is not.
 - **Currency is a flag, not a fingerprint.** The two caches shipped earlier the
   same day compare a fingerprint of their sources; measured here, the cheapest
-  honest fingerprint over the six sources costs **810 ms** — as much as the
-  thing it would guard. So a statement-level trigger on each source
-  (`po_lines`, `po_costing_lines`, `shopify_product_skus`, `products_master`,
-  `product_price_ref`, `company_settings`) marks the cache stale and does
-  nothing else. Statement level because a catalog sync writes 64,926 rows for
-  one tenant and must not pay per row; it marks every company, because a
-  statement trigger cannot see which rows changed.
-- A person's pick (`product_cost_decisions`) gets a row-level trigger that
-  rebuilds that company straight away, so the cost they chose is served at once.
+  honest fingerprint over the sources costs **810 ms** — as much as the thing it
+  would guard. So a statement-level trigger on each source (`po_lines`,
+  `po_costing_lines`, `shopify_product_skus`, `products_master`,
+  `product_price_ref`, `company_settings`, `product_cost_decisions`) marks the
+  cache stale and does nothing else. Statement level because a catalog sync
+  writes 64,926 rows for one tenant and must not pay per row; it marks every
+  company, because a statement trigger cannot see which rows changed.
+- **The flag is protected by a row lock, not by hope.** The trigger writes every
+  state row unconditionally, and the rebuild takes that row `for update` before
+  it reads a single source — so a rebuild that overlaps an uncommitted sync
+  either waits for it or is marked stale again after it commits, instead of
+  committing pre-sync costs as current. The cost is contention: a transaction
+  writing a source holds one row per company until it commits.
+- A person's pick is one of those sources, so a stale cache serves it through
+  the live arm on their very next read — no forced rebuild inside the click, and
+  no row trigger rebuilding once per row when a company is deleted.
 - `refresh_product_cost_cache()` is the browser's door and takes no company
   argument; `product_cost_cache_write(company, force)` and
   `product_cost_cache_warm_all()` are service-role only.

@@ -10,18 +10,38 @@ reads the live derivation for every company, as this name did before.
 
 What makes it stale is a **write**, not the clock: a statement-level trigger on
 `po_lines`, `po_costing_lines`, `shopify_product_skus`, `products_master`,
-`product_price_ref` and `company_settings` sets `stale`. Statement level is
+`product_price_ref`, `company_settings` and `product_cost_decisions` sets
+`stale`. Statement level is
 deliberate — a catalog sync writes tens of thousands of rows in one statement —
 and because a statement trigger cannot see which rows changed it marks every
 company, which costs one extra rebuild and can never serve a changed cost as
-current. A fingerprint was measured and rejected: over those six sources it
-costs 810 ms, as much as the resolution it would be guarding.
+current. A fingerprint was measured and rejected: over those sources it costs
+810 ms, as much as the resolution it would be guarding.
 
-`product_cost_decisions` is deliberately NOT in that list. It has a row-level
-trigger that rebuilds that company immediately, and it cannot have both:
-PostgreSQL fires row triggers before statement-level AFTER triggers, so a
-statement trigger there would mark the cache stale again right after the
-rebuild cleared it.
+The flag is protected by a row lock. The trigger writes every state row
+unconditionally and `product_cost_cache_write()` takes that row `for update`
+BEFORE it reads any source, so a rebuild overlapping an uncommitted sync either
+waits for it or is re-marked stale after it commits — never commits pre-sync
+costs as current. Either half alone is the bug, and both are shape-checked by
+the suite, because a single connection cannot reproduce the race. The cost is
+contention: a transaction writing a source holds one state row per company until
+it commits (the one long window is `refresh_product_price_ref()` at 09:40 UTC).
+
+A person's pick is a source like the rest: a stale cache resolves it through the
+live arm, so the person sees the cost they chose on their next read without a
+forced rebuild inside their click, and without a row trigger that would rebuild
+once per row when a company is deleted or a backfill writes in bulk.
+
+Both arms of `v_product_cost` name the reader's company, so a reader's row set
+does not change with cache freshness (`po_lines`' select policy is
+`using (true)`, so the live path alone is visible across tenants). The view is
+also granted explicitly: recreating it under a name whose ACL went with the
+rename makes a NEW relation, which would otherwise fall back to Supabase's
+defaults and hand `anon` the cost of record.
+
+`product_cost_cache_warm_all()` warns and returns a count rather than raising:
+the sweep is one transaction, and the migration calls it, so raising would roll
+back every company it had just built — and the migration with it.
 
 Writers: `refresh_product_cost_cache()` (authenticated; no company argument, so
 a reader can only ever rebuild its own company, and only when the flag says it

@@ -2460,7 +2460,7 @@ jobs:
       - name: Resolved product cost cache regressions
         run: |
           node scripts/tests/product-cost-cache-database.test.mjs
-          for mutation in nostaleflag fewersources rowlevelstale writeunscoped deleteunscoped forceignored stalenotcleared nodecisionrebuild cacheunscoped liveunguarded readerwrites cachewritable warmonecompany cronbeforeprice; do
+          for mutation in nostaleflag fewersources rowlevelstale writeunscoped deleteunscoped forceignored stalenotcleared decisionnotasource markonlywhenfresh noforupdate viewnogrants viewanonreads warmraises warmnarrow cacheunscoped liveunguarded livecrosstenant readerwrites cachewritable warmonecompany cronbeforeprice; do
             if PRODUCT_COST_CACHE_MUTATION="$mutation" node scripts/tests/product-cost-cache-database.test.mjs; then
               echo "::error::$mutation did not fail the product cost cache suite"
               exit 1

@@ -31,7 +31,8 @@ select
       then 'BROKEN: a product cost cache writer is gone; nothing rebuilds the cache and every margin read takes the live path'
     when exists (
       select 1 from (values ('po_lines'), ('po_costing_lines'), ('shopify_product_skus'),
-                           ('products_master'), ('product_price_ref'), ('company_settings')) as t(src)
+                           ('products_master'), ('product_price_ref'), ('company_settings'),
+                           ('product_cost_decisions')) as t(src)
        where not exists (
          select 1 from pg_trigger g
           where g.tgrelid = to_regclass('public.' || t.src)
@@ -40,19 +41,14 @@ select
       then 'CRITICAL — ' || (
              select string_agg(t.src, ', ' order by t.src)
                from (values ('po_lines'), ('po_costing_lines'), ('shopify_product_skus'),
-                            ('products_master'), ('product_price_ref'), ('company_settings')) as t(src)
+                            ('products_master'), ('product_price_ref'), ('company_settings'),
+                            ('product_cost_decisions')) as t(src)
               where not exists (
                 select 1 from pg_trigger g
                  where g.tgrelid = to_regclass('public.' || t.src)
                    and not g.tgisinternal
                    and g.tgfoid = to_regprocedure('public.product_cost_cache_mark_stale()'))
            ) || ' has lost its product_cost_cache staleness trigger. The cache is rebuilt only because a write marks it stale, so a changed cost would be served as current until the nightly job. Re-apply 20261208100000'
-    when not exists (
-      select 1 from pg_trigger g
-       where g.tgrelid = to_regclass('public.product_cost_decisions')
-         and not g.tgisinternal
-         and g.tgfoid = to_regprocedure('public.product_cost_decision_rebuild()'))
-      then 'CRITICAL — product_cost_decisions has lost its rebuild trigger; a cost a person picks would not reach the cache until the nightly job'
     when exists (
       select 1 from pg_trigger g
        where g.tgfoid = to_regprocedure('public.product_cost_cache_mark_stale()')
@@ -68,6 +64,11 @@ select
       then 'CRITICAL — row level security is off on a product cost cache table; one company would read another''s costs'
     when has_table_privilege('anon', 'public.product_cost_cache', 'select')
       then 'CRITICAL — anon can read product_cost_cache. Run: revoke all on public.product_cost_cache from anon;'
+    when has_table_privilege('anon', 'public.v_product_cost', 'select')
+       or has_table_privilege('anon', 'public.v_product_cost_live', 'select')
+      then 'CRITICAL — anon can read the cost of record. Recreating v_product_cost makes a new relation, so it holds no grant of its own and falls back to Supabase''s defaults. Run: revoke all on public.v_product_cost, public.v_product_cost_live from anon;'
+    when not has_table_privilege('authenticated', 'public.v_product_cost', 'select')
+      then 'BROKEN: authenticated cannot read v_product_cost; every margin read would fail with permission denied. Run: grant select on public.v_product_cost to authenticated;'
     when has_table_privilege('authenticated', 'public.product_cost_cache', 'insert')
        or has_table_privilege('authenticated', 'public.product_cost_cache', 'update')
        or has_table_privilege('authenticated', 'public.product_cost_cache', 'delete')

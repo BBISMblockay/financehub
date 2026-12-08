@@ -21,8 +21,8 @@
 //      derivation, so the new answer is served immediately
 //   C  the staleness triggers are FOR EACH STATEMENT, because a catalog sync
 //      writes tens of thousands of rows and must not pay per row
-//   D  a person's pick rebuilds that company's cache in the same transaction,
-//      so the cost they chose is served from the cache, not after a wait
+//   D  a person's pick marks the cache stale like any other source, and the
+//      live arm serves the cost they chose on their very next read
 //   E  one company's rebuild never reads, writes or deletes another's rows,
 //      and the reader's door takes no company argument
 //   F  authenticated cannot write either table and cannot call either
@@ -45,7 +45,14 @@
 //   PRODUCT_COST_CACHE_MUTATION=deleteunscoped  a rebuild deletes every company's rows
 //   PRODUCT_COST_CACHE_MUTATION=forceignored    a forced rebuild trusts the flag anyway
 //   PRODUCT_COST_CACHE_MUTATION=stalenotcleared a rebuild leaves the cache marked stale
-//   PRODUCT_COST_CACHE_MUTATION=nodecisionrebuild a pick does not rebuild
+//   PRODUCT_COST_CACHE_MUTATION=decisionnotasource a pick leaves the cache current
+//   PRODUCT_COST_CACHE_MUTATION=markonlywhenfresh  an already-stale cache takes no lock
+//   PRODUCT_COST_CACHE_MUTATION=noforupdate     a rebuild reads the sources before taking the row
+//   PRODUCT_COST_CACHE_MUTATION=viewnogrants    the recreated view is left with no grant of its own
+//   PRODUCT_COST_CACHE_MUTATION=viewanonreads   anon is granted the cost of record
+//   PRODUCT_COST_CACHE_MUTATION=warmraises      a failing company discards what the sweep built
+//   PRODUCT_COST_CACHE_MUTATION=warmnarrow      a workspace costed only in SILO is never warmed
+//   PRODUCT_COST_CACHE_MUTATION=livecrosstenant the live arm is not scoped to the reader's company
 //   PRODUCT_COST_CACHE_MUTATION=cacheunscoped   the cached arm is not scoped to the reader's company
 //   PRODUCT_COST_CACHE_MUTATION=liveunguarded   the live arm runs even when the cache is current
 //   PRODUCT_COST_CACHE_MUTATION=readerwrites    authenticated is granted the company-named writer
@@ -61,11 +68,10 @@ const MUT = process.env.PRODUCT_COST_CACHE_MUTATION || '';
 const MUTATIONS = {
   nostaleflag: [
     `  update public.product_cost_cache_state
-     set stale = true, stale_since = now()
-   where stale = false;`,
-    `  if false then
-    update public.product_cost_cache_state set stale = true where stale = false;
-  end if;`,
+     set stale       = true,
+         stale_since = coalesce(stale_since, now());
+  return null;`,
+    `  return null;`,
   ],
   fewersources: [
     `    'po_lines', 'po_costing_lines', 'shopify_product_skus', 'products_master',
@@ -97,13 +103,49 @@ const MUTATIONS = {
     `                  stale       = true,
                   stale_since = now();`,
   ],
-  nodecisionrebuild: [
-    `  if v_company is not null then
-    perform public.product_cost_cache_write(v_company, true);
-  end if;`,
-    `  if v_company is null then
-    perform public.product_cost_cache_write(v_company, true);
-  end if;`,
+  decisionnotasource: [
+    `'product_price_ref', 'company_settings', 'product_cost_decisions'`,
+    `'product_price_ref', 'company_settings'`,
+  ],
+  markonlywhenfresh: [
+    `  update public.product_cost_cache_state
+     set stale       = true,
+         stale_since = coalesce(stale_since, now());`,
+    `  update public.product_cost_cache_state
+     set stale       = true,
+         stale_since = coalesce(stale_since, now())
+   where stale = false;`,
+  ],
+  noforupdate: [
+    `   where s.company_entity_id = p_company
+     for update;`,
+    `   where s.company_entity_id = p_company;`,
+  ],
+  viewnogrants: [
+    `revoke all on public.v_product_cost from public, anon;
+grant select on public.v_product_cost to authenticated, service_role;`,
+    `-- no grants`,
+  ],
+  viewanonreads: [
+    `grant select on public.v_product_cost to authenticated, service_role;`,
+    `grant select on public.v_product_cost to authenticated, service_role, anon;`,
+  ],
+  warmraises: [
+    `    raise warning 'product_cost_cache_warm_all: % companies built, % failed (see the server log for each)',
+      v_built, v_failed;`,
+    `    raise exception 'product_cost_cache_warm_all: % companies built, % failed',
+      v_built, v_failed using errcode = 'data_exception';`,
+  ],
+  warmnarrow: [
+    `        or exists (select 1 from public.products_master pm
+                    where pm.company_entity_id = e.id and pm.unit_cost is not null and pm.unit_cost > 0)
+        or exists (select 1 from public.product_cost_decisions d where d.company_entity_id = e.id)`,
+    ``,
+  ],
+  livecrosstenant: [
+    `   and (v.company_entity_id = (select public.active_company_id())
+        or (select public.active_company_id()) is null);`,
+    `;`,
   ],
   cacheunscoped: [
     `select c.* from public.product_cost_cache c
@@ -113,11 +155,10 @@ const MUTATIONS = {
  where exists (select 1 from public.product_cost_cache_state s`,
   ],
   liveunguarded: [
-    `select v.* from public.v_product_cost_live v
- where not exists (select 1 from public.product_cost_cache_state s
+    ` where not exists (select 1 from public.product_cost_cache_state s
                     where s.company_entity_id = (select public.active_company_id())
-                      and s.stale = false);`,
-    `select v.* from public.v_product_cost_live v;`,
+                      and s.stale = false)`,
+    ` where true`,
   ],
   readerwrites: [
     `grant execute on function public.product_cost_cache_write(uuid, boolean) to service_role;`,
@@ -143,6 +184,9 @@ if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.
 const db = new PGlite();
 const CO = '11111111-1111-1111-1111-111111111111';
 const CO_B = '22222222-2222-2222-2222-222222222222';
+// Costed only in the SILO catalogue: no PO, no Shopify cost, no sale, so the
+// only thing that makes it a company with a cost of record is products_master.
+const CO_C = '33333333-3333-3333-3333-333333333333';
 const UID = '99999999-9999-4999-8999-999999999999';
 
 const fail = [];
@@ -290,6 +334,11 @@ if (MUT) {
 // is already there when the migration applies.
 // ---------------------------------------------------------------------------
 await db.exec(`
+insert into public.entities (id, title) values ('${CO_C}', 'Co C');
+insert into public.company_settings (company_entity_id) values ('${CO_C}');
+insert into public.products_master (company_entity_id, sku, product_title, unit_cost) values
+  ('${CO_C}', 'SILO-ONLY', 'Costed in SILO alone', 3.75);
+
 insert into public.po_headers (id, company_entity_id, po_name, order_date) values
   ('aaaaaaaa-0000-4000-8000-000000000001', '${CO}',   'PO-A', current_date - 20),
   ('aaaaaaaa-0000-4000-8000-000000000002', '${CO_B}', 'PO-B', current_date - 20);
@@ -390,6 +439,9 @@ const sourceWrites = {
   products_master: `update public.products_master set unit_cost = unit_cost where company_entity_id = '${CO}'`,
   product_price_ref: `update public.product_price_ref set ticket_unit = ticket_unit where company_entity_id = '${CO}'`,
   company_settings: `update public.company_settings set product_cost_max_price_ratio = product_cost_max_price_ratio where company_entity_id = '${CO}'`,
+  product_cost_decisions: `insert into public.product_cost_decisions
+      (company_entity_id, sku, cost_source, unit_cost, decided_at, decided_by)
+    values ('${CO}', 'LANDED', 'manual', 6.10, now(), '${UID}')`,
 };
 for (const [table, write] of Object.entries(sourceWrites)) {
   await t(`B1 a write to ${table} marks the cache stale`, async () => {
@@ -408,7 +460,10 @@ await t('B2 a stale cache is not served -- the view answers live', async () => {
   await db.exec(`update public.company_settings set product_cost_tolerance_pct = 3
                   where company_entity_id = '${CO}'`);
   const r = (await viewRows()).find((x) => x.sku === 'LANDED');
-  assert.equal(Number(r.cost_unit), 7, 'the live derivation answers, not the poisoned row');
+  const liveNow = (await liveRows(CO)).find((x) => x.sku === 'LANDED');
+  assert.equal(Number(r.cost_unit), Number(liveNow.cost_unit),
+    'the live derivation answers, not the poisoned row');
+  assert.notEqual(Number(r.cost_unit), 99.99);
 });
 await t('B3 the new answer is what the rebuild stores', async () => {
   await db.exec(`update public.shopify_product_skus set unit_cost = 2.50
@@ -434,7 +489,7 @@ await t('C1 every staleness trigger is FOR EACH STATEMENT', async () => {
      where g.tgfoid = to_regprocedure('public.product_cost_cache_mark_stale()')
        and not g.tgisinternal
      order by c.relname`);
-  assert.equal(rows.length, 6, 'one per source table');
+  assert.equal(rows.length, 7, 'one per source table');
   for (const r of rows) assert.equal(r.per_row, false, `${r.relname}'s trigger fires per row`);
 });
 await t('C2 a many-row write to a source costs one trigger call', async () => {
@@ -451,24 +506,31 @@ await t('C2 a many-row write to a source costs one trigger call', async () => {
 // ---------------------------------------------------------------------------
 // D. a pick shows at once
 // ---------------------------------------------------------------------------
-await t('D1 writing a pick rebuilds that company in the same transaction', async () => {
+await t('D1 a pick is served on the next read, through the live arm', async () => {
   await db.query(`select public.product_cost_cache_write($1, true)`, [CO]);
   await db.exec(`insert into public.product_cost_decisions
                    (company_entity_id, sku, cost_source, unit_cost, decided_at, decided_by)
                  values ('${CO}', 'PICKED', 'manual', 5.55, now(), '${UID}')`);
-  const s = await state(CO);
-  assert.equal(s.stale, false, 'the cache is current after the pick, not stale');
-  const r = (await cacheRows(CO)).find((x) => x.sku === 'PICKED');
-  assert.equal(Number(r.cost_unit), 5.55, 'the chosen cost is in the cache');
+  assert.equal((await state(CO)).stale, true, 'the pick marked the cache stale');
+  const r = (await viewRows()).find((x) => x.sku === 'PICKED');
+  assert.equal(Number(r.cost_unit), 5.55, 'the person sees the cost they just chose');
   assert.equal(r.cost_is_chosen, true);
 });
-await t('D2 the pick trigger is the only row-level one here', async () => {
-  const r = await one(`
-    select (g.tgtype & 1) = 1 as per_row
-      from pg_trigger g
-     where g.tgfoid = to_regprocedure('public.product_cost_decision_rebuild()')
-       and not g.tgisinternal`);
-  assert.equal(r.per_row, true);
+await t('D2 and the next rebuild stores it', async () => {
+  await db.query(`select public.refresh_product_cost_cache()`);
+  const r = (await cacheRows(CO)).find((x) => x.sku === 'PICKED');
+  assert.equal(Number(r.cost_unit), 5.55);
+  assert.equal((await state(CO)).stale, false);
+});
+await t('D3 nothing rebuilds per row any more', async () => {
+  // A row trigger here rebuilt the whole company once per row: a company
+  // delete cascades product_cost_decisions, and a backfill writes in bulk.
+  const n = await one(`
+    select count(*)::int as c from pg_trigger g join pg_class c on c.oid = g.tgrelid
+     where c.relname = 'product_cost_decisions' and not g.tgisinternal
+       and (g.tgtype & 1) = 1
+       and pg_get_triggerdef(g.oid) ilike '%product_cost%'`);
+  assert.equal(n.c, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -537,6 +599,18 @@ await t('F3 the reader door is the one thing authenticated may call', async () =
     `select has_function_privilege('anon', 'public.refresh_product_cost_cache()', 'execute') as ok`);
   assert.equal(an.ok, false);
 });
+await t('F3b the recreated view carries its own grants', async () => {
+  // The rename took the old view's ACL to v_product_cost_live, so the view
+  // created under the old name holds nothing unless this file grants it --
+  // and on Supabase "nothing" means the default, which includes anon.
+  const auth = await one(
+    `select has_table_privilege('authenticated', 'public.v_product_cost', 'select') as ok`);
+  assert.equal(auth.ok, true, 'authenticated cannot read the cost of record');
+  for (const rel of ['public.v_product_cost', 'public.v_product_cost_live']) {
+    const an = await one(`select has_table_privilege('anon', $1, 'select') as ok`, [rel]);
+    assert.equal(an.ok, false, `anon can read ${rel}`);
+  }
+});
 await t('F4 RLS is on, and the view is security_invoker', async () => {
   const rls = await all(`select relname, relrowsecurity from pg_class
                           where relname in ('product_cost_cache','product_cost_cache_state')`);
@@ -546,6 +620,33 @@ await t('F4 RLS is on, and the view is security_invoker', async () => {
   assert.ok(String(v.o).includes('security_invoker=true'), `v_product_cost: ${v.o}`);
   const l = await one(`select reloptions::text as o from pg_class where relname = 'v_product_cost_live'`);
   assert.ok(String(l.o).includes('security_invoker=true'), `v_product_cost_live: ${l.o}`);
+});
+
+// ---------------------------------------------------------------------------
+// F5/F6. the two halves of the staleness protocol
+// ---------------------------------------------------------------------------
+// These two are SHAPE checks, and say so: a single-connection harness cannot
+// run two transactions at once, so the race they guard -- a rebuild clearing
+// the flag over a sync it could not see -- is not reproducible here. What is
+// checkable is that both halves are present, because either one alone is the
+// bug: a trigger that skips an already-stale row takes no lock, and a rebuild
+// that reads the sources before taking the row has nothing to wait for.
+await t('F5 the staleness trigger writes every state row, unconditionally', async () => {
+  const def = await one(
+    `select pg_get_functiondef(to_regprocedure('public.product_cost_cache_mark_stale()')) as d`);
+  const body = String(def.d);
+  assert.match(body, /update public\.product_cost_cache_state/);
+  assert.ok(!/where\s+stale\s*=\s*false/i.test(body),
+    'the trigger skips rows that are already stale, so it takes no lock');
+});
+await t('F6 the rebuild takes the state row FOR UPDATE before it reads a source', async () => {
+  const def = await one(
+    `select pg_get_functiondef(to_regprocedure('public.product_cost_cache_write(uuid, boolean)')) as d`);
+  const body = String(def.d);
+  const lock = body.indexOf('for update');
+  const read = body.indexOf('v_product_cost_live');
+  assert.ok(lock > 0, 'the rebuild never locks the state row');
+  assert.ok(lock < read, 'the rebuild reads the sources before it takes the row');
 });
 
 // ---------------------------------------------------------------------------
@@ -577,6 +678,17 @@ await t('G4 a reader sees only its own company, whatever else is cached', async 
   assert.deepEqual([...seen], [CO], 'the view served another company\'s cached costs');
 });
 
+await t('G5 a stale cache serves only the reader\'s own company', async () => {
+  // The live arm inherits the policies under it, and po_lines' own select
+  // policy is `using (true)`: a SKU costed only from a PO line is visible
+  // across tenants that way. The arms have to agree about whose rows they are,
+  // or a reader's row set would change with cache freshness.
+  await db.exec(`update public.product_cost_cache_state set stale = true`);
+  const seen = new Set((await viewRows()).map((x) => x.company_entity_id));
+  assert.deepEqual([...seen], [CO], 'the live arm served another company\'s costs');
+  await db.query(`select public.product_cost_cache_write($1, true)`, [CO]);
+});
+
 await t('G3 with no active company the view is the live answer for every company', async () => {
   await db.query(`select public.product_cost_cache_write($1, true)`, [CO]);
   await db.query(`select public.product_cost_cache_write($1, true)`, [CO_B]);
@@ -584,7 +696,7 @@ await t('G3 with no active company the view is the live answer for every company
   const rows = await viewRows();
   const keys = rows.map((x) => `${x.company_entity_id}/${x.sku}`);
   assert.deepEqual(keys, [...new Set(keys)], 'a SKU is served twice with no active company');
-  const live = [...await liveRows(CO), ...await liveRows(CO_B)]
+  const live = [...await liveRows(CO), ...await liveRows(CO_B), ...await liveRows(CO_C)]
     .map((x) => `${x.company_entity_id}/${x.sku}`).sort();
   assert.deepEqual(keys.slice().sort(), live, 'the cross-company answer changed shape');
   await asCompany(CO);
@@ -597,9 +709,33 @@ await t('H1 warm_all rebuilds every company that has anything to cost', async ()
   await db.exec(`delete from public.product_cost_cache`);
   await db.exec(`update public.product_cost_cache_state set stale = true`);
   const n = await one(`select public.product_cost_cache_warm_all() as n`);
-  assert.equal(Number(n.n), 2, 'both companies');
+  assert.equal(Number(n.n), 3, 'all three companies');
   assert.ok((await cacheRows(CO)).length > 0);
   assert.ok((await cacheRows(CO_B)).length > 0);
+  assert.ok((await cacheRows(CO_C)).length > 0,
+    'a workspace costed only in the SILO catalogue was skipped');
+});
+await t('H3 one failing company does not discard what the sweep built', async () => {
+  // The sweep is one transaction, and the migration itself calls it: raising
+  // at the end would roll back every company it had just built, and roll the
+  // migration back with it. A company made to fail on purpose.
+  await db.exec(`create or replace function public.pcc_break() returns trigger
+                 language plpgsql as $fn$
+                 begin
+                   if new.company_entity_id = '${CO_B}' then
+                     raise exception 'broken on purpose';
+                   end if;
+                   return new;
+                 end; $fn$;`);
+  await db.exec(`create trigger pcc_break_t before insert on public.product_cost_cache
+                 for each row execute function public.pcc_break()`);
+  await db.exec(`delete from public.product_cost_cache`);
+  await db.exec(`update public.product_cost_cache_state set stale = true`);
+  const n = await one(`select public.product_cost_cache_warm_all() as n`);
+  assert.equal(Number(n.n), 2, 'the two healthy companies are reported as built');
+  assert.ok((await cacheRows(CO)).length > 0, 'and their rows survived the failure');
+  await db.exec(`drop trigger pcc_break_t on public.product_cost_cache`);
+  await db.query(`select public.product_cost_cache_warm_all()`);
 });
 await t('H2 warm_all forces the rebuild rather than trusting the flag', async () => {
   // Every company is current now. A sentinel the rebuild must overwrite.
@@ -642,11 +778,7 @@ await t('J2 the file applied twice left one of each object', async () => {
   const n = await one(`
     select count(*)::int as c from pg_trigger g
      where g.tgfoid = to_regprocedure('public.product_cost_cache_mark_stale()') and not g.tgisinternal`);
-  assert.equal(n.c, 6, 'a second apply doubled the triggers');
-  const d = await one(`
-    select count(*)::int as c from pg_trigger g
-     where g.tgfoid = to_regprocedure('public.product_cost_decision_rebuild()') and not g.tgisinternal`);
-  assert.equal(d.c, 1);
+  assert.equal(n.c, 7, 'a second apply doubled the triggers');
   const live = await one(`select to_regclass('public.v_product_cost_live') is not null as ok`);
   assert.equal(live.ok, true, 'the live view survived the second apply under its new name');
 });
