@@ -1,0 +1,68 @@
+/* /v2/seo-studio.html against a database that is having a bad moment.
+ *
+ * The recommendations query takes about 4.6 s of the 8 s a browser statement
+ * is allowed on production, so a slow moment pushes it over: the page showed
+ * nothing at all and a reader had to press Refresh themselves, sometimes more
+ * than once. One retry, and a queue that goes up before Shopify's names and
+ * photos are read, are what this suite pins. */
+'use strict';
+const { startSuite } = require('../lib/harness');
+const { createReporter } = require('../lib/assert');
+const R = createReporter('seo-studio-slow-load');
+
+const CO = 'test-company';
+const SITE = 'https://www.baseballism.com';
+const rec = (handle, i) => ({
+  company_entity_id: CO, opportunity_class: 'page_one_not_top3', class_label: 'Page one, not top 3',
+  keyword_id: null, keyword_cluster: null, provider: 'dataforseo', location_name: 'United States',
+  keyword: `baseball ${handle}`, device: 'desktop', our_position: 4, our_url: `${SITE}/collections/${handle}`,
+  our_page_type: 'collection', competitor_domain: 'bl101.com', competitor_url: 'https://www.bl101.com/x',
+  competitor_position: 1, competitor_page_type: 'collection', sc_clicks_28d: 10, sc_impressions_28d: 1000,
+  score: 1000 - i, evidence_strength: 'moderate', search_console_avg_position_28d: 6.7,
+  observation_runs: 1, movement: null, is_at_risk: false, observed_single_run: true,
+  suggested_action: 'Page one but not top 3 for this keyword.', paa_questions: null,
+});
+const HANDLES = ['backpacks', 'gloves', 'socks'];
+const tables = {
+  seo_recommendations_v: HANDLES.map(rec),
+  seo_keyword_landscape_v: [], search_console_site_daily: [], search_console_page_daily: [],
+  seo_tasks: [], seo_task_publications: [], page_inspections: [], seo_projects: [],
+  shopify_collections: HANDLES.map((h, i) => ({
+    company_entity_id: CO, shopify_collection_id: `gid://shopify/Collection/${i}`, handle: h,
+    title: h === 'backpacks' ? 'Ball Backpacks' : h, description: '', seo_title_override: null,
+    seo_description_override: null, products_count: 5, missing_since: null, updated_at: '2026-09-26',
+  })),
+  shopify_collection_products: [], products_master: [],
+};
+
+(async () => {
+  const suite = await startSuite();
+  try {
+    // ── 1. A timed-out recommendations read is tried once more ──────────
+    const ready = () => !!document.querySelector('#queue [data-key]');
+    const page = await suite.open('/v2/seo-studio.html', tables, {
+      ready, failOnce: { seo_recommendations_v: 'canceling statement due to statement timeout' },
+    });
+    R.eq(JSON.stringify(await page.evaluate(() => window.__TIMED_OUT__)), JSON.stringify(['seo_recommendations_v']),
+      'the first read really did time out');
+    R.eq(await page.locator('#queue [data-key]').count(), 3, 'and the page loaded anyway, without the reader pressing Refresh');
+    R.not(await page.locator('#status').innerText(), 'longer than the 8 s limit', 'a retry that worked is not reported as a failure');
+    R.eq(await page.evaluate(() => window.__QUERIES__.filter(q => q.table === 'seo_recommendations_v').length), 2,
+      'exactly one retry, not a loop');
+
+    // ── 2. The queue does not wait for Shopify's names and photos ───────
+    // The Shopify read is held open: with the queue on screen while it hangs,
+    // the page cannot have been waiting for it. Those are two more round
+    // trips on a page whose first read already takes seconds.
+    const held = await suite.open('/v2/seo-studio.html', tables, { ready, gateTables: ['shopify_collections'] });
+    R.eq(await held.locator('#queue [data-key]').count(), 3, 'the queue is drawn while Shopify is still being read');
+    R.eq(JSON.stringify(await held.locator('#queue .ss-card-title').allInnerTexts()), JSON.stringify(['Backpacks', 'Gloves', 'Socks']),
+      'with the name its path gives, until Shopify answers');
+    await held.evaluate(() => window.__RELEASE_TABLE__('shopify_collections'));
+    await held.waitForFunction(() => [...document.querySelectorAll('#queue .ss-card-title')].some(e => e.textContent.trim() === 'Ball Backpacks'), null, { timeout: 8000 });
+    R.has(await held.locator('#queue').innerText(), 'Ball Backpacks', 'Shopify\'s own title lands when its read returns');
+  } finally {
+    await suite.close();
+    if (R.summary().fail) process.exitCode = 1;
+  }
+})().catch(e => { console.error(e); process.exitCode = 1; });
