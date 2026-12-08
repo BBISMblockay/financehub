@@ -55,7 +55,7 @@ function applyForm() {
     <div class="ap-row">${f('handle', 'Handle', 'maxlength="80" placeholder="@yourname"')}${f('profile_url', 'Profile link', 'type="url" maxlength="500" placeholder="https://"')}</div>
     ${f('pitch', 'About your audience (optional)', 'rows="3" maxlength="2000"', 'textarea')}
     <div class="ap-hp" aria-hidden="true"><label for="website">Leave this empty</label><input id="website" tabindex="-1" autocomplete="off" /></div>
-    <button class="ap-go" type="submit" id="go">Send application</button>
+    <button class="ap-go" type="submit" id="go">Become an Affiliate</button>
   </form>`;
   $('plat').addEventListener('click', (ev) => {
     const b = ev.target.closest('button[data-v]'); if (!b) return;
