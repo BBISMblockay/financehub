@@ -35,13 +35,15 @@ create table if not exists public.silo_chat_found_items (
   tool text,
   label text not null,
   ids jsonb not null,
-  -- WHICH THING THIS IS: the app it came from, what it is called and the
-  -- app's own ids -- not the ids alone. Two apps, or two kinds of record in
-  -- one app, can each answer `{"id": "1"}`; keyed on the ids alone the second
-  -- was silently dropped and "that second item" had nothing behind it
-  -- (review, cycle 1).
+  -- WHICH THING THIS IS: the app it came from, the tool that returned it,
+  -- what it is called and the app's own ids -- not the ids alone. Two apps,
+  -- or two kinds of record in one app, can each answer `{"id": "1"}`; keyed
+  -- on the ids alone the second was silently dropped and "that second item"
+  -- had nothing behind it (review, cycle 1). The tool is in it because one
+  -- app's team and its board can share a name AND an id (review, cycle 2);
+  -- the cost is that one thing read by two tools is listed twice.
   ids_digest text generated always as (
-    md5(coalesce(connection_label, '') || chr(31) || label || chr(31) || ids::text)
+    md5(coalesce(connection_label, '') || chr(31) || coalesce(tool, '') || chr(31) || label || chr(31) || ids::text)
   ) stored,
   found_when text,
   position integer not null default 0,

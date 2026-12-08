@@ -301,7 +301,7 @@ jobs:
       - name: The found-items guards, removed, must break it
         run: |
           set -u
-          for m in workspacewide anyowner anycompany unbounded editable twice idsonly; do
+          for m in workspacewide anyowner anycompany unbounded editable twice idsonly anytool; do
             if FOUND_ITEMS_MUTATION="$m" node --test scripts/tests/ask-silo-found-items-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
