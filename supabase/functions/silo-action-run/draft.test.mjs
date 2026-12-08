@@ -110,7 +110,7 @@ function fakeDb({ tables = {}, rpc = {}, writes = [] } = {}) {
         update: (payload) => {
           state.op = 'update';
           state.payload = payload;
-          writes.push({ kind: 'update', table, payload });
+          writes.push({ kind: 'update', table, payload, filters: state.filters });
           return builder;
         },
         maybeSingle: async () => {
@@ -444,4 +444,130 @@ test('an unknown capability is refused rather than attempted', async () => {
   const { handle } = handlerFor({ tables: TABLES });
   const res = await handle(request({ mode: 'draft', capability: 'wire_the_money', target: PO }));
   assert.equal(res.status, 400);
+});
+
+
+// ---- adjusting the email from the chat (plan change Y) --------------------
+//
+// "ask silo should ... adjust draft as needed and send accordingly." A change
+// is saved to the queued email as the person, and the card is rebuilt from
+// what was saved, so what is pressed is what SILO holds.
+
+const saveOf = (writes) => writes.find(w => w.kind === 'update' && w.table === 'po_vendor_emails');
+const withdrawn = (writes) => writes.find(w => w.kind === 'update' && w.table === 'silo_action_requests');
+
+test('a change is saved to the queued email first, and the card carries the saved wording', async () => {
+  const { handle, writes } = handlerFor({
+    tables: {
+      ...TABLES,
+      po_vendor_emails: (state) => (state.op === 'update'
+        ? [{ ...QUEUED_EMAIL, ...state.payload }]
+        : [QUEUED_EMAIL]),
+    },
+  });
+  const out = await (await handle(request({
+    mode: 'draft', target: PO,
+    inputs: { changes: { subject: 'PO 341, revised dates', body: 'Please ship by the 20th.', cc: ['Ops@Buyer.example'] } },
+  }))).json();
+  assert.equal(out.ok, true);
+  const save = saveOf(writes);
+  assert.deepEqual(save.payload, { cc_emails: ['ops@buyer.example'], subject: 'PO 341, revised dates', body: 'Please ship by the 20th.' });
+  assert.deepEqual(save.filters, { id: EMAIL, status: 'queued' }, 'the edit must name the one queued row');
+  assert.equal(out.action.subject, 'PO 341, revised dates');
+  assert.equal(out.action.body, 'Please ship by the 20th.');
+  assert.deepEqual(out.action.cc, ['ops@buyer.example']);
+  assert.equal(out.action.to, 'orders@factory.example', 'an unchanged field is left alone');
+  assert.deepEqual(out.action.changed, ['cc', 'subject', 'body']);
+  // The arguments that will be sent are built from the saved row, not the old one.
+  const card = writes.find(w => w.kind === 'insert' && w.table === 'silo_action_requests');
+  assert.match(JSON.stringify(card.payload.detail.arguments), /Please ship by the 20th\./);
+  assert.doesNotMatch(JSON.stringify(card.payload.detail.arguments), /Please find attached purchase order/);
+});
+
+test('the person\'s own waiting card for that PO is withdrawn before the new one, and only theirs', async () => {
+  const { handle, writes } = handlerFor({
+    tables: {
+      ...TABLES,
+      po_vendor_emails: (state) => (state.op === 'update' ? [{ ...QUEUED_EMAIL, ...state.payload }] : [QUEUED_EMAIL]),
+    },
+  });
+  await handle(request({ mode: 'draft', target: PO, inputs: { changes: { subject: 'New subject' } } }));
+  const gone = withdrawn(writes);
+  assert.deepEqual(gone.payload, { status: 'cancelled' });
+  assert.deepEqual(gone.filters, { capability: 'send_po_email', target_id: PO, status: 'proposed', requested_by: USER },
+    'a coworker\'s card, another PO\'s card, or a card already approved must not be touched');
+  const order = writes.filter(w => w.table === 'silo_action_requests').map(w => w.kind);
+  assert.deepEqual(order, ['update', 'insert'], 'the old card goes before the new one is raised');
+});
+
+test('with no change asked for, nothing is saved and no card is withdrawn', async () => {
+  const { handle, writes } = handlerFor({ tables: TABLES });
+  const out = await (await handle(request({ mode: 'draft', target: PO }))).json();
+  assert.equal(out.ok, true);
+  assert.equal(saveOf(writes), undefined);
+  assert.equal(withdrawn(writes), undefined);
+  assert.equal(out.action.changed, undefined);
+});
+
+test('an edit the database refuses stops everything: no card for wording that was not saved', async () => {
+  const { handle, writes } = handlerFor({
+    tables: {
+      ...TABLES,
+      // RLS refusing an UPDATE returns zero rows and no error.
+      po_vendor_emails: (state) => (state.op === 'update' ? [] : [QUEUED_EMAIL]),
+    },
+  });
+  const res = await handle(request({ mode: 'draft', target: PO, inputs: { changes: { body: 'New wording.' } } }));
+  assert.equal(res.status, 403);
+  assert.match((await res.json()).error, /could not be changed/);
+  assert.equal(writes.some(w => w.kind === 'insert' && w.table === 'silo_action_requests'), false);
+  assert.equal(withdrawn(writes), undefined, 'the old card must survive an edit that did not happen');
+});
+
+test('a change that is not usable is refused before anything is written', async () => {
+  const { handle, writes } = handlerFor({ tables: TABLES });
+  const res = await handle(request({ mode: 'draft', target: PO, inputs: { changes: { to: 'not an address' } } }));
+  assert.equal(res.status, 422);
+  assert.match((await res.json()).error, /is not an email address/);
+  assert.equal(writes.some(w => w.kind === 'update' || w.kind === 'insert'), false);
+});
+
+test('with nothing queued, the changes shape the email that is queued', async () => {
+  const { handle, writes } = handlerFor({
+    tables: {
+      ...TABLES,
+      po_vendor_emails: (state) => (state.op === 'insert' ? [{ id: EMAIL, company_entity_id: COMPANY }] : []),
+    },
+    rpc: {
+      po_vendor_email_draft: {
+        data: {
+          po_header_id: PO, po_name: 'PO 341', factory_id: FACTORY, factory_name: 'Pilot Test Vendor',
+          to_email: 'orders@factory.example', subject: 'PO 341', body: 'Attached.', attachment_filename: 'PO-341.pdf',
+        },
+        error: null,
+      },
+    },
+  });
+  const out = await (await handle(request({
+    mode: 'draft', target: PO, inputs: { changes: { body: 'Attached. Please confirm the ship date.' } },
+  }))).json();
+  assert.equal(out.ok, true);
+  const queued = writes.find(w => w.kind === 'insert' && w.table === 'po_vendor_emails');
+  assert.equal(queued.payload.body, 'Attached. Please confirm the ship date.');
+  assert.equal(queued.payload.subject, 'PO 341');
+  assert.equal(saveOf(writes), undefined, 'there was no queued row to edit');
+});
+
+test('"the latest PO" is the newest one the person can see', async () => {
+  let asked = null;
+  const { handle } = handlerFor({
+    tables: {
+      ...TABLES,
+      po_headers: (state) => { asked = { ...state.filters }; return [PO_ROW]; },
+    },
+  });
+  const out = await (await handle(request({ mode: 'draft', target: 'the latest PO' }))).json();
+  assert.equal(out.ok, true);
+  assert.equal(out.action.po_name, 'PO 341');
+  assert.deepEqual(asked, {}, 'the words were searched for as a name');
 });

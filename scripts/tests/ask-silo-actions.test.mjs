@@ -50,9 +50,19 @@ await test('both halves actually read the shared rules, so the pin means somethi
   const runner = read('supabase/functions/silo-action-run/handler.mjs');
   for (const [name, source] of [['silo-chat', chat], ['silo-action-run', runner]]) {
     assert.match(source, new RegExp(`from '\\./${LIB}'`), `${name} no longer imports ${LIB}`);
-    assert.match(source, /checkRecipients/, `${name} no longer checks who the draft would reach`);
-    assert.match(source, /hasPlaceholder/, `${name} no longer requires the attachment placeholder`);
   }
+  // WHO THE DRAFT WOULD REACH is checked where the draft is BUILT and again
+  // where it is SENT. Both are the runner's since 2026-12-08: the chat used
+  // to build a purchase-order email from the model's own arguments and check
+  // it there, and now carries the ask to the runner's draft instead -- so the
+  // runner must hold the check twice, and the chat must build no card itself.
+  assert.ok((runner.match(/checkRecipients\(/g) || []).length >= 2,
+    'the runner must check who a draft would reach when it is built AND when it is sent');
+  assert.ok((runner.match(/hasPlaceholder\(/g) || []).length >= 2,
+    'the runner must require the attachment placeholder when a draft is built AND when it is sent');
+  const branch = chat.slice(chat.indexOf("use.name === 'propose_po_email_send'"), chat.indexOf("use.name === 'offer_choice'"));
+  assert.match(branch, /mode: 'draft',\s+capability: 'send_po_email'/, 'the chat no longer hands a PO email to the runner to draft');
+  assert.doesNotMatch(branch, /\.from\('silo_action_requests'\)/, 'the chat is writing a PO email card of its own again, beside the runner\'s checks');
 });
 
 await test('the migration is registered where a database is rebuilt from', () => {

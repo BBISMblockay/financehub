@@ -328,6 +328,7 @@
     .ac-args { list-style:none; margin:6px 0 0; padding:0; display:flex; flex-direction:column; gap:3px; }
     .ac-args li { font-size:12.5px; color:var(--bcn-ink-2); display:flex; gap:8px; align-items:baseline; }
     .ac-args li > span:first-child { color:var(--bcn-ink-3); min-width:92px; flex:0 0 auto; }
+    .ac-args-text { white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow:auto; }
     .ac-records li { font-family:var(--bcn-mono, monospace); font-size:12px; }
     .ac-action--partial { border-left-color:var(--bcn-warn); }
     .ac-action--done { border-left-color:var(--bcn-pos); }
@@ -1656,7 +1657,15 @@
     if (!action || !action.id) return '';
     const cc = Array.isArray(action.cc) ? action.cc.filter(Boolean) : [];
     const facts = action.capability === 'send_po_email'
-      ? `Sent through ${esc(action.via || 'the connected mailbox')}, the mailbox this workspace connected, to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO`
+      ? `Sent through ${esc(action.via || 'the connected mailbox')}, the mailbox this workspace connected, to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO${
+        // THE WORDING, where the card was built with it: what is pressed is
+        // what is read. Typing a change in the chat raises a fresh card.
+        // ALL of it: the send takes the whole saved message, so a card that
+        // showed only the start would have a person approve wording they
+        // never saw. The message scrolls instead of being cut.
+        action.subject || action.body ? `<ul class="ac-args" data-po-email-draft="1">${
+          action.subject ? `<li><span>Subject</span> ${esc(String(action.subject))}</li>` : ''}${
+          action.body ? `<li><span>Message</span> <span class="ac-args-text">${esc(String(action.body))}</span></li>` : ''}</ul>` : ''}`
       // A change to one of SILO's own records says what it is now and what it
       // becomes, because that is what tells a person the card is right.
       : action.kind === 'record_write'

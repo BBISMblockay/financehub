@@ -55,6 +55,11 @@ const MUTATIONS = {
   noconversation: ['/silo-chat.html', "conversation_id: currentConversationId(),", ''],
   // New chat keeps the old conversation, so its found things follow the person.
   sameconversation: ['/silo-chat.html', "\n    conversationId = null;", "\n    void 0;"],
+  // The email's wording is put on the card as markup.
+  draftmarkup: ['/silo-chat.html', "<span class=\"ac-args-text\">${esc(String(action.body))}</span>", "<span class=\"ac-args-text\">${String(action.body)}</span>"],
+  // Only the start of a long message is put on the card that approves all of it.
+  draftcut: ['/silo-chat.html', "${esc(String(action.body))}</span>", "${esc(String(action.body).slice(0, 4000))}</span>"],
+  subjectcut: ['/silo-chat.html', "${esc(String(action.subject))}</li>", "${esc(String(action.subject).slice(0, 200))}</li>"],
   // A choice is cut down to two, like a next step.
   choicecut: ['/silo-chat.html', ".slice(0, picking ? 6 : 2);", ".slice(0, 2);"],
   // Steps stay on screen, pressable, while the message they sent is running.
@@ -345,6 +350,39 @@ const r = createReporter('ask-silo-next-step');
     const last = asked[asked.length - 1].history;
     r.eq(last[last.length - 1].content, 'Design');
   });
+
+  // ── 8. a PO email card shows the wording that will be sent ────────────
+  const PO_EMAIL = '99999999-9999-4999-8999-999999999999';
+  await say(page, 'draft the email for the latest PO', {
+    answer: 'Nothing has been sent. PO 341 is waiting on the card below.', queries_run: [],
+    proposed_actions: [{
+      id: PO_EMAIL, capability: 'send_po_email', title: 'Send PO 341 to orders@factory.example', po_name: 'PO 341',
+      to: 'orders@factory.example', cc: [], subject: 'PO 341, revised dates',
+      body: 'Hello,\n\nPlease ship by the 20th.\n<img src=x onerror="window.__pwned = 1">', via: 'Mailbox',
+    }],
+  });
+  const draft = await page.$eval(`[data-action-card="${PO_EMAIL}"] [data-po-email-draft]`, (node) => node.textContent);
+  r.ok('the card shows the subject', /PO 341, revised dates/.test(draft));
+  r.ok('...and the message, line breaks and all', /Hello,\s+Please ship by the 20th\./.test(draft));
+  r.ok('...as text, never as markup', await page.evaluate(() => window.__pwned === undefined)
+    && await page.$(`[data-action-card="${PO_EMAIL}"] img`) === null);
+  // The send takes the whole saved message (the page and the factory's own
+  // draft are not capped at what a chat change may carry), so the card must
+  // show all of it, to the last word.
+  const LONG_EMAIL = '99999999-9999-4999-8999-99999999999a';
+  const longBody = `${'Please confirm each line. '.repeat(330)}LAST-WORD-OF-THE-MESSAGE`;
+  const longSubject = `${'PO 342 revised '.repeat(16)}END-OF-SUBJECT`;
+  await say(page, 'draft the email for PO 342', {
+    answer: 'Nothing has been sent. PO 342 is waiting on the card below.', queries_run: [],
+    proposed_actions: [{
+      id: LONG_EMAIL, capability: 'send_po_email', title: 'Send PO 342 to orders@factory.example', po_name: 'PO 342',
+      to: 'orders@factory.example', cc: [], subject: longSubject, body: longBody, via: 'Mailbox',
+    }],
+  });
+  const longDraft = await page.$eval(`[data-action-card="${LONG_EMAIL}"] [data-po-email-draft]`, (node) => node.textContent);
+  r.ok('a message longer than 4,000 characters is on the card to its last word', longBody.length > 8000 && longDraft.includes('LAST-WORD-OF-THE-MESSAGE'));
+  r.ok('...and so is a long subject', longSubject.length > 200 && longDraft.includes('END-OF-SUBJECT'));
+  if (process.env.ASK_SILO_SHOT) await page.screenshot({ path: process.env.ASK_SILO_SHOT });
 
   const ids = asked.map((body) => body.conversation_id);
   const thisChat = ids[ids.length - 1];

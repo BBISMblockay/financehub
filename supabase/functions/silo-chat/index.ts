@@ -210,7 +210,7 @@ import {
   MAX_FIND_RESULTS,
 } from './schema-map-lib.mjs';
 import {
-  buildConnectionsSection, checkRecipients, CONNECTION_TOOLS, hasPlaceholder, mayPropose, PDF_BASE64, resolveConnection,
+  buildConnectionsSection, CONNECTION_TOOLS, resolveConnection,
 } from './connections-lib.mjs';
 import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchCardVerdict } from './action-intent-lib.mjs';
 import {
@@ -2986,108 +2986,70 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             lastToolFailure = { tool: toolName, error: String((err as Error)?.message || err) };
           }
         } else if (use.name === 'propose_po_email_send') {
-          // Writes a card. Sends nothing. Everything checked here is checked
-          // again by the runner against SILO's own record before anything
-          // leaves -- this pass exists to fail with a message the model can
-          // act on, not to be the gate.
+          // SILO DRAFTS IT, QUEUES IT AND ADJUSTS IT (plan change Y). Blake,
+          // 2026-12-08, on "Draft email for latest po" being answered with
+          // "needs to be queued again first ... not something I can set up
+          // here": "ask silo should train up and know how to queue the po
+          // email itself, adjust draft as needed and send accordingly."
+          //
+          // This branch used to demand an email a person had already queued
+          // and arguments the model had built. The runner's draft does both
+          // properly -- it composes from the purchase order and the factory's
+          // contact, queues under the person's own permission, builds the
+          // arguments from the mailbox's published schema and checks the
+          // recipients -- so the ask is carried there and nothing is rebuilt
+          // here. Writes a card. Sends nothing.
           const poRef = String(use.input?.po || '').trim();
           const label = String(use.input?.connection || '').trim();
-          const toolName = String(use.input?.tool || '').trim();
-          const args = use.input?.arguments && typeof use.input.arguments === 'object' ? use.input.arguments : null;
-          const connection = resolveConnection(connections, label);
-          const allowed = connection ? mayPropose(connection, toolName) : { ok: false, reason: `no connected system called "${label}" is switched on in this workspace` };
-          if (!connection || !allowed.ok) {
-            resultContent = `Error: ${allowed.reason}. Nothing was proposed.`;
-          } else if (!args) {
-            resultContent = 'Error: the sending tool\'s arguments are missing. Nothing was proposed.';
-          } else if (!hasPlaceholder(args)) {
-            resultContent = `Error: the draft has nowhere to attach the purchase order. Put the exact string ${PDF_BASE64} where the attachment\'s bytes belong. Nothing was proposed.`;
+          const changes = use.input?.changes && typeof use.input.changes === 'object' ? use.input.changes : null;
+          if (!poRef) {
+            resultContent = 'Error: say which purchase order. NO CARD EXISTS.';
           } else {
             try {
-              // The queued email as a PERSON left it in SILO: the recipient,
-              // the cc list and the copy they saw. Read under the caller's
-              // RLS, by PO name or id -- never trusting the model's account
-              // of who it is addressed to.
-              const byId = /^[0-9a-f-]{36}$/i.test(poRef);
-              let query = queryClient
-                .from('po_vendor_emails')
-                .select('id, po_header_id, to_email, cc_emails, subject, body, status, po_headers!inner(id, po_name)')
-                .eq('status', 'queued')
-                .limit(2);
-              query = byId
-                ? query.eq('po_header_id', poRef)
-                : query.ilike('po_headers.po_name', `%${poRef.replace(/[%_]/g, '')}%`);
-              const { data: queued, error: queuedError } = await query;
-              if (queuedError) throw new Error(queuedError.message);
-              if (!queued?.length) {
-                resultContent = `Error: no purchase-order email is queued for "${poRef}". A person queues it in SILO first, on the Factories page or in PO Report. Nothing was proposed.`;
-              } else if (queued.length > 1) {
-                resultContent = `Error: "${poRef}" matches more than one queued purchase-order email. Ask which one. Nothing was proposed.`;
+              const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${jwt}`,
+                  apikey: SUPABASE_ANON_KEY,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  mode: 'draft',
+                  capability: 'send_po_email',
+                  target: poRef,
+                  inputs: {
+                    ...(label ? { connection: label } : {}),
+                    ...(changes ? { changes } : {}),
+                  },
+                  note: String(use.input?.note || '').slice(0, 300) || null,
+                }),
+              });
+              const out = await routed.json().catch(() => ({}));
+              if (routed.ok && out?.ok && out?.action) {
+                proposedActions.push(out.action);
+                const changed = Array.isArray(out.action.changed) && out.action.changed.length
+                  ? ` The ${out.action.changed.join(', ')} ${out.action.changed.length > 1 ? 'were' : 'was'} changed and saved.`
+                  : '';
+                resultContent = JSON.stringify({
+                  proposed: true,
+                  action_id: out.action.id,
+                  to: out.action.to,
+                  cc: out.action.cc,
+                  subject: out.action.subject,
+                  body: out.action.body,
+                  next_step: `Nothing has been sent.${changed} ${out.action.po_name || poRef} is waiting on the card below this answer, which shows who it goes to and the wording. Say that in one or two lines. If they ask to adjust it, call this tool again with only what they asked to change.`,
+                });
+              } else if (routed.ok && out?.ok && Array.isArray(out?.needs_input) && out.needs_input.length) {
+                resultContent = JSON.stringify({
+                  proposed: false,
+                  ask_the_person: out.needs_input.map((input: { question?: string }) => String(input.question || '')).filter(Boolean),
+                  next_step: 'No card was made. Ask them that, in one line, and nothing else.',
+                });
               } else {
-                const email = queued[0] as {
-                  po_header_id: string; to_email: string; cc_emails: string[] | null; subject: string;
-                  body?: string; po_headers?: { po_name?: string };
-                };
-                const recipients = { to: email.to_email, cc: email.cc_emails || [], body: email.body || '' };
-                const check = checkRecipients(args, recipients);
-                if (!check.ok) {
-                  resultContent = `Error: ${check.reason}. Address it to ${email.to_email}${recipients.cc.length ? ` and cc ${recipients.cc.join(', ')}` : ''} and nobody else. Nothing was proposed.`;
-                } else {
-                  const poName = email.po_headers?.po_name || poRef;
-                  // One open action per target is a unique index, and an
-                  // expired card still counts as open until something marks
-                  // it expired -- so a card nobody answered would block the
-                  // same PO being proposed again, forever. This commits that
-                  // expiry before the insert; the approve path cannot, because
-                  // it raises afterwards and takes its own update down with it.
-                  await callerClient.rpc('silo_action_expire_stale');
-                  const { data: proposed, error: proposeError } = await callerClient
-                    .from('silo_action_requests')
-                    .insert({
-                      company_entity_id: companyAtStart.companyId,
-                      capability: 'send_po_email',
-                      title: `Send ${poName} to ${email.to_email}`,
-                      detail: {
-                        tool_name: toolName,
-                        arguments: args,
-                        po_name: poName,
-                        to: email.to_email,
-                        cc: recipients.cc,
-                        subject: email.subject,
-                        connection_label: connection.label,
-                        note: String(use.input?.note || '').slice(0, 300) || null,
-                      },
-                      target_table: 'po_headers',
-                      target_id: email.po_header_id,
-                      connection_id: connection.id,
-                      requested_by: userData.user.id,
-                    })
-                    .select('id, expires_at')
-                    .maybeSingle();
-                  if (proposeError) throw new Error(proposeError.message);
-                  proposedActions.push({
-                    id: proposed?.id,
-                    capability: 'send_po_email',
-                    title: `Send ${poName} to ${email.to_email}`,
-                    po_name: poName,
-                    to: email.to_email,
-                    cc: recipients.cc,
-                    subject: email.subject,
-                    via: connection.label,
-                    expires_at: proposed?.expires_at ?? null,
-                  });
-                  resultContent = JSON.stringify({
-                    proposed: true,
-                    action_id: proposed?.id,
-                    // Say this plainly in the answer. The person has a card
-                    // with an Approve on it; promising it is sent would be
-                    // the one thing this design exists to prevent.
-                    next_step: `Nothing has been sent. ${poName} is waiting on the card above: it goes out from ${connection.label} when the person approves it, to ${email.to_email}${recipients.cc.length ? ` copying ${recipients.cc.join(', ')}` : ''}, with the PO attached. Tell them that in one line.`,
-                  });
-                }
+                resultContent = `Error: ${String(out?.error || 'that could not be proposed')}. NO CARD EXISTS. Say what is in the way; never say a card is coming.`;
               }
             } catch (err) {
-              resultContent = `Error: could not propose that send -- ${String((err as Error)?.message || err)}. Nothing was proposed.`;
+              resultContent = `Error: could not propose that send -- ${String((err as Error)?.message || err)}. NO CARD EXISTS.`;
             }
           }
         } else if (use.name === 'offer_choice') {

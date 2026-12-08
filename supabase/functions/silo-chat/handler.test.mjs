@@ -4324,5 +4324,94 @@ await test('one option is not a choice', async () => {
   assert(/take it and say so/.test(String(calls.results[0].content)), 'the model was not told to take the only option');
 });
 
+console.log('\n-- a purchase-order email is drafted, queued and adjusted from the chat --');
+
+/** A model that asks for one PO email, then speaks. The runner is faked and
+ *  answers with whatever the test hands it. */
+function installPoEmail(input, runnerAnswer, after = 'It is waiting on the card.') {
+  const calls = { route: [], results: [] };
+  let round = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/functions/v1/silo-action-run')) {
+      calls.route.push(JSON.parse(init.body));
+      const status = runnerAnswer.http || 200;
+      return { ok: status === 200, status, json: async () => runnerAnswer, text: async () => '' };
+    }
+    if (String(url).includes('api.anthropic.com')) {
+      const body = JSON.parse(init.body);
+      for (const message of body.messages || []) {
+        for (const part of Array.isArray(message.content) ? message.content : []) {
+          if (part?.type === 'tool_result') calls.results.push(part);
+        }
+      }
+      round += 1;
+      const answer = round === 1
+        ? { content: [{ type: 'tool_use', id: 'tu_po', name: 'propose_po_email_send', input }], stop_reason: 'tool_use' }
+        : say(after);
+      return { ok: true, status: 200, json: async () => answer, text: async () => '' };
+    }
+    throw new Error(`unexpected outbound fetch in test: ${url}`);
+  };
+  return calls;
+}
+const PO_CARD = {
+  ok: true,
+  action: {
+    id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', capability: 'send_po_email', title: 'Send PO 341 to orders@factory.example',
+    po_name: 'PO 341', to: 'orders@factory.example', cc: [], subject: 'PO 341', body: 'Attached.', via: 'Mailbox',
+  },
+};
+const MAIL_OPTS = { connections: PILOT_CONNECTION, siloActionsEnabled: true, capabilities: CAPABILITY };
+
+await test('asked to email a PO with nothing queued, SILO is asked to draft it: the model builds nothing', async () => {
+  const calls = installPoEmail({ po: 'latest' }, PO_CARD);
+  const { json, client } = await ask(BASIC, MAIL_OPTS);
+  eq(calls.route, [{ mode: 'draft', capability: 'send_po_email', target: 'latest', inputs: {}, note: null }], 'the ask the runner got');
+  eq(json.proposed_actions, [PO_CARD.action], 'the card');
+  assert(/Nothing has been sent/.test(String(calls.results[0].content)), 'the model was not told nothing went out');
+  assert(!wrote(client, 'silo_action_requests').length, 'a card was written beside the runner\'s');
+  eq(auditRow(client).diagnostics.context.outcome.state, 'card', 'outcome');
+});
+
+await test('an adjustment travels as the changes the person asked for, and nothing else', async () => {
+  const calls = installPoEmail(
+    { po: 'PO 341', connection: 'Mailbox', changes: { subject: 'PO 341, revised' }, note: 'Subject updated.' },
+    { ...PO_CARD, action: { ...PO_CARD.action, subject: 'PO 341, revised', changed: ['subject'] } },
+  );
+  const { json } = await ask(BASIC, MAIL_OPTS);
+  eq(calls.route[0].inputs, { connection: 'Mailbox', changes: { subject: 'PO 341, revised' } }, 'inputs');
+  eq(calls.route[0].note, 'Subject updated.', 'note');
+  eq(json.proposed_actions[0].subject, 'PO 341, revised', 'card');
+  assert(/subject was changed and saved/.test(String(calls.results[0].content)), 'the model was not told what changed');
+});
+
+await test('what the runner still needs is asked of the person, and no card is claimed', async () => {
+  const calls = installPoEmail({ po: 'PO 341' },
+    { ok: true, needs_input: [{ key: 'to', question: 'Which address should PO 341 go to at Pilot Test Vendor?' }] },
+    'Which address should it go to?');
+  const { json } = await ask(BASIC, MAIL_OPTS);
+  eq(json.proposed_actions, undefined, 'card');
+  assert(/Which address should PO 341 go to/.test(String(calls.results[0].content)), 'the question did not reach the model');
+});
+
+await test('a refusal from the runner is relayed as no card, and a missing PO never leaves the chat', async () => {
+  const refused = installPoEmail({ po: 'PO 999' }, { http: 404, ok: false, error: 'No purchase order in this workspace matches "PO 999".' }, 'I could not find PO 999.');
+  const out = await ask(BASIC, MAIL_OPTS);
+  eq(out.json.proposed_actions, undefined, 'card');
+  assert(/NO CARD EXISTS/.test(String(refused.results[0].content)), 'the model may promise a card');
+  const none = installPoEmail({}, PO_CARD, 'Which purchase order?');
+  await ask(BASIC, MAIL_OPTS);
+  eq(none.route.length, 0, 'the runner was asked about no purchase order');
+});
+
+await test('the tool no longer tells the model an email has to be queued first', async () => {
+  const model = installModel([say('Done.')]);
+  await ask(BASIC, MAIL_OPTS);
+  const tool = model.sent[0].tools.find((t) => t.name === 'propose_po_email_send');
+  eq(tool.input_schema.required, ['po'], 'required');
+  assert(/never say an email has to be queued first/.test(tool.description), 'description');
+  assert(!/only for a PO whose email is queued/.test(tool.description), 'the old rule is back');
+});
+
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);
