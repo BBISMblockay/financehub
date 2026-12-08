@@ -40,6 +40,12 @@
 //   MER_PUSHDOWN_MUTATION=rawlocation    the join stops slugifying the code
 //   MER_PUSHDOWN_MUTATION=ga4counted     GA4 rows are counted as spend
 //   MER_PUSHDOWN_MUTATION=fulljoinagain  the old full-join shape returns
+//   MER_PUSHDOWN_MUTATION=anonkept       anon keeps the SELECT it holds today
+//
+// The migration's `grant select … to authenticated, service_role` has NO
+// mutation on purpose: it is idempotent insurance, and removing it changes
+// nothing, because `create or replace view` keeps the grant the relation
+// already holds. That preservation is the property H2 pins.
 //
 // Two of those -- linesnumeric and groupbyday -- are refused by PostgreSQL
 // itself: `create or replace view` will not change a column's type, and a
@@ -52,6 +58,10 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const MUT = process.env.MER_PUSHDOWN_MUTATION || '';
 const MUTATIONS = {
+  anonkept: [
+    `revoke all on public.v_marketing_mer_daily from public, anon;`,
+    `-- anon left as it was`,
+  ],
   nozerofill: [
     `  coalesce(sum(t.ad_spend), 0)                     as ad_spend,`,
     `  sum(t.ad_spend)                                  as ad_spend,`,
@@ -177,10 +187,14 @@ insert into public.sales_by_day (company_entity_id, day_date, sku, location_tag,
 const before = await readFile(
   new URL('../../supabase/migrations/20260810230000_marketing_mer_view.sql', import.meta.url), 'utf8');
 await db.exec(before);
-// Production's copy of this view already carries this grant, and
+// Production's copy of this view carries BOTH of these, because
+// 20260810230000 granted nothing and so took Supabase's defaults -- measured
+// 2026-12-08: {postgres=…,anon=…,authenticated=…,service_role=…}. And
 // `create or replace view` keeps a relation's ACL where a drop and create
-// would lose it -- which is what H2 then checks.
-await db.exec(`grant select on public.v_marketing_mer_daily to authenticated`);
+// would lose it, so the fixture has to start where production is or H2 proves
+// nothing: anon has to be REVOKED by the migration, and authenticated's grant
+// has to survive it.
+await db.exec(`grant select on public.v_marketing_mer_daily to authenticated, anon`);
 await db.exec(`create table public.mer_before as select * from public.v_marketing_mer_daily`);
 const beforeCols = await all(
   `select a.attname, a.atttypid::regtype::text as typ from pg_attribute a
@@ -347,10 +361,10 @@ await t('H1 the view is security_invoker, so RLS still scopes it', async () => {
   const v = await one(`select reloptions::text as o from pg_class where relname = 'v_marketing_mer_daily'`);
   assert.ok(String(v.o).includes('security_invoker=true'), `${v.o}`);
 });
-await t('H2 anon holds nothing, and the page\'s grant survived the replace', async () => {
+await t('H2 anon is revoked, and the page\'s grant survived the replace', async () => {
   const an = await one(
     `select has_table_privilege('anon', to_regclass('public.v_marketing_mer_daily'), 'select') as ok`);
-  assert.equal(an.ok, false);
+  assert.equal(an.ok, false, 'anon still holds the SELECT it holds on production today');
   const au = await one(
     `select has_table_privilege('authenticated', to_regclass('public.v_marketing_mer_daily'), 'select') as ok`);
   assert.equal(au.ok, true, 'the rewrite dropped the grant the page needs');

@@ -17,6 +17,12 @@ grouping carries `company_entity_id`, the location join still matches
 excluded from blended spend. `online_order_lines` keeps an explicit `::bigint`
 because `sum(bigint)` is numeric.
 
+`anon` is revoked here: it had held SELECT since `20260810230000` only because
+that file granted nothing and took Supabase's defaults, and
+`create or replace view` keeps an existing ACL. Nothing reached `anon` through
+the view, but the drift fragment beside it reports CRITICAL when a public role
+holds SELECT on a revenue view, which is the right default to keep.
+
 If a future edit reintroduces a full join, or groups by day without the company,
 `supabase/verify_v2_schema.d/marketing_mer_daily_pushdown.sql` says so by name —
 worth having, because such an edit keeps the numbers right and only stops the

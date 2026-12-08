@@ -22,6 +22,13 @@ pushes a filter on it into both branches as an index condition
 (`idx_marketing_kpis_daily_co_day`, `sales_by_day_co_day_cover_idx`). The fix is
 the shape: no index, no cache, no stored copy.
 
+One grant does change, and only because it was never deliberate: `anon` has
+held SELECT on this view since `20260810230000`, which granted nothing and so
+took Supabase's defaults (measured on production 2026-12-08). No row ever
+reached `anon` through it — it is `security_invoker` and the policies under it
+answer the caller — but every comparable view in this schema revokes `anon` by
+hand, so this one does too, and the roles that read it are granted by name.
+
 Nothing else changes. Same name, same columns in the same order and types, same
 zero-fill, a (company, day) present on only one side still appears, and
 `v2/marketing-overview.html` is untouched. Proved on production before the
@@ -32,5 +39,5 @@ Tests: `scripts/tests/marketing-mer-pushdown-database.test.mjs` — 19 checks on
 real PostgreSQL. It applies the original view, materialises its answer, applies
 the new file over it and compares row for row, then pins the one-sided days, the
 `bigint` column, the tenant key in the location join, the slugified match, the
-GA4 exclusion, and that the day filter lands below the aggregate. 8 mutations,
-each proved to fail the suite.
+GA4 exclusion, that `anon` is revoked, and that the day filter lands below the
+aggregate. 9 mutations, each proved to fail the suite.

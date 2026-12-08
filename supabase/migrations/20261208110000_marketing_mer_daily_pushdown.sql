@@ -112,6 +112,19 @@ from (
 )
 group by t.company_entity_id, t.day_date;
 
+-- MEASURED on production 2026-12-08: this view's ACL is
+-- `{postgres=…,anon=…,authenticated=…,service_role=…}` -- `anon` has held
+-- SELECT since 20260810230000, which granted nothing and so took Supabase's
+-- defaults, and `create or replace view` keeps an existing relation's ACL. No
+-- row reaches `anon` through it (it is security_invoker, and the policies under
+-- it answer the caller), but every comparable view in this schema revokes anon
+-- by hand, the drift fragment beside this file says CRITICAL when it has not
+-- been, and a public role holding SELECT on a revenue view is not a thing to
+-- leave to a default. Revoked here; the two roles that read it are granted by
+-- name, idempotently.
+revoke all on public.v_marketing_mer_daily from public, anon;
+grant select on public.v_marketing_mer_daily to authenticated, service_role;
+
 comment on view public.v_marketing_mer_daily is
   'Blended paid ad spend (marketing_kpis_daily, ad platforms only -- GA4 '
   'excluded) beside Shopify ONLINE net revenue (sales_by_day rows whose '
