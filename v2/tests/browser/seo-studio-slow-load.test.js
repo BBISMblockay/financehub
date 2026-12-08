@@ -1,10 +1,12 @@
 /* /v2/seo-studio.html against a database that is having a bad moment.
  *
- * The recommendations query takes about 4.6 s of the 8 s a browser statement
- * is allowed on production, so a slow moment pushes it over: the page showed
+ * The recommendations query took about 4.6 s of the 8 s a browser statement
+ * is allowed on production, so a slow moment pushed it over: the page showed
  * nothing at all and a reader had to press Refresh themselves, sometimes more
  * than once. One retry, and a queue that goes up before Shopify's names and
- * photos are read, are what this suite pins. */
+ * photos are read, are what this suite pins -- plus the cache the page now
+ * asks the database to refresh before it reads (20261208043000), which has to
+ * come FIRST and must never be able to stop the page loading. */
 'use strict';
 const { startSuite } = require('../lib/harness');
 const { createReporter } = require('../lib/assert');
@@ -21,6 +23,7 @@ const rec = (handle, i) => ({
   score: 1000 - i, evidence_strength: 'moderate', search_console_avg_position_28d: 6.7,
   observation_runs: 1, movement: null, is_at_risk: false, observed_single_run: true,
   suggested_action: 'Page one but not top 3 for this keyword.', paa_questions: null,
+  refreshed_at: '2026-12-07T04:31:00+00:00',
 });
 const HANDLES = ['backpacks', 'gloves', 'socks'];
 const tables = {
@@ -61,6 +64,28 @@ const tables = {
     await held.evaluate(() => window.__RELEASE_TABLE__('shopify_collections'));
     await held.waitForFunction(() => [...document.querySelectorAll('#queue .ss-card-title')].some(e => e.textContent.trim() === 'Ball Backpacks'), null, { timeout: 8000 });
     R.has(await held.locator('#queue').innerText(), 'Ball Backpacks', 'Shopify\'s own title lands when its read returns');
+
+    // ── 3. The cache is refreshed BEFORE the list is read ───────────────
+    // seo_recommendations_v is served from a cache the first reader after a
+    // sync rebuilds (20261208043000). If the page read the list first and
+    // refreshed after, it would show the previous sync's list every time.
+    const order = await page.evaluate(() => window.__QUERIES__
+      .filter(q => q.table === 'rpc:refresh_seo_recommendations_cache' || q.table === 'seo_recommendations_v')
+      .map(q => q.table));
+    R.eq(order[0], 'rpc:refresh_seo_recommendations_cache', 'the refresh is asked for before the list is read');
+    R.eq(order.filter(t => t.startsWith('rpc:')).length, 1, 'asked once per load, not once per read');
+    // And the reader is told the list is as of a sync, not of this moment.
+    R.has((await page.locator('#queueCount').innerText()).toLowerCase(), 'as of dec 7', 'the queue says when the list was computed');
+
+    // ── 4. A refresh that fails does not stop the page ──────────────────
+    // The refresh can raise for reasons a reader cannot act on (its own 60 s
+    // cap on a first build, a lock). Whatever happened, the cache still holds
+    // the previous sync's list, and showing that beats showing nothing.
+    const refused = await suite.open('/v2/seo-studio.html', tables, {
+      ready, rpc: { refresh_seo_recommendations_cache: () => ({ __error: { code: '57014', message: 'canceling statement due to statement timeout' } }) },
+    });
+    R.eq(await refused.locator('#queue [data-key]').count(), 3, 'the queue is served from the cache even when the refresh failed');
+    R.not(await refused.locator('#status').innerText(), 'refresh', 'a failed refresh is not reported to the reader as an error');
   } finally {
     await suite.close();
     if (R.summary().fail) process.exitCode = 1;

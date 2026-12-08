@@ -957,6 +957,10 @@
    * so no ordering is required here beyond what the view already returns;
    * grouping/sorting for display happens in K.groupRecommendations(). */
   async function loadRecommendations() {
+    // Served from a cache the rank check and Search Console sync invalidate;
+    // this rebuilds it if either has moved and answers at once otherwise. A
+    // failure is not fatal: the list below is then as of the last rebuild.
+    try { await sb.rpc('refresh_seo_recommendations_cache'); } catch (_) { /* read what is there */ }
     const { data, error } = await scoped(sb.from('seo_recommendations_v').select('*')).limit(2000);
     if (error) { if (!/42P01|42883/.test(String(error.code))) setStatus(`Recommendations: ${explain(error)}`, 'neg', 5000); S.recommendations = []; renderRecommendations(); return; }
     S.recommendations = data || [];

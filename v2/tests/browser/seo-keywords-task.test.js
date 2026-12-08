@@ -48,6 +48,25 @@ const tables = {
     await page.click('#btnRtConfirm');
     R.ok('a blank title keeps the panel open', await page.evaluate(() => document.getElementById('dlgRecTask').open));
     R.eq(await page.evaluate(() => window.__QUERIES__.filter(q => q._op === 'insert').length), 1, 'no second write');
+
+    // The Recommendations tab reads the same cached list as SEO Studio
+    // (20261208043000), so it asks for the same refresh, and before its read.
+    const order = await page.evaluate(() => window.__QUERIES__
+      .filter(q => q.table === 'rpc:refresh_seo_recommendations_cache' || q.table === 'seo_recommendations_v')
+      .map(q => q.table));
+    R.eq(order[0], 'rpc:refresh_seo_recommendations_cache', 'the refresh comes before the list is read');
+    R.eq(order.filter(t => t.startsWith('rpc:')).length, 1, 'asked once, not once per render');
+
+    // A refresh that fails leaves the previous list on screen rather than
+    // emptying the tab.
+    const refused = await suite.open('/v2/seo-keywords.html#recommendations', tables, {
+      rpc: {
+        can_approve_seo_tasks: true,
+        refresh_seo_recommendations_cache: () => ({ __error: { code: '57014', message: 'canceling statement due to statement timeout' } }),
+      },
+      ready: () => !!document.querySelector('#recBody button[data-rec-task]'),
+    });
+    R.eq(await refused.locator('#recBody button[data-rec-task]').count(), 1, 'the cached recommendation is still listed');
   } finally {
     await suite.close();
     if (R.summary().fail) process.exitCode = 1;

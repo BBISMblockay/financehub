@@ -466,6 +466,7 @@ on:
       - 'supabase/migrations/*seo_serp_tactics.sql'
       - 'supabase/migrations/*seo_recommendations.sql'
       - 'supabase/migrations/*seo_landscape_28d_rollup.sql'
+      - 'supabase/migrations/*seo_recommendations_cache.sql'
       - 'supabase/migrations/*ad_studio.sql'
       - 'supabase/migrations/*ad_ideas_testing_status.sql'
       - 'supabase/migrations/*ad_ideas_testing_element.sql'
@@ -3127,7 +3128,11 @@ jobs:
       # defend's decline requirement, and (20260927140000) collapse a
       # never-queried SC figure or a never-observed PAA block back to a
       # fabricated 0 -- each must break the suite.
-      # Mutations: RECS_DB_MUTATION=score-not-halved | absence-as-zero | numeric-confidence | defend-not-filtered | content-brief-sc-zero | content-brief-paa-zero | rollup-unscoped | landscape-read-twice
+      # 20261208043000 adds the cache the list is served from: the same rows,
+      # read in milliseconds. Its mutations unscope the refresh's insert, stop
+      # the source stamp watching SERP runs, leave authenticated holding INSERT
+      # on the cache, and make the refresh always claim to be current.
+      # Mutations: RECS_DB_MUTATION=score-not-halved | absence-as-zero | numeric-confidence | defend-not-filtered | content-brief-sc-zero | content-brief-paa-zero | rollup-unscoped | landscape-read-twice | cache-insert-unscoped | cache-stamp-ignores-serp | cache-authenticated-writes | cache-never-rebuilds
       - name: Execute SEO recommendations view regressions
         run: node scripts/tests/seo-recommendations-database.test.mjs
 
@@ -3612,7 +3617,7 @@ jobs:
       - name: The recommendations guards, removed, must break it
         run: |
           set -u
-          for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice; do
+          for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice cache-insert-unscoped cache-stamp-ignores-serp cache-authenticated-writes cache-never-rebuilds; do
             echo "--- $m ---"
             if RECS_DB_MUTATION="$m" node scripts/tests/seo-recommendations-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
