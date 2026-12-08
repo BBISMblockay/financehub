@@ -429,3 +429,18 @@ is *reached*, not what happens on it.
 ## Report a new bug
 
 Add a row here (or a GitHub issue) with: symptom, page/URL, severity, workaround if any.
+
+## SEO recommendations: the currency fingerprint follows the ingested Search Console day, not the rollup (2026-12-08)
+
+`seo_recommendations_source_fingerprint()` (20261208050000) uses
+`max(day_date)` from `search_console_site_daily`, not the 28-day rollup the
+recommendations actually read. `ad-platforms-sync.mjs` logs a failed
+`refresh_search_console_query_rollup_mv()` and continues by design, so day D's
+rows can land while the rollup still holds D-1: a reader then builds the cache
+from the older rollup and stamps it with the newer day, and that list is served
+as current until the next ingest moves the fingerprint again.
+
+Reading the rollup's own window per company instead costs **176 ms on every page
+load**, measured 2026-12-08, against a one-day window of staleness in a case the
+sync already reports. Left as is deliberately. A cheap per-company refresh
+watermark on the rollup would close it properly.

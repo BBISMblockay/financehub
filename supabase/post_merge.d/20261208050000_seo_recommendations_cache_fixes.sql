@@ -1,0 +1,11 @@
+-- 20261208050000: six faults in the recommendations cache applied the same day
+-- (20261208043000), found by an independent review of the merged change. The
+-- stamp trigger every company-scoped base table needs (production's verify was
+-- red on it); the unique key that could not hold the derivation's grain and
+-- would have frozen any tenant with a manual rank check; an unserialised
+-- delete+insert that two tabs could duplicate; currency inferred from the
+-- presence of rows, so a company with no opportunities rebuilt on every load;
+-- a currency test watching three of the six inputs the derivation reads; and
+-- an empty list that Ask SILO would have read as "no opportunities" for a
+-- workspace nobody had opened.
+\ir ../migrations/20261208050000_seo_recommendations_cache_fixes.sql

@@ -20,6 +20,13 @@
 //   RECS_DB_MUTATION=cache-stamp-ignores-serp  (the source stamp stops watching SERP runs)
 //   RECS_DB_MUTATION=cache-authenticated-writes (authenticated keeps INSERT on the cache)
 //   RECS_DB_MUTATION=cache-never-rebuilds      (the refresh always reports "already current")
+// Cache-fix mutations (20261208050000):
+//   RECS_DB_MUTATION=cache-no-stamp-trigger    (the base table keeps no stamp_company_entity_id trigger)
+//   RECS_DB_MUTATION=cache-fingerprint-ignores-domains (the fingerprint stops watching shopify_shop_domains)
+//   RECS_DB_MUTATION=cache-fingerprint-ignores-deletes (the fingerprint drops the keyword-set row count)
+//   RECS_DB_MUTATION=cache-empty-not-cached    (currency goes back to being inferred from the presence of rows)
+//   RECS_DB_MUTATION=cache-fallback-unscoped   (the never-cached fallback loses its active_company_id() filter)
+//   RECS_DB_MUTATION=cache-fallback-always     (the fallback keeps serving a company that HAS a cache)
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -35,6 +42,7 @@ const FOLLOWUP2_MIGRATION = '20260927140000_seo_recommendations_absence_fixes.sq
 const ROLLUP_MIGRATION = '20260927170000_seo_landscape_28d_rollup.sql';
 const PERF_MIGRATION = '20261118210000_seo_recommendations_single_landscape_read.sql';
 const CACHE_MIGRATION = '20261208043000_seo_recommendations_cache.sql';
+const CACHE_FIX_MIGRATION = '20261208050000_seo_recommendations_cache_fixes.sql';
 // The full chain this migration builds on, same list seo-serp-database.test.mjs
 // verifies against, plus the SERP/tactics/rollup migrations it reads.
 const dependencies = [
@@ -65,7 +73,9 @@ const mutation = process.env.RECS_DB_MUTATION || '';
 assert.ok(['', 'score-not-halved', 'absence-as-zero', 'numeric-confidence', 'defend-not-filtered',
   'content-brief-sc-zero', 'content-brief-paa-zero', 'rollup-unscoped', 'landscape-read-twice',
   'cache-insert-unscoped', 'cache-stamp-ignores-serp', 'cache-authenticated-writes',
-  'cache-never-rebuilds'].includes(mutation), 'Unknown recommendations mutation');
+  'cache-never-rebuilds', 'cache-no-stamp-trigger', 'cache-fingerprint-ignores-domains',
+  'cache-fingerprint-ignores-deletes', 'cache-empty-not-cached', 'cache-fallback-unscoped',
+  'cache-fallback-always'].includes(mutation), 'Unknown recommendations mutation');
 
 const q = async (sql, params = []) => (await db.query(sql, params)).rows;
 const first = async (sql, params = []) => (await q(sql, params))[0];
@@ -698,12 +708,14 @@ try {
     await refused(() => asRole('anon', '', () => q('select * from seo_recommendations_v')), /permission denied/, 'anon reading the served view');
   });
 
-  await test('the new verify fragment for the cache returns ok, and the committed seo_recommendations check still does', async () => {
+  await test('the committed seo_recommendations check still returns ok once the list is served from the cache', async () => {
+    // The cache fragment's own check needs 20261208050000 too, so it is
+    // asserted after that migration applies, further down.
     const { readSharedText } = await import('../lib/shared-file-fragments.mjs');
     const verifySql = await readSharedText('verify');
     const checks = splitSqlStatements(verifySql)
-      .filter((s) => /as (seo_recommendations|seo_recommendations_cache_check)\b/.test(s.text));
-    assert.ok(checks.length >= 2, `both the old and the new check must be present (${checks.length})`);
+      .filter((s) => /as seo_recommendations\b/.test(s.text));
+    assert.equal(checks.length, 1, 'the seo_recommendations check must be committed');
     for (const sql of checks) {
       const rows = await q(sql.text);
       assert.ok(rows.length > 0, 'a verification check must return evidence');
@@ -713,6 +725,190 @@ try {
     assert.ok(row.description.includes('EXACTLY strong'), 'the evidence_strength caveat survives the cache migration');
     assert.ok(row.description.includes('THREE ABSENCES STAY THREE STRINGS'), 'the absence caveat survives');
     assert.ok(row.description.includes('AS OF THE LAST RANK CHECK'), 'Ask SILO is told the list is as of the last sync, not live');
+  });
+
+
+  // -------------------------------------------------------------------------
+  // 20261208050000: the six faults in the cache, fixed.
+  // -------------------------------------------------------------------------
+  function applyFixMutation(sql) {
+    let effective = sql;
+    if (mutation === 'cache-no-stamp-trigger') {
+      // Both calls: the one the state table needs and the one the cache needs.
+      effective = effective.replaceAll('select public.attach_stamp_company_entity_id_triggers();', 'select 1;');
+    }
+    if (mutation === 'cache-fingerprint-ignores-domains') {
+      effective = effective.replace(`    (select concat_ws(':', count(*), max(d.created_at))
+       from public.shopify_shop_domains d where d.company_entity_id = public.active_company_id())`, `    ''`);
+    }
+    if (mutation === 'cache-fingerprint-ignores-deletes') {
+      effective = effective.replace(`    (select concat_ws(':', count(*), max(greatest(k.created_at, k.updated_at)))
+       from public.seo_keyword_set k where k.company_entity_id = public.active_company_id()),`,
+      `    (select max(greatest(k.created_at, k.updated_at))::text
+       from public.seo_keyword_set k where k.company_entity_id = public.active_company_id()),`);
+    }
+    if (mutation === 'cache-empty-not-cached') {
+      effective = effective.replace('  if not p_force and v_have is not null and v_have = v_print then',
+        `  if not p_force and v_have is not null and v_have = v_print
+     and exists (select 1 from public.seo_recommendations_cache c where c.company_entity_id = v_company) then`);
+    }
+    if (mutation === 'cache-fallback-unscoped') {
+      effective = effective.replace(' where v.company_entity_id = public.active_company_id()\n   and not exists',
+        ' where true\n   and not exists');
+    }
+    if (mutation === 'cache-fallback-always') {
+      effective = effective.replace(`   and not exists (select 1 from public.seo_recommendations_cache_state s
+                    where s.company_entity_id = public.active_company_id());`, ';');
+    }
+    return effective;
+  }
+
+  await test('the cache-fix migration (20261208050000) applies twice, cleanly', async () => {
+    const sql = await readFile(new URL(`supabase/migrations/${CACHE_FIX_MIGRATION}`, root), 'utf8');
+    const effective = applyFixMutation(sql);
+    await db.exec(effective);
+    await db.exec(effective);
+    assert.equal(await scalar("select count(*)::int from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname='seo_recommendations_cache_state' and c.relkind='r'"), 1);
+    assert.equal(await scalar("select count(*)::int from pg_proc where proname='seo_recommendations_source_fingerprint'"), 1);
+    assert.equal(await scalar("select count(*)::int from pg_proc where proname='seo_recommendations_source_stamp'"), 0, 'the three-input stamp is gone, not left beside the fingerprint as a second answer');
+    assert.equal(await scalar("select count(*)::int from information_schema.columns where table_schema='public' and table_name='seo_recommendations_cache' and column_name='source_stamp'"), 0, 'the cache no longer carries a currency column of its own');
+  });
+
+  // Fault 1: verify_v2_schema.sql check 6 requires this of every public base
+  // table carrying company_entity_id, and production's verify was red on it.
+  await test('both cache tables carry the stamp_company_entity_id trigger, exactly BEFORE INSERT FOR EACH ROW', async () => {
+    for (const table of ['seo_recommendations_cache', 'seo_recommendations_cache_state']) {
+      const t = await first(`select tg.tgtype, tg.tgenabled from pg_trigger tg join pg_class cl on cl.oid=tg.tgrelid
+        join pg_namespace n on n.oid=cl.relnamespace
+        where n.nspname='public' and cl.relname=$1 and tg.tgname='stamp_company_entity_id' and not tg.tgisinternal
+          and tg.tgfoid='public.stamp_company_entity_id()'::regprocedure`, [table]);
+      assert.ok(t, `${table} has no stamp_company_entity_id trigger`);
+      assert.equal(t.tgtype, 7, `${table}: the trigger must be exactly ROW|BEFORE|INSERT`);
+      assert.ok(['O', 'A'].includes(t.tgenabled), `${table}: the trigger must fire for ordinary inserts`);
+    }
+  });
+
+  // Fault 2: the key asserted keyword x device, but the derivation's grain is
+  // keyword x RUN IDENTITY. A manual rank check is a second identity.
+  await test('a manual rank check does not break the refresh -- the grain is keyword x run identity, not keyword x device', async () => {
+    await asRole('service_role', '', () => q(`insert into seo_serp_runs (company_entity_id, provider, observed_on, location_code, location_name, language_code, device, search_engine, depth, synced_at, completed_at)
+      values ($1,'manual','2026-10-03',2840,'United States','en','desktop','google',20,'2027-02-02T04:00:00Z','2027-02-02T04:00:00Z')`, [co]));
+    const runId = await scalar("select id from seo_serp_runs where provider='manual' and company_entity_id=$1", [co]);
+    await asRole('service_role', '', async () => {
+      await q(`insert into seo_serp_run_keywords (company_entity_id, run_id, keyword_id, result_count, synced_at)
+        values ($1,$2,$3,2,'2027-02-02T04:00:00Z')`, [co, runId, kBackpacks]);
+      await q(`insert into seo_serp_observations (company_entity_id, run_id, keyword_id, provider, observed_on, location_name, language_code, device, search_engine, result_type, position, domain, url, title, synced_at)
+        values ($1,$2,$3,'manual','2026-10-03','United States','en','desktop','google','organic',6,'www.baseballism.com','https://www.baseballism.com/collections/backpacks','Backpacks','2027-02-02T04:00:00Z'),
+               ($1,$2,$3,'manual','2026-10-03','United States','en','desktop','google','organic',1,'bl101.com','https://www.bl101.com/x','X','2027-02-02T04:00:00Z')`,
+      [co, runId, kBackpacks]);
+    });
+    const built = await asMember(() => scalar('select public.refresh_seo_recommendations_cache(true)'));
+    assert.ok(built > 0, 'the refresh completes with two run identities for one keyword and device');
+    const served = await asMember(() => q(`select provider, count(*)::int n from seo_recommendations_v
+      where keyword_id = $1 group by provider order by provider`, [kBackpacks]));
+    assert.ok(served.length >= 2, `both identities are served, not one of them silently dropped: ${JSON.stringify(served)}`);
+  });
+
+  // Fault 3: two tabs after a sync.
+  await test('one rebuild per company at a time: the refresh takes a per-company advisory lock', async () => {
+    const src = await scalar("select prosrc from pg_proc where proname='refresh_seo_recommendations_cache'");
+    assert.match(src, /pg_advisory_xact_lock/, 'the refresh serialises per company');
+    assert.match(src, /hashtextextended\('seo_recommendations_cache:' \|\| v_company::text/, 'the lock is per company, not one global lock');
+    // And the rows survive two refreshes in a row with no duplication.
+    const before = await asMember(() => scalar('select count(*)::int from seo_recommendations_v'));
+    await asMember(() => scalar('select public.refresh_seo_recommendations_cache(true)'));
+    await asMember(() => scalar('select public.refresh_seo_recommendations_cache(true)'));
+    assert.equal(await asMember(() => scalar('select count(*)::int from seo_recommendations_v')), before, 'a forced rebuild replaces the list, it never appends a second copy');
+  });
+
+  // Fault 4: zero rows is an answer, not "never computed".
+  await test('a company with no opportunities is CACHED, not rebuilt on every load', async () => {
+    // The other company has a keyword set with no SERP runs of its own, so its
+    // derivation yields nothing. Before 20261208050000 it rebuilt every time.
+    const emptyCo = await asRole('authenticated', outsider, () => scalar('select public.refresh_seo_recommendations_cache(true)'));
+    assert.equal(emptyCo, 0, 'its list is legitimately empty');
+    const again = await asRole('authenticated', outsider, () => scalar('select public.refresh_seo_recommendations_cache()'));
+    assert.equal(again, -1, 'and the next page load is told the cache is current instead of re-deriving');
+    const state = await asRole('authenticated', outsider, () => first('select row_count, source_fingerprint from seo_recommendations_cache_state'));
+    assert.equal(state.row_count, 0, 'zero rows is recorded as the answer it is');
+    assert.ok(state.source_fingerprint, 'with the fingerprint it was computed from');
+  });
+
+  // Fault 5: the fingerprint watches all six inputs, counts included.
+  await test('changing which domains count as ours moves the fingerprint -- it decides the opportunity class, not just a number', async () => {
+    const before = await asMember(() => scalar('select public.seo_recommendations_source_fingerprint()'));
+    await asRole('service_role', '', () => q("insert into shopify_shop_domains (company_entity_id, shop_domain, host, kind) values ($1, 'added.myshopify.com', 'shop.example-added.com', 'myshopify')", [co]));
+    const after = await asMember(() => scalar('select public.seo_recommendations_source_fingerprint()'));
+    assert.notEqual(after, before, 'a new shop domain must move the fingerprint');
+    assert.notEqual(await asMember(() => scalar('select public.refresh_seo_recommendations_cache()')), -1, 'so the next reader rebuilds');
+  });
+
+  await test('DELETING a keyword moves the fingerprint, which a timestamp alone cannot see', async () => {
+    // Two throwaways, inserted in order, and the OLDER one is deleted: every
+    // max(created_at)/max(updated_at) over the set is then unmoved, so only a
+    // row count can tell that anything happened.
+    const older = await asMember(() => scalar("insert into seo_keyword_set (company_entity_id, keyword, source, is_active, priority) values ($1,'zzz throwaway one','manual',false,9) returning id", [co]));
+    const newer = await asMember(() => scalar("insert into seo_keyword_set (company_entity_id, keyword, source, is_active, priority) values ($1,'zzz throwaway two','manual',false,9) returning id", [co]));
+    const before = await asMember(() => scalar('select public.seo_recommendations_source_fingerprint()'));
+    const newestBefore = await asMember(() => scalar('select max(greatest(created_at, updated_at)) from seo_keyword_set where company_entity_id = $1', [co]));
+    await asMember(() => q('delete from seo_keyword_set where id = $1', [older]));
+    const newestAfter = await asMember(() => scalar('select max(greatest(created_at, updated_at)) from seo_keyword_set where company_entity_id = $1', [co]));
+    assert.deepEqual(newestAfter, newestBefore, 'the test is only meaningful if no timestamp moved');
+    const after = await asMember(() => scalar('select public.seo_recommendations_source_fingerprint()'));
+    assert.notEqual(after, before, 'a deleted keyword must move the fingerprint even when it was not the newest row');
+    await asMember(() => q('delete from seo_keyword_set where id = $1', [newer]));
+  });
+
+  // Fault 6: the Ask SILO gap -- an empty list must never mean "never computed".
+  await test('a company that has never been cached is served the LIVE list, not an empty one', async () => {
+    // What Ask SILO and the MCP see: they read seo_recommendations_v through a
+    // SELECT-only path and cannot refresh anything.
+    await asMember(() => scalar('select public.refresh_seo_recommendations_cache(true)'));
+    const cached = await asMember(() => q(servedSql('seo_recommendations_v')));
+    assert.ok(cached.length > 0, 'the cache has rows to compare against');
+    await asRole('service_role', '', () => q('delete from seo_recommendations_cache_state where company_entity_id = $1', [co]));
+    await asRole('service_role', '', () => q('delete from seo_recommendations_cache where company_entity_id = $1', [co]));
+    const served = await asMember(() => q(servedSql('seo_recommendations_v')));
+    assert.ok(served.length > 0, 'a never-cached company reads the derivation, not an empty list');
+    assert.deepEqual(served, cached, 'and it is the same list, row for row, that the cache held a moment ago');
+    assert.equal(await asMember(() => scalar('select count(*)::int from seo_recommendations_v where refreshed_at is not null')), 0,
+      'a live row carries no refreshed_at, which is how a reader tells it from a cached one');
+    // The fallback is a definer wrapper, so a reader must not be able to read
+    // the derivation itself, nor another company's rows through the wrapper.
+    await refused(() => asMember(() => q('select * from seo_recommendations_live_v')), /permission denied/, 'a member reading the derivation directly');
+    const theirs = await asRole('authenticated', outsider, () => q('select distinct company_entity_id from seo_recommendations_uncached_v'));
+    assert.deepEqual(theirs.map((r) => r.company_entity_id), [], 'a company WITH a state row gets nothing from the fallback');
+  });
+
+  await test('once that company is cached again the fallback goes quiet, and the cache is what is served', async () => {
+    const rows = await asMember(() => scalar('select public.refresh_seo_recommendations_cache()'));
+    assert.ok(rows > 0);
+    const mine = await asMember(() => q('select distinct company_entity_id from seo_recommendations_uncached_v'));
+    assert.deepEqual(mine.map((r) => r.company_entity_id), [], 'the fallback returns nothing for a cached company');
+    assert.equal(await asMember(() => scalar('select count(*)::int from seo_recommendations_v where refreshed_at is null')), 0, 'every served row is a cached row again');
+  });
+
+  await test('the fallback hides nothing from RLS: it is a definer wrapper whose boundary is its own active_company_id() filter', async () => {
+    assert.notEqual(await scalar("select coalesce('security_invoker=true' = any(reloptions), false) from pg_class where relname='seo_recommendations_uncached_v'"), true,
+      'security_invoker must NOT be on the fallback: it is a definer wrapper on purpose, because authenticated cannot read the derivation');
+    const def = await scalar("select pg_get_viewdef('public.seo_recommendations_uncached_v'::regclass, true)");
+    // Not just "the text mentions active_company_id": the NOT EXISTS below
+    // mentions it too, under the s. alias. The boundary is the unaliased
+    // comparison in the view's own WHERE, over the derivation's rows.
+    assert.match(def, /WHERE company_entity_id = active_company_id\(\)/,
+      'the wrapper must filter the derivation by the caller\'s company; a definer wrapper without that serves every company to anyone');
+    assert.match(def, /not \(exists/i, 'and it must still stop serving a company that has a cache');
+    await refused(() => asRole('anon', '', () => q('select * from seo_recommendations_uncached_v')), /permission denied/, 'anon reading the fallback');
+    assert.equal(await scalar("select count(*)::int from silo_chat_schema_catalog where relname in ('seo_recommendations_live_v','seo_recommendations_uncached_v') and is_hidden is not true"), 0,
+      'neither relation is offered to Ask SILO: one it cannot read, one is an implementation detail');
+  });
+
+  await test('the cache-fix verify fragment returns ok', async () => {
+    const { readSharedText } = await import('../lib/shared-file-fragments.mjs');
+    const verifySql = await readSharedText('verify');
+    const checks = splitSqlStatements(verifySql).filter((s) => /as seo_recommendations_cache_check\b/.test(s.text));
+    assert.equal(checks.length, 1);
+    for (const row of await q(checks[0].text)) assert.match(String(Object.values(row)[0]), /^OK:/, JSON.stringify(row));
   });
 
   console.log(`${passed} SEO recommendations database tests passed (local PostgreSQL only).`);

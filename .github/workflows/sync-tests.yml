@@ -467,6 +467,7 @@ on:
       - 'supabase/migrations/*seo_recommendations.sql'
       - 'supabase/migrations/*seo_landscape_28d_rollup.sql'
       - 'supabase/migrations/*seo_recommendations_cache.sql'
+      - 'supabase/migrations/*seo_recommendations_cache_fixes.sql'
       - 'supabase/migrations/*ad_studio.sql'
       - 'supabase/migrations/*ad_ideas_testing_status.sql'
       - 'supabase/migrations/*ad_ideas_testing_element.sql'
@@ -3132,7 +3133,12 @@ jobs:
       # read in milliseconds. Its mutations unscope the refresh's insert, stop
       # the source stamp watching SERP runs, leave authenticated holding INSERT
       # on the cache, and make the refresh always claim to be current.
-      # Mutations: RECS_DB_MUTATION=score-not-halved | absence-as-zero | numeric-confidence | defend-not-filtered | content-brief-sc-zero | content-brief-paa-zero | rollup-unscoped | landscape-read-twice | cache-insert-unscoped | cache-stamp-ignores-serp | cache-authenticated-writes | cache-never-rebuilds
+      # 20261208050000 corrects six faults in that cache, so its mutations put
+      # each back: no stamp trigger on the base table, a fingerprint blind to
+      # which domains are ours or to a deleted keyword, currency inferred from
+      # the presence of rows again, and a never-cached fallback that either
+      # loses its company filter or never stops serving.
+      # Mutations: RECS_DB_MUTATION=score-not-halved | absence-as-zero | numeric-confidence | defend-not-filtered | content-brief-sc-zero | content-brief-paa-zero | rollup-unscoped | landscape-read-twice | cache-insert-unscoped | cache-stamp-ignores-serp | cache-authenticated-writes | cache-never-rebuilds | cache-no-stamp-trigger | cache-fingerprint-ignores-domains | cache-fingerprint-ignores-deletes | cache-empty-not-cached | cache-fallback-unscoped | cache-fallback-always
       - name: Execute SEO recommendations view regressions
         run: node scripts/tests/seo-recommendations-database.test.mjs
 
@@ -3617,7 +3623,7 @@ jobs:
       - name: The recommendations guards, removed, must break it
         run: |
           set -u
-          for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice cache-insert-unscoped cache-stamp-ignores-serp cache-authenticated-writes cache-never-rebuilds; do
+          for m in score-not-halved absence-as-zero numeric-confidence defend-not-filtered content-brief-sc-zero content-brief-paa-zero rollup-unscoped landscape-read-twice cache-insert-unscoped cache-stamp-ignores-serp cache-authenticated-writes cache-never-rebuilds cache-no-stamp-trigger cache-fingerprint-ignores-domains cache-fingerprint-ignores-deletes cache-empty-not-cached cache-fallback-unscoped cache-fallback-always; do
             echo "--- $m ---"
             if RECS_DB_MUTATION="$m" node scripts/tests/seo-recommendations-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
