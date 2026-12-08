@@ -276,3 +276,28 @@ test('a typo inside a longer message is still not a verdict', () => {
     assert.equal(matchCardVerdict(message), null, message);
   }
 });
+
+// "the latest PO" (2026-12-08). The card IS the draft: nothing goes out
+// until it is pressed, so drafting and sending raise the same card.
+test('the newest purchase order can be asked for by that word, as the whole message only', () => {
+  for (const message of [
+    'Draft email for latest po',
+    'send the latest PO',
+    'email the newest purchase order to the factory',
+    'please send our most recent PO.',
+    'queue the last PO email',
+  ]) {
+    assert.deepEqual(matchActionIntent(message), { capability: 'send_po_email', target: 'latest' }, message);
+  }
+  for (const message of [
+    'what was in the latest PO?',
+    'did we send the latest PO?',
+    'send the latest PO and mark it shipped',
+    'send the latest PO to orders@factory.example',
+    'draft the latest PO but change the subject',
+    'the latest PO',
+    'send the latest report',
+  ]) {
+    assert.equal(matchActionIntent(message), null, message);
+  }
+});

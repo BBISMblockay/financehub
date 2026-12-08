@@ -534,7 +534,7 @@ jobs:
       - name: Ask SILO next-step guards (mutations)
         run: |
           set -u
-          for m in noresume resumeonfail resumeanyone skipnotsent skipsticks retryunsure retryruns reportsays reportunlogged noconversation sameconversation stepsstale choicecut; do
+          for m in noresume resumeonfail resumeanyone skipnotsent skipsticks retryunsure retryruns reportsays reportunlogged noconversation sameconversation stepsstale choicecut draftmarkup; do
             if ASK_SILO_NEXT_STEP_MUTATION="$m" node v2/tests/browser/ask-silo-next-step.test.js >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

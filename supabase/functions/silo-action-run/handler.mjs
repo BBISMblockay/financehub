@@ -28,6 +28,7 @@
 // that said plainly, because the far side may or may not have sent it -- and
 // the email stays claimed in SILO, where a person can put it back.
 
+import { cleanDraftChanges, meansNewest } from './po-email-changes.mjs';
 import { callTool as callToolInDialect, listTools, McpError, pickRecordProof } from './mcp-client.mjs';
 // One place refreshes a token, and one place decides that a sign-in is over.
 // All three reads of a connection's credential below go through it, because
@@ -613,6 +614,20 @@ async function resolvePo({ caller, ref }) {
       .from('po_headers').select('id,po_name,factory_id,company_entity_id').eq('id', ref).maybeSingle();
     if (error || !data) throw new Refusal('That purchase order is not available in this workspace.', 404);
     return data;
+  }
+  // "THE LATEST ONE" names a purchase order as surely as its number does, and
+  // was answered with a question (live, 2026-12-08: "Draft email for latest
+  // po"). The newest the CALLER can see, by when it was created.
+  if (meansNewest(ref)) {
+    const { data: newest, error: newestError } = await caller
+      .from('po_headers')
+      .select('id,po_name,factory_id,company_entity_id')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .limit(1);
+    if (newestError) throw new Refusal('That purchase order could not be looked up.', 502);
+    if (!newest?.length) throw new Refusal('There is no purchase order in this workspace yet.', 404);
+    return newest[0];
   }
   const { data, error } = await caller
     .from('po_headers')
@@ -1262,7 +1277,39 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
   if ((queuedRows || []).length > 1) {
     throw new Refusal(`${po.po_name} has more than one queued email. Tidy it up in SILO first.`, 409);
   }
-  const queued = (queuedRows || [])[0] || null;
+  let queued = (queuedRows || [])[0] || null;
+
+  // WHAT THE PERSON ASKED TO CHANGE (po-email-changes.mjs): who it goes to,
+  // who is copied, the subject, the wording. On a queued email it is SAVED
+  // first, as the person, under the queue's own policy -- the write the
+  // Factories page makes -- and everything below then reads the saved row. So
+  // the card, the arguments and the send-time check all describe one record,
+  // and an edit the person may not make is refused here rather than at Send.
+  const asked = cleanDraftChanges(inputs?.changes);
+  if (!asked.ok) throw new Refusal(`${asked.reason}. Nothing was changed.`, 422);
+  const changes = asked.changes;
+  if (changes && queued) {
+    const patch = {
+      ...(changes.to !== undefined ? { to_email: changes.to } : {}),
+      ...(changes.cc !== undefined ? { cc_emails: changes.cc } : {}),
+      ...(changes.subject !== undefined ? { subject: changes.subject } : {}),
+      ...(changes.body !== undefined ? { body: changes.body } : {}),
+    };
+    // An RLS-refused UPDATE changes zero rows and raises nothing, so the edit
+    // is judged by the row that came back.
+    const { data: savedRows, error: saveError } = await caller
+      .from('po_vendor_emails')
+      .update(patch)
+      .eq('id', queued.id)
+      .eq('status', 'queued')
+      .select('id,to_email,cc_emails,subject,body,factory_id,company_entity_id');
+    if (saveError || !(savedRows || []).length) {
+      throw new Refusal(`${po.po_name}'s email could not be changed -- ${saveError?.message || 'it is no longer waiting, or it is not yours to edit'}. Nothing was changed.`, 403);
+    }
+    queued = savedRows[0];
+  }
+  // With nothing queued yet, the changes shape the email BEFORE it is queued.
+  const fresh = queued ? null : changes;
 
   let composed = null;
   if (!queued) {
@@ -1278,10 +1325,10 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
     // addressed to anywhere else could never be sent -- and changing who a
     // queued purchase order goes to is an edit, which belongs on the page that
     // owns it rather than in an answer to a question SILO asked.
-    to: String((queued ? queued.to_email : (inputs?.to || composed?.to_email)) || '').trim().toLowerCase(),
-    cc: queued?.cc_emails || [],
-    subject: String(queued?.subject || composed?.subject || '').trim(),
-    body: String(queued?.body || composed?.body || ''),
+    to: String((queued ? queued.to_email : (fresh?.to || inputs?.to || composed?.to_email)) || '').trim().toLowerCase(),
+    cc: queued?.cc_emails || fresh?.cc || [],
+    subject: String(queued?.subject || fresh?.subject || composed?.subject || '').trim(),
+    body: String(queued?.body || fresh?.body || composed?.body || ''),
     sender: String(inputs?.sender || sending.connection.sender_address || '').trim().toLowerCase(),
     attachment_filename: composed?.attachment_filename || `${po.po_name || 'purchase-order'}.pdf`,
   };
@@ -1388,6 +1435,21 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
   // same place, for the same reason.
   await caller.rpc('silo_action_expire_stale');
 
+  // A CHANGED EMAIL REPLACES ITS OWN WAITING CARD. The card already on screen
+  // carries the arguments it was built with, so pressing it after an edit
+  // would send the OLD wording. The person's own waiting card for this
+  // purchase order is withdrawn before the new one is raised; somebody else's
+  // is left alone and the insert below refuses, as it always has.
+  if (changes) {
+    await caller
+      .from('silo_action_requests')
+      .update({ status: 'cancelled' })
+      .eq('capability', capability.capability)
+      .eq('target_id', po.id)
+      .eq('status', 'proposed')
+      .eq('requested_by', userId);
+  }
+
   const title = `Send ${po.po_name} to ${draft.to}`;
   const { data: proposed, error: proposeError } = await caller
     .from('silo_action_requests')
@@ -1428,9 +1490,12 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
       to: draft.to,
       cc: draft.cc,
       subject: draft.subject,
+      // The wording, so the card can show what will be sent.
+      body: draft.body,
       via: sending.connection.label,
       expires_at: proposed.expires_at ?? null,
       note,
+      ...(changes ? { changed: Object.keys(changes) } : {}),
     },
     saved,
     not_saved: notSaved,

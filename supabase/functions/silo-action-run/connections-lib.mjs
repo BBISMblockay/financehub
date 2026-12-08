@@ -26,17 +26,25 @@ export const CONNECTION_TOOLS = [
   },
   {
     name: 'propose_po_email_send',
-    description: 'Propose sending ONE purchase-order email that a person already queued in SILO, through the workspace\'s own connected mailbox. This does NOT send it: it writes a card the person approves (or edits) in the chat, and SILO sends it only then -- from their mailbox, to the recipient and cc list they chose in SILO, with the PO as a PDF. Call it only when a person asked for that PO to go out, and only for a PO whose email is queued. Build `arguments` in the sending tool\'s own schema as listed under "Connected systems", with two rules: address it to the queued recipient and its cc list and nobody else, and put the exact string {{po_pdf_base64}} where the attachment\'s bytes belong (and {{po_pdf_filename}} for its filename). SILO fills those in when it sends, so the bytes are never stored in the proposal.',
+    description: 'Propose sending ONE purchase-order email through the workspace\'s own connected mailbox. This does NOT send it: it puts a card under your answer that the person approves, and SILO sends it only then, with the PO as a PDF. Name the purchase order and SILO does the rest: where an email is already queued for it, that is what is sent; where none is, SILO DRAFTS one from the purchase order and the factory\'s contact on file and queues it. So never say an email has to be queued first. To adjust the draft -- who it goes to, who is copied, the subject, the wording -- pass `changes` with only what the person asked to change; SILO saves them to the queued email and raises a fresh card showing the result. When changing the wording, send the WHOLE new message in `changes.body`.',
     input_schema: {
       type: 'object',
       properties: {
-        po: { type: 'string', description: 'The purchase order, by its po_name as a person would say it (e.g. "PO 341") or by po_headers.id.' },
-        connection: { type: 'string', description: 'The connection to send through, by label.' },
-        tool: { type: 'string', description: 'The sending tool on that server, which must be one listed as changing something.' },
-        arguments: { type: 'object', description: 'Arguments in that tool\'s own schema, with {{po_pdf_base64}} where the attachment bytes go.' },
+        po: { type: 'string', description: 'The purchase order, by its po_name as a person would say it (e.g. "PO 341"), by po_headers.id, or "latest" for the newest one.' },
+        connection: { type: 'string', description: 'The mailbox connection to send through, by label. Omit when only one can send.' },
+        changes: {
+          type: 'object',
+          description: 'Only what the person asked to change about the email. Omit entirely to send it as it stands.',
+          properties: {
+            to: { type: 'string', description: 'The new recipient address.' },
+            cc: { type: 'array', items: { type: 'string' }, description: 'The whole new cc list.' },
+            subject: { type: 'string' },
+            body: { type: 'string', description: 'The whole new message, not a fragment.' },
+          },
+        },
         note: { type: 'string', description: 'One short line for the person, if there is anything they should know before approving.' },
       },
-      required: ['po', 'connection', 'tool', 'arguments'],
+      required: ['po'],
     },
   },
   {

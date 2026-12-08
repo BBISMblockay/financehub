@@ -84,6 +84,9 @@ export function matchActionIntent(message) {
   const many = matchRecordWriteMany(text);
   if (many) return many;
   if (text.length > 160) return null;
+  // The whole message, start to end, so it is checked before the judgment
+  // words: "draft" is one of them, and here the card IS the draft.
+  if (NEWEST_PO_SEND.test(text.replace(/[.!]+$/, '').trim())) return { capability: 'send_po_email', target: 'latest' };
   if (NEEDS_JUDGMENT.test(text)) return null;
   // An address in the message is a person choosing a recipient, which is a
   // judgment about who may receive a document. That goes to the full answer,
@@ -146,6 +149,13 @@ function matchRecordWrite(text) {
   // to the ordinary answer.
   return { capability: '', noun, target, inputs: { value } };
 }
+
+// "THE LATEST PO" names one as surely as a number does. Live, 2026-12-08:
+// "Draft email for latest po" fell through to the model, which said the email
+// had to be queued first. Matched only as the WHOLE message, so a sentence
+// that merely mentions the latest PO is still a question for the model. The
+// runner resolves the word to the newest purchase order the person can see.
+const NEWEST_PO_SEND = /^(?:please\s+)?(?:send|email|e-?mail|resend|draft|queue|prepare)\s+(?:(?:an?|the)\s+)?(?:e-?mail\s+(?:for|of)\s+)?(?:the\s+|my\s+|our\s+)?(?:latest|newest|last|most\s+recent)\s+(?:po|purchase\s+order)(?:\s+e-?mail)?(?:\s+to\s+the\s+(?:factory|vendor|supplier))?$/i;
 
 function matchPoSend(text) {
   if (!SEND_VERB.test(text)) return null;
