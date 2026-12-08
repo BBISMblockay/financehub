@@ -302,7 +302,18 @@
     return run();
   }
 
+  /** The recommendations are served from a cache that is rebuilt when the
+   * rank check or the Search Console sync has moved; deriving them live takes
+   * seconds. Whoever opens the page first after a sync pays for the rebuild,
+   * everyone after them reads the cache. It answers at once when nothing has
+   * moved, and a failure here is not fatal: the page then reads whatever the
+   * cache already holds and says how old it is. */
+  async function refreshCache() {
+    try { await sb.rpc('refresh_seo_recommendations_cache'); } catch (_) { /* read what is there */ }
+  }
+
   async function loadAll() {
+    await refreshCache();
     const [recs, land, sc, tasks] = await Promise.all([
       readOrRetry(() => scoped(sb.from('seo_recommendations_v').select('*')).limit(2000)),
       readOrRetry(() => scoped(sb.from('seo_keyword_landscape_v').select('keyword_id, keyword, device, provider, latest_observed_on, latest_top_results, our_serp_position')).limit(4000)),
@@ -312,6 +323,10 @@
     if (recs.error) throw recs.error;
     if (land.error) throw land.error;
     S.recs = recs.data || [];
+    // When this list was last computed (20261208043000): the rows are as of
+    // the last rank check and Search Console sync, not of this instant, and a
+    // refresh that failed leaves an older list on screen.
+    S.recsAt = S.recs.reduce((m, r) => (r.refreshed_at && (!m || r.refreshed_at > m) ? r.refreshed_at : m), null);
     S.landscape = land.data || [];
     S.scEnd = sc.error ? null : (sc.data?.[0]?.day_date || null);
     S.tasks = tasks.error ? [] : (tasks.data || []);
@@ -576,7 +591,7 @@
     el('btnClearFilters').hidden = !filtersActive();
     el('queueCount').textContent = !S.queue.length ? ''
       : (view.length === S.queue.length ? `${S.queue.length} page${S.queue.length === 1 ? '' : 's'}`
-        : `${view.length} of ${S.queue.length}`);
+        : `${view.length} of ${S.queue.length}`) + (S.recsAt ? ` · as of ${dayFmt(S.recsAt)}` : '');
     if (!S.queue.length) {
       el('queue').innerHTML = `<div class="ss-empty"><b>Nothing to work on yet.</b>This needs a completed rank check (Keywords tab → Tracking) and some Search Console history.</div>`;
       return;
