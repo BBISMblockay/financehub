@@ -86,6 +86,21 @@ const tables = {
     });
     R.eq(await refused.locator('#queue [data-key]').count(), 3, 'the queue is served from the cache even when the refresh failed');
     R.not(await refused.locator('#status').innerText(), 'refresh', 'a failed refresh is not reported to the reader as an error');
+
+    // ── 5. An empty list says which empty it is ─────────────────────────
+    // supabase-js RESOLVES with { error }, so the page has to read the result
+    // rather than wrap the call in a try/catch: without that it cannot tell
+    // "no opportunities" from "never computed", and it used to send a reader
+    // after a rank check they already have.
+    const empty = { ...tables, seo_recommendations_v: [] };
+    const broke = await suite.open('/v2/seo-studio.html', empty, {
+      ready: () => !!document.querySelector('#queue .ss-empty'),
+      rpc: { refresh_seo_recommendations_cache: () => ({ __error: { code: '57014', message: 'canceling statement due to statement timeout' } }) },
+    });
+    R.has(await broke.locator('#queue').innerText(), 'could not be rebuilt', 'a failed rebuild is not reported as "nothing to work on"');
+    R.not(await broke.locator('#queue').innerText(), 'rank check', 'and the reader is not sent after a rank check they already have');
+    const genuine = await suite.open('/v2/seo-studio.html', empty, { ready: () => !!document.querySelector('#queue .ss-empty') });
+    R.has(await genuine.locator('#queue').innerText(), 'Nothing to work on yet', 'a genuinely empty list still reads as empty');
   } finally {
     await suite.close();
     if (R.summary().fail) process.exitCode = 1;

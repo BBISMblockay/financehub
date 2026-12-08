@@ -309,7 +309,20 @@
    * moved, and a failure here is not fatal: the page then reads whatever the
    * cache already holds and says how old it is. */
   async function refreshCache() {
-    try { await sb.rpc('refresh_seo_recommendations_cache'); } catch (_) { /* read what is there */ }
+    // supabase-js RESOLVES with { error } rather than throwing, so a try/catch
+    // here would never see a failure: the result has to be read. A failure is
+    // still not fatal -- the cache holds the last sync's list -- but it is
+    // recorded, because a refresh that fails forever would otherwise be
+    // invisible, and renderQueue() needs to know not to say "nothing to work
+    // on yet" when it has no idea whether the list was ever computed.
+    try {
+      const { error } = await sb.rpc('refresh_seo_recommendations_cache') || {};
+      S.refreshFailed = !!error;
+      if (error) console.warn('refresh_seo_recommendations_cache:', error.message || error);
+    } catch (e) {
+      S.refreshFailed = true;
+      console.warn('refresh_seo_recommendations_cache:', e && e.message ? e.message : e);
+    }
   }
 
   async function loadAll() {
@@ -593,7 +606,11 @@
       : (view.length === S.queue.length ? `${S.queue.length} page${S.queue.length === 1 ? '' : 's'}`
         : `${view.length} of ${S.queue.length}`) + (S.recsAt ? ` · as of ${dayFmt(S.recsAt)}` : '');
     if (!S.queue.length) {
-      el('queue').innerHTML = `<div class="ss-empty"><b>Nothing to work on yet.</b>This needs a completed rank check (Keywords tab → Tracking) and some Search Console history.</div>`;
+      // An empty list means one of two different things, and sending a reader
+      // after a rank check they already have is the wrong one.
+      el('queue').innerHTML = S.refreshFailed
+        ? `<div class="ss-empty"><b>The list could not be rebuilt just now.</b>Press Refresh to try again.</div>`
+        : `<div class="ss-empty"><b>Nothing to work on yet.</b>This needs a completed rank check (Keywords tab → Tracking) and some Search Console history.</div>`;
       return;
     }
     if (!view.length) {
