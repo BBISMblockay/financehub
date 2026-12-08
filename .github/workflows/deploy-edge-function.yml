@@ -19,20 +19,12 @@ name: Deploy Edge Function
 # push -- edge functions are deliberately manual here, matching the note in
 # CLAUDE.md that merging a PR does NOT deploy a function.
 
+# A merge to main no longer CALLS this workflow: auto-apply-migrations.yml
+# deploys the functions the merge changed inside its own job, through
+# scripts/deploy-edge-functions.sh, so a merge waits for a runner once instead
+# of once per function. That script READS the NO_JWT_FUNCTIONS line below, so
+# the list still has exactly one home -- keep it one line, in this shape.
 on:
-  # Called by auto-apply-migrations.yml after a merge applies its migrations,
-  # so the --no-verify-jwt list below has exactly one home.
-  workflow_call:
-    inputs:
-      function_name:
-        description: Function slug to deploy, or "all" for every function in supabase/functions
-        required: true
-        type: string
-      project_ref:
-        description: Supabase project ref (defaults to the Silo production project)
-        required: false
-        type: string
-        default: mkquclffrvlzyecnabyf
   workflow_dispatch:
     inputs:
       function_name:

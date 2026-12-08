@@ -127,8 +127,8 @@ Database rules: `supabase/CLAUDE.md`.
 ## Edge functions (summary)
 
 Sources are in `supabase/functions/`. **Merging to `main` deploys the functions that merge changed**, and
-nothing else, through `auto-apply-migrations.yml` calling the "Deploy Edge Function" workflow (which is
-still the only route, and is still dispatchable by hand for a redeploy or for `all`). An agent never
+nothing else, inside the `auto-apply-migrations.yml` job itself (`scripts/deploy-edge-functions.sh`; the
+"Deploy Edge Function" workflow is the by-hand route for a redeploy or for `all`). An agent never
 deploys by hand without Blake's approval; the merge is what carries it. Never paste source through an API client. Several deployed functions
 and triggers have no source here. Rules: `supabase/functions/CLAUDE.md`. Per-function reference:
 `docs/agents/edge-functions.md`.
