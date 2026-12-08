@@ -246,7 +246,17 @@ function makeClient({
       // message is exactly what one of these tests is about.
       const live = waitingCards.filter((row) => !b._gt.some(([col, val]) =>
         col === 'expires_at' && row.expires_at && String(row.expires_at) <= String(val)));
-      return { data: live.slice(0, 2), error: null };
+      // THE DUPLICATE GUARD ASKS FOR ONE CARD BY CONNECTION AND TOOL, and a
+      // double that answered every filter with every row would have made its
+      // test pass whatever the handler asked for. PostgREST honours these; so
+      // does this. (The lesson is #1590's: a test double more generous than
+      // the service hides the guard you are pinning.)
+      const matching = live.filter((row) => b._eq.every(([col, val]) => {
+        if (col === 'connection_id') return String(row.connection_id ?? '') === String(val);
+        if (col === 'detail->>tool') return String(row.detail?.tool ?? '') === String(val);
+        return true;
+      }));
+      return { data: matching.slice(0, b._limit || 2), error: null };
     }
     if (b._table === 'silo_chat_schema_catalog') return { data: catalog, error: null };
     if (b._table === 'silo_mcp_connections_v') return { data: connections, error: null };
@@ -3626,6 +3636,30 @@ await test('a different tool on the same system still gets its card', async () =
     waitingCards: WAITING_CARD,
   });
   eq(calls.route.length, 1, 'a genuinely different ask was refused a card');
+});
+
+await test('the guard is not bounded by what the prompt can hold', async () => {
+  // REVIEW FINDING on #1599, and it was right: the prompt names at most
+  // WAITING_CARD_LIMIT cards because it is a prompt, and the first version
+  // read the guard off that same bounded list -- so a person with six cards
+  // open would have had the oldest fall off the end and the duplicate let
+  // through. The cap belongs to the prompt; the guard asks the database for
+  // exactly the card it is looking for.
+  const others = Array.from({ length: 5 }, (_, i) => ({
+    id: `cccccccc-cccc-4ccc-8ccc-cccccccccc0${i}`,
+    title: `Another card ${i}`,
+    connection_id: PILOT_CONNECTION[0].id,
+    detail: { tool: `other_tool_${i}` },
+    expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+  }));
+  const calls = installProposing('send_email');
+  await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION,
+    siloActionsEnabled: true,
+    // The one that matters is SIXTH, so a five-row snapshot cannot see it.
+    waitingCards: [...others, ...WAITING_CARD],
+  });
+  eq(calls.route.length, 0, 'the sixth waiting card was invisible to the guard');
 });
 
 await test('an expired card blocks nothing', async () => {

@@ -41,6 +41,37 @@ test('anything about the business keeps the map', () => {
   }
 });
 
+test('a quantifier over records nobody has named keeps the map', () => {
+  // REVIEW FINDING on #1599, and it was real. The earlier version excluded
+  // "for every SKU below reorder point" and "for each product that is out of
+  // stock" only because those happen to name business words -- an accident.
+  // The list has to be FOUND before anything can be created from it, and
+  // finding it is exactly what this mode gave up.
+  for (const q of [
+    'create a task for each pending return in SILO',
+    'create a ticket for every broken export',
+    'file an issue for all the failed syncs',
+    'send a message to each person on the launch',
+  ]) {
+    assert.equal(ask(q).mode, 'full', q);
+    assert.equal(ask(q).reason, 'enumerates', q);
+  }
+});
+
+test('a statement about what happened is not an instruction', () => {
+  // Both of these are real messages from the replay. Each carries an outward
+  // verb and a target and asks for nothing; answering either well needs the
+  // map or the action record.
+  for (const q of [
+    'To be clear you did create and I approved card to send that to linear.',
+    'You can see in our shopify API that the products are in there just in draft mode',
+    'we already sent that to monday',
+  ]) {
+    assert.equal(ask(q).mode, 'full', q);
+    assert.equal(ask(q).reason, 'statement', q);
+  }
+});
+
 test('a question is never an instruction', () => {
   for (const q of [
     'Can find existing tasks?',

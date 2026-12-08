@@ -54,6 +54,25 @@ const SILO_RECORD = /\b(po|pos|purchase order|invoice|invoices|payment request|j
 /** A question about the business. Any of these and the request needs the map. */
 const BUSINESS_DATA = /\b(sales|revenue|orders?|inventory|stock|margin|cost|costs|spend|roas|units|sku|skus|aov|sessions|traffic|top|best|worst|trend|compare|projection|forecast|budget|how many|how much|last (week|month|year|quarter)|this (week|month|year|quarter)|yesterday)\b/i;
 
+/** A QUANTIFIER OVER RECORDS NOBODY HAS NAMED. "create a task for each
+ *  pending return" is one instruction and names a target, but the list it
+ *  acts on has to be FOUND first, and finding it is exactly what this mode
+ *  gave up. Review finding on #1599, and it was real: the earlier version
+ *  excluded "for every SKU below reorder point" and "for each product that is
+ *  out of stock" only because those happen to name business words, which is
+ *  an accident, not a rule. The quantifier IS the rule. */
+const ENUMERATES = /\b(each|every|all|any|both)\b/i;
+
+/** A STATEMENT ABOUT WHAT HAPPENED, not an instruction to do something.
+ *  From the replay: "To be clear you did create and I approved card to send
+ *  that to linear" and "You can see in our shopify API that the products are
+ *  in there just in draft mode" both carry an outward verb and a target, and
+ *  neither asks for anything. Answering either well needs the map (or the
+ *  action record), so both belong on the full path. Two cheap shapes cover
+ *  them: an opening subject pronoun, and a past auxiliary anywhere. Both only
+ *  ever move a request to full mode, which is the safe direction. */
+const STATEMENT_SHAPE = /^\s*(i|we|you|they|he|she|it|that|this|there|these|those)\b|\b(did|was|were|have|has|had)\b/i;
+
 /** Question shape. A question mark anywhere, or an interrogative opening. */
 const QUESTION_SHAPE = /\?|^\s*(what|which|how|why|when|where|who|can|do|does|did|is|are|should|could|would)\b/i;
 
@@ -105,6 +124,8 @@ export function classifyRequestMode({
   if (!text) return no('empty');
   if (text.length > MAX_ACTION_CHARS) return no('too_long');
   if (QUESTION_SHAPE.test(text)) return no('question');
+  if (ENUMERATES.test(text)) return no('enumerates');
+  if (STATEMENT_SHAPE.test(text)) return no('statement');
   if (SILO_RECORD.test(text)) return no('silo_record');
   if (BUSINESS_DATA.test(text)) return no('business_data');
   if (!OUTWARD_VERB.test(text)) return no('no_verb');

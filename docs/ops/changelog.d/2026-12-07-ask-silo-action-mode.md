@@ -65,3 +65,33 @@ shared by everyone in the workspace.
 Files: `index.ts`, `prompt-lib.mjs`, `handler.test.mjs` (4 tests), `actions-prompt.test.mjs`. 6 more
 mutations proved. The read goes through the caller's own token, so RLS decides what it sees — and
 that pin now counts the reads instead of knowing a number.
+
+### Review cycle 1 found two real things
+
+**The guard was read off a bounded list.** The prompt names at most five waiting cards, because it is
+a prompt — and the first version checked the duplicate against that same five. A person with six
+cards open would have had the oldest fall off the end and the duplicate let through. The cap belongs
+to the prompt; the guard now asks the database for exactly the card it is looking for, by requester,
+connection and tool. Its test double had to be taught to honour those filters first — a double more
+generous than the service hides the guard you are pinning.
+
+The concurrency half of that finding is real and is **not** fixed here: two chats can both read
+"none" before either inserts. That needs a unique index and a change in the runner, it predates this
+PR (today's index includes an arguments hash, so differently worded duplicates never collided), and
+it is not what happened live. Noted rather than smuggled in.
+
+**A quantifier over records nobody has named was routing.** "create a task for each pending return in
+SILO" is short, says `create`, says `task`, and named none of the disqualifiers — so it routed, and
+then could not find the returns it was supposed to act on. The earlier version excluded "for every
+SKU below reorder point" and "for each product that is out of stock" only because those happen to
+name business words, which is an accident, not a rule. The quantifier is now the rule.
+
+Re-replaying over the same 60 days afterwards sharpened one more: a **statement about what already
+happened** carries an outward verb and a target and asks for nothing ("To be clear you did create and
+I approved card to send that to linear"). Two cheap shapes catch those — an opening subject pronoun
+and a past auxiliary — and both only ever move a request to the full path.
+
+**The replay, re-run on the final classifier.** 542 requests over 60 days; 392 are short enough to
+qualify at all; 52 of those carry an outward verb; **6 route to action mode, and none of the 6 ever
+ran a SQL statement.** Every one is a plain instruction to a connected system. That run credited
+every workspace with six connections, which is stricter than reality.

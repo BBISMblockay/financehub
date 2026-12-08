@@ -1686,15 +1686,19 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // means by "the same card" is the TOOL on the CONNECTION, not the
     // arguments, and that is what this read is for.
     //
-    // Read once, used twice: the prompt says a card is waiting, so the model
-    // does not try, and the propose branch refuses a second one, so it cannot.
+    // Two things stop the duplicate and they are deliberately separate: THIS
+    // read tells the model a card is waiting, so it does not try, and the
+    // propose branch asks the database directly, so it cannot. This one is
+    // bounded because it goes into a prompt; that one is not, because a cap on
+    // a guard is a hole in it.
+    //
     // Expired cards are left out -- an expired card is no card, which is the
     // rule the typed-verdict route above already uses -- and the read is
     // totally ordered, because what it returns reaches a cached block.
     const { data: waitingRows } = actionsEnabled === true
       ? await callerClient
         .from('silo_action_requests')
-        .select('id, title, connection_id, detail')
+        .select('id, title, connection_id')
         .eq('status', 'proposed')
         .eq('requested_by', userData.user.id)
         .gt('expires_at', new Date().toISOString())
@@ -1703,11 +1707,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         .limit(WAITING_CARD_LIMIT)
       : { data: [] };
     const waitingCards = ((waitingRows ?? []) as Array<{
-      title?: string | null; connection_id?: string | null; detail?: { tool?: unknown } | null;
+      title?: string | null; connection_id?: string | null;
     }>).map((row) => ({
       title: String(row.title ?? ''),
       via: labelByConnection.get(String(row.connection_id ?? '')) || null,
-      tool: typeof row.detail?.tool === 'string' ? row.detail.tool : null,
     }));
     const actionsSection = buildActionsSection({
       capabilities: (capabilityRows ?? []) as Array<Record<string, unknown>>,
@@ -2779,14 +2782,37 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           // the team name ("Silo" against "SIL"), which is precisely how a
           // re-proposal of the same ask looks. This never settles anything and
           // never cancels anything; it refuses to ADD.
-          const alreadyWaiting = waitingCards.find((card) => card.tool === toolName
-            && String(card.via || '').trim().toLowerCase() === label.toLowerCase());
+          //
+          // ASKED OF THE DATABASE, not of the bounded list the prompt was
+          // built from (review finding on #1599, and it was right): that list
+          // is capped at WAITING_CARD_LIMIT because it goes into a prompt, and
+          // a person with six cards open would have had the oldest one fall
+          // off the end and a duplicate let through. The cap belongs to the
+          // prompt; the guard asks for exactly the card it is looking for.
+          const connectionId = ((connectionRows ?? []) as Array<{ id?: string; label?: string }>)
+            .find((row) => String(row.label ?? '').trim().toLowerCase() === label.toLowerCase())?.id;
+          const { data: duplicates } = connectionId && toolName
+            ? await callerClient
+              .from('silo_action_requests')
+              .select('id, title')
+              .eq('status', 'proposed')
+              .eq('requested_by', userData.user.id)
+              .eq('connection_id', connectionId)
+              .eq('detail->>tool', toolName)
+              .gt('expires_at', new Date().toISOString())
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: true })
+              .limit(1)
+            : { data: [] };
+          const alreadyWaiting = (Array.isArray(duplicates) && duplicates.length
+            ? duplicates[0] as { title?: string | null }
+            : null);
           if (alreadyWaiting) {
             resultContent = JSON.stringify({
               proposed: false,
               already_waiting: true,
-              card: alreadyWaiting.title,
-              next_step: `NO NEW CARD WAS MADE, and none is needed: "${alreadyWaiting.title}" is already waiting for their approval, just above your last message, with nothing done yet. Do not call any tool. Tell them in one line that it is still waiting and that pressing its button -- or typing approve or cancel -- settles it.`,
+              card: String(alreadyWaiting.title || 'that card'),
+              next_step: `NO NEW CARD WAS MADE, and none is needed: "${String(alreadyWaiting.title || 'that card')}" is already waiting for their approval, just above your last message, with nothing done yet. Do not call any tool. Tell them in one line that it is still waiting and that pressing its button -- or typing approve or cancel -- settles it.`,
             });
             // Pushed HERE and the loop continued, the way the duplicate-concept
             // guard does: a `continue` without this would leave the model's
