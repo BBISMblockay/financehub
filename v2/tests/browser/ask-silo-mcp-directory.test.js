@@ -193,6 +193,35 @@ const CONNECTIONS = [
     (await on.url()).startsWith('https://vendor.example/authorize'));
   await on.close();
 
+  // ── 4b. signing in again on a connection that still works ──────────────
+  // Remove used to be the only way to a fresh sign-in on a healthy row, and
+  // for a connection made with the workspace's own client it took that
+  // client with it. The press names the STORED connection and nothing else,
+  // so the function reuses its address, its client and its tool choices.
+  starts.length = 0;
+  const again = await open(true);
+  await again.waitForTimeout(700);
+  await again.click('#btnTools');
+  await again.waitForTimeout(200);
+  await again.route('https://vendor.example/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: '<title>vendor</title>' }));
+  const healthy = await again.evaluate(() =>
+    [...document.querySelectorAll('[data-mcp-row="c1"] button')].map((b) => b.textContent.trim()));
+  r.ok('a healthy connection offers Sign in again beside its tools',
+    healthy.includes('Sign in again') && healthy.includes('Tools') && healthy.includes('Remove'));
+  r.ok('one that needs a sign-in still offers exactly one sign-in press', await again.evaluate(() =>
+    document.querySelectorAll('[data-mcp-row="c2"] [data-mcp-signin]').length === 1));
+  await again.click('[data-mcp-row="c1"] [data-mcp-signin]');
+  await again.waitForTimeout(900);
+  r.test('pressing it starts exactly one sign-in', () => r.eq(starts.length, 1));
+  r.test('for the stored connection', () => r.eq(starts[0] && starts[0].connection_id, 'c1'));
+  r.ok('and sends no slug, address, client id or secret of its own', !!starts[0]
+    && !['slug', 'server_url', 'serverUrl', 'url', 'client_id', 'client_secret', 'oauth_client_id', 'oauth_client_secret']
+      .some((k) => k in starts[0]));
+  r.ok('the page followed the vendor URL the function returned',
+    (await again.url()).startsWith('https://vendor.example/authorize'));
+  await again.close();
+
   // ── 5. the two fallbacks ───────────────────────────────────────────────
   starts.length = 0;
   const fb = await open(true);
