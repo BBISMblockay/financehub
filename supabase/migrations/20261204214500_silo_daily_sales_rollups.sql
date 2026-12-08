@@ -254,9 +254,17 @@ grant select on public.silo_product_day_v to authenticated;
 -- ---------------------------------------------------------------------------
 -- 3. The reader views: rolled-up days, plus a live tail for anything newer.
 -- ---------------------------------------------------------------------------
--- security_invoker stays at its default (true): both the rollup and the base
--- tables carry the same company policy, so RLS is the boundary here and no
--- definer wrapper is needed or wanted.
+-- CORRECTED 2026-12-08 (20261208060000, which reads silo_orders_day_v): this
+-- paragraph used to say "security_invoker stays at its default (true)". It is
+-- not true -- PostgreSQL's default for security_invoker is FALSE, and these
+-- three views carry no `with (...)` clause, so on production their reloptions
+-- are null and they run as their OWNER. RLS on the rollups and on the base
+-- tables is bypassed through them. What separates tenants here is the explicit
+-- `company_entity_id = (select public.active_company_id())` filter on EVERY
+-- branch of each view, and removing any one of them leaks every workspace's
+-- rows into every other. Do not drop one on the grounds that RLS will catch
+-- it; it will not. verify_v2_schema.d/report_channels_from_orders_day.sql
+-- counts those filters on silo_orders_day_v for exactly this reason.
 --
 -- `is_live` says which branch a row came from. It is there so a page can say
 -- "today is live, the rest is as of the last sync" instead of a reader having

@@ -71,12 +71,23 @@
 -- does not, and that mistake measured 2,135 ms here against 89 ms, scanning
 -- 825,704 rows it had no need to see. Do not "simplify" it into a join.
 --
--- FAIL-SOFT, not fail-fast: a company with no rollup rows at all -- a brand-new
--- workspace, or one whose rebuild has never run -- makes silo_orders_day_v's
--- tail bound '-infinity', so the tail reads that company's orders directly and
--- the 90-day filter below drops the old ones. The answer is still right; it
--- just costs what it used to. That is the correct direction for a dropdown: a
--- missing rollup must not empty it.
+-- FAIL-SOFT, and what that actually costs. A company with no rollup rows at all
+-- makes silo_orders_day_v's tail bound '-infinity', so the tail reads that
+-- company's WHOLE order history -- plus the per-order shopify_order_lines
+-- lateral the slicer has no use for -- and the 90-day filter below drops the
+-- old rows afterwards. That filter sits on a grouped expression, so it cannot
+-- become an index condition: for a company with a long history and no rollup
+-- rows this is SLOWER than the definition it replaces, not equal to it. The
+-- answer is still right, which is the direction that matters for a dropdown -- a
+-- missing rollup must not empty it -- but do not read this as free.
+--
+-- It is unreachable today and was checked, not assumed: refresh_silo_daily_rollups()
+-- is a full rebuild for every company, chained into every sales sync since
+-- 20261204214500, and on production every company that has an order has rollup
+-- rows. A brand-new workspace reaches this path with no history to scan. If it
+-- ever stops being unreachable, the fix is a floor on the tail's bound inside
+-- silo_orders_day_v -- greatest(rolled_through + 1, the window's start) -- and
+-- that belongs in a change of its own, because that view feeds the reports.
 --
 -- WHERE THE TENANT BOUNDARY NOW IS, because the obvious reading is wrong.
 -- silo_orders_day_v carries no `with (security_invoker = ...)`, so PostgreSQL's

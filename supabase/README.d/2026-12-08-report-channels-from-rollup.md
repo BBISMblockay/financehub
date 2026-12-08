@@ -32,3 +32,12 @@ and its own explicit `company_entity_id = active_company_id()` filter is the
 boundary. The drift check reports CRITICAL if that filter goes missing. One
 consequence: a session with no active company (service role, platform job) reads
 nothing here. The only caller is `v3/dashboard.html`'s filter bar, in a browser.
+
+Two rules the drift fragment itself had to learn, both invisible in a passing run:
+reach every object through `to_regclass()`, never a `'public.x'::regclass` cast
+(a literal cast resolves at parse time, so a `MISSING:` branch never runs and the
+whole fragment raises); and count the filter **comparisons**
+(`company_entity_id = ( SELECT active_company_id`), not mentions of
+`active_company_id` — `pg_get_viewdef` writes an `AS active_company_id` alias on
+each one, so the mention count is 6 where the filter count is 3, and a threshold
+on the former still passes with one filter pulled out.

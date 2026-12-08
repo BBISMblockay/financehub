@@ -43,7 +43,25 @@ full-joined on (company, channel): zero rows on either side only — 12, 7, 1, 7
 9 channels respectively. `scripts/tests/silo-daily-rollups-database.test.mjs` pins
 the same comparison in a real PostgreSQL over a channel remap, a cancelled-only
 channel, the 90-day edge, the live tail and both tenants, and over the leak that
-removing that filter causes. Eleven checks, six mutations, all six caught.
+removing that filter causes. 32 checks in the file, eight mutations, all eight
+caught.
+
+Two faults in the drift fragment itself came out of the second review, and both
+are worth carrying because neither is visible in a passing run:
+
+- It reached its objects through `'public.x'::regclass`. A literal cast is
+  resolved when the statement is **parsed**, so the `MISSING:` branches written
+  to name the unapplied migration could never run — the fragment raised instead,
+  and the drift check would have printed `relation … does not exist` where it
+  should have printed what to apply. Everything goes through `to_regclass()` now,
+  and a check drops the view and asserts the message (mutation `castverify`).
+- The tenant-filter guard counted the string `active_company_id`, and
+  `pg_get_viewdef` writes each scalar subquery with an `AS active_company_id`
+  alias — so the real count is **6, not 3**, and pulling one branch's filter out
+  left 4 and still read `OK`. It counts the **comparisons** now
+  (`company_entity_id = ( SELECT active_company_id`), which is exactly 3, and a
+  check pulls one of the three and proves both the leak and the CRITICAL
+  (mutations `countmentions`, and the leak itself).
 
 Three things the migration's header spells out for whoever touches it next.
 

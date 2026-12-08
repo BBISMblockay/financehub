@@ -782,7 +782,16 @@ const SLICER_BEFORE = (() => {
   return src.slice(start, end + 1)
     .replace('public.silo_report_channels_v', 'public.silo_report_channels_before_v');
 })();
-const CHANNELS_VERIFY = readFileSync('supabase/verify_v2_schema.d/report_channels_from_orders_day.sql', 'utf8');
+const CHANNELS_VERIFY = (() => {
+  let sql = readFileSync('supabase/verify_v2_schema.d/report_channels_from_orders_day.sql', 'utf8');
+  if ((process.env.CHANNELS_MUTATION || '') === 'castverify') {
+    sql = sql.replace(/to_regclass\('(public\.[a-z_]+)'\)/g, "'$1'::regclass");
+  }
+  if ((process.env.CHANNELS_MUTATION || '') === 'countmentions') {
+    sql = sql.replace("'company_entity_id = \\(+\\s*SELECT active_company_id', 'gi'", "'active_company_id', 'g'");
+  }
+  return sql;
+})();
 //
 // MUTATIONS. CHANNELS_MUTATION rewrites the slicer migration before it is
 // applied, so that breaking the fix is proved to fail a check here:
@@ -793,6 +802,12 @@ const CHANNELS_VERIFY = readFileSync('supabase/verify_v2_schema.d/report_channel
 //   CHANNELS_MUTATION=cancelled  cancelled-only channels offered as slices
 //   CHANNELS_MUTATION=rawname    the raw source_name offered, not the display name
 //   CHANNELS_MUTATION=definer    security_invoker dropped, so RLS stops applying
+//   CHANNELS_MUTATION=castverify the drift check reaches objects by a ::regclass
+//                                cast, so a missing one raises instead of being
+//                                reported
+//   CHANNELS_MUTATION=countmentions the filter guard counts mentions of
+//                                active_company_id instead of the comparisons,
+//                                so losing one filter of three still reads OK
 const CHANNELS_MUT = process.env.CHANNELS_MUTATION || '';
 const CHANNELS = (() => {
   let sql = readFileSync('supabase/migrations/20261208060000_report_channels_from_orders_day.sql', 'utf8');
@@ -812,7 +827,8 @@ const CHANNELS = (() => {
   if (CHANNELS_MUT === 'cancelled') sql = sql.replace('and d.is_cancelled = false', 'and true');
   if (CHANNELS_MUT === 'rawname') sql = sql.replace(/d\.resolved_channel_name as channel,\s*\n\s*d\.resolved_channel_name as label/, 'd.source_name as channel,\n       d.source_name as label');
   if (CHANNELS_MUT === 'definer') sql = sql.replace('with (security_invoker = true)', '');
-  if (CHANNELS_MUT && !['norollup', 'notail', 'nobound', 'cancelled', 'rawname', 'definer'].includes(CHANNELS_MUT)) {
+  if (CHANNELS_MUT && !['norollup', 'notail', 'nobound', 'cancelled', 'rawname', 'definer',
+                        'castverify', 'countmentions'].includes(CHANNELS_MUT)) {
     // A typo in a mutation name would otherwise apply NO mutation and pass
     // green, which in a CI loop reads as "that guard is untested".
     throw new Error(`unknown CHANNELS_MUTATION: ${CHANNELS_MUT}`);
@@ -959,7 +975,7 @@ await test('the tenant boundary is silo_orders_day_v\u2019s own company filter',
     assert.ok(leaked.includes('b-only-channel'),
       'this test is only meaningful if dropping the filter does leak; it did not, so re-read the chain');
     const [bad] = await q(CHANNELS_VERIFY);
-    assert.match(bad.report_channels_rollup_check, /has lost its company filter/,
+    assert.match(bad.report_channels_rollup_check, /has lost a company filter/,
       'the drift check must name the leak, since nothing on the page would');
   } finally {
     await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
@@ -972,6 +988,57 @@ await test('the tenant boundary is silo_orders_day_v\u2019s own company filter',
   assert.equal(back, true, 'the company filter must be left as it was found');
   const a = await channelsFor(CO_A, 'public.silo_report_channels_v');
   assert.ok(!a.includes('b-only-channel'), 'and isolation must hold again');
+});
+
+await test('the drift check catches ONE of the three company filters going', async () => {
+  // The fault a substring test misses. silo_orders_day_v carries the filter in
+  // three places -- the rolled-through CTE, the rolled branch and the live tail
+  // -- and dropping it from the ROLLED BRANCH alone puts every workspace's
+  // rolled channel names in every other workspace's dropdown while two
+  // mentions of active_company_id() remain in the definition. So the check
+  // counts them.
+  const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
+  // Neutralise the SECOND of the three comparisons -- the rolled branch -- by
+  // comparing the column with itself, which is a tautology and therefore a
+  // leak. The pattern is PAREN-BALANCED on purpose: a trailing `\)+` eats the
+  // enclosing WHERE group's closing paren too and the view then fails to parse,
+  // which would look like a test bug rather than a guard that works.
+  const FILTER = /(\w+)\.company_entity_id = \(\s*SELECT active_company_id\(\) AS active_company_id\)/g;
+  const hits = [...def.matchAll(FILTER)];
+  assert.equal(hits.length, 3,
+    'silo_orders_day_v must carry the filter in three places; re-read it and re-read the drift check');
+  const second = hits[1];
+  const onePulled = def.slice(0, second.index)
+    + `${second[1]}.company_entity_id = ( SELECT ${second[1]}.company_entity_id)`
+    + def.slice(second.index + second[0].length);
+  try {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${onePulled}`);
+    const [bad] = await q(CHANNELS_VERIFY);
+    assert.match(bad.report_channels_rollup_check, /has lost a company filter/,
+      'losing ONE filter of the three must be CRITICAL, not OK');
+    const leaked = await channelsFor(CO_A, 'public.silo_report_channels_v');
+    assert.ok(leaked.includes('b-only-channel'),
+      'and it must actually leak, or this check is guarding nothing');
+  } finally {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
+  }
+  const [{ n }] = await q(`select (select count(*) from regexp_matches(
+      pg_get_viewdef('public.silo_orders_day_v'::regclass),
+      'company_entity_id = \\(+\\s*SELECT active_company_id', 'gi'))::int n`);
+  assert.equal(n, 3, 'the three filters must be left as they were found');
+});
+
+await test('the drift check says MISSING, rather than raising, when the view is gone', async () => {
+  // An object reached by a '...'::regclass cast is resolved when the statement
+  // is PARSED, so a CASE branch written to report it missing never runs and the
+  // whole fragment raises instead -- which in the drift check reads as a broken
+  // check rather than as the name of the migration to run. No `q()` here and no
+  // asUser(), so this rollback is a real one.
+  await db.exec('begin');
+  await db.exec('drop view public.silo_report_channels_v');
+  const [row] = await q(CHANNELS_VERIFY);
+  assert.match(row.report_channels_rollup_check, /^MISSING: silo_report_channels_v is gone/);
+  await db.exec('rollback');
 });
 
 await test('the slicer is not reachable by anon and keeps security_invoker', async () => {
