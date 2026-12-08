@@ -51,6 +51,14 @@ const MUTATIONS = {
   deadendshown: ['/silo-chat.html', "if (role === 'assistant' && !isError && requestId && !reported) {", "if (role === 'assistant' && !isError && requestId && reported) helpHtml = '<div class=\"ac-answer-actions\">Reported to SILO.</div>'; else if (role === 'assistant' && !isError && requestId) {"],
   // ...or on a card that failed.
   cardshown: ['/silo-chat.html', "      + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;", "      + (kind === 'failed' ? '<div>Reported to SILO.</div>' : '') + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;"],
+  // The page stops telling the server which conversation this is.
+  noconversation: ['/silo-chat.html', "conversation_id: currentConversationId(),", ''],
+  // New chat keeps the old conversation, so its found things follow the person.
+  sameconversation: ['/silo-chat.html', "\n    conversationId = null;", "\n    void 0;"],
+  // A choice is cut down to two, like a next step.
+  choicecut: ['/silo-chat.html', ".slice(0, picking ? 6 : 2);", ".slice(0, 2);"],
+  // Steps stay on screen, pressable, while the message they sent is running.
+  stepsstale: ['/silo-chat.html', "says something else.\n    document.querySelectorAll('#log [data-next-steps]').forEach((node) => node.remove());", 'says something else.'],
   reportunlogged: ['/silo-chat.html', "typeof data.request_id === 'string' && data.audit_logged !== false ? data.request_id : null", "typeof data.request_id === 'string' ? data.request_id : null"],
 };
 // The person is never told that SILO files anything about their chat.
@@ -112,9 +120,11 @@ const r = createReporter('ask-silo-next-step');
   const suite = await startSuite({ viewport: { width: 1280, height: 900 }, secureContext: true, transform });
 
   let chatReply = ANSWERED;
+  let holdMs = 0;
   const asked = [];
   await suite.context.route('**/functions/v1/silo-chat', async (route) => {
     asked.push(JSON.parse(route.request().postData() || '{}'));
+    if (holdMs) await new Promise((done) => setTimeout(done, holdMs));
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(chatReply) });
   });
   let runReply = { ok: true, status: 'done', outcome: 'ok', message: 'Done.' };
@@ -289,6 +299,66 @@ const r = createReporter('ask-silo-next-step');
     await page.$(`[data-action-card="${OLD}"] [data-redraft]`) === null);
   r.ok('nothing in the whole conversation says anything was reported or filed',
     !SAYS_FILED.test(await page.textContent('#log')));
+
+  // ── 7. next steps are buttons, and the conversation has an id ─────────
+  const STEPS = {
+    answer: 'Not yet. That app sends purchase-order emails here.', queries_run: [], request_id: REQUEST,
+    next_steps: [
+      { label: 'Send a queued PO', ask: 'send the queued PO email' },
+      { label: 'Schedule a report', ask: 'email me the weekly sales report every Monday' },
+      { label: 'A third', ask: 'a third thing' },
+    ],
+  };
+  await say(page, 'can that app send reports', STEPS);
+  const offered = await page.$$eval('#log [data-next-steps] [data-next-ask]', (nodes) => nodes.map((n) => n.textContent));
+  r.test('an answer offers its next steps as buttons, two at most', () => r.eq(offered, ['Send a queued PO', 'Schedule a report']));
+  const beforeStep = asked.length;
+  chatReply = ANSWERED;
+  holdMs = 800;
+  await page.click('#log [data-next-ask]');
+  await page.waitForTimeout(250);
+  r.ok('the buttons go as the message is accepted, not when its answer lands', await page.$('#log [data-next-steps]') === null);
+  holdMs = 0;
+  await page.waitForTimeout(1300);
+  r.test('a press sends that step as the next message, once', () => {
+    r.eq(asked.length, beforeStep + 1);
+    const last = asked[asked.length - 1].history;
+    r.eq(last[last.length - 1].content, 'send the queued PO email');
+  });
+  await say(page, 'can that app send reports', STEPS);
+  await say(page, 'never mind, what were sales', ANSWERED);
+  r.ok('steps offered under an older answer do not outlive the next message', await page.$('#log [data-next-steps]') === null);
+
+  // A pick: up to six of the app's own values, pressed instead of typed.
+  const CHOICE = {
+    answer: 'Which team should this go to?', queries_run: [], request_id: REQUEST,
+    choice: { question: 'Which team?', options: ['SIL', 'Design', 'Design Ops'].map((label) => ({ label, ask: label })) },
+    next_steps: [{ label: 'Something else', ask: 'something else' }],
+  };
+  await say(page, 'add it to the tracker', CHOICE);
+  const picks = await page.$$eval('#log [data-next-steps="choice"] [data-next-ask]', (nodes) => nodes.map((n) => n.textContent));
+  r.test('a choice shows the app\'s own options as buttons, and only those', () => r.eq(picks, ['SIL', 'Design', 'Design Ops']));
+  chatReply = ANSWERED;
+  await page.click('#log [data-next-ask="Design"]');
+  await page.waitForTimeout(700);
+  r.test('pressing one sends it', () => {
+    const last = asked[asked.length - 1].history;
+    r.eq(last[last.length - 1].content, 'Design');
+  });
+
+  const ids = asked.map((body) => body.conversation_id);
+  const thisChat = ids[ids.length - 1];
+  r.ok('every request says which conversation it is in', /^[A-Za-z0-9-]{8,64}$/.test(String(thisChat)) && ids.slice(-3).every((id) => id === thisChat));
+  await page.reload();
+  await page.waitForFunction(() => !!document.getElementById('input'));
+  await page.waitForTimeout(500);
+  await say(page, 'and the week before', ANSWERED);
+  r.test('a reload stays in the same conversation', () => r.eq(asked[asked.length - 1].conversation_id, thisChat));
+  await page.click('#btnNewChat');
+  await page.waitForTimeout(400);
+  await say(page, 'what were sales', ANSWERED);
+  const fresh = asked[asked.length - 1].conversation_id;
+  r.ok('New chat starts a new conversation', /^[A-Za-z0-9-]{8,64}$/.test(String(fresh)) && fresh !== thisChat);
 
   await page.close();
   await suite.close();
