@@ -112,14 +112,20 @@ jobs:
           # Added migration files only. Renames and edits of an already-applied
           # migration are NOT applied -- rewriting history in production is not
           # something a merge should do silently.
-          git diff --name-only --diff-filter=A "$base" "$HEAD_SHA" -- supabase/migrations/ \
-            | grep -E '^supabase/migrations/[^/]+\.sql$' | sort > new-migrations.txt || true
+          #
+          # The diff is its OWN command, with nothing after it to forgive a
+          # failure. It used to be the head of a pipeline ending in `|| true`
+          # (grep exits 1 when nothing matches), which also forgave git itself
+          # failing: the list came out empty, nothing was applied or deployed,
+          # and the run was green. A diff that cannot be read is a stop.
+          git diff --name-only --diff-filter=A "$base" "$HEAD_SHA" -- supabase/migrations/ > added-files.txt
+          { grep -E '^supabase/migrations/[^/]+\.sql$' added-files.txt || true; } | sort > new-migrations.txt
 
           # Changed function directories. A file sitting directly in
           # supabase/functions (CLAUDE.md) belongs to no function, and a slug
           # starting with _ or . is shared code, not a deployable function.
-          git diff --name-only --diff-filter=ACMR "$base" "$HEAD_SHA" -- supabase/functions/ \
-            | awk -F/ 'NF >= 4 { print $3 }' | sort -u > touched-dirs.txt || true
+          git diff --name-only --diff-filter=ACMR "$base" "$HEAD_SHA" -- supabase/functions/ > touched-files.txt
+          awk -F/ 'NF >= 4 { print $3 }' touched-files.txt | sort -u > touched-dirs.txt
           : > deploy-functions.txt
           while read -r slug; do
             [ -n "$slug" ] || continue
@@ -171,10 +177,14 @@ jobs:
 
       - name: Note the functions to deploy
         if: always()
+        env:
+          DIFF_OUTCOME: ${{ steps.changed.outcome }}
         run: |
           set -euo pipefail
           { echo ""; echo "### Edge functions"; echo ""; } >> "$GITHUB_STEP_SUMMARY"
-          if [ -s deploy-functions.txt ]; then
+          if [ "$DIFF_OUTCOME" != "success" ]; then
+            echo "The push's diff could not be worked out, so nothing was applied or deployed." >> "$GITHUB_STEP_SUMMARY"
+          elif [ -s deploy-functions.txt ]; then
             sed 's/^/- /' deploy-functions.txt >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No function changed in this push." >> "$GITHUB_STEP_SUMMARY"
