@@ -3160,7 +3160,7 @@ jobs:
       # company, a key untouched for 30 days is swept, no reader can aim any of
       # it at another company, and the readers stay STABLE and invoker so Ask
       # SILO's read-only transaction can still run them.
-      # Mutations: SC_TOP_MUTATION=refresh-unscoped | reader-ignores-fingerprint | fingerprint-ignores-backfill | fingerprint-ignores-properties | empty-not-cached | reader-volatile | reader-definer | authenticated-writes | window-off-by-one | no-stamp-trigger | live-drifts | warm-one-company | no-retention | fallback-takes-a-company | refresh-trusts-caller
+      # Mutations: SC_TOP_MUTATION=refresh-unscoped | reader-ignores-fingerprint | fingerprint-ignores-backfill | fingerprint-ignores-properties | empty-not-cached | reader-volatile | reader-definer | authenticated-writes | window-off-by-one | no-stamp-trigger | live-drifts | warm-one-company | no-retention | fallback-takes-a-company | refresh-trusts-caller | warm-not-forced | unbounded-keys | catalog-visible
       - name: Execute Search Console top-N cache regressions
         run: node scripts/tests/search-console-top-cache-database.test.mjs
 
@@ -3656,7 +3656,7 @@ jobs:
       - name: The Search Console top-N cache guards, removed, must break it
         run: |
           set -u
-          for m in refresh-unscoped reader-ignores-fingerprint fingerprint-ignores-backfill fingerprint-ignores-properties empty-not-cached reader-volatile reader-definer authenticated-writes window-off-by-one no-stamp-trigger live-drifts warm-one-company no-retention fallback-takes-a-company refresh-trusts-caller; do
+          for m in refresh-unscoped reader-ignores-fingerprint fingerprint-ignores-backfill fingerprint-ignores-properties empty-not-cached reader-volatile reader-definer authenticated-writes window-off-by-one no-stamp-trigger live-drifts warm-one-company no-retention fallback-takes-a-company refresh-trusts-caller warm-not-forced unbounded-keys catalog-visible; do
             echo "--- $m ---"
             if SC_TOP_MUTATION="$m" node scripts/tests/search-console-top-cache-database.test.mjs; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"

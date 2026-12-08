@@ -77,8 +77,24 @@ run with the same `synced_at`, and its retirement sweep runs after that. A
 hand-written change to the query table alone is not seen until the next sync; a
 test pins exactly that.
 
-25 checks in `scripts/tests/search-console-top-cache-database.test.mjs`, fifteen
-mutations, all fifteen caught, plus an unknown mutation name. A new drift-check
+Review cycle 2 added four more guards, each a way the page could have gone back
+to failing with nothing red anywhere: the sync's sweep **forces** a rebuild
+(the sync upserts site rows before it retires superseded detail rows, so a
+browser refresh landing in that gap would stamp a current fingerprint onto
+pre-sweep rows); a sweep that fails any key now **raises with the counts**
+instead of returning a key count a sync would log as success; the fingerprint
+stores `synced_at` as an **epoch** rather than a timestamp cast, because it is
+written in the sync's session and compared in the browser's and `::text` renders
+in the session's `TimeZone`; and both cache tables are **hidden from the model
+and the Developer API** (`is_hidden` is that allowlist since 20261030110000), so
+nothing selects a stale key straight out of the plumbing. A reader may also hold
+at most 200 keys, because a window never seen before has no fingerprint to
+compare and nothing else bounded it.
+
+29 checks in `scripts/tests/search-console-top-cache-database.test.mjs`, eighteen
+mutations, all eighteen caught, plus an unknown mutation name — and the header's
+mutation list is itself asserted against the code, so a documented command that
+would abort fails the suite. A new drift-check
 fragment covers the grants, RLS, the STABLE/invoker contract on the readers, the
 definer refresh and the window resolver whose loss would make the cache silently
 never hit.

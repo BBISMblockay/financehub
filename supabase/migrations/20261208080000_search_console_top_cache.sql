@@ -218,7 +218,13 @@ set search_path = public
 as $$
   select coalesce(
            max(s.day_date)::text, '-') || '|' ||
-         coalesce(max(s.synced_at)::text, '-') || '|' ||
+         -- EPOCH, not a timestamp cast: ::text renders in the session's
+         -- TimeZone, and this fingerprint is WRITTEN by the service-role sync
+         -- session and COMPARED in the browser's. One `Prefer: timezone=`
+         -- header, one `alter role ... set timezone`, and every comparison
+         -- would fail -- the cache would rebuild nightly, never hit, and the
+         -- page would be exactly as slow as before with nothing red anywhere.
+         coalesce(extract(epoch from max(s.synced_at))::text, '-') || '|' ||
          count(*)::text || '|' ||
          coalesce(string_agg(distinct s.site_url, ',' order by s.site_url), '-')
     from public.search_console_site_daily s
@@ -599,6 +605,18 @@ begin
     return -1;
   end if;
 
+  -- A NEW key is the one case a reader can ask for repeatedly: for a window
+  -- never seen before v_have is null, so the "only when it is stale" guard
+  -- above does not apply, and p_days/p_end are whatever the caller sent. The
+  -- page's four presets rewrite the same keys forever, and a custom range is
+  -- one more; a loop over p_end is what this bounds. 200 keys is far more than
+  -- any person browses in 30 days, and the sweep below retires the unused.
+  if v_have is null
+     and (select count(*) from public.search_console_top_cache_state s2
+           where s2.company_entity_id = p_company) >= 200 then
+    return -1;
+  end if;
+
   -- delete + insert inside the caller's transaction: MVCC shows every other
   -- reader the previous list until it commits, so no page sees a half-built
   -- window.
@@ -723,25 +741,58 @@ declare
   v_days    integer;
   v_kind    text;
   v_built   integer := 0;
+  v_failed  integer := 0;
   v_rows    integer;
 begin
+  -- ORDERED, because the advisory locks below are held until this whole sweep
+  -- commits and the nightly and a manual backfill overlap with no concurrency
+  -- gate (20260914130000). Two sweeps enumerating companies in different
+  -- orders would each hold a key the other wants.
   for v_company in
     select distinct s.company_entity_id from public.search_console_site_daily s
+     order by 1
   loop
     foreach v_days in array coalesce(p_days, array[7, 28, 90, 365]) loop
       foreach v_kind in array array['page', 'query'] loop
         -- One company's missing data, or one window too slow even here, must
         -- not stop the rest of the sweep.
         begin
-          v_rows := public.search_console_top_write(v_company, v_kind, v_days, null, false);
+          -- FORCED, deliberately. search-console-sync-core.mjs upserts the
+          -- site rows BEFORE it retires superseded page and query rows, so for
+          -- the length of that gap the site table already carries the run's new
+          -- synced_at. A browser refresh landing in the gap would build a key
+          -- from pre-sweep rows and stamp it with the post-sync fingerprint,
+          -- and an unforced warm here would then find it "current" and leave
+          -- the retired rows in the served list until the next night.
+          v_rows := public.search_console_top_write(v_company, v_kind, v_days, null, true);
           if v_rows >= 0 then v_built := v_built + 1; end if;
-        exception when others then
-          raise warning 'search_console_top_warm_all: % % %d failed: %',
-            v_company, v_kind, v_days, sqlerrm;
+        exception
+          -- A CANCEL IS NOT A DATA ERROR. plpgsql's `others` already does not
+          -- catch query_canceled (PostgreSQL excludes it, along with
+          -- assert_failure), so this arm is explicit rather than load-bearing
+          -- for a timeout -- measured, because the first version of this
+          -- comment claimed `others` would swallow one. It IS load-bearing for
+          -- admin_shutdown, which `others` does catch, and it says in the file
+          -- which failures must never be turned into a warning: without it,
+          -- the sync would log success while the windows a browser cannot
+          -- build were never built. 20261204170000 carries the same guard.
+          when query_canceled or admin_shutdown then
+            raise;
+          when others then
+            v_failed := v_failed + 1;
+            raise warning 'search_console_top_warm_all: % % %d failed: %',
+              v_company, v_kind, v_days, sqlerrm;
         end;
       end loop;
     end loop;
   end loop;
+  -- Success and partial failure must be distinguishable by the caller, not
+  -- only in the server log, which no sync ever reads: a key that failed is a
+  -- window a browser cannot build for itself.
+  if v_failed > 0 then
+    raise exception 'search_console_top_warm_all: % keys built, % failed (see the server log for each)',
+      v_built, v_failed using errcode = 'data_exception';
+  end if;
   return v_built;
 end;
 $$;
@@ -940,3 +991,15 @@ where relname = 'search_console_site_daily'
   and coalesce(description, '') not like '%TOP-N CACHE (20261208080000)%';
 
 select public.refresh_chat_schema_catalog();
+
+-- The refresh lists every public relation, and since 20261030110000 is_hidden
+-- is also the allowlist for the Developer API and the SILO MCP's
+-- describe_tables/query. These two are PLUMBING: a model that found them would
+-- select straight from them and get whatever keys happen to be stored --
+-- several windows mixed together, and up to 30 days of keys whose fingerprint
+-- no longer matches -- instead of the RPC that checks currency. The sibling
+-- cache hides its own the same way (20261208050000).
+update public.silo_chat_schema_catalog
+   set is_hidden = true, updated_at = now()
+ where relname in ('search_console_top_cache', 'search_console_top_cache_state')
+   and is_hidden is not true;

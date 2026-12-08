@@ -13,18 +13,28 @@
 //     removed), proved by deleting the live function and still being served.
 //
 // Run:  node scripts/tests/search-console-top-cache-database.test.mjs
-// Mutations (each must fail at least one assertion):
-//   SC_TOP_MUTATION=refresh-unscoped        (the refresh's delete loses its company filter)
+// Mutations (each must fail at least one assertion). The list is asserted
+// against MUTATIONS below, so a name here that the file does not support, or
+// one it supports and this comment omits, fails the suite rather than quietly
+// documenting a command that aborts:
+//   SC_TOP_MUTATION=refresh-unscoped        (the writer's delete loses its company filter)
 //   SC_TOP_MUTATION=reader-ignores-fingerprint (a reader serves a stale window)
 //   SC_TOP_MUTATION=fingerprint-ignores-backfill (the fingerprint stops watching synced_at)
-//   SC_TOP_MUTATION=fingerprint-ignores-properties (a second property no longer invalidates)
+//   SC_TOP_MUTATION=fingerprint-ignores-properties (a change of property no longer invalidates)
 //   SC_TOP_MUTATION=empty-not-cached        (an empty window rebuilds every load)
-//   SC_TOP_MUTATION=reader-volatile         (a reader becomes VOLATILE, so Ask SILO loses it)
-//   SC_TOP_MUTATION=reader-definer          (a reader becomes SECURITY DEFINER, bypassing the cache's RLS)
+//   SC_TOP_MUTATION=reader-volatile         (a reader stops being STABLE)
+//   SC_TOP_MUTATION=reader-definer          (a reader becomes definer, so RLS stops scoping the cache)
 //   SC_TOP_MUTATION=authenticated-writes    (authenticated keeps INSERT on the cache)
-//   SC_TOP_MUTATION=window-off-by-one       (the refresh and the readers resolve end_day differently)
-//   SC_TOP_MUTATION=union-not-branch        (the reader unions the live call, so a hit still pays for it)
+//   SC_TOP_MUTATION=window-off-by-one       (the writer and the readers resolve end_day differently)
 //   SC_TOP_MUTATION=no-stamp-trigger        (the cache tables keep no stamp_company_entity_id trigger)
+//   SC_TOP_MUTATION=live-drifts             (the parameterised aggregate drifts from 20260910210000's text)
+//   SC_TOP_MUTATION=warm-one-company        (the service sweep stops after the first company)
+//   SC_TOP_MUTATION=no-retention            (dead keys are never swept)
+//   SC_TOP_MUTATION=fallback-takes-a-company (the definer fallback can be aimed at another company)
+//   SC_TOP_MUTATION=refresh-trusts-caller   (the reader's door can be aimed at another company)
+//   SC_TOP_MUTATION=warm-not-forced         (the sync's warm trusts the fingerprint it may have raced)
+//   SC_TOP_MUTATION=unbounded-keys          (a reader may write any number of new keys)
+//   SC_TOP_MUTATION=catalog-visible         (the cache tables stay visible to the model and the API)
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -47,9 +57,21 @@ const MUTATIONS = ['refresh-unscoped', 'reader-ignores-fingerprint', 'fingerprin
   'fingerprint-ignores-properties', 'empty-not-cached', 'reader-volatile', 'reader-definer',
   'authenticated-writes', 'window-off-by-one', 'no-stamp-trigger',
   'live-drifts', 'warm-one-company', 'no-retention', 'fallback-takes-a-company',
-  'refresh-trusts-caller'];
+  'refresh-trusts-caller', 'warm-not-forced', 'unbounded-keys', 'catalog-visible'];
 const mutation = process.env.SC_TOP_MUTATION || '';
 assert.ok(mutation === '' || MUTATIONS.includes(mutation), `Unknown mutation: ${mutation}`);
+// A documented mutation that does not exist is a command that aborts when
+// someone runs it; one that exists and is undocumented is a guard nobody knows
+// how to re-prove. Both are caught here rather than in review.
+{
+  const documented = (await readFile(new URL(import.meta.url), 'utf8'))
+    .split('\nimport ')[0]
+    .split('\n')
+    .map((line) => (line.match(/^\/\/\s+SC_TOP_MUTATION=([a-z-]+)/) || [])[1])
+    .filter(Boolean);
+  assert.deepEqual([...documented].sort(), [...MUTATIONS].sort(),
+    'the mutation list in this header and MUTATIONS must name exactly the same mutations');
+}
 
 // A mutation whose needle stops matching rewrites NOTHING and the suite goes
 // green, which reads as "that guard is tested". String.replace is a silent
@@ -109,7 +131,7 @@ function mutate(sql) {
         '          and true) then'), mutation);
     case 'fingerprint-ignores-backfill':
       return must(sql, sql.replace(
-        "         coalesce(max(s.synced_at)::text, '-') || '|' ||",
+        "         coalesce(extract(epoch from max(s.synced_at))::text, '-') || '|' ||",
         "         '-' || '|' ||"), mutation);
     case 'fingerprint-ignores-properties':
       return must(sql, sql.replace(
@@ -170,8 +192,10 @@ security definer`), mutation);
       // The sweep stops at the first company, which on production would leave
       // every tenant but one on the live path and nothing would say so.
       return must(sql, sql.replace(
-        '    select distinct s.company_entity_id from public.search_console_site_daily s',
-        '    select distinct s.company_entity_id from public.search_console_site_daily s limit 1'), mutation);
+        `    select distinct s.company_entity_id from public.search_console_site_daily s
+     order by 1`,
+        `    select distinct s.company_entity_id from public.search_console_site_daily s
+     order by 1 limit 1`), mutation);
     case 'no-retention':
       return must(sql, sql.replace(
         `  delete from public.search_console_top_cache c
@@ -207,6 +231,23 @@ begin
         `  return public.search_console_top_write(
     coalesce(nullif(current_setting('silo.test_company', true), '')::uuid, public.active_company_id()),
     p_kind, p_days, p_end, false);`), mutation);
+    case 'warm-not-forced':
+      return must(sql, sql.replace(
+        'v_rows := public.search_console_top_write(v_company, v_kind, v_days, null, true);',
+        'v_rows := public.search_console_top_write(v_company, v_kind, v_days, null, false);'), mutation);
+    case 'unbounded-keys':
+      return must(sql, sql.replace(
+        `  if v_have is null
+     and (select count(*) from public.search_console_top_cache_state s2
+           where s2.company_entity_id = p_company) >= 200 then
+    return -1;
+  end if;`, '  -- (the new-key bound deliberately removed)'), mutation);
+    case 'catalog-visible':
+      return must(sql, sql.replace(
+        `update public.silo_chat_schema_catalog
+   set is_hidden = true, updated_at = now()
+ where relname in ('search_console_top_cache', 'search_console_top_cache_state')
+   and is_hidden is not true;`, '-- (the catalog rows deliberately left visible)'), mutation);
     case 'no-stamp-trigger':
       return must(sql, sql.replace(
         `-- Both tables carry company_entity_id, so they take the project's stamping
@@ -616,6 +657,100 @@ try {
     assert.equal(after[0].s, 0, 'a key untouched for 30 days must be swept');
     assert.equal(after[0].c, 0, 'and its rows with it');
     assert.ok(after[0].other > 0, "and the sweep must not reach another company's keys");
+  });
+
+  await test('a cancelled or failing sweep never reports a key count', async () => {
+    // Two different things, both of which used to end as "warmed N keys" in a
+    // sync log while the windows a browser CANNOT build were never built:
+    //   * a CANCEL (57014). plpgsql's `others` does not catch it -- PostgreSQL
+    //     excludes query_canceled -- so it propagates, and this pins that
+    //     rather than assuming it, because the handler is one edit away from
+    //     catching something that would be swallowed.
+    //   * a DATA ERROR, which `others` does catch. Those are warned per key so
+    //     one company cannot stop the sweep, and then the function raises at
+    //     the end with the counts, because a warning reaches no sync.
+    const stub = (errcode) => db.exec(`create or replace function public.search_console_top_queries_live(
+        p_days integer default 28, p_end date default null,
+        p_limit integer default 25, p_company uuid default null)
+      returns table (query text, clicks bigint, impressions bigint, ctr numeric,
+        "position" numeric, days_present integer, prior_clicks bigint,
+        prior_impressions bigint, prior_ctr numeric, prior_position numeric,
+        prior_days_present integer, clicks_change bigint, clicks_change_pct numeric)
+      language plpgsql as $f$
+      begin
+        raise exception 'stubbed failure' using errcode = '${errcode}';
+      end;
+      $f$`);
+    await db.exec('alter function search_console_top_queries_live(integer, date, integer, uuid) rename to _parked_live');
+    const messages = [];
+    try {
+      for (const errcode of ['57014', '22000']) {
+        await stub(errcode);
+        try {
+          await asRole('service_role', '', () => q('select search_console_top_warm_all(array[7]) n'));
+          messages.push(null);
+        } catch (error) { messages.push(error.message); }
+      }
+    } finally {
+      await db.exec('drop function public.search_console_top_queries_live(integer, date, integer, uuid)');
+      await db.exec('alter function _parked_live(integer, date, integer, uuid) rename to search_console_top_queries_live');
+    }
+    assert.match(String(messages[0]), /stubbed failure/, 'a cancel must propagate, not be warned away');
+    assert.match(String(messages[1]), /keys built, \d+ failed/,
+      `a data error must raise with the counts, got ${messages[1]}`);
+    const [{ n }] = await asRole('service_role', '', () => q('select search_console_top_warm_all(array[7]) n'));
+    assert.ok(Number(n) > 0, 'and the sweep must work again once the aggregate does');
+  });
+
+  await test('the sync\u2019s sweep rebuilds even a window it would call current', async () => {
+    // Forced on purpose: the sync upserts the site rows BEFORE it retires
+    // superseded page and query rows, so a browser refresh landing in that gap
+    // stamps a post-sync fingerprint onto pre-sweep rows. An unforced sweep
+    // would then leave the retired rows in the served list until the next
+    // night.
+    await refresh('query', 7, null, true);
+    const before = await asRole('service_role', '', () => q(
+      `select refreshed_at from search_console_top_cache_state
+        where company_entity_id = $1 and kind = 'query' and days = 7`, [co]));
+    assert.equal(before.length, 1, 'the key must be there to be rebuilt');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await asRole('service_role', '', () => q('select search_console_top_warm_all(array[7]) n'));
+    const after = await asRole('service_role', '', () => q(
+      `select refreshed_at from search_console_top_cache_state
+        where company_entity_id = $1 and kind = 'query' and days = 7`, [co]));
+    assert.notDeepEqual(after, before, 'the sweep must rewrite the key, not trust the fingerprint');
+  });
+
+  await test('a reader cannot write an unbounded number of new windows', async () => {
+    // The one case a reader can ask for repeatedly: a window never seen before
+    // has no fingerprint to compare, so nothing above stops it. 200 keys is
+    // far more than anyone browses, and the sweep retires the unused.
+    const base = Number((await asRole('service_role', '', () => q(
+      'select count(*)::int c from search_console_top_cache_state where company_entity_id = $1', [co])))[0].c);
+    for (let i = 0; i < 210 - base; i += 1) {
+      await asA(() => q("select search_console_top_refresh('query', 7, $1)", [addDays('2025-01-01', i)]));
+    }
+    const [{ c }] = await asRole('service_role', '', () => q(
+      'select count(*)::int c from search_console_top_cache_state where company_entity_id = $1', [co]));
+    assert.ok(Number(c) <= 200, `a reader must not pass the key bound, holds ${c}`);
+    assert.ok(Number(c) >= base, 'and the keys it already had must still be there');
+    await asRole('service_role', '', () => q(
+      "delete from search_console_top_cache_state where company_entity_id = $1 and end_day < '2026-01-01'", [co]));
+    await asRole('service_role', '', () => q(
+      "delete from search_console_top_cache where company_entity_id = $1 and end_day < '2026-01-01'", [co]));
+  });
+
+  await test('the cache tables are hidden from the model and the Developer API', async () => {
+    // is_hidden is also the allowlist for the Developer API and the SILO MCP
+    // (20261030110000). A model that found these would select straight from
+    // them -- several windows mixed, keys up to 30 days stale -- instead of the
+    // RPC that checks currency.
+    const rows = await q(
+      `select relname, is_hidden from silo_chat_schema_catalog
+        where relname in ('search_console_top_cache','search_console_top_cache_state')
+        order by relname`);
+    assert.equal(rows.length, 2, 'both relations must be in the catalog');
+    for (const row of rows) assert.equal(row.is_hidden, true, `${row.relname} must be hidden`);
   });
 
   await test('the readers stay STABLE and invoker, so Ask SILO can call them', async () => {

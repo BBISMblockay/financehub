@@ -24,12 +24,23 @@ and the cache's own RLS policy is the tenant boundary, restated as an explicit
   no force, so it can only rebuild its own company's stale key. One advisory
   lock per key. The page fires it alongside the reads, never before them.
 - **Keys untouched for 30 days are swept** by the writer, because `end_day` is
-  part of the key and a passed window can never match again.
+  part of the key and a passed window can never match again. A reader may hold
+  at most 200 keys: a window never seen before has no fingerprint to compare, so
+  nothing else bounds how many a loop over `p_end` could write.
+- **The sync's sweep forces a rebuild**, and raises with the counts if any key
+  failed. It upserts the site rows before it retires superseded detail rows, so
+  a browser refresh landing in that gap can stamp a current fingerprint onto
+  pre-sweep rows; an unforced sweep would then believe it.
+- **Both tables are hidden in `silo_chat_schema_catalog`** — since 20261030110000
+  `is_hidden` is also the Developer API and SILO MCP allowlist — so nothing
+  selects a stale key straight out of the plumbing instead of asking the RPC.
 - **Currency lives in `search_console_top_cache_state`**, not in the presence of
   rows, so a window that genuinely has no returned rows is cached rather than
   rebuilt on every page load.
 - **The fingerprint watches `search_console_site_daily` only** — the newest day,
-  the newest `synced_at`, the row count and the property set. That is safe
+  the newest `synced_at` **as an epoch** (a `::text` cast renders in the
+  session's `TimeZone`, and this is written in the sync's session and compared in
+  the browser's), the row count and the property set. That is safe
   because the sync writes a site row for every day it writes page or query rows,
   in the same run with the same `synced_at`. A hand-written change to the query
   table alone is not seen until the next sync.
