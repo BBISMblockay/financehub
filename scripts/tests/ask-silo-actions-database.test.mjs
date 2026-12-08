@@ -3193,4 +3193,40 @@ await test('AG: the clock records its tick the way every other job does', async 
     'every ten minutes: a cadence is a wall-clock minute, so an hourly clock could be 59 minutes late');
 });
 
+// AH: the verify fragment must RUN. Every statement in
+// verify_v2_schema.d/silo_routines.sql is sent to production by the drift
+// check, split by the same splitter used here -- and a statement that cannot
+// run is reported as "could not run", which is indistinguishable at a glance
+// from the race the drift check has after every merge. Two real faults went to
+// production this way on 2026-12-08: pg_get_constraintdef(c) instead of
+// pg_get_constraintdef(c.oid), and a read of silo_cron_jobs.command, a column
+// that does not exist (the command lives in cron.job). This test executes the
+// fragment against the fixture, so both would have failed here.
+await test('AH: the routines verify fragment runs, and passes on a correct database', async () => {
+  await asSuper();
+  const { splitSqlStatements, isReadOnlyStatement } = await import('../lib/sql-statements.mjs');
+  // Both fragments this migration owns: its own, and the card-expiry one,
+  // whose three-guard predicate had to move when the sweep gained a company
+  // argument -- asserting all three against the WRAPPER is what turned main
+  // red at the merge, with nothing wrong in the database.
+  const texts = await Promise.all([
+    'silo_routines.sql', 'silo_action_expire_overdue.sql',
+  ].map((f) => readFile(new URL(`../../supabase/verify_v2_schema.d/${f}`, import.meta.url), 'utf8')));
+  const statements = texts.flatMap((t) => splitSqlStatements(t));
+  assert.ok(statements.length >= 2, 'the fragment has checks to run');
+  let ran = 0;
+  for (const s of statements) {
+    assert.ok(isReadOnlyStatement(s.text), 'a verify fragment holds SELECT/WITH only');
+    // pg_cron is not installed here, so the clock check cannot run on the
+    // fixture -- it is proved against production instead. Everything else must
+    // run, and must say ok.
+    if (/cron\.job/.test(s.text)) continue;
+    const res = await db.query(s.text);
+    const cell = Object.values(res.rows[0])[0];
+    assert.equal(cell, 'ok', `${Object.keys(res.rows[0])[0]} should pass on a database built from the migration, got: ${cell}`);
+    ran += 1;
+  }
+  assert.ok(ran >= 3, 'the record, firing and expiry checks all ran');
+});
+
 await db.close();
