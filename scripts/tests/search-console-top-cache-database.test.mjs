@@ -45,7 +45,9 @@ const dependencies = [
 ];
 const MUTATIONS = ['refresh-unscoped', 'reader-ignores-fingerprint', 'fingerprint-ignores-backfill',
   'fingerprint-ignores-properties', 'empty-not-cached', 'reader-volatile', 'reader-definer',
-  'authenticated-writes', 'window-off-by-one', 'union-not-branch', 'no-stamp-trigger'];
+  'authenticated-writes', 'window-off-by-one', 'no-stamp-trigger',
+  'live-drifts', 'warm-one-company', 'no-retention', 'fallback-takes-a-company',
+  'refresh-trusts-caller'];
 const mutation = process.env.SC_TOP_MUTATION || '';
 assert.ok(mutation === '' || MUTATIONS.includes(mutation), `Unknown mutation: ${mutation}`);
 
@@ -97,13 +99,13 @@ function mutate(sql) {
     case 'refresh-unscoped':
       return must(sql, sql.replace(
         `  delete from public.search_console_top_cache c
-   where c.company_entity_id = v_company
+   where c.company_entity_id = p_company
      and c.kind = p_kind and c.days = v_days and c.end_day = v_end;`,
         `  delete from public.search_console_top_cache c
    where c.kind = p_kind and c.days = v_days and c.end_day = v_end;`), mutation);
     case 'reader-ignores-fingerprint':
       return must(sql, sql.replaceAll(
-        "          and s.fingerprint = public.search_console_top_fingerprint()) then",
+        '          and s.fingerprint = public.search_console_top_fingerprint(v_company)) then',
         '          and true) then'), mutation);
     case 'fingerprint-ignores-backfill':
       return must(sql, sql.replace(
@@ -127,106 +129,84 @@ function mutate(sql) {
     return -1;
   end if;`), mutation);
     case 'reader-volatile':
-      // A replacer FUNCTION, not a string: `$$` in a replacement string is an
-      // escape for one `$`, so a plpgsql body pasted as a string loses its
-      // dollar quotes and the migration stops parsing.
-      return must(sql, sql.replace(`language plpgsql
+      // Both readers volatile. chat_run_readonly_query() runs its statement in
+      // a READ ONLY transaction, so what it actually refuses is a reader that
+      // WRITES -- but STABLE is the contract the drift check pins, and losing
+      // it is how a writing reader would arrive.
+      return must(sql, sql.replaceAll(`language plpgsql
 stable
-security invoker
-set search_path = public
-as $$
-declare
-  v_days integer;
-  v_end  date;
-  v_lim  integer := least(greatest(coalesce(p_limit, 25), 1), 200);
-begin
-  select w.days, w.end_day into v_days, v_end
-    from public.search_console_top_window(p_days, p_end) w;
-
-  if v_end is not null and exists (
-       select 1 from public.search_console_top_cache_state s
-        where s.kind = 'query'`, () => `language plpgsql
+security invoker`, `language plpgsql
 volatile
-security invoker
-set search_path = public
-as $$
-declare
-  v_days integer;
-  v_end  date;
-  v_lim  integer := least(greatest(coalesce(p_limit, 25), 1), 200);
-begin
-  select w.days, w.end_day into v_days, v_end
-    from public.search_console_top_window(p_days, p_end) w;
-
-  if v_end is not null and exists (
-       select 1 from public.search_console_top_cache_state s
-        where s.kind = 'query'`), mutation);
+security invoker`), mutation);
     case 'reader-definer':
-      return must(sql, sql.replace(`language plpgsql
+      // A reader as definer reads the cache as the owner, so RLS no longer
+      // scopes it and the explicit company predicate is all that is left.
+      return must(sql, sql.replaceAll(`language plpgsql
 stable
-security invoker
-set search_path = public
-as $$
-declare
-  v_days integer;
-  v_end  date;
-  v_lim  integer := least(greatest(coalesce(p_limit, 25), 1), 200);
-begin
-  select w.days, w.end_day into v_days, v_end
-    from public.search_console_top_window(p_days, p_end) w;
-
-  if v_end is not null and exists (
-       select 1 from public.search_console_top_cache_state s
-        where s.kind = 'query'`, () => `language plpgsql
+security invoker`, `language plpgsql
 stable
-security definer
-set search_path = public
-as $$
-declare
-  v_days integer;
-  v_end  date;
-  v_lim  integer := least(greatest(coalesce(p_limit, 25), 1), 200);
-begin
-  select w.days, w.end_day into v_days, v_end
-    from public.search_console_top_window(p_days, p_end) w;
-
-  if v_end is not null and exists (
-       select 1 from public.search_console_top_cache_state s
-        where s.kind = 'query'`), mutation);
+security definer`), mutation);
     case 'authenticated-writes':
       return must(sql, sql.replace(
         'revoke all on public.search_console_top_cache from public, anon, authenticated;',
         'revoke all on public.search_console_top_cache from public, anon;'), mutation);
     case 'window-off-by-one':
-      // The refresh keys one day away from where the readers look: the cache
+      // The writer keys one day away from where the readers look: the cache
       // fills and is never read, so the page is as slow as before and nothing
       // says so.
       return must(sql, sql.replace(
         `  select w.days, w.end_day into v_days, v_end
-    from public.search_console_top_window(p_days, p_end) w;
-
-  -- No ingested day at all`,
+    from public.search_console_top_window(p_days, p_end, p_company) w;`,
         `  select w.days, w.end_day - 1 into v_days, v_end
-    from public.search_console_top_window(p_days, p_end) w;
-
-  -- No ingested day at all`), mutation);
-    case 'union-not-branch':
-      // The SQL-union shape the migration argues against: a set-returning
-      // function in the FROM of a branch is executed and then filtered, so a
-      // hit still pays the live aggregate.
+    from public.search_console_top_window(p_days, p_end, p_company) w;`), mutation);
+    case 'live-drifts':
+      // The parameterised copy of 20260910210000's aggregate drifts from the
+      // original by one rounding. Nothing about the cache notices; the
+      // comparison against the original text is what does.
       return must(sql, sql.replace(
-        `       order by c.rank;
+        "       case when c.impressions > 0 then round(c.clicks::numeric / c.impressions, 6) end as ctr,\n       case when c.impressions > 0 then round(c.pos_w / c.impressions, 2) end as \"position\",\n       c.days_present::integer,\n       v.clicks as prior_clicks, v.impressions as prior_impressions,\n       case when v.impressions > 0 then round(v.clicks::numeric / v.impressions, 6) end as prior_ctr,\n       case when v.impressions > 0 then round(v.pos_w / v.impressions, 2) end as prior_position,\n       v.days_present::integer as prior_days_present,\n       case when v.clicks is null then null else c.clicks - v.clicks end as clicks_change,\n       case when v.clicks is null or v.clicks = 0 then null\n            else round((c.clicks - v.clicks)::numeric / v.clicks, 4) end as clicks_change_pct\nfrom cur c\nleft join prev v on v.query = c.query",
+        "       case when c.impressions > 0 then round(c.clicks::numeric / c.impressions, 4) end as ctr,\n       case when c.impressions > 0 then round(c.pos_w / c.impressions, 2) end as \"position\",\n       c.days_present::integer,\n       v.clicks as prior_clicks, v.impressions as prior_impressions,\n       case when v.impressions > 0 then round(v.clicks::numeric / v.impressions, 6) end as prior_ctr,\n       case when v.impressions > 0 then round(v.pos_w / v.impressions, 2) end as prior_position,\n       v.days_present::integer as prior_days_present,\n       case when v.clicks is null then null else c.clicks - v.clicks end as clicks_change,\n       case when v.clicks is null or v.clicks = 0 then null\n            else round((c.clicks - v.clicks)::numeric / v.clicks, 4) end as clicks_change_pct\nfrom cur c\nleft join prev v on v.query = c.query"), mutation);
+    case 'warm-one-company':
+      // The sweep stops at the first company, which on production would leave
+      // every tenant but one on the live path and nothing would say so.
+      return must(sql, sql.replace(
+        '    select distinct s.company_entity_id from public.search_console_site_daily s',
+        '    select distinct s.company_entity_id from public.search_console_site_daily s limit 1'), mutation);
+    case 'no-retention':
+      return must(sql, sql.replace(
+        `  delete from public.search_console_top_cache c
+   where c.company_entity_id = p_company
+     and c.refreshed_at < now() - interval '30 days';
+  delete from public.search_console_top_cache_state s
+   where s.company_entity_id = p_company
+     and s.refreshed_at < now() - interval '30 days';`,
+        '  -- (retention deliberately removed)'), mutation);
+    case 'fallback-takes-a-company':
+      // The definer fallback given a company argument, which is what makes
+      // pinning it to active_company_id() the point of the function.
+      return must(sql, sql.replace(
+        `declare
+  v_company uuid := public.active_company_id();
+begin
+  if v_company is null then
     return;
   end if;
-
-  return query select * from public.search_console_top_queries_live(p_days, p_end, p_limit);`,
-        `       order by c.rank;
+  if p_kind = 'page' then`,
+        `declare
+  v_company uuid := coalesce(nullif(current_setting('silo.test_company', true), '')::uuid, public.active_company_id());
+begin
+  if v_company is null then
+    return;
   end if;
-
-  return query select * from public.search_console_top_queries_live(p_days, p_end, p_limit)
-    where not exists (select 1 from public.search_console_top_cache_state s
-                       where s.kind = 'query' and s.days = v_days and s.end_day = v_end
-                         and s.fingerprint = public.search_console_top_fingerprint());`), mutation);
+  if p_kind = 'page' then`), mutation);
+    case 'refresh-trusts-caller':
+      // The reader's door given a company argument of its own.
+      return must(sql, sql.replace(
+        `  return public.search_console_top_write(
+    public.active_company_id(), p_kind, p_days, p_end, false);`,
+        `  return public.search_console_top_write(
+    coalesce(nullif(current_setting('silo.test_company', true), '')::uuid, public.active_company_id()),
+    p_kind, p_days, p_end, false);`), mutation);
     case 'no-stamp-trigger':
       return must(sql, sql.replace(
         `-- Both tables carry company_entity_id, so they take the project's stamping
@@ -280,16 +260,24 @@ try {
   const migrationSql = mutate(await readFile(new URL(`supabase/migrations/${MIGRATION}`, root), 'utf8'));
   await db.exec(migrationSql);
 
-  const liveRows = (kind, days, end, limit = 25) => asA(() => q(
+  // The aggregates are revoked from authenticated on purpose (they take an
+  // explicit company), so the live comparison runs as the owner with the
+  // company named -- which is exactly how the warm calls them.
+  const liveRows = (kind, days, end, limit = 25, company = co) => q(
     kind === 'query'
-      ? 'select * from search_console_top_queries_live($1,$2,$3)'
-      : 'select * from search_console_top_pages_live($1,$2,$3)', [days, end, limit]));
+      ? 'select * from search_console_top_queries_live($1,$2,$3,$4)'
+      : 'select * from search_console_top_pages_live($1,$2,$3,$4)', [days, end, limit, company]);
   const servedRows = (kind, days, end, limit = 25) => asA(() => q(
     kind === 'query'
       ? 'select * from search_console_top_queries($1,$2,$3)'
       : 'select * from search_console_top_pages($1,$2,$3)', [days, end, limit]));
-  const refresh = (kind, days = 7, end = null, force = false, who = asA) =>
-    who(() => q('select search_console_top_refresh($1,$2,$3,$4) n', [kind, days, end, force]));
+  const refresh = (kind, days = 7, end = null, force = false, who = asA, company = null) => (force
+    // Forcing is service-role only: an authenticated reader cannot be made to
+    // run the aggregate on demand, it can only rebuild a window the
+    // fingerprint says is stale.
+    ? asRole('service_role', '', () => q('select search_console_top_write($1,$2,$3,$4,true) n',
+      [company || (who === asB ? otherCo : co), kind, days, end]))
+    : who(() => q('select search_console_top_refresh($1,$2,$3) n', [kind, days, end])));
 
   await test('a cold window answers from the live aggregate, with no cache row', async () => {
     const served = await servedRows('query', 7, null);
@@ -318,12 +306,12 @@ try {
     // function would execute it and then filter, which is the union-not-branch
     // mutation.)
     const before = await servedRows('query', 7, null);
-    await db.exec('alter function search_console_top_queries_live(integer, date, integer) rename to _parked_live');
+    await db.exec('alter function search_console_top_queries_live(integer, date, integer, uuid) rename to _parked_live');
     try {
       const after = await servedRows('query', 7, null);
       assert.deepEqual(after, before, 'a cache hit must not touch the live aggregate');
     } finally {
-      await db.exec('alter function _parked_live(integer, date, integer) rename to search_console_top_queries_live');
+      await db.exec('alter function _parked_live(integer, date, integer, uuid) rename to search_console_top_queries_live');
     }
   });
 
@@ -458,7 +446,7 @@ try {
     // exactly as they were, so the only thing that can invalidate the window is
     // the property list itself. (Adding a row would move the count too, and
     // this test would pass even with the property list dropped.)
-    const fpBefore = await asA(async () => (await first('select search_console_top_fingerprint() fp')).fp);
+    const fpBefore = await asA(async () => (await first('select search_console_top_fingerprint(null) fp')).fp);
     await asRole('service_role', '', () => q(
       `update search_console_site_daily set site_url = 'https://second-property.test/'
         where company_entity_id = $1 and day_date = $2`, [co, DAYS[0]]));
@@ -469,7 +457,7 @@ try {
     // fingerprint for the case the rows cannot show -- a company that comes
     // back to ONE property, with the same days and the same synced_at, must
     // not be served a list built for the other one.
-    const fpAfter = await asA(async () => (await first('select search_console_top_fingerprint() fp')).fp);
+    const fpAfter = await asA(async () => (await first('select search_console_top_fingerprint(null) fp')).fp);
     assert.notEqual(fpAfter, fpBefore,
       'the property set must be part of the fingerprint: the day count, the newest day and synced_at are all unchanged here');
     const served = await servedRows('query', 7, null);
@@ -495,8 +483,139 @@ try {
     /permission denied|violates row-level security/, 'state insert by authenticated');
     await refused(() => asRole('anon', '', () => q('select * from search_console_top_cache')),
       /permission denied/, 'select by anon');
-    await refused(() => asRole('anon', '', () => q("select search_console_top_refresh('query',7,null,false)")),
+    await refused(() => asRole('anon', '', () => q("select search_console_top_refresh('query',7,null)")),
       /permission denied/, 'refresh by anon');
+    // The company-named writers are service-role only: a reader holding either
+    // could write, or read back, another company's window.
+    await refused(() => asA(() => q("select search_console_top_write($1,'query',7,null,true)", [otherCo])),
+      /permission denied/, 'write by authenticated');
+    await refused(() => asA(() => q('select search_console_top_warm_all()')),
+      /permission denied/, 'warm_all by authenticated');
+    // And so are the aggregates themselves, which take an explicit company.
+    await refused(() => asA(() => q('select * from search_console_top_queries_live(7,null,25,$1)', [otherCo])),
+      /permission denied/, 'live aggregate by authenticated');
+  });
+
+  await test('the parameterised aggregates return exactly 20260910210000\u2019s rows', async () => {
+    // The one real risk in keeping a copy of a body: drift. The ORIGINAL text
+    // is lifted out of the migration that has been running since September,
+    // applied under a second name, and compared row for row. If anyone edits
+    // the copy for any reason other than the company parameter, this fails.
+    const original = await readFile(new URL('supabase/migrations/20260910210000_search_console_overview_rpcs.sql', root), 'utf8');
+    for (const [name, days] of [['search_console_top_pages', 7], ['search_console_top_queries', 28]]) {
+      const i = original.indexOf(`create or replace function public.${name}(`);
+      assert.ok(i >= 0, `${name} must be in 20260910210000`);
+      const j = original.indexOf('\n$$;', i);
+      const body = original.slice(i, j + 4).replace(
+        `create or replace function public.${name}(`,
+        `create or replace function public.${name}_before(`);
+      await db.exec(body);
+      const before = await asA(() => q(`select * from ${name}_before($1,null,200)`, [days]));
+      const now = await liveRows(name.endsWith('pages') ? 'page' : 'query', days, null, 200);
+      assert.ok(before.length > 0, `${name}: the fixture must produce rows`);
+      assert.deepEqual(now, before,
+        `${name}_live must return exactly what 20260910210000 returns for the same company`);
+    }
+  });
+
+  await test('the service-role sweep warms every company, not just one', async () => {
+    await asRole('service_role', '', () => q('delete from search_console_top_cache'));
+    await asRole('service_role', '', () => q('delete from search_console_top_cache_state'));
+    const [{ n }] = await asRole('service_role', '', () => q('select search_console_top_warm_all(array[7,28]) n'));
+    assert.ok(Number(n) >= 4, `the sweep must build both kinds for both companies, built ${n}`);
+    const companies = await asRole('service_role', '', () => q(
+      'select distinct company_entity_id from search_console_top_cache_state order by 1'));
+    assert.deepEqual(companies.map((r) => r.company_entity_id).sort(), [co, otherCo].sort(),
+      'every company with an ingested day must be warmed, or the rest stay on the live path');
+    // And a reader is then served from it -- proved the same way as above, by
+    // parking the live aggregate.
+    const before = await servedRows('query', 28, null);
+    await db.exec('alter function search_console_top_queries_live(integer, date, integer, uuid) rename to _parked_live');
+    try {
+      assert.deepEqual(await servedRows('query', 28, null), before,
+        'after the sync warms a window, the reader must never reach the aggregate');
+      assert.ok(before.length > 0, 'and the window must not be empty');
+    } finally {
+      await db.exec('alter function _parked_live(integer, date, integer, uuid) rename to search_console_top_queries_live');
+    }
+  });
+
+  await test('a reader cannot aim the cache or the warm at another company', async () => {
+    // There is no company argument anywhere a reader can reach -- not on the
+    // readers, not on search_console_top_refresh, not on the fallback -- so the
+    // only company any of them can name is active_company_id(). This sets a
+    // session setting of exactly the kind a future "convenience override" would
+    // read, and asserts it changes nothing.
+    // B's key is deliberately made STALE first. A refresh that honoured a
+    // session setting would rebuild it; one that only knows
+    // active_company_id() cannot, and B's recorded fingerprint stays as it was.
+    await refresh('query', 7, null, true, asB);
+    await asRole('service_role', '', () => q(
+      "update search_console_site_daily set synced_at = now() where company_entity_id = $1", [otherCo]));
+    const bFpBefore = await asRole('service_role', '', () => q(
+      "select fingerprint from search_console_top_cache_state where company_entity_id = $1 and kind='query'", [otherCo]));
+    await asA(async () => {
+      await q("select set_config('silo.test_company', $1, false)", [otherCo]);
+      const served = await q('select * from search_console_top_queries($1,$2,$3)', [7, null, 25]);
+      assert.ok(served.length > 0 && served.every((r) => r.query.startsWith('a-')),
+        `A must still see only its own rows, saw ${JSON.stringify(served.map((r) => r.query))}`);
+      const fell = await q("select * from search_console_top_fallback('query',7,null,25)");
+      assert.ok(fell.length > 0 && fell.every((r) => r.item.startsWith('a-')),
+        'and the fallback must answer for A, whatever the session says');
+      await q("select search_console_top_refresh('query',7,null)");
+      await q("select set_config('silo.test_company', '', false)");
+    });
+    const theirs = await asRole('service_role', '', () => q(
+      'select count(*)::int c from search_console_top_cache where company_entity_id = $1', [otherCo]));
+    const mine = await asRole('service_role', '', () => q(
+      'select count(*)::int c from search_console_top_cache where company_entity_id = $1', [co]));
+    assert.ok(mine[0].c > 0, "A's own warm must have written A's rows");
+    assert.ok(theirs[0].c > 0, "and B's rows must still be there, written by B's own warm");
+    const bFpAfter = await asRole('service_role', '', () => q(
+      "select fingerprint from search_console_top_cache_state where company_entity_id = $1 and kind='query'", [otherCo]));
+    assert.deepEqual(bFpAfter, bFpBefore,
+      "A's refresh must not rebuild B's stale key, whatever the session says");
+  });
+
+  await test('the fallback answers for the caller\u2019s own company and no other', async () => {
+    // Reachable by authenticated, unlike the aggregates it wraps, and it takes
+    // no company argument at all -- so a reader cannot aim it.
+    const own = await asA(() => q("select * from search_console_top_fallback('query',7,null,25)"));
+    assert.ok(own.length > 0 && own.every((r) => r.item.startsWith('a-')),
+      `A must see only its own rows, saw ${JSON.stringify(own.map((r) => r.item))}`);
+    const theirs = await asB(() => q("select * from search_console_top_fallback('query',7,null,25)"));
+    assert.ok(theirs.length > 0 && theirs.every((r) => r.item.startsWith('b-')), 'and B only B\u2019s');
+    await refused(() => asA(() => q("select * from search_console_top_fallback('keyword',7,null,25)")),
+      /kind must be page or query/, 'unknown kind');
+  });
+
+  await test('a window nobody has asked for in 30 days is swept', async () => {
+    // end_day is part of the key and synced_at only moves forward, so a key
+    // for a window that has passed can never match again: without a sweep the
+    // table grows by four presets x two kinds x up to 200 rows per company per
+    // day, forever.
+    const stale = '2026-06-15';
+    await asRole('service_role', '', () => q('select search_console_top_write($1,$2,7,$3,true)', [co, 'query', stale]));
+    await asRole('service_role', '', () => q(
+      `update search_console_top_cache set refreshed_at = now() - interval '31 days'
+        where company_entity_id = $1 and end_day = $2`, [co, stale]));
+    await asRole('service_role', '', () => q(
+      `update search_console_top_cache_state set refreshed_at = now() - interval '31 days'
+        where company_entity_id = $1 and end_day = $2`, [co, stale]));
+    const kept = await asRole('service_role', '', () => q(
+      'select count(*)::int c from search_console_top_cache_state where company_entity_id = $1 and end_day = $2',
+      [co, stale]));
+    assert.equal(kept[0].c, 1, 'the stale key must be there to be swept');
+    await refresh('query', 7, null, true);
+    const after = await asRole('service_role', '', () => q(
+      `select
+         (select count(*)::int from search_console_top_cache_state where company_entity_id = $1 and end_day = $2) s,
+         (select count(*)::int from search_console_top_cache where company_entity_id = $1 and end_day = $2) c,
+         (select count(*)::int from search_console_top_cache_state where company_entity_id = $3) other`,
+      [co, stale, otherCo]));
+    assert.equal(after[0].s, 0, 'a key untouched for 30 days must be swept');
+    assert.equal(after[0].c, 0, 'and its rows with it');
+    assert.ok(after[0].other > 0, "and the sweep must not reach another company's keys");
   });
 
   await test('the readers stay STABLE and invoker, so Ask SILO can call them', async () => {
@@ -509,7 +628,7 @@ try {
     }
     const refreshRow = await first(
       'select provolatile, prosecdef from pg_proc where oid = to_regprocedure($1)',
-      ['public.search_console_top_refresh(text, integer, date, boolean)']);
+      ['public.search_console_top_refresh(text, integer, date)']);
     assert.equal(refreshRow.prosecdef, true, 'the refresh is definer, to be allowed to write');
     assert.equal(refreshRow.provolatile, 'v', 'and volatile, because it writes');
   });
@@ -567,12 +686,12 @@ try {
   await test('the drift check names the break when the window resolver is gone', async () => {
     const verifySql = await readFile(new URL('supabase/verify_v2_schema.d/search_console_top_cache.sql', root), 'utf8');
     const check = splitSqlStatements(verifySql).find((s) => /as search_console_top_cache_check\b/.test(s.text));
-    await db.exec('alter function search_console_top_window(integer, date) rename to _parked_window');
+    await db.exec('alter function search_console_top_window(integer, date, uuid) rename to _parked_window');
     try {
       const [row] = await q(check.text);
       assert.match(String(Object.values(row)[0]), /silently never hits/, JSON.stringify(row));
     } finally {
-      await db.exec('alter function _parked_window(integer, date) rename to search_console_top_window');
+      await db.exec('alter function _parked_window(integer, date, uuid) rename to search_console_top_window');
     }
   });
 

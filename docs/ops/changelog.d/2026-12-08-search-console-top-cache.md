@@ -22,10 +22,26 @@ reading 228,000 rows for 25 answers.
 
 **What changed.** `search_console_top_cache` holds the top 200 for one company,
 one kind and one window, with `search_console_top_cache_state` carrying what it
-was built from. `search_console_top_refresh(kind, days, end)` rebuilds one key
-when the fingerprint has moved — definer only to be allowed to write, no company
-argument, one advisory lock per key so two tabs do not both pay — and
-`/v2/seo-overview.html` calls it for both kinds before it reads.
+was built from. One writer core takes an explicit company, behind two doors:
+
+- **`search_console_top_warm_all()`, service role, called by the nightly sync
+  and by the backfill** — this is what actually fixes the big windows. A browser
+  cannot build them: `authenticated` is capped at 8s, and a
+  `set statement_timeout` inside a function does **not** raise that (the timer is
+  armed before the function is entered — `20260915000000` measured it on this
+  server and removed such a clause). At the 200 rows the cache stores the
+  365-day aggregate is **12.9s for queries and 7.6s for pages**, so a
+  browser-side warm of that window is always cancelled and writes nothing.
+- **`search_console_top_refresh(kind, days, end)`, authenticated** — no company
+  argument and no force, so a reader can only rebuild its own company's key and
+  only when the fingerprint says it is stale. `/v2/seo-overview.html` fires it
+  *alongside* the reads, never before them: awaiting a warm that cannot finish
+  would make a cold window cost the aggregate twice, serially.
+
+A `search_console_top_write` sweep drops any key untouched for 30 days: `end_day`
+is part of the key and `synced_at` only moves forward, so a key for a window that
+has passed can never match again, and without a sweep the table would grow by
+four presets × two kinds × up to 200 rows per company per day forever.
 
 **The window is part of the key** because the page offers 7, 28, 90 and 365 days
 plus a custom range, each with its own prior window beside it, and a window ends
@@ -38,14 +54,20 @@ names, signatures, columns and STABLE read-only behaviour.** They serve the cach
 when the window is current and aggregate live when it is not, so Ask SILO — which
 reaches them through `chat_run_readonly_query()`, a SELECT-only engine that
 refuses a volatile function — is unchanged, and an uncached window answers slowly
-rather than erroring. The live bodies were moved to `*_live` with
-`ALTER FUNCTION ... RENAME`, so not a line of either aggregate was retyped.
+rather than erroring. The live bodies are `20260910210000`'s own text with **one expression
+parameterised** (`active_company_id()` → `coalesce(p_company, …)`) so the
+service-role warm can name a company; they are revoked from `authenticated`, and
+`search_console_top_fallback()` — definer, no company argument — is how a reader
+reaches them for its own company. A test lifts the ORIGINAL text out of
+`20260910210000`, applies it under a second name and asserts the two return the
+same rows, which is what makes keeping a copy safe.
 
-The readers branch in plpgsql rather than unioning the live call: a set-returning
-function in the `FROM` of a branch is executed and then filtered, so a SQL union
-would pay the 9s aggregate on every cache hit. A test deletes the live function
-behind the cache's back and asserts the served answer is unchanged, and a
-`union-not-branch` mutation puts the union back.
+The readers branch in plpgsql rather than unioning the live call. Measured
+rather than assumed: an uncorrelated `where not exists (hit)` over a
+set-returning function becomes a one-time filter, so today the aggregate is
+usually skipped — but that is a plan, not a contract, and an `if` is a promise.
+A test parks the live aggregate behind the cache's back and asserts the served
+answer is unchanged.
 
 **Known limit, written down rather than left to be discovered:** the fingerprint
 reads `search_console_site_daily` (586 rows) and not the 2.8M-row query table,
@@ -55,8 +77,8 @@ run with the same `synced_at`, and its retirement sweep runs after that. A
 hand-written change to the query table alone is not seen until the next sync; a
 test pins exactly that.
 
-20 checks in `scripts/tests/search-console-top-cache-database.test.mjs`, eleven
-mutations, all eleven caught, plus an unknown mutation name. A new drift-check
+25 checks in `scripts/tests/search-console-top-cache-database.test.mjs`, fifteen
+mutations, all fifteen caught, plus an unknown mutation name. A new drift-check
 fragment covers the grants, RLS, the STABLE/invoker contract on the readers, the
 definer refresh and the window resolver whose loss would make the cache silently
 never hit.
