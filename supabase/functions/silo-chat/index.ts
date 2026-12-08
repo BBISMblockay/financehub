@@ -133,6 +133,19 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY') || '';
 const MODEL = Deno.env.get('CHAT_MODEL') || 'claude-sonnet-5';
+// THE MODEL FOR A REQUEST THAT NEEDS NO DATABASE (2026-12-07). An outward
+// instruction -- "create a Linear issue titled X" -- is a small, structured
+// job: read the connected server's own tool schema, fill the arguments the
+// message gives, propose a card. It does not reason over a business. Measured
+// on the request that started this: 92c, of which 73c was writing a 97,447-
+// token schema map this request never touched. On the small model, with that
+// map left out, the same card costs about 1c. See request-mode-lib.mjs for
+// which requests qualify, and why the bar is so high.
+const ACTION_MODEL = Deno.env.get('CHAT_ACTION_MODEL') || 'claude-haiku-5-5';
+// HOW MANY WAITING CARDS THE PROMPT NAMES. A person with more than a handful
+// of cards open at once has a different problem from the one this bounds, and
+// the list goes into the prompt, so it is not unbounded.
+const WAITING_CARD_LIMIT = 5;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -168,6 +181,7 @@ import {
 } from './evidence-scope.mjs';
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
+import { classifyRequestMode } from './request-mode-lib.mjs';
 import { rewriteSlowShapes, timeoutHint } from './query-shape-lib.mjs';
 import { withKeepAlive } from './keepalive-lib.mjs';
 import { addUsage, createCreditMeter, estimateInputTokens, usageFromResponse } from './ai-credit-lib.mjs';
@@ -413,6 +427,11 @@ async function callAnthropic(
   opts: {
     forceAnswer?: boolean; forceTool?: string; timeoutMs?: number;
     retryUntil?: number; onRetry?: (status: number, waitMs: number) => void;
+    // Which model answers THIS request. One model per request, never per
+    // round: ai_credit_open resolves one rate_id for the whole reservation
+    // and ai_credit_settle prices every round against it, so a request that
+    // used two models could not be priced at all.
+    model?: string;
   } = {},
 ) {
   const deadlineAt = opts.timeoutMs ? Date.now() + opts.timeoutMs : 0;
@@ -431,7 +450,7 @@ async function callAnthropic(
           'anthropic-version': '2023-06-01',
         },
         body: JSON.stringify({
-          model: MODEL,
+          model: opts.model || MODEL,
           // Was 4096. A live holiday-collection draft (full launch-plan brief in
           // prose after hitting query errors) got cut off mid-word at the old
           // cap -- stop_reason was "max_tokens" but the code only checked "is
@@ -804,6 +823,10 @@ async function logAudit(
     status: 'ok' | 'error';
     errorMessage?: string | null;
     diagnostics?: Record<string, unknown> | null;
+    // The model that actually answered. A request routed to action mode runs
+    // on a different one, and a row that said otherwise would make every cost
+    // reading from this table wrong.
+    model?: string | null;
   },
 ): Promise<boolean> {
   try {
@@ -825,7 +848,7 @@ async function logAudit(
       tool_rounds: params.toolRounds,
       status: params.status,
       error_message: params.errorMessage ?? null,
-      model: MODEL,
+      model: params.model || MODEL,
     };
     let { error } = await callerClient.from('silo_chat_audit_log').insert({
       ...base,
@@ -1653,6 +1676,42 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       ((connectionRows ?? []) as Array<{ id?: string; label?: string }>)
         .map((row) => [String(row.id), String(row.label ?? '')]),
     );
+    // ONE CARD AT A TIME FOR THE SAME THING (2026-12-07). Live: Blake typed
+    // "conform" at a waiting card. The typo guard correctly refused to read an
+    // ordinary word as approval, so the message went to the model -- and the
+    // model raised a SECOND card for the same issue, leaving two identical
+    // cards in the chat and the first to expire. The one-open-card index could
+    // not see it: the duplicate named the team "Silo" where the first said
+    // "SIL", so md5(arguments) differed. The grain that matches what a person
+    // means by "the same card" is the TOOL on the CONNECTION, not the
+    // arguments, and that is what this read is for.
+    //
+    // Two things stop the duplicate and they are deliberately separate: THIS
+    // read tells the model a card is waiting, so it does not try, and the
+    // propose branch asks the database directly, so it cannot. This one is
+    // bounded because it goes into a prompt; that one is not, because a cap on
+    // a guard is a hole in it.
+    //
+    // Expired cards are left out -- an expired card is no card, which is the
+    // rule the typed-verdict route above already uses -- and the read is
+    // totally ordered, because what it returns reaches a cached block.
+    const { data: waitingRows } = actionsEnabled === true
+      ? await callerClient
+        .from('silo_action_requests')
+        .select('id, title, connection_id')
+        .eq('status', 'proposed')
+        .eq('requested_by', userData.user.id)
+        .gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .limit(WAITING_CARD_LIMIT)
+      : { data: [] };
+    const waitingCards = ((waitingRows ?? []) as Array<{
+      title?: string | null; connection_id?: string | null;
+    }>).map((row) => ({
+      title: String(row.title ?? ''),
+      via: labelByConnection.get(String(row.connection_id ?? '')) || null,
+    }));
     const actionsSection = buildActionsSection({
       capabilities: (capabilityRows ?? []) as Array<Record<string, unknown>>,
       recent: ((recentActionRows ?? []) as Array<Record<string, unknown>>).map((row) => ({
@@ -1728,6 +1787,26 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // and was not in the other.
     const suggestConceptWorkflow = !conceptsEnabled
       && /\b(concepts?|draft|design|new product|product idea|collection|collab)\b/i.test(question);
+    // DOES THIS REQUEST NEED THE DATABASE IN FRONT OF IT? Decided here, from
+    // the words and from what this workspace has connected -- before any model
+    // call, because the answer picks the model and the prompt, and both are
+    // fixed for the whole request (see callAnthropic's `model`). The bar is in
+    // request-mode-lib.mjs, and it is deliberately hard to clear: 7 of 539
+    // real requests over 60 days clear it, and not one of those 7 ever ran a
+    // SQL statement, so none of them would have lost anything.
+    const routed = classifyRequestMode({
+      question,
+      // Only what the PROMPT offers. A label whose connection is not
+      // allowlisted is not a target, so no wording can route a request into a
+      // mode that then hands it a tool the full path would not have.
+      connectionLabels: connectionsSection
+        ? ((connectionRows ?? []) as Array<{ label?: string }>).map((row) => String(row.label ?? '')).filter(Boolean)
+        : [],
+      workflow: activeWorkflow,
+      conceptsEnabled,
+    });
+    const actionMode = routed.mode === 'action';
+    const requestModel = actionMode ? ACTION_MODEL : MODEL;
     const schemaSlice = buildSchemaSection(question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
     // Which specialised guidance (marketing/launch, SEO) this request carries.
     // Chosen once, from the conversation, before the tool loop -- so the system
@@ -1741,8 +1820,14 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // the index belongs to the workspace and is cached rather than rewritten
       // (2026-12-06 -- it was ~40,000 tokens of the ~70,000 a typed question
       // was paying to write, every time).
-      schemaCardsSection: schemaSlice.cardsText,
-      schemaIndexSection: schemaSlice.indexText,
+      // ACTION MODE SENDS NO MAP. Both halves are left out, which is the
+      // whole saving: the index alone was 97,447 tokens in the workspace that
+      // produced the 92c card. The model is told so in as many words
+      // (actionMode below), so it says it cannot look something up rather
+      // than inventing a table name -- and it has no SQL tool to do it with.
+      schemaCardsSection: actionMode ? '' : schemaSlice.cardsText,
+      schemaIndexSection: actionMode ? '' : schemaSlice.indexText,
+      actionMode,
       reportsSection: buildReportsSection(siloReports),
       guidance,
       conceptsEnabled,
@@ -1761,6 +1846,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // already carried out for this person. Empty for a workspace with no
       // outside actions, so its prompt is byte-for-byte what it was.
       actionsSection,
+      // Cards of this person's own that are still waiting. The model is told
+      // so it does not raise a duplicate of one; the propose branch refuses
+      // one whatever the model decides.
+      waitingCards,
     });
     // run_silo_report is offered only when there is a report to run with it.
     const baseTools = siloReports.length ? TOOLS : TOOLS.filter((t) => t.name !== 'run_silo_report');
@@ -1770,7 +1859,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // allowlisted connection means neither tool is declared at all, so no
     // question can reach a connected system -- or propose a send -- in a
     // workspace that has not connected one.
-    const tools = connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
+    // In action mode the only tools are the ones that reach a connected
+    // system or raise a card. Nothing can query SILO, so a request that was
+    // routed here by mistake cannot answer a question about the business with
+    // a guess: it has to say it did not look.
+    const tools = actionMode && connectionsSection
+      ? [...CONNECTION_TOOLS]
+      : connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
 
     // THE FINGERPRINT OF WHAT WE JUST PAID TO CACHE (2026-12-07). tools + the
     // two hour-long system blocks are the cached prefix -- 41,599 tokens and
@@ -1881,10 +1976,27 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // answer can be told apart from a too-short index: 'workspace' means the
       // relations this workspace has queried before, 'complete' the whole
       // catalog (a workspace with too little history, or an unreadable record).
+      // Which prompt this request was built from, and on which model.
+      request_mode: routed.mode,
+      request_mode_reason: routed.reason,
+      model: requestModel,
       // The cached prefix this question used, for silo-chat-prompt-warm to
       // match before it keeps that entry alive. See prompt-cache-lib.mjs.
-      prompt_prefix_sha256: promptPrefixSha,
-      prompt_prefix_parts: promptPrefixParts,
+      //
+      // AN ACTION-MODE PREFIX IS RECORDED UNDER ITS OWN KEY, and that is not
+      // tidiness. silo_chat_prompt_warm_candidates() reads the last FIVE
+      // `prompt_prefix_sha256` values a workspace recorded and the keep-alive
+      // sends nothing unless its own build matches one of them. Action mode
+      // builds a different prefix on a different model, so five action
+      // requests in a row would evict every full-mode sha, the keep-alive
+      // would record prefix_mismatch, and the next real question would pay
+      // ~36c for a cold write -- silently, while every part looked healthy.
+      // Writing it elsewhere keeps that query reading only the prefix it can
+      // actually warm. The lean prefix is not warmed at all: on the small
+      // model a cold write of it is about 1c, so there is nothing to protect.
+      ...(actionMode
+        ? { prompt_prefix_sha256_action: promptPrefixSha, prompt_prefix_parts_action: promptPrefixParts }
+        : { prompt_prefix_sha256: promptPrefixSha, prompt_prefix_parts: promptPrefixParts }),
       schema_index_mode: indexInclude ? 'workspace' : 'complete',
       schema_index_relations: indexInclude ? indexInclude.size : (catalogRows ?? []).length,
       relations_found_mid_request: relationsFound,
@@ -1968,6 +2080,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         toolRounds: opts.toolRounds,
         status: 'ok',
         errorMessage: opts.errorMessage ?? null,
+        model: requestModel,
         diagnostics: buildDiagnostics(queryLog, {
           ...contextLog(),
           claim_flags: claimFlags,
@@ -2158,6 +2271,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       modelCallDeadlineMs.push(opts.timeoutMs || 0);
       try {
         const data = await callAnthropic(args[0], args[1], args[2], {
+          // One model for the whole request -- see callAnthropic's `model`.
+          model: requestModel,
           ...opts,
           // A call with no deadline of its own may retry only while the
           // request is still inside the budget that starts new work.
@@ -2201,7 +2316,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // Asked from Affiliate Studio's own box: billed on the Affiliate Studio
       // line and counted in its monthly spend (20261125230000).
       feature: activeWorkflow === 'affiliate_studio' ? 'affiliate_research' : 'ask_silo',
-      model: MODEL,
+      // The model this request will actually use. ai_credit_open resolves ONE
+      // rate_id from it and ai_credit_settle prices every round against that,
+      // so this must be the model, not the default -- an unpriced model is
+      // refused outright when credit is enforced, and silently unpriced when
+      // it is not, which would make the saving invisible rather than wrong.
+      model: requestModel,
     });
     {
       const opened = await creditMeter.open({
@@ -2656,6 +2776,64 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           const args = use.input?.arguments && typeof use.input.arguments === 'object'
             ? use.input.arguments as Record<string, unknown>
             : {};
+          // THE SAME TOOL ON THE SAME SYSTEM IS ALREADY WAITING -- no second
+          // card, whatever the model decided. The arguments are deliberately
+          // not part of this comparison: the live duplicate differed only in
+          // the team name ("Silo" against "SIL"), which is precisely how a
+          // re-proposal of the same ask looks. This never settles anything and
+          // never cancels anything; it refuses to ADD.
+          //
+          // ASKED OF THE DATABASE, not of the bounded list the prompt was
+          // built from (review finding on #1599, and it was right): that list
+          // is capped at WAITING_CARD_LIMIT because it goes into a prompt, and
+          // a person with six cards open would have had the oldest one fall
+          // off the end and a duplicate let through. The cap belongs to the
+          // prompt; the guard asks for exactly the card it is looking for.
+          const connectionId = ((connectionRows ?? []) as Array<{ id?: string; label?: string }>)
+            .find((row) => String(row.label ?? '').trim().toLowerCase() === label.toLowerCase())?.id;
+          const { data: duplicates, error: duplicateError } = connectionId && toolName
+            ? await callerClient
+              .from('silo_action_requests')
+              .select('id, title')
+              .eq('status', 'proposed')
+              .eq('requested_by', userData.user.id)
+              .eq('connection_id', connectionId)
+              .eq('detail->>tool', toolName)
+              .gt('expires_at', new Date().toISOString())
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: true })
+              .limit(1)
+            : { data: [], error: null };
+          // FAIL CLOSED. Review finding, cycle 2, and it is right: a read that
+          // errors is not a read that found nothing. Treating a timeout or a
+          // refused filter as "no card is waiting" would propose a second card
+          // in exactly the case this guard exists for, and the person would
+          // then have two approvable cards for one ask. Refusing costs them a
+          // retry; passing costs them a duplicate write.
+          if (duplicateError) {
+            resultContent = JSON.stringify({
+              proposed: false,
+              next_step: 'NO CARD WAS MADE. SILO could not check whether a card for this is already waiting, so it did not raise a second one. Say exactly that in one line and ask them to try again in a moment.',
+            });
+            toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+            continue;
+          }
+          const alreadyWaiting = (Array.isArray(duplicates) && duplicates.length
+            ? duplicates[0] as { title?: string | null }
+            : null);
+          if (alreadyWaiting) {
+            resultContent = JSON.stringify({
+              proposed: false,
+              already_waiting: true,
+              card: String(alreadyWaiting.title || 'that card'),
+              next_step: `NO NEW CARD WAS MADE, and none is needed: "${String(alreadyWaiting.title || 'that card')}" is already waiting for their approval, just above your last message, with nothing done yet. Do not call any tool. Tell them in one line that it is still waiting and that pressing its button -- or typing approve or cancel -- settles it.`,
+            });
+            // Pushed HERE and the loop continued, the way the duplicate-concept
+            // guard does: a `continue` without this would leave the model's
+            // tool_use with no tool_result at all, which the provider refuses.
+            toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+            continue;
+          }
           try {
             const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
               method: 'POST',
@@ -3287,6 +3465,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       toolRounds: roundsUsed,
       status: 'error',
       errorMessage: message,
+      model: requestModel,
       diagnostics: buildDiagnostics(queryLog, contextLog()),
     });
     return reply({ error: message, queries_run: queriesRun, retryable: true }, 500);

@@ -101,6 +101,27 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   The prompt also states how a card is settled and that no button is called Approve -- each card's
   button carries its own verb -- because the model invented "the Approve button" for a card reading
   "Do it".
+  **A request that is a one-line OUTWARD INSTRUCTION carries no schema map and runs on the small
+  model** (`request-mode-lib.mjs`, `CHAT_ACTION_MODEL`, 2026-12-07): measured, 73c of one 92c card
+  was writing a 97,447-token map the request never touched. Three rules come with it. The mode is
+  decided BEFORE the first model call, because `ai_credit_open` resolves one `rate_id` and
+  `ai_credit_settle` prices every round against it -- one model per request, never per round, and
+  the meter must be opened with the model that will actually run. The classifier is gated on the
+  same `connectionsSection` the tools are, so no wording can reach a system the full path would not
+  have offered, and it only ever REMOVES tools. And its prefix hash is recorded as
+  `prompt_prefix_sha256_action`, never `prompt_prefix_sha256`: `silo_chat_prompt_warm_candidates()`
+  reads the last five of the latter, so a run of action requests would otherwise evict the hash the
+  keep-alive needs and silently send the next real question back to a cold 36c write. A new model
+  also needs a row in `ai_provider_rates` before it is routed to -- unpriced is a refusal when
+  credit is enforced and silence when it is not.
+  **ONE CARD AT A TIME FOR THE SAME THING** (2026-12-07): a non-verdict message while a card is
+  waiting must never raise a duplicate. Live, the model did exactly that when a typo fell through to
+  it, and the one-open-card index missed it because the second card spelled an argument differently.
+  So the match is the TOOL on the CONNECTION, arguments excluded on purpose. One read of this
+  person's own unexpired `proposed` cards feeds both the prompt (so the model does not try) and the
+  propose branch (so it cannot) -- and that refusal must push a `tool_result` before it continues,
+  because a `tool_use` with no result is refused by the provider. The list is per PERSON, so it
+  rides in the request block and never in the hour-long workspace one.
   Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.

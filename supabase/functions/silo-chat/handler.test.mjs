@@ -80,6 +80,7 @@ const ENV = {
   SUPABASE_ANON_KEY: 'anon-key',
   ANTHROPIC_API_KEY: 'test-key',
   CHAT_MODEL: 'claude-test',
+  CHAT_ACTION_MODEL: 'claude-action-test',
 };
 
 let capturedHandler = null;
@@ -195,6 +196,9 @@ function makeClient({
   // filtered UPDATE matching nothing succeeds without an error, so a cancel
   // must be reported from the count, never from the absence of an error.
   cancelRows = 1,
+  // Make the duplicate-card lookup fail, to prove a card is never proposed on
+  // a read that errored -- which is not a read that found nothing.
+  duplicateReadError = null,
   // What the row's status reads as after that race.
   cancelRaceStatus = 'approved',
   // Insert errors that clear after the first attempt, so the "column is not
@@ -245,7 +249,20 @@ function makeClient({
       // message is exactly what one of these tests is about.
       const live = waitingCards.filter((row) => !b._gt.some(([col, val]) =>
         col === 'expires_at' && row.expires_at && String(row.expires_at) <= String(val)));
-      return { data: live.slice(0, 2), error: null };
+      // THE DUPLICATE GUARD ASKS FOR ONE CARD BY CONNECTION AND TOOL, and a
+      // double that answered every filter with every row would have made its
+      // test pass whatever the handler asked for. PostgREST honours these; so
+      // does this. (The lesson is #1590's: a test double more generous than
+      // the service hides the guard you are pinning.)
+      if (duplicateReadError && b._eq.some(([col]) => col === 'detail->>tool')) {
+        return { data: null, error: duplicateReadError };
+      }
+      const matching = live.filter((row) => b._eq.every(([col, val]) => {
+        if (col === 'connection_id') return String(row.connection_id ?? '') === String(val);
+        if (col === 'detail->>tool') return String(row.detail?.tool ?? '') === String(val);
+        return true;
+      }));
+      return { data: matching.slice(0, b._limit || 2), error: null };
     }
     if (b._table === 'silo_chat_schema_catalog') return { data: catalog, error: null };
     if (b._table === 'silo_mcp_connections_v') return { data: connections, error: null };
@@ -3447,6 +3464,239 @@ await test('the fingerprint covers the hour-long blocks only', async () => {
   assert(q.body.system.length === 3, `expected three system blocks, got ${q.body.system.length}`);
   assert(!cachedPrefixBlocks(q.body.system).some((b) => /Today's date is/.test(b.text)),
     'the per-request block is inside the cached prefix');
+});
+
+// ── a one-line outward instruction does not carry the database ───────────
+// The request that started this cost 92c, and 73c of it was writing a 97,447-
+// token schema map in front of "create a Linear issue titled X".
+
+// Deliberately a phrase matchActionIntent does NOT match: a request it does
+// match never reaches a model at all, which is the cheaper route and the one
+// already shipped. This mode is for the ones that fall through to the model.
+const ACTION_ASK = { history: [{ role: 'user', content: 'add a ticket for the broken export' }], request_id: REQUEST_ID };
+
+await test('an outward instruction is answered without the map, on the small model', async () => {
+  const model = installModel([say('I have put a card together.')]);
+  const { client } = await ask(ACTION_ASK, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  const body = model.sent[0];
+  eq(body.model, 'claude-action-test', 'the small model answered it');
+  const prompt = body.system.map((b) => b.text).join('\n');
+  assert(!/RELATION INDEX|Columns:/i.test(prompt), 'the schema map was sent anyway');
+  assert(/CARRIES NO MAP OF THIS COMPANY'S DATA/.test(prompt),
+    'the model was not told that the map is missing, so an absent map reads as an empty database');
+  const names = toolNamesOf(model.sent);
+  assert(!names.includes('run_sql'), 'a request with no map was still handed a way to query');
+  assert(!names.includes('find_relations') && !names.includes('describe_relations'), 'schema tools were sent');
+  assert(names.includes('call_connected_tool'), 'the connected tools are the point of this mode');
+  const d = auditRow(client).diagnostics.context;
+  eq(d.request_mode, 'action', 'the row says which prompt this was');
+  eq(d.model, 'claude-action-test', 'and which model');
+  eq(auditRow(client).model, 'claude-action-test', 'the audit row itself, which is where cost is read from');
+});
+
+await test('a question about the business keeps the map and the big model', async () => {
+  const model = installModel([say('Sales were ...')]);
+  const { client } = await ask(BASIC, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  eq(model.sent[0].model, 'claude-test', 'a data question was routed to the small model');
+  assert(toolNamesOf(model.sent).includes('run_sql'), 'it lost the ability to query');
+  eq(auditRow(client).diagnostics.context.request_mode, 'full', 'mode');
+});
+
+await test('the keep-alive never sees an action-mode prefix', async () => {
+  // silo_chat_prompt_warm_candidates() reads the last five
+  // `prompt_prefix_sha256` values. If action mode wrote its own there, five
+  // action requests in a row would evict every full-mode sha, the keep-alive
+  // would go quiet, and the next real question would pay for a cold write --
+  // with nothing anywhere saying so.
+  const model = installModel([say('Card raised.')]);
+  const { client } = await ask(ACTION_ASK, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  const d = auditRow(client).diagnostics.context;
+  eq(d.prompt_prefix_sha256, undefined, 'an action-mode prefix was recorded where the keep-alive reads');
+  assert(typeof d.prompt_prefix_sha256_action === 'string' && d.prompt_prefix_sha256_action.length === 64,
+    'and its own key carries the hash, so the mode is still diagnosable');
+  assert(model.sent.length === 1);
+});
+
+await test('the hold is priced against the model that will actually run', async () => {
+  // ai_credit_open resolves ONE rate_id from p_model and ai_credit_settle
+  // prices every round against it. Pass the default here and the cheap
+  // request is charged at the expensive model's rates -- or, for a model with
+  // no rate row at all, refused outright when credit is enforced and left
+  // silently unpriced when it is not. Either way the saving never appears.
+  const credit = creditDb();
+  installModel([say('Card raised.')]);
+  await askMetered(ACTION_ASK, credit, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  eq(creditCalls(credit, 'ai_credit_open')[0].args.p_model, 'claude-action-test', 'the model the hold was priced against');
+  const credit2 = creditDb();
+  installModel([say('Sales were ...')]);
+  await askMetered(BASIC, credit2, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
+  eq(creditCalls(credit2, 'ai_credit_open')[0].args.p_model, 'claude-test', 'a full request is priced on the full model');
+});
+
+await test('no connected system means no action mode, whatever the question says', async () => {
+  const model = installModel([say('ok')]);
+  const { client } = await ask(ACTION_ASK, { connections: [], siloActionsEnabled: true });
+  eq(model.sent[0].model, 'claude-test', 'wording alone moved the request');
+  eq(auditRow(client).diagnostics.context.request_mode, 'full', 'mode');
+});
+
+// ── one card at a time for the same thing ───────────────────────────────
+// LIVE, 2026-12-07: a person typed "conform" at a waiting card. The typo
+// guard correctly refused to read an ordinary word as approval, so the
+// message went to the model -- and the model raised a SECOND card for the
+// same issue. Two identical cards in the chat, the first left to expire.
+// The one-open-card index could not catch it: the duplicate named the team
+// "Silo" where the first said "SIL", so md5(arguments) differed.
+
+const WAITING_CARD = [{
+  id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  title: 'Send the broken-export note',
+  connection_id: PILOT_CONNECTION[0].id,
+  detail: { tool: 'send_email' },
+  expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+}];
+
+/** A model that asks for one connected write, then speaks. */
+function installProposing(tool) {
+  const calls = { route: [], sent: [], results: [] };
+  let round = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/functions/v1/silo-action-run')) {
+      calls.route.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, action: { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', via: 'Mailbox' } }),
+        text: async () => '',
+      };
+    }
+    if (String(url).includes('api.anthropic.com')) {
+      const body = JSON.parse(init.body);
+      calls.sent.push(body);
+      for (const message of body.messages || []) {
+        for (const part of Array.isArray(message.content) ? message.content : []) {
+          if (part?.type === 'tool_result') calls.results.push(part);
+        }
+      }
+      round += 1;
+      const answer = round === 1
+        ? {
+          content: [{
+            type: 'tool_use',
+            id: 'tu_propose',
+            name: 'propose_connected_write',
+            input: { connection: 'Mailbox', tool, arguments: { to: 'someone@example.com' } },
+          }],
+          stop_reason: 'tool_use',
+        }
+        : say('That card is still waiting.');
+      return { ok: true, status: 200, json: async () => answer, text: async () => '' };
+    }
+    throw new Error(`unexpected outbound fetch in test: ${url}`);
+  };
+  return calls;
+}
+
+const DUPLICATE_ASK = {
+  history: [{ role: 'user', content: 'conform' }],
+  request_id: REQUEST_ID,
+};
+
+await test('a waiting card is never proposed a second time', async () => {
+  const calls = installProposing('send_email');
+  const { json } = await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: WAITING_CARD,
+  });
+  eq(calls.route.length, 0, 'the runner was asked for a second card for the same tool');
+  eq((json.proposed_actions || []).length, 0, 'a duplicate card was painted into the chat');
+  const refusal = calls.results.find((r) => r.tool_use_id === 'tu_propose');
+  assert(refusal, 'the tool_use came back with NO tool_result, which the provider refuses outright');
+  const out = JSON.parse(refusal.content);
+  eq(out.proposed, false, 'the model was told a card was made');
+  eq(out.already_waiting, true, 'the model was not told WHY, so it will try again');
+  eq(out.card, 'Send the broken-export note', 'the refusal does not name the card that is waiting');
+});
+
+await test('the model is told about the waiting card before it tries', async () => {
+  const calls = installProposing('send_email');
+  await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: WAITING_CARD,
+  });
+  const blocks = calls.sent[0].system;
+  const prompt = blocks.map((b) => b.text).join('\n');
+  assert(/ALREADY WAITING FOR THEIR APPROVAL/.test(prompt), 'the prompt says nothing about the waiting card');
+  assert(/Send the broken-export note/.test(prompt), 'it does not name the card');
+  // PER PERSON, so it may never reach an hour-long block that every question
+  // in the workspace reads back.
+  assert(!cachedPrefixBlocks(blocks).some((b) => /ALREADY WAITING/.test(b.text)),
+    'one person\'s waiting card was written into the cached prefix');
+});
+
+await test('a different tool on the same system still gets its card', async () => {
+  // The guard refuses a SECOND card for the same thing, not every card while
+  // one is open -- which would make a waiting card a lock on the chat.
+  const calls = installProposing('create_draft');
+  await ask(DUPLICATE_ASK, {
+    connections: [{ ...PILOT_CONNECTION[0], tool_allowlist: ['send_email', 'create_draft'], write_allowlist: ['send_email', 'create_draft'] }],
+    siloActionsEnabled: true,
+    waitingCards: WAITING_CARD,
+  });
+  eq(calls.route.length, 1, 'a genuinely different ask was refused a card');
+});
+
+await test('the guard is not bounded by what the prompt can hold', async () => {
+  // REVIEW FINDING on #1599, and it was right: the prompt names at most
+  // WAITING_CARD_LIMIT cards because it is a prompt, and the first version
+  // read the guard off that same bounded list -- so a person with six cards
+  // open would have had the oldest fall off the end and the duplicate let
+  // through. The cap belongs to the prompt; the guard asks the database for
+  // exactly the card it is looking for.
+  const others = Array.from({ length: 5 }, (_, i) => ({
+    id: `cccccccc-cccc-4ccc-8ccc-cccccccccc0${i}`,
+    title: `Another card ${i}`,
+    connection_id: PILOT_CONNECTION[0].id,
+    detail: { tool: `other_tool_${i}` },
+    expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+  }));
+  const calls = installProposing('send_email');
+  await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION,
+    siloActionsEnabled: true,
+    // The one that matters is SIXTH, so a five-row snapshot cannot see it.
+    waitingCards: [...others, ...WAITING_CARD],
+  });
+  eq(calls.route.length, 0, 'the sixth waiting card was invisible to the guard');
+});
+
+await test('a lookup that failed is never read as "nothing is waiting"', async () => {
+  // REVIEW FINDING, cycle 2. A timeout or a refused filter would otherwise
+  // propose the second card in exactly the case the guard exists for, and the
+  // person would end up with two approvable cards for one ask.
+  const calls = installProposing('send_email');
+  await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION,
+    siloActionsEnabled: true,
+    waitingCards: WAITING_CARD,
+    duplicateReadError: { message: 'statement timeout' },
+  });
+  eq(calls.route.length, 0, 'a card was proposed on a read that errored');
+  const refusal = calls.results.find((r) => r.tool_use_id === 'tu_propose');
+  assert(refusal, 'the tool_use came back with no tool_result');
+  const out = JSON.parse(refusal.content);
+  eq(out.proposed, false, 'the model was told a card was made');
+  assert(/could not check/i.test(out.next_step), `the model cannot say what happened: ${out.next_step}`);
+});
+
+await test('an expired card blocks nothing', async () => {
+  // silo_action_approve refuses an expired card, so treating one as "already
+  // waiting" would leave the person unable to raise the card they need.
+  const calls = installProposing('send_email');
+  await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION,
+    siloActionsEnabled: true,
+    waitingCards: [{ ...WAITING_CARD[0], expires_at: new Date(Date.now() - 60_000).toISOString() }],
+  });
+  eq(calls.route.length, 1, 'an expired card was treated as waiting');
 });
 
 console.log(`\n${run - failures}/${run} passed`);

@@ -221,7 +221,12 @@ await test('the handler reads this through the CALLER, so RLS decides what they 
   }
   assert.ok(!/serviceClient|service_role|SERVICE_ROLE/.test(block),
     'the service role would show a person actions and links RLS says are not theirs');
-  assert.equal(block.split('callerClient').length - 1, 3, 'every one of the three reads goes through the caller\'s own token');
+  // COUNTED AGAINST THE READS THEMSELVES, never against a fixed number. A
+  // fourth read landed here on 2026-12-07 (the waiting cards the prompt names),
+  // and a pin that only knew "three" would have been edited to "four" without
+  // anyone checking which client the new one used.
+  assert.equal(block.split('callerClient').length - 1, block.split('.from(').length - 1,
+    'a read on this path does not go through the caller\'s own token');
 });
 
 await test('the links are asked for BY ACTION ID, not as the workspace\'s newest rows', () => {
