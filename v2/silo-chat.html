@@ -1660,9 +1660,12 @@
       ? `Sent through ${esc(action.via || 'the connected mailbox')}, the mailbox this workspace connected, to ${esc(action.to || '')}${cc.length ? `, cc ${esc(cc.join(', '))}` : ''} · ${esc(action.po_name || 'the PO')} attached as a PDF · marks it sent in SILO${
         // THE WORDING, where the card was built with it: what is pressed is
         // what is read. Typing a change in the chat raises a fresh card.
+        // ALL of it: the send takes the whole saved message, so a card that
+        // showed only the start would have a person approve wording they
+        // never saw. The message scrolls instead of being cut.
         action.subject || action.body ? `<ul class="ac-args" data-po-email-draft="1">${
-          action.subject ? `<li><span>Subject</span> ${esc(String(action.subject).slice(0, 200))}</li>` : ''}${
-          action.body ? `<li><span>Message</span> <span class="ac-args-text">${esc(String(action.body).slice(0, 4000))}</span></li>` : ''}</ul>` : ''}`
+          action.subject ? `<li><span>Subject</span> ${esc(String(action.subject))}</li>` : ''}${
+          action.body ? `<li><span>Message</span> <span class="ac-args-text">${esc(String(action.body))}</span></li>` : ''}</ul>` : ''}`
       // A change to one of SILO's own records says what it is now and what it
       // becomes, because that is what tells a person the card is right.
       : action.kind === 'record_write'
