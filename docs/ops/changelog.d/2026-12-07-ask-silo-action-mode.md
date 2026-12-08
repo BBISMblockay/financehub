@@ -95,3 +95,16 @@ and a past auxiliary — and both only ever move a request to the full path.
 qualify at all; 52 of those carry an outward verb; **6 route to action mode, and none of the 6 ever
 ran a SQL statement.** Every one is a plain instruction to a connected system. That run credited
 every workspace with six connections, which is stricter than reality.
+
+### Cycle 2: a lookup that failed is not a lookup that found nothing
+
+The duplicate guard discarded its read error, so a timeout or a refused filter would have been read as
+"no card is waiting" — and a second card proposed in exactly the case the guard exists for. It fails
+closed now: no runner call, and the model is told to say SILO could not check and to try again. That
+costs a retry where the old behaviour cost a duplicate.
+
+The concurrency case stays open and named: two chats can both read "none" before either inserts.
+Closing it properly means a unique index on requester, connection and tool plus a change where
+`silo-action-run` inserts, and a two-concurrent-proposals test. It predates this work, it is not what
+happened live, and it is a migration — so it is the next piece of work, not a line smuggled into a PR
+that has none.

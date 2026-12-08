@@ -196,6 +196,9 @@ function makeClient({
   // filtered UPDATE matching nothing succeeds without an error, so a cancel
   // must be reported from the count, never from the absence of an error.
   cancelRows = 1,
+  // Make the duplicate-card lookup fail, to prove a card is never proposed on
+  // a read that errored -- which is not a read that found nothing.
+  duplicateReadError = null,
   // What the row's status reads as after that race.
   cancelRaceStatus = 'approved',
   // Insert errors that clear after the first attempt, so the "column is not
@@ -251,6 +254,9 @@ function makeClient({
       // test pass whatever the handler asked for. PostgREST honours these; so
       // does this. (The lesson is #1590's: a test double more generous than
       // the service hides the guard you are pinning.)
+      if (duplicateReadError && b._eq.some(([col]) => col === 'detail->>tool')) {
+        return { data: null, error: duplicateReadError };
+      }
       const matching = live.filter((row) => b._eq.every(([col, val]) => {
         if (col === 'connection_id') return String(row.connection_id ?? '') === String(val);
         if (col === 'detail->>tool') return String(row.detail?.tool ?? '') === String(val);
@@ -3660,6 +3666,25 @@ await test('the guard is not bounded by what the prompt can hold', async () => {
     waitingCards: [...others, ...WAITING_CARD],
   });
   eq(calls.route.length, 0, 'the sixth waiting card was invisible to the guard');
+});
+
+await test('a lookup that failed is never read as "nothing is waiting"', async () => {
+  // REVIEW FINDING, cycle 2. A timeout or a refused filter would otherwise
+  // propose the second card in exactly the case the guard exists for, and the
+  // person would end up with two approvable cards for one ask.
+  const calls = installProposing('send_email');
+  await ask(DUPLICATE_ASK, {
+    connections: PILOT_CONNECTION,
+    siloActionsEnabled: true,
+    waitingCards: WAITING_CARD,
+    duplicateReadError: { message: 'statement timeout' },
+  });
+  eq(calls.route.length, 0, 'a card was proposed on a read that errored');
+  const refusal = calls.results.find((r) => r.tool_use_id === 'tu_propose');
+  assert(refusal, 'the tool_use came back with no tool_result');
+  const out = JSON.parse(refusal.content);
+  eq(out.proposed, false, 'the model was told a card was made');
+  assert(/could not check/i.test(out.next_step), `the model cannot say what happened: ${out.next_step}`);
 });
 
 await test('an expired card blocks nothing', async () => {

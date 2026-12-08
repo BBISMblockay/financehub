@@ -2791,7 +2791,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           // prompt; the guard asks for exactly the card it is looking for.
           const connectionId = ((connectionRows ?? []) as Array<{ id?: string; label?: string }>)
             .find((row) => String(row.label ?? '').trim().toLowerCase() === label.toLowerCase())?.id;
-          const { data: duplicates } = connectionId && toolName
+          const { data: duplicates, error: duplicateError } = connectionId && toolName
             ? await callerClient
               .from('silo_action_requests')
               .select('id, title')
@@ -2803,7 +2803,21 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               .order('created_at', { ascending: false })
               .order('id', { ascending: true })
               .limit(1)
-            : { data: [] };
+            : { data: [], error: null };
+          // FAIL CLOSED. Review finding, cycle 2, and it is right: a read that
+          // errors is not a read that found nothing. Treating a timeout or a
+          // refused filter as "no card is waiting" would propose a second card
+          // in exactly the case this guard exists for, and the person would
+          // then have two approvable cards for one ask. Refusing costs them a
+          // retry; passing costs them a duplicate write.
+          if (duplicateError) {
+            resultContent = JSON.stringify({
+              proposed: false,
+              next_step: 'NO CARD WAS MADE. SILO could not check whether a card for this is already waiting, so it did not raise a second one. Say exactly that in one line and ask them to try again in a moment.',
+            });
+            toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+            continue;
+          }
           const alreadyWaiting = (Array.isArray(duplicates) && duplicates.length
             ? duplicates[0] as { title?: string | null }
             : null);
