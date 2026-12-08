@@ -2457,6 +2457,15 @@ jobs:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      - name: Marketing MER pushdown regressions
+        run: |
+          node scripts/tests/marketing-mer-pushdown-database.test.mjs
+          for mutation in nozerofill linesnumeric groupbyday crosscompany anylocation rawlocation ga4counted fulljoinagain nozerofillonline anonkept; do
+            if MER_PUSHDOWN_MUTATION="$mutation" node scripts/tests/marketing-mer-pushdown-database.test.mjs; then
+              echo "::error::$mutation did not fail the marketing MER suite"
+              exit 1
+            fi
+          done
       - name: Vendor suggestion tenancy and the nav profile flag
         run: |
           node scripts/tests/vendor-suggestions-nav-profile-database.test.mjs
