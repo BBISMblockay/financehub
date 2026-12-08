@@ -784,11 +784,25 @@ const SLICER_BEFORE = (() => {
 })();
 const CHANNELS_VERIFY = (() => {
   let sql = readFileSync('supabase/verify_v2_schema.d/report_channels_from_orders_day.sql', 'utf8');
-  if ((process.env.CHANNELS_MUTATION || '') === 'castverify') {
-    sql = sql.replace(/to_regclass\('(public\.[a-z_]+)'\)/g, "'$1'::regclass");
+  // A mutation whose needle stops matching applies NOTHING and the suite goes
+  // green, which reads as "that guard is tested". String.replace is a silent
+  // no-op on a miss, so every mutation here asserts it changed the text. The
+  // unknown-NAME throw below covers the other half of the same hazard.
+  const must = (next, name) => {
+    if (next === sql) throw new Error(`CHANNELS_MUTATION=${name} matched nothing; the file it rewrites was reformatted`);
+    return next;
+  };
+  const m = process.env.CHANNELS_MUTATION || '';
+  if (m === 'castverify') sql = must(sql.replace(/to_regclass\('(public\.[a-z0-9_]+)'\)/g, "'$1'::regclass"), m);
+  if (m === 'countmentions') sql = must(sql.replace(/'company_entity_id = [^']*'(,\s*'gi')/g, "'active_company_id'$1"), m);
+  if (m === 'totalonly') {
+    // The per-UNION-ALL-side arm removed, leaving only the total. The live tail
+    // could then lose its filter while the rolled side carried two.
+    sql = must(sql.replace(/\s*or exists \(\n(?:.*\n)*?            where seg !~\* 'company_entity_id = \\\(\+\\s\*SELECT active_company_id'\)/, ''), m);
   }
-  if ((process.env.CHANNELS_MUTATION || '') === 'countmentions') {
-    sql = sql.replace("'company_entity_id = \\(+\\s*SELECT active_company_id', 'gi'", "'active_company_id', 'g'");
+  if (m === 'atleast') {
+    // `<> 3` relaxed back to `< 3`, which let a fourth, unguarded branch pass.
+    sql = must(sql.replace("'gi')) <> 3", "'gi')) < 3"), m);
   }
   return sql;
 })();
@@ -808,6 +822,10 @@ const CHANNELS_VERIFY = (() => {
 //   CHANNELS_MUTATION=countmentions the filter guard counts mentions of
 //                                active_company_id instead of the comparisons,
 //                                so losing one filter of three still reads OK
+//   CHANNELS_MUTATION=totalonly  the per-UNION-ALL-side arm dropped, so the live
+//                                tail can lose its filter unnoticed
+//   CHANNELS_MUTATION=atleast    the total relaxed from `<> 3` to `< 3`, so a
+//                                fourth, unguarded branch passes
 const CHANNELS_MUT = process.env.CHANNELS_MUTATION || '';
 const CHANNELS = (() => {
   let sql = readFileSync('supabase/migrations/20261208060000_report_channels_from_orders_day.sql', 'utf8');
@@ -828,7 +846,7 @@ const CHANNELS = (() => {
   if (CHANNELS_MUT === 'rawname') sql = sql.replace(/d\.resolved_channel_name as channel,\s*\n\s*d\.resolved_channel_name as label/, 'd.source_name as channel,\n       d.source_name as label');
   if (CHANNELS_MUT === 'definer') sql = sql.replace('with (security_invoker = true)', '');
   if (CHANNELS_MUT && !['norollup', 'notail', 'nobound', 'cancelled', 'rawname', 'definer',
-                        'castverify', 'countmentions'].includes(CHANNELS_MUT)) {
+                        'castverify', 'countmentions', 'totalonly', 'atleast'].includes(CHANNELS_MUT)) {
     // A typo in a mutation name would otherwise apply NO mutation and pass
     // green, which in a CI loop reads as "that guard is untested".
     throw new Error(`unknown CHANNELS_MUTATION: ${CHANNELS_MUT}`);
@@ -1028,12 +1046,99 @@ await test('the drift check catches ONE of the three company filters going', asy
   assert.equal(n, 3, 'the three filters must be left as they were found');
 });
 
+await test('the drift check catches the LIVE TAIL losing its filter', async () => {
+  // The hole the per-UNION-ALL-side arm exists for. Pull the tail's filter and
+  // add a redundant one on the rolled side: the total is still 3, so a count
+  // alone says OK -- but every company's tail rows land in every company's
+  // dropdown. Made leakable on purpose by giving company B a tail: an order
+  // placed after the last rebuild, which no rollup row covers yet.
+  const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
+  const FILTER = /(\w+)\.company_entity_id = \(\s*SELECT active_company_id\(\) AS active_company_id\)/g;
+  const hits = [...def.matchAll(FILTER)];
+  assert.equal(hits.length, 3, 'three filters expected; re-read silo_orders_day_v and the drift check');
+  const [cte, , tail] = hits;
+  // Right to left, so the earlier index stays valid.
+  let mutated = def.slice(0, tail.index) + `${tail[1]}.company_entity_id = ( SELECT ${tail[1]}.company_entity_id)`
+    + def.slice(tail.index + tail[0].length);
+  mutated = mutated.slice(0, cte.index + cte[0].length) + ` AND ${cte[0]}`
+    + mutated.slice(cte.index + cte[0].length);
+  await q(`insert into shopify_orders(company_entity_id, shop_domain, order_id, source_name,
+      cancelled_at, shopify_processed_at, subtotal_price, total_discounts, total_tax,
+      total_shipping, total_price, line_item_count)
+    values($1, 'slicer.myshopify.com', 'slicer-b-tail', 'b-tail-channel', null, now(), 10, 0, 0, 0, 10, 1)`,
+    [CO_B]);
+  try {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${mutated}`);
+    const [{ n: total }] = await q(`select (select count(*) from regexp_matches(
+        pg_get_viewdef('public.silo_orders_day_v'::regclass),
+        'company_entity_id = \\(+\\s*SELECT active_company_id', 'gi'))::int n`);
+    assert.equal(total, 3, 'the point of this check is that the TOTAL still reads 3');
+    const [bad] = await q(CHANNELS_VERIFY);
+    assert.match(bad.report_channels_rollup_check, /has lost a company filter/,
+      'a count alone cannot see this; the per-UNION-ALL-side arm must');
+    const leaked = await channelsFor(CO_A, 'public.silo_report_channels_v');
+    assert.ok(leaked.includes('b-tail-channel'),
+      'and it must actually leak through the tail, or this check guards nothing');
+  } finally {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
+    await q(`delete from shopify_orders where company_entity_id = $1 and order_id = 'slicer-b-tail'`, [CO_B]);
+  }
+  const [ok] = await q(CHANNELS_VERIFY);
+  assert.match(ok.report_channels_rollup_check, /^OK: report channel slicer/, 'left as it was found');
+});
+
+await test('the drift check catches a FOURTH filter appearing, not just a third going', async () => {
+  // `< 3` would pass a rewrite that adds a branch, filtered or not, and the
+  // unfiltered case is the leak. `<> 3` makes any change to the shape come and
+  // change the check, which is the only honest contract a text guard can offer.
+  const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
+  const FILTER = /(\w+)\.company_entity_id = \(\s*SELECT active_company_id\(\) AS active_company_id\)/;
+  const hit = def.match(FILTER);
+  try {
+    await db.exec(`create or replace view public.silo_orders_day_v as `
+      + def.slice(0, hit.index + hit[0].length) + ` AND ${hit[0]}` + def.slice(hit.index + hit[0].length));
+    const [bad] = await q(CHANNELS_VERIFY);
+    assert.match(bad.report_channels_rollup_check, /has lost a company filter/);
+  } finally {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
+  }
+});
+
+await test('KNOWN LIMIT: the CTE and the rolled branch cannot be told apart', async () => {
+  // Written down rather than left to be rediscovered. Both sit on the same side
+  // of the UNION ALL, so pulling the ROLLED BRANCH's filter while adding a
+  // redundant one in the CTE keeps the total at 3 and both sides non-empty --
+  // and this leaks while the drift check says OK. Isolating them would mean
+  // splitting deparsed text on its indentation, which is not a contract. If
+  // this check ever starts FAILING because the guard got sharper, delete it and
+  // the paragraph in the fragment that admits the hole.
+  const [{ def }] = await q(`select pg_get_viewdef('public.silo_orders_day_v'::regclass) def`);
+  const FILTER = /(\w+)\.company_entity_id = \(\s*SELECT active_company_id\(\) AS active_company_id\)/g;
+  const hits = [...def.matchAll(FILTER)];
+  const [cte, rolled] = hits;
+  let mutated = def.slice(0, rolled.index) + `${rolled[1]}.company_entity_id = ( SELECT ${rolled[1]}.company_entity_id)`
+    + def.slice(rolled.index + rolled[0].length);
+  mutated = mutated.slice(0, cte.index + cte[0].length) + ` AND ${cte[0]}`
+    + mutated.slice(cte.index + cte[0].length);
+  try {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${mutated}`);
+    const [row] = await q(CHANNELS_VERIFY);
+    const leaked = await channelsFor(CO_A, 'public.silo_report_channels_v');
+    assert.ok(leaked.includes('b-only-channel'), 'the hole is only a hole if it leaks');
+    assert.match(row.report_channels_rollup_check, /^OK: report channel slicer/,
+      'this records what the guard CANNOT see; if it now says CRITICAL, the guard improved -- delete this check');
+  } finally {
+    await db.exec(`create or replace view public.silo_orders_day_v as ${def}`);
+  }
+});
+
 await test('the drift check says MISSING, rather than raising, when the view is gone', async () => {
   // An object reached by a '...'::regclass cast is resolved when the statement
   // is PARSED, so a CASE branch written to report it missing never runs and the
   // whole fragment raises instead -- which in the drift check reads as a broken
-  // check rather than as the name of the migration to run. No `q()` here and no
-  // asUser(), so this rollback is a real one.
+  // check rather than as the name of the migration to run. No asUser() here --
+  // q() is a bare db.query and runs on the open transaction without committing,
+  // where asUser() opens its own and COMMITS -- so this rollback is a real one.
   await db.exec('begin');
   await db.exec('drop view public.silo_report_channels_v');
   const [row] = await q(CHANNELS_VERIFY);
