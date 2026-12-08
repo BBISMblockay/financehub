@@ -122,6 +122,17 @@ Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](.
   propose branch (so it cannot) -- and that refusal must push a `tool_result` before it continues,
   because a `tool_use` with no result is refused by the provider. The list is per PERSON, so it
   rides in the request block and never in the hour-long workspace one.
+  **AN EXPIRED CARD IS NOT AN OPEN ONE** (2026-12-08): both one-open-card indexes count a card as
+  open by STATUS alone and are scoped to the COMPANY, and until `20261208020000` nothing ever moved
+  a card off `proposed` -- so a card that died hours ago blocked the identical ask for everyone in
+  that workspace, which is what read to Blake as "blockful". `silo_action_expire_overdue()` is the
+  writer and `silo-action-run` calls it once at the top of `draftAction`, the single dispatcher, so
+  one line covers every card path. Two rules come with it. The sweep is best-effort: a card that
+  cannot be closed must never stop a draft that would otherwise work. And when something IS
+  genuinely waiting, the duplicate path returns THE CARD, not a sentence about it -- a person told
+  a card exists somewhere has nowhere to press, and with nothing to point at the model invents a
+  place to look (live: "check your Gmail connection directly for a pending card"). The prompt says
+  the card is below the answer in this chat and nowhere else.
   Brand and voice are company
   DATA (`silo_chat_notes`), never hardcoded. Schema facts belong in `silo_chat_schema_catalog`, not in
   the prompt.

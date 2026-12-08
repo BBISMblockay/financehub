@@ -1011,6 +1011,62 @@ async function storeFinishedResponse(req: Request, requestId: string, status: nu
     });
   }
 }
+// THE SAME ASK, judged by the arguments rather than by the stored text. The
+// one-open-per-tool index digests `detail->>'arguments'`, which is Postgres's
+// own JSON text and not what JSON.stringify writes here (spacing, key order),
+// so both sides are compared on a canonical form. The same RULE as
+// `sameArguments` in silo-action-run/handler.mjs (typed here, so not a byte
+// copy), and the two MUST agree: this path decides whether to paint a waiting
+// card, that one decides which card the database refused, and a disagreement
+// means one of them paints a card the other would not. A test in
+// action-cards.test.mjs pins both sources.
+function canonicalArguments(value: unknown): unknown {
+  // Trimmed, because the runner trims every supplied value before it stores
+  // the card: untrimmed text here would read as a different ask.
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value)) return value.map(canonicalArguments);
+  if (value && typeof value === 'object') {
+    return Object.keys(value as Record<string, unknown>).sort().reduce((out: Record<string, unknown>, key) => {
+      out[key] = canonicalArguments((value as Record<string, unknown>)[key]);
+      return out;
+    }, {});
+  }
+  return value === undefined ? null : value;
+}
+function sameArguments(a: unknown, b: unknown): boolean {
+  try {
+    return JSON.stringify(canonicalArguments(a ?? {})) === JSON.stringify(canonicalArguments(b ?? {}));
+  } catch (_err) {
+    // Unserialisable either side is not a match: a card nobody can compare is
+    // not a card to hand back.
+    return false;
+  }
+}
+
+// DOES WHAT THEY ASKED FOR FIT THE CARD THAT IS WAITING? Review finding,
+// cycle 2 on #1601, and it is right: the model's `arguments` are NOT what a
+// card stores. The runner fills the connection's saved defaults for required
+// properties and trims what was supplied, so a card raised from `{to: "A"}`
+// can be stored as `{to: "A", from: "<saved>"}` -- and comparing the two for
+// EQUALITY here would call the repeat of that very ask a different one, which
+// is the "already waiting, nothing to press" flow this whole change exists to
+// end. So the test is containment, not equality: every argument the model
+// named must already be on the card with the same value. The card itself
+// shows every argument it would send, so nothing is hidden by the extras.
+// Recomputing the defaults here instead would be a second builder of the
+// runner's own payload, which is how two paths silently drift apart.
+function askFitsCard(stored: unknown, asked: unknown): boolean {
+  const askedObj = asked && typeof asked === 'object' && !Array.isArray(asked)
+    ? asked as Record<string, unknown> : {};
+  const storedObj = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? stored as Record<string, unknown> : {};
+  for (const [key, value] of Object.entries(askedObj)) {
+    if (!(key in storedObj)) return false;
+    if (!sameArguments(storedObj[key], value)) return false;
+  }
+  return true;
+}
+
 Deno.serve(withKeepAlive(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return reply({ error: 'POST only' }, 405);
@@ -2794,7 +2850,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           const { data: duplicates, error: duplicateError } = connectionId && toolName
             ? await callerClient
               .from('silo_action_requests')
-              .select('id, title')
+              .select('id, title, detail, expires_at')
               .eq('status', 'proposed')
               .eq('requested_by', userData.user.id)
               .eq('connection_id', connectionId)
@@ -2819,14 +2875,59 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             continue;
           }
           const alreadyWaiting = (Array.isArray(duplicates) && duplicates.length
-            ? duplicates[0] as { title?: string | null }
+            ? duplicates[0] as {
+              id?: string; title?: string | null; expires_at?: string | null;
+              detail?: { arguments?: unknown } | null;
+            }
             : null);
           if (alreadyWaiting) {
+            const waitingTitle = String(alreadyWaiting.title || 'that card');
+            // IS IT THE SAME ASK, OR ONLY THE SAME TOOL? Review finding,
+            // cycle 1 on #1601. The guard deliberately matches the TOOL and
+            // not the arguments (#1599: a typo made the model re-propose the
+            // same issue with one argument spelled differently, and the
+            // database's own index missed it). That is still right for
+            // REFUSING a second card -- but it is wrong for painting one,
+            // because two live cards for one tool with different arguments
+            // are legal, and somebody asking to forward message B must never
+            // be handed a button that forwards message A. So the card is
+            // repainted only when the arguments are the same ask; otherwise
+            // the waiting card is named in words, with no button pretending
+            // to be what they just asked for.
+            const sameAsk = askFitsCard(alreadyWaiting.detail?.arguments, args);
+            if (!sameAsk) {
+              resultContent = JSON.stringify({
+                proposed: false,
+                already_waiting: true,
+                card: waitingTitle,
+                next_step: `NO CARD WAS MADE. A different card for ${toolName} on ${label} is still waiting -- "${waitingTitle}" -- and SILO raises one at a time for the same tool. Do not call any tool. Tell them in one line that this one is waiting on their decision, and that settling it (its own button, or typing approve or cancel) lets the new one be raised. Never tell them to look anywhere outside this chat.`,
+              });
+              toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+              continue;
+            }
+            // SHOW IT AGAIN. Blake, 2026-12-08, on being told a card was
+            // already waiting with no card on screen: "Idk why it feels so
+            // locked down. It's not being helpful it's more blockful." The
+            // model, with nothing to point at, invented somewhere to look.
+            // The SAME card is painted under this answer, carrying its own id,
+            // so pressing what comes back settles the one that was in the way.
+            proposedActions.push({
+              id: alreadyWaiting.id,
+              capability: 'call_connected_tool',
+              title: waitingTitle,
+              what: waitingTitle,
+              tool: toolName,
+              via: label,
+              kind: 'tool_call',
+              arguments: alreadyWaiting.detail?.arguments ?? args,
+              expires_at: alreadyWaiting.expires_at ?? null,
+              already_waiting: true,
+            });
             resultContent = JSON.stringify({
               proposed: false,
               already_waiting: true,
-              card: String(alreadyWaiting.title || 'that card'),
-              next_step: `NO NEW CARD WAS MADE, and none is needed: "${String(alreadyWaiting.title || 'that card')}" is already waiting for their approval, just above your last message, with nothing done yet. Do not call any tool. Tell them in one line that it is still waiting and that pressing its button -- or typing approve or cancel -- settles it.`,
+              card: waitingTitle,
+              next_step: `NO NEW CARD WAS MADE, and none was needed: "${waitingTitle}" was already waiting, and SILO has put that same card below this answer with nothing done yet. Do not call any tool. Tell them in one line that this is the card from before, not a new one, and that its button -- or typing approve or cancel -- settles it. Never tell them to look anywhere outside this chat.`,
             });
             // Pushed HERE and the loop continued, the way the duplicate-concept
             // guard does: a `continue` without this would leave the model's
@@ -2853,9 +2954,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             if (routed.ok && out?.ok && out?.action) {
               proposedActions.push(out.action);
               resultContent = JSON.stringify({
-                proposed: true,
+                proposed: !out.already_waiting,
+                already_waiting: out.already_waiting ? true : undefined,
                 action_id: out.action.id,
-                next_step: `Nothing has happened. ${toolName} on ${out.action.via} is waiting on the card above, with exactly the arguments shown, and SILO makes the call only when the person approves it. Tell them that in one line.`,
+                // The runner refuses a second card for an ask already waiting
+                // and hands back the one in the way (20261208020000). It is
+                // painted exactly like a new card, so the person gets a button
+                // instead of a sentence -- but it must not be described as new.
+                next_step: out.already_waiting
+                  ? `NO NEW CARD WAS MADE, and none was needed: "${out.action.title}" was already waiting, and SILO has put that same card below this answer with nothing done yet. Tell them in one line that this is the card from before, not a new one, and that its button -- or typing approve or cancel -- settles it. Never tell them to look anywhere outside this chat.`
+                  : `Nothing has happened. ${toolName} on ${out.action.via} is waiting on the card above, with exactly the arguments shown, and SILO makes the call only when the person approves it. Tell them that in one line.`,
               });
             } else if (routed.ok && out?.ok && Array.isArray(out?.needs_input) && out.needs_input.length) {
               // The server insists on something nobody has said. That is a

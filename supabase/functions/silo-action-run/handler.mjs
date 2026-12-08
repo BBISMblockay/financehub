@@ -528,6 +528,28 @@ async function resolvePo({ caller, ref }) {
 }
 
 async function draftAction(options) {
+  // A DEAD CARD MUST NOT BLOCK A LIVE ASK (20261208020000). Both one-open-card
+  // indexes count a card as open by STATUS alone, and nothing ever moved an
+  // expired card off `proposed` -- so a card that died hours ago held the slot
+  // for the identical ask, for everyone in the workspace, forever. Found live
+  // 2026-12-08: both open cards in production were already past their
+  // deadline, one of them blocking a Gmail forward Blake kept being told was
+  // "already waiting".
+  //
+  // Swept HERE, once, before any of the four drafts, because every one of them
+  // inserts into the same table against the same indexes. The sweep is the
+  // database's (`silo_action_expire_overdue`, definer, scoped to this company
+  // and to past-deadline `proposed` rows only) because the card in the way may
+  // be a coworker's, which the caller's own RLS will not let them update.
+  //
+  // It is best-effort on purpose: if it fails, the draft below still runs and
+  // either succeeds or refuses exactly as it did before, so a sweep that could
+  // not run never takes away an action that would have worked.
+  try {
+    await options.caller.rpc('silo_action_expire_overdue', {});
+  } catch (_err) {
+    // Deliberately ignored -- see above.
+  }
   // A capability whose behaviour is entirely DECLARED has no entry in the code
   // registry: the row says which table, which column and which values, so the
   // draft is built from the row and nothing here knows what a purchase order
@@ -817,6 +839,39 @@ function toolLabel(tool, fallbackName) {
  *  and nothing is declared about the tool: the connection's own write list
  *  decides what may be proposed, and the arguments are built from the server's
  *  own published schema exactly as every other write is. */
+// How many open cards for one tool are read back when an insert collides, to
+// find the one that collided. A workspace may legally hold several (the index
+// keys on the arguments too); this is a bound, not a limit on the feature.
+const SAME_TOOL_CARD_LIMIT = 20;
+
+// THE SAME ASK, judged the way the index judges it: by the arguments. The
+// index digests `detail->>'arguments'`, which is Postgres's own JSON text, and
+// that text is not what JSON.stringify writes here (spacing, key order), so
+// the comparison is made on a canonical form of both sides instead of on the
+// stored text. Reaching the caller of this means the database already refused
+// a duplicate, so an exactly-equal row exists; this finds it.
+function canonicalArguments(value) {
+  // Trimmed, because every supplied value is trimmed before it is stored.
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value)) return value.map(canonicalArguments);
+  if (value && typeof value === 'object') {
+    return Object.keys(value).sort().reduce((out, key) => {
+      out[key] = canonicalArguments(value[key]);
+      return out;
+    }, {});
+  }
+  return value === undefined ? null : value;
+}
+function sameArguments(a, b) {
+  try {
+    return JSON.stringify(canonicalArguments(a ?? {})) === JSON.stringify(canonicalArguments(b ?? {}));
+  } catch (_err) {
+    // Unserialisable either side is not a match: a card nobody can compare is
+    // not a card to hand back.
+    return false;
+  }
+}
+
 async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
   const label = String(inputs?.connection ?? '').trim();
   const toolName = String(inputs?.tool ?? '').trim();
@@ -949,9 +1004,69 @@ async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
     .maybeSingle();
   if (proposeError || !proposed) {
     const already = /one_open_per_tool|duplicate key/i.test(proposeError?.message || '');
-    throw new Refusal(already
-      ? `That is already waiting on a card in ${chosen.label}.`
-      : `That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+    if (!already) {
+      throw new Refusal(
+        `That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+    }
+    // HAND BACK THE CARD THAT IS IN THE WAY, rather than a sentence about it.
+    // Blake, 2026-12-08: told "a card is already waiting", with no card on
+    // screen and no way to settle one, the model filled the gap by inventing
+    // somewhere to look ("check your Gmail connection directly for a pending
+    // card"). A refusal a person cannot act on is worse than no answer.
+    //
+    // THE ROW IT COLLIDED WITH, NOT MERELY THE NEWEST ONE FOR THIS TOOL.
+    // Review finding, cycle 1 on #1601, and it is right: the index keys on
+    // the ARGUMENTS DIGEST as well as the tool, so two live cards for one
+    // tool with different arguments are legal -- and picking the newest would
+    // hand back the card for message B to somebody asking about message A,
+    // with a button on it. The candidates are read and then matched on the
+    // arguments, so what comes back is the ask that was refused or nothing.
+    // If it cannot be read back (RLS: a coworker raised it), the old refusal
+    // still stands, which is what it said before this existed.
+    const { data: blocking } = await caller
+      .from('silo_action_requests')
+      .select('id,title,detail,status,expires_at,created_at')
+      .in('status', ['proposed', 'approved', 'running', 'unknown'])
+      .eq('capability', declared.capability)
+      .eq('connection_id', chosen.id)
+      .eq('detail->>tool', toolName)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .limit(SAME_TOOL_CARD_LIMIT);
+    const sameAsk = (Array.isArray(blocking) ? blocking : [])
+      .filter(row => sameArguments(row?.detail?.arguments, args));
+    // A card in flight is not a card to press: it was approved and its
+    // outcome is the runner's to write, so saying so in words is the whole of
+    // what SILO honestly has. Only a `proposed` one is handed back.
+    const open = sameAsk.find(row => row.status === 'proposed') || null;
+    const inFlight = !open ? sameAsk[0] : null;
+    if (inFlight) {
+      throw new Refusal(
+        `That is already under way in ${chosen.label} -- "${String(inFlight.title || 'it')}" was approved`
+        + ' and SILO is waiting on the answer. Nothing more can be done with it until that lands.', 409);
+    }
+    if (!open) throw new Refusal(`That is already waiting on a card in ${chosen.label}.`, 409);
+    return reply({
+      ok: true,
+      // The caller paints this card again and says nothing new was made. It
+      // is the SAME card, carrying its own id, so approving what comes back
+      // settles the one that was in the way.
+      already_waiting: true,
+      action: {
+        id: open.id,
+        capability: declared.capability,
+        title: String(open.title || title).slice(0, 200),
+        what: toolLabel(publishedTool, toolName),
+        tool: toolName,
+        via: chosen.label,
+        kind: 'tool_call',
+        arguments: open.detail?.arguments ?? args,
+        expires_at: open.expires_at ?? null,
+        note,
+      },
+      saved: [],
+      not_saved: [],
+    });
   }
 
   return reply({
