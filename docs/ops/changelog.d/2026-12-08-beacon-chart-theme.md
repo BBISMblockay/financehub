@@ -51,9 +51,15 @@ against the correct surface — four of its eight hues fail against the
 `#2b3038` the adapter had been using.
 
 **Where the guards are.** `scripts/check-chart-palette.mjs` (10 mutations) and
-`v3/tests/unit/chart-theme.test.js` (33 assertions, 14 mutations), both looped
-in CI. Two findings came out of building it and are fixed here rather than
-noted: end labels with no collision avoidance print over one another, so they
-are suppressed when two series finish within 8% of the chart's span; and the
-ramp's palest step was an invisible mark (1.14:1 on white), so the ramp starts
-at the first step that clears 2:1.
+`v3/tests/unit/chart-theme.test.js` (47 assertions, 25 mutations), both looped
+in CI, and both loops check HOW the run failed rather than only that it did.
+
+Three findings came out of building it and are fixed here rather than noted.
+End labels have no collision avoidance across series, so two lines finishing
+close together printed over one another — they are suppressed unless every
+pair is 8% of the AXIS apart, measured against an axis that includes zero.
+The ramp's palest step was an invisible mark (1.14:1 on white), so the ramp
+starts at the first step that clears 2:1. And a horizontal chart draws its
+categories reversed, so click-to-filter and drill-through had been mapping an
+ECharts click to the wrong row for any chart that went horizontal; the option
+now carries the drawn order and `SiloChart.pointForClick()` reads it.

@@ -624,13 +624,20 @@
       // marks are a DEFAULT for a short single series, so reading `checked`
       // straight off cfg.show_values left the box unticked over a chart that
       // was printing them.
-      const showValuesNow = window.SiloChart.valuesOnMarks(cfg, shaped);
+      const showValuesNow = window.SiloChart.valuesOnMarks(cfg, shaped, w.visual_type);
       const activeX = shaped ? shaped.xField : cfg.x_field;
       const activeY = shaped ? shaped.yField : cfg.y_field;
       const activeMeasures = (Array.isArray(cfg.measures) && cfg.measures.length
         ? cfg.measures
         : [activeY]).filter(Boolean);
       const measureSemantic = activeMeasures[0] ? semantics[activeMeasures[0]] : null;
+      // Does THIS chart draw its series as lines? Only then can the theme
+      // name them at their ends instead of drawing a legend -- on a grouped
+      // bar every series ends at the same category, so there is nowhere for
+      // an end label to go.
+      const lineEnds = w.visual_type === 'line'
+        || (w.visual_type === 'combo' && Array.isArray(cfg.line_measures)
+            && activeMeasures.every((m) => cfg.line_measures.includes(m)));
       const aggNow = window.SiloChart.AGGREGATES.includes(cfg.aggregate)
         ? cfg.aggregate
         : window.SiloChart.defaultAggregate(measureSemantic);
@@ -834,9 +841,15 @@
         <div class="bcn-field-group">
           <label class="bcn-label" for="inspLegend">Legend</label>
           <select class="bcn-field" id="inspLegend">
-            <option value=""${!cfg.legend ? ' selected' : ''}>Default — names at the line ends</option>
-            <option value="on"${cfg.legend === 'on' ? ' selected' : ''}>A legend above the chart</option>
-            <option value="off"${cfg.legend === 'off' ? ' selected' : ''}>Neither</option>
+            <option value=""${!cfg.legend ? ' selected' : ''}>${
+              // Only a LINE or combo chart gets names at its ends; on a
+              // grouped bar the unset default is a legend, so offering
+              // "names at the line ends" there would be two options that do
+              // the same thing, one of them describing lines the chart has
+              // none of.
+              lineEnds ? 'Default — names at the line ends' : 'Default — a legend above the chart'}</option>
+            ${lineEnds ? `<option value="on"${cfg.legend === 'on' ? ' selected' : ''}>A legend above the chart</option>` : ''}
+            <option value="off"${cfg.legend === 'off' ? ' selected' : ''}>${lineEnds ? 'Neither' : 'Hide it'}</option>
           </select>
         </div>` : ''}`;
 

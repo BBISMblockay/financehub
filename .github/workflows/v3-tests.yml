@@ -73,7 +73,8 @@ jobs:
           for m in smallsymbol noring nodirect bothkeys nogutter overprint novertical \
                    noshading rampbackwards datehorizontal novalues ignorefalse \
                    alwaysvalues rawclickindex noorder otherisarow offkeepslabels \
-                   dateguessed shadedline clippedvalues ringeverything softfallback; do
+                   dateguessed shadedline clippedvalues ringeverything sortignored \
+                   gapvsdata waterfallvalues softfallback; do
             out="$(CHART_THEME_MUTATION="$m" node v3/tests/unit/chart-theme.test.js 2>&1)" && rc=0 || rc=$?
             # The suite exits 0 under a mutation only when it FAILED, and it
             # throws 'no longer applies' when the line a mutation names has

@@ -52,8 +52,9 @@ const MUTATIONS = {
   // The ramp runs against the ranking when the sort is ascending.
   rampbackwards: [ADAPTER, "color: cfg.sort === 'asc'", 'color: false'],
   // A date series goes horizontal too, so time stops reading left to right.
-  datehorizontal: [ADAPTER, 'const rankable = kind === \'bar\' && !multi && !dateCategory;',
-    "const rankable = kind === 'bar' && !multi;"],
+  datehorizontal: [ADAPTER, "const rankable = kind === 'bar' && !multi && !dateCategory && valueSorted;",
+    "const rankable = kind === 'bar' && !multi && valueSorted;"],
+
   // Values come off the marks of a short series.
   novalues: [ADAPTER, 'return !multi && n > 0 && n <= MARKS.valueLabelMax;', 'return false;'],
   // An author's explicit show_values:false is ignored under the threshold.
@@ -76,7 +77,20 @@ const MUTATIONS = {
   // A horizontal bar's value label is drawn into a 14px margin and clipped.
   clippedvalues: [ADAPTER, '(horizontal && showValuesOnMarks(cfg, shaped, multi)) ? VALUE_LABEL_GUTTER', 'false ? VALUE_LABEL_GUTTER'],
   // Every grouped bar gets a ring, including bars thinner than the ring.
-  ringeverything: [ADAPTER, '(multi && shaped.points.length <= RING_MAX_CATEGORIES)', 'multi'],
+  ringeverything: [ADAPTER, 'const ringed = asLine ? multi : !!(cfg.stacked && sameSemantic);', 'const ringed = multi;'],
+  // A chart ordered by its LABEL or by the query is treated as a ranking,
+  // which is the only way a time column formatted as text ('Nov 2026') ever
+  // gets caught -- no pattern catches those.
+  sortignored: [ADAPTER, "const rankable = kind === 'bar' && !multi && !dateCategory && valueSorted;",
+    "const rankable = kind === 'bar' && !multi && !dateCategory;"],
+  // The end-label gap is measured against the data's own range instead of
+  // against the axis, which includes zero -- so three series ending within
+  // 3% of the plot pass the test and print on top of each other.
+  gapvsdata: [ADAPTER, 'const hi = Math.max(...all, 0);\n    const lo = Math.min(...all, 0);',
+    'const hi = Math.max(...all);\n    const lo = Math.min(...all);'],
+  // The waterfall's checkbox reads the axis chart's default, so it renders
+  // ticked over a bridge that draws no values.
+  waterfallvalues: [ADAPTER, "if (visualType === 'waterfall') return !!(cfg || {}).show_values;", ''],
   // The adapter falls back to its own colours instead of refusing to load.
   softfallback: [ADAPTER, "throw new Error('chart-adapter: v2/beacon-chart-theme.js must load first');",
     "global.BeaconChartTheme = { MARKS: {}, SANS: '', MONO: '', isDark: () => false, theme: () => ({ palette: ['#3d63dd'] }) };"],
@@ -340,11 +354,42 @@ test('a single series drawn AS a line is never shaded as a ranking', () => {
   truthy(!o.series[0].colorBy, 'a line was coloured by data');
   eq(o.color, C.theme().palette);
 });
-test('a grouped bar over many categories drops the ring, which would eat it', () => {
-  const rows = Array.from({ length: 20 }, (_, i) => ({ sku: 'S' + i, a: 100 + i, b: 60 + i }));
-  const cfg = { x_field: 'sku', measures: ['a', 'b'], y_field: 'a', limit: 0 };
+test('a chart sorted by its LABEL is not a ranking', () => {
+  // The only thing that catches a time column a report formatted as text --
+  // 'Nov 2026', an ISO week -- which no pattern recognises and which, drawn
+  // as a ranking, reads bottom to top.
+  const rows = [{ m: 'Jan 2026', n: 40 }, { m: 'Feb 2026', n: 90 }, { m: 'Mar 2026', n: 20 }];
+  const cfg = { x_field: 'm', y_field: 'n', sort: 'x_asc', limit: 0 };
   const o = C.optionFor('bar', C.shape(rows, cfg, {}), cfg);
-  truthy(o.series.every((sr) => sr.itemStyle.borderWidth === 0), '20 categories of grouped bars kept a 2px ring');
+  eq(o.xAxis.type, 'category');
+  truthy(!o.series[0].colorBy, 'a label-sorted chart was shaded as a ranking');
+});
+test('a chart on the query\'s own order is not a ranking either', () => {
+  const rows = [{ m: 'Jan 2026', n: 40 }, { m: 'Feb 2026', n: 90 }, { m: 'Mar 2026', n: 20 }];
+  const cfg = { x_field: 'm', y_field: 'n', sort: 'none', limit: 0 };
+  eq(C.optionFor('bar', C.shape(rows, cfg, {}), cfg).xAxis.type, 'category');
+});
+test('lines ending close together on a tall axis keep the legend', () => {
+  // The axis includes zero, so three series at 1.00M / 1.02M / 1.05M span
+  // under 3% of the plot even though they span 27% of their own range.
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    day_date: `2026-11-${String(i + 1).padStart(2, '0')}`,
+    a: 950000 + i * 2500, b: 970000 + i * 2500, c: 1000000 + i * 2500,
+  }));
+  const cfg = { x_field: 'day_date', measures: ['a', 'b', 'c'], y_field: 'a', sort: 'x_asc', limit: 0 };
+  const o = C.optionFor('line', C.shape(rows, cfg, {}), cfg);
+  truthy(!!o.legend, 'three nearly-level series dropped the legend');
+});
+test('the waterfall checkbox reads the waterfall\'s own rule', () => {
+  const rows = [{ step: 'Gross', v: 800 }, { step: 'Discounts', v: -60 }, { step: 'Net', v: 740 }];
+  const cfg = { x_field: 'step', y_field: 'v', sort: 'none', limit: 0 };
+  const shaped = C.shape(rows, cfg, { v: 'currency' });
+  // A bridge prints values only when asked, so a ticked box over one that
+  // draws none would make the user's first click do nothing visible.
+  eq(C.valuesOnMarks(cfg, shaped, 'waterfall'), false);
+  eq(C.valuesOnMarks({ ...cfg, show_values: true }, shaped, 'waterfall'), true);
+  const o = C.optionFor('waterfall', shaped, cfg);
+  truthy(o.series.every((sr) => !sr.label || sr.label.show === false), 'the bridge drew values anyway');
 });
 test('a YYYY-MM category is time too, and stays vertical', () => {
   const rows = [{ m: '2026-01', n: 40 }, { m: '2026-02', n: 90 }, { m: '2026-03', n: 20 }];
@@ -363,15 +408,26 @@ test('show_values:true still wins above it, up to 24 points', () => {
 // ── Marks ─────────────────────────────────────────────────────────────
 console.log('\n── marks ──');
 
-test('touching fills get a surface-coloured ring', () => {
-  const rows = [{ channel: 'Retail', net: 400, units: 30 }, { channel: 'Online', net: 280, units: 24 }];
-  const cfg = { x_field: 'channel', measures: ['net', 'units'], y_field: 'net', stacked: true };
-  const o = C.optionFor('bar', C.shape(rows, cfg, {}), cfg);
+test('stacked segments get a surface-coloured ring, which is what separates them', () => {
+  // Two measures of the SAME semantic, or the adapter refuses to stack them
+  // and there is nothing touching to separate.
+  const rows = [{ channel: 'Retail', net: 400, fees: 30 }, { channel: 'Online', net: 280, fees: 24 }];
+  const cfg = { x_field: 'channel', measures: ['net', 'fees'], y_field: 'net', stacked: true };
+  const o = C.optionFor('bar', C.shape(rows, cfg, { net: 'currency', fees: 'currency' }), cfg);
+  truthy(o.series.every((sr) => sr.stack === 'total'), 'the fixture did not stack');
   truthy(o.series.every((sr) => sr.itemStyle.borderWidth === T.MARKS.ring), 'stacked segments have no ring');
   eq(o.series[0].itemStyle.borderColor, T.INK_LIGHT.surface);
 });
 test('a lone bar does NOT -- a ring there is just a white outline', () => {
   eq(rankOpt().series[0].itemStyle.borderWidth, 0);
+});
+test('...and neither do GROUPED bars, which do not touch', () => {
+  // ECharts' barGap is 30%, so adjacent series in a group already have a
+  // gap. A ring there is the white outline, not a separator.
+  const rows = [{ channel: 'Retail', net: 400, fees: 30 }, { channel: 'Online', net: 280, fees: 24 }];
+  const cfg = { x_field: 'channel', measures: ['net', 'fees'], y_field: 'net' };
+  const o = C.optionFor('bar', C.shape(rows, cfg, { net: 'currency', fees: 'currency' }), cfg);
+  truthy(o.series.every((sr) => sr.itemStyle.borderWidth === 0), 'grouped bars were outlined');
 });
 test('the rounded end is anchored to the baseline', () => {
   // Horizontal: the far corners curve, the end on the axis stays square.

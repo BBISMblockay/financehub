@@ -104,12 +104,6 @@
   // rest is the 6px the label stands off its own line end.
   const END_LABEL_GUTTER = 108;
 
-  // A 2px ring is a separator on a 20px bar and most of the fill on a 5px
-  // one. Past this many categories a grouped bar is thinner than the ring,
-  // so the bars would read as surface-coloured outlines; the category gap is
-  // separation enough at that width. Stacked segments keep the ring at any
-  // count, because their fills genuinely touch along their whole edge.
-  const RING_MAX_CATEGORIES = 12;
 
   // Room for a horizontal bar's value label, drawn outside the bar. A
   // compacted figure ('$412k') at 10px mono runs to about 44px, plus the
@@ -577,7 +571,13 @@
    * The same question, for an inspector that has to show what the chart is
    * doing rather than what was configured. Takes a shaped result or nothing.
    */
-  function valuesOnMarks(cfg, shaped) {
+  function valuesOnMarks(cfg, shaped, visualType) {
+    // A waterfall has no short-series default: its steps are a bridge, and a
+    // number on a spacer bar is not a number. It prints values only when
+    // asked, so the box over one reads its own setting and nothing else --
+    // otherwise it rendered ticked over a bridge drawing no values, and the
+    // first click did nothing visible.
+    if (visualType === 'waterfall') return !!(cfg || {}).show_values;
     if (!shaped || !shaped.points) return !!(cfg || {}).show_values;
     return showValuesOnMarks(cfg || {}, shaped, (shaped.series || []).length > 1);
   }
@@ -607,7 +607,14 @@
     if (lasts.some((v) => v === null)) return false;
     const all = shaped.series.flatMap((sr) => sr.data.map(toNumber)).filter((v) => v !== null);
     if (!all.length) return false;
-    const span = Math.max(...all) - Math.min(...all);
+    // Against the AXIS, not against the data's own range. ECharts' value
+    // axis includes zero unless told otherwise, so three series ending at
+    // 1.00M, 1.02M and 1.05M span 2.7% of the plot while spanning 27% of
+    // their own min-max -- they would pass a test measured the second way
+    // and then print on top of one another.
+    const hi = Math.max(...all, 0);
+    const lo = Math.min(...all, 0);
+    const span = hi - lo;
     // A flat chart (every value identical) has no room between any two
     // labels at all, so it keeps its legend.
     if (!(span > 0)) return false;
@@ -648,7 +655,13 @@
       || labels.some((l) => DATE_RE.test(l))
       || labels.every((l) => /^\d{4}-\d{2}$/.test(l) || l === '—');
     const longLabels = labels.some((l) => l.length > 14);
-    const rankable = kind === 'bar' && !multi && !dateCategory;
+    // A ranking is a VALUE sort by definition. That is also the only
+    // reliable way to spot a time column a report formatted as text --
+    // 'Mon YYYY' from to_char, an ISO week -- which no pattern catches and
+    // which, drawn as a ranking, reads bottom-to-top. A chart ordered by its
+    // label or by the query's own ORDER BY keeps its orientation.
+    const valueSorted = cfg.sort === undefined || cfg.sort === 'desc' || cfg.sort === 'asc';
+    const rankable = kind === 'bar' && !multi && !dateCategory && valueSorted;
     const horizontal = rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels);
     // A ranking is MAGNITUDE, not eight identities: one hue stepped by value
     // reads as an order, where eight hues read as eight unrelated things.
@@ -663,8 +676,7 @@
     // built from slot 0, so the two would not even agree.
     const singleLine = kind === 'line'
       || (Array.isArray(cfg.line_measures) && shaped.series.every((sr) => cfg.line_measures.includes(sr.field)));
-    const rankedShading = horizontal && !cfg.stacked && !singleLine
-      && (cfg.sort === undefined || cfg.sort === 'desc' || cfg.sort === 'asc');
+    const rankedShading = horizontal && !cfg.stacked && !singleLine && valueSorted;
 
     // Direct end labels replace the legend for a small number of LINE
     // series. Bars keep their legend: "named at its own end" has no meaning
@@ -752,9 +764,12 @@
       // bars are stacked -- and a ring is only worth having where the mark
       // is wider than the ring. A line's symbols are 8px whatever the
       // category count, so they always qualify.
-      const ringed = asLine
-        ? multi
-        : ((cfg.stacked && sameSemantic) || (multi && shaped.points.length <= RING_MAX_CATEGORIES));
+      // Stacked segments share an edge along their whole length and need
+      // separating. Grouped bars do NOT touch -- ECharts' barGap is 30% --
+      // so a ring there is just the white outline this is meant to avoid,
+      // eating 2px off each side of a bar capped at 30. A line's symbols do
+      // overlap wherever two series cross.
+      const ringed = asLine ? multi : !!(cfg.stacked && sameSemantic);
       return {
         name: sr.field,
         type: asLine ? 'line' : 'bar',
