@@ -70,7 +70,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'expireanycompany', 'expirelive', 'expireinflight', 'expireanon',
   'routineanycompany', 'routinenolease', 'routineopenignored', 'routinealreadyset',
   'routineauthority', 'routineclientwrites', 'routineceiling', 'routineunsettled',
-  'routinecadencesql', 'routineraisegrant'];
+  'routinecadencesql', 'routineraisegrant', 'routineauthoritygrant'];
 // RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
 // compared the record with the value its CALLER passed. 20261207180000 settles
 // per record from the card's own rows and the settle function takes no value at
@@ -2720,6 +2720,11 @@ switch (MUT) {
   // The firing is callable by anybody signed in.
   case 'routineraisegrant': routineMutate('revoke all on function public.silo_routines_raise_due(integer) from public, anon, authenticated;',
     'grant execute on function public.silo_routines_raise_due(integer) to authenticated;'); break;
+  // The authority probe is handed to every signed-in person, which is a
+  // cross-workspace oracle (review cycle 1 of PR #1625).
+  case 'routineauthoritygrant': routineMutate(`revoke all on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)
+  from public, anon, authenticated;`,
+    'grant execute on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) to authenticated;'); break;
 }
 await db.exec(routineSql);
 await db.exec(routineSql);
@@ -3132,6 +3137,21 @@ await test('AE: the firing and the clock are nobody’s but the database’s', a
      where n.nspname = 'public' and p.proname = 'silo_action_expire_overdue_for'
        and has_function_privilege(r.rolname, p.oid, 'execute')`);
   assert.deepEqual(sweep.map(x => x.rolname), [], 'a sweep that takes any company is not a client’s to call');
+  // The authority probe takes ANY person, company and record and answers
+  // whether that person may act there, so a client grant is a cross-workspace
+  // oracle over rows the caller cannot read -- and it would reach
+  // silo_api_may_set_po_status, which is revoked from clients on purpose.
+  // Its only callers are definer functions, which run as the owner.
+  // (Review cycle 1 of PR #1625.)
+  const probe = await rows(`select r.rolname from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      cross join (values ('anon'), ('authenticated'), ('silo_revoked'), ('silo_integration')) v(rolname)
+      join pg_roles r on r.rolname = v.rolname
+     where n.nspname = 'public' and p.proname = 'silo_action_authority_ok'
+       and has_function_privilege(r.rolname, p.oid, 'execute')
+     order by r.rolname`);
+  assert.deepEqual(probe.map(x => x.rolname), [],
+    'silo_action_authority_ok answers about other people: no client role may run it');
 });
 
 await test('AF: the authority check lists exactly what the approve path checks', async () => {

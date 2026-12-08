@@ -85,6 +85,9 @@ select
     when not (select p.prosecdef from pg_proc p
                where p.oid = to_regprocedure('public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)'))
       then 'BROKEN: silo_action_authority_ok is not SECURITY DEFINER'
+    when has_function_privilege('authenticated', to_regprocedure('public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)'), 'execute')
+      or has_function_privilege('anon', to_regprocedure('public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)'), 'execute')
+      then 'CRITICAL: silo_action_authority_ok is callable by a client -- a cross-workspace authority oracle'
     when to_regprocedure('public.silo_action_expire_overdue_for(uuid)') is null
       then 'MISSING: silo_action_expire_overdue_for -- the sweep that frees the one-open-card slot'
     when has_function_privilege('authenticated', to_regprocedure('public.silo_action_expire_overdue_for(uuid)'), 'execute')

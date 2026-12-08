@@ -110,8 +110,16 @@ $$;
 comment on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) is
   'Whether a NAMED person may act on a capability in a named workspace: the same CASE silo_action_approve checks against the approver, asked about a user because the clock has no session. NULL means the authority is unrecognised, which every caller treats as no. 20261208230000.';
 
-revoke all on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) from public, anon;
-grant execute on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) to authenticated;
+-- SERVER ONLY. It is a definer probe that takes any user, company and record
+-- and answers whether THAT person may act there, so a grant to `authenticated`
+-- is a cross-workspace oracle: a member of one workspace could ask about a
+-- named person and a known record id in another, which they cannot read. It
+-- would also reach silo_api_may_set_po_status, which is deliberately revoked
+-- from clients. Its only callers are definer functions in this file (the clock
+-- and the save RPC), and a definer runs as the owner, so neither needs a
+-- grant. (Review cycle 1, PR #1625.)
+revoke all on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)
+  from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 2. Expiry, for a named company
