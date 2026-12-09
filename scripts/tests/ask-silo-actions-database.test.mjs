@@ -657,6 +657,11 @@ grant execute on function public.silo_action_settle_record_write(uuid, text) to 
 if (MUT === 'batchhalfapproved') {
   // The per-record authority loop stops refusing, so a card holding one record
   // this person may not move is approved whole -- half an approval nobody gave.
+  // Applied to the rules migration TOO, which recreates silo_action_approve
+  // whole: mutating the older files alone is silently put back, which CI is
+  // what catches.
+  // (The same patch is applied to the rules migration in its own switch
+  // below; rulesMutate does not exist yet at this point in the file.)
   mutateLate(`      if v_ok is not true then
         raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`,
     `      if false then
@@ -846,6 +851,18 @@ const routineMutate = (from, to) => {
   routineSql = routineSql.split(from).join(to);
 };
 switch (MUT) {
+  // ALSO the four `expire*` mutations, whose patterns are in the switch over
+  // 20261208020000 above. THE SWEEP'S BODY MOVED into
+  // silo_action_expire_overdue_for here (20261208230000), and this suite now
+  // loads this migration before the first test rather than halfway down, so
+  // mutating the older file alone is overwritten and proves nothing -- exactly
+  // what CI caught. This is also what production runs, so this is the copy
+  // that has to be defended.
+  case 'expireanycompany': routineMutate('     where company_entity_id = p_company', '     where true'); break;
+  case 'expirelive': routineMutate('       and expires_at < now()', '       and true'); break;
+  case 'expireinflight': routineMutate("       and status = 'proposed'", "       and status <> 'expired'"); break;
+  case 'expireanon': routineMutate('revoke all on function public.silo_action_expire_overdue() from anon;',
+    'grant execute on function public.silo_action_expire_overdue() to anon;'); break;
   // The save path stops caring whose card it is.
   case 'routineanycompany': routineMutate(`  if v_card.company_entity_id is distinct from public.active_company_id()
      or v_card.requested_by is distinct from v_user then`, '  if false then'); break;
@@ -894,6 +911,27 @@ const rulesMutate = (from, to) => {
   rulesSql = rulesSql.split(from).join(to);
 };
 switch (MUT) {
+  // ALSO `anyauthority`, whose pattern is in the contract switch above. THE
+  // ONE AUTHORITY CASE now lives in silo_action_authority_ok, which this
+  // migration recreates, so mutating the contract copy alone is silently put
+  // back -- the trap /mutation-harness-later-migration-restores.md records,
+  // and the reason CI caught this one rather than a person. An authority
+  // nobody has written a gate for must answer null (refuse), never true.
+  case 'anyauthority': rulesMutate(`           when 'local_only'           then true
+           else null`, `           when 'local_only'           then true
+           else true`); break;
+  // ALSO `unknownretry`: this migration recreates silo_action_approve whole,
+  // so the lost-reply state it leans on is in TWO files now and mutating the
+  // older one alone is put back. (Both of these were found by CI, which is the
+  // harness doing its job -- it is the only thing that checks every mutation
+  // still fails.)
+  case 'unknownretry': rulesMutate("  if v_row.status = 'unknown' then", '  if false then'); break;
+  // ALSO `batchhalfapproved`: the per-record refusal is inside the
+  // silo_action_approve this migration recreates.
+  case 'batchhalfapproved': rulesMutate(`      if v_ok is not true then
+        raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`,
+    `      if false then
+        raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`); break;
   // A clock routine may be locked to one record again.
   case 'rulelockedtoitem': rulesMutate(`  add constraint silo_routines_clock_is_a_rule check (
     (firing = 'clock' and finder_key is not null and target_id is null and target_table is null)

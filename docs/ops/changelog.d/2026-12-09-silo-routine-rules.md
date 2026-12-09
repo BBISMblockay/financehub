@@ -61,6 +61,15 @@ base file uses for the ledger balance: a plain table reference resolves at plan
 time and would have aborted the whole file between the merge and its apply --
 the same fault class as #1627, caught this time before production.
 
+Seven OLDER mutations were repointed, not retired: this migration recreates
+`silo_action_approve` whole, and loading the routines migrations before the
+first test (rather than halfway down the file) means the sweep's body in
+20261208230000 is what runs. `anyauthority`, `unknownretry`,
+`batchhalfapproved` and the four `expire*` mutations were all mutating code the
+fixture then overwrote, so each is now applied to the file that defines the
+behaviour as well. CI's mutation loop is what caught it, which is the only
+thing in the repo that checks every mutation still fails.
+
 Tests: `scripts/tests/ask-silo-actions-database.test.mjs` 102 checks and 18 new
 mutations; `v2/tests/browser/routines-page.test.js` 56 checks and 10 mutations.
 Nine older `routine*` mutations were retired: they named lines this migration
