@@ -883,6 +883,42 @@ export function modernRoutingHeaders(protocolVersion, body) {
   return { 'mcp-method': method, ...(name ? { 'mcp-name': name } : {}) };
 }
 
+/** HOW A CREDENTIAL TRAVELS, which is a fact about the vendor and not about
+ *  MCP. The spec's own transport says `Authorization: Bearer`, and that is
+ *  what every OAuth sign-in produces -- so a plain string is exactly that and
+ *  nothing changes for any server SILO already talks to.
+ *
+ *  Measured 2026-12-09, with no credential at all: one ERP answers an
+ *  unauthenticated call by NAMING four headers it accepts, and a made-up
+ *  value in each gets a DIFFERENT refusal -- "Invalid MCP OAuth credentials"
+ *  for `Authorization: Bearer`, "Invalid MCP API key credentials" for
+ *  `X-API-Key`. They are separate validators, so a customer's API key sent as
+ *  a bearer token is refused no matter how right it is. Which header a server
+ *  wants is therefore carried as data on its directory row and arrives here
+ *  as `{ value, header }`.
+ *
+ *  A header TOKEN only, and never `authorization` -- that one is this
+ *  function's own, and a row that asks for it would be rewriting the standard
+ *  shape rather than naming an alternative to it. The database CHECK says the
+ *  same; this is the backstop, because the only thing worse than refusing a
+ *  bad header name is interpolating it into a request. */
+export function credentialHeaders(token) {
+  if (!token) return {};
+  if (typeof token === 'string') return { authorization: `Bearer ${token}` };
+  const value = typeof token?.value === 'string' ? token.value : '';
+  if (!value) return {};
+  const header = typeof token?.header === 'string' ? token.header.trim() : '';
+  if (!header || header.toLowerCase() === 'authorization' || !/^[A-Za-z][A-Za-z0-9-]{1,40}$/.test(header)) {
+    return { authorization: `Bearer ${value}` };
+  }
+  return { [header.toLowerCase()]: value };
+}
+
+/** `token` is either a string -- the bearer token, as it has always been --
+ *  or `{ value, header }` for a server that wants it somewhere else. Every
+ *  function between here and the caller passes it along untouched, so there
+ *  is ONE place that decides how a credential is sent and no path can be
+ *  left behind. */
 async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 'connect', onServerRequest = null, protocolVersion = PROTOCOL_VERSION }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -894,7 +930,7 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
         ...JSON_HEADERS,
         'mcp-protocol-version': protocolVersion || PROTOCOL_VERSION,
         ...modernRoutingHeaders(protocolVersion || PROTOCOL_VERSION, body),
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...credentialHeaders(token),
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
       },
       body: JSON.stringify(body),

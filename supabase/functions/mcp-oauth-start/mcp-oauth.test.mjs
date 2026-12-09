@@ -728,6 +728,35 @@ test('a vendor listed with no server is refused here, not just on the page', asy
   assert.equal(fetchImpl.calls.length, 0);
 });
 
+test('a vendor whose sign-in refuses SILO is sent to its key form, not to the vendor', async () => {
+  // Measured 2026-12-09: ApparelMagic's authorize endpoint answers 400 for
+  // SILO's client document and says in words to use an API key instead. The
+  // tile opens the key form, but a slug arrives in a request body, so the
+  // refusal lives here too -- and it says what to do, because discovery's own
+  // wording ("that server offers no sign-in") is not true of this one: it has
+  // one, and it is not open to SILO.
+  const keyVendor = { ...CATALOG_ROW, slug: 'apparelmagic', name: 'ApparelMagic', sign_in_route: 'paste_key' };
+  const fetchImpl = fakeFetch(DISCOVERY);
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: keyVendor }),
+      admin: fakeCaller(),
+      fetchImpl,
+      slug: 'apparelmagic',
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_key');
+      assert.equal(error.status, 409);
+      assert.match(error.message, /key in your own ApparelMagic account/);
+      return true;
+    },
+  );
+  // Nothing was asked of the vendor: their answer is already known, and a
+  // discovery round trip here would end at the same refusal.
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
 test('a listed-only catalog row cannot blank the address of a connection being re-signed-in', async () => {
   // The reconnect path re-reads the server address from the catalog, so a
   // vendor that moves theirs is followed. A row whose address is null must not

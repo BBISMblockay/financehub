@@ -43,6 +43,11 @@
 //   MCP_DIRECTORY_MUTATION=anyonewrites anyone signed in may write the directory
 //   MCP_DIRECTORY_MUTATION=anyoneshares  the share check passes for an ordinary member
 //   MCP_DIRECTORY_MUTATION=soonurl      a listed-only row may carry a server address
+//   MCP_DIRECTORY_MUTATION=keyheaderany a directory row may name any header at all
+//   MCP_DIRECTORY_MUTATION=keypeek      the header a credential travels in joins the browser's column grant
+//   MCP_DIRECTORY_MUTATION=nokeyadopt   a pasted connection is not adopted by the directory row at its address
+//   MCP_DIRECTORY_MUTATION=keyrouteplain a vendor that refuses SILO's sign-in is pressed as if it did not
+//   MCP_DIRECTORY_MUTATION=keyundecided the new credential-header column is left undecided in the grant list
 //
 // Run: node --test scripts/tests/mcp-directory-database.test.mjs
 import assert from 'node:assert/strict';
@@ -51,7 +56,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['dialectundecided', 'dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse'];
+const MUTS = ['dialectundecided', 'dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse', 'keyheaderany', 'keypeek', 'nokeyadopt', 'keyrouteplain', 'keyundecided'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -658,6 +663,41 @@ await test('O: every listed vendor carries a logo file, and the page can read it
   }
 });
 
+// ── 20261209233000 applied here, BEFORE the logo test below: that test
+// fails on a file in v2/mcp-logos/ no catalog row asks for, and this
+// migration is what adds the row for the one it ships.
+const { readSharedText } = await import('../lib/shared-file-fragments.mjs');
+const verify = readSharedText('verify');
+const start = verify.indexOf("-- ── The header a connected server's credential travels in (20261209233000) ──");
+assert.ok(start > 0, 'the auth-header check must be in the verify fragments');
+const check = verify.slice(start, verify.indexOf(';', start) + 1);
+const said = async () => Object.values(await one(check))[0];
+
+await db.exec('reset role;');
+assert.match(await said(), /^MISSING: .*20261209233000 not applied/,
+  'before the migration the check says so, and does not abort the file');
+
+let keys = await readFile(new URL('../../supabase/migrations/20261209233000_mcp_catalog_key_header.sql', import.meta.url), 'utf8');
+const mutateKeys = (from, to) => {
+  assert.ok(keys.includes(from), `mutation ${MUT}: pattern not found`);
+  keys = keys.replace(from, to);
+};
+if (MUT === 'keyheaderany') {
+  mutateKeys("    or (auth_header ~ '^[A-Za-z][A-Za-z0-9-]{1,40}$'\n        and lower(auth_header) <> 'authorization')\n  );\n\ncomment on column public.silo_mcp_catalog.auth_header",
+    '    or true\n  );\n\ncomment on column public.silo_mcp_catalog.auth_header');
+}
+if (MUT === 'keypeek') keys += '\ngrant select (auth_header) on public.silo_mcp_connections to authenticated;\n';
+if (MUT === 'nokeyadopt') {
+  mutateKeys("     and rtrim(c.server_url, '/') = rtrim(v_url, '/')", '     and false');
+}
+if (MUT === 'keyrouteplain') {
+  mutateKeys("   'https://api.apparelmagic.com/mcp', 'paste_key', 'X-API-Key'",
+    "   'https://api.apparelmagic.com/mcp', 'discover', 'X-API-Key'");
+}
+await db.exec(keys);
+await db.exec(keys);               // apply_all_post_merge.sql re-runs it
+assert.match(await said(), /^ok: /);
+
 await test('O: the file every row names is one SILO actually ships', async () => {
   // A filename the page cannot resolve is a broken image, and the row would
   // look correct in the database while the tile fell back to letters. The
@@ -912,5 +952,96 @@ await test('R: the remembered MCP dialect belongs to the service role alone, and
   assert.ok(gStart > 0, 'the column-grant check must be in the verify file');
   let grants = verify.slice(gStart, verify.indexOf('end as status;', gStart) + 'end as status'.length);
   if (MUT === 'dialectundecided') grants = grants.replace("('silo_mcp_connections','protocol_dialect'),", '');
+  assert.equal((await one(grants)).status, 'ok', 'no column of the connections table is left undecided');
+});
+
+await test('S: a credential may travel in the vendor’s own header, and a key route is storable', async () => {
+  // 20261209233000. Measured on the real server, with no credential: one ERP
+  // answers an unauthenticated call by naming four headers it accepts, and a
+  // made-up value in each gets a DIFFERENT refusal -- its Authorization:
+  // Bearer and its X-API-Key are separate validators. So which header a
+  // credential travels in is a fact about the vendor and lives on its row.
+
+  const { readSharedText } = await import('../lib/shared-file-fragments.mjs');
+  const verify = readSharedText('verify');
+
+  // A header TOKEN, never a value, never a second header, and never the one
+  // the client sets itself.
+  await asService();
+  for (const bad of ['X-API-Key: v', 'X API Key', 'Authorization', 'authorization', '', 'X'.repeat(64)]) {
+    assert.match(String(await fails(
+      `insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, auth_header, sort)
+       values ('bad-header', 'Bad', 'Work and files', 'https://mcp.example.com/bad', 'paste_key', $1, 900)`, [bad])),
+      /auth_header_name/, `a row must not carry the header ${JSON.stringify(bad)}`);
+  }
+  assert.match(String(await fails(
+    `insert into public.silo_mcp_connections (company_entity_id, label, server_url, auth_token, owner_user_id, auth_header)
+     values ($1, 'Bad header', 'https://mcp.example.com/bad', 't', $2, 'X API Key')`, [A, UA])),
+    /auth_header_name/, 'and neither may a connection');
+
+  // The vendor measured on 2026-12-09, as DATA: pressable, on the key route,
+  // with the header its own 401 named.
+  const am = await one(`select sign_in_route, auth_header, server_url, active, icon_file, category
+                          from public.silo_mcp_catalog where slug = 'apparelmagic'`);
+  assert.equal(am.sign_in_route, 'paste_key');
+  assert.equal(am.auth_header, 'X-API-Key');
+  assert.equal(am.server_url, 'https://api.apparelmagic.com/mcp');
+  assert.equal(am.active, true);
+  assert.equal(am.icon_file, 'apparelmagic.png');
+  const listed = await rows(`select slug from public.silo_mcp_catalog_v where slug = 'apparelmagic'`);
+  assert.equal(listed.length, 1, 'it is a tile, not a listed-only row');
+
+  // A pasted connection whose ADDRESS is a listed vendor's address is that
+  // vendor's connection: it takes the header the vendor wants and the slug
+  // that draws its logo. Without that, a key pasted here would go out as a
+  // bearer token and be refused however right it is.
+  await as(UA, A);
+  const id = (await one(`select public.silo_mcp_connection_save(null, 'ApparelMagic',
+    'https://api.apparelmagic.com/mcp/', array[]::text[], array[]::text[], 'am-key', false, false) as id`)).id;
+  await asService();
+  const saved = await one('select auth_header, catalog_slug from public.silo_mcp_connections where id = $1', [id]);
+  assert.equal(saved.auth_header, 'X-API-Key', 'the key must travel in the header that vendor named');
+  assert.equal(saved.catalog_slug, 'apparelmagic', 'and the row is adopted by its directory entry');
+
+  // A server SILO does not list is exactly what it was before this existed.
+  await as(UA, A);
+  const own = (await one(`select public.silo_mcp_connection_save(null, 'Our own',
+    'https://mcp.internal.example/mcp', array[]::text[], array[]::text[], 'k', false, false) as id`)).id;
+  await asService();
+  const ownRow = await one('select auth_header, catalog_slug from public.silo_mcp_connections where id = $1', [own]);
+  assert.equal(ownRow.auth_header, null, 'an unlisted server still gets Authorization: Bearer');
+  assert.equal(ownRow.catalog_slug, null);
+
+  // An EDIT follows the address too: a stale header is a refused call nobody
+  // can diagnose.
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'Our own',
+    'https://api.apparelmagic.com/mcp', array[]::text[], array[]::text[], null, false, false)`, [own]);
+  await asService();
+  assert.equal((await one('select auth_header from public.silo_mcp_connections where id = $1', [own])).auth_header,
+    'X-API-Key', 'moving a connection onto a listed address takes that vendor’s header');
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'Our own',
+    'https://mcp.internal.example/mcp', array[]::text[], array[]::text[], null, false, false)`, [own]);
+  await asService();
+  assert.equal((await one('select auth_header from public.silo_mcp_connections where id = $1', [own])).auth_header,
+    null, 'and moving it away drops back to the default');
+
+  // How the token travels is not the browser's business, and the view does
+  // not carry it.
+  await as(UA, A);
+  assert.match(String(await fails('select auth_header from public.silo_mcp_connections')), /permission denied/);
+  const view = await rows('select * from public.silo_mcp_connections_v where id = $1', [id]);
+  assert.equal(view.length, 1);
+  assert.ok(!('auth_header' in view[0]), 'the page draws a row without it');
+  await db.exec('reset role;');
+
+  // And the column-grant drift check: a new column on a column-granted table
+  // is granted or deliberately withheld. This is the check that found
+  // 20261208090000's two columns on main rather than before the merge.
+  const gStart = verify.indexOf('with withheld(table_name, column_name) as (');
+  assert.ok(gStart > 0, 'the column-grant check must be in the verify file');
+  let grants = verify.slice(gStart, verify.indexOf('end as status;', gStart) + 'end as status'.length);
+  if (MUT === 'keyundecided') grants = grants.replace("    ('silo_mcp_connections','auth_header')", "    ('silo_mcp_connections','protocol_dialect')");
   assert.equal((await one(grants)).status, 'ok', 'no column of the connections table is left undecided');
 });

@@ -244,6 +244,19 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
         'not_available',
       );
     }
+    // A vendor whose sign-in is NOT OPEN TO SILO. Its server is real and its
+    // address is here, but its authorization endpoint refuses any client it
+    // has not approved itself, so the only way in is a key the person makes
+    // in their own account. Pressing the tile opens the key form; this is the
+    // same refusal for a slug that arrives in a request body, and it says
+    // what to do rather than letting discovery fail with its own wording.
+    if (entry.sign_in_route === 'paste_key') {
+      throw new Refusal(
+        `${entry.name} does not let SILO sign you in. Make a key in your own ${entry.name} account and paste it here instead.`,
+        409,
+        'needs_key',
+      );
+    }
     label = entry.name;
     serverUrl = entry.server_url;
     catalogSlug = entry.slug;
