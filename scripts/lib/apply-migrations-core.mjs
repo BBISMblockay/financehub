@@ -61,9 +61,117 @@ export function stripSqlBodies(sql) {
     .replace(/'(?:[^']|'')*'/g, " '' ");
 }
 
+/**
+ * The file as the code the server would run: comments and quoted literals gone,
+ * dollar-quoted bodies kept and read the same way. `{ code, unreadable }` --
+ * `unreadable` is a literal or body that never closes, which is a file this
+ * workflow must not send at all rather than one it has read.
+ *
+ * A migration that BANS a write word has to NAME it, and the word then sits in
+ * a quoted string. 20261209190000 listed `vacuum` in a CHECK holding a stored
+ * query to SELECT-only, and the apply refused the whole file on it (run
+ * 48399521375) -- as it would for any future file carrying a word list. The
+ * bodies cannot go the way stripSqlBodies drops them: 19 migrations define a
+ * `refresh materialized view concurrently` function and several call it in the
+ * same file, which is exactly what the CONCURRENTLY refusal is for.
+ *
+ * ONE CHARACTER AT A TIME, in the order the server reads it, because every
+ * shortcut here fails OPEN -- it ends a string early or late, swallows the
+ * statements in between, and the guard then passes a file it exists to refuse.
+ * Two were found by review on PR #1630 and are pinned by tests:
+ *   - matching dollar quotes with a regex first pairs the `$$` of
+ *     `select '$$'; vacuum analyze t; select '$$';` into one body (cycle 1), so
+ *     a `$tag$` opens a body only where no string is already open;
+ *   - `\'` ends nothing inside an E-string, so `select E'\''; vacuum ...` left
+ *     the literal open to the next lone quote (cycle 2). A backslash escapes
+ *     the next character in an E-string and NOT in a standard one, where it is
+ *     an ordinary character (`standard_conforming_strings`), so reading one as
+ *     the other fails open in one direction or the other.
+ */
+export function scanSqlCode(sql) {
+  const src = String(sql ?? '');
+  const n = src.length;
+  let out = '';
+  let unreadable = false;
+  let i = 0;
+  // `E'...'` only when the E stands alone: `name'...'` is not a prefix.
+  const isEscapeString = (at) => {
+    if (at === 0) return false;
+    const prev = src[at - 1];
+    if (prev !== 'e' && prev !== 'E') return false;
+    const before = at >= 2 ? src[at - 2] : '';
+    return !/[A-Za-z0-9_$]/.test(before);
+  };
+  const skipQuoted = (quote, escapes) => {
+    i += 1;
+    while (i < n) {
+      if (escapes && src[i] === '\\') { i += 2; continue; }
+      if (src[i] !== quote) { i += 1; continue; }
+      if (src[i + 1] === quote) { i += 2; continue; }   // '' and "" are escapes
+      i += 1;
+      return;
+    }
+    unreadable = true;                                   // ran off the end
+  };
+  while (i < n) {
+    if (src.startsWith('--', i)) {
+      const nl = src.indexOf('\n', i);
+      i = nl === -1 ? n : nl;
+      out += ' ';
+    } else if (src.startsWith('/*', i)) {
+      let depth = 1;                                     // Postgres nests these
+      i += 2;
+      while (i < n && depth > 0) {
+        if (src.startsWith('/*', i)) { depth += 1; i += 2; }
+        else if (src.startsWith('*/', i)) { depth -= 1; i += 2; }
+        else i += 1;
+      }
+      if (depth > 0) unreadable = true;
+      out += ' ';
+    } else if (src[i] === "'") {
+      skipQuoted("'", isEscapeString(i));
+      out += " '' ";
+    } else if (src[i] === '"') {
+      skipQuoted('"', false);
+      out += ' "x" ';                                    // an identifier, never a keyword
+    } else {
+      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i))?.[0];
+      if (tag) {
+        const bodyAt = i + tag.length;
+        const close = src.indexOf(tag, bodyAt);
+        if (close === -1) unreadable = true;
+        const bodyTo = close === -1 ? n : close;
+        const raw = src.slice(bodyAt, bodyTo);
+        const body = scanSqlCode(raw);
+        // A body that does not read as SQL is usually PROSE -- a doc comment
+        // with an apostrophe in it, which 11 migrations have. Keep it RAW
+        // rather than call the file unreadable: a keyword in prose is then a
+        // needless refusal, which is the safe direction, where dropping the
+        // body could hide a real statement.
+        out += ` ${tag} ${body.unreadable ? raw : body.code} ${tag} `;
+        i = close === -1 ? n : close + tag.length;
+      } else {
+        out += src[i];
+        i += 1;
+      }
+    }
+  }
+  return { code: out, unreadable };
+}
+
+/** Just the code of {@link scanSqlCode}. */
+export function stripSqlStrings(sql) {
+  return scanSqlCode(sql).code;
+}
+
 /** Why this file must not be applied by this workflow, or null. */
 export function refusalReason(sql) {
-  const bare = stripSqlComments(sql);
+  const { code: bare, unreadable } = scanSqlCode(sql);
+  if (unreadable) {
+    // A literal, comment or body that never closes. The file cannot be read as
+    // SQL, so no guard below it means anything: refuse rather than send it.
+    return 'has an unterminated string, comment or dollar-quoted body, so it cannot be read as SQL';
+  }
   if (/(^|[^a-z0-9_])concurrently([^a-z0-9_]|$)/i.test(bare)) {
     return 'uses CONCURRENTLY, which cannot run inside a transaction';
   }

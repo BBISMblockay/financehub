@@ -51,6 +51,16 @@ on:
     paths:
       - 'supabase/migrations/**'
       - 'supabase/functions/**'
+      # The applier itself, because a change to it is exactly when a migration
+      # it REFUSED becomes appliable. #1629's migration was refused on a word
+      # inside a quoted string; the fix touched no migration, so without these
+      # paths its merge would have started no run and the owed apply would have
+      # waited for an unrelated merge (review cycle 1, PR #1630). The base is
+      # still the last successful run's commit, so such a run catches up.
+      - 'scripts/apply-new-migrations.mjs'
+      - 'scripts/lib/apply-migrations-core.mjs'
+      - 'scripts/deploy-edge-functions.sh'
+      - '.github/workflows/auto-apply-migrations.yml'
 
 permissions:
   contents: read

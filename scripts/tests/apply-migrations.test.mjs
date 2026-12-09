@@ -108,6 +108,96 @@ await test('a word merely containing the keyword is not a refusal', () => {
   eq(refusalReason('create table concurrently_queued(x int);'), null, 'reason');
 });
 
+await test('a write word inside a quoted string is not a refusal', () => {
+  // A migration that BANS a word has to name it. 20261209190000 listed
+  // `vacuum` in a CHECK holding a stored query to SELECT-only, and the apply
+  // refused the whole file on it (run 48399521375).
+  eq(refusalReason("create table t(q text check (q !~* '\\y(vacuum|copy)\\y'));"), null, 'reason');
+  eq(refusalReason("insert into t(note) values ('written concurrently by another run');"), null, 'reason');
+});
+
+await test('a dollar delimiter inside a literal cannot hide a statement', () => {
+  // Valid SQL: two one-character strings, with a real VACUUM between them. A
+  // regex that looks for dollar quotes first pairs those two `$$` into one
+  // body and swallows the statement (review cycle 1, PR #1630).
+  ok(refusalReason("select '$$'; vacuum analyze public.t; select '$$';"), 'VACUUM should be refused');
+  ok(
+    refusalReason("select '$$'; create index concurrently i on t(x); select '$$';"),
+    'CONCURRENTLY should be refused',
+  );
+});
+
+await test('a backslash escape inside an E-string hides nothing', () => {
+  // `\'` ends nothing inside an E-string, so reading it as the close left the
+  // literal open to the next lone quote and swallowed the statement between
+  // them (review cycle 2, PR #1630).
+  eq(
+    refusalReason(String.raw`select E'\''; vacuum analyze public.t; select 'x';`),
+    'uses VACUUM, which cannot run inside a transaction',
+    'reason',
+  );
+  eq(
+    refusalReason(String.raw`select E'\''; create index concurrently i on t(x); select 'x';`),
+    'uses CONCURRENTLY, which cannot run inside a transaction',
+    'reason',
+  );
+  // And the other direction: in a STANDARD string the backslash is an ordinary
+  // character, so this literal ends at that quote and the VACUUM after it is
+  // code. Reading one kind as the other fails open one way or the other.
+  // ...and the reason has to be the VACUUM, not "cannot be read": treating this
+  // as an escape leaves the literal open to the end of the file, which refuses
+  // for the wrong reason and would refuse innocent files the same way.
+  eq(
+    refusalReason(String.raw`insert into t(p) values ('C:\'); vacuum analyze t;`),
+    'uses VACUUM, which cannot run inside a transaction',
+    'reason',
+  );
+  eq(refusalReason(String.raw`insert into t(n) values (E'it\'s fine'); create table ok(x int);`), null, 'reason');
+});
+
+await test('a file that cannot be read as SQL is refused, not read', () => {
+  ok(refusalReason("select 'oops; create table t();"), 'unterminated literal should be refused');
+  ok(refusalReason('create table t(); /* never closed'), 'unterminated comment should be refused');
+});
+
+await test('a prose dollar-quoted body does not make a file unreadable', () => {
+  // 11 migrations put a doc comment in a $d$ body, apostrophes and all.
+  const sql = "comment on view v is $d$sales_by_day's size-prefixed skus$d$;\ncreate table ok(x int);";
+  eq(refusalReason(sql), null, 'reason');
+});
+
+await test('the applier\'s own files start the workflow that uses it', () => {
+  // A change to the applier is exactly when a migration it REFUSED becomes
+  // appliable, and the fix touches no migration -- so without these paths the
+  // owed apply waits for an unrelated merge.
+  const yml = readFileSync(
+    fileURLToPath(new URL('../../.github/workflows/auto-apply-migrations.yml', import.meta.url)),
+    'utf8',
+  );
+  const paths = yml.slice(yml.indexOf('paths:'), yml.indexOf('permissions:'));
+  for (const p of ['scripts/lib/apply-migrations-core.mjs', 'scripts/apply-new-migrations.mjs']) {
+    ok(paths.includes(p), `${p} should be a trigger path`);
+  }
+});
+
+await test('CONCURRENTLY inside a function body is still refused', () => {
+  // 19 migrations define a `refresh materialized view concurrently` function
+  // and several call it in the same file, which is what this refusal is for.
+  // Dropping bodies along with literals would auto-apply those.
+  const fn = `create function r() returns void language plpgsql as $$
+begin
+  refresh materialized view concurrently public.m;
+end;
+$$;
+select r();`;
+  ok(refusalReason(fn), 'should be refused');
+});
+
+await test('the routine rules migration is appliable', () => {
+  const file = fileURLToPath(new URL('../../supabase/migrations/20261209190000_silo_routine_rules.sql', import.meta.url));
+  eq(refusalReason(readFileSync(file, 'utf8')), null, 'reason');
+});
+
 await test('a file with its own BEGIN/COMMIT is refused', () => {
   ok(refusalReason('begin;\ncreate table a();\ncommit;'), 'should be refused');
 });
@@ -130,6 +220,11 @@ await test('the refusals match the real migrations directory and nothing more', 
   // would notice until merges stopped applying.
   ok(refused.length < files.length * 0.2, `refused ${refused.length} of ${files.length}, which is too many to be right`);
   ok(refused.length > 0, 'the known CONCURRENTLY and BEGIN/COMMIT files are refused');
+  // Nothing in the directory may read as unparseable: that refusal exists for a
+  // file this workflow cannot read, and a scanner bug would show up here as a
+  // real migration suddenly needing to be applied by hand.
+  const unreadable = files.filter((f) => /cannot be read as SQL/.test(refusalReason(readFileSync(`${dir}${f}`, 'utf8')) || ''));
+  eq(unreadable.length, 0, `files the scanner cannot read: ${unreadable.join(', ')}`);
 });
 
 console.log('\n-- which commits a run is responsible for --');
