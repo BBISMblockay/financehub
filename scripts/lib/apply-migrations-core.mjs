@@ -61,9 +61,30 @@ export function stripSqlBodies(sql) {
     .replace(/'(?:[^']|'')*'/g, " '' ");
 }
 
+/**
+ * Comments and quoted literals removed, but every dollar-quoted BODY kept as
+ * code (with its own literals removed too), so a keyword is read only where
+ * the server could run it.
+ *
+ * A migration that BANS a write word has to NAME it, and the word then sits in
+ * a quoted string. 20261209190000 listed `vacuum` in a CHECK holding a stored
+ * query to SELECT-only, and the apply refused the whole file on it (run
+ * 48399521375) -- as it would for any future file carrying a word list. The
+ * bodies cannot go the way stripSqlBodies drops them: 19 migrations define a
+ * `refresh materialized view concurrently` function and several call it in the
+ * same file, which is exactly what the CONCURRENTLY refusal is for.
+ */
+export function stripSqlStrings(sql) {
+  const code = stripSqlComments(sql);
+  const bodyRe = /\$([A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$\1?\$/g;
+  const noLiterals = (text) => text.replace(/'(?:[^']|'')*'/g, " '' ");
+  const bodies = code.match(bodyRe) || [];
+  return [noLiterals(code.replace(bodyRe, ' $BODY$ ')), ...bodies.map(noLiterals)].join('\n;\n');
+}
+
 /** Why this file must not be applied by this workflow, or null. */
 export function refusalReason(sql) {
-  const bare = stripSqlComments(sql);
+  const bare = stripSqlStrings(sql);
   if (/(^|[^a-z0-9_])concurrently([^a-z0-9_]|$)/i.test(bare)) {
     return 'uses CONCURRENTLY, which cannot run inside a transaction';
   }

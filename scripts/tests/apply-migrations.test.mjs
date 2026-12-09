@@ -108,6 +108,32 @@ await test('a word merely containing the keyword is not a refusal', () => {
   eq(refusalReason('create table concurrently_queued(x int);'), null, 'reason');
 });
 
+await test('a write word inside a quoted string is not a refusal', () => {
+  // A migration that BANS a word has to name it. 20261209190000 listed
+  // `vacuum` in a CHECK holding a stored query to SELECT-only, and the apply
+  // refused the whole file on it (run 48399521375).
+  eq(refusalReason("create table t(q text check (q !~* '\\y(vacuum|copy)\\y'));"), null, 'reason');
+  eq(refusalReason("insert into t(note) values ('written concurrently by another run');"), null, 'reason');
+});
+
+await test('CONCURRENTLY inside a function body is still refused', () => {
+  // 19 migrations define a `refresh materialized view concurrently` function
+  // and several call it in the same file, which is what this refusal is for.
+  // Dropping bodies along with literals would auto-apply those.
+  const fn = `create function r() returns void language plpgsql as $$
+begin
+  refresh materialized view concurrently public.m;
+end;
+$$;
+select r();`;
+  ok(refusalReason(fn), 'should be refused');
+});
+
+await test('the routine rules migration is appliable', () => {
+  const file = fileURLToPath(new URL('../../supabase/migrations/20261209190000_silo_routine_rules.sql', import.meta.url));
+  eq(refusalReason(readFileSync(file, 'utf8')), null, 'reason');
+});
+
 await test('a file with its own BEGIN/COMMIT is refused', () => {
   ok(refusalReason('begin;\ncreate table a();\ncommit;'), 'should be refused');
 });
