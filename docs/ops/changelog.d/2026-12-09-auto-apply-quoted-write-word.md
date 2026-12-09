@@ -15,7 +15,17 @@ reads ONE CHARACTER AT A TIME, in the order the server reads it, because a regex
 pass cannot: matching dollar quotes first pairs the `$$` of
 `select '$$'; vacuum analyze t; select '$$';` into one body and swallows the
 VACUUM between them, and the guard then passes a file it exists to refuse
-(review cycle 1). Bodies cannot be dropped the way `stripSqlBodies()`
+(review cycle 1). Cycle 2 found the second one: `\'` ends nothing inside an
+`E'...'` string, so `select E'\''; vacuum analyze t;` left the literal open to
+the next lone quote and swallowed the statement again. A backslash escapes the
+next character in an E-string and is an ordinary character in a standard one
+(`standard_conforming_strings`), so reading either as the other fails open in one
+direction or the other, and both directions are now pinned by tests. A file that
+does not read as SQL at all -- an unterminated literal, comment or body -- is
+refused rather than read, because no guard below it means anything. The one
+exception is a dollar-quoted body that does not parse, which 11 migrations have
+(a doc comment with an apostrophe in it): that body is kept RAW, so a write word
+in prose there is a needless refusal, which is the safe direction. Bodies cannot be dropped the way `stripSqlBodies()`
 drops them: 19 migrations define a `refresh materialized view concurrently`
 function and several call it in the same file, which is exactly what the
 CONCURRENTLY refusal exists for — `stripSqlBodies` here would have auto-applied
