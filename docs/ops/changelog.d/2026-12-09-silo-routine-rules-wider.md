@@ -9,8 +9,16 @@ Added (migration `20261209233000`, data only — no table, no function, no new
 authority): capabilities `set_ad_idea_status` and `set_launch_status`, and rules
 `ad_ideas_stale_idea` (an idea nobody picked up in N days → retired),
 `launches_planned_near_date` (still only planned with N days to go → assets
-needed) and `bookings_booked_near_eta` (still only booked with the arrival in
-sight → delayed, on the capability that already shipped).
+needed) and `bookings_booked_past_eta` (still only booked after the day it was due to
+arrive → delayed, on the capability that already shipped).
+
+Review cycle 1 caught that last one reading "with N days to go", which would
+have offered **Delayed** for a container whose arrival is a week away and which
+may be sailing tomorrow — a false delay, and exactly the honesty rule above. The
+ETA must have GONE BY: a container still only booked after the day it was due
+never left, which is unambiguous, and one already moving belongs to the shipped
+`bookings_in_transit_past_eta` instead. Mutation `bookingfuture` restores the
+forward-looking comparison and fails test AT.
 
 **The list is deliberately shorter than the candidates, and the reasons are the
 useful part.** Two honesty rules bound it: a card writes ONE declared column, and

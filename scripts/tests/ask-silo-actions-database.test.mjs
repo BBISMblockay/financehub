@@ -74,7 +74,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'rulefindergrant', 'rulefinderwrites', 'rulefinderunscoped', 'rulepinclock', 'ruledeclaration',
   'ruleapprovecase', 'rulededupeafterlimit', 'rulependingafterlimit', 'ruledbday',
   // 20261209233000: two more capabilities and three more rules.
-  'adidealive', 'launchfinderday', 'bookingfinderstatus'];
+  'adidealive', 'launchfinderday', 'bookingfinderstatus', 'bookingfuture'];
 // RETIRED by 20261209190000, which rewrote what they mutated: `routineanycompany`,
 // `routineunsettled` (silo_routine_save_from_action), `routinenolease`,
 // `routineopenignored`, `routinealreadyset`, `routineauthority`, `routineceiling`,
@@ -1107,9 +1107,16 @@ switch (MUT) {
   // mark an in-transit container delayed.
   case 'bookingfinderstatus': widerMutate(`       and b.status = ''Booked''
        and b.eta is not null
-       and b.eta <=`, `       and b.status is not null
+       and b.eta <`, `       and b.status is not null
        and b.eta is not null
-       and b.eta <=`); break;
+       and b.eta <`); break;
+  // REVIEW CYCLE 1 OF THIS PR: the rule read "with N days to go", so a
+  // container whose arrival is a week away -- and which may be sailing
+  // tomorrow -- would have been offered as Delayed. Nothing about a future ETA
+  // says anything is late.
+  case 'bookingfuture': widerMutate(
+    `       and b.eta < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))`,
+    `       and b.eta <= ((now() at time zone public.silo_company_timezone($1))::date + make_interval(days => $2))`); break;
   default: break;
 }
 await db.exec(widerSql);
@@ -4048,9 +4055,9 @@ await test('AT: the three new rules find what their sentence says, and nothing e
     ('2b000000-0000-4000-8000-000000000002', $1, 'LAUNCH-far',   'planned', ${day} + 60),
     ('2b000000-0000-4000-8000-000000000003', $1, 'LAUNCH-ready', 'ready',   ${day} + 5)`, [A]);
   await db.query(`insert into public.shipment_bookings (id, company_entity_id, booking_ref, status, eta) values
-    ('2c000000-0000-4000-8000-000000000001', $1, 'BOOK-soon',   'Booked',     ${day} + 3),
-    ('2c000000-0000-4000-8000-000000000002', $1, 'BOOK-far',    'Booked',     ${day} + 30),
-    ('2c000000-0000-4000-8000-000000000003', $1, 'BOOK-moving', 'In Transit', ${day} + 3)`, [A]);
+    ('2c000000-0000-4000-8000-000000000001', $1, 'BOOK-late',   'Booked',     ${day} - 10),
+    ('2c000000-0000-4000-8000-000000000002', $1, 'BOOK-soon',   'Booked',     ${day} + 7),
+    ('2c000000-0000-4000-8000-000000000003', $1, 'BOOK-moving', 'In Transit', ${day} - 10)`, [A]);
 
   const found = async (key, param) => (await rows(
     `select label from public.silo_routine_find($1, $2, $3, 26)`, [key, A, param]))
@@ -4060,19 +4067,25 @@ await test('AT: the three new rules find what their sentence says, and nothing e
     'an idea nobody picked up in 90 days, and not the fresh one or the one that moved on');
   assert.deepEqual(await found('launches_planned_near_date', 14), ['LAUNCH-soon'],
     'a launch still only planned with the date in sight, and not the far one or the ready one');
-  assert.deepEqual(await found('bookings_booked_near_eta', 7), ['BOOK-soon'],
-    'a container still only booked with its arrival close, and never one already moving');
+  // REVIEW CYCLE 1 OF THIS PR. A future ETA says nothing is late: a container
+  // due in a week may be sailing tomorrow, and offering 'Delayed' for it would
+  // record a false delay. Only a Booked container whose arrival day has GONE
+  // BY never left -- and one already moving belongs to the shipped
+  // bookings_in_transit_past_eta, not to this rule.
+  assert.deepEqual(await found('bookings_booked_past_eta', 3), ['BOOK-late'],
+    'a container still only booked after the day it was due, and neither the future one nor one already moving');
 
   // And the number is a number: widen it and the far ones come in.
   assert.ok((await found('launches_planned_near_date', 120)).includes('LAUNCH-far'),
     'the tunable number is what decides how far ahead it looks');
-  assert.ok((await found('bookings_booked_near_eta', 120)).includes('BOOK-far'), 'likewise for the ETA');
+  assert.deepEqual(await found('bookings_booked_past_eta', 120), [],
+    'and the number only ever looks FURTHER into the past, never forward');
 
   // Every new finder must still be a value its capability offers, or the apply
   // refuses it: that is the join the verify fragment makes, asserted here too.
   const bad = await rows(`select f.finder_key from public.silo_routine_finders f
                             join public.silo_action_capabilities c on c.capability = f.capability
-                           where f.finder_key in ('ad_ideas_stale_idea', 'launches_planned_near_date', 'bookings_booked_near_eta')
+                           where f.finder_key in ('ad_ideas_stale_idea', 'launches_planned_near_date', 'bookings_booked_past_eta')
                              and not exists (select 1 from jsonb_array_elements(c.record_write->'options') o
                                               where o->>'value' = f.becomes)`);
   assert.equal(bad.length, 0, `a rule writes a step its capability does not offer: ${bad.map(r => r.finder_key).join(', ')}`);

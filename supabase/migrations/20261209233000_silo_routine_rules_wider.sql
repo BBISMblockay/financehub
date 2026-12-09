@@ -135,18 +135,22 @@ values
        and l.launch_date <= ((now() at time zone public.silo_company_timezone($1))::date + make_interval(days => $2))
      order by l.launch_date'),
 
-  -- A container still merely booked with its arrival this close is late, and
-  -- shipment_bookings carries no ship date, so the ETA is what there is to
-  -- read. 'Delayed' is a value the capability already offers.
-  ('bookings_booked_near_eta', 'set_booking_status',
-   'every container still only booked with N days until it is due to arrive', 'Delayed',
-   'days before its ETA', 7, 0, 120,
+  -- The ETA must be PAST. Review cycle 1 of this PR caught the first version
+  -- reading "with N days to go", which would have offered 'Delayed' for a
+  -- container whose arrival is a week away and which may be sailing tomorrow:
+  -- neither the ETA nor the Booked status says anything is late until the day
+  -- it was due to arrive has gone by. A container still only BOOKED after that
+  -- day never left, which is unambiguous -- and it is a different record from
+  -- the shipped bookings_in_transit_past_eta, which covers the ones moving.
+  ('bookings_booked_past_eta', 'set_booking_status',
+   'every container still only booked N days after the day it was due to arrive', 'Delayed',
+   'days past its ETA', 3, 0, 120,
    'select b.id, left(coalesce(nullif(btrim(b.booking_ref), ''''), ''booking''), 200) as label
       from public.shipment_bookings b
      where b.company_entity_id = $1
        and b.status = ''Booked''
        and b.eta is not null
-       and b.eta <= ((now() at time zone public.silo_company_timezone($1))::date + make_interval(days => $2))
+       and b.eta < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))
      order by b.eta')
 on conflict (finder_key) do update
    set capability = excluded.capability,
