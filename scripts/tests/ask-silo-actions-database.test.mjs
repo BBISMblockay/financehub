@@ -72,7 +72,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'rulelockedtoitem', 'rulenodedupe', 'rulenolease', 'rulenocap', 'ruleauthorityperrecord',
   'rulevaluenotoffered', 'ruleceiling', 'ruleownergone', 'ruleraisegrant', 'ruleauthoritygrant',
   'rulefindergrant', 'rulefinderwrites', 'rulefinderunscoped', 'rulepinclock', 'ruledeclaration',
-  'ruleapprovecase', 'rulededupeafterlimit', 'ruledbday'];
+  'ruleapprovecase', 'rulededupeafterlimit', 'rulependingafterlimit', 'ruledbday'];
 // RETIRED by 20261209190000, which rewrote what they mutated: `routineanycompany`,
 // `routineunsettled` (silo_routine_save_from_action), `routinenolease`,
 // `routineopenignored`, `routinealreadyset`, `routineauthority`, `routineceiling`,
@@ -944,15 +944,30 @@ switch (MUT) {
   // the oldest 500 matches have been dealt with the 501st is outside every
   // scan and the rule says `already_raised` for ever while looking healthy.
   case 'rulededupeafterlimit':
-    rulesMutate(`                   r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) f`,
-      `                   r.finder_key, r.company_entity_id, r.finder_param, 500) f`);
-    rulesMutate(`           where not exists (
-                   select 1 from public.silo_action_request_targets t`,
-      `           where not exists (
-                   select 1 from public.silo_routine_record_runs rr
-                    where rr.routine_id = r.id and rr.target_id = o.id)
-             and not exists (
-                   select 1 from public.silo_action_request_targets t`); break;
+    rulesMutate(`                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) x) f;`,
+      `                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500) x
+                 where not exists (select 1 from public.silo_routine_record_runs rr
+                                    where rr.routine_id = r.id and rr.target_id = x.id)
+                   and not exists (select 1 from public.silo_action_request_targets t
+                                    where t.company_entity_id = r.company_entity_id
+                                      and t.capability = r.capability
+                                      and t.target_table = v_cap.target_table
+                                      and t.target_id = x.id and t.status = 'pending')) f;`); break;
+  // THE SAME ORDER, one layer along (review cycle 2): the pending-card rule
+  // comes off after the bound, so 500 records on cards somebody else raised
+  // hide the record behind them.
+  case 'rulependingafterlimit':
+    rulesMutate(`                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) x) f;`,
+      `                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500, r.id, false) x
+                 where not exists (select 1 from public.silo_action_request_targets t
+                                    where t.company_entity_id = r.company_entity_id
+                                      and t.capability = r.capability
+                                      and t.target_table = v_cap.target_table
+                                      and t.target_id = x.id and t.status = 'pending')) f;`); break;
   // A date rule reads the DATABASE day again (review cycle 1 of this PR): the
   // clock session is UTC, so a workspace behind UTC gets its card a local day
   // early.
@@ -992,8 +1007,8 @@ switch (MUT) {
     'grant execute on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) to authenticated;'); break;
   // The finder runner is handed to clients: a person could run any stored
   // rule's SQL against any company id they can name.
-  case 'rulefindergrant': rulesMutate('revoke all on function public.silo_routine_find(text, uuid, integer, integer, uuid) from public, anon, authenticated;',
-    'grant execute on function public.silo_routine_find(text, uuid, integer, integer, uuid) to authenticated;'); break;
+  case 'rulefindergrant': rulesMutate('revoke all on function public.silo_routine_find(text, uuid, integer, integer, uuid, boolean) from public, anon, authenticated;',
+    'grant execute on function public.silo_routine_find(text, uuid, integer, integer, uuid, boolean) to authenticated;'); break;
   // A person may write a finder -- which is writing SQL that runs inside a
   // definer function with the clock's privileges.
   case 'rulefinderwrites': rulesMutate('revoke insert, update, delete on table public.silo_routine_finders from authenticated;',
@@ -3556,6 +3571,70 @@ await test('AQ: a rule whose first 500 records are all answered still sees the n
   await db.query('select public.silo_routine_delete($1)', [rule]);
   await asSuper();
   await db.query(`delete from public.payment_requests where invoice_number like 'BULK-%'`);
+});
+
+await test('AR: 500 records on cards nobody answered do not hide the 501st', async () => {
+  // REVIEW CYCLE 2 OF THIS PR, the same shape as cycle 1's finding one layer
+  // along: the pending-card rule was also applied AFTER the bounded read, so
+  // 500 records sitting on cards somebody else raised could keep a rule from
+  // ever seeing the record behind them.
+  await clearCards();
+  await as(UA, A);
+  const rule = await saveRule('payment_requests_new_stale', 1, 'daily_0600');
+  await fire();                       // arms
+  await asSuper();
+  await db.query(`insert into public.payment_requests
+      (id, company_entity_id, workflow_status, invoice_number, created_by, created_at)
+    select ('eeeeeeee-0000-4000-8000-' || lpad((500000 + i)::text, 12, '0'))::uuid, $1, 'new',
+           'PEND-' || lpad(i::text, 4, '0'), $2,
+           now() - interval '20 days' + make_interval(mins => i)
+      from generate_series(1, 505) i`, [A, UA]);
+  const held = (await rows(`select id from public.payment_requests
+     where company_entity_id = $1 and invoice_number like 'PEND-%'
+     order by created_at limit 500`, [A])).map(r => r.id);
+  // Twenty cards, because the batch cap is 25 records to a card -- so this is
+  // what a workspace with a real backlog of open cards looks like.
+  for (let g = 0; g < 20; g += 1) {
+    const card = `ffffffff-0000-4000-8000-${String(900000 + g).padStart(12, '0')}`;
+    await db.query(`insert into public.silo_action_requests
+        (id, company_entity_id, capability, title, detail, status, requested_by, expires_at)
+      values ($1, $2, 'set_payment_request_state', 'Waiting', $3, 'proposed', $4, now() + interval '30 minutes')`,
+    [card, A, JSON.stringify({ becomes: 'in_review' }), UA]);
+    await db.query(`insert into public.silo_action_request_targets
+        (company_entity_id, action_id, capability, target_table, target_id, label)
+      select $1, $2, 'set_payment_request_state', 'payment_requests', t, 'held'
+        from unnest($3::uuid[]) t`, [A, card, held.slice(g * 25, g * 25 + 25)]);
+  }
+
+  await forceDue(rule);
+  const out = await fire();
+  assert.equal(Number(out.raised), 1, 'the records behind the backlog still reach a card');
+  const run = await lastRun(rule);
+  const targets = await rows(`select p.invoice_number from public.silo_action_request_targets t
+     join public.payment_requests p on p.id = t.target_id
+    where t.action_id = $1 order by p.created_at`, [run.action_id]);
+  assert.deepEqual(targets.map(t => t.invoice_number),
+    ['PEND-0501', 'PEND-0502', 'PEND-0503', 'PEND-0504', 'PEND-0505'],
+    'and nothing that is already on somebody else’s card');
+
+  // And when there is NOTHING behind the backlog, the silence says so: a rule
+  // whose matches are all waiting on a person is not a rule that matched
+  // nothing, and not one that has asked about everything either.
+  await asSuper();
+  await db.query(`delete from public.payment_requests
+     where company_entity_id = $1 and invoice_number in ('PEND-0501','PEND-0502','PEND-0503','PEND-0504','PEND-0505')`, [A]);
+  await forceDue(rule);
+  await fire();
+  const quiet = await lastRun(rule);
+  assert.equal(quiet.outcome, 'skipped');
+  assert.equal(quiet.reason, 'card_waiting',
+    'which is its own silence, distinct from nothing_matched and already_raised');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [rule]);
+  await asSuper();
+  await db.query(`delete from public.payment_requests where invoice_number like 'PEND-%'`);
+  await clearCards();
 });
 
 await test('AP: a date rule reads the workspace’s day, not the database’s', async () => {

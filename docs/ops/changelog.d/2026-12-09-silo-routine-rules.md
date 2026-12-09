@@ -70,7 +70,15 @@ fixture then overwrote, so each is now applied to the file that defines the
 behaviour as well. CI's mutation loop is what caught it, which is the only
 thing in the repo that checks every mutation still fails.
 
-Tests: `scripts/tests/ask-silo-actions-database.test.mjs` 102 checks and 18 new
+Review cycle 2 found the same ordering one layer along, also fixed here: the
+pending-card rule was applied after the bound too, so 500 records sitting on
+cards somebody else raised could hide the record behind them. Both exclusions
+now happen inside the finder's limit, so the bound is on records a firing could
+actually use, and the three silences stay distinguishable (nothing matched /
+all answered / all waiting on a person) by asking the rule again on the quiet
+path only.
+
+Tests: `scripts/tests/ask-silo-actions-database.test.mjs` 103 checks and 19 new
 mutations; `v2/tests/browser/routines-page.test.js` 56 checks and 10 mutations.
 Nine older `routine*` mutations were retired: they named lines this migration
 replaces, so all nine had silently stopped proving anything.

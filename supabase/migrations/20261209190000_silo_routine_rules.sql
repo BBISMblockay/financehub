@@ -1140,13 +1140,15 @@ grant execute on function public.silo_routine_value_label(text, text) to authent
 -- The limit is the caller's, and the clock asks for one more than the cap so
 -- it can say how many were left over without a second read.
 drop function if exists public.silo_routine_find(text, uuid, integer, integer);
+drop function if exists public.silo_routine_find(text, uuid, integer, integer, uuid);
 
 create or replace function public.silo_routine_find(
   p_finder_key      text,
   p_company         uuid,
   p_param           integer,
   p_limit           integer default 26,
-  p_exclude_routine uuid default null
+  p_exclude_routine uuid default null,
+  p_skip_pending    boolean default true
 ) returns table (id uuid, label text)
 language plpgsql
 stable
@@ -1167,19 +1169,32 @@ begin
     raise exception 'no_such_rule: %', p_finder_key using errcode = 'no_data_found';
   end if;
 
-  -- THE RECORDS A ROUTINE HAS ALREADY ASKED ABOUT COME OFF INSIDE THE LIMIT,
-  -- not after it. A rule's read is oldest-first and bounded, so subtracting
-  -- them afterwards means that once the oldest N matches have all been dealt
-  -- with, every later firing sees only those N, says `already_raised`, and the
-  -- record that matched this morning never reaches a card -- the rule stops
-  -- for good while still looking healthy. Inside the limit, the bound is on
-  -- records still to ask about, which is the only thing a firing can use.
+  -- WHAT A ROUTINE CANNOT USE COMES OFF INSIDE THE LIMIT, not after it. A
+  -- rule's read is oldest-first and bounded, so subtracting afterwards means
+  -- that once the oldest N matches are all unusable, every later firing sees
+  -- only those N and the record that matched this morning never reaches a
+  -- card -- the rule stops while still looking healthy. Two things make a
+  -- record unusable, and BOTH belong inside the bound: this routine has
+  -- already asked about it (for good -- a refusal is an answer), and it is
+  -- already on a card nobody has answered (anybody's card, so the oldest 500
+  -- can be made unusable by somebody else's work).
   -- p_exclude_routine is a uuid, so %L can only produce a uuid literal.
   if p_exclude_routine is not null then
     v_skip := format(
       ' where not exists (select 1 from public.silo_routine_record_runs rr'
-      || ' where rr.routine_id = %L::uuid and rr.target_id = f.id::uuid)',
+      || ' where rr.routine_id = %1$L::uuid and rr.target_id = f.id::uuid)',
       p_exclude_routine);
+    if p_skip_pending then
+      v_skip := v_skip || format(
+        ' and not exists (select 1 from public.silo_action_request_targets t'
+        || ' join public.silo_routines r2 on r2.id = %1$L::uuid'
+        || ' join public.silo_action_capabilities c2 on c2.capability = r2.capability'
+        || ' where t.company_entity_id = r2.company_entity_id'
+        || ' and t.capability = r2.capability'
+        || ' and t.target_table = c2.target_table'
+        || ' and t.target_id = f.id::uuid and t.status = ''pending'')',
+        p_exclude_routine);
+    end if;
   end if;
 
   -- A rule with no number uses only $1, and EXECUTE refuses an argument the
@@ -1199,10 +1214,10 @@ begin
 end;
 $$;
 
-comment on function public.silo_routine_find(text, uuid, integer, integer, uuid) is
-  'The records a rule matches in a named workspace right now: the row''s own SELECT, wrapped so it can only produce id and label, with the company and the number bound. Given a routine id, the records that routine has already asked about are taken off INSIDE the limit, so the bound is on records still to ask about. Server only -- it is definer, and the company predicate inside the read is the tenant boundary. 20261209190000.';
+comment on function public.silo_routine_find(text, uuid, integer, integer, uuid, boolean) is
+  'The records a rule matches in a named workspace right now: the row''s own SELECT, wrapped so it can only produce id and label, with the company and the number bound. Given a routine id, the records that routine has already asked about -- and, unless p_skip_pending is false, those already on a card nobody has answered -- are taken off INSIDE the limit, so the bound is on records a firing could actually use. Server only -- it is definer, and the company predicate inside the read is the tenant boundary. 20261209190000.';
 
-revoke all on function public.silo_routine_find(text, uuid, integer, integer, uuid) from public, anon, authenticated;
+revoke all on function public.silo_routine_find(text, uuid, integer, integer, uuid, boolean) from public, anon, authenticated;
 
 create or replace function public.silo_routine_finder_count(
   p_finder_key text,
@@ -1294,6 +1309,7 @@ declare
   v_msg     text;
   v_found   integer;
   v_new     integer;
+  v_unasked integer;
   v_put     integer;
   v_cand    record;
   v_fresh   jsonb := '[]'::jsonb;
@@ -1380,49 +1396,30 @@ begin
 
       if v_reason is null then
         -- THE RULE, ASKED NOW, once. 500 rather than 25: the cap is on what
-        -- goes on the CARD, not on what the rule may look at. Every record
-        -- this routine has already asked about is taken off INSIDE that 500
-        -- (silo_routine_find's last argument), so the bound is on records
-        -- still to ask about -- subtracting them afterwards would mean a rule
-        -- whose oldest 500 matches were all dealt with could never see the
-        -- 501st, and would say `already_raised` for ever while looking
-        -- healthy. One statement, so what was counted and what was kept are
-        -- the same read -- two reads could disagree and the counts on the
-        -- history row would be a story about nothing.
-        with found as (
-          select f.id, f.label, row_number() over () as ord
-            from public.silo_routine_find(
-                   r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) f
-        ), fresh as (
-          -- What is left is every record already on a card that has not
-          -- settled -- the pending-target index would refuse the second one
-          -- anyway, and a refused insert is not a reason to lose the card.
-          select o.id, o.label, o.ord
-            from found o
-           where not exists (
-                   select 1 from public.silo_action_request_targets t
-                    where t.company_entity_id = r.company_entity_id
-                      and t.capability = r.capability
-                      and t.target_table = v_cap.target_table
-                      and t.target_id = o.id
-                      and t.status = 'pending')
-        )
-        select (select count(*)::integer from found),
-               coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'label', x.label)
-                                            order by x.ord)
-                           from fresh x), '[]'::jsonb)
+        -- goes on the CARD, not on what the rule may look at. Both of the
+        -- things that make a record unusable -- this routine has asked about
+        -- it already, or it is on a card nobody has answered -- are taken off
+        -- INSIDE that 500 by silo_routine_find, so the bound is on records
+        -- this firing could actually use. Subtracting either one afterwards
+        -- would mean 500 unusable records could hide the 501st for ever while
+        -- the rule looked healthy. One statement, so what was counted and
+        -- what was kept are the same read.
+        select count(*)::integer,
+               coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'label', f.label)
+                                    order by f.ord), '[]'::jsonb)
           into v_found, v_fresh
-          from (select 1) _;
+          from (select x.id, x.label, row_number() over () as ord
+                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) x) f;
 
         v_new := jsonb_array_length(v_fresh);
         if v_found = 0 then
-          -- Nothing still to ask about. WHICH of the two silences that is
-          -- cannot be read off the scan above, because the records already
-          -- asked about never reach it -- so the rule is asked once more
-          -- without that exclusion, on this quiet path only, and what it
-          -- matches goes on the history row. A rule that matches nothing and
-          -- a rule that has finished its backlog must stay distinguishable:
-          -- collapsing them would make a broken rule look like a tidy
+          -- WHICH silence this is cannot be read off the scan above, because
+          -- what it leaves out never reaches it. So the rule is asked again,
+          -- on this quiet path only: once plainly (does it match anything at
+          -- all?) and once without the pending-card rule (is what it matches
+          -- answered, or merely waiting?). Three silences that look identical
+          -- on screen would make a broken rule indistinguishable from a tidy
           -- workspace.
           select count(*)::integer
             into v_found
@@ -1431,12 +1428,19 @@ begin
           if v_found = 0 then
             v_reason := 'nothing_matched';
           else
-            v_reason := 'already_raised';
+            select count(*)::integer
+              into v_unasked
+              from public.silo_routine_find(
+                     r.finder_key, r.company_entity_id, r.finder_param, 500, r.id, false) f;
+            if v_unasked = 0 then
+              v_reason := 'already_raised';
+            else
+              -- Every record it has not asked about is sitting on a card
+              -- nobody has answered. It recovers by itself: that card settles
+              -- or lapses, and lapsing is what the 30-minute deadline is for.
+              v_reason := 'card_waiting';
+            end if;
           end if;
-        elsif v_new = 0 then
-          -- Every record still to ask about is sitting on a card nobody has
-          -- answered. It recovers by itself: that card settles or lapses.
-          v_reason := 'card_waiting';
         end if;
       end if;
 
@@ -1469,7 +1473,7 @@ begin
         -- ("it matches 30 records and has asked about all of them" rather
         -- than "it matches nothing"). The scan above cannot say it, because
         -- the records already asked about never reach it.
-        if v_reason in ('card_waiting', 'no_authority') and r.finder_key is not null then
+        if v_reason = 'no_authority' and r.finder_key is not null then
           select count(*)::integer
             into v_found
             from public.silo_routine_find(
