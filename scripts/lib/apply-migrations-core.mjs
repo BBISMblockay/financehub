@@ -63,8 +63,8 @@ export function stripSqlBodies(sql) {
 
 /**
  * Comments and quoted literals removed, but every dollar-quoted BODY kept as
- * code (with its own literals removed too), so a keyword is read only where
- * the server could run it.
+ * code (read the same way), so a keyword is read only where the server could
+ * run it.
  *
  * A migration that BANS a write word has to NAME it, and the word then sits in
  * a quoted string. 20261209190000 listed `vacuum` in a CHECK holding a stored
@@ -73,13 +73,63 @@ export function stripSqlBodies(sql) {
  * bodies cannot go the way stripSqlBodies drops them: 19 migrations define a
  * `refresh materialized view concurrently` function and several call it in the
  * same file, which is exactly what the CONCURRENTLY refusal is for.
+ *
+ * Read ONE CHARACTER AT A TIME, in the order the server reads it, because a
+ * regex pass cannot: matching dollar quotes first pairs the `$$` of
+ * `select '$$'; vacuum analyze t; select '$$';` into one body and swallows the
+ * VACUUM between them, and the guard then passes a file it exists to refuse
+ * (review cycle 1, PR #1630). A `$tag$` opens a body only where a string is
+ * not already open, so a dollar delimiter inside a literal can never open one.
  */
 export function stripSqlStrings(sql) {
-  const code = stripSqlComments(sql);
-  const bodyRe = /\$([A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$\1?\$/g;
-  const noLiterals = (text) => text.replace(/'(?:[^']|'')*'/g, " '' ");
-  const bodies = code.match(bodyRe) || [];
-  return [noLiterals(code.replace(bodyRe, ' $BODY$ ')), ...bodies.map(noLiterals)].join('\n;\n');
+  const src = String(sql ?? '');
+  const n = src.length;
+  let out = '';
+  let i = 0;
+  const skipQuoted = (quote) => {
+    i += 1;
+    while (i < n) {
+      if (src[i] !== quote) { i += 1; continue; }
+      if (src[i + 1] === quote) { i += 2; continue; }  // '' and "" are escapes
+      i += 1;
+      return;
+    }
+  };
+  while (i < n) {
+    if (src.startsWith('--', i)) {
+      const nl = src.indexOf('\n', i);
+      i = nl === -1 ? n : nl;
+      out += ' ';
+    } else if (src.startsWith('/*', i)) {
+      let depth = 1;                                   // Postgres nests these
+      i += 2;
+      while (i < n && depth > 0) {
+        if (src.startsWith('/*', i)) { depth += 1; i += 2; }
+        else if (src.startsWith('*/', i)) { depth -= 1; i += 2; }
+        else i += 1;
+      }
+      out += ' ';
+    } else if (src[i] === "'") {
+      skipQuoted("'");
+      out += " '' ";
+    } else if (src[i] === '"') {
+      skipQuoted('"');
+      out += ' "x" ';                                  // an identifier, never a keyword
+    } else {
+      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i))?.[0];
+      if (tag) {
+        const bodyAt = i + tag.length;
+        const close = src.indexOf(tag, bodyAt);
+        const bodyTo = close === -1 ? n : close;
+        out += ` ${tag} ${stripSqlStrings(src.slice(bodyAt, bodyTo))} ${tag} `;
+        i = close === -1 ? n : close + tag.length;
+      } else {
+        out += src[i];
+        i += 1;
+      }
+    }
+  }
+  return out;
 }
 
 /** Why this file must not be applied by this workflow, or null. */

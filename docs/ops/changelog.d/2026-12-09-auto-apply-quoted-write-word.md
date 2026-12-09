@@ -10,8 +10,12 @@ name it, so every future file carrying such a list would have hit the same wall.
 The CONCURRENTLY and VACUUM tests read the file with comments stripped and
 nothing else, while the BEGIN/COMMIT test below them had always read it with
 literals and bodies stripped. New `stripSqlStrings()` removes comments and every
-quoted literal, at the top level and inside dollar-quoted bodies, and keeps the
-bodies themselves as code. Bodies cannot be dropped the way `stripSqlBodies()`
+quoted literal, and keeps dollar-quoted bodies as code, read the same way. It
+reads ONE CHARACTER AT A TIME, in the order the server reads it, because a regex
+pass cannot: matching dollar quotes first pairs the `$$` of
+`select '$$'; vacuum analyze t; select '$$';` into one body and swallows the
+VACUUM between them, and the guard then passes a file it exists to refuse
+(review cycle 1). Bodies cannot be dropped the way `stripSqlBodies()`
 drops them: 19 migrations define a `refresh materialized view concurrently`
 function and several call it in the same file, which is exactly what the
 CONCURRENTLY refusal exists for — `stripSqlBodies` here would have auto-applied
@@ -24,6 +28,11 @@ real `20261209190000` file is appliable. Both halves mutation-proved — reading
 the file with comments stripped alone fails the third, with bodies stripped fails
 the second.
 
-The applier catches itself up: its base is the head of the last SUCCESSFUL run of
-the workflow, so the merge of this change re-picks `20261209190000` as added and
-applies it. Nothing to apply by hand.
+`auto-apply-migrations.yml` now also triggers on the applier's own files. A
+change to the applier is exactly when a migration it REFUSED becomes appliable,
+and such a change touches no migration -- so on the old `supabase/**`-only
+filter the merge of this fix would have started no run at all and the owed apply
+would have waited for an unrelated merge (review cycle 1). With the path added,
+the merge starts a run, and the base being the head of the last SUCCESSFUL run
+is what makes that run re-pick `20261209190000` as added and apply it. Nothing
+to apply by hand.

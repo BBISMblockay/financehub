@@ -116,6 +116,31 @@ await test('a write word inside a quoted string is not a refusal', () => {
   eq(refusalReason("insert into t(note) values ('written concurrently by another run');"), null, 'reason');
 });
 
+await test('a dollar delimiter inside a literal cannot hide a statement', () => {
+  // Valid SQL: two one-character strings, with a real VACUUM between them. A
+  // regex that looks for dollar quotes first pairs those two `$$` into one
+  // body and swallows the statement (review cycle 1, PR #1630).
+  ok(refusalReason("select '$$'; vacuum analyze public.t; select '$$';"), 'VACUUM should be refused');
+  ok(
+    refusalReason("select '$$'; create index concurrently i on t(x); select '$$';"),
+    'CONCURRENTLY should be refused',
+  );
+});
+
+await test('the applier\'s own files start the workflow that uses it', () => {
+  // A change to the applier is exactly when a migration it REFUSED becomes
+  // appliable, and the fix touches no migration -- so without these paths the
+  // owed apply waits for an unrelated merge.
+  const yml = readFileSync(
+    fileURLToPath(new URL('../../.github/workflows/auto-apply-migrations.yml', import.meta.url)),
+    'utf8',
+  );
+  const paths = yml.slice(yml.indexOf('paths:'), yml.indexOf('permissions:'));
+  for (const p of ['scripts/lib/apply-migrations-core.mjs', 'scripts/apply-new-migrations.mjs']) {
+    ok(paths.includes(p), `${p} should be a trigger path`);
+  }
+});
+
 await test('CONCURRENTLY inside a function body is still refused', () => {
   // 19 migrations define a `refresh materialized view concurrently` function
   // and several call it in the same file, which is what this refusal is for.
