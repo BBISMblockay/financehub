@@ -45,7 +45,7 @@
           <span style="font-family:var(--bcn-mono);font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--bcn-ink-3)">Ask SILO</span>
         </div>
         <h1>Routines</h1>
-        <div class="bcn-header-sub bcn-header-sub--trimmed">Cards you keep, raised again on a clock.</div>
+        <div class="bcn-header-sub bcn-header-sub--trimmed">Rules SILO follows for you, on a clock.</div>
       </div>
       <div class="bcn-header-actions">
         <a class="bcn-btn bcn-btn--ghost" href="/v2/silo-chat.html">Ask SILO</a>
@@ -54,6 +54,7 @@
 
     <div class="bcn-kpi-band">
       <div class="bcn-kpi"><span class="bcn-kpi-label">Running</span><span class="bcn-kpi-value" id="kpiActive">—</span></div>
+      <div class="bcn-kpi"><span class="bcn-kpi-label">Waiting on you</span><span class="bcn-kpi-value" id="kpiWaiting">—</span></div>
       <div class="bcn-kpi"><span class="bcn-kpi-label">Raised today</span><span class="bcn-kpi-value" id="kpiToday">—</span></div>
       <div class="bcn-kpi"><span class="bcn-kpi-label">Cost, 30 days</span><span class="bcn-kpi-value" id="kpiCost">—</span></div>
     </div>
@@ -69,7 +70,7 @@
       </div>
 
       <div class="bcn-card">
-        <div class="bcn-card-header"><span>Keep one of your cards</span></div>
+        <div class="bcn-card-header"><span>Rules you can keep</span></div>
         <div class="bcn-card-body" style="padding:0" id="keepBody">
           <div class="rt-empty">Loading…</div>
         </div>
@@ -103,7 +104,8 @@
   let COMPANY = null;
   let ROUTINES = [];
   let RUNS = [];
-  let CARDS = [];
+  let RULES = [];
+  let WAITING = 0;
   const OPEN_HISTORY = new Set();
 
   // The cadence vocabulary is the one report schedules use, and the only place
@@ -140,18 +142,29 @@
   // database's own vocabulary and every value it can hold is named here --
   // anything new shows its raw reason rather than being swallowed.
   const SKIPS = {
+    nothing_matched: 'Nothing matched — no card raised',
+    already_raised: 'Nothing new — it had already asked about all of them',
+    no_authority: 'Nothing you can change — the records it found are not yours to move',
+    owner_gone: 'Stopped — the person this runs as can no longer act here',
     card_waiting: 'Skipped — a card for this was still waiting on someone',
-    card_waiting_race: 'Skipped — something else raised this card first',
-    already_set: 'Skipped — it was already done',
+    card_waiting_race: 'Skipped — something else raised those records first',
     daily_ceiling: 'Skipped — it had reached its limit for the day',
-    authority_lost: 'Stopped — the routine’s owner may no longer do this',
+    value_not_offered: 'Stopped — the step it sets is no longer one this workspace offers',
     actions_off: 'Skipped — this workspace is not acting outside SILO',
     tool_not_allowed: 'Skipped — the app no longer allows that action',
     capability_withdrawn: 'Skipped — SILO no longer carries out that action',
-    record_gone: 'Skipped — the record is no longer there',
   };
   function runText(run) {
-    if (run.outcome === 'raised') return 'Raised a card';
+    if (run.outcome === 'raised') {
+      const n = Number(run.detail?.records || 0);
+      const over = Number(run.detail?.left_over || 0);
+      // A firing looks no deeper than 500 records still to ask about, so past
+      // that the number waiting is a floor, and the text says so rather than
+      // stating a count it cannot stand behind.
+      const overText = run.detail?.left_over_capped ? `${over}+` : String(over);
+      const main = n === 1 ? 'Raised a card for 1 record' : `Raised one card for ${n} records`;
+      return over > 0 ? `${main} — ${overText} more are waiting for the next run` : main;
+    }
     if (run.outcome === 'error') return `Failed — ${esc(run.reason || 'unknown')}`;
     return SKIPS[run.reason] ? SKIPS[run.reason] : `Skipped — ${esc(run.reason || 'no reason recorded')}`;
   }
@@ -164,6 +177,7 @@
     const today = RUNS.filter((r) => r.outcome === 'raised' && new Date(r.fired_at) >= since).length;
     const cost = RUNS.reduce((sum, r) => sum + Number(r.cost_cents || 0), 0);
     document.getElementById('kpiActive').textContent = String(active);
+    document.getElementById('kpiWaiting').textContent = String(WAITING);
     document.getElementById('kpiToday').textContent = String(today);
     document.getElementById('kpiCost').textContent = money(cost);
   }
@@ -171,13 +185,13 @@
   function renderList() {
     const el = document.getElementById('listBody');
     if (!ROUTINES.length) {
-      el.innerHTML = '<div class="rt-empty">Nothing kept yet. Below are cards of yours SILO has carried out — keep one and it happens on a clock.</div>';
+      el.innerHTML = '<div class="rt-empty">No rules yet. Pick one below and SILO will raise a card when records match it.</div>';
       return;
     }
     el.innerHTML = `
       <table class="bcn-table">
         <thead><tr>
-          <th>Routine</th><th>When</th><th>On firing</th><th>Last run</th>
+          <th>Rule</th><th>When</th><th>It sets</th><th>Last run</th>
           <th class="rt-num">Cost</th><th></th>
         </tr></thead>
         <tbody>
@@ -186,20 +200,31 @@
             const last = runs[0];
             const cost = runs.reduce((sum, x) => sum + Number(x.cost_cents || 0), 0);
             const open = OPEN_HISTORY.has(r.id);
+            const rule = RULES.find((x) => x.finder_key === r.finder_key);
             return `
             <tr>
               <td>
-                <div class="rt-name">${esc(r.name)}</div>
-                <div class="rt-sub">${esc(r.card_title)}</div>
+                <div class="rt-name">${esc(r.card_title)}</div>
+                ${rule?.param_label ? `
+                <div class="rt-keep" style="margin-top:5px">
+                  <label class="rt-sub" for="num-${esc(r.id)}">${esc(rule.param_label)}</label>
+                  <input type="number" id="num-${esc(r.id)}" data-num="${esc(r.id)}"
+                         value="${esc(r.finder_param)}" min="${esc(rule.param_min)}" max="${esc(rule.param_max)}"
+                         style="width:76px" />
+                  <button class="bcn-btn bcn-btn--ghost" data-savenum="${esc(r.id)}">Change</button>
+                </div>` : ''}
               </td>
               <td>
                 <div class="rt-when">${esc(cadenceLabel(r.cadence_preset))}</div>
                 <div class="rt-sub">${r.is_paused ? 'paused' : (r.next_run_at ? 'next ' + esc(fmtWhen(r.next_run_at)) : 'being scheduled')}</div>
               </td>
-              <td>${r.is_paused
-                ? `<span class="bcn-pill">Paused</span>${r.paused_reason ? `<div class="rt-sub">${esc(r.paused_reason)}</div>` : ''}`
-                : '<span class="bcn-pill bcn-pill--accent">Raises a card</span>'}</td>
-              <td><div class="rt-sub">${last ? esc(runText(last)) + '<br>' + esc(fmtWhen(last.fired_at)) : 'not yet'}</div></td>
+              <td>
+                <div class="rt-sub">${esc(labelFor(r))}</div>
+                ${r.is_paused
+                  ? `<span class="bcn-pill">Paused</span>${r.paused_reason ? `<div class="rt-sub">${esc(r.paused_reason)}</div>` : ''}`
+                  : '<span class="bcn-pill bcn-pill--accent">Raises a card</span>'}
+              </td>
+              <td><div class="rt-sub">${last ? runText(last) + '<br>' + esc(fmtWhen(last.fired_at)) : 'not yet'}</div></td>
               <td class="rt-num">${esc(money(cost))}</td>
               <td>
                 <div class="rt-acts">
@@ -231,71 +256,96 @@
     }));
     el.querySelectorAll('[data-pause]').forEach((b) => b.addEventListener('click', () => togglePause(b.getAttribute('data-pause'))));
     el.querySelectorAll('[data-delete]').forEach((b) => b.addEventListener('click', () => removeRoutine(b.getAttribute('data-delete'))));
+    el.querySelectorAll('[data-savenum]').forEach((b) => b.addEventListener('click', () => saveNumber(b.getAttribute('data-savenum'), b)));
   }
 
-  // A card is offered only if nothing already keeps the same thing: the
-  // database refuses a second routine per record (and per tool and arguments),
-  // so offering one would be offering an error.
-  const keyOf = (x) => [x.capability, x.target_id || '', x.detail?.tool || '', x.detail?.arguments || ''].join('|');
-  function candidates() {
-    const kept = new Set(ROUTINES.map(keyOf));
-    const seen = new Set();
-    return CARDS.filter((c) => {
-      const key = keyOf(c);
-      if (kept.has(key) || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    }).slice(0, 10);
+  // What the rule writes, in the words the capability uses. Never the value
+  // itself where there is a label for it, and never a capability id.
+  function labelFor(routine) {
+    const rule = RULES.find((x) => x.finder_key === routine.finder_key);
+    const becomes = routine.detail?.becomes || '';
+    const label = rule?.becomes_label || becomes;
+    return label ? `Moves each one to ${label}` : 'Raises a card';
   }
 
+  // THE RULES ON OFFER. The database answers with sentences, what each one
+  // would set, how many records match right now and whether this person
+  // already keeps it -- and with no capability id, column name or SQL in it.
+  // Blake's screenshot of the old page (2026-12-08) had `call_connected_tool`
+  // and `send_po_email` on screen, and a test asserts none of that reaches
+  // here.
   function renderKeep() {
     const el = document.getElementById('keepBody');
-    const list = candidates();
+    const list = RULES.filter((r) => !r.kept);
     if (!list.length) {
-      el.innerHTML = '<div class="rt-empty">No cards of yours to keep yet. Ask SILO to do something, press the card, and it shows up here.</div>';
+      el.innerHTML = RULES.length
+        ? '<div class="rt-empty">You already keep every rule SILO has here.</div>'
+        : '<div class="rt-empty">No rules are available in this workspace yet.</div>';
       return;
     }
     el.innerHTML = `
       <table class="bcn-table">
-        <thead><tr><th>Card SILO carried out</th><th>When it ran</th><th>Keep it</th></tr></thead>
+        <thead><tr><th>Rule</th><th class="rt-num">Matches now</th><th>Keep it</th></tr></thead>
         <tbody>
-          ${list.map((c) => `
+          ${list.map((r) => `
             <tr>
-              <td><div class="rt-name">${esc(c.title)}</div><div class="rt-sub">${esc(c.capability)}</div></td>
-              <td class="rt-when">${esc(fmtWhen(c.settled_at))}</td>
+              <td>
+                <div class="rt-name">${esc(r.title)}</div>
+                <div class="rt-sub">Moves each one to ${esc(r.becomes_label || r.becomes)}</div>
+              </td>
+              <td class="rt-num">${esc(matchText(r.matches_now))}</td>
               <td>
                 <div class="rt-keep">
-                  <input type="text" data-name="${esc(c.id)}" value="${esc(c.title)}" maxlength="120" aria-label="Routine name" />
-                  <select data-freq="${esc(c.id)}" aria-label="How often">
+                  ${r.param_label ? `
+                  <label class="rt-sub" for="p-${esc(r.finder_key)}">${esc(r.param_label)}</label>
+                  <input type="number" id="p-${esc(r.finder_key)}" data-param="${esc(r.finder_key)}"
+                         value="${esc(r.param_default)}" min="${esc(r.param_min)}" max="${esc(r.param_max)}"
+                         style="width:76px" />` : ''}
+                  <select data-freq="${esc(r.finder_key)}" aria-label="How often">
                     ${FREQUENCIES.map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join('')}
                   </select>
-                  <select data-time="${esc(c.id)}" aria-label="What time">
+                  <select data-time="${esc(r.finder_key)}" aria-label="What time">
                     ${TIMES.map((t) => `<option value="${t}"${t === '0700' ? ' selected' : ''}>${esc(fmtTime(t))}</option>`).join('')}
                   </select>
-                  <button class="bcn-btn bcn-btn--primary" data-keep="${esc(c.id)}">Keep doing this</button>
+                  <button class="bcn-btn bcn-btn--primary" data-keep="${esc(r.finder_key)}">Keep this rule</button>
                 </div>
               </td>
             </tr>`).join('')}
         </tbody>
       </table>`;
-    el.querySelectorAll('[data-keep]').forEach((b) => b.addEventListener('click', () => keepCard(b.getAttribute('data-keep'), b)));
+    el.querySelectorAll('[data-keep]').forEach((b) => b.addEventListener('click', () => keepRule(b.getAttribute('data-keep'), b)));
   }
 
-  async function keepCard(cardId, button) {
-    const name = document.querySelector(`[data-name="${CSS.escape(cardId)}"]`)?.value || '';
-    const freq = document.querySelector(`[data-freq="${CSS.escape(cardId)}"]`)?.value || 'weekdays';
-    const time = document.querySelector(`[data-time="${CSS.escape(cardId)}"]`)?.value || '0700';
+  // The count is read no further than the card's own cap plus one, so 26 means
+  // "at least 26" and is said that way rather than as a number that is wrong.
+  const matchText = (n) => (Number(n) > 25 ? '25+' : String(Number(n || 0)));
+
+  async function keepRule(key, button) {
+    const param = document.querySelector(`[data-param="${CSS.escape(key)}"]`)?.value;
+    const freq = document.querySelector(`[data-freq="${CSS.escape(key)}"]`)?.value || 'weekdays';
+    const time = document.querySelector(`[data-time="${CSS.escape(key)}"]`)?.value || '0700';
     button.disabled = true;
-    const { error } = await db.rpc('silo_routine_save_from_action', {
-      p_action_id: cardId,
-      p_name: name,
+    const { error } = await db.rpc('silo_routine_save_rule', {
+      p_finder_key: key,
+      p_param: param === undefined || param === '' ? null : Number(param),
       p_cadence: `${freq}_${time}`,
       p_timezone: null,
-      p_firing: 'clock',
+      p_name: null,
     });
     button.disabled = false;
     if (error) { setStatus(friendly(error.message), 'neg', 8000); return; }
     setStatus('Kept. Its first run is its next whole slot.', 'pos', 5000);
+    await loadData();
+  }
+
+  async function saveNumber(id, button) {
+    const value = document.querySelector(`[data-num="${CSS.escape(id)}"]`)?.value;
+    if (value === undefined || value === '') return;
+    button.disabled = true;
+    const { error } = await db.rpc('silo_routine_set_param', { p_id: id, p_param: Number(value) });
+    button.disabled = false;
+    if (error) { setStatus(friendly(error.message), 'neg', 8000); return; }
+    setStatus('Changed.', 'pos', 4000);
     await loadData();
   }
 
@@ -324,28 +374,42 @@
   // person can actually hit from this page.
   function friendly(message) {
     const m = String(message || '');
-    if (/already_a_routine/.test(m)) return 'You already keep that one.';
-    if (/batch_not_supported/.test(m)) return 'That card covers several records. Routines over several records come later.';
-    if (/action_not_done/.test(m)) return 'That card has not been carried out yet.';
-    if (/not_your_action/.test(m)) return 'A routine is kept from your own card.';
-    if (/actions_not_enabled/.test(m)) return 'This workspace is not acting outside SILO yet.';
-    if (/not_permitted/.test(m)) return 'You may not act on that in SILO.';
+    if (/already_a_routine/.test(m)) return 'You already keep that rule.';
+    if (/no_such_rule/.test(m)) return 'That rule is not available in this workspace.';
+    if (/value_not_offered/.test(m)) return 'This workspace no longer offers the step that rule sets.';
+    if (/not_a_record_rule/.test(m)) return 'That rule changes nothing in SILO.';
+    if (/pin_only/.test(m)) return 'A routine on a clock is one of SILO’s rules, not a single card.';
+    if (/actions_not_enabled|actions_disabled/.test(m)) return 'This workspace is not acting outside SILO yet.';
+    if (/not_permitted/.test(m)) return 'You may not make that change in SILO.';
     if (/not_yours/.test(m)) return 'That routine is somebody else’s.';
+    if (/pin_has_no_number|rule_has_no_number/.test(m)) return 'That routine has no number to change.';
     if (/bad_cadence/.test(m)) return 'Pick how often and what time.';
+    if (/capability_withdrawn/.test(m)) return 'SILO no longer carries out that action.';
     return m || 'Something went wrong.';
   }
 
   async function loadData() {
     const routines = await db.from('silo_routines')
-      .select('id,name,card_title,capability,connection_id,detail,target_id,firing,cadence_preset,timezone,is_paused,paused_reason,next_run_at,last_run_at,max_firings_per_day,created_by')
+      .select('id,name,card_title,capability,detail,finder_key,finder_param,firing,cadence_preset,timezone,is_paused,paused_reason,next_run_at,last_run_at,max_firings_per_day,created_by')
       .eq('company_entity_id', COMPANY)
+      .eq('firing', 'clock')
       .order('created_at', { ascending: false });
     if (routines.error) { setStatus(`Could not read your routines — ${routines.error.message}`, 'neg'); return; }
     ROUTINES = routines.data || [];
 
+    // The rules on offer, with the count each one matches now. One call, and
+    // it is the only place the page learns what a rule is.
+    const rules = await db.rpc('silo_routine_rules_available');
+    if (rules.error) {
+      setStatus(`Could not read the rules SILO offers — ${rules.error.message}`, 'neg');
+      RULES = [];
+    } else {
+      RULES = rules.data || [];
+    }
+
     const thirtyDays = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
     const runs = await db.from('silo_routine_runs')
-      .select('routine_id,outcome,reason,fired_at,cost_cents,action_id')
+      .select('routine_id,outcome,reason,fired_at,cost_cents,action_id,detail')
       .eq('company_entity_id', COMPANY)
       .gte('fired_at', thirtyDays)
       .order('fired_at', { ascending: false })
@@ -353,15 +417,16 @@
       .limit(500);
     RUNS = runs.data || [];
 
-    const cards = await db.from('silo_action_requests')
-      .select('id,title,capability,detail,target_id,status,settled_at')
+    // What a rule has raised and nobody has answered. The number a person
+    // actually wants from this page: a rule is working when cards appear, and
+    // a card is only worth anything once somebody presses it.
+    const waiting = await db.from('silo_action_requests')
+      .select('id')
       .eq('company_entity_id', COMPANY)
       .eq('requested_by', UID)
-      .in('status', ['done', 'partial'])
-      .order('settled_at', { ascending: false })
-      .order('id', { ascending: false })
-      .limit(40);
-    CARDS = (cards.data || []).filter((c) => c.settled_at);
+      .eq('status', 'proposed')
+      .limit(100);
+    WAITING = (waiting.data || []).length;
 
     renderKpis();
     renderList();

@@ -68,9 +68,22 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'targetsstuck', 'undorace', 'legacyundo', 'legacypropose', 'undoclaimsput',
   'keeptargetgrants',
   'expireanycompany', 'expirelive', 'expireinflight', 'expireanon',
-  'routineanycompany', 'routinenolease', 'routineopenignored', 'routinealreadyset',
-  'routineauthority', 'routineclientwrites', 'routineceiling', 'routineunsettled',
-  'routinecadencesql', 'routineraisegrant', 'routineauthoritygrant'];
+  'routineclientwrites', 'routinecadencesql',
+  'rulelockedtoitem', 'rulenodedupe', 'rulenolease', 'rulenocap', 'ruleauthorityperrecord',
+  'rulevaluenotoffered', 'ruleceiling', 'ruleownergone', 'ruleraisegrant', 'ruleauthoritygrant',
+  'rulefindergrant', 'rulefinderwrites', 'rulefinderunscoped', 'rulepinclock', 'ruledeclaration',
+  'ruleapprovecase', 'rulededupeafterlimit', 'rulependingafterlimit', 'ruledbday'];
+// RETIRED by 20261209190000, which rewrote what they mutated: `routineanycompany`,
+// `routineunsettled` (silo_routine_save_from_action), `routinenolease`,
+// `routineopenignored`, `routinealreadyset`, `routineauthority`, `routineceiling`,
+// `routineraisegrant` and `routineauthoritygrant` all changed text in
+// 20261208230000 that the newer migration replaces -- so the mutated text was
+// applied and then overwritten, and every one of them silently stopped proving
+// anything (all nine passed the suite). Their properties are now defended by
+// the `rule*` mutations below, against the file that actually defines the
+// behaviour. THE LESSON: a mutation names a line, so superseding that line
+// retires the mutation whether or not anybody notices -- which is why this run
+// checked all eleven rather than assuming.
 // RETIRED: `settlecallervalue` (review cycle 2 on #1570) mutated the line that
 // compared the record with the value its CALLER passed. 20261207180000 settles
 // per record from the card's own rows and the settle function takes no value at
@@ -402,15 +415,35 @@ insert into public.po_headers (id, company_entity_id, po_name, status)
 insert into public.launch_tasks (id, company_entity_id, task_title, created_by)
   values ('eeeeeeee-0000-4000-8000-000000000001', '${A}', 'A task to move', '${UA}');
 
+-- As PRODUCTION has it: the workflow lives in workflow_status, and there is no
+-- column called status at all. This fixture used to have status, mirroring the
+-- capability declaration rather than the database -- which is exactly why
+-- nothing caught set_payment_request_state writing a column that does not
+-- exist (20261209190000 corrects the declaration; test AO keeps every
+-- declaration honest from now on).
 create table public.payment_requests (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
-  status text, created_by uuid, updated_at timestamptz default now());
-insert into public.payment_requests (id, company_entity_id, status, created_by)
-  values ('dddddddd-0000-4000-8000-000000000001', '${A}', 'draft', '${UA}');
+  workflow_status text, invoice_number text, vendor_name text,
+  created_by uuid, created_at timestamptz default now(), updated_at timestamptz default now());
+insert into public.payment_requests (id, company_entity_id, workflow_status, invoice_number, created_by)
+  values ('dddddddd-0000-4000-8000-000000000001', '${A}', 'new', 'INV-1', '${UA}');
 alter table public.payment_requests enable row level security;
 grant select, update on public.payment_requests to authenticated;
 drop policy if exists payment_requests_rw on public.payment_requests;
 create policy payment_requests_rw on public.payment_requests for all to authenticated
+  using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
+
+-- A date-keyed table, so the shipped rule "every marketing test still running
+-- N days after the date it was due to end" can be RUN here: a date rule is the
+-- one kind whose answer depends on which day the reader thinks it is.
+create table public.marketing_tests (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  title text, status text, ends_on date,
+  created_at timestamptz default now(), updated_at timestamptz default now());
+alter table public.marketing_tests enable row level security;
+grant select, update on public.marketing_tests to authenticated;
+drop policy if exists marketing_tests_rw on public.marketing_tests;
+create policy marketing_tests_rw on public.marketing_tests for all to authenticated
   using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
 
 create table public.entity_memberships (user_id uuid, entity_id uuid, role text);
@@ -624,6 +657,11 @@ grant execute on function public.silo_action_settle_record_write(uuid, text) to 
 if (MUT === 'batchhalfapproved') {
   // The per-record authority loop stops refusing, so a card holding one record
   // this person may not move is approved whole -- half an approval nobody gave.
+  // Applied to the rules migration TOO, which recreates silo_action_approve
+  // whole: mutating the older files alone is silently put back, which CI is
+  // what catches.
+  // (The same patch is applied to the rules migration in its own switch
+  // below; rulesMutate does not exist yet at this point in the file.)
   mutateLate(`      if v_ok is not true then
         raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`,
     `      if false then
@@ -784,6 +822,227 @@ const saved = await one(`select public.silo_mcp_connection_save(null, 'Mailbox',
 await as(UB, B);
 const theirs = await one(`select public.silo_mcp_connection_save(null, 'Theirs', 'https://mcp.example.com/other',
   array['x'], array[]::text[], 'other-token', true) as id`);
+
+// Stubs for what the routines migration leans on and this fixture does not
+// have: the workspace-admin test, the company's zone, and the cron manifest.
+await asSuper();
+await db.exec(`
+create or replace function public.is_entity_admin(p_entity_id uuid) returns boolean
+  language sql stable as $$ select auth.uid() = '${UC}'::uuid and p_entity_id = '${A}'::uuid $$;
+create or replace function public.silo_company_timezone(p_company_entity_id uuid) returns text
+  language sql stable as $$ select 'America/Los_Angeles'::text $$;
+create table if not exists public.test_cron_calls (
+  id serial primary key, job_key text, outcome text, steps integer, detail jsonb);
+create or replace function public.silo_cron_define(p_job_key text, p_purpose text, p_schedule text,
+    p_command text, p_overdue_minutes integer) returns void language plpgsql as $$
+  begin insert into public.test_cron_calls (job_key, outcome, detail)
+    values (p_job_key, 'defined', jsonb_build_object('schedule', p_schedule, 'command', p_command)); end $$;
+create or replace function public.silo_cron_run_start(p_job_key text) returns uuid
+  language sql as $$ select '99999999-0000-4000-8000-000000000001'::uuid $$;
+create or replace function public.silo_cron_run_finish(p_run uuid, p_outcome text,
+    p_steps integer default 0, p_detail jsonb default '{}'::jsonb) returns void language plpgsql as $$
+  begin insert into public.test_cron_calls (job_key, outcome, steps, detail)
+    values ('silo_routines_due', p_outcome, p_steps, p_detail); end $$;
+`);
+
+let routineSql = await readFile(new URL('../../supabase/migrations/20261208230000_silo_routines.sql', import.meta.url), 'utf8');
+const routineMutate = (from, to) => {
+  assert.ok(routineSql.includes(from), `mutation ${MUT}: pattern not found in 20261208230000`);
+  routineSql = routineSql.split(from).join(to);
+};
+switch (MUT) {
+  // ALSO the four `expire*` mutations, whose patterns are in the switch over
+  // 20261208020000 above. THE SWEEP'S BODY MOVED into
+  // silo_action_expire_overdue_for here (20261208230000), and this suite now
+  // loads this migration before the first test rather than halfway down, so
+  // mutating the older file alone is overwritten and proves nothing -- exactly
+  // what CI caught. This is also what production runs, so this is the copy
+  // that has to be defended.
+  case 'expireanycompany': routineMutate('     where company_entity_id = p_company', '     where true'); break;
+  case 'expirelive': routineMutate('       and expires_at < now()', '       and true'); break;
+  case 'expireinflight': routineMutate("       and status = 'proposed'", "       and status <> 'expired'"); break;
+  case 'expireanon': routineMutate('revoke all on function public.silo_action_expire_overdue() from anon;',
+    'grant execute on function public.silo_action_expire_overdue() to anon;'); break;
+  // The save path stops caring whose card it is.
+  case 'routineanycompany': routineMutate(`  if v_card.company_entity_id is distinct from public.active_company_id()
+     or v_card.requested_by is distinct from v_user then`, '  if false then'); break;
+  // The lease: the claim stops being a compare-and-swap, so two passes in one
+  // minute both raise.
+  case 'routinenolease': routineMutate(`       set next_run_at = public.silo_routine_next_run_at(s.cadence_preset, s.timezone, v_now),
+           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`,
+    `       set next_run_at = s.next_run_at,
+           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`); break;
+  // A card already waiting no longer stops a firing.
+  case 'routineopenignored': routineMutate("        if v_open then v_reason := 'card_waiting'; end if;", '        if false then null; end if;'); break;
+  // A record already holding the value gets a card anyway.
+  case 'routinealreadyset': routineMutate("        elsif v_holds is not distinct from (r.detail->>'becomes') then\n          v_reason := 'already_set';", '        elsif false then\n          null;'); break;
+  // The owner's authority stops being re-asked at firing time.
+  case 'routineauthority': routineMutate(`      if v_reason is null and public.silo_action_authority_ok(
+           r.created_by, r.company_entity_id, r.capability, r.target_id, r.connection_id) is not true then`,
+    '      if false then'); break;
+  // The browser may write the tables after all -- which means the slot.
+  case 'routineclientwrites': routineMutate('revoke insert, update, delete on table public.silo_routines from authenticated;',
+    'grant insert, update, delete on table public.silo_routines to authenticated;'); break;
+  // The ceiling stops counting.
+  case 'routineceiling': routineMutate('        if v_today >= r.max_firings_per_day then', '        if false then'); break;
+  // A card nobody ever pressed may be kept as a routine.
+  case 'routineunsettled': routineMutate("  if v_card.status not in ('done', 'partial') then", '  if false then'); break;
+  // The cadence math loses its day offset: every answer is today, not the
+  // next slot. Only the parity test sees this.
+  case 'routinecadencesql': routineMutate('      v_cand := ((v_day + n) + make_interval(hours => v_hour, mins => v_minute)) at time zone v_tz;',
+    '      v_cand := ((v_day + 0) + make_interval(hours => v_hour, mins => v_minute)) at time zone v_tz;'); break;
+  // The firing is callable by anybody signed in.
+  case 'routineraisegrant': routineMutate('revoke all on function public.silo_routines_raise_due(integer) from public, anon, authenticated;',
+    'grant execute on function public.silo_routines_raise_due(integer) to authenticated;'); break;
+  // The authority probe is handed to every signed-in person, which is a
+  // cross-workspace oracle (review cycle 1 of PR #1625).
+  case 'routineauthoritygrant': routineMutate(`revoke all on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)
+  from public, anon, authenticated;`,
+    'grant execute on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) to authenticated;'); break;
+}
+await db.exec(routineSql);
+await db.exec(routineSql);
+
+// ROUTINES BECOME RULES (20261209190000). A clock routine now carries a
+// FINDER and no record, which a CHECK enforces; keeping one card is a pin.
+let rulesSql = await readFile(new URL('../../supabase/migrations/20261209190000_silo_routine_rules.sql', import.meta.url), 'utf8');
+const rulesMutate = (from, to) => {
+  assert.ok(rulesSql.includes(from), `mutation ${MUT}: pattern not found in 20261209190000`);
+  rulesSql = rulesSql.split(from).join(to);
+};
+switch (MUT) {
+  // ALSO `anyauthority`, whose pattern is in the contract switch above. THE
+  // ONE AUTHORITY CASE now lives in silo_action_authority_ok, which this
+  // migration recreates, so mutating the contract copy alone is silently put
+  // back -- the trap /mutation-harness-later-migration-restores.md records,
+  // and the reason CI caught this one rather than a person. An authority
+  // nobody has written a gate for must answer null (refuse), never true.
+  case 'anyauthority': rulesMutate(`           when 'local_only'           then true
+           else null`, `           when 'local_only'           then true
+           else true`); break;
+  // ALSO `unknownretry`: this migration recreates silo_action_approve whole,
+  // so the lost-reply state it leans on is in TWO files now and mutating the
+  // older one alone is put back. (Both of these were found by CI, which is the
+  // harness doing its job -- it is the only thing that checks every mutation
+  // still fails.)
+  case 'unknownretry': rulesMutate("  if v_row.status = 'unknown' then", '  if false then'); break;
+  // ALSO `batchhalfapproved`: the per-record refusal is inside the
+  // silo_action_approve this migration recreates.
+  case 'batchhalfapproved': rulesMutate(`      if v_ok is not true then
+        raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`,
+    `      if false then
+        raise exception 'not_permitted: you may not act on % in SILO, so this card cannot be approved. Take it off the card and press again.',`); break;
+  // A clock routine may be locked to one record again.
+  case 'rulelockedtoitem': rulesMutate(`  add constraint silo_routines_clock_is_a_rule check (
+    (firing = 'clock' and finder_key is not null and target_id is null and target_table is null)
+    or (firing = 'manual' and finder_key is null and finder_param is null)
+  );`, '  add constraint silo_routines_clock_is_a_rule check (true);'); break;
+  // The dedupe goes: a rule asks about the same records every morning.
+  case 'rulenodedupe': rulesMutate('  if p_exclude_routine is not null then', '  if false then'); break;
+  // THE ORDER of the dedupe (review cycle 1 of this PR): the records already
+  // asked about come off AFTER the bounded read instead of inside it, so once
+  // the oldest 500 matches have been dealt with the 501st is outside every
+  // scan and the rule says `already_raised` for ever while looking healthy.
+  case 'rulededupeafterlimit':
+    rulesMutate(`                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) x) f;`,
+      `                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500) x
+                 where not exists (select 1 from public.silo_routine_record_runs rr
+                                    where rr.routine_id = r.id and rr.target_id = x.id)
+                   and not exists (select 1 from public.silo_action_request_targets t
+                                    where t.company_entity_id = r.company_entity_id
+                                      and t.capability = r.capability
+                                      and t.target_table = v_cap.target_table
+                                      and t.target_id = x.id and t.status = 'pending')) f;`); break;
+  // THE SAME ORDER, one layer along (review cycle 2): the pending-card rule
+  // comes off after the bound, so 500 records on cards somebody else raised
+  // hide the record behind them.
+  case 'rulependingafterlimit':
+    rulesMutate(`                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) x) f;`,
+      `                  from public.silo_routine_find(
+                         r.finder_key, r.company_entity_id, r.finder_param, 500, r.id, false) x
+                 where not exists (select 1 from public.silo_action_request_targets t
+                                    where t.company_entity_id = r.company_entity_id
+                                      and t.capability = r.capability
+                                      and t.target_table = v_cap.target_table
+                                      and t.target_id = x.id and t.status = 'pending')) f;`); break;
+  // A date rule reads the DATABASE day again (review cycle 1 of this PR): the
+  // clock session is UTC, so a workspace behind UTC gets its card a local day
+  // early.
+  case 'ruledbday':
+    rulesMutate(`       and t.ends_on < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))`,
+      '       and t.ends_on < (current_date - make_interval(days => $2))');
+    rulesMutate(`       and b.eta < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))`,
+      '       and b.eta < (current_date - make_interval(days => $2))'); break;
+  // The lease: the claim stops advancing the slot, so two passes both raise.
+  case 'rulenolease': rulesMutate(`       set next_run_at = public.silo_routine_next_run_at(s.cadence_preset, s.timezone, v_now),
+           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`,
+    `       set next_run_at = s.next_run_at,
+           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`); break;
+  // The cap stops applying to the card, so one press could carry any number.
+  case 'rulenocap': rulesMutate(`         order by t.ord
+         limit v_cap_rows`, '         order by t.ord'); break;
+  // The owner's authority stops being asked per record, so a card can hold a
+  // record they may not move -- which refuses the whole card at the press.
+  case 'ruleauthorityperrecord': rulesMutate(`         where public.silo_action_authority_ok(
+                 r.created_by, r.company_entity_id, r.capability,
+                 (e->>'id')::uuid, null) is true;`, '         where true;'); break;
+  // A step the workspace has withdrawn is raised anyway.
+  case 'rulevaluenotoffered': rulesMutate(`      if v_reason is null and not public.silo_routine_value_offered(
+           r.company_entity_id, r.capability, r.detail->>'becomes') then`, '      if false then'); break;
+  // The ceiling stops counting.
+  case 'ruleceiling': rulesMutate('        if v_today >= r.max_firings_per_day then', '        if false then'); break;
+  // An owner who can no longer act here keeps the routine running.
+  case 'ruleownergone': rulesMutate(`      if v_reason is null and not public.silo_routine_owner_active(r.created_by, r.company_entity_id) then`,
+    '      if false then'); break;
+  // The firing is callable by anybody signed in.
+  case 'ruleraisegrant': rulesMutate('revoke all on function public.silo_routines_raise_due(integer) from public, anon, authenticated;',
+    'grant execute on function public.silo_routines_raise_due(integer) to authenticated;'); break;
+  // The authority probe is handed to every signed-in person: a cross-workspace
+  // oracle (review cycle 1 of PR #1625, and the reason it is server-only).
+  case 'ruleauthoritygrant': rulesMutate(`revoke all on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)
+  from public, anon, authenticated;`,
+    'grant execute on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) to authenticated;'); break;
+  // The finder runner is handed to clients: a person could run any stored
+  // rule's SQL against any company id they can name.
+  case 'rulefindergrant': rulesMutate('revoke all on function public.silo_routine_find(text, uuid, integer, integer, uuid, boolean) from public, anon, authenticated;',
+    'grant execute on function public.silo_routine_find(text, uuid, integer, integer, uuid, boolean) to authenticated;'); break;
+  // A person may write a finder -- which is writing SQL that runs inside a
+  // definer function with the clock's privileges.
+  case 'rulefinderwrites': rulesMutate('revoke insert, update, delete on table public.silo_routine_finders from authenticated;',
+    'grant insert, update, delete on table public.silo_routine_finders to authenticated;'); break;
+  // A finder no longer has to scope itself by company, which in a definer
+  // function is the tenant boundary itself.
+  case 'rulefinderunscoped': rulesMutate("    and position('company_entity_id = $1' in query) > 0\n", ''); break;
+  // Keeping one card on a clock is allowed again, so a routine replays one
+  // record for ever -- the thing Blake said must not be possible.
+  case 'rulepinclock': rulesMutate(`  if v_firing = 'clock' or coalesce(btrim(coalesce(p_cadence, '')), '') <> '' then`,
+    '  if false then'); break;
+  // The payment-request declaration goes back to the column that does not
+  // exist, which is the fault this migration corrects.
+  case 'ruledeclaration': rulesMutate(`         'column', 'workflow_status',
+         'find_by', 'invoice_number',`, `         'column', 'status',
+         'find_by', 'invoice_number',`); break;
+  // Approve goes back to holding its own authority CASE -- the duplication
+  // that made adding an authority a three-place edit. The copy it gets back is
+  // the OLD one, which does not know work_record_edit, so a card declared with
+  // it could be raised by the clock and never approved.
+  case 'ruleapprovecase': rulesMutate(`    v_ok := public.silo_action_authority_ok(
+              v_user, v_company, v_row.capability, v_row.target_id, v_row.connection_id);`,
+    `    v_ok := case v_cap.authority
+              when 'po_status'  then public.silo_api_may_set_po_status(v_user, v_company, v_row.target_id)
+              when 'task_edit'  then public.silo_action_may_create_tracker_issue(v_user, v_company, v_row.target_id)
+              when 'payment_request_edit' then public.silo_action_may_edit_payment_request(v_user, v_company, v_row.target_id)
+              when 'connection_write' then public.silo_action_may_call_connection_tool(v_user, v_company, v_row.connection_id)
+              when 'local_only' then true
+              else null
+            end;`); break;
+  default: break;
+}
+await db.exec(rulesSql);
+await db.exec(rulesSql);
 
 await test('A: a signed-in member reads the connections view', async () => {
   await as(UA, A);
@@ -1168,7 +1427,11 @@ await test('N: a capability is a row, and an action cannot name one that is not 
     ['create_tracker_issue', 'file_invoice_as_payment_request', 'send_po_email',
       // 20261207060000: a card for any switched-on tool, and the three SILO
       // records a chat card may move.
-      'call_connected_tool', 'set_payment_request_state', 'set_po_status', 'set_task_stage'].sort());
+      'call_connected_tool', 'set_payment_request_state', 'set_po_status', 'set_task_stage',
+      // 20261209190000: four more pages people work in, each one a row on the
+      // same machinery and nothing else.
+      'set_request_status', 'set_concept_status', 'set_marketing_test_status',
+      'set_booking_status'].sort());
   assert.equal(caps.find(r => r.capability === 'send_po_email').authority, 'po_status',
     'the capability that shipped keeps the authority it shipped with');
 
@@ -1219,7 +1482,7 @@ await test('N: a capability whose authority nobody checks is refused, not waved 
   await db.exec(`delete from public.silo_action_requests where capability = 'mystery_write';
     delete from public.silo_action_capabilities where capability = 'mystery_write';
     alter table public.silo_action_capabilities add constraint silo_action_capabilities_authority_check
-      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write'))`);
+      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write', 'work_record_edit'))`);
 });
 
 // The state the whole PR exists for: an attempt whose outcome nobody knows is
@@ -1486,7 +1749,10 @@ await test('N: the capability declares what may change, and only that changes', 
   const declared = await one(`select follow_up from public.silo_action_capabilities where capability = 'create_tracker_issue'`);
   assert.equal(declared.follow_up.column, 'status');
   assert.ok(declared.follow_up.ask.length > 0, 'there is a question to put to the person');
-  assert.deepEqual(declared.follow_up.options.map(o => o.value), ['in_progress', 'done']);
+  // in-progress with a HYPHEN, which is what v2/tasks.html writes. The
+  // declaration said in_progress until 20261209190000 -- a value launch_tasks
+  // has never held, so the follow-up could only ever have failed.
+  assert.deepEqual(declared.follow_up.options.map(o => o.value), ['in-progress', 'done']);
   // The email already moves the purchase order as part of the send.
   const po = await one(`select follow_up from public.silo_action_capabilities where capability = 'send_po_email'`);
   assert.equal(po.follow_up, null);
@@ -1615,14 +1881,14 @@ await test('N: a value nobody offered cannot be noted, and a note is never overw
   assert.equal(madeUp.ok, false, 'a value the capability never offered was noted');
 
   // The real path, then a second attempt at a different story about it.
-  const applied = await one('select public.silo_action_apply_follow_up($1, $2) as r', [action.id, 'in_progress']);
+  const applied = await one('select public.silo_action_apply_follow_up($1, $2) as r', [action.id, 'in-progress']);
   assert.equal(applied.r.changed, true);
   const second = await one('select public.silo_action_note_follow_up($1, $2) as ok', [action.id, 'done']);
   assert.equal(second.ok, false, 'an existing note was overwritten');
 
   await asSuper();
   const recorded = await one(`select detail->'follow_up_applied' as applied from public.silo_action_requests where id = $1`, [action.id]);
-  assert.equal(recorded.applied.value, 'in_progress', 'the note still says what actually happened');
+  assert.equal(recorded.applied.value, 'in-progress', 'the note still says what actually happened');
 });
 
 await test('N: a declaration cannot point at the tenant, the identity or the audit trail', async () => {
@@ -1660,7 +1926,7 @@ await test('N: a declaration cannot point at the tenant, the identity or the aud
        set follow_up = jsonb_build_object('ask', 'Anything to change on the task in SILO?',
              'column', 'status', 'done_value', 'done',
              'options', jsonb_build_array(
-               jsonb_build_object('value', 'in_progress', 'label', 'Mark it in progress'),
+               jsonb_build_object('value', 'in-progress', 'label', 'Mark it in progress'),
                jsonb_build_object('value', 'done', 'label', 'Mark it done')))
      where capability = 'create_tracker_issue'`);
 });
@@ -1721,8 +1987,11 @@ await test('O: a workspace is offered its OWN purchase-order steps, and only the
 await test('O: a static list is the declaration itself', async () => {
   await as(UA, A);
   const stages = (await rows('select value, label from public.silo_action_record_write_options($1)', ['set_task_stage']));
-  assert.deepEqual(stages.map(r => r.value), ['not_started', 'in_progress', 'blocked', 'complete']);
-  assert.equal(stages.find(r => r.value === 'in_progress').label, 'In progress');
+  // The three the Tasks page writes, and nothing else. This asserted
+  // not_started / in_progress / blocked / complete until 20261209190000, which
+  // is four words the table has never held.
+  assert.deepEqual(stages.map(r => r.value), ['open', 'in-progress', 'done']);
+  assert.equal(stages.find(r => r.value === 'in-progress').label, 'In progress');
 });
 
 await test('O: approving the card is what moves the purchase order, and nothing earlier', async () => {
@@ -1768,18 +2037,18 @@ await test('O: a write RLS refuses settles as failed, never as done', async () =
   // gate is an admin/finance one and UC is a plain member: the approval is
   // refused before any write happens.
   await as(UA, A);
-  const id = await proposeRecord('set_payment_request_state', 'payment_requests', PR, 'submitted');
+  const id = await proposeRecord('set_payment_request_state', 'payment_requests', PR, 'in_review');
   await as(UC, A);
   const denied = await fails('select public.silo_action_approve($1)', [id]);
   assert.ok(denied && /not_permitted/.test(denied), denied);
-  assert.equal((await one('select status from public.payment_requests where id = $1', [PR])).status, 'draft');
+  assert.equal((await one('select workflow_status from public.payment_requests where id = $1', [PR])).workflow_status, 'new');
 
   // The admin may, and the row moves.
   await as(UA, A);
   await db.query('select public.silo_action_approve($1)', [id]);
-  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'submitted']);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'in_review']);
   assert.equal(out.r.changed, true);
-  assert.equal((await one('select status from public.payment_requests where id = $1', [PR])).status, 'submitted');
+  assert.equal((await one('select workflow_status from public.payment_requests where id = $1', [PR])).workflow_status, 'in_review');
 });
 
 await test('O: a write that changes no row settles as FAILED, never as done', async () => {
@@ -1788,13 +2057,13 @@ await test('O: a write that changes no row settles as FAILED, never as done', as
   // away between the card being approved and it being pressed, which is the
   // case staged here because it needs no second identity.
   await as(UA, A);
-  const id = await proposeRecord('set_task_stage', 'launch_tasks', TASK_FOR_STAGE, 'complete');
+  const id = await proposeRecord('set_task_stage', 'launch_tasks', TASK_FOR_STAGE, 'done');
   await db.query('select public.silo_action_approve($1)', [id]);
   await asSuper();
   await db.exec(`delete from public.launch_tasks where id = '${TASK_FOR_STAGE}'`);
 
   await as(UA, A);
-  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'complete']);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, 'done']);
   assert.equal(out.r.changed, false, 'nothing was changed, and the answer says so');
 
   const settled = await one('select status, error, result from public.silo_action_requests where id = $1', [id]);
@@ -1869,8 +2138,11 @@ await test('O: approving money is not one of the values a card may set', async (
   const offered = (await rows('select value from public.silo_action_record_write_options($1)', ['set_payment_request_state']))
     .map(r => r.value);
   // Blake, 2026-12-07: approving money stays on the page that owns it.
-  assert.deepEqual(offered, ['draft', 'submitted', 'on_hold']);
-  assert.ok(!offered.some(v => /approv|paid/i.test(v)));
+  assert.deepEqual(offered, ['in_review', 'needs_info']);
+  // Which is also the line the corrected declaration draws: workflow_status
+  // holds approved, processing, paid, rejected and cancelled too, and every
+  // one of those is a decision about money that stays a person's.
+  assert.ok(!offered.some(v => /approv|paid|reject|cancel|process/i.test(v)));
 });
 
 await test('O: a tool card is judged on its CONNECTION, not on a SILO record', async () => {
@@ -2436,7 +2708,7 @@ await test('P: a batch whose authority nobody checks is refused, not waved throu
     delete from public.silo_action_requests where capability = 'mystery_batch';
     delete from public.silo_action_capabilities where capability = 'mystery_batch';
     alter table public.silo_action_capabilities add constraint silo_action_capabilities_authority_check
-      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write'))`);
+      check (authority in ('po_status', 'task_edit', 'local_only', 'payment_request_edit', 'connection_write', 'work_record_edit'))`);
 });
 
 await test('P: the verify_v2_schema check for the history and batches answers ok, and skips where absent', async () => {
@@ -2659,75 +2931,25 @@ await test('V: a workspace with no active company sweeps nothing', async () => {
 //  AD  the slot is a lease: a second pass in the same minute raises nothing
 //  AE  the firing and the tick are the clock's alone
 //  AF  the authority CASE here lists exactly what silo_action_approve's does
+//
+// And since 20261209190000, a routine is a RULE:
+//  AI  a clock routine cannot name a record AT ALL -- the constraint refuses
+//      it, and keeping a card is a pin with no cadence
+//  AJ  a firing asks the rule, raises ONE card of every new match, and records
+//      what it matched
+//  AK  once per record, for good: a second firing raises nothing about a
+//      record it already asked about, even after the person refused it
+//  AL  the cap is 25 on the CARD and not on the read, and what is left over is
+//      said rather than dropped
+//  AM  a rule's two silences are different reasons: nothing matched, and
+//      everything had been asked already
+//  AN  the finders are ours: no client may write one, and every row is one
+//      self-scoping SELECT
+//  AO  every record_write declaration names a column that EXISTS -- the test
+//      that would have caught set_payment_request_state writing `status` to a
+//      table whose column is `workflow_status`
 // ──────────────────────────────────────────────────────────────────────────
 
-// Stubs for what the routines migration leans on and this fixture does not
-// have: the workspace-admin test, the company's zone, and the cron manifest.
-await asSuper();
-await db.exec(`
-create or replace function public.is_entity_admin(p_entity_id uuid) returns boolean
-  language sql stable as $$ select auth.uid() = '${UC}'::uuid and p_entity_id = '${A}'::uuid $$;
-create or replace function public.silo_company_timezone(p_company_entity_id uuid) returns text
-  language sql stable as $$ select 'America/Los_Angeles'::text $$;
-create table if not exists public.test_cron_calls (
-  id serial primary key, job_key text, outcome text, steps integer, detail jsonb);
-create or replace function public.silo_cron_define(p_job_key text, p_purpose text, p_schedule text,
-    p_command text, p_overdue_minutes integer) returns void language plpgsql as $$
-  begin insert into public.test_cron_calls (job_key, outcome, detail)
-    values (p_job_key, 'defined', jsonb_build_object('schedule', p_schedule, 'command', p_command)); end $$;
-create or replace function public.silo_cron_run_start(p_job_key text) returns uuid
-  language sql as $$ select '99999999-0000-4000-8000-000000000001'::uuid $$;
-create or replace function public.silo_cron_run_finish(p_run uuid, p_outcome text,
-    p_steps integer default 0, p_detail jsonb default '{}'::jsonb) returns void language plpgsql as $$
-  begin insert into public.test_cron_calls (job_key, outcome, steps, detail)
-    values ('silo_routines_due', p_outcome, p_steps, p_detail); end $$;
-`);
-
-let routineSql = await readFile(new URL('../../supabase/migrations/20261208230000_silo_routines.sql', import.meta.url), 'utf8');
-const routineMutate = (from, to) => {
-  assert.ok(routineSql.includes(from), `mutation ${MUT}: pattern not found in 20261208230000`);
-  routineSql = routineSql.split(from).join(to);
-};
-switch (MUT) {
-  // The save path stops caring whose card it is.
-  case 'routineanycompany': routineMutate(`  if v_card.company_entity_id is distinct from public.active_company_id()
-     or v_card.requested_by is distinct from v_user then`, '  if false then'); break;
-  // The lease: the claim stops being a compare-and-swap, so two passes in one
-  // minute both raise.
-  case 'routinenolease': routineMutate(`       set next_run_at = public.silo_routine_next_run_at(s.cadence_preset, s.timezone, v_now),
-           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`,
-    `       set next_run_at = s.next_run_at,
-           last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`); break;
-  // A card already waiting no longer stops a firing.
-  case 'routineopenignored': routineMutate("        if v_open then v_reason := 'card_waiting'; end if;", '        if false then null; end if;'); break;
-  // A record already holding the value gets a card anyway.
-  case 'routinealreadyset': routineMutate("        elsif v_holds is not distinct from (r.detail->>'becomes') then\n          v_reason := 'already_set';", '        elsif false then\n          null;'); break;
-  // The owner's authority stops being re-asked at firing time.
-  case 'routineauthority': routineMutate(`      if v_reason is null and public.silo_action_authority_ok(
-           r.created_by, r.company_entity_id, r.capability, r.target_id, r.connection_id) is not true then`,
-    '      if false then'); break;
-  // The browser may write the tables after all -- which means the slot.
-  case 'routineclientwrites': routineMutate('revoke insert, update, delete on table public.silo_routines from authenticated;',
-    'grant insert, update, delete on table public.silo_routines to authenticated;'); break;
-  // The ceiling stops counting.
-  case 'routineceiling': routineMutate('        if v_today >= r.max_firings_per_day then', '        if false then'); break;
-  // A card nobody ever pressed may be kept as a routine.
-  case 'routineunsettled': routineMutate("  if v_card.status not in ('done', 'partial') then", '  if false then'); break;
-  // The cadence math loses its day offset: every answer is today, not the
-  // next slot. Only the parity test sees this.
-  case 'routinecadencesql': routineMutate('      v_cand := ((v_day + n) + make_interval(hours => v_hour, mins => v_minute)) at time zone v_tz;',
-    '      v_cand := ((v_day + 0) + make_interval(hours => v_hour, mins => v_minute)) at time zone v_tz;'); break;
-  // The firing is callable by anybody signed in.
-  case 'routineraisegrant': routineMutate('revoke all on function public.silo_routines_raise_due(integer) from public, anon, authenticated;',
-    'grant execute on function public.silo_routines_raise_due(integer) to authenticated;'); break;
-  // The authority probe is handed to every signed-in person, which is a
-  // cross-workspace oracle (review cycle 1 of PR #1625).
-  case 'routineauthoritygrant': routineMutate(`revoke all on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid)
-  from public, anon, authenticated;`,
-    'grant execute on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) to authenticated;'); break;
-}
-await db.exec(routineSql);
-await db.exec(routineSql);
 
 const CARD_DONE = 'eeeeeeee-0000-4000-8000-00000000f001';   // UA's own, carried out
 const CARD_OPEN = 'eeeeeeee-0000-4000-8000-00000000f002';   // never answered
@@ -2807,97 +3029,308 @@ await test('W: the SQL cadence agrees with the JavaScript one, zone for zone', a
   assert.equal(none.at, null, 'no cadence means no slot');
 });
 
-await test('X: a routine is kept from your own card, and one that actually ran', async () => {
+// A finder for THIS fixture. The five SILO ships read tables this fixture does
+// not have (requests, concepts, tests, bookings, payment requests with dates),
+// so the rules exercised here are COMPANY rows over po_headers -- which also
+// proves the other half of the design: a company's own sentence, with no
+// company name anywhere in shared code.
+await asSuper();
+await db.query(`insert into public.silo_routine_finders
+    (finder_key, company_entity_id, capability, sentence, becomes, query)
+  values ('test_drafts', $1, 'set_po_status',
+    'every purchase order still a draft', 'Sent to Factory',
+    $q$select h.id, h.po_name as label from public.po_headers h
+        where h.company_entity_id = $1 and h.status = 'Draft' order by h.po_name$q$)`, [A]);
+await db.query(`insert into public.silo_routine_finders
+    (finder_key, company_entity_id, capability, sentence, becomes,
+     param_label, param_default, param_min, param_max, query)
+  values ('test_drafts_named', $1, 'set_po_status',
+    'every purchase order still a draft whose name is longer than N characters', 'Sent to Factory',
+    'characters in the name', 4, 0, 50,
+    $q$select h.id, h.po_name as label from public.po_headers h
+        where h.company_entity_id = $1 and h.status = 'Draft'
+          and length(coalesce(h.po_name, '')) > $2 order by h.po_name$q$)`, [A]);
+// A rule whose value this workspace does not offer: 'Approved' is in
+// po_status_options with ai_settable false.
+await db.query(`insert into public.silo_routine_finders
+    (finder_key, company_entity_id, capability, sentence, becomes, query)
+  values ('test_approve_everything', $1, 'set_po_status',
+    'every purchase order still a draft, approved', 'Approved',
+    $q$select h.id, h.po_name as label from public.po_headers h
+        where h.company_entity_id = $1 and h.status = 'Draft'$q$)`, [A]);
+
+const saveRule = async (key, param, cadence) => (await one(
+  `select public.silo_routine_save_rule($1, $2, $3, null, null) as id`,
+  [key, param ?? null, cadence || 'weekdays_0700'])).id;
+
+await test('X: keeping a card is a PIN, and a clock over one record is refused', async () => {
   await as(UA, A);
-  const made = await one(
-    `select public.silo_routine_save_from_action($1, 'Move 480 every weekday', 'weekdays_0700', null, 'clock') as id`,
+  // THE THING BLAKE ASKED FOR, 2026-12-09: "definitely don't want to lock to
+  // single items." A cadence over one card's own record is refused by name.
+  const clocked = await fails(
+    `select public.silo_routine_save_from_action($1, 'Move 480 every weekday', 'weekdays_0700', null, 'clock')`,
     [CARD_DONE]);
-  assert.ok(made.id, 'the card the caller approved and SILO carried out may be kept');
+  assert.ok(clocked && /pin_only/.test(clocked),
+    'a clock routine is one of SILO’s rules, never a replay of one record');
+  const alsoClocked = await fails(
+    `select public.silo_routine_save_from_action($1, 'Clock, no cadence', null, null, 'clock')`, [CARD_DONE]);
+  assert.ok(alsoClocked && /pin_only/.test(alsoClocked), 'and asking for the clock by name is the same refusal');
+
+  // Kept as a pin: something you press.
+  const made = await one(
+    `select public.silo_routine_save_from_action($1, 'Move 480', null, null, 'manual') as id`, [CARD_DONE]);
   const row = await one('select * from public.silo_routines where id = $1', [made.id]);
-  assert.equal(row.capability, 'set_po_status');
+  assert.equal(row.firing, 'manual', 'a kept card is a pin');
+  assert.equal(row.cadence_preset, null, 'with no cadence');
+  assert.equal(row.finder_key, null, 'and no rule behind it');
   assert.equal(row.target_id, PO, 'the record is copied from the card');
   assert.equal(row.card_title, 'Move Incotexco-480 to Sent to Factory', 'the card keeps its own words');
   assert.equal(row.detail.becomes, 'Sent to Factory', 'the arguments are the approved ones, copied');
-  assert.equal(row.target_label, 'Incotexco-480', 'the record row’s label comes with it');
-  assert.equal(row.next_run_at, null, 'the clock arms it, not the caller');
   assert.equal(row.level, 'raise', 'a routine raises a card and nothing else');
 
   const again = await fails(
-    `select public.silo_routine_save_from_action($1, 'Twice', 'daily_0600', null, 'clock')`, [CARD_DONE]);
-  assert.ok(again && /already_a_routine/.test(again), 'one routine per thing, per person');
-
+    `select public.silo_routine_save_from_action($1, 'Twice', null, null, 'manual')`, [CARD_DONE]);
+  assert.ok(again && /already_a_routine/.test(again), 'one pin per thing, per person');
   const theirs = await fails(
-    `select public.silo_routine_save_from_action($1, 'Not mine', 'daily_0600', null, 'clock')`, [CARD_THEIRS]);
+    `select public.silo_routine_save_from_action($1, 'Not mine', null, null, 'manual')`, [CARD_THEIRS]);
   assert.ok(theirs && /not_your_action/.test(theirs), 'a routine runs as its owner, so it is saved from their own card');
-
   const unpressed = await fails(
-    `select public.silo_routine_save_from_action($1, 'Never ran', 'daily_0600', null, 'clock')`, [CARD_OPEN]);
+    `select public.silo_routine_save_from_action($1, 'Never ran', null, null, 'manual')`, [CARD_OPEN]);
   assert.ok(unpressed && /action_not_done/.test(unpressed), 'a card nobody pressed proves nothing');
-
   const batch = await fails(
-    `select public.silo_routine_save_from_action($1, 'Several', 'daily_0600', null, 'clock')`, [CARD_BATCH]);
-  assert.ok(batch && /batch_not_supported/.test(batch), 'several records is a query at firing time, not stored arguments');
+    `select public.silo_routine_save_from_action($1, 'Several', null, null, 'manual')`, [CARD_BATCH]);
+  assert.ok(batch && /batch_not_a_pin/.test(batch), 'a card of several records is a rule, not a pin');
 
-  const badCadence = await fails(
-    `select public.silo_routine_save_from_action($1, 'Odd', 'hourly_0600', null, 'clock')`, [CARD_DONE]);
-  assert.ok(badCadence && /bad_cadence/.test(badCadence), 'an unknown cadence is refused where it can still be said');
-
-  // Another workspace's member cannot reach the card at all.
   await as(UB, B);
   const outside = await fails(
-    `select public.silo_routine_save_from_action($1, 'Theirs', 'daily_0600', null, 'clock')`, [CARD_DONE]);
+    `select public.silo_routine_save_from_action($1, 'Theirs', null, null, 'manual')`, [CARD_DONE]);
   assert.ok(outside && /not_your_action/.test(outside), 'another workspace sees no card to keep');
 
   await as(UA, A);
   await db.query('select public.silo_routine_delete($1)', [made.id]);
 });
 
+await test('AI: a clock routine cannot name a record, by constraint', async () => {
+  // Not "the save path refuses it" -- the TABLE refuses it. A later caller,
+  // a later migration or a hand-written insert cannot put one back.
+  await asSuper();
+  const forced = await fails(`insert into public.silo_routines
+      (company_entity_id, name, card_title, capability, detail, target_table, target_id,
+       firing, cadence_preset, timezone, created_by)
+    values ($1, 'Locked to one', 'Locked to one', 'set_po_status', '{}'::jsonb, 'po_headers', $2,
+            'clock', 'daily_0600', 'UTC', $3)`, [A, PO, UA]);
+  assert.ok(forced && /silo_routines_clock_is_a_rule|violates check/i.test(forced),
+    'a clock routine with a record is not a storable row');
+  // And a clock routine with no rule at all is just as impossible.
+  const ruleless = await fails(`insert into public.silo_routines
+      (company_entity_id, name, card_title, capability, detail, firing, cadence_preset, timezone, created_by)
+    values ($1, 'No rule', 'No rule', 'set_po_status', '{}'::jsonb, 'clock', 'daily_0600', 'UTC', $2)`, [A, UA]);
+  assert.ok(ruleless && /silo_routines_clock_is_a_rule|violates check/i.test(ruleless),
+    'a clock routine without a finder is not a storable row either');
+  // A pin may not carry a rule's number.
+  const mixed = await fails(`insert into public.silo_routines
+      (company_entity_id, name, card_title, capability, detail, firing, timezone, finder_key, created_by)
+    values ($1, 'Pin with a rule', 'Pin with a rule', 'set_po_status', '{}'::jsonb, 'manual', 'UTC', 'test_drafts', $2)`,
+  [A, UA]);
+  assert.ok(mixed && /silo_routines_clock_is_a_rule|violates check/i.test(mixed), 'a pin is not a rule');
+});
+
+await test('AI: a rule is saved from the list, with its number held inside its own bounds', async () => {
+  await as(UA, A);
+  const id = await saveRule('test_drafts_named', 999);
+  const row = await one('select * from public.silo_routines where id = $1', [id]);
+  assert.equal(row.finder_key, 'test_drafts_named');
+  assert.equal(row.finder_param, 50, 'a number past the rule’s own maximum is held at it, never stored');
+  assert.equal(row.target_id, null, 'a rule names no record');
+  assert.equal(row.card_title,
+    'Every purchase order still a draft whose name is longer than 50 characters',
+    'the card says the rule, with the number in it');
+  assert.equal(row.detail.becomes, 'Sent to Factory', 'and what it would set');
+  assert.equal(row.next_run_at, null, 'the clock arms it, not the caller');
+
+  await db.query('select public.silo_routine_set_param($1, 4)', [id]);
+  const tuned = await one('select finder_param, card_title from public.silo_routines where id = $1', [id]);
+  assert.equal(tuned.finder_param, 4, 'the number can be changed without rebuilding the rule');
+  assert.equal(tuned.card_title,
+    'Every purchase order still a draft whose name is longer than 4 characters',
+    'and the title is rewritten with it, so the row and the card cannot drift');
+
+  const twice = await fails(`select public.silo_routine_save_rule('test_drafts_named', 4, 'daily_0600', null, null)`);
+  assert.ok(twice && /already_a_routine/.test(twice), 'one rule per sentence, per person');
+
+  const unknown = await fails(`select public.silo_routine_save_rule('no_such_rule', 1, 'daily_0600', null, null)`);
+  assert.ok(unknown && /no_such_rule/.test(unknown), 'a rule this workspace does not have is not a rule');
+
+  // A value the workspace does not offer: 'Approved' is in po_status_options
+  // with ai_settable false, which is how approving stays a person's.
+  const notOffered = await fails(`select public.silo_routine_save_rule('test_approve_everything', null, 'daily_0600', null, null)`);
+  assert.ok(notOffered && /value_not_offered/.test(notOffered),
+    'a rule cannot be kept to write a step the workspace does not offer');
+
+  const badCadence = await fails(`select public.silo_routine_save_rule('test_drafts', null, 'hourly_0600', null, null)`);
+  assert.ok(badCadence && /bad_cadence/.test(badCadence), 'an unknown cadence is refused where it can still be said');
+
+  // Another workspace is offered neither this company's rules nor its records.
+  await as(UB, B);
+  const theirs = await fails(`select public.silo_routine_save_rule('test_drafts', null, 'daily_0600', null, null)`);
+  assert.ok(theirs && /no_such_rule/.test(theirs), 'a company’s own sentence belongs to that company');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [id]);
+});
+
+await test('AI: the page is offered sentences, with what each one matches now', async () => {
+  await as(UA, A);
+  const offered = await rows('select * from public.silo_routine_rules_available()');
+  const keys = offered.map(r => r.finder_key);
+  assert.ok(keys.includes('test_drafts'), 'this workspace’s own rules are offered');
+  assert.ok(!keys.includes('test_approve_everything'),
+    'a rule whose value the workspace does not offer is not on the list at all');
+  const draft = offered.find(r => r.finder_key === 'test_drafts');
+  assert.ok(draft.matches_now >= 2, `a rule says how many records it would act on now (${draft.matches_now})`);
+  assert.equal(draft.kept, false, 'and whether this person already keeps it');
+  assert.equal(draft.noun, 'purchase-order step', 'in the words the capability uses');
+  assert.equal(draft.becomes_label, 'Sent to Factory');
+  assert.equal(draft.title, 'Every purchase order still a draft', 'a sentence, capitalised');
+  // NOT A CAPABILITY ID ANYWHERE. Blake's screenshot of the live page had
+  // call_connected_tool and send_po_email on it.
+  const text = JSON.stringify(offered);
+  for (const id of ['set_po_status', 'call_connected_tool', 'send_po_email', 'po_headers', 'select ']) {
+    assert.ok(!text.includes(id), `the page is never handed ${id}`);
+  }
+
+  const id = await saveRule('test_drafts');
+  const after = await rows('select * from public.silo_routine_rules_available()');
+  assert.equal(after.find(r => r.finder_key === 'test_drafts').kept, true, 'a kept rule says so');
+  await db.query('select public.silo_routine_delete($1)', [id]);
+
+  // Another workspace is offered the rules SILO SHIPS -- which is the point of
+  // shipping them -- and none of this company's own.
+  await as(UB, B);
+  const theirs = (await rows('select * from public.silo_routine_rules_available()')).map(r => r.finder_key);
+  assert.ok(!theirs.some(k => k.startsWith('test_')), 'none of this company’s own sentences');
+});
+
 await test('Y: nobody but the clock writes a routine, and nobody writes the slot', async () => {
   await as(UA, A);
   const forged = await fails(`insert into public.silo_routines
-      (company_entity_id, name, card_title, capability, detail, firing, cadence_preset, created_by)
-    values ($1, 'Forged', 'Forged', 'set_po_status', '{}'::jsonb, 'clock', 'daily_0600', $2)`, [A, UA]);
+      (company_entity_id, name, card_title, capability, detail, firing, cadence_preset, timezone, finder_key, created_by)
+    values ($1, 'Forged', 'Forged', 'set_po_status', '{}'::jsonb, 'clock', 'daily_0600', 'UTC', 'test_drafts', $2)`, [A, UA]);
   assert.ok(forged && /permission denied|policy/i.test(forged), 'there is no insert route for a client');
 
-  const made = await one(
-    `select public.silo_routine_save_from_action($1, 'For the slot test', 'weekdays_0700', null, 'clock') as id`,
-    [CARD_DONE]);
-  const moved = await fails('update public.silo_routines set next_run_at = now() where id = $1', [made.id]);
+  const id = await saveRule('test_drafts');
+  const moved = await fails('update public.silo_routines set next_run_at = now() where id = $1', [id]);
   assert.ok(moved && /permission denied|policy/i.test(moved), 'a client must not bring a slot forward');
-  const removed = await fails('delete from public.silo_routines where id = $1', [made.id]);
+  const removed = await fails('delete from public.silo_routines where id = $1', [id]);
   assert.ok(removed && /permission denied|policy/i.test(removed), 'removal goes through the function too');
   const run = await fails(`insert into public.silo_routine_runs (company_entity_id, routine_id, outcome)
-    values ($1, $2, 'raised')`, [A, made.id]);
+    values ($1, $2, 'raised')`, [A, id]);
   assert.ok(run && /permission denied|policy/i.test(run), 'the run log is the clock’s');
+  const seen = await fails(`insert into public.silo_routine_record_runs (company_entity_id, routine_id, target_id)
+    values ($1, $2, $3)`, [A, id, PO]);
+  assert.ok(seen && /permission denied|policy/i.test(seen),
+    'and so is the once-per-record log -- a client writing it could silence a rule, or make it ask again');
 
-  // The function route works for the same person.
-  await db.query('select public.silo_routine_set_paused($1, true, $2)', [made.id, 'Not now']);
-  const paused = await one('select is_paused, paused_reason from public.silo_routines where id = $1', [made.id]);
+  await db.query('select public.silo_routine_set_paused($1, true, $2)', [id, 'Not now']);
+  const paused = await one('select is_paused, paused_reason from public.silo_routines where id = $1', [id]);
   assert.equal(paused.is_paused, true);
   assert.equal(paused.paused_reason, 'Not now');
-  await db.query('select public.silo_routine_delete($1)', [made.id]);
+  await db.query('select public.silo_routine_delete($1)', [id]);
+});
+
+await test('AN: the finders are ours, and every one is a self-scoping SELECT', async () => {
+  await as(UA, A);
+  const denied = await fails(`insert into public.silo_routine_finders
+      (finder_key, company_entity_id, capability, sentence, becomes, query)
+    values ('mine', $1, 'set_po_status', 'every purchase order, mine now', 'Sent to Factory',
+            'select h.id, h.po_name as label from public.po_headers h where h.company_entity_id = $1')`, [A]);
+  assert.ok(denied && /permission denied|policy/i.test(denied),
+    'a person picks a sentence and never writes SQL: there is no write route at all');
+  const edited = await fails(`update public.silo_routine_finders set query = 'select 1' where finder_key = 'test_drafts'`);
+  assert.ok(edited && /permission denied|policy/i.test(edited), 'nor edits one');
+
+  // Another workspace's own sentence is not even readable; the shipped ones are.
+  await as(UB, B);
+  const visible = (await rows('select finder_key, company_entity_id from public.silo_routine_finders'))
+  assert.ok(!visible.some(f => f.finder_key.startsWith('test_')),
+    'a company sees the rules SILO ships plus its own, and nobody else’s');
+  assert.ok(visible.length >= 5 && visible.every(f => f.company_entity_id === null),
+    'and what it does see is what SILO ships');
+
+  // And the shape every row is held to.
+  await asSuper();
+  const all = await rows('select finder_key, query, becomes from public.silo_routine_finders');
+  assert.ok(all.length >= 6, 'the shipped rules and the fixture’s own');
+  for (const f of all) {
+    assert.match(f.query, /^\s*select\s/i, `${f.finder_key}: one SELECT`);
+    assert.ok(!f.query.includes(';'), `${f.finder_key}: one statement`);
+    assert.ok(f.query.includes('company_entity_id = $1'),
+      `${f.finder_key}: scopes itself to the company, which in a definer function IS the boundary`);
+    assert.ok(!/\y(insert|update|delete|drop|alter|grant|revoke|create|truncate)\y/i.test(f.query),
+      `${f.finder_key}: reads only`);
+  }
+  // The CHECK is what makes that true of a row nobody has written yet.
+  const bad = await fails(`insert into public.silo_routine_finders
+      (finder_key, capability, sentence, becomes, query)
+    values ('unscoped', 'set_po_status', 'every purchase order anywhere at all', 'Sent to Factory',
+            'select h.id, h.po_name as label from public.po_headers h')`);
+  assert.ok(bad && /query_shape|violates check/i.test(bad), 'a read that does not scope itself cannot be stored');
+  const writes = await fails(`insert into public.silo_routine_finders
+      (finder_key, capability, sentence, becomes, query)
+    values ('writer', 'set_po_status', 'every purchase order, and move it myself', 'Sent to Factory',
+            'select h.id from public.po_headers h where h.company_entity_id = $1; update public.po_headers set status = $$x$$')`);
+  assert.ok(writes && /query_shape|violates check/i.test(writes), 'nor can a second statement');
+});
+
+await test('AO: every record_write declaration names a column that exists', async () => {
+  // THE TEST THAT WAS MISSING. set_payment_request_state declared `status` on
+  // payment_requests, whose column is `workflow_status`, from 20261207060000
+  // until 20261209190000 -- and the old fixture happened to have a `status`
+  // column, so nothing here noticed. The catalog is the only honest judge.
+  await asSuper();
+  const caps = await rows(`select capability, target_table, record_write->>'column' as col,
+      record_write->>'find_by' as find_by
+    from public.silo_action_capabilities where active and record_write is not null`);
+  assert.ok(caps.length >= 3, 'there are declarations to check');
+  let checked = 0;
+  for (const c of caps) {
+    // This fixture holds some of production's tables and not others; a table
+    // that is not here is checked by the verify fragment instead, which runs
+    // against the real database.
+    const present = await one(`select count(*)::int as n from information_schema.tables
+       where table_schema = 'public' and table_name = $1`, [c.target_table]);
+    if (!present.n) continue;
+    const col = await one(`select count(*)::int as n from information_schema.columns
+       where table_schema = 'public' and table_name = $1 and column_name = $2`, [c.target_table, c.col]);
+    assert.equal(col.n, 1, `${c.capability} writes public.${c.target_table}.${c.col}, which does not exist`);
+    if (c.find_by) {
+      const fb = await one(`select count(*)::int as n from information_schema.columns
+         where table_schema = 'public' and table_name = $1 and column_name = $2`, [c.target_table, c.find_by]);
+      assert.equal(fb.n, 1, `${c.capability} finds records by ${c.find_by}, which does not exist`);
+    }
+    checked += 1;
+  }
+  assert.ok(checked >= 3, `the declarations this fixture can judge were judged (${checked})`);
 });
 
 await test('Z: a routine is its owner’s and the workspace admin’s', async () => {
   await as(UA, A);
-  const made = await one(
-    `select public.silo_routine_save_from_action($1, 'Visible to whom', 'weekdays_0700', null, 'clock') as id`,
-    [CARD_DONE]);
+  const id = await saveRule('test_drafts');
   assert.equal((await rows('select id from public.silo_routines')).length, 1, 'the owner sees it');
 
   await as(UC, A);   // the workspace admin in this fixture
   assert.equal((await rows('select id from public.silo_routines')).length, 1,
     'an admin can find the thing raising cards in their workspace');
-  await db.query('select public.silo_routine_set_paused($1, true, $2)', [made.id, 'Admin stopped it']);
+  await db.query('select public.silo_routine_set_paused($1, true, $2)', [id, 'Admin stopped it']);
 
   await as(UB, B);
   assert.equal((await rows('select id from public.silo_routines')).length, 0, 'another workspace sees none of it');
-  const theirReach = await fails('select public.silo_routine_delete($1)', [made.id]);
+  const theirReach = await fails('select public.silo_routine_delete($1)', [id]);
   assert.ok(theirReach && /not_yours/.test(theirReach), 'and cannot reach it by id');
 
   await as(UA, A);
-  await db.query('select public.silo_routine_set_paused($1, false)', [made.id]);
-  await db.query('select public.silo_routine_delete($1)', [made.id]);
+  await db.query('select public.silo_routine_set_paused($1, false)', [id]);
+  await db.query('select public.silo_routine_delete($1)', [id]);
 });
 
 // The firing path. Every one of these forces the slot into the past as the
@@ -2913,70 +3346,335 @@ const fire = async () => {
 };
 const lastRun = async (id) => {
   await asSuper();
-  return one(`select outcome, reason, action_id from public.silo_routine_runs
+  return one(`select outcome, reason, action_id, detail from public.silo_routine_runs
      where routine_id = $1 order by fired_at desc, id desc limit 1`, [id]);
+};
+/** Every draft purchase order of this workspace, which is what the fixture's
+ *  rule matches -- so a test can say what the card should hold. */
+const draftPos = async () => {
+  await asSuper();
+  return (await rows(`select id, po_name from public.po_headers
+     where company_entity_id = $1 and status = 'Draft' order by po_name`, [A]));
+};
+/** Clears whatever a previous test left open, so a firing is not judged on
+ *  somebody else's card. */
+const clearCards = async () => {
+  await asSuper();
+  // 'skipped' is a target's own word for "not carried out"; 'cancelled' is the
+  // CARD's. Mixing them up is a check violation, which is the constraint doing
+  // its job.
+  await db.query(`update public.silo_action_request_targets set status = 'skipped', settled_at = now()
+     where status = 'pending'`);
+  await db.query(`update public.silo_action_requests set status = 'cancelled', updated_at = now()
+     where status in ('proposed', 'approved', 'running')`);
 };
 
 await test('AB: the first tick arms a new routine and fires nothing', async () => {
+  await clearCards();
   await as(UA, A);
-  const made = await one(
-    `select public.silo_routine_save_from_action($1, 'Weekday move', 'weekdays_0700', null, 'clock') as id`,
-    [CARD_DONE]);
+  const id = await saveRule('test_drafts');
   const armed = await fire();
   assert.equal(Number(armed.armed), 1, 'the slot is filled in');
   assert.equal(Number(armed.raised), 0, 'and nothing is raised on the minute it was saved');
   await asSuper();
-  const row = await one('select next_run_at, last_run_at from public.silo_routines where id = $1', [made.id]);
+  const row = await one('select next_run_at, last_run_at from public.silo_routines where id = $1', [id]);
   assert.ok(row.next_run_at && new Date(row.next_run_at) > new Date(), 'the first run is its first whole slot');
   assert.equal(row.last_run_at, null, 'arming is not a firing');
-  assert.equal((await rows('select id from public.silo_routine_runs where routine_id = $1', [made.id])).length, 0,
+  assert.equal((await rows('select id from public.silo_routine_runs where routine_id = $1', [id])).length, 0,
     'and it leaves no run in the log');
-  // Left in place for AA.
-  globalThis.__routine = made.id;
+  globalThis.__rule = id;
 });
 
-await test('AA: a firing raises the same card, as the person whose routine it is', async () => {
-  const id = globalThis.__routine;
+await test('AJ: a firing asks the rule and raises ONE card of every match', async () => {
+  const id = globalThis.__rule;
+  const drafts = await draftPos();
+  assert.ok(drafts.length >= 3, `the fixture has drafts to find (${drafts.length})`);
+
   await forceDue(id);
   const out = await fire();
-  assert.equal(Number(out.raised), 1, 'the card is raised');
+  assert.equal(Number(out.raised), 1, 'one card, however many records matched');
 
+  // Every draft this person may move, up to the card's cap of 25. The fixture
+  // holds one purchase order the authority stub refuses (PO_LOCKED) and one in
+  // another workspace, and neither may be on the card.
+  const eligible = drafts.filter(d => d.id !== PO_LOCKED);
+  const expected = Math.min(eligible.length, 25);
   const run = await lastRun(id);
   assert.equal(run.outcome, 'raised');
   assert.ok(run.action_id, 'a raised run carries the card it raised');
+  assert.equal(Number(run.detail.records), expected, 'and says how many records went on it');
 
   const card = await one('select * from public.silo_action_requests where id = $1', [run.action_id]);
   assert.equal(card.status, 'proposed', 'a routine raises a proposal, never an approval');
   assert.equal(card.requested_by, UA, 'attributed to the person whose routine it is');
-  assert.equal(card.company_entity_id, A);
   assert.equal(card.capability, 'set_po_status');
-  assert.equal(card.target_id, PO, 'the record the routine was saved from');
-  assert.equal(card.title, 'Move Incotexco-480 to Sent to Factory', 'the card keeps the words it had');
-  assert.equal(card.detail.becomes, 'Sent to Factory', 'and the arguments a person already approved');
+  assert.equal(card.target_id, null, 'the card names no single record: its records are its own rows');
+  assert.equal(card.target_table, null);
+  assert.equal(card.title, 'Every purchase order still a draft', 'the card is the rule, in words');
+  assert.equal(card.detail.becomes, 'Sent to Factory', 'and what it would set');
   assert.equal(card.detail.routine_id, id, 'the card says which routine raised it');
-  assert.equal(card.detail.now, 'Draft', 'what the record holds NOW is re-read, not copied from last time');
+  assert.equal(card.detail.from_rule, true);
   assert.ok(new Date(card.expires_at) > new Date(), 'and it has the ordinary deadline');
 
-  const targets = await rows('select target_id, label, status from public.silo_action_request_targets where action_id = $1', [run.action_id]);
-  assert.equal(targets.length, 1, 'one record row, as every card of one has');
-  assert.equal(targets[0].target_id, PO);
-  assert.equal(targets[0].label, 'Incotexco-480', 'the label the card was saved with');
+  const targets = await rows(`select target_id, target_table, label, status
+     from public.silo_action_request_targets where action_id = $1 order by label`, [run.action_id]);
+  assert.equal(targets.length, expected, 'one row per record the rule matched');
+  assert.ok(targets.every(t => eligible.some(d => d.id === t.target_id)),
+    'every row is a record the rule found in this workspace');
+  assert.ok(!targets.some(t => t.target_id === PO_THEIRS), 'and nothing from another workspace');
+  assert.ok(targets.every(t => t.target_table === 'po_headers'), 'each row names the capability’s own table');
+  assert.ok(targets.every(t => t.status === 'pending'));
 
-  // THE POINT: the card is now an ordinary one, so the ordinary approval works.
+  // THE POINT: it is an ordinary batch card, so the ordinary approval works.
   await as(UA, A);
   const approved = await one('select public.silo_action_approve($1, null) as out', [run.action_id]);
   assert.equal(approved.out.status, 'approved', 'a person presses it through the path that was already there');
+  assert.equal(Number(approved.out.records), expected, 'and approves every record on it at once');
+});
+
+await test('AK: once per record, for good -- even after the person said no', async () => {
+  const id = globalThis.__rule;
+  // The person refuses the whole card. A refusal is an answer, and asking
+  // again tomorrow because of it is exactly what the dedupe prevents.
+  await clearCards();
+  await asSuper();
+  const seen = await rows('select target_id from public.silo_routine_record_runs where routine_id = $1', [id]);
+  const drafts = await draftPos();
+  // One row per record that went on the card -- the cap's worth, since the
+  // previous test's rule matched more than 25.
+  assert.equal(seen.length, 25, 'every record it asked about is remembered');
+
+  // What is left over is picked up first; only once every match has been asked
+  // about does the rule go quiet.
+  let guard = 0;
+  let run;
+  for (;;) {
+    await clearCards();
+    await forceDue(id);
+    await fire();
+    run = await lastRun(id);
+    guard += 1;
+    // 'no_authority' is the same silence for this purpose: what is left is a
+    // record this person may not move (the fixture keeps one), and nothing is
+    // written against it, so it is asked about again and never carded.
+    if (run.reason === 'already_raised' || run.reason === 'no_authority' || guard > 6) break;
+    assert.equal(run.outcome, 'raised', `firing ${guard} should either raise the rest or go quiet (${run.reason})`);
+  }
+  assert.equal(run.outcome, 'skipped');
+  assert.ok(['already_raised', 'no_authority'].includes(run.reason),
+    `it found the same records and had already asked about all of them (${run.reason})`);
+  assert.ok(Number(run.detail.matched) >= drafts.length - 2, 'and says what it matched, so a quiet rule is readable');
+
+  // A NEW record, though, is asked about.
+  await asSuper();
+  const fresh = 'cccccccc-0000-4000-8000-0000000000a1';
+  await db.query(`insert into public.po_headers (id, company_entity_id, po_name, status)
+    values ($1, $2, 'Zulu-900', 'Draft')`, [fresh, A]);
+  await forceDue(id);
+  const out = await fire();
+  assert.equal(Number(out.raised), 1, 'a record it has not asked about raises a card');
+  run = await lastRun(id);
+  const targets = await rows('select target_id from public.silo_action_request_targets where action_id = $1', [run.action_id]);
+  assert.deepEqual(targets.map(t => t.target_id), [fresh], 'and ONLY that record is on it');
+});
+
+await test('AM: a rule that matches nothing raises nothing, and says which silence it was', async () => {
+  await clearCards();
+  await asSuper();
+  // No drafts at all: a different silence from "I already asked".
+  await db.query(`update public.po_headers set status = 'Received' where company_entity_id = $1 and status = 'Draft'`, [A]);
+  const id = globalThis.__rule;
+  await forceDue(id);
+  const out = await fire();
+  assert.equal(Number(out.raised), 0, 'nothing to do is not a card');
+  const run = await lastRun(id);
+  assert.equal(run.reason, 'nothing_matched',
+    'which is a different fact from already_raised: collapsing the two would make a broken rule look like a tidy workspace');
+  assert.equal(Number(run.detail.matched), 0);
+});
+
+await test('AL: the cap is 25 on the CARD, and the rest is said rather than dropped', async () => {
+  await clearCards();
+  await asSuper();
+  // 30 fresh drafts, none of them ever asked about.
+  const ids = [];
+  for (let i = 0; i < 30; i += 1) {
+    const id = `cccccccc-0000-4000-8000-0000000b${String(i).padStart(4, '0')}`;
+    ids.push(id);
+    await db.query(`insert into public.po_headers (id, company_entity_id, po_name, status)
+      values ($1, $2, $3, 'Draft')`, [id, A, `Cap-${String(i).padStart(3, '0')}`]);
+  }
+  await as(UA, A);
+  const rule = await saveRule('test_drafts_named', 0, 'daily_0600');
+  await fire();            // arms
+  await forceDue(rule);
+  const out = await fire();
+  assert.equal(Number(out.raised), 1, 'one card');
+  const run = await lastRun(rule);
+  assert.equal(Number(run.detail.records), 25, '25 records on it, which is the cap the batch card enforces');
+  assert.equal(Number(run.detail.left_over), Number(run.detail.new) - 25,
+    'and what was left over is written down -- never a silent drop and never a second card');
+  assert.ok(Number(run.detail.left_over) >= 5, `the rest is waiting (${run.detail.left_over})`);
+  const targets = await rows('select target_id from public.silo_action_request_targets where action_id = $1', [run.action_id]);
+  assert.equal(targets.length, 25);
+
+  // The next firing picks up what was left, because nothing was recorded
+  // against those records.
+  await clearCards();
+  await forceDue(rule);
+  const second = await fire();
+  assert.equal(Number(second.raised), 1, 'the next slot takes the rest');
+  const secondRun = await lastRun(rule);
+  assert.ok(Number(secondRun.detail.records) >= 5, 'the records the cap left behind');
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [rule]);
+  await asSuper();
+  await db.query('delete from public.po_headers where id = any($1::uuid[])', [ids]);
+});
+
+await test('AQ: a rule whose first 500 records are all answered still sees the newest one', async () => {
+  // REVIEW CYCLE 1 OF THIS PR. A rule's read is oldest-first and bounded. When
+  // the records it has already asked about were subtracted AFTER that bound,
+  // a rule that had worked through its first 500 saw only those 500 for ever:
+  // every firing said `already_raised`, the record that matched this morning
+  // never reached a card, and nothing anywhere looked broken.
+  await clearCards();
+  await as(UA, A);
+  const rule = await saveRule('payment_requests_new_stale', 1, 'daily_0600');
+  await fire();                       // arms
+  await asSuper();
+  await db.query(`insert into public.payment_requests
+      (id, company_entity_id, workflow_status, invoice_number, created_by, created_at)
+    select ('eeeeeeee-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, $1, 'new',
+           'BULK-' || lpad(i::text, 4, '0'), $2,
+           now() - interval '30 days' + make_interval(mins => i)
+      from generate_series(1, 505) i`, [A, UA]);
+  // What a rule that has been running a while looks like: the oldest 500 have
+  // each had their card.
+  await db.query(`insert into public.silo_routine_record_runs (company_entity_id, routine_id, target_id)
+    select $1, $2, p.id from public.payment_requests p
+     where p.company_entity_id = $1 and p.invoice_number like 'BULK-%'
+     order by p.created_at limit 500`, [A, rule]);
+
+  await forceDue(rule);
+  const out = await fire();
+  assert.equal(Number(out.raised), 1, 'the 501st record still reaches a card');
+  const run = await lastRun(rule);
+  const targets = await rows(`select p.invoice_number from public.silo_action_request_targets t
+     join public.payment_requests p on p.id = t.target_id
+    where t.action_id = $1 order by p.created_at`, [run.action_id]);
+  assert.deepEqual(targets.map(t => t.invoice_number),
+    ['BULK-0501', 'BULK-0502', 'BULK-0503', 'BULK-0504', 'BULK-0505'],
+    'and only the records it has not asked about');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [rule]);
+  await asSuper();
+  await db.query(`delete from public.payment_requests where invoice_number like 'BULK-%'`);
+});
+
+await test('AR: 500 records on cards nobody answered do not hide the 501st', async () => {
+  // REVIEW CYCLE 2 OF THIS PR, the same shape as cycle 1's finding one layer
+  // along: the pending-card rule was also applied AFTER the bounded read, so
+  // 500 records sitting on cards somebody else raised could keep a rule from
+  // ever seeing the record behind them.
+  await clearCards();
+  await as(UA, A);
+  const rule = await saveRule('payment_requests_new_stale', 1, 'daily_0600');
+  await fire();                       // arms
+  await asSuper();
+  await db.query(`insert into public.payment_requests
+      (id, company_entity_id, workflow_status, invoice_number, created_by, created_at)
+    select ('eeeeeeee-0000-4000-8000-' || lpad((500000 + i)::text, 12, '0'))::uuid, $1, 'new',
+           'PEND-' || lpad(i::text, 4, '0'), $2,
+           now() - interval '20 days' + make_interval(mins => i)
+      from generate_series(1, 505) i`, [A, UA]);
+  const held = (await rows(`select id from public.payment_requests
+     where company_entity_id = $1 and invoice_number like 'PEND-%'
+     order by created_at limit 500`, [A])).map(r => r.id);
+  // Twenty cards, because the batch cap is 25 records to a card -- so this is
+  // what a workspace with a real backlog of open cards looks like.
+  for (let g = 0; g < 20; g += 1) {
+    const card = `ffffffff-0000-4000-8000-${String(900000 + g).padStart(12, '0')}`;
+    await db.query(`insert into public.silo_action_requests
+        (id, company_entity_id, capability, title, detail, status, requested_by, expires_at)
+      values ($1, $2, 'set_payment_request_state', 'Waiting', $3, 'proposed', $4, now() + interval '30 minutes')`,
+    [card, A, JSON.stringify({ becomes: 'in_review' }), UA]);
+    await db.query(`insert into public.silo_action_request_targets
+        (company_entity_id, action_id, capability, target_table, target_id, label)
+      select $1, $2, 'set_payment_request_state', 'payment_requests', t, 'held'
+        from unnest($3::uuid[]) t`, [A, card, held.slice(g * 25, g * 25 + 25)]);
+  }
+
+  await forceDue(rule);
+  const out = await fire();
+  assert.equal(Number(out.raised), 1, 'the records behind the backlog still reach a card');
+  const run = await lastRun(rule);
+  const targets = await rows(`select p.invoice_number from public.silo_action_request_targets t
+     join public.payment_requests p on p.id = t.target_id
+    where t.action_id = $1 order by p.created_at`, [run.action_id]);
+  assert.deepEqual(targets.map(t => t.invoice_number),
+    ['PEND-0501', 'PEND-0502', 'PEND-0503', 'PEND-0504', 'PEND-0505'],
+    'and nothing that is already on somebody else’s card');
+
+  // And when there is NOTHING behind the backlog, the silence says so: a rule
+  // whose matches are all waiting on a person is not a rule that matched
+  // nothing, and not one that has asked about everything either.
+  await asSuper();
+  await db.query(`delete from public.payment_requests
+     where company_entity_id = $1 and invoice_number in ('PEND-0501','PEND-0502','PEND-0503','PEND-0504','PEND-0505')`, [A]);
+  await forceDue(rule);
+  await fire();
+  const quiet = await lastRun(rule);
+  assert.equal(quiet.outcome, 'skipped');
+  assert.equal(quiet.reason, 'card_waiting',
+    'which is its own silence, distinct from nothing_matched and already_raised');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [rule]);
+  await asSuper();
+  await db.query(`delete from public.payment_requests where invoice_number like 'PEND-%'`);
+  await clearCards();
+});
+
+await test('AP: a date rule reads the workspace’s day, not the database’s', async () => {
+  // REVIEW CYCLE 1 OF THIS PR. The clock session's own day is UTC, so a
+  // workspace behind UTC would have had "N days past its end date" raise its
+  // card a local day early. The two zones below are 26 hours apart, so
+  // whatever hour this test runs at their local dates differ by at least one
+  // day -- which makes the boundary a fact rather than a coin toss.
+  const setTz = async (tz) => {
+    await asSuper();
+    await db.exec(`create or replace function public.silo_company_timezone(p_company_entity_id uuid)
+      returns text language sql stable as $$ select '${tz}'::text $$;`);
+  };
+  const TEST = 'eeeeeeee-0000-4000-8000-0000000fa001';
+  await asSuper();
+  await db.query(`insert into public.marketing_tests (id, company_entity_id, title, status, ends_on)
+    values ($1, $2, 'Boundary', 'running', (now() at time zone 'Etc/GMT+12')::date - 1)`, [TEST, A]);
+  const matches = async () => (await rows(
+    `select id from public.silo_routine_find('tests_running_past_end', $1, null, 26)`, [A]))
+    .some(r => r.id === TEST);
+
+  await setTz('Etc/GMT+12');
+  assert.equal(await matches(), false,
+    'where the workspace works, the day it was due to end has only just passed');
+  await setTz('Pacific/Kiritimati');
+  assert.equal(await matches(), true,
+    'and a workspace a day ahead is past it -- the same row, the same instant, the workspace’s own day');
+
+  await setTz('America/Los_Angeles');     // the fixture's own zone, for what follows
+  await asSuper();
+  await db.query('delete from public.marketing_tests where id = $1', [TEST]);
 });
 
 await test('AD: the slot is a lease, so a second pass in the same minute raises nothing', async () => {
-  const id = globalThis.__routine;
-  // Clear the card the last test approved, or this would skip on it instead.
+  await clearCards();
   await asSuper();
-  await db.query(`update public.silo_action_requests set status = 'done', settled_at = now()
-     where capability = 'set_po_status' and target_id = $1 and status in ('proposed','approved','running')`, [PO]);
-  await db.query(`update public.silo_action_request_targets set status = 'done', settled_at = now()
-     where target_id = $1 and status = 'pending'`, [PO]);
+  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO]);
+  const id = globalThis.__rule;
   await db.query(`update public.silo_routines set max_firings_per_day = 24 where id = $1`, [id]);
+  await db.query('delete from public.silo_routine_record_runs where routine_id = $1', [id]);
 
   await forceDue(id);
   const first = await fire();
@@ -2986,28 +3684,13 @@ await test('AD: the slot is a lease, so a second pass in the same minute raises 
   assert.equal(Number(second.considered), 0, 'and does not even consider it');
 });
 
-await test('AC: every skip is a reason — waiting, already set, the ceiling, authority, the record', async () => {
-  const id = globalThis.__routine;
+await test('AC: every other skip is a reason — the ceiling, the step, authority, the workspace', async () => {
+  const id = globalThis.__rule;
 
-  // 1. A card is still waiting for the same thing (AD left one proposed).
-  await forceDue(id);
-  await fire();
-  let run = await lastRun(id);
-  assert.equal(run.outcome, 'skipped');
-  assert.equal(run.reason, 'card_waiting', 'one open card per thing, and the skip says so');
-
-  // 2. The record already holds what the routine would set.
+  // 1. The ceiling, counted over this company's own day.
+  await clearCards();
   await asSuper();
-  await db.query(`update public.silo_action_requests set status = 'cancelled'
-     where capability = 'set_po_status' and target_id = $1 and status = 'proposed'`, [PO]);
-  await db.query(`update public.po_headers set status = 'Sent to Factory' where id = $1`, [PO]);
-  await forceDue(id);
-  await fire();
-  run = await lastRun(id);
-  assert.equal(run.reason, 'already_set', 'nothing to do is not a card');
-  await db.query(`update public.po_headers set status = 'Draft' where id = $1`, [PO]);
-
-  // 3. The ceiling, counted over this company's own day.
+  await db.query('delete from public.silo_routine_record_runs where routine_id = $1', [id]);
   await as(UA, A);
   await db.query('select public.silo_routine_update($1, null, null, null, 1)', [id]);
   await asSuper();
@@ -3015,31 +3698,63 @@ await test('AC: every skip is a reason — waiting, already set, the ceiling, au
     values ($1, $2, 'raised', $3, now())`, [A, id, CARD_DONE]);
   await forceDue(id);
   await fire();
-  run = await lastRun(id);
+  let run = await lastRun(id);
   assert.equal(run.reason, 'daily_ceiling', 'a routine stops at its ceiling instead of filling a chat');
   await as(UA, A);
   await db.query('select public.silo_routine_update($1, null, null, null, 24)', [id]);
 
-  // 4. The owner may no longer do this. The routine PAUSES.
+  // 2. The step the rule writes is no longer one this workspace offers.
+  await asSuper();
+  await db.query(`update public.po_status_options set ai_settable = false
+     where company_entity_id = $1 and name = 'Sent to Factory'`, [A]);
+  await forceDue(id);
+  await fire();
+  run = await lastRun(id);
+  assert.equal(run.reason, 'value_not_offered',
+    'a rule whose step an admin took off the list raises nothing, rather than a card that must fail');
+  await db.query(`update public.po_status_options set ai_settable = true
+     where company_entity_id = $1 and name = 'Sent to Factory'`, [A]);
+
+  // 3. The owner may move none of the records this morning. That is a QUIET
+  // skip and NOT a pause: a rule matching one record that happens to be
+  // somebody else's must come back the moment a different one matches, and
+  // nothing is written against the refused records, so it recovers by itself.
   await asSuper();
   await db.exec(`create or replace function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
     returns boolean language sql stable as $$ select false $$;`);
   await forceDue(id);
   await fire();
   run = await lastRun(id);
-  assert.equal(run.reason, 'authority_lost', 'authority is re-asked at every firing');
-  const paused = await one('select is_paused, paused_reason from public.silo_routines where id = $1', [id]);
-  assert.equal(paused.is_paused, true, 'and losing it stops the routine rather than failing every morning');
-  assert.ok(/no longer/i.test(paused.paused_reason || ''), 'with a reason a person can read');
-  // Put the gate back as the fixture had it.
+  assert.equal(run.reason, 'no_authority', 'authority is re-asked, per record, at every firing');
+  let state = await one('select is_paused from public.silo_routines where id = $1', [id]);
+  assert.equal(state.is_paused, false, 'a record that is not theirs does not stop the rule');
   await db.exec(`create or replace function public.silo_api_may_set_po_status(p_user uuid, p_company uuid, p_po uuid)
     returns boolean language sql stable as $$
       select p_user = '${UA}'::uuid and p_company = '${A}'::uuid
          and (p_po is null or p_po <> 'cccccccc-0000-4000-8000-0000000000ff'::uuid) $$;`);
+  await forceDue(id);
+  await fire();
+  assert.equal((await lastRun(id)).outcome, 'raised', 'and it comes back on its own');
+  await clearCards();
+  await asSuper();
+  await db.query('delete from public.silo_routine_record_runs where routine_id = $1', [id]);
+
+  // 3b. The owner can no longer act in this workspace AT ALL. That is the
+  // pause: every morning from here would be a refusal.
+  await asSuper();
+  await db.query('update public.profiles set is_active = false where id = $1', [UA]);
+  await forceDue(id);
+  await fire();
+  run = await lastRun(id);
+  assert.equal(run.reason, 'owner_gone', 'the one authority condition that stops a routine');
+  const paused = await one('select is_paused, paused_reason from public.silo_routines where id = $1', [id]);
+  assert.equal(paused.is_paused, true, 'it stops rather than failing every morning');
+  assert.ok(/no longer/i.test(paused.paused_reason || ''), 'with a reason a person can read');
+  await db.query('update public.profiles set is_active = true where id = $1', [UA]);
   await as(UA, A);
   await db.query('select public.silo_routine_set_paused($1, false)', [id]);
 
-  // 5. A workspace switched off acts nowhere, routine or not.
+  // 4. A workspace switched off acts nowhere, routine or not.
   await asSuper();
   await db.query(`update public.entities set meta = '{}'::jsonb where id = $1`, [A]);
   await forceDue(id);
@@ -3047,72 +3762,39 @@ await test('AC: every skip is a reason — waiting, already set, the ceiling, au
   run = await lastRun(id);
   assert.equal(run.reason, 'actions_off', 'the pilot flag governs a routine exactly as it governs a question');
   await db.query(`update public.entities set meta = '{"ask_silo_actions":"on"}'::jsonb where id = $1`, [A]);
-
-  // 6. The record is gone.
-  await asSuper();
-  await db.query(`insert into public.silo_action_requests
-      (id, company_entity_id, capability, title, detail, target_table, target_id, status,
-       requested_by, approved_by, approved_at, settled_at)
-    values ($1, $2, 'set_po_status', 'Move Incotexco-481 to Sent to Factory',
-      '{"kind":"record_write","record":"Incotexco-481","field":"status","now":"Draft","becomes":"Sent to Factory"}'::jsonb,
-      'po_headers', $3, 'done', $4, $4, now(), now())`,
-    ['eeeeeeee-0000-4000-8000-00000000f005', A, RPO2, UA]);
-  await as(UA, A);
-  const gone = await one(
-    `select public.silo_routine_save_from_action($1, 'Move 481', 'daily_0600', null, 'clock') as id`,
-    ['eeeeeeee-0000-4000-8000-00000000f005']);
-  await asSuper();
-  await db.query('delete from public.po_headers where id = $1', [RPO2]);
-  await forceDue(gone.id);
-  await fire();
-  run = await lastRun(gone.id);
-  assert.equal(run.reason, 'record_gone', 'a card pointing at nothing is not raised');
-  await as(UA, A);
-  await db.query('select public.silo_routine_delete($1)', [gone.id]);
 });
 
-await test('AC: a tool the connection no longer offers for writing is a skip, not a card', async () => {
-  // A tool card: no SILO record, a connection and arguments instead.
+await test('AC: a record the owner may not move is left off the card, not on it', async () => {
+  // PO_LOCKED is a purchase order this person may not move (the authority stub
+  // refuses it), and it is a Draft, so the rule finds it. A card holding it
+  // would be refused whole at the press, naming it -- so it never goes on.
+  const id = globalThis.__rule;
+  await clearCards();
   await asSuper();
-  await db.query(`insert into public.silo_action_requests
-      (id, company_entity_id, capability, title, detail, connection_id, status,
-       requested_by, approved_by, approved_at, settled_at)
-    values ($1, $2, 'call_connected_tool', 'Send the weekly note',
-      '{"kind":"tool_call","tool":"send_message","arguments":"{\\"to\\":\\"a@example.com\\"}"}'::jsonb,
-      $3, 'done', $4, $4, now(), now())`,
-    ['eeeeeeee-0000-4000-8000-00000000f006', A, saved.id, UA]);
-  await as(UA, A);
-  const made = await one(
-    `select public.silo_routine_save_from_action($1, 'Weekly note', 'monday_0700', null, 'clock') as id`,
-    ['eeeeeeee-0000-4000-8000-00000000f006']);
-
-  await asSuper();
-  await db.query(`update public.silo_mcp_connections set write_allowlist = array[]::text[] where id = $1`, [saved.id]);
-  await forceDue(made.id);
+  await db.query('delete from public.silo_routine_record_runs where routine_id = $1', [id]);
+  await db.query(`update public.po_headers set status = 'Draft' where id in ($1, $2)`, [PO, PO_LOCKED]);
+  await forceDue(id);
   await fire();
-  let run = await lastRun(made.id);
-  assert.equal(run.reason, 'tool_not_allowed', 'a tool an admin took off the write list raises nothing');
+  const run = await lastRun(id);
+  assert.equal(run.outcome, 'raised');
+  const targets = await rows('select target_id from public.silo_action_request_targets where action_id = $1', [run.action_id]);
+  assert.ok(targets.length >= 1, 'the records they may move are on it');
+  assert.ok(!targets.some(t => t.target_id === PO_LOCKED), 'and the one they may not is not');
 
-  await asSuper();
-  await db.query(`update public.silo_mcp_connections set write_allowlist = array['send_message'] where id = $1`, [saved.id]);
-  await forceDue(made.id);
-  await fire();
-  run = await lastRun(made.id);
-  assert.equal(run.outcome, 'raised', 'put back, it raises the card again');
-  const card = await one('select detail, connection_id, target_id from public.silo_action_requests where id = $1', [run.action_id]);
-  assert.equal(card.connection_id, saved.id);
-  assert.equal(card.target_id, null, 'a tool card names no SILO record');
-  assert.equal(card.detail.arguments, '{"to":"a@example.com"}', 'and carries the arguments verbatim');
-  assert.equal((await rows('select id from public.silo_action_request_targets where action_id = $1', [run.action_id])).length, 0,
-    'nothing in SILO to list');
-
+  // Which means the card a rule raises is always approvable.
   await as(UA, A);
-  await db.query('select public.silo_routine_delete($1)', [made.id]);
+  const approved = await one('select public.silo_action_approve($1, null) as out', [run.action_id]);
+  assert.equal(approved.out.status, 'approved', 'so the press cannot be refused by a record nobody could move');
 });
 
 await test('AE: the firing and the clock are nobody’s but the database’s', async () => {
   await asSuper();
-  for (const fn of ['silo_routines_raise_due', 'silo_routines_tick']) {
+  // Every one of these answers about a NAMED company rather than the session,
+  // or runs SQL from a finder row with the clock's own privileges. A grant to
+  // a client role turns any of them into a way to read another workspace.
+  for (const fn of ['silo_routines_raise_due', 'silo_routines_tick',
+    'silo_routine_find', 'silo_routine_finder_count', 'silo_routine_offered_values',
+    'silo_routine_value_offered', 'silo_routine_owner_active', 'silo_action_may_edit_work_record']) {
     const who = await rows(`select r.rolname from pg_proc p
         join pg_namespace n on n.oid = p.pronamespace
         cross join (values ('anon'), ('authenticated'), ('silo_revoked'), ('silo_integration')) v(rolname)
@@ -3125,7 +3807,7 @@ await test('AE: the firing and the clock are nobody’s but the database’s', a
     const def = await one(`select p.prosecdef, p.proconfig from pg_proc p
         join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.proname = $1`, [fn]);
-    assert.equal(def.prosecdef, true, `${fn} has no caller, so it is definer`);
+    assert.equal(def.prosecdef, true, `${fn} answers about a named company, so it is definer`);
     assert.ok((def.proconfig || []).some(c => /^search_path=/.test(c)), `${fn} pins its search_path`);
   }
   // The company-scoped sweep is the clock's too; the one the browser calls is
@@ -3154,23 +3836,38 @@ await test('AE: the firing and the clock are nobody’s but the database’s', a
     'silo_action_authority_ok answers about other people: no client role may run it');
 });
 
-await test('AF: the authority check lists exactly what the approve path checks', async () => {
+await test('AF: there is ONE authority CASE, and it knows every authority a capability may declare', async () => {
   await asSuper();
   const defs = await rows(`select p.proname, pg_get_functiondef(p.oid) as def from pg_proc p
       join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'public' and p.proname in ('silo_action_authority_ok', 'silo_action_approve')`);
-  const authorities = (name) => {
-    const def = defs.find(d => d.proname === name)?.def || '';
-    assert.ok(def, `${name} must exist`);
-    // A SET: approve's body names some of these twice (the CASE, and the
-    // comment above it), and what matters is which authorities each path
-    // knows, not how often it says so.
-    return [...new Set([...def.matchAll(/when\s+'([a-z_]+)'\s+then/g)].map(m => m[1]))].sort();
+  const def = (name) => {
+    const found = defs.find(d => d.proname === name)?.def || '';
+    assert.ok(found, `${name} must exist`);
+    return found;
   };
-  assert.deepEqual(authorities('silo_action_authority_ok'), authorities('silo_action_approve'),
-    'a routine must judge the owner by exactly the authorities approval judges the approver by; ' +
-    'an authority in one and not the other is a gate that only one path enforces');
-  // And an unrecognised authority is NULL, which every caller treats as no.
+
+  // Approve holds NO case of its own any more: it asks. Before 20261209190000
+  // the same CASE was written three times, so adding an authority meant
+  // editing three places, and missing one meant either a card nobody could
+  // approve or a clock that refused what approve would have allowed.
+  const approve = def('silo_action_approve');
+  assert.ok(!/case\s+v_cap\.authority/.test(approve), 'approve must not carry an authority CASE of its own');
+  assert.ok((approve.match(/silo_action_authority_ok\(/g) || []).length >= 2,
+    'it asks the one function -- once per record on the card, and once for a card of one');
+
+  // And that one CASE knows every authority the table will accept. An
+  // authority in the CHECK and not in the CASE is a capability that can be
+  // declared and never approved.
+  const known = [...new Set([...def('silo_action_authority_ok').matchAll(/when\s+'([a-z_]+)'\s+then/g)].map(m => m[1]))].sort();
+  const allowed = await one(`select pg_get_constraintdef(c.oid) as def from pg_constraint c
+      join pg_class t on t.oid = c.conrelid
+     where t.relname = 'silo_action_capabilities' and c.conname = 'silo_action_capabilities_authority_check'`);
+  const inCheck = [...new Set([...allowed.def.matchAll(/'([a-z_]+)'/g)].map(m => m[1]))].sort();
+  assert.deepEqual(known, inCheck,
+    'every authority a capability may declare must be one this CASE knows, and the other way round');
+
+  // An unrecognised authority is NULL, which every caller treats as no.
   const unknown = await one(`select public.silo_action_authority_ok($1, $2, 'file_invoice_as_payment_request', null, null) as ok`, [UA, A]);
   assert.equal(unknown.ok, true, 'local_only is recognised and needs nothing');
 });
@@ -3210,7 +3907,7 @@ await test('AH: the routines verify fragment runs, and passes on a correct datab
   // argument -- asserting all three against the WRAPPER is what turned main
   // red at the merge, with nothing wrong in the database.
   const texts = await Promise.all([
-    'silo_routines.sql', 'silo_action_expire_overdue.sql',
+    'silo_routines.sql', 'silo_action_expire_overdue.sql', 'silo_routine_rules.sql',
   ].map((f) => readFile(new URL(`../../supabase/verify_v2_schema.d/${f}`, import.meta.url), 'utf8')));
   const statements = texts.flatMap((t) => splitSqlStatements(t));
   assert.ok(statements.length >= 2, 'the fragment has checks to run');
@@ -3220,13 +3917,19 @@ await test('AH: the routines verify fragment runs, and passes on a correct datab
     // pg_cron is not installed here, so the clock check cannot run on the
     // fixture -- it is proved against production instead. Everything else must
     // run, and must say ok.
-    if (/cron\.job/.test(s.text)) continue;
+    // pg_cron is not installed here, and a statement marked verify-only reads
+    // tables production has and this fixture does not. Both are proved against
+    // production by hand before the migration merges; everything else must run
+    // and must say ok.
+    // (the splitter strips comments, so the skip is keyed on the check's own
+    // name rather than on the note above it in the fragment)
+    if (/cron\.job/.test(s.text) || /silo_action_declarations_check/.test(s.text)) continue;
     const res = await db.query(s.text);
     const cell = Object.values(res.rows[0])[0];
     assert.equal(cell, 'ok', `${Object.keys(res.rows[0])[0]} should pass on a database built from the migration, got: ${cell}`);
     ran += 1;
   }
-  assert.ok(ran >= 3, 'the record, firing and expiry checks all ran');
+  assert.ok(ran >= 5, 'the record, firing, expiry, rule and finder-row checks all ran');
 });
 
 await db.close();
