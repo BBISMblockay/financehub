@@ -40,8 +40,13 @@ select
     when not exists (
       select 1 from pg_index i join pg_class ic on ic.oid = i.indexrelid
        where i.indrelid = to_regclass('public.silo_routines') and i.indisunique
-         and ic.relname = 'silo_routines_one_per_record')
-      then 'BROKEN: silo_routines_one_per_record is gone -- two routines could keep the same record'
+         and ic.relname = 'silo_routines_one_per_rule')
+      then 'BROKEN: silo_routines_one_per_rule is gone -- two routines could keep the same rule'
+    when not exists (
+      select 1 from pg_index i join pg_class ic on ic.oid = i.indexrelid
+       where i.indrelid = to_regclass('public.silo_routines') and i.indisunique
+         and ic.relname = 'silo_routines_one_pin_per_record')
+      then 'BROKEN: silo_routines_one_pin_per_record is gone -- two pins could keep the same record'
     when not exists (
       select 1 from pg_index i join pg_class ic on ic.oid = i.indexrelid
        where i.indrelid = to_regclass('public.silo_routines') and i.indisunique
@@ -96,7 +101,7 @@ select
     when to_regprocedure('public.silo_routine_next_run_at(text, text, timestamptz)') is null
       then 'MISSING: silo_routine_next_run_at'
     when to_regprocedure('public.silo_routine_save_from_action(uuid, text, text, text, text)') is null
-      then 'MISSING: silo_routine_save_from_action -- the Routines page cannot keep a card'
+      then 'MISSING: silo_routine_save_from_action -- the Routines page cannot pin a card'
     when not has_function_privilege('authenticated', to_regprocedure('public.silo_routine_save_from_action(uuid, text, text, text, text)'), 'execute')
       then 'BROKEN: a signed-in person cannot keep one of their own cards'
     when to_regprocedure('public.silo_routine_set_paused(uuid, boolean, text)') is null
