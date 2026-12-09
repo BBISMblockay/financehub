@@ -55,28 +55,41 @@ select
     else 'ok'
   end as silo_routine_rules_check;
 
--- Every finder that exists must still be one self-scoping, read-only SELECT.
--- The CHECK enforces it on write; this says so about the rows that are there,
--- because a row predating a tightened CHECK is exactly what a CHECK does not
--- catch.
+-- Every finder that exists must still be one self-scoping, read-only SELECT,
+-- and must read its dates in the WORKSPACE's day: the clock session's own day
+-- is UTC, so a Pacific workspace asked after 4pm would see tomorrow's date and
+-- a "N days past due" rule would raise its card a local day early.
+-- The CHECK enforces the shape on write; this says so about the rows that are
+-- there, because a row predating a tightened CHECK is exactly what a CHECK
+-- does not catch.
+--
+-- Read through query_to_xml, the pattern the base file uses for the ledger
+-- balance check: a plain `from public.silo_routine_finders` resolves at PLAN
+-- time, so between a merge and its apply this statement would abort rather
+-- than report, which is the fault class #1627 was.
 select
   case
     when to_regclass('public.silo_routine_finders') is null
       then 'MISSING: silo_routine_finders'
-    when exists (
-      select 1 from public.silo_routine_finders f
-       where f.query !~* '^\s*select\s'
-          or position(';' in f.query) > 0
-          or position('company_entity_id = $1' in f.query) = 0)
+    when (xpath('/row/n/text()', query_to_xml(
+      'select count(*) as n from public.silo_routine_finders f
+        where f.query !~* ''^\s*select\s''
+           or position('';'' in f.query) > 0
+           or position(''company_entity_id = $1'' in f.query) = 0', false, true, '')))[1]::text <> '0'
       then 'CRITICAL: a stored finder is not one self-scoping SELECT'
-    when exists (
-      select 1 from public.silo_routine_finders f
-       where f.query ~* '\y(insert|update|delete|drop|alter|grant|revoke|create|truncate)\y')
+    when (xpath('/row/n/text()', query_to_xml(
+      'select count(*) as n from public.silo_routine_finders f
+        where f.query ~* ''\y(insert|update|delete|drop|alter|grant|revoke|create|truncate)\y''', false, true, '')))[1]::text <> '0'
       then 'CRITICAL: a stored finder contains a write statement'
-    when exists (
-      select 1 from public.silo_routine_finders f
-       left join public.silo_action_capabilities c on c.capability = f.capability
-       where f.active and (c.capability is null or c.record_write is null))
+    when (xpath('/row/n/text()', query_to_xml(
+      'select count(*) as n from public.silo_routine_finders f
+        where f.query ~* ''\y(current_date|current_time|localtimestamp|localtime)\y''
+           or f.query ~* ''now\(\)\s*::\s*date''', false, true, '')))[1]::text <> '0'
+      then 'CRITICAL: a stored finder reads the DATABASE day -- "N days past its ETA" would fire a day early for any workspace behind UTC'
+    when (xpath('/row/n/text()', query_to_xml(
+      'select count(*) as n from public.silo_routine_finders f
+         left join public.silo_action_capabilities c on c.capability = f.capability
+        where f.active and (c.capability is null or c.record_write is null)', false, true, '')))[1]::text <> '0'
       then 'BROKEN: a live rule points at a capability that changes nothing in SILO'
     else 'ok'
   end as silo_routine_finders_rows_check;

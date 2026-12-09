@@ -597,7 +597,7 @@ values
      where t.company_entity_id = $1
        and t.status = ''running''
        and t.ends_on is not null
-       and t.ends_on < (current_date - make_interval(days => $2))
+       and t.ends_on < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))
      order by t.ends_on'),
 
   ('bookings_in_transit_past_eta', 'set_booking_status',
@@ -608,7 +608,7 @@ values
      where b.company_entity_id = $1
        and b.status = ''In Transit''
        and b.eta is not null
-       and b.eta < (current_date - make_interval(days => $2))
+       and b.eta < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))
      order by b.eta'),
 
   ('payment_requests_new_stale', 'set_payment_request_state',
@@ -1139,11 +1139,14 @@ grant execute on function public.silo_routine_value_label(text, text) to authent
 --     is definer, so that predicate IS the tenant boundary.
 -- The limit is the caller's, and the clock asks for one more than the cap so
 -- it can say how many were left over without a second read.
+drop function if exists public.silo_routine_find(text, uuid, integer, integer);
+
 create or replace function public.silo_routine_find(
-  p_finder_key text,
-  p_company    uuid,
-  p_param      integer,
-  p_limit      integer default 26
+  p_finder_key      text,
+  p_company         uuid,
+  p_param           integer,
+  p_limit           integer default 26,
+  p_exclude_routine uuid default null
 ) returns table (id uuid, label text)
 language plpgsql
 stable
@@ -1151,8 +1154,9 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_f     public.silo_routine_finders;
-  v_limit integer := case when p_limit is null or p_limit < 1 or p_limit > 500 then 26 else p_limit end;
+  v_f      public.silo_routine_finders;
+  v_limit  integer := case when p_limit is null or p_limit < 1 or p_limit > 500 then 26 else p_limit end;
+  v_skip   text := '';
 begin
   if p_company is null then return; end if;
 
@@ -1163,25 +1167,42 @@ begin
     raise exception 'no_such_rule: %', p_finder_key using errcode = 'no_data_found';
   end if;
 
+  -- THE RECORDS A ROUTINE HAS ALREADY ASKED ABOUT COME OFF INSIDE THE LIMIT,
+  -- not after it. A rule's read is oldest-first and bounded, so subtracting
+  -- them afterwards means that once the oldest N matches have all been dealt
+  -- with, every later firing sees only those N, says `already_raised`, and the
+  -- record that matched this morning never reaches a card -- the rule stops
+  -- for good while still looking healthy. Inside the limit, the bound is on
+  -- records still to ask about, which is the only thing a firing can use.
+  -- p_exclude_routine is a uuid, so %L can only produce a uuid literal.
+  if p_exclude_routine is not null then
+    v_skip := format(
+      ' where not exists (select 1 from public.silo_routine_record_runs rr'
+      || ' where rr.routine_id = %L::uuid and rr.target_id = f.id::uuid)',
+      p_exclude_routine);
+  end if;
+
   -- A rule with no number uses only $1, and EXECUTE refuses an argument the
   -- statement does not take -- so what is passed follows what the read asks
   -- for, rather than both always.
   if position('$2' in v_f.query) > 0 then
     return query execute
-      format('select f.id::uuid, left(f.label::text, 200) from (%s) f limit %s', v_f.query, v_limit)
+      format('select f.id::uuid, left(f.label::text, 200) from (%s) f%s limit %s',
+             v_f.query, v_skip, v_limit)
       using p_company, coalesce(p_param, v_f.param_default, 0);
   else
     return query execute
-      format('select f.id::uuid, left(f.label::text, 200) from (%s) f limit %s', v_f.query, v_limit)
+      format('select f.id::uuid, left(f.label::text, 200) from (%s) f%s limit %s',
+             v_f.query, v_skip, v_limit)
       using p_company;
   end if;
 end;
 $$;
 
-comment on function public.silo_routine_find(text, uuid, integer, integer) is
-  'The records a rule matches in a named workspace right now: the row''s own SELECT, wrapped so it can only produce id and label, with the company and the number bound. Server only -- it is definer, and the company predicate inside the read is the tenant boundary. 20261209190000.';
+comment on function public.silo_routine_find(text, uuid, integer, integer, uuid) is
+  'The records a rule matches in a named workspace right now: the row''s own SELECT, wrapped so it can only produce id and label, with the company and the number bound. Given a routine id, the records that routine has already asked about are taken off INSIDE the limit, so the bound is on records still to ask about. Server only -- it is definer, and the company predicate inside the read is the tenant boundary. 20261209190000.';
 
-revoke all on function public.silo_routine_find(text, uuid, integer, integer) from public, anon, authenticated;
+revoke all on function public.silo_routine_find(text, uuid, integer, integer, uuid) from public, anon, authenticated;
 
 create or replace function public.silo_routine_finder_count(
   p_finder_key text,
@@ -1358,27 +1379,27 @@ begin
       end if;
 
       if v_reason is null then
-        -- THE RULE, ASKED NOW, once. 500 rather than 25: the records this
-        -- routine has already asked about come off AFTER the read, so a rule
-        -- whose oldest matches were all dealt with must still see past them.
-        -- The cap is on what goes on the CARD, not on what the rule may look
-        -- at. One statement, so what was counted and what was kept are the
-        -- same read -- two reads could disagree and the counts on the history
-        -- row would be a story about nothing.
+        -- THE RULE, ASKED NOW, once. 500 rather than 25: the cap is on what
+        -- goes on the CARD, not on what the rule may look at. Every record
+        -- this routine has already asked about is taken off INSIDE that 500
+        -- (silo_routine_find's last argument), so the bound is on records
+        -- still to ask about -- subtracting them afterwards would mean a rule
+        -- whose oldest 500 matches were all dealt with could never see the
+        -- 501st, and would say `already_raised` for ever while looking
+        -- healthy. One statement, so what was counted and what was kept are
+        -- the same read -- two reads could disagree and the counts on the
+        -- history row would be a story about nothing.
         with found as (
           select f.id, f.label, row_number() over () as ord
-            from public.silo_routine_find(r.finder_key, r.company_entity_id, r.finder_param, 500) f
+            from public.silo_routine_find(
+                   r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) f
         ), fresh as (
-          -- EVERY RECORD THIS ROUTINE HAS EVER RAISED IS OFF, for good, and so
-          -- is every record already on a card that has not settled -- the
-          -- pending-target index would refuse the second one anyway, and a
-          -- refused insert is not a reason to lose the card.
+          -- What is left is every record already on a card that has not
+          -- settled -- the pending-target index would refuse the second one
+          -- anyway, and a refused insert is not a reason to lose the card.
           select o.id, o.label, o.ord
             from found o
            where not exists (
-                   select 1 from public.silo_routine_record_runs rr
-                    where rr.routine_id = r.id and rr.target_id = o.id)
-             and not exists (
                    select 1 from public.silo_action_request_targets t
                     where t.company_entity_id = r.company_entity_id
                       and t.capability = r.capability
@@ -1395,9 +1416,27 @@ begin
 
         v_new := jsonb_array_length(v_fresh);
         if v_found = 0 then
-          v_reason := 'nothing_matched';
+          -- Nothing still to ask about. WHICH of the two silences that is
+          -- cannot be read off the scan above, because the records already
+          -- asked about never reach it -- so the rule is asked once more
+          -- without that exclusion, on this quiet path only, and what it
+          -- matches goes on the history row. A rule that matches nothing and
+          -- a rule that has finished its backlog must stay distinguishable:
+          -- collapsing them would make a broken rule look like a tidy
+          -- workspace.
+          select count(*)::integer
+            into v_found
+            from public.silo_routine_find(
+                   r.finder_key, r.company_entity_id, r.finder_param, 500) f;
+          if v_found = 0 then
+            v_reason := 'nothing_matched';
+          else
+            v_reason := 'already_raised';
+          end if;
         elsif v_new = 0 then
-          v_reason := 'already_raised';
+          -- Every record still to ask about is sitting on a card nobody has
+          -- answered. It recovers by itself: that card settles or lapses.
+          v_reason := 'card_waiting';
         end if;
       end if;
 
@@ -1425,6 +1464,17 @@ begin
       end if;
 
       if v_reason is not null then
+        -- On a quiet row `matched` means what the RULE matches, not what was
+        -- left after the dedupe: that is what makes a quiet rule readable
+        -- ("it matches 30 records and has asked about all of them" rather
+        -- than "it matches nothing"). The scan above cannot say it, because
+        -- the records already asked about never reach it.
+        if v_reason in ('card_waiting', 'no_authority') and r.finder_key is not null then
+          select count(*)::integer
+            into v_found
+            from public.silo_routine_find(
+                   r.finder_key, r.company_entity_id, r.finder_param, 500) f;
+        end if;
         insert into public.silo_routine_runs
           (company_entity_id, routine_id, outcome, reason, fired_at, detail)
         values (r.company_entity_id, r.id, 'skipped', v_reason, v_now,
@@ -1505,7 +1555,11 @@ begin
           'records', v_put,
           -- Never a silent drop: what was left over is said here, and the
           -- next firing picks it up because nothing was recorded against it.
-          'left_over', greatest(v_new - v_put, 0))
+          'left_over', greatest(v_new - v_put, 0),
+          -- The scan itself stops at 500 records still to ask about, so a
+          -- backlog deeper than that is "at least this many", never a number
+          -- the history row states as the whole truth.
+          'left_over_capped', (v_found >= 500))
       );
       update public.silo_routines
          set consecutive_failures = 0, updated_at = v_now

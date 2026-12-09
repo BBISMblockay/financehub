@@ -34,6 +34,7 @@
  *   ROUTINES_UI_MUTATION=pausedcounts a paused routine counts as running
  *   ROUTINES_UI_MUTATION=hidebatch    a firing no longer says how many records it carried
  *   ROUTINES_UI_MUTATION=exactcount   a count past the cap is printed as if it were exact
+ *   ROUTINES_UI_MUTATION=exactbacklog a backlog deeper than one scan is stated as the whole truth
  */
 'use strict';
 
@@ -55,6 +56,8 @@ const MUTATIONS = {
     "const main = 'Raised a card';"],
   exactcount: [PAGE, "const matchText = (n) => (Number(n) > 25 ? '25+' : String(Number(n || 0)));",
     'const matchText = (n) => String(Number(n || 0));'],
+  exactbacklog: [PAGE, "const overText = run.detail?.left_over_capped ? `${over}+` : String(over);",
+    'const overText = String(over);'],
 };
 
 const MUT = process.env.ROUTINES_UI_MUTATION || '';
@@ -180,6 +183,10 @@ const RPC_RECORDER = '(args) => { window.__RPC__ = (window.__RPC__ || []).concat
         // highest id and latest time, however the fixture is read back.
         run({ id: 99, outcome: 'raised', reason: null, fired_at: '2026-12-09T15:00:00Z',
           detail: { records: 7, new: 9, left_over: 2 } }),
+        // A firing that hit the scan's own ceiling: what is waiting is at
+        // least this many, which is a different sentence from a count.
+        run({ id: 98, outcome: 'raised', reason: null, fired_at: '2026-12-09T05:00:00Z',
+          detail: { records: 25, new: 525, left_over: 500, left_over_capped: true } }),
         ...REASONS.map((reason, i) => run({ id: i + 1, reason })),
       ],
       silo_action_requests: [
@@ -205,6 +212,11 @@ const RPC_RECORDER = '(args) => { window.__RPC__ = (window.__RPC__ || []).concat
 
     await page.click('[data-history]');
     const hist = await page.textContent('#listBody');
+    // A firing looks no deeper than 500 records still to ask about, so past
+    // that the number waiting is a floor, and the page says so rather than
+    // stating a count it cannot stand behind.
+    r.has(hist, 'Raised one card for 25 records — 500+ more are waiting',
+      'a backlog deeper than one scan is shown as a floor, never as the whole truth');
     REASONS.forEach((reason) => r.not(hist, reason, `the raw reason ${reason} is not shown to a person`));
     r.has(hist, 'Nothing matched', 'nothing_matched is explained');
     r.has(hist, 'already asked about all of them', 'already_raised is its own sentence, not the same silence');

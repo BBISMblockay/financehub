@@ -50,7 +50,18 @@ items", with "lets increase capability list with this work".
   "keep one of your cards" section -- which offered a single Linear ticket as a
   daily routine -- is gone.
 
-Tests: `scripts/tests/ask-silo-actions-database.test.mjs` 100 checks and 16 new
-mutations; `v2/tests/browser/routines-page.test.js` 55 checks and 9 mutations.
+Review cycle 1 found two more, both fixed here: the records a rule had already
+asked about were subtracted AFTER its bounded read, so a rule that had worked
+through its first 500 matches could never see the 501st (it now subtracts them
+inside the limit, so the bound is on records still to ask about); and the two
+date rules read the DATABASE day, so a workspace behind UTC would have had its
+card a local day early (they now read `silo_company_timezone()`). The verify
+fragment's row check was also rewritten through `query_to_xml`, the pattern the
+base file uses for the ledger balance: a plain table reference resolves at plan
+time and would have aborted the whole file between the merge and its apply --
+the same fault class as #1627, caught this time before production.
+
+Tests: `scripts/tests/ask-silo-actions-database.test.mjs` 102 checks and 18 new
+mutations; `v2/tests/browser/routines-page.test.js` 56 checks and 10 mutations.
 Nine older `routine*` mutations were retired: they named lines this migration
 replaces, so all nine had silently stopped proving anything.

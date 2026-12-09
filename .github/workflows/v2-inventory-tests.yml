@@ -559,7 +559,7 @@ jobs:
       - name: Routines page guards (mutations)
         run: |
           set -u
-          for m in rawreason fixedcadence fixednumber removesilent keptagain rawrefusal pausedcounts hidebatch exactcount; do
+          for m in rawreason fixedcadence fixednumber removesilent keptagain rawrefusal pausedcounts hidebatch exactcount exactbacklog; do
             out="$(ROUTINES_UI_MUTATION="$m" node v2/tests/browser/routines-page.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

@@ -72,7 +72,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'rulelockedtoitem', 'rulenodedupe', 'rulenolease', 'rulenocap', 'ruleauthorityperrecord',
   'rulevaluenotoffered', 'ruleceiling', 'ruleownergone', 'ruleraisegrant', 'ruleauthoritygrant',
   'rulefindergrant', 'rulefinderwrites', 'rulefinderunscoped', 'rulepinclock', 'ruledeclaration',
-  'ruleapprovecase'];
+  'ruleapprovecase', 'rulededupeafterlimit', 'ruledbday'];
 // RETIRED by 20261209190000, which rewrote what they mutated: `routineanycompany`,
 // `routineunsettled` (silo_routine_save_from_action), `routinenolease`,
 // `routineopenignored`, `routinealreadyset`, `routineauthority`, `routineceiling`,
@@ -431,6 +431,19 @@ alter table public.payment_requests enable row level security;
 grant select, update on public.payment_requests to authenticated;
 drop policy if exists payment_requests_rw on public.payment_requests;
 create policy payment_requests_rw on public.payment_requests for all to authenticated
+  using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
+
+-- A date-keyed table, so the shipped rule "every marketing test still running
+-- N days after the date it was due to end" can be RUN here: a date rule is the
+-- one kind whose answer depends on which day the reader thinks it is.
+create table public.marketing_tests (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  title text, status text, ends_on date,
+  created_at timestamptz default now(), updated_at timestamptz default now());
+alter table public.marketing_tests enable row level security;
+grant select, update on public.marketing_tests to authenticated;
+drop policy if exists marketing_tests_rw on public.marketing_tests;
+create policy marketing_tests_rw on public.marketing_tests for all to authenticated
   using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
 
 create table public.entity_memberships (user_id uuid, entity_id uuid, role text);
@@ -887,10 +900,29 @@ switch (MUT) {
     or (firing = 'manual' and finder_key is null and finder_param is null)
   );`, '  add constraint silo_routines_clock_is_a_rule check (true);'); break;
   // The dedupe goes: a rule asks about the same records every morning.
-  case 'rulenodedupe': rulesMutate(`           where not exists (
+  case 'rulenodedupe': rulesMutate('  if p_exclude_routine is not null then', '  if false then'); break;
+  // THE ORDER of the dedupe (review cycle 1 of this PR): the records already
+  // asked about come off AFTER the bounded read instead of inside it, so once
+  // the oldest 500 matches have been dealt with the 501st is outside every
+  // scan and the rule says `already_raised` for ever while looking healthy.
+  case 'rulededupeafterlimit':
+    rulesMutate(`                   r.finder_key, r.company_entity_id, r.finder_param, 500, r.id) f`,
+      `                   r.finder_key, r.company_entity_id, r.finder_param, 500) f`);
+    rulesMutate(`           where not exists (
+                   select 1 from public.silo_action_request_targets t`,
+      `           where not exists (
                    select 1 from public.silo_routine_record_runs rr
                     where rr.routine_id = r.id and rr.target_id = o.id)
-             and not exists (`, `           where not exists (`); break;
+             and not exists (
+                   select 1 from public.silo_action_request_targets t`); break;
+  // A date rule reads the DATABASE day again (review cycle 1 of this PR): the
+  // clock session is UTC, so a workspace behind UTC gets its card a local day
+  // early.
+  case 'ruledbday':
+    rulesMutate(`       and t.ends_on < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))`,
+      '       and t.ends_on < (current_date - make_interval(days => $2))');
+    rulesMutate(`       and b.eta < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))`,
+      '       and b.eta < (current_date - make_interval(days => $2))'); break;
   // The lease: the claim stops advancing the slot, so two passes both raise.
   case 'rulenolease': rulesMutate(`       set next_run_at = public.silo_routine_next_run_at(s.cadence_preset, s.timezone, v_now),
            last_run_at = case when due.was_due is null then s.last_run_at else v_now end,`,
@@ -922,8 +954,8 @@ switch (MUT) {
     'grant execute on function public.silo_action_authority_ok(uuid, uuid, text, uuid, uuid) to authenticated;'); break;
   // The finder runner is handed to clients: a person could run any stored
   // rule's SQL against any company id they can name.
-  case 'rulefindergrant': rulesMutate('revoke all on function public.silo_routine_find(text, uuid, integer, integer) from public, anon, authenticated;',
-    'grant execute on function public.silo_routine_find(text, uuid, integer, integer) to authenticated;'); break;
+  case 'rulefindergrant': rulesMutate('revoke all on function public.silo_routine_find(text, uuid, integer, integer, uuid) from public, anon, authenticated;',
+    'grant execute on function public.silo_routine_find(text, uuid, integer, integer, uuid) to authenticated;'); break;
   // A person may write a finder -- which is writing SQL that runs inside a
   // definer function with the clock's privileges.
   case 'rulefinderwrites': rulesMutate('revoke insert, update, delete on table public.silo_routine_finders from authenticated;',
@@ -3445,6 +3477,78 @@ await test('AL: the cap is 25 on the CARD, and the rest is said rather than drop
   await db.query('select public.silo_routine_delete($1)', [rule]);
   await asSuper();
   await db.query('delete from public.po_headers where id = any($1::uuid[])', [ids]);
+});
+
+await test('AQ: a rule whose first 500 records are all answered still sees the newest one', async () => {
+  // REVIEW CYCLE 1 OF THIS PR. A rule's read is oldest-first and bounded. When
+  // the records it has already asked about were subtracted AFTER that bound,
+  // a rule that had worked through its first 500 saw only those 500 for ever:
+  // every firing said `already_raised`, the record that matched this morning
+  // never reached a card, and nothing anywhere looked broken.
+  await clearCards();
+  await as(UA, A);
+  const rule = await saveRule('payment_requests_new_stale', 1, 'daily_0600');
+  await fire();                       // arms
+  await asSuper();
+  await db.query(`insert into public.payment_requests
+      (id, company_entity_id, workflow_status, invoice_number, created_by, created_at)
+    select ('eeeeeeee-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, $1, 'new',
+           'BULK-' || lpad(i::text, 4, '0'), $2,
+           now() - interval '30 days' + make_interval(mins => i)
+      from generate_series(1, 505) i`, [A, UA]);
+  // What a rule that has been running a while looks like: the oldest 500 have
+  // each had their card.
+  await db.query(`insert into public.silo_routine_record_runs (company_entity_id, routine_id, target_id)
+    select $1, $2, p.id from public.payment_requests p
+     where p.company_entity_id = $1 and p.invoice_number like 'BULK-%'
+     order by p.created_at limit 500`, [A, rule]);
+
+  await forceDue(rule);
+  const out = await fire();
+  assert.equal(Number(out.raised), 1, 'the 501st record still reaches a card');
+  const run = await lastRun(rule);
+  const targets = await rows(`select p.invoice_number from public.silo_action_request_targets t
+     join public.payment_requests p on p.id = t.target_id
+    where t.action_id = $1 order by p.created_at`, [run.action_id]);
+  assert.deepEqual(targets.map(t => t.invoice_number),
+    ['BULK-0501', 'BULK-0502', 'BULK-0503', 'BULK-0504', 'BULK-0505'],
+    'and only the records it has not asked about');
+
+  await as(UA, A);
+  await db.query('select public.silo_routine_delete($1)', [rule]);
+  await asSuper();
+  await db.query(`delete from public.payment_requests where invoice_number like 'BULK-%'`);
+});
+
+await test('AP: a date rule reads the workspace’s day, not the database’s', async () => {
+  // REVIEW CYCLE 1 OF THIS PR. The clock session's own day is UTC, so a
+  // workspace behind UTC would have had "N days past its end date" raise its
+  // card a local day early. The two zones below are 26 hours apart, so
+  // whatever hour this test runs at their local dates differ by at least one
+  // day -- which makes the boundary a fact rather than a coin toss.
+  const setTz = async (tz) => {
+    await asSuper();
+    await db.exec(`create or replace function public.silo_company_timezone(p_company_entity_id uuid)
+      returns text language sql stable as $$ select '${tz}'::text $$;`);
+  };
+  const TEST = 'eeeeeeee-0000-4000-8000-0000000fa001';
+  await asSuper();
+  await db.query(`insert into public.marketing_tests (id, company_entity_id, title, status, ends_on)
+    values ($1, $2, 'Boundary', 'running', (now() at time zone 'Etc/GMT+12')::date - 1)`, [TEST, A]);
+  const matches = async () => (await rows(
+    `select id from public.silo_routine_find('tests_running_past_end', $1, null, 26)`, [A]))
+    .some(r => r.id === TEST);
+
+  await setTz('Etc/GMT+12');
+  assert.equal(await matches(), false,
+    'where the workspace works, the day it was due to end has only just passed');
+  await setTz('Pacific/Kiritimati');
+  assert.equal(await matches(), true,
+    'and a workspace a day ahead is past it -- the same row, the same instant, the workspace’s own day');
+
+  await setTz('America/Los_Angeles');     // the fixture's own zone, for what follows
+  await asSuper();
+  await db.query('delete from public.marketing_tests where id = $1', [TEST]);
 });
 
 await test('AD: the slot is a lease, so a second pass in the same minute raises nothing', async () => {

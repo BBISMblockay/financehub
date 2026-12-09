@@ -158,8 +158,12 @@
     if (run.outcome === 'raised') {
       const n = Number(run.detail?.records || 0);
       const over = Number(run.detail?.left_over || 0);
+      // A firing looks no deeper than 500 records still to ask about, so past
+      // that the number waiting is a floor, and the text says so rather than
+      // stating a count it cannot stand behind.
+      const overText = run.detail?.left_over_capped ? `${over}+` : String(over);
       const main = n === 1 ? 'Raised a card for 1 record' : `Raised one card for ${n} records`;
-      return over > 0 ? `${main} — ${over} more are waiting for the next run` : main;
+      return over > 0 ? `${main} — ${overText} more are waiting for the next run` : main;
     }
     if (run.outcome === 'error') return `Failed — ${esc(run.reason || 'unknown')}`;
     return SKIPS[run.reason] ? SKIPS[run.reason] : `Skipped — ${esc(run.reason || 'no reason recorded')}`;
