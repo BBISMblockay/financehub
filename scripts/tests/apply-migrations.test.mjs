@@ -11,7 +11,10 @@
  * No network, no database, no install. Run:
  *   node scripts/tests/apply-migrations.test.mjs
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   parseMigrationFile, refusalReason, migrationRequestSql,
@@ -178,6 +181,49 @@ await test('the applier\'s own files start the workflow that uses it', () => {
   for (const p of ['scripts/lib/apply-migrations-core.mjs', 'scripts/apply-new-migrations.mjs']) {
     ok(paths.includes(p), `${p} should be a trigger path`);
   }
+});
+
+await test('a migration re-issued under a new version is seen as added', () => {
+  // The ONLY recovery when two branches claim one timestamp is to re-issue the
+  // file under a fresh version, which check-migration-versions.mjs tells you to
+  // do. That is a high-similarity RENAME: with git's rename detection on, the
+  // diff reports neither an A nor a D, the applier's list comes out EMPTY, and
+  // the run goes green having applied nothing. Measured on 20261209233000,
+  // claimed twice on 2026-12-09. This runs the real git command both ways.
+  const dir = mkdtempSync(join(tmpdir(), 'reissue-'));
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  try {
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.com');
+    git('config', 'user.name', 'T');
+    const body = Array.from({ length: 160 }, (_, i) => `select ${i};`).join('\n');
+    writeFileSync(join(dir, 'a.sql'), `-- version 1\n${body}\n`);
+    git('add', '-A');
+    git('commit', '-qm', 'first');
+    const base = git('rev-parse', 'HEAD').trim();
+    rmSync(join(dir, 'a.sql'));
+    writeFileSync(join(dir, 'b.sql'), `-- version 2, re-issued\n${body}\n`);
+    git('add', '-A');
+    git('commit', '-qm', 'reissue');
+
+    const added = (...extra) =>
+      git('diff', '--name-only', ...extra, '--diff-filter=A', base, 'HEAD').trim();
+    // The flag is what makes the re-issued file visible at all.
+    eq(added(), '', 'rename detection hides it');
+    eq(added('--no-renames'), 'b.sql', 'with --no-renames it is an addition');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test('the applier diff does not let git pair a re-issue as a rename', () => {
+  const yml = readFileSync(
+    fileURLToPath(new URL('../../.github/workflows/auto-apply-migrations.yml', import.meta.url)),
+    'utf8',
+  );
+  const line = yml.split('\n').find((l) => l.includes("--diff-filter=A ") && l.includes('supabase/migrations/'));
+  ok(line, 'the migrations diff line should exist');
+  ok(line.includes('--no-renames'), 'the migrations diff must pass --no-renames');
 });
 
 await test('CONCURRENTLY inside a function body is still refused', () => {
