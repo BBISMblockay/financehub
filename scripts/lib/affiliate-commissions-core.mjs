@@ -25,6 +25,17 @@ export function dayOffset(at, days) {
 // job, which is why the chained call never replaces it.
 export const CHAINED_LOOKBACK_DAYS = 3;
 
+// Which programs the run visits, and which of them earn.
+//
+// A program's status is about whether the brand is still RECRUITING and
+// PAYING, not about whether its codes work: a closed program's discounts are
+// still live in the store until somebody switches them off, and a leaked code
+// is used most after the program it belongs to is forgotten. So the run
+// records orders for every program that was ever live, and only an active one
+// accrues a commission on them.
+export const SWEPT_PROGRAM_STATUSES = ['active', 'paused', 'closed'];
+export const EARNING_PROGRAM_STATUSES = ['active'];
+
 export async function runCommissions({ supabase, now = () => new Date(), deliverNotices = null, log = () => {}, onlyProgramId = '', onlyCompanyIds = null, lookbackDays = LOOKBACK_DAYS, source = 'nightly' }) {
   const summary = { programs: 0, failed: 0, entries_accrued: 0, entries_reduced: 0, notices: null };
   // An EMPTY company list means "no company in this run has an affiliate
@@ -32,7 +43,18 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
   // on nothing would quietly resolve the whole platform on a single store's
   // sync.
   if (Array.isArray(onlyCompanyIds) && onlyCompanyIds.length === 0) return summary;
-  let q = supabase.from('affiliate_programs').select('id, company_entity_id, name').eq('status', 'active');
+  // Every program that is not a DRAFT, not just the active ones. Closing or
+  // pausing a program switches nothing off in the store: its discount codes
+  // and its trackable links stay usable at checkout, so the orders keep
+  // arriving. Sweeping active programs only meant SILO stopped RECORDING
+  // those orders on the day the program closed -- the code's usage became
+  // invisible in Studio, in the attribution view and in every report, which
+  // is exactly when a leaked code needs to be visible.
+  //
+  // Recording is not paying. `EARNING_PROGRAM_STATUSES` below is what gates
+  // the money steps, and it is still 'active' alone, so a closed or paused
+  // program accrues nothing from this change.
+  let q = supabase.from('affiliate_programs').select('id, company_entity_id, name, status').in('status', SWEPT_PROGRAM_STATUSES);
   if (onlyProgramId) q = q.eq('id', onlyProgramId);
   if (Array.isArray(onlyCompanyIds)) q = q.in('company_entity_id', onlyCompanyIds);
   const { data: programs, error } = await q;
@@ -44,13 +66,18 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
   for (const p of programs || []) {
     summary.programs += 1;
     const started = now().toISOString();
+    // A program that is not active is RECORDED only: its orders are matched
+    // to its codes and links, and no commission is accrued on them. The
+    // stored record says which of the two this run was, so "no entries" on a
+    // closed program reads as the rule rather than as a run that did nothing.
+    const earns = EARNING_PROGRAM_STATUSES.includes(p.status);
     // `source` is in the stored record so a short chained run cannot be read
     // as the nightly sweep having covered 45 days.
-    let status = 'success', result = { program_id: p.id, from, to, source };
+    let status = 'success', result = { program_id: p.id, from, to, source, program_status: p.status ?? null, recorded_only: !earns };
     try {
       const r1 = await supabase.rpc('affiliate_resolve_attributions', { p_program: p.id, p_from: from, p_to: to });
       if (r1.error) throw new Error(`resolve: ${r1.error.message}`);
-      const r2 = await supabase.rpc('affiliate_accrue_commissions', { p_program: p.id, p_from: from, p_to: to });
+      const r2 = earns ? await supabase.rpc('affiliate_accrue_commissions', { p_program: p.id, p_from: from, p_to: to }) : { data: null };
       if (r2.error) throw new Error(`accrue: ${r2.error.message}`);
       result = { ...result, orders_recorded: r1.data?.rows_written ?? null, entries_accrued: r2.data?.entries_accrued ?? 0,
         entries_reduced: r2.data?.entries_reduced ?? 0, net_amount_cents: r2.data?.net_amount_cents ?? 0 };
@@ -75,7 +102,8 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
       // recorded on the run and does not undo the commissions above; before
       // the migration is applied the function does not exist, which is not
       // a failure.
-      const r3 = await supabase.rpc('affiliate_seed_sweep', { p_program: p.id });
+      // Seeding pays a rep back, so it follows the money rule: active only.
+      const r3 = earns ? await supabase.rpc('affiliate_seed_sweep', { p_program: p.id }) : { data: null };
       if (r3.error) {
         const missing = r3.error.code === 'PGRST202' || /affiliate_seed_sweep/.test(r3.error.message || '') && /not find|does not exist/i.test(r3.error.message || '');
         if (!missing) { status = 'error'; summary.failed += 1; result.seeding_error = r3.error.message; }
@@ -85,8 +113,10 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
       // The past-customer badge on this program's prospects. Nightly only:
       // it is a recruiting aid, not a money step, and a chained sync run has
       // nothing new for it. Its failure is recorded and changes nothing else
-      // on the run -- a missing badge must never cost a commission.
-      if (source === 'nightly') {
+      // on the run -- a missing badge must never cost a commission. A program
+      // that is not recruiting has no prospects to badge, so it is skipped
+      // with the other non-recording steps.
+      if (source === 'nightly' && earns) {
         try {
           result.customer_match = await refreshAndMatchCustomers({
             supabase, program: p, now,
