@@ -261,6 +261,10 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
               title: p.title,
               image_url: IMAGE_RE.test(String(p.image_url || '')) ? p.image_url : null,
               link: p.product_path ? affiliateLink(store, code, p.product_path) : null,
+              // Never: a launch asks the rep to PUSH these, it does not hand
+              // them out (20261210220000). Said on the row rather than left to
+              // the renderer, so a future caller fails closed.
+              seedable: false,
             })),
           } : {}),
         })),

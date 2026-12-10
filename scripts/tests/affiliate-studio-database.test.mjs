@@ -145,6 +145,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+import { readSharedText } from '../lib/shared-file-fragments.mjs';
 
 const MUT = process.env.AFFILIATE_DB_MUTATION || '';
 // A mutation may also break verify_v2_schema.sql itself: readVerify() applies
@@ -2684,7 +2685,19 @@ await check('S1b seeding is offered on the shared side of products only', async 
   await as(null, null);
   const ok = (await one(`select public.affiliate_portal_seed_request('hash-pat',$1,null,null) as r`, [shared])).r;
   assert.equal(ok.state, 'approved', 'while a product the brand shared is still approved as it is asked for');
+  // The production verify predicate, run verbatim against this schema. The
+  // base file is frozen, so the check lives in a fragment and only
+  // readSharedText('verify') can see it -- a wrong signature or a `prosrc`
+  // pattern that never matches would otherwise ship as a permanent verdict
+  // with nothing in CI reading it.
+  const verify = readSharedText('verify');
+  const block = verify.split('-- ── Seeding is offered on the shared side of products only (20261210220000) ──')[1];
+  assert.ok(block, 'the verify fragment for this migration is there');
+  const stmt = `select${block.split('\nselect')[1].split(';')[0]};`;
   await asSuper();
+  const vout = await one(stmt);
+  assert.equal(vout.affiliate_seed_shared_products_only_check, 'ok',
+    `verify_v2_schema says: ${vout.affiliate_seed_shared_products_only_check}`);
   await db.query('delete from affiliate_seed_claims where feed_item_id = $1', [shared]);
   await db.query('delete from affiliate_feed_items where id = any($1)', [[pushed, pathless, shared, launch]]);
   await as(null, null);
