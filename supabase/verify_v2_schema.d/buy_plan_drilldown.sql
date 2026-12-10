@@ -19,6 +19,11 @@
 --     its share of the plan behind the same number as one holding exactly it.
 --   * Either view stops honouring excluded_location_tags, so a drill-down
 --     adds up to more stock than the row it was opened from.
+--   * Either view goes back to rounding each child's share on its own, which
+--     does not reconcile: a category with 2 units open to buy over three
+--     titles of equal share rounds 0.667 up three times and asks the buyer
+--     for 3. Whole units are allocated by largest remainder, so `floor(`
+--     stands in both view definitions.
 --   * The sizes view stops grouping by SKU, so one size arriving under two
 --     variant labels reads as two half-covered sizes.
 select
@@ -61,6 +66,9 @@ select
     when position('excluded_tags' in pg_get_viewdef(to_regclass('public.buy_plan_titles_v'))) = 0
       or position('excluded_tags' in pg_get_viewdef(to_regclass('public.buy_plan_sizes_v'))) = 0
       then 'BROKEN: the drill-down stopped honouring excluded_location_tags, so it adds up to more stock than the category row it was opened from'
+    when position('floor(' in lower(pg_get_viewdef(to_regclass('public.buy_plan_titles_v')))) = 0
+      or position('floor(' in lower(pg_get_viewdef(to_regclass('public.buy_plan_sizes_v')))) = 0
+      then 'BROKEN: the drill-down no longer allocates whole units by largest remainder; rounding each child on its own does not reconcile, so a category with 2 units open to buy over three equal titles asks the buyer for 3'
     when position('variant_labels' in pg_get_viewdef(to_regclass('public.buy_plan_sizes_v'))) = 0
       then 'BROKEN: buy_plan_sizes_v no longer reports how many variant labels a SKU was collapsed from, so one size under two names reads as two half-covered sizes'
     when has_table_privilege('anon', 'public.buy_plan_titles_v', 'select')

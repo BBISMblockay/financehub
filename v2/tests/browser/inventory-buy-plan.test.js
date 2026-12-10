@@ -410,6 +410,10 @@ const r = createReporter('inventory-buy-plan');
 
   /* A product type is a person's own text. */
   r.ok('a category name that is markup reaches the page as text',
+    (await page.$$eval('#demandPane .bp-card--table button[data-bpcat]',
+      (els) => els.filter((e) => e.querySelector('*')).length)) === 0,
+    'a category built an element inside its own button');
+  r.ok('and no script of its own ran',
     (await page.evaluate(() => window.__PWNED__)) === undefined);
   r.ok('and is shown, not swallowed',
     items.some((i) => /<img src=x/.test(i.name)), JSON.stringify(items.map((i) => i.name)));
@@ -489,6 +493,10 @@ const r = createReporter('inventory-buy-plan');
 
   /* A location name comes from a person's own store setup. */
   r.ok('a location name that is markup reaches the page as text',
+    (await page.$$eval('#demandPane .bp-card--table button[data-bploc]',
+      (els) => els.filter((e) => e.querySelector('*')).length)) === 0,
+    'a location built an element inside its own button');
+  r.ok('and no script of its own ran',
     (await page.evaluate(() => window.__PWNED_LOC__)) === undefined);
   r.ok('and is shown, not swallowed',
     locs.some((l) => /<img src=x/.test(l.name)), JSON.stringify(locs.map((l) => l.name)));
@@ -588,7 +596,16 @@ const r = createReporter('inventory-buy-plan');
       && t.n === '—'), JSON.stringify(tRows.map((t) => [t.name, t.n, t.why])));
 
   /* A product title is a person's own text. */
+  // Asserted on the DOM rather than only on whether the injected script RAN:
+  // an onerror fires after the browser has tried to fetch the image, so a
+  // check that only reads window.__PWNED_TITLE__ can be read before the
+  // fetch fails and let an unescaped title through on a slow runner. An
+  // element inside the button is there the moment the row renders.
   r.ok('a title that is markup reaches the page as text',
+    (await page.$$eval('#demandPane .bp-card--table button[data-bptitle]',
+      (els) => els.filter((e) => e.querySelector('*')).length)) === 0,
+    'a title built an element inside its own button');
+  r.ok('and no script of its own ran',
     (await page.evaluate(() => window.__PWNED_TITLE__)) === undefined);
   r.ok('and is shown, not swallowed',
     tRows.some((t) => /<img src=x/.test(t.name)), JSON.stringify(tRows.map((t) => t.name)));

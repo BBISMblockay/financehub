@@ -10,6 +10,9 @@ buy is divided by the same share into `buy_units` — the only quantity to order
 (119,269 units against a 4,736-unit category open to buy on production), which is
 what the earlier per-title page was rejected for. Sizes are grouped by SKU and
 weighted by units over the stock-series bucket nearest the workspace's mix window.
+Whole units are allocated by largest remainder at both levels, so the children sum
+to exactly what the parent was given: rounding each child's share on its own would
+ask for 3 units of a 2-unit open to buy split three ways.
 
 `20261210060000_buy_plan.sql` now drops `buy_plan_v` with `cascade`, because the
 new views build on it and the composed rebuild re-runs every file.

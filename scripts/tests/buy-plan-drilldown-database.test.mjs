@@ -50,6 +50,8 @@
 //   BUY_PLAN_DRILL_MUTATION=titleskipexcluded  excluded stock counts again at the title level
 //   BUY_PLAN_DRILL_MUTATION=sizeskipexcluded   excluded stock counts again at the size level
 //   BUY_PLAN_DRILL_MUTATION=orderonlysize    a size that exists only on an open PO is dropped
+//   BUY_PLAN_DRILL_MUTATION=naiveroundtitle  each title rounds its own share, so three titles order 3 of 2 units
+//   BUY_PLAN_DRILL_MUTATION=naiveroundsize   each size rounds its own share, so two sizes order 2 of 1 unit
 //
 // Run: node --test scripts/tests/buy-plan-drilldown-database.test.mjs
 import assert from 'node:assert/strict';
@@ -62,7 +64,7 @@ import { readSharedText } from '../lib/shared-file-fragments.mjs';
 const MUT = process.env.BUY_PLAN_DRILL_MUTATION || '';
 const MUTS = ['titleownbuy', 'unsignedgap', 'unitshare', 'negativeshare', 'deadtitleplan',
   'anycompanytitle', 'skuperlabel', 'bucketfixed', 'sizeownbuy',
-  'titleskipexcluded', 'sizeskipexcluded', 'orderonlysize'];
+  'titleskipexcluded', 'sizeskipexcluded', 'orderonlysize', 'naiveroundtitle', 'naiveroundsize'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -218,6 +220,16 @@ insert into public.sales_by_product_title_daily_v
 select '${B}', 'Tee Red', 'Tee', 'online', d::date, 100, 2000
   from generate_series(date '${TODAY}' - 90, date '${TODAY}' - 1, interval '1 day') d;
 
+-- Pin: the category whose numbers DO NOT DIVIDE. Three titles selling
+-- exactly the same, a plan of 270 that thirds to 89.999..., and an open to
+-- buy of 2 over three titles -- 0.667 each, which rounded on its own would
+-- ask for 3. Pin A's two sizes then split its single unit 0.5 / 0.5.
+insert into public.sales_by_product_title_daily_v
+  (company_entity_id, product_title, product_type, location_tag, day_date, units_sold, net_sales)
+select '${A}', t, 'Pin', 'online', d::date, 1, 10
+  from generate_series(date '${TODAY}' - 90, date '${TODAY}' - 1, interval '1 day') d,
+       unnest(array['Pin A', 'Pin B', 'Pin C']) t;
+
 insert into public.inventory_on_hand_current_v
   (company_entity_id, product_title, product_type, variant_sku, variant_title,
    location_tag, location_name, total_available_quantity, total_available_inventory_value) values
@@ -233,6 +245,10 @@ insert into public.inventory_on_hand_current_v
   ('${A}', 'Hat Big',   'Hat', 'HB-1', 'One',  'online', 'Online store', 3000, 30000),
   ('${A}', 'Sock Good', 'Sock', 'SG-1', 'One', 'online', 'Online store', 400, 4000),
   ('${A}', 'Sock Even', 'Sock', 'SE-1', 'One', 'online', 'Online store',  87, 870),
+  ('${A}', 'Pin A', 'Pin', 'PA-S', 'S',   'online', 'Online store', 45, 450),
+  ('${A}', 'Pin A', 'Pin', 'PA-M', 'M',   'online', 'Online store', 45, 450),
+  ('${A}', 'Pin B', 'Pin', 'PB-1', 'One', 'online', 'Online store', 90, 900),
+  ('${A}', 'Pin C', 'Pin', 'PC-1', 'One', 'online', 'Online store', 88, 880),
   ('${B}', 'Tee Red',  'Tee', 'TR-S', 'S',     'online', 'Their online', 99999, 999999);
 
 -- The stock series the sizes are read from, row for row the same stock.
@@ -257,6 +273,14 @@ insert into public.inventory_workboard_v
   ('${A}', 'Sock Good', 'Sock', 'SG-1', 'One', 'online', 'Online store', 400, 4000,
      14, 60, 180, 200, 720, date '${TODAY}' - 1),
   ('${A}', 'Sock Even', 'Sock', 'SE-1', 'One', 'online', 'Online store',  87, 870,
+     7, 30, 90, 100, 360, date '${TODAY}' - 1),
+  ('${A}', 'Pin A', 'Pin', 'PA-S', 'S',   'online', 'Online store', 45, 450,
+     3, 15, 45, 50, 180, date '${TODAY}' - 1),
+  ('${A}', 'Pin A', 'Pin', 'PA-M', 'M',   'online', 'Online store', 45, 450,
+     3, 15, 45, 50, 180, date '${TODAY}' - 1),
+  ('${A}', 'Pin B', 'Pin', 'PB-1', 'One', 'online', 'Online store', 90, 900,
+     7, 30, 90, 100, 360, date '${TODAY}' - 1),
+  ('${A}', 'Pin C', 'Pin', 'PC-1', 'One', 'online', 'Online store', 88, 880,
      7, 30, 90, 100, 360, date '${TODAY}' - 1),
   ('${B}', 'Tee Red',  'Tee', 'TR-S', 'S',     'online', 'Their online', 99999, 999999,
      999, 999, 999, 999, 999, date '${TODAY}' - 1);
@@ -292,10 +316,9 @@ if (MUT === 'titleownbuy') {
   // A title is asked to order its own shortfall, which is the fault the
   // per-title page was rejected for: a covered category starts handing out
   // units because one of its titles is light.
-  mutate(`       case when p.share_pct is not null and coalesce(p.category_open_to_buy, 0) > 0
-            then round(p.category_open_to_buy * p.share_pct / 100.0) end as buy_units,`,
+  mutate('       p.buy_units::bigint as buy_units,',
          `       case when p.plan_units is not null
-            then greatest(p.plan_units - (p.on_hand + p.on_order), 0) end as buy_units,`);
+            then greatest(p.plan_units - (p.on_hand + p.on_order), 0)::bigint end as buy_units,`);
 }
 if (MUT === 'unsignedgap') {
   // The gap is clamped at zero, so a title holding three times its share
@@ -363,10 +386,9 @@ if (MUT === 'bucketfixed') {
 if (MUT === 'sizeownbuy') {
   // A size is asked to order its own shortfall instead of its share of what
   // the title was given, so the sizes of a title add up past the title.
-  mutate(`       case when a.share_pct is not null and coalesce(a.title_buy_units, 0) > 0
-            then round(a.title_buy_units * a.share_pct / 100.0) end as buy_units,`,
+  mutate('       a.buy_units::bigint as buy_units,',
          `       case when a.plan_units is not null
-            then greatest(a.plan_units - (a.on_hand + a.on_order), 0) end as buy_units,`);
+            then greatest(a.plan_units - (a.on_hand + a.on_order), 0)::bigint end as buy_units,`);
 }
 if (MUT === 'titleskipexcluded') {
   // Excluded stock counts as coverage again at the title level, so the
@@ -386,6 +408,26 @@ if (MUT === 'orderonlysize') {
   mutate(`  select product_type, product_title, variant_sku from stock
   union select product_type, product_title, variant_sku from sku_order`,
          '  select product_type, product_title, variant_sku from stock');
+}
+if (MUT === 'naiveroundtitle') {
+  // Every title rounds its own share on its own, so a category with 2 units
+  // open to buy over three equal titles asks the buyer for 3.
+  mutate(`         case when f.buy_exact is not null
+              then f.buy_floor + case
+                   when coalesce(f.share_pct, 0) > 0
+                    and f.buy_rank <= greatest(coalesce(f.category_open_to_buy, 0) - f.buy_floor_total, 0)
+                   then 1 else 0 end
+         end as buy_units`, '         round(f.buy_exact) as buy_units');
+}
+if (MUT === 'naiveroundsize') {
+  // The same at the size level: a title with 1 unit to order over two equal
+  // sizes rounds 0.5 up twice and orders 2.
+  mutate(`         case when f.buy_exact is not null
+              then f.buy_floor + case
+                   when coalesce(f.share_pct, 0) > 0
+                    and f.buy_rank <= greatest(coalesce(f.title_buy_units, 0) - f.buy_floor_total, 0)
+                   then 1 else 0 end
+         end as buy_units`, '         round(f.buy_exact) as buy_units');
 }
 
 await db.exec('reset role;');
@@ -521,7 +563,8 @@ test('G  a refunded title takes no share, and the rest still add up to 100', asy
 test('H  another workspace reaches neither view', async () => {
   const mine = await rows('select distinct product_title from public.buy_plan_titles_v order by 1');
   assert.deepEqual(mine.map((r) => r.product_title),
-    ['Hat Big', 'Hat Small', 'Sock Back', 'Sock Even', 'Sock Good',
+    ['Hat Big', 'Hat Small', 'Pin A', 'Pin B', 'Pin C',
+      'Sock Back', 'Sock Even', 'Sock Good',
       'Tee Blue', 'Tee Dead', 'Tee Red']);
   const red = await title('Tee Red');
   assert.equal(n(red.units_window), 900, "not 900 plus the other workspace's 9,000");
@@ -648,4 +691,44 @@ test('O  every column the page asks for exists on the view it asks', async () =>
     const missing = asked.filter((one) => have.indexOf(one) < 0);
     assert.deepEqual(missing, [], `${view} does not carry ${missing.join(', ')}`);
   }
+});
+
+test('P  a category whose numbers do not divide still adds up exactly', async () => {
+  const pin = await cat('Pin');
+  // 270 units of run rate (three titles at 1/day over 90 days), 268 on hand.
+  assert.equal(n(pin.plan_units), 270);
+  assert.equal(n(pin.on_hand), 268);
+  assert.equal(n(pin.open_to_buy), 2, 'two units open to buy over three titles');
+  const all = await rows(
+    `select product_title, share_pct, plan_units, buy_units, category_allocated_units
+       from public.buy_plan_titles_v where product_type = 'Pin' order by product_title`);
+  // Each title's exact third of the plan is 89.999..., which floors to 89 and
+  // would lose three units; each title's exact third of the open to buy is
+  // 0.667, which rounded on its own would ask for three units of two.
+  assert.deepEqual(all.map((r) => n(r.plan_units)), [90, 90, 90], 'the plan divides to the unit');
+  const planned = all.reduce((sum, r) => sum + n(r.plan_units), 0);
+  assert.equal(planned, n(pin.plan_units), 'and sums to the category plan exactly');
+  assert.equal(n(all[0].category_allocated_units), 270);
+  const buy = all.reduce((sum, r) => sum + n(r.buy_units), 0);
+  assert.equal(buy, n(pin.open_to_buy), `the titles asked for ${buy} of 2`);
+  // Deterministic, not arbitrary: equal remainders are broken by title, so
+  // the same workspace reading twice is handed the same two units.
+  assert.deepEqual(all.map((r) => [r.product_title, n(r.buy_units)]),
+    [['Pin A', 1], ['Pin B', 1], ['Pin C', 0]]);
+});
+
+test('Q  a title whose single unit does not halve still adds up exactly', async () => {
+  const a = await title('Pin A');
+  assert.equal(n(a.plan_units), 90);
+  assert.equal(n(a.buy_units), 1, 'one of the category two units');
+  const sizes = await rows(
+    `select variant_sku, share_pct, plan_units, buy_units, title_allocated_units
+       from public.buy_plan_sizes_v where product_title = 'Pin A' order by variant_sku`);
+  assert.deepEqual(sizes.map((r) => n(r.share_pct)), [50, 50], 'two sizes selling the same');
+  assert.deepEqual(sizes.map((r) => n(r.plan_units)), [45, 45]);
+  assert.equal(n(sizes[0].title_allocated_units), 90, 'and the title plan is whole');
+  const buy = sizes.reduce((sum, r) => sum + n(r.buy_units), 0);
+  assert.equal(buy, n(a.buy_units), `the sizes asked for ${buy} of 1`);
+  assert.deepEqual(sizes.map((r) => [r.variant_sku, n(r.buy_units)]),
+    [['PA-M', 1], ['PA-S', 0]], 'the odd unit goes to one size, chosen by SKU');
 });

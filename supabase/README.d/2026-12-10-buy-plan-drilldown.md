@@ -19,6 +19,13 @@ Two columns matter and they are not the same thing:
   to buy, and the sizes of a title to exactly its `buy_units` — so a covered
   category hands out nothing however light one of its titles looks.
 
+Whole units are allocated by **largest remainder**, not by rounding each child's
+share on its own: each child takes the floor of its exact share and the leftover
+whole units go to the largest fractional remainders, tie-broken by title (by SKU
+at the size level). Independent rounding does not reconcile — a category with 2
+units open to buy over three equal titles would round 0.667 up three times and
+ask for 3.
+
 That split exists because the shortfalls do not net off: measured on production
 2026-12-10, plan minus position over 6,003 titles came to 119,269 units against a
 category open to buy of 4,736. Asking for the shortfalls is what got the earlier

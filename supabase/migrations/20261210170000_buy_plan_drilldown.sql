@@ -34,6 +34,18 @@
 -- buy divided over its titles by the same share. A covered category hands out
 -- nothing, however light one of its titles looks.
 --
+-- WHOLE UNITS ARE ALLOCATED BY LARGEST REMAINDER, never by rounding each
+-- child's share on its own. Independent rounding does not reconcile: a
+-- category with 2 units open to buy over three titles of equal share rounds
+-- 0.667 up three times and asks the buyer for 3, and other fractions leave
+-- units unassigned. Each child takes the FLOOR of its exact share and the
+-- units left over go to the largest fractional remainders, tie-broken by
+-- title (and by SKU at the size level) so two reads of the same data hand out
+-- the same units. A child with no share is ordered last and guarded, so a
+-- dead title or size never receives a leftover unit. That is what makes the
+-- titles of a category sum to exactly its plan and its open to buy, and the
+-- sizes of a title to exactly what the title was given.
+--
 -- SIZES COME FROM A DIFFERENT SERIES, deliberately. SILO's daily sales series
 -- is per TITLE and carries only an array of SKUs, so there is no per-SKU
 -- revenue to weight with. The stock series (inventory_workboard_mv) carries
@@ -213,12 +225,54 @@ allocated as (
               else 'none' end as share_basis
     from shared s
 ),
-planned as (
+unrounded as (
+  -- Integer units are allocated by LARGEST REMAINDER, never by round() per
+  -- row. Rounding each child on its own does not reconcile: a category with
+  -- 2 units open to buy over three titles of equal share rounds 0.667 up
+  -- three times and asks the buyer for 3, and other fractions leave units
+  -- unassigned. Each title takes the FLOOR of its exact share; the whole
+  -- units left over go to the largest fractional remainders, tie-broken by
+  -- title so the answer is stable. A title with no share is ordered last and
+  -- guarded, so a dead title never receives a leftover unit.
   select a.*,
          case when a.has_plan and a.share_pct is not null
-              then round(a.category_plan_units * a.share_pct / 100.0)
-         end as plan_units
+              then a.category_plan_units * a.share_pct / 100.0 end as plan_exact,
+         case when a.share_pct is not null and coalesce(a.category_open_to_buy, 0) > 0
+              then a.category_open_to_buy * a.share_pct / 100.0 end as buy_exact
     from allocated a
+),
+floors as (
+  select u.*,
+         floor(coalesce(u.plan_exact, 0)) as plan_floor,
+         floor(coalesce(u.buy_exact, 0))  as buy_floor,
+         sum(floor(coalesce(u.plan_exact, 0))) over w as plan_floor_total,
+         sum(floor(coalesce(u.buy_exact, 0)))  over w as buy_floor_total,
+         row_number() over (partition by u.product_type
+           order by case when coalesce(u.share_pct, 0) > 0 then 0 else 1 end,
+                    coalesce(u.plan_exact, 0) - floor(coalesce(u.plan_exact, 0)) desc,
+                    u.product_title) as plan_rank,
+         row_number() over (partition by u.product_type
+           order by case when coalesce(u.share_pct, 0) > 0 then 0 else 1 end,
+                    coalesce(u.buy_exact, 0) - floor(coalesce(u.buy_exact, 0)) desc,
+                    u.product_title) as buy_rank
+    from unrounded u
+  window w as (partition by u.product_type)
+),
+planned as (
+  select f.*,
+         case when f.plan_exact is not null
+              then f.plan_floor + case
+                   when coalesce(f.share_pct, 0) > 0
+                    and f.plan_rank <= greatest(coalesce(f.category_plan_units, 0) - f.plan_floor_total, 0)
+                   then 1 else 0 end
+         end as plan_units,
+         case when f.buy_exact is not null
+              then f.buy_floor + case
+                   when coalesce(f.share_pct, 0) > 0
+                    and f.buy_rank <= greatest(coalesce(f.category_open_to_buy, 0) - f.buy_floor_total, 0)
+                   then 1 else 0 end
+         end as buy_units
+    from floors f
 )
 select p.product_type,
        p.product_title,
@@ -248,7 +302,7 @@ select p.product_type,
        -- its share of the category's plan
        p.has_plan,
        p.plan_source,
-       p.plan_units,
+       p.plan_units::bigint as plan_units,
        -- SIGNED, and never called an order. A title holding less than its
        -- share of the plan is a MIX fault inside the category, and the
        -- category may be two times over-bought while this row is short: the
@@ -262,8 +316,7 @@ select p.product_type,
        -- over its titles by the same share. It sums to the category's open to
        -- buy, so a covered category hands out nothing however light one of
        -- its titles looks.
-       case when p.share_pct is not null and coalesce(p.category_open_to_buy, 0) > 0
-            then round(p.category_open_to_buy * p.share_pct / 100.0) end as buy_units,
+       p.buy_units::bigint as buy_units,
        case when coalesce(p.plan_units, 0) > 0
             then round((p.on_hand + p.on_order) / p.plan_units, 2) end as cover_x,
        case when coalesce(p.plan_units, 0) > 0 and p.horizon_days > 0
@@ -414,11 +467,53 @@ shared as (
 allocated as (
   select s.*,
          case when s.title_units_window > 0
-              then 100 * greatest(s.units_window, 0) / s.title_units_window end as share_pct,
-         case when s.title_units_window > 0 and s.title_plan_units is not null
-              then round(s.title_plan_units * greatest(s.units_window, 0) / s.title_units_window)
-         end as plan_units
+              then 100 * greatest(s.units_window, 0) / s.title_units_window end as share_pct
     from shared s
+),
+unrounded as (
+  -- Largest remainder here too, for the reason given at the title level: a
+  -- title with 1 unit to order over two equal sizes would round 0.5 up twice
+  -- and order 2. Tie-broken by SKU, so the sizes of a title sum to exactly
+  -- what the title was given and no further.
+  select a.*,
+         case when a.share_pct is not null and a.title_plan_units is not null
+              then a.title_plan_units * a.share_pct / 100.0 end as plan_exact,
+         case when a.share_pct is not null and coalesce(a.title_buy_units, 0) > 0
+              then a.title_buy_units * a.share_pct / 100.0 end as buy_exact
+    from allocated a
+),
+floors as (
+  select u.*,
+         floor(coalesce(u.plan_exact, 0)) as plan_floor,
+         floor(coalesce(u.buy_exact, 0))  as buy_floor,
+         sum(floor(coalesce(u.plan_exact, 0))) over w as plan_floor_total,
+         sum(floor(coalesce(u.buy_exact, 0)))  over w as buy_floor_total,
+         row_number() over (partition by u.product_type, u.product_title
+           order by case when coalesce(u.share_pct, 0) > 0 then 0 else 1 end,
+                    coalesce(u.plan_exact, 0) - floor(coalesce(u.plan_exact, 0)) desc,
+                    u.variant_sku) as plan_rank,
+         row_number() over (partition by u.product_type, u.product_title
+           order by case when coalesce(u.share_pct, 0) > 0 then 0 else 1 end,
+                    coalesce(u.buy_exact, 0) - floor(coalesce(u.buy_exact, 0)) desc,
+                    u.variant_sku) as buy_rank
+    from unrounded u
+  window w as (partition by u.product_type, u.product_title)
+),
+placed as (
+  select f.*,
+         case when f.plan_exact is not null
+              then f.plan_floor + case
+                   when coalesce(f.share_pct, 0) > 0
+                    and f.plan_rank <= greatest(coalesce(f.title_plan_units, 0) - f.plan_floor_total, 0)
+                   then 1 else 0 end
+         end as plan_units,
+         case when f.buy_exact is not null
+              then f.buy_floor + case
+                   when coalesce(f.share_pct, 0) > 0
+                    and f.buy_rank <= greatest(coalesce(f.title_buy_units, 0) - f.buy_floor_total, 0)
+                   then 1 else 0 end
+         end as buy_units
+    from floors f
 )
 select a.product_type,
        a.product_title,
@@ -437,7 +532,7 @@ select a.product_type,
        (a.on_hand + a.on_order)::bigint as position_units,
        a.has_plan,
        a.title_plan_units,
-       a.plan_units,
+       a.plan_units::bigint as plan_units,
        -- Signed, for the same reason as the title level: a size short of its
        -- share of a title that is already over-bought is a size-mix fault,
        -- not units to order.
@@ -445,8 +540,7 @@ select a.product_type,
             then (a.plan_units - (a.on_hand + a.on_order))::bigint end as gap_units,
        -- The title's own buy quantity split by this size's share, so the
        -- sizes of a title sum to what the title was given and no further.
-       case when a.share_pct is not null and coalesce(a.title_buy_units, 0) > 0
-            then round(a.title_buy_units * a.share_pct / 100.0) end as buy_units,
+       a.buy_units::bigint as buy_units,
        case when coalesce(a.plan_units, 0) > 0
             then round((a.on_hand + a.on_order) / a.plan_units, 2) end as cover_x,
        case when coalesce(a.plan_units, 0) > 0 and a.horizon_days > 0
@@ -461,7 +555,7 @@ select a.product_type,
             when (a.on_hand + a.on_order) >  a.plan_units     then 'heavy'
             when (a.on_hand + a.on_order) <  a.plan_units / 2.0 then 'light'
             else 'balanced' end as stance
-  from allocated a;
+  from placed a;
 
 alter view public.buy_plan_sizes_v set (security_invoker = true);
 revoke all on public.buy_plan_sizes_v from public, anon;
