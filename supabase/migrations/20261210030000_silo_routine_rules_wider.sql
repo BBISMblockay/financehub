@@ -1,5 +1,15 @@
 -- ---------------------------------------------------------------------------
--- More rules, and only the ones that can tell the truth (20261209233000)
+-- More rules, and only the ones that can tell the truth (20261210030000)
+-- ---------------------------------------------------------------------------
+-- RE-ISSUED. This file first merged as 20261209233000, and another branch's
+-- 20261209233000_mcp_catalog_key_header.sql merged minutes earlier and took
+-- that version, so the applier logged
+--   skip ... (version 20261209233000 already recorded)
+-- and NOTHING in here reached production, with a GREEN auto-apply run. Same
+-- class as #1619. The version below is new, and the header is rewritten so
+-- git records this as an ADDED file -- a pure rename is R, and the applier
+-- only ever considers --diff-filter=A, so a rename would be skipped twice.
+-- Body unchanged from the reviewed one.
 -- ---------------------------------------------------------------------------
 -- Blake, 2026-12-09: the shipped list "doesn't tell us much of the flows. and
 -- seems light compared to all available capabilities silo has", and the list

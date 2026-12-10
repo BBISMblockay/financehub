@@ -73,7 +73,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'rulevaluenotoffered', 'ruleceiling', 'ruleownergone', 'ruleraisegrant', 'ruleauthoritygrant',
   'rulefindergrant', 'rulefinderwrites', 'rulefinderunscoped', 'rulepinclock', 'ruledeclaration',
   'ruleapprovecase', 'rulededupeafterlimit', 'rulependingafterlimit', 'ruledbday',
-  // 20261209233000: two more capabilities and three more rules.
+  // 20261210030000: two more capabilities and three more rules.
   'adidealive', 'launchfinderday', 'bookingfinderstatus', 'bookingfuture'];
 // RETIRED by 20261209190000, which rewrote what they mutated: `routineanycompany`,
 // `routineunsettled` (silo_routine_save_from_action), `routinenolease`,
@@ -461,7 +461,7 @@ drop policy if exists shipment_bookings_rw on public.shipment_bookings;
 create policy shipment_bookings_rw on public.shipment_bookings for all to authenticated
   using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
 
--- The two tables 20261209233000 declares. ad_ideas carries the CHECK that is
+-- The two tables 20261210030000 declares. ad_ideas carries the CHECK that is
 -- the reason its card must never offer 'live': production has
 -- ad_ideas_live_names_ads, so a card offering it could only ever fail.
 create table public.ad_ideas (
@@ -1083,13 +1083,13 @@ switch (MUT) {
 await db.exec(rulesSql);
 await db.exec(rulesSql);
 
-// MORE RULES, AND ONLY THE HONEST ONES (20261209233000). Two capabilities and
+// MORE RULES, AND ONLY THE HONEST ONES (20261210030000). Two capabilities and
 // three finders, all data. Run twice, because every one of these files has to
 // be idempotent: the applier sends a file once, but a rebuild through
 // post_merge.d sends it again.
-let widerSql = await readFile(new URL('../../supabase/migrations/20261209233000_silo_routine_rules_wider.sql', import.meta.url), 'utf8');
+let widerSql = await readFile(new URL('../../supabase/migrations/20261210030000_silo_routine_rules_wider.sql', import.meta.url), 'utf8');
 const widerMutate = (from, to) => {
-  assert.ok(widerSql.includes(from), `mutation ${MUT}: pattern not found in 20261209233000`);
+  assert.ok(widerSql.includes(from), `mutation ${MUT}: pattern not found in 20261210030000`);
   widerSql = widerSql.split(from).join(to);
 };
 switch (MUT) {
@@ -1510,7 +1510,7 @@ await test('N: a capability is a row, and an action cannot name one that is not 
       // same machinery and nothing else.
       'set_request_status', 'set_concept_status', 'set_marketing_test_status',
       'set_booking_status',
-      // 20261209233000: two more, and the list is deliberately shorter than
+      // 20261210030000: two more, and the list is deliberately shorter than
       // the candidates -- a queue whose next step is an RPC, or whose rows a
       // vendor sync overwrites, is not a capability yet.
       'set_ad_idea_status', 'set_launch_status'].sort());
