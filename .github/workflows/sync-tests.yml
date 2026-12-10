@@ -4012,7 +4012,7 @@ jobs:
       - name: Execute buy plan regressions
         run: |
           node scripts/tests/buy-plan-database.test.mjs
-          for m in latededucted anyforecast notstockedbuys plannedbuys negativeotb pastorderby leadsilent mixsilent anycompany; do
+          for m in latededucted anyforecast notstockedbuys plannedbuys negativeotb pastorderby leadsilent mixsilent anycompany projtwice overallocate oversum; do
             if BUY_PLAN_MUTATION="$m" node scripts/tests/buy-plan-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

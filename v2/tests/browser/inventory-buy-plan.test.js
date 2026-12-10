@@ -34,7 +34,12 @@ const MUTATIONS = {
     '    if (false) {'],
   // The phone gets the desktop's table as well as the list, which is the
   // fault the tab this replaced was rejected for.
-  bothlayouts: ['/v2/buy-plan.css', '.bp-card { display: none; }', '.bp-card { display: block; }'],
+  bothlayouts: ['/v2/buy-plan.css', '.bp-card--table { display: none; }', '.bp-card--table { display: block; }'],
+  // The phone loses Settings: the narrow-screen rule hides the card CLASS, so
+  // the settings panels go with the table and a phone gets a Settings section
+  // containing nothing.
+  hidesettings: ['/v2/buy-plan.js', '<div class="bcn-card bp-card bp-card--table">',
+    '<div class="bcn-card bp-card">'],
   // Settings stops being saved against the workspace, so a write lands
   // wherever the insert backstop puts it.
   nocompanysave: ['/v2/buy-plan.js', '      if (co && co.id) row.company_entity_id = co.id;', ''],
@@ -288,6 +293,22 @@ const r = createReporter('inventory-buy-plan');
   });
   r.ok('the phone gets the list', layout.list === true, JSON.stringify(layout));
   r.ok('and not the desktop’s table', layout.table === false, JSON.stringify(layout));
+  // Settings is a card too. Hiding the card class on a narrow screen left a
+  // phone tapping Settings and seeing nothing at all -- the same fault, on the
+  // same tab, that this page was rebuilt for.
+  await phone.click('#demandPane [data-bptab="settings"]');
+  await phone.waitForTimeout(200);
+  const settingsOnPhone = await phone.evaluate(() => {
+    const field = document.querySelector('#demandPane [data-setting="horizon_days"]');
+    const save = document.querySelector('#demandPane [data-savesettings]');
+    const shown = (el) => !!el && !!el.getClientRects().length;
+    return { field: shown(field), save: shown(save) };
+  });
+  r.ok('Settings is usable on the phone, not hidden with the table',
+    settingsOnPhone.field === true && settingsOnPhone.save === true, JSON.stringify(settingsOnPhone));
+  await phone.click('#demandPane [data-bptab="buy"]');
+  await phone.waitForTimeout(200);
+
   r.ok('nothing is wider than the phone',
     await phone.evaluate(() => document.querySelector('#demandPane').scrollWidth
       <= document.documentElement.clientWidth + 1),

@@ -57,6 +57,14 @@ select
     when position('GREATEST' in right(
            split_part(pg_get_viewdef(to_regclass('public.buy_plan_v')), 'AS order_by_date', 1), 500)) = 0
       then 'BROKEN: buy_plan_v''s order_by_date is no longer clamped to today, so a category already past its date is handed a day in the past as an instruction'
+    when not exists (
+      select 1 from pg_trigger t
+       where t.tgrelid = to_regclass('public.buy_plan_mix_overrides')
+         and t.tgname = 'buy_plan_mix_overrides_total'
+         and not t.tgisinternal)
+      then 'BROKEN: buy_plan_mix_overrides lost the trigger holding its shares to 100 percent; two categories can each be given the whole projection and the plan counts the same dollar twice'
+    when position('share_remainder_pct' in pg_get_viewdef(to_regclass('public.buy_plan_v'))) = 0
+      then 'BROKEN: buy_plan_v no longer gives the categories without a hand-set share only what is left over, so a projected dollar is planned more than once'
     when exists (
       select 1 from pg_class c
        where c.oid in (to_regclass('public.buy_plan_settings'),

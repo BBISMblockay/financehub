@@ -53,7 +53,8 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MUT = process.env.BUY_PLAN_MUTATION || '';
 const MUTS = ['latededucted', 'anyforecast', 'notstockedbuys', 'plannedbuys',
-  'negativeotb', 'pastorderby', 'leadsilent', 'mixsilent', 'anycompany'];
+  'negativeotb', 'pastorderby', 'leadsilent', 'mixsilent', 'anycompany',
+  'projtwice', 'overallocate', 'oversum'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -348,6 +349,27 @@ if (MUT === 'mixsilent') {
   mutate("         case when l.share_override_pct is not null then 'override' else 'actuals' end as mix_source,",
          "         'actuals' as mix_source,");
 }
+if (MUT === 'projtwice') {
+  // The projected dollars are prorated by the projected fraction of the
+  // window a second time, although they only ever covered those days. On a
+  // 90-day window with 21 projected days that throws away 77% of the
+  // projected half and can hide an open to buy outright.
+  mutate(`              then p.proj_sales * (p.share_pct / 100.0) / p.price_per_unit`,
+         `              then (p.proj_sales * (p.share_pct / 100.0) / p.price_per_unit)
+                   * (p.proj_days::numeric / nullif(p.horizon_days, 0))`);
+}
+if (MUT === 'overallocate') {
+  // A hand-set share stops taking from the others, so the categories without
+  // one still divide the whole projection between them and the same dollar is
+  // planned twice.
+  mutate('         coalesce(l.share_override_pct, l.share_remainder_pct) as share_pct,',
+         '         coalesce(l.share_override_pct, l.share_actual_pct) as share_pct,');
+}
+if (MUT === 'oversum') {
+  // The set of hand-set shares may add up past 100%, so two categories can
+  // each be given the whole projected total.
+  mutate('  if v_total > 100 then', '  if v_total > 1000000 then');
+}
 if (MUT === 'anycompany') {
   // The sales mix drops its company filter, so another workspace's sales
   // decide this one's category shares and run rates.
@@ -392,14 +414,17 @@ test('B  a partly projected window is a hybrid plan, and its halves cover it', a
   assert.equal(tee.plan_source, 'hybrid');
   assert.equal(n(tee.projection_days), PROJ_DAYS, 'only the days actually projected, in the active scenario');
   assert.equal(n(tee.history_days), HORIZON - PROJ_DAYS);
-  assert.ok(n(tee.projection_units) > 0, 'the projected half is real units');
   assert.ok(Math.abs(n(tee.plan_units) - (n(tee.projection_units) + n(tee.history_units))) <= 1,
     'the plan is its two halves and nothing else');
-  // $20,000 projected over a window Tee holds 76.6% of, at $20 a unit, for the
-  // 20 days of 90 that are projected.
-  assert.equal(n(tee.price_per_unit), 20);
   // $26,100 of net sales over the window, $18,000 of it Tee.
+  assert.equal(n(tee.price_per_unit), 20);
   assert.ok(Math.abs(n(tee.mix_share_pct) - 68.97) < 0.05, `share was ${tee.mix_share_pct}`);
+  // The EXACT units, which is the only form of this check that catches a
+  // second proration: $20,000 projected over 20 days, 68.9655% of it Tee, at
+  // $20 a unit = 690. Prorating again by 20/90 would say 153 and the row
+  // would still look plausible.
+  assert.equal(n(tee.projection_units), 690,
+    'the projected dollars already cover only the projected days');
 });
 
 test('C  the frozen forecast used is the method that was selected', async () => {
@@ -478,7 +503,7 @@ test('J  lead time names the step it stopped at', async () => {
   assert.equal(sock.lead_source, 'company median');
 });
 
-test('K  a hand-set mix share is reported as the person\'s own number', async () => {
+test('K  a hand-set mix share takes from the others, and a set over 100% is refused', async () => {
   const before = await cat('Hat');
   assert.equal(before.mix_source, 'actuals');
   await db.query(`insert into public.buy_plan_mix_overrides
@@ -487,6 +512,34 @@ test('K  a hand-set mix share is reported as the person\'s own number', async ()
   assert.equal(after.mix_source, 'override');
   assert.equal(n(after.mix_share_pct), 40);
   assert.ok(n(after.projection_units) > n(before.projection_units), 'the override is what the plan uses');
+
+  // The 60% left over is divided between the categories WITHOUT one, in
+  // proportion to their own sales -- so one projected dollar is never planned
+  // twice. Tee had 68.97% of everything; of the three categories with no
+  // override it has $18,000 of $21,600, and 60% of that is 50%.
+  const tee = await cat('Tee');
+  assert.equal(tee.mix_source, 'actuals');
+  assert.ok(Math.abs(n(tee.mix_share_pct) - 50) < 0.05, `Tee took ${tee.mix_share_pct}`);
+  const shares = (await rows('select mix_share_pct from public.buy_plan_v where mix_share_pct is not null'))
+    .reduce((t, r) => t + n(r.mix_share_pct), 0);
+  assert.ok(Math.abs(shares - 100) < 0.2, `the shares add up to ${shares}`);
+
+  // Two categories at 60% each would plan 120% of the projection.
+  const refused = await fails(`insert into public.buy_plan_mix_overrides
+      (company_entity_id, product_type, share_pct) values ($1, 'Tee', 61)`, [A]);
+  assert.ok(refused && /buy_plan_mix_overrides_total_exceeded/.test(refused),
+    `a set of shares over 100% must be refused: ${refused}`);
+  // Moving a share from one category to another inside one transaction must
+  // still be possible, which is why the trigger is deferrable.
+  await db.exec('begin; set constraints all deferred;');
+  await db.query(`insert into public.buy_plan_mix_overrides
+      (company_entity_id, product_type, share_pct) values ($1, 'Sock', 60)`, [A]);
+  await db.query(`delete from public.buy_plan_mix_overrides
+     where company_entity_id = $1 and product_type = 'Hat'`, [A]);
+  await db.exec('commit;');
+  const sock = await cat('Sock');
+  assert.equal(n(sock.mix_share_pct), 60, 'the move went through as one change');
+
   await db.query('delete from public.buy_plan_mix_overrides where company_entity_id = $1', [A]);
 });
 

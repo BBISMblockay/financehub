@@ -77,6 +77,12 @@ switch (MUT) {
     break;
   // A full page of rows is treated as the whole answer, so a total is wrong
   // and nothing says so.
+  // The phone loses Settings: hiding the card CLASS hides the settings panels
+  // too, which is the fault this page was rebuilt for, on the same tab.
+  case 'hidesettings':
+    mutate("'<div class=\"bcn-card bp-card bp-card--table\"><div class=\"bcn-matrix-scroll\">'",
+           "'<div class=\"bcn-card bp-card\"><div class=\"bcn-matrix-scroll\">'");
+    break;
   case 'fullpageok':
     mutate("    if (r.data.length >= 1000) throw new Error('Too many categories to plan from');\n", '');
     break;
@@ -302,9 +308,13 @@ r.test('every read goes through the shared report engine, SELECT only', () => {
 });
 
 r.test('the phone gets the list and the desktop gets the table, never both', () => {
-  r.has(css, '.bp-card { display: none; }');
+  r.has(css, '.bp-card--table { display: none; }');
   r.has(css, '@media (min-width: 760px)');
   r.has(css, '.bp-list { display: none; }');
+  // Only the TABLE's card is hidden. Hiding every .bp-card took Settings with
+  // it, so a phone had a Settings section containing nothing.
+  r.not(css, '\n.bp-card { display: none; }');
+  r.has(source, 'bp-card bp-card--table');
 });
 
 r.test('no company, entity key or id is written into the page', () => {

@@ -282,7 +282,7 @@
 
   /* The desktop view of the same rows. */
   function catTable(rows, tab) {
-    var html = '<div class="bcn-card bp-card"><div class="bcn-matrix-scroll">' +
+    var html = '<div class="bcn-card bp-card bp-card--table"><div class="bcn-matrix-scroll">' +
       '<table class="bcn-table bp-table"><thead><tr>' +
       '<th>Category</th><th class="bp-r">Plan</th><th class="bp-r">On hand</th>' +
       '<th class="bp-r">On order</th><th class="bp-r">Cover</th>' +

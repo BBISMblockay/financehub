@@ -65,10 +65,15 @@ table.bcn-table.bp-table tr.bp-row--due td { background: var(--bcn-sunken); }
 .bp-empty--bad { color: var(--bcn-neg); }
 
 /* The table is the wide screen's view of the same rows; the list is the
- * narrow one's. Exactly one of them is ever on screen. */
-.bp-card { display: none; }
+ * narrow one's. Exactly one of them is ever on screen.
+ *
+ * ONLY the table's own card is hidden, never every .bp-card: Settings is a
+ * card too, and hiding the class wholesale left a phone with a Settings
+ * section containing nothing -- the same fault, on the same tab, that this
+ * page was rebuilt for. */
+.bp-card--table { display: none; }
 @media (min-width: 760px) {
   .bp-list { display: none; }
-  .bp-card { display: block; }
+  .bp-card--table { display: block; }
   .bp-field input { width: 160px; }
 }

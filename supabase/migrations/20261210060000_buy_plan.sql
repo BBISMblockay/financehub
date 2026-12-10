@@ -120,6 +120,41 @@ create table if not exists public.buy_plan_mix_overrides (
   constraint buy_plan_mix_share_sane check (share_pct >= 0 and share_pct <= 100)
 );
 
+-- A per-row CHECK cannot see the other rows, and two categories each set to
+-- 100% would each take the whole projected total. The invariant is over the
+-- SET, so it needs a constraint trigger: deferrable, so a buyer can move a
+-- share from one category to another inside one transaction without the
+-- intermediate state being refused.
+create or replace function public.buy_plan_mix_overrides_total_ok()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  -- new is always assigned here: the trigger fires on insert and update only.
+  -- A delete can only lower the total, so it needs no check -- and reading
+  -- old on an insert is an error in plpgsql, not a null.
+  v_company uuid := new.company_entity_id;
+  v_total numeric;
+begin
+  select coalesce(sum(share_pct), 0) into v_total
+    from public.buy_plan_mix_overrides
+   where company_entity_id = v_company;
+  if v_total > 100 then
+    raise exception 'buy_plan_mix_overrides_total_exceeded: the shares set by hand add up to % percent for this workspace, and they cannot exceed 100 percent of projected sales', v_total
+      using errcode = 'check_violation';
+  end if;
+  return null;
+end
+$$;
+
+drop trigger if exists buy_plan_mix_overrides_total on public.buy_plan_mix_overrides;
+create constraint trigger buy_plan_mix_overrides_total
+  after insert or update on public.buy_plan_mix_overrides
+  deferrable initially immediate
+  for each row execute function public.buy_plan_mix_overrides_total_ok();
+
 alter table public.buy_plan_mix_overrides enable row level security;
 
 drop policy if exists buy_plan_mix_overrides_select on public.buy_plan_mix_overrides;
@@ -187,6 +222,24 @@ mix as (
    where coalesce(units_window, 0) > 0 or coalesce(net_window, 0) <> 0
 ),
 mix_total as (select nullif(sum(net_window), 0) as net_all from mix),
+-- What the hand-set shares already claim, and the sales behind the categories
+-- that have none. A category with an override takes exactly its own number;
+-- the rest divide WHAT IS LEFT between them in proportion to their own sales,
+-- so one dollar of projection is never allocated twice. With no overrides at
+-- all this is arithmetically the plain share of actual sales.
+mix_claimed as (
+  select coalesce(sum(o.share_pct), 0)::numeric as override_pct_total
+    from public.buy_plan_mix_overrides o, co
+   where o.company_entity_id = co.cid
+),
+mix_unclaimed as (
+  select coalesce(sum(m.net_window), 0)::numeric as net_unclaimed
+    from mix m
+    left join public.buy_plan_mix_overrides o
+           on o.product_type = m.product_type
+          and o.company_entity_id = (select cid from co)
+   where o.product_type is null
+),
 mix_prior as (select product_type, units_prior from sales_win),
 -- The frozen forecast: the method picked for this category BEFORE the window
 -- it governs, at the most recent cutoff that has one.
@@ -329,8 +382,15 @@ base as (
          coalesce(m.units_window, 0)  as units_window,
          coalesce(m.net_window, 0)    as net_window,
          coalesce(mp.units_prior, 0)  as units_prior,
+         -- The share BEFORE any hand-set share is taken out of it. Not
+         -- reported: it is kept because the difference between it and
+         -- share_remainder_pct is the whole of the double-allocation fault,
+         -- and a test proves that difference.
          case when mt.net_all is not null and m.net_window is not null
               then 100 * m.net_window / mt.net_all end as share_actual_pct,
+         case when nullif(mu.net_unclaimed, 0) is not null and m.net_window is not null
+              then greatest(100 - mc.override_pct_total, 0) * m.net_window / mu.net_unclaimed
+         end                          as share_remainder_pct,
          o.share_pct                  as share_override_pct,
          case when coalesce(m.units_window, 0) > 0
               then m.net_window / m.units_window end as price_per_unit,
@@ -361,6 +421,8 @@ base as (
     cross join today t
     cross join proj p
     cross join mix_total mt
+    cross join mix_claimed mc
+    cross join mix_unclaimed mu
     cross join lead_co lc
     left join mix       m  on m.product_type  = u.product_type
     left join mix_prior mp on mp.product_type = u.product_type
@@ -399,7 +461,7 @@ leaded as (
 -- turn dollars into units.
 planned as (
   select l.*,
-         coalesce(l.share_override_pct, l.share_actual_pct) as share_pct,
+         coalesce(l.share_override_pct, l.share_remainder_pct) as share_pct,
          case when l.share_override_pct is not null then 'override' else 'actuals' end as mix_source,
          greatest(l.horizon_days - l.proj_days, 0) as history_days,
          case when l.forecast_qty is not null
@@ -411,9 +473,15 @@ planned as (
 ),
 computed as (
   select p.*,
+         -- No day fraction here. `proj_sales` already sums ONLY the projected
+         -- dates inside the window, so prorating it again by proj_days /
+         -- horizon_days discarded about 77% of the projected half on a
+         -- 90-day window with 21 projected days -- understating the plan and
+         -- able to hide an open to buy outright. The unprojected days are
+         -- covered by history_units_raw below, and the two halves are the
+         -- whole window.
          case when p.proj_days > 0 and p.price_per_unit > 0 and p.share_pct is not null
-              then (p.proj_sales * (p.share_pct / 100.0) / p.price_per_unit)
-                   * (p.proj_days::numeric / nullif(p.horizon_days, 0))
+              then p.proj_sales * (p.share_pct / 100.0) / p.price_per_unit
          end as projection_units_raw,
          (coalesce(p.history_daily_rate, 0) * p.history_days) as history_units_raw
     from planned p
