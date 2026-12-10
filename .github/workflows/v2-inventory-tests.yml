@@ -469,7 +469,7 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in unplannedcounts notstockedbuys unsorted nobasis runrateisforecast nolaunchflag alldue hidesettings fullpageok locunsorted locnoonorder locstuckgap locfatal; do
+          for m in unplannedcounts notstockedbuys unsorted nobasis runrateisforecast nolaunchflag alldue hidesettings fullpageok locunsorted locnoonorder locstuckgap locfatal drillunsorted drillnoshare drillbuyalways gapunsigned drillnofilter drillrowclickonly backjumpsout; do
             out="$(BUY_PLAN_PAGE_MUTATION="$m" node v2/tests/unit/buy-plan.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
@@ -484,7 +484,7 @@ jobs:
       - name: Buy plan tab guards (mutations)
         run: |
           set -u
-          for m in rawtype nolate nosort unstockedbuys notitles bothlayouts hidesettings nocompanysave rawlocation locnosort nolocdrill rowclickonly sharemislabel excludenotsaved; do
+          for m in rawtype nolate nosort unstockedbuys notitles bothlayouts hidesettings nocompanysave rawlocation locnosort nolocdrill rowclickonly sharemislabel excludenotsaved rawtitle nocatdrill nosizedrill coveredoffersunits backjumpsout; do
             out="$(BUY_PLAN_PAGE_MUTATION="$m" node v2/tests/browser/inventory-buy-plan.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

@@ -112,6 +112,44 @@ switch (MUT) {
   case 'locfatal':
     mutate('      S.locError = err.message || String(err);', '      throw err;');
     break;
+  // The drill-down stops leading with what there is to order.
+  case 'drillunsorted':
+    mutate("        (num(b.buy_units) - num(a.buy_units)) ||\n", '');
+    break;
+  // A title line stops saying what share of the category's sales it is, which
+  // is the only reason its quantity is what it is.
+  case 'drillnoshare':
+    mutate("        bits.push(pct(r.share_pct) + '% of the mix');\n", '');
+    break;
+  // The drill-down leads with the gap instead of the quantity to order, so a
+  // title short of its share inside a covered category reads as units to buy.
+  case 'drillbuyalways':
+    mutate("      var lead = num(r.buy_units) > 0 ? fmt(r.buy_units) : '—';",
+           '      var lead = fmt(r.gap_units);');
+    break;
+  // The gap loses its sign, so holding three times a share reads the same as
+  // being short of it.
+  case 'gapunsigned':
+    mutate("    return '<span class=\"' + (g > 0 ? 'bp-neg' : 'bp-warn') + '\">' +\n      (g > 0 ? '+' : '') + fmt(g) + '</span>';",
+           "    return '<span class=\"bp-neg\">' + fmt(Math.abs(g)) + '</span>';");
+    break;
+  // The titles read drops its category filter, so opening one category reads
+  // every title in the workspace.
+  case 'drillnofilter':
+    mutate("        ' from public.buy_plan_titles_v where product_type = ' + lit(type) +\n",
+           "        ' from public.buy_plan_titles_v where true + ' + \"''\" +\n");
+    break;
+  // The wide-screen table loses its button, leaving a clickable row and no
+  // keyboard route into the sizes.
+  case 'drillrowclickonly':
+    mutate("        '<td><button type=\"button\" class=\"bp-rowbtn\" data-bptitle=\"' + esc(r.product_title) + '\">' +\n          esc(r.product_title) + '</button></td>' +",
+           "        '<td>' + esc(r.product_title) + '</td>' +");
+    break;
+  // BACK jumps all the way out, losing the category a buyer was reading.
+  case 'backjumpsout':
+    mutate("        if (S.titleOpen) S.titleOpen = '';\n        else if (S.catOpen) S.catOpen = '';\n        else S.locOpen = '';",
+           "        S.titleOpen = ''; S.catOpen = ''; S.locOpen = '';");
+    break;
   case 'fullpageok':
     mutate("    if (r.data.length >= 1000) throw new Error('Too many categories to plan from');\n", '');
     break;
@@ -439,6 +477,127 @@ r.test('the exclusion setting is about stock, and says so', () => {
   r.has(source, 'excluded_location_tags');
   // Clearing every box has to be a save of "count everything", not a no-op.
   r.has(source, "if (pane.querySelector('[data-bpexclude]')) row.excluded_location_tags = excluded;");
+});
+
+/* ---- the drill-down: a category into its titles, a title into its sizes -- */
+
+/* The quantity question is settled here. A title's plan minus what it holds is
+ * a MIX reading and summing those is what the rejected per-title page did: on
+ * production they add up to 119,269 units against a category open to buy of
+ * 4,736. So the only number this page may present as an order is buy_units. */
+
+const trow = (over) => Object.assign({
+  product_type: 'Tee',
+  product_title: 'A Title',
+  horizon_days: 90,
+  mix_window_days: 90,
+  units_window: 900,
+  share_pct: 80,
+  share_basis: 'net',
+  on_hand: 100,
+  on_hand_excluded: 0,
+  on_order: 200,
+  on_order_late: 0,
+  position_units: 300,
+  has_plan: true,
+  plan_units: 1080,
+  gap_units: 780,
+  buy_units: 696,
+  cover_days: 25,
+  stance: 'light'
+}, over || {});
+
+const T_ORDER = trow({ product_title: 'To order', buy_units: 696, gap_units: 780, stance: 'light' });
+const T_STUCK = trow({
+  product_title: 'Standing still', units_window: 10, share_pct: 1,
+  on_hand: 9000, on_order: 0, position_units: 9000, plan_units: 13,
+  gap_units: -8987, buy_units: null, cover_days: 62000, stance: 'stranded'
+});
+const T_LIGHT_COVERED = trow({
+  product_title: 'Light in a covered category', on_hand: 0, on_order: 0,
+  position_units: 0, plan_units: 90, gap_units: 90, buy_units: null, stance: 'light'
+});
+const T_QUIET = trow({
+  product_title: 'Nothing sold', units_window: 0, share_pct: 0, plan_units: 0,
+  gap_units: -100, buy_units: 0, cover_days: null, stance: 'no sales',
+  on_hand: 100, on_order: 0, position_units: 100
+});
+
+console.log('\n── a category into its titles, a title into its sizes ──');
+
+r.test('what there is to order leads, then what is standing still', () => {
+  // A big shortfall and a small share: its category has almost nothing left
+  // to spend, so the quantity to order decides the order of the rows and the
+  // size of the shortfall does not.
+  const SMALL_ORDER = trow({
+    product_title: 'Smaller order', buy_units: 50, plan_units: 5100,
+    gap_units: 5000, position_units: 100, on_hand: 100, on_order: 0
+  });
+  const order = BP.drill.sort([T_QUIET, SMALL_ORDER, T_STUCK, T_LIGHT_COVERED, T_ORDER])
+    .map((one) => one.product_title);
+  // Two titles to order: the bigger quantity leads.
+  r.eq(order[0], 'To order');
+  r.eq(order[1], 'Smaller order');
+  // Standing still comes before being light: 9,000 units nobody is selling is
+  // a bigger finding than a title that is 90 short inside a covered category.
+  r.eq(order[2], 'Standing still');
+  r.eq(order[3], 'Nothing sold');
+  r.eq(order[4], 'Light in a covered category');
+});
+
+r.test('a title line says what it sold, its share of the mix and what it is over or under by', () => {
+  const line = BP.drill.line(T_ORDER, 90);
+  r.has(line, '900 sold in 90d');
+  r.has(line, '80% of the mix');
+  r.has(line, 'plan 1,080');
+  r.has(line, 'have 300');
+  r.has(line, '780 under its share');
+  // A title holding more than its share reads as over it, never as a minus
+  // number to order.
+  r.has(BP.drill.line(T_STUCK, 90), '8,987 over it');
+  r.has(BP.drill.line(T_QUIET, 90), 'nothing sold in 90 days');
+});
+
+r.test('stock a workspace excluded is named on the row it belongs to', () => {
+  r.has(BP.drill.line(trow({ on_hand_excluded: 500 }), 90), '500 not counted');
+  r.not(BP.drill.line(trow({ on_hand_excluded: 0 }), 90), 'not counted');
+});
+
+r.test('the gap keeps its sign in both directions', () => {
+  r.has(BP.drill.gapCell(T_ORDER), '+780');
+  r.has(BP.drill.gapCell(T_STUCK), '-8,987');
+  r.eq(BP.drill.gapCell(trow({ gap_units: 0 })), '0');
+  r.eq(BP.drill.gapCell(trow({ gap_units: null })), '—');
+});
+
+r.test('only the quantity to order is ever shown as one', () => {
+  // The lead number on a row is buy_units or nothing: a title light inside a
+  // covered category has no buy_units, and its shortfall must not stand in.
+  r.has(source, "var lead = num(r.buy_units) > 0 ? fmt(r.buy_units) : '—';");
+  r.has(source, "(num(r.buy_units) > 0 ? '<b>' + fmt(r.buy_units) + '</b>' : '—')");
+  r.has(source, 'Nothing to order here: the category is covered');
+});
+
+r.test('each level reads only what was opened', () => {
+  r.has(source, "' from public.buy_plan_titles_v where product_type = ' + lit(type) +");
+  r.has(source, "' from public.buy_plan_sizes_v where product_type = ' + lit(type) +");
+  r.has(source, "' and product_title = ' + lit(title) +");
+});
+
+r.test('a category name is a button in both views, so the keyboard can open it', () => {
+  r.has(source, "data-bpcat=\"' +\n        esc(r.product_type)");
+  r.has(source, "'<td><button type=\"button\" class=\"bp-rowbtn\" data-bpcat=\"'");
+  r.has(source, "'<td><button type=\"button\" class=\"bp-rowbtn\" data-bptitle=\"'");
+});
+
+r.test('BACK leaves one level at a time', () => {
+  r.has(source, "if (S.titleOpen) S.titleOpen = '';");
+  r.has(source, "else if (S.catOpen) S.catOpen = '';");
+});
+
+r.test('the sizes say which window they were weighted over, and when a SKU has two names', () => {
+  r.has(source, 'the nearest window the stock series keeps per SKU');
+  r.has(source, "num(r.variant_labels) > 1");
 });
 
 /* ---- the page and its wiring ------------------------------------------ */

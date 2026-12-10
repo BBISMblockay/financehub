@@ -62,7 +62,13 @@
     locCats: {},        // location tag -> its categories, read on demand
     locBusy: '',
     locError: '',       // why the locations could not be read, if they could not
-    excluded: []        // location tags whose stock does not count as coverage
+    excluded: [],       // location tags whose stock does not count as coverage
+    catOpen: '',        // the category whose titles are showing
+    catTitles: {},      // product type -> its titles, read on demand
+    catBusy: '',
+    titleOpen: '',      // the title whose sizes are showing
+    titleSizes: {},     // product type + title -> its sizes, read on demand
+    titleBusy: ''
   };
 
   /* ---------------------------------------------------------------- SQL */
@@ -109,6 +115,25 @@
     'location_tag', 'product_type', 'units_window', 'net_window', 'on_hand',
     'on_hand_retail', 'plan_units', 'gap_units', 'cover_days',
     'category_units_window', 'category_on_hand', 'stock_share_pct', 'sales_share_pct'
+  ].join(', ');
+
+  var TITLE_COLUMNS = [
+    'product_type', 'product_title', 'horizon_days', 'mix_window_days',
+    'units_window', 'net_window', 'momentum_pct', 'last_sold_date',
+    'share_pct', 'share_basis', 'price_per_unit',
+    'on_hand', 'on_hand_excluded', 'on_order', 'on_order_late', 'position_units',
+    'has_plan', 'plan_source', 'plan_units', 'gap_units', 'buy_units',
+    'cover_x', 'cover_days',
+    'category_plan_units', 'category_allocated_units', 'category_open_to_buy',
+    'stance'
+  ].join(', ');
+
+  var SIZE_COLUMNS = [
+    'product_title', 'variant_sku', 'variant_title', 'variant_labels',
+    'window_days', 'units_window', 'share_pct', 'last_sold_date',
+    'on_hand', 'on_hand_excluded', 'on_order', 'on_order_late', 'position_units',
+    'plan_units', 'gap_units', 'buy_units', 'cover_days',
+    'title_buy_units', 'stance'
   ].join(', ');
 
   /* --------------------------------------------------------------- load */
@@ -430,6 +455,266 @@
     return html + list + table;
   }
 
+
+  /* ---------------------------------------------------------- drill-down */
+
+  /* A category opens into its titles and a title into its sizes. The number
+   * to ORDER at either level is buy_units -- the category's own open to buy
+   * divided by share. gap_units is signed and is a mix reading: summing the
+   * shortfalls is what the rejected per-title page did, and on production
+   * those add up to 119,269 units against a 4,736-unit open to buy. */
+
+  var DRILL_STUCK = ['stranded', 'heavy', 'no sales'];
+
+  function stanceKind(stance) {
+    var p = String(stance || '');
+    if (p === 'stranded' || p === 'heavy' || p === 'no sales') return 'warn';
+    if (p === 'balanced') return 'proj';
+    return 'hist';
+  }
+
+  function stancePill(r) {
+    return pill(String(r.stance || 'unread'), stanceKind(r.stance));
+  }
+
+  /** Most worth a buyer's attention first: what there is to order, then what
+   *  is standing still, then size. */
+  function drillRank(r) {
+    if (num(r.buy_units) > 0) return 3;
+    if (DRILL_STUCK.indexOf(String(r.stance || '')) >= 0) return 2;
+    if (String(r.stance) === 'light') return 1;
+    return 0;
+  }
+
+  function sortDrill(rows) {
+    return rows.slice().sort(function (a, b) {
+      return (drillRank(b) - drillRank(a)) ||
+        (num(b.buy_units) - num(a.buy_units)) ||
+        (Math.abs(num(b.gap_units)) - Math.abs(num(a.gap_units))) ||
+        (num(b.on_hand) - num(a.on_hand));
+    });
+  }
+
+  /** The sentence under a title or size, in the numbers it was read from. */
+  function drillLine(r, windowDays) {
+    var bits = [];
+    if (num(r.units_window) <= 0) {
+      bits.push('nothing sold in ' + num(windowDays) + ' days');
+    } else {
+      bits.push(fmt(r.units_window) + ' sold in ' + num(windowDays) + 'd');
+      if (r.share_pct !== null && r.share_pct !== undefined) {
+        bits.push(pct(r.share_pct) + '% of the mix');
+      }
+    }
+    if (r.plan_units !== null && r.plan_units !== undefined) {
+      bits.push('plan ' + fmt(r.plan_units) + ' \u00b7 have ' + fmt(r.position_units));
+    }
+    if (r.gap_units !== null && r.gap_units !== undefined && num(r.gap_units) !== 0) {
+      bits.push(num(r.gap_units) > 0
+        ? fmt(r.gap_units) + ' under its share'
+        : fmt(Math.abs(num(r.gap_units))) + ' over it');
+    }
+    if (num(r.on_hand_excluded) > 0) {
+      bits.push(fmt(r.on_hand_excluded) + ' not counted');
+    }
+    return bits.filter(Boolean).join(' \u00b7 ');
+  }
+
+  async function openCategory(type) {
+    S.catOpen = type;
+    S.titleOpen = '';
+    if (S.catTitles[type]) { render(); return; }
+    S.catBusy = type; render();
+    try {
+      S.catTitles[type] = await query('select ' + TITLE_COLUMNS +
+        ' from public.buy_plan_titles_v where product_type = ' + lit(type) +
+        ' order by product_title limit 900');
+    } catch (err) {
+      S.catTitles[type] = null;
+      note('Could not read that category: ' + (err.message || err), 'neg');
+    }
+    S.catBusy = ''; render();
+  }
+
+  function sizeKey(type, title) { return type + '\u0000' + title; }
+
+  async function openTitle(title) {
+    var type = S.catOpen;
+    var key = sizeKey(type, title);
+    S.titleOpen = title;
+    if (S.titleSizes[key]) { render(); return; }
+    S.titleBusy = title; render();
+    try {
+      S.titleSizes[key] = await query('select ' + SIZE_COLUMNS +
+        ' from public.buy_plan_sizes_v where product_type = ' + lit(type) +
+        ' and product_title = ' + lit(title) + ' order by variant_sku limit 900');
+    } catch (err) {
+      S.titleSizes[key] = null;
+      note('Could not read that title: ' + (err.message || err), 'neg');
+    }
+    S.titleBusy = ''; render();
+  }
+
+  /** The head of a drill: where you are, and the way back out. */
+  function drillHead(label, extra, pillHtml) {
+    return '<div class="bp-drill-head">' +
+      '<button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-bpback="1">BACK</button>' +
+      '<b>' + esc(label) + '</b>' + (pillHtml || '') +
+      (extra ? '<span class="bp-drill-sub bcn-mono">' + esc(extra) + '</span>' : '') +
+      '</div>';
+  }
+
+  function catDrill(type) {
+    var head = S.rows.filter(function (r) { return r.product_type === type; })[0] || {};
+    var titles = S.catTitles[type];
+    var sub = fmt(head.plan_units) + ' planned \u00b7 ' + fmt(head.position_units) + ' held';
+    var html = drillHead(type, sub, sourcePill(head));
+    if (S.catBusy === type) return html + '<div class="bp-empty">Reading that category…</div>';
+    if (!titles) return html + '<div class="bp-empty bp-empty--bad">That category could not be read.</div>';
+    if (!titles.length) return html + '<div class="bp-empty">Nothing is stocked or sold in this category.</div>';
+    // The title's own head REPLACES this one rather than sitting under it:
+    // two heads mean two BACK buttons, and the first one in the document --
+    // the one a selector and a keyboard both reach first -- would be the
+    // category's, jumping a buyer out of the title they just opened.
+    if (S.titleOpen) return sizeDrill(type, S.titleOpen);
+    var rows = sortDrill(titles);
+    var otb = num(head.open_to_buy);
+    var left = num(head.plan_units) - num(rows[0].category_allocated_units);
+    return html +
+      // The one number on this screen that is an order, and what it was
+      // divided out of. A covered category says so instead of listing
+      // quantities nobody should order.
+      '<div class="bp-late bcn-mono">' + (otb > 0
+        ? fmt(otb) + ' to order in this category, split by each title\u2019s share of its sales.'
+        : 'Nothing to order here: the category is covered. The readings below are mix, not quantities.') +
+      (Math.abs(left) >= 1
+        ? ' ' + fmt(Math.abs(left)) + ' units of the plan sit on no title that sold in this window.'
+        : '') + '</div>' +
+      drillList(rows, num(rows[0].mix_window_days), 'bptitle', function (r) { return r.product_title; }) +
+      titleTable(rows);
+  }
+
+  function sizeDrill(type, title) {
+    var titles = S.catTitles[type] || [];
+    var head = titles.filter(function (r) { return r.product_title === title; })[0] || {};
+    var sizes = S.titleSizes[sizeKey(type, title)];
+    var html = '<div class="bp-drill-head">' +
+      '<button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-bpback="1">BACK</button>' +
+      '<b>' + esc(title) + '</b>' + stancePill(head) +
+      '<span class="bp-drill-sub bcn-mono">' + esc(type + ' \u00b7 ' +
+        fmt(head.plan_units) + ' planned \u00b7 ' +
+        fmt(head.position_units) + ' held' +
+        (num(head.buy_units) > 0 ? ' \u00b7 ' + fmt(head.buy_units) + ' to order' : '')) + '</span>' +
+      '</div>';
+    if (S.titleBusy === title) return html + '<div class="bp-empty">Reading that title…</div>';
+    if (!sizes) return html + '<div class="bp-empty bp-empty--bad">That title could not be read.</div>';
+    if (!sizes.length) {
+      return html + '<div class="bp-empty">No size of this title is stocked or on order.</div>';
+    }
+    var rows = sortDrill(sizes);
+    var w = num(rows[0].window_days);
+    return html +
+      '<div class="bp-late bcn-mono">Sizes are weighted by units over ' + fmt(w) +
+      ' days, the nearest window the stock series keeps per SKU.</div>' +
+      drillList(rows, w, 'bpsize', function (r) {
+        return (r.variant_title || r.variant_sku) +
+          (num(r.variant_labels) > 1 ? ' (' + num(r.variant_labels) + ' labels)' : '');
+      }) +
+      sizeTable(rows);
+  }
+
+  /* The phone's view of either level: one row, one sentence. */
+  function drillList(rows, windowDays, kind, label) {
+    var html = '<div class="bp-list">';
+    rows.forEach(function (r) {
+      var openable = kind === 'bptitle';
+      var lead = num(r.buy_units) > 0 ? fmt(r.buy_units) : '—';
+      html += (openable
+        ? '<button type="button" class="bp-item bp-item--press" data-bptitle="' + esc(r.product_title) + '">'
+        : '<div class="bp-item">') +
+        '<div class="bp-item-h"><b>' + esc(label(r)) + '</b>' +
+        '<span class="bp-item-n bcn-mono">' + esc(lead) + '</span></div>' +
+        '<div class="bp-item-w bcn-mono">' + esc(drillLine(r, windowDays)) + '</div>' +
+        '<div class="bp-item-p">' + stancePill(r) + '</div>' +
+        (openable ? '</button>' : '</div>');
+    });
+    return html + '</div>';
+  }
+
+  function titleTable(rows) {
+    var html = '<div class="bcn-card bp-card bp-card--table"><div class="bcn-matrix-scroll">' +
+      '<table class="bcn-table bp-table"><thead><tr>' +
+      '<th>Title</th><th class="bp-r">Sold</th><th class="bp-r">Share</th>' +
+      '<th class="bp-r">Plan</th><th class="bp-r">On hand</th><th class="bp-r">On order</th>' +
+      '<th class="bp-r">Cover</th><th class="bp-r">Over / under</th>' +
+      '<th class="bp-r">To order</th><th></th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      html += '<tr class="bp-row bp-row--press" data-bptitlerow="' + esc(r.product_title) + '">' +
+        // A real button, not a clickable row: the list of buttons is hidden at
+        // this width, so a row with only a click handler leaves a
+        // keyboard-only buyer with no way into the sizes.
+        '<td><button type="button" class="bp-rowbtn" data-bptitle="' + esc(r.product_title) + '">' +
+          esc(r.product_title) + '</button></td>' +
+        '<td class="bp-r">' + fmt(r.units_window) + '</td>' +
+        '<td class="bp-r">' + (r.share_pct === null || r.share_pct === undefined
+          ? '—' : pct(r.share_pct) + '%') + '</td>' +
+        '<td class="bp-r">' + (r.plan_units === null || r.plan_units === undefined
+          ? '—' : fmt(r.plan_units)) + '</td>' +
+        '<td class="bp-r">' + fmt(r.on_hand) + '</td>' +
+        '<td class="bp-r">' + fmt(r.on_order) +
+          (num(r.on_order_late) ? ' <span class="bp-late-n">' + fmt(r.on_order_late) + ' late</span>' : '') + '</td>' +
+        '<td class="bp-r">' + (r.cover_days === null || r.cover_days === undefined
+          ? '—' : fmt(r.cover_days) + 'd') + '</td>' +
+        '<td class="bp-r">' + gapCell(r) + '</td>' +
+        '<td class="bp-r">' + (num(r.buy_units) > 0 ? '<b>' + fmt(r.buy_units) + '</b>' : '—') + '</td>' +
+        '<td class="bp-r">' + stancePill(r) + '</td>' +
+        '</tr>';
+    });
+    return html + '</tbody></table></div></div>';
+  }
+
+  function sizeTable(rows) {
+    var html = '<div class="bcn-card bp-card bp-card--table"><div class="bcn-matrix-scroll">' +
+      '<table class="bcn-table bp-table"><thead><tr>' +
+      '<th>Size</th><th>SKU</th><th class="bp-r">Sold</th><th class="bp-r">Share</th>' +
+      '<th class="bp-r">Plan</th><th class="bp-r">On hand</th><th class="bp-r">On order</th>' +
+      '<th class="bp-r">Cover</th><th class="bp-r">Over / under</th>' +
+      '<th class="bp-r">To order</th><th></th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      html += '<tr class="bp-row">' +
+        '<td>' + esc(r.variant_title || '—') +
+          (num(r.variant_labels) > 1
+            ? ' <span class="bp-pill bp-pill--hist">' + num(r.variant_labels) + ' labels</span>'
+            : '') + '</td>' +
+        '<td class="bcn-mono">' + esc(r.variant_sku) + '</td>' +
+        '<td class="bp-r">' + fmt(r.units_window) + '</td>' +
+        '<td class="bp-r">' + (r.share_pct === null || r.share_pct === undefined
+          ? '—' : pct(r.share_pct) + '%') + '</td>' +
+        '<td class="bp-r">' + (r.plan_units === null || r.plan_units === undefined
+          ? '—' : fmt(r.plan_units)) + '</td>' +
+        '<td class="bp-r">' + fmt(r.on_hand) + '</td>' +
+        '<td class="bp-r">' + fmt(r.on_order) +
+          (num(r.on_order_late) ? ' <span class="bp-late-n">' + fmt(r.on_order_late) + ' late</span>' : '') + '</td>' +
+        '<td class="bp-r">' + (r.cover_days === null || r.cover_days === undefined
+          ? '—' : fmt(r.cover_days) + 'd') + '</td>' +
+        '<td class="bp-r">' + gapCell(r) + '</td>' +
+        '<td class="bp-r">' + (num(r.buy_units) > 0 ? '<b>' + fmt(r.buy_units) + '</b>' : '—') + '</td>' +
+        '<td class="bp-r">' + stancePill(r) + '</td>' +
+        '</tr>';
+    });
+    return html + '</tbody></table></div></div>';
+  }
+
+  /** Signed, and never rendered as a quantity to order: a minus sign is the
+   *  difference between "hold off" and "buy this". */
+  function gapCell(r) {
+    if (r.gap_units === null || r.gap_units === undefined) return '—';
+    var g = num(r.gap_units);
+    if (g === 0) return '0';
+    return '<span class="' + (g > 0 ? 'bp-neg' : 'bp-warn') + '">' +
+      (g > 0 ? '+' : '') + fmt(g) + '</span>';
+  }
+
   /* ------------------------------------------------------------- render */
 
   function render() {
@@ -484,6 +769,7 @@
     if (S.tab === 'settings') return settingsBody();
     if (S.tab === 'locations') return locBody();
     if (S.tab === 'titles') return '<div id="bpTitles"></div>';
+    if (S.catOpen) return catDrill(S.catOpen);
     var rows = S.tab === 'over' ? g.over : S.tab === 'quiet' ? g.quiet : g.buy;
     if (!rows.length) {
       return '<div class="bp-empty">' + esc(
@@ -502,7 +788,8 @@
   function catList(rows, tab) {
     var html = '<div class="bp-list">';
     rows.forEach(function (r) {
-      html += '<div class="bp-item">' +
+      html += '<button type="button" class="bp-item bp-item--press" data-bpcat="' +
+        esc(r.product_type) + '">' +
         '<div class="bp-item-h"><b>' + esc(r.product_type) + '</b>' +
         (tab === 'buy'
           ? '<span class="bp-item-n bcn-mono">' + fmt(r.open_to_buy) + '</span>'
@@ -510,7 +797,7 @@
         '</div>' +
         '<div class="bp-item-w bcn-mono">' + esc(reasonLine(r, tab)) + '</div>' +
         '<div class="bp-item-p">' + sourcePill(r) + leadPill(r) + launchPill(r) + '</div>' +
-        '</div>';
+        '</button>';
     });
     return html + '</div>';
   }
@@ -563,8 +850,11 @@
       '<th class="bp-r">' + (tab === 'buy' ? 'Open to buy' : 'Days') + '</th>' +
       '<th class="bp-r">Order by</th></tr></thead><tbody>';
     rows.forEach(function (r) {
-      html += '<tr class="bp-row' + (tab === 'buy' && dueSoon(r) ? ' bp-row--due' : '') + '">' +
-        '<td>' + esc(r.product_type) + sourcePill(r) + leadPill(r) + launchPill(r) + '</td>' +
+      html += '<tr class="bp-row bp-row--press' + (tab === 'buy' && dueSoon(r) ? ' bp-row--due' : '') +
+        '" data-bpcatrow="' + esc(r.product_type) + '">' +
+        '<td><button type="button" class="bp-rowbtn" data-bpcat="' + esc(r.product_type) + '">' +
+          esc(r.product_type) + '</button>' +
+          sourcePill(r) + leadPill(r) + launchPill(r) + '</td>' +
         '<td class="bp-r">' + (r.plan_units === null || r.plan_units === undefined ? '—' : fmt(r.plan_units)) + '</td>' +
         '<td class="bp-r">' + fmt(r.on_hand) + '</td>' +
         '<td class="bp-r">' + fmt(r.on_order) +
@@ -728,6 +1018,8 @@
       b.addEventListener('click', function () {
         S.tab = b.getAttribute('data-bptab');
         S.locOpen = '';
+        S.catOpen = '';
+        S.titleOpen = '';
         render();
         showBody();
       });
@@ -744,8 +1036,38 @@
     pane.querySelectorAll('[data-bplocrow]').forEach(function (el) {
       el.addEventListener('click', function () { openLocation(el.getAttribute('data-bplocrow')); });
     });
+    pane.querySelectorAll('[data-bpcat]').forEach(function (el) {
+      el.addEventListener('click', function (ev) {
+        // The row around this button is pressable as a convenience; without
+        // this its handler would run the same open a second time.
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openCategory(el.getAttribute('data-bpcat'));
+      });
+    });
+    pane.querySelectorAll('[data-bpcatrow]').forEach(function (el) {
+      el.addEventListener('click', function () { openCategory(el.getAttribute('data-bpcatrow')); });
+    });
+    pane.querySelectorAll('[data-bptitle]').forEach(function (el) {
+      el.addEventListener('click', function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openTitle(el.getAttribute('data-bptitle'));
+      });
+    });
+    pane.querySelectorAll('[data-bptitlerow]').forEach(function (el) {
+      el.addEventListener('click', function () { openTitle(el.getAttribute('data-bptitlerow')); });
+    });
     var back = pane.querySelector('[data-bpback]');
-    if (back) back.addEventListener('click', function () { S.locOpen = ''; render(); });
+    // One step at a time: out of the sizes to the titles, out of the titles
+    // to the categories. A single BACK that jumped straight out would lose
+    // the category a buyer was reading.
+    if (back) {
+      back.addEventListener('click', function () {
+        if (S.titleOpen) S.titleOpen = '';
+        else if (S.catOpen) S.catOpen = '';
+        else S.locOpen = '';
+        render();
+      });
+    }
     var save = pane.querySelector('[data-savesettings]');
     if (save) save.addEventListener('click', saveSettings);
   }
@@ -803,6 +1125,12 @@
     locations: {
       rank: locRank, stuck: locStuck, sort: sortLocations,
       totals: locTotals, line: locLine, sortCats: sortLocCats
+    },
+    // The drill-down's own arithmetic and words, for the same reason: what a
+    // buyer must never read as an order quantity is decided here.
+    drill: {
+      rank: drillRank, sort: sortDrill, line: drillLine,
+      stanceKind: stanceKind, gapCell: gapCell
     },
     _internals: {
       lit: lit, query: query, state: S, loadAll: loadAll,

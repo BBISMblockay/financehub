@@ -94,6 +94,8 @@ table.bcn-table.bp-table tr.bp-row--press:hover td { background: var(--bcn-sunke
   display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;
 }
 .bp-drill-head b { font-size: 14px; color: var(--bcn-ink); }
+/* Where you are, in the numbers the level above was read from. */
+.bp-drill-sub { font-size: 11px; color: var(--bcn-ink-3); }
 
 .bp-field--wide { flex: 1 1 100%; }
 .bp-checks { display: flex; flex-wrap: wrap; gap: 6px; }
