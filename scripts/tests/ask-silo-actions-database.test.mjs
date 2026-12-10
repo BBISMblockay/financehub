@@ -72,7 +72,9 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'rulelockedtoitem', 'rulenodedupe', 'rulenolease', 'rulenocap', 'ruleauthorityperrecord',
   'rulevaluenotoffered', 'ruleceiling', 'ruleownergone', 'ruleraisegrant', 'ruleauthoritygrant',
   'rulefindergrant', 'rulefinderwrites', 'rulefinderunscoped', 'rulepinclock', 'ruledeclaration',
-  'ruleapprovecase', 'rulededupeafterlimit', 'rulependingafterlimit', 'ruledbday'];
+  'ruleapprovecase', 'rulededupeafterlimit', 'rulependingafterlimit', 'ruledbday',
+  // 20261209233000: two more capabilities and three more rules.
+  'adidealive', 'launchfinderday', 'bookingfinderstatus', 'bookingfuture'];
 // RETIRED by 20261209190000, which rewrote what they mutated: `routineanycompany`,
 // `routineunsettled` (silo_routine_save_from_action), `routinenolease`,
 // `routineopenignored`, `routinealreadyset`, `routineauthority`, `routineceiling`,
@@ -444,6 +446,43 @@ alter table public.marketing_tests enable row level security;
 grant select, update on public.marketing_tests to authenticated;
 drop policy if exists marketing_tests_rw on public.marketing_tests;
 create policy marketing_tests_rw on public.marketing_tests for all to authenticated
+  using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
+
+-- shipment_bookings, which 20261209190000 already declares a card and a rule
+-- for. The fixture never had it, which is why the declarations check is
+-- skipped below -- and why its shipped rule had never been RUN here.
+create table public.shipment_bookings (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  booking_ref text, container_ref text, status text, eta date,
+  updated_at timestamptz default now(), updated_by uuid);
+alter table public.shipment_bookings enable row level security;
+grant select, update on public.shipment_bookings to authenticated;
+drop policy if exists shipment_bookings_rw on public.shipment_bookings;
+create policy shipment_bookings_rw on public.shipment_bookings for all to authenticated
+  using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
+
+-- The two tables 20261209233000 declares. ad_ideas carries the CHECK that is
+-- the reason its card must never offer 'live': production has
+-- ad_ideas_live_names_ads, so a card offering it could only ever fail.
+create table public.ad_ideas (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  title text, status text, live_ad_ids text[] default '{}',
+  created_at timestamptz default now(), updated_at timestamptz default now(),
+  constraint ad_ideas_live_names_ads check (status <> 'live' or cardinality(live_ad_ids) > 0));
+alter table public.ad_ideas enable row level security;
+grant select, update on public.ad_ideas to authenticated;
+drop policy if exists ad_ideas_rw on public.ad_ideas;
+create policy ad_ideas_rw on public.ad_ideas for all to authenticated
+  using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
+
+create table public.launch_calendar (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  title text, product_title text, status text, launch_date date,
+  created_at timestamptz default now(), updated_at timestamptz default now());
+alter table public.launch_calendar enable row level security;
+grant select, update on public.launch_calendar to authenticated;
+drop policy if exists launch_calendar_rw on public.launch_calendar;
+create policy launch_calendar_rw on public.launch_calendar for all to authenticated
   using (company_entity_id = active_company_id()) with check (company_entity_id = active_company_id());
 
 create table public.entity_memberships (user_id uuid, entity_id uuid, role text);
@@ -1044,6 +1083,45 @@ switch (MUT) {
 await db.exec(rulesSql);
 await db.exec(rulesSql);
 
+// MORE RULES, AND ONLY THE HONEST ONES (20261209233000). Two capabilities and
+// three finders, all data. Run twice, because every one of these files has to
+// be idempotent: the applier sends a file once, but a rebuild through
+// post_merge.d sends it again.
+let widerSql = await readFile(new URL('../../supabase/migrations/20261209233000_silo_routine_rules_wider.sql', import.meta.url), 'utf8');
+const widerMutate = (from, to) => {
+  assert.ok(widerSql.includes(from), `mutation ${MUT}: pattern not found in 20261209233000`);
+  widerSql = widerSql.split(from).join(to);
+};
+switch (MUT) {
+  // A card offers a value the table's own CHECK refuses, so pressing it could
+  // only ever fail.
+  case 'adidealive': widerMutate(`       jsonb_build_object('value', 'retired',       'label', 'Retired')))),`,
+    `       jsonb_build_object('value', 'retired',       'label', 'Retired'),
+       jsonb_build_object('value', 'live',          'label', 'Live')))),`); break;
+  // A date rule reads the DATABASE's day, so it fires a local day early for
+  // every workspace behind UTC.
+  case 'launchfinderday': widerMutate(
+    `       and l.launch_date <= ((now() at time zone public.silo_company_timezone($1))::date + make_interval(days => $2))`,
+    `       and l.launch_date <= (current_date + make_interval(days => $2))`); break;
+  // The booking rule picks up containers that are already moving, so it would
+  // mark an in-transit container delayed.
+  case 'bookingfinderstatus': widerMutate(`       and b.status = ''Booked''
+       and b.eta is not null
+       and b.eta <`, `       and b.status is not null
+       and b.eta is not null
+       and b.eta <`); break;
+  // REVIEW CYCLE 1 OF THIS PR: the rule read "with N days to go", so a
+  // container whose arrival is a week away -- and which may be sailing
+  // tomorrow -- would have been offered as Delayed. Nothing about a future ETA
+  // says anything is late.
+  case 'bookingfuture': widerMutate(
+    `       and b.eta < ((now() at time zone public.silo_company_timezone($1))::date - make_interval(days => $2))`,
+    `       and b.eta <= ((now() at time zone public.silo_company_timezone($1))::date + make_interval(days => $2))`); break;
+  default: break;
+}
+await db.exec(widerSql);
+await db.exec(widerSql);
+
 await test('A: a signed-in member reads the connections view', async () => {
   await as(UA, A);
   const list = await rows('select label, has_token, enabled, tool_allowlist from public.silo_mcp_connections_v order by label');
@@ -1431,7 +1509,11 @@ await test('N: a capability is a row, and an action cannot name one that is not 
       // 20261209190000: four more pages people work in, each one a row on the
       // same machinery and nothing else.
       'set_request_status', 'set_concept_status', 'set_marketing_test_status',
-      'set_booking_status'].sort());
+      'set_booking_status',
+      // 20261209233000: two more, and the list is deliberately shorter than
+      // the candidates -- a queue whose next step is an RPC, or whose rows a
+      // vendor sync overwrites, is not a capability yet.
+      'set_ad_idea_status', 'set_launch_status'].sort());
   assert.equal(caps.find(r => r.capability === 'send_po_email').authority, 'po_status',
     'the capability that shipped keeps the authority it shipped with');
 
@@ -3930,6 +4012,109 @@ await test('AH: the routines verify fragment runs, and passes on a correct datab
     ran += 1;
   }
   assert.ok(ran >= 5, 'the record, firing, expiry, rule and finder-row checks all ran');
+});
+
+await test('AS: every value a new card offers is one its table will accept', async () => {
+  // The fault class is a card that can only ever fail. ad_ideas CHECKs that
+  // 'live' needs named ads, so the declaration must not offer it -- and the
+  // only way to know that is to WRITE each offered value and see.
+  await asSuper();
+  const caps = await rows(`select capability, target_table, authority, active,
+                                  record_write->>'column' as col, record_write->'options' as options
+                             from public.silo_action_capabilities
+                            where capability in ('set_ad_idea_status', 'set_launch_status')
+                            order by capability`);
+  assert.equal(caps.length, 2, 'both new capabilities are declared');
+  for (const c of caps) {
+    assert.equal(c.active, true, `${c.capability} is live`);
+    assert.equal(c.authority, 'work_record_edit', `${c.capability} uses the existing gate, not a new one`);
+    const opts = typeof c.options === 'string' ? JSON.parse(c.options) : c.options;
+    assert.ok(Array.isArray(opts) && opts.length >= 2, `${c.capability} offers steps`);
+    const ROW = '1a1a1a1a-0000-4000-8000-00000000000' + (c.capability === 'set_ad_idea_status' ? '1' : '2');
+    await db.query(`insert into public.${c.target_table} (id, company_entity_id, title) values ($1, $2, 'Honesty check')`,
+      [ROW, A]);
+    for (const o of opts) {
+      const failed = await fails(
+        `update public.${c.target_table} set ${c.col} = $1 where id = $2`, [o.value, ROW]);
+      assert.equal(failed, null,
+        `${c.capability} offers ${o.value}, so ${c.target_table}.${c.col} must accept it -- a card that cannot be written is a card that can only fail`);
+    }
+    await db.query(`delete from public.${c.target_table} where id = $1`, [ROW]);
+  }
+});
+
+await test('AT: the three new rules find what their sentence says, and nothing else', async () => {
+  await asSuper();
+  const day = `(now() at time zone public.silo_company_timezone('${A}'))::date`;
+  await db.query(`insert into public.ad_ideas (id, company_entity_id, title, status, created_at) values
+    ('2a000000-0000-4000-8000-000000000001', $1, 'IDEA-old',    'idea',     now() - interval '100 days'),
+    ('2a000000-0000-4000-8000-000000000002', $1, 'IDEA-fresh',  'idea',     now() - interval '10 days'),
+    ('2a000000-0000-4000-8000-000000000003', $1, 'IDEA-moved',  'approved', now() - interval '100 days')`, [A]);
+  await db.query(`insert into public.launch_calendar (id, company_entity_id, title, status, launch_date) values
+    ('2b000000-0000-4000-8000-000000000001', $1, 'LAUNCH-soon',  'planned', ${day} + 5),
+    ('2b000000-0000-4000-8000-000000000002', $1, 'LAUNCH-far',   'planned', ${day} + 60),
+    ('2b000000-0000-4000-8000-000000000003', $1, 'LAUNCH-ready', 'ready',   ${day} + 5)`, [A]);
+  await db.query(`insert into public.shipment_bookings (id, company_entity_id, booking_ref, status, eta) values
+    ('2c000000-0000-4000-8000-000000000001', $1, 'BOOK-late',   'Booked',     ${day} - 10),
+    ('2c000000-0000-4000-8000-000000000002', $1, 'BOOK-soon',   'Booked',     ${day} + 7),
+    ('2c000000-0000-4000-8000-000000000003', $1, 'BOOK-moving', 'In Transit', ${day} - 10)`, [A]);
+
+  const found = async (key, param) => (await rows(
+    `select label from public.silo_routine_find($1, $2, $3, 26)`, [key, A, param]))
+    .map(r => r.label).sort();
+
+  assert.deepEqual(await found('ad_ideas_stale_idea', 90), ['IDEA-old'],
+    'an idea nobody picked up in 90 days, and not the fresh one or the one that moved on');
+  assert.deepEqual(await found('launches_planned_near_date', 14), ['LAUNCH-soon'],
+    'a launch still only planned with the date in sight, and not the far one or the ready one');
+  // REVIEW CYCLE 1 OF THIS PR. A future ETA says nothing is late: a container
+  // due in a week may be sailing tomorrow, and offering 'Delayed' for it would
+  // record a false delay. Only a Booked container whose arrival day has GONE
+  // BY never left -- and one already moving belongs to the shipped
+  // bookings_in_transit_past_eta, not to this rule.
+  assert.deepEqual(await found('bookings_booked_past_eta', 3), ['BOOK-late'],
+    'a container still only booked after the day it was due, and neither the future one nor one already moving');
+
+  // And the number is a number: widen it and the far ones come in.
+  assert.ok((await found('launches_planned_near_date', 120)).includes('LAUNCH-far'),
+    'the tunable number is what decides how far ahead it looks');
+  assert.deepEqual(await found('bookings_booked_past_eta', 120), [],
+    'and the number only ever looks FURTHER into the past, never forward');
+
+  // Every new finder must still be a value its capability offers, or the apply
+  // refuses it: that is the join the verify fragment makes, asserted here too.
+  const bad = await rows(`select f.finder_key from public.silo_routine_finders f
+                            join public.silo_action_capabilities c on c.capability = f.capability
+                           where f.finder_key in ('ad_ideas_stale_idea', 'launches_planned_near_date', 'bookings_booked_past_eta')
+                             and not exists (select 1 from jsonb_array_elements(c.record_write->'options') o
+                                              where o->>'value' = f.becomes)`);
+  assert.equal(bad.length, 0, `a rule writes a step its capability does not offer: ${bad.map(r => r.finder_key).join(', ')}`);
+});
+
+await test('AU: the launch rule reads the workspace’s day too', async () => {
+  // Same 26-hour trick as AP: the two zones are always at least a day apart,
+  // so a launch dated on the boundary is a fact rather than a coin toss.
+  const setTz = async (tz) => {
+    await asSuper();
+    await db.exec(`create or replace function public.silo_company_timezone(p_company_entity_id uuid)
+      returns text language sql stable as $$ select '${tz}'::text $$;`);
+  };
+  const ROW = '2b000000-0000-4000-8000-0000000000ff';
+  await asSuper();
+  await db.query(`insert into public.launch_calendar (id, company_entity_id, title, status, launch_date)
+    values ($1, $2, 'LAUNCH-boundary', 'planned', (now() at time zone 'Etc/GMT+12')::date + 1)`, [ROW, A]);
+  const matches = async () => (await rows(
+    `select id from public.silo_routine_find('launches_planned_near_date', $1, 0, 26)`, [A]))
+    .some(r => r.id === ROW);
+
+  await setTz('Etc/GMT+12');
+  assert.equal(await matches(), false, 'where the workspace works, the launch is still tomorrow');
+  await setTz('Pacific/Kiritimati');
+  assert.equal(await matches(), true, 'and a workspace a day ahead is already on the day');
+
+  await setTz('America/Los_Angeles');
+  await asSuper();
+  await db.query('delete from public.launch_calendar where id = $1', [ROW]);
 });
 
 await db.close();
