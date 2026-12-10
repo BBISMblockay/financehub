@@ -17,6 +17,12 @@
 --     silent fallback buys late and nothing on screen says so.
 --   * The seasonal verdict loses its year-of-history guard, so a title too
 --     young to have an arrival window gets told not to buy.
+--   * The seasonal window stops following each title's OWN lead time, so a
+--     title that ships in two weeks is judged on the season the company's
+--     median lead would have landed in -- which silently drops it from the
+--     buy list.
+--   * An out-of-season title starts carrying a buy quantity again, so the
+--     status says don't and the number says how many.
 --   * Either new table becomes readable by anon or writable without the admin
 --     gate, or loses row-level security.
 select
@@ -43,10 +49,20 @@ select
            where a.attrelid = to_regclass('public.demand_plan_v')
              and a.attnum > 0 and not a.attisdropped
              and a.attname in ('lead_source', 'lead_basis', 'confidence',
-                               'has_year_of_history', 'risk_30d', 'status')) < 6
+                               'has_year_of_history', 'risk_30d', 'status',
+                               'would_have_ordered_qty')) < 7
       then 'BROKEN: demand_plan_v no longer reports where its lead time came from or how confident it is; a guess and a measured number read the same'
     when position('has_year_of_history' in pg_get_viewdef(to_regclass('public.demand_plan_v'))) = 0
       then 'BROKEN: demand_plan_v''s out_of_season verdict lost its year-of-history guard; a title too young to have an arrival window is told not to buy'
+    when position('lead_bucket' in pg_get_viewdef(to_regclass('public.demand_plan_v'))) = 0
+      then 'BROKEN: demand_plan_v''s seasonal window no longer follows each title''s own lead time; a title that ships in weeks is judged on the company median''s season and drops out of the buy list'
+    when position('out_of_season' in pg_get_viewdef(to_regclass('public.demand_plan_v'))) = 0
+      then 'BROKEN: demand_plan_v no longer decides the seasonal verdict once, so its status and its quantity can disagree'
+    when (select count(*) from pg_attribute a
+           where a.attrelid = to_regclass('public.demand_plan_variants_v')
+             and a.attnum > 0 and not a.attisdropped
+             and a.attname in ('units_window', 'window_days')) < 2
+      then 'BROKEN: demand_plan_variants_v stopped saying which window its size mix came from; a shortened planning window would still split by last quarter''s mix'
     when exists (
       select 1 from pg_class c
        where c.oid in (to_regclass('public.demand_plan_settings'),

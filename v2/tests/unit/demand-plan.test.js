@@ -128,7 +128,7 @@ const variant = (over) => Object.assign({
   locations: 20,
   on_hand: 100,
   on_order: 0,
-  units_90d: 1000,
+  units_window: 1000,
   daily_velocity: 11,
   velocity_matched: true,
   demand_share_pct: 25,
@@ -139,10 +139,10 @@ const variant = (over) => Object.assign({
 /* The measured size case: 43% of what is on order is YM while YS has 40 days
  * of cover, which is the one suggestion a title row cannot carry. */
 const SIZES = [
-  variant({ variant_sku: 'YS-1', variant_title: 'YS', on_hand: 801, units_90d: 1790, daily_velocity: 20, demand_share_pct: 30, days_of_cover: 40 }),
-  variant({ variant_sku: 'YM-1', variant_title: 'YM', on_hand: 90, units_90d: 1752, daily_velocity: 19, demand_share_pct: 29, days_of_cover: 5 }),
-  variant({ variant_sku: 'YL-1', variant_title: 'YL', on_hand: 158, units_90d: 1725, daily_velocity: 19, demand_share_pct: 28, days_of_cover: 8 }),
-  variant({ variant_sku: 'YXL-1', variant_title: 'YXL', on_hand: 401, units_90d: 793, daily_velocity: 8, demand_share_pct: 13, days_of_cover: 50 })
+  variant({ variant_sku: 'YS-1', variant_title: 'YS', on_hand: 801, units_window: 1790, daily_velocity: 20, demand_share_pct: 30, days_of_cover: 40 }),
+  variant({ variant_sku: 'YM-1', variant_title: 'YM', on_hand: 90, units_window: 1752, daily_velocity: 19, demand_share_pct: 29, days_of_cover: 5 }),
+  variant({ variant_sku: 'YL-1', variant_title: 'YL', on_hand: 158, units_window: 1725, daily_velocity: 19, demand_share_pct: 28, days_of_cover: 8 }),
+  variant({ variant_sku: 'YXL-1', variant_title: 'YXL', on_hand: 401, units_window: 793, daily_velocity: 8, demand_share_pct: 13, days_of_cover: 50 })
 ];
 
 function state(over) {
@@ -215,8 +215,8 @@ r.test('the seasonal refusal is one line over every title it covers', () => {
     rows: {
       buy: [], risk: [],
       dont: [
-        title({ product_title: 'HALLOWEEN BAG', status: 'out_of_season', suggested_order_qty: 15368, lead_days: 78 }),
-        title({ product_title: 'CHRISTMAS TEE', status: 'out_of_season', suggested_order_qty: 900 })
+        title({ product_title: 'HALLOWEEN BAG', status: 'out_of_season', suggested_order_qty: null, would_have_ordered_qty: 15368, lead_days: 78 }),
+        title({ product_title: 'CHRISTMAS TEE', status: 'out_of_season', suggested_order_qty: null, would_have_ordered_qty: 900 })
       ],
       arrivals: []
     }
@@ -259,8 +259,8 @@ r.test('a title not selling at all is never called a seasonal miss', () => {
 r.test('a size that is a sliver of demand is not a mix problem', () => {
   const s = state({ rows: { buy: [title({ product_title: 'SPREAD' })], risk: [], dont: [], arrivals: [] } });
   s.variants.SPREAD = [
-    variant({ variant_sku: 'A', variant_title: 'S', demand_share_pct: 92, days_of_cover: 60, units_90d: 9200 }),
-    variant({ variant_sku: 'B', variant_title: 'XXL', demand_share_pct: 8, days_of_cover: 3, units_90d: 800 })
+    variant({ variant_sku: 'A', variant_title: 'S', demand_share_pct: 92, days_of_cover: 60, units_window: 9200 }),
+    variant({ variant_sku: 'B', variant_title: 'XXL', demand_share_pct: 8, days_of_cover: 3, units_window: 800 })
   ];
   r.eq(DP.sizeMismatch(s), null);
 });
@@ -388,11 +388,15 @@ r.test('every read goes through the shared report engine', () => {
 });
 
 r.test('the only writes are the draft PO, the exclusion and the settings row', () => {
+  // Both deletes are undos: the exclusion a person puts back, and the header
+  // of a PO whose lines could not be written.
   const writes = [...js.matchAll(/\.from\('([a-z_]+)'\)\s*\.(insert|update|upsert|delete)/g)]
     .map((m) => `${m[1]}.${m[2]}`);
   r.eq([...new Set(writes)].sort(), [
+    'demand_plan_exclusions.delete',
     'demand_plan_exclusions.insert',
     'demand_plan_settings.upsert',
+    'po_headers.delete',
     'po_headers.insert',
     'po_lines.insert'
   ]);

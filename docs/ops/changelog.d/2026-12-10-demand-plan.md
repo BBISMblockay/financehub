@@ -50,3 +50,14 @@ Draft `po_headers` row and one `po_lines` row per SKU under the caller's own
 RLS, then hands over to `po-builder.html?po_id=…`; a selection spanning two
 factories is refused, because a purchase order belongs to one factory. Every
 read is `chat_run_readonly_query`, so RLS is still the boundary.
+
+**Review found six things, all fixed before merge.** A factory name reached the
+selection footer unescaped (a name is somebody's own text). "Not now" had no way
+back, so the Don't buy row now carries PUT BACK. A rejected PO line left an empty
+Draft header behind, and the header is now taken back. The seasonal window was
+one company-wide window, which judged a title that ships in two weeks on the
+season the company median would have landed in and quietly dropped it from the
+buy list; each title is judged on its own lead now. An out-of-season title still
+carried a buy quantity, which is now null, with `would_have_ordered_qty` beside
+it for the refusal to quote. And the size split was pinned to 90 days whatever
+window the workspace had chosen.

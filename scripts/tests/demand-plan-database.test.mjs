@@ -48,7 +48,7 @@ import { readSharedText } from '../lib/shared-file-fragments.mjs';
 
 const MUT = process.env.DEMAND_PLAN_MUTATION || '';
 const MUTS = ['leadsilent', 'plannedismeasured', 'seasonguess', 'excludedbuys',
-  'variantbyname', 'nothreshold', 'anycompany'];
+  'variantbyname', 'nothreshold', 'anycompany', 'companywindow', 'seasonbuys', 'fixed90'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -122,8 +122,10 @@ create table public.inventory_on_hand_current_v (
   total_available_quantity numeric, total_available_inventory_value numeric);
 create table public.inventory_workboard_v (
   company_entity_id uuid, product_title text, variant_title text, variant_sku text,
-  location_tag text, total_available_quantity numeric, qty_90d numeric,
-  avg_day_90 numeric, velocity_matched boolean, last_sold_date date);
+  location_tag text, total_available_quantity numeric,
+  qty_7d numeric, sold_30 numeric, qty_90d numeric, qty_120d numeric, qty_365d numeric,
+  avg_day_7 numeric, avg_day_30 numeric, avg_day_90 numeric, avg_day_120 numeric,
+  avg_day_365 numeric, velocity_matched boolean, last_sold_date date);
 create table public.sales_by_product_title_daily_v (
   company_entity_id uuid, product_title text, product_type text, day_date date,
   units_sold numeric, net_sales numeric);
@@ -147,13 +149,18 @@ grant select on all tables in schema public to authenticated;
 //  EXCLUDED    a title somebody took out of the plan
 //  GIVEAWAY    a product type excluded by hand
 //  INFLIGHT    covered for 20 days, with a PO that lands in 60
+//  SHORTLEAD   its own receipts land in 14 days while the company median is
+//              ~95, and it sold a year ago ONLY in its own 14-day window --
+//              so the company's window would call it out of season
 const F1 = 'ffffffff-0000-4000-8000-000000000001';   // factory with receipts
 const F2 = 'ffffffff-0000-4000-8000-000000000002';   // factory with plans only
+const F3 = 'ffffffff-0000-4000-8000-000000000003';   // factory that ships in 14 days
 const po = (n) => `cccccccc-0000-4000-8000-00000000000${n}`;
 
 await db.exec(`
 insert into public.factories (id, company_entity_id, factory_name) values
-  ('${F1}', '${A}', 'Receipts Factory'), ('${F2}', '${A}', 'Planner Factory');
+  ('${F1}', '${A}', 'Receipts Factory'), ('${F2}', '${A}', 'Planner Factory'),
+  ('${F3}', '${A}', 'Quick Factory');
 
 -- F1: two POs ordered 120 days ago, received 100 days later -> 100-day lead
 insert into public.po_headers (id, company_entity_id, factory_id, po_name, order_date, expected_arrival_date, status) values
@@ -165,11 +172,16 @@ insert into public.po_headers (id, company_entity_id, factory_id, po_name, order
   -- the open PO that lands in 60 days, covering INFLIGHT
   ('${po(5)}', '${A}', '${F1}', 'PO-5', date '${TODAY}' - 30, date '${TODAY}' + 60, 'In Production'),
   -- another workspace's PO, which must never reach A's plan
-  ('${po(6)}', '${B}', null, 'PO-6', date '${TODAY}' - 20, date '${TODAY}' + 40, 'In Production');
+  ('${po(6)}', '${B}', null, 'PO-6', date '${TODAY}' - 20, date '${TODAY}' + 40, 'In Production'),
+  -- F3 ships in 14 days, twice over
+  ('${po(7)}', '${A}', '${F3}', 'PO-7', date '${TODAY}' - 60, date '${TODAY}' - 46, 'Received'),
+  ('${po(8)}', '${A}', '${F3}', 'PO-8', date '${TODAY}' - 50, date '${TODAY}' - 36, 'Received');
 
 insert into public.incoming_shipments (company_entity_id, po_header_id, received_date) values
   ('${A}', '${po(1)}', date '${TODAY}' - 100),
-  ('${A}', '${po(2)}', date '${TODAY}' - 90);
+  ('${A}', '${po(2)}', date '${TODAY}' - 90),
+  ('${A}', '${po(7)}', date '${TODAY}' - 46),
+  ('${A}', '${po(8)}', date '${TODAY}' - 36);
 
 insert into public.po_lines (company_entity_id, po_header_id, title_snapshot, sku_snapshot, qty) values
   ('${A}', '${po(1)}', 'STEADY', 'STEADY-M', 500),
@@ -177,7 +189,9 @@ insert into public.po_lines (company_entity_id, po_header_id, title_snapshot, sk
   ('${A}', '${po(3)}', 'PLANNEDONLY', 'PLANNEDONLY-M', 100),
   ('${A}', '${po(4)}', 'PLANNEDONLY', 'PLANNEDONLY-M', 100),
   ('${A}', '${po(5)}', 'INFLIGHT', 'INFLIGHT-M', 600),
-  ('${B}', '${po(6)}', 'THEIRS', 'THEIRS-M', 900);
+  ('${B}', '${po(6)}', 'THEIRS', 'THEIRS-M', 900),
+  ('${A}', '${po(7)}', 'SHORTLEAD', 'SHORTLEAD-M', 200),
+  ('${A}', '${po(8)}', 'SHORTLEAD', 'SHORTLEAD-M', 200);
 
 insert into public.product_type_profile (company_entity_id, product_type, is_forecastable, classification_note) values
   ('${A}', 'Giveaway', false, 'free with purchase, never bought');
@@ -195,6 +209,7 @@ insert into public.inventory_on_hand_current_v
   ('${A}', 'EXCLUDED', 'Tee', 0, 0),
   ('${A}', 'GIVEAWAY', 'Giveaway', 300, 0),
   ('${A}', 'INFLIGHT', 'Tee', 200, 4000),
+  ('${A}', 'SHORTLEAD', 'Tee', 20, 400),
   ('${B}', 'THEIRS', 'Tee', 999, 9999);
 `);
 
@@ -241,6 +256,19 @@ insert into public.sales_by_product_title_daily_v
 select '${A}', 'SANTA', 'Tee', d::date, 25, 500
   from generate_series(date '${TODAY}' - 400, date '${TODAY}' - 360, interval '1 day') d;
 
+-- SHORTLEAD: selling now, and a year ago ONLY in the window its own 14-day
+-- lead lands in. The company's 95-day window a year ago is empty for it, so
+-- judging it on the company's window would call it out of season and drop it
+-- out of the buy list.
+insert into public.sales_by_product_title_daily_v
+  (company_entity_id, product_title, product_type, day_date, units_sold, net_sales)
+select '${A}', 'SHORTLEAD', 'Tee', d::date, 6, 120
+  from generate_series(date '${TODAY}' - 40, date '${TODAY}' - 1, interval '1 day') d;
+insert into public.sales_by_product_title_daily_v
+  (company_entity_id, product_title, product_type, day_date, units_sold, net_sales)
+select '${A}', 'SHORTLEAD', 'Tee', d::date, 20, 400
+  from generate_series(date '${TODAY}' - 380, date '${TODAY}' - 325, interval '1 day') d;
+
 insert into public.sales_by_product_title_daily_v
   (company_entity_id, product_title, product_type, day_date, units_sold, net_sales)
 select '${B}', 'THEIRS', 'Tee', d::date, 50, 1000
@@ -250,14 +278,20 @@ select '${B}', 'THEIRS', 'Tee', d::date, 50, 1000
 // Variants. STEADY-S carries TWO variant names over two locations, which is
 // the production shape this grouping exists for.
 await db.exec(`
+-- The 7-day columns carry a DIFFERENT mix from the 90-day ones on purpose:
+-- STEADY-L has just taken over the size mix, which is what a workspace that
+-- shortens its window is trying to see.
 insert into public.inventory_workboard_v
   (company_entity_id, product_title, variant_title, variant_sku, location_tag,
-   total_available_quantity, qty_90d, avg_day_90, velocity_matched, last_sold_date) values
-  ('${A}', 'STEADY', 'S',      'STEADY-S', 'online', 60, 300, 3.33, true, date '${TODAY}' - 1),
-  ('${A}', 'STEADY', 'Small',  'STEADY-S', 'retail', 40, 100, 1.11, true, date '${TODAY}' - 2),
-  ('${A}', 'STEADY', 'M',      'STEADY-M', 'online', 10, 500, 5.55, true, date '${TODAY}' - 1),
-  ('${A}', 'STEADY', 'L',      'STEADY-L', 'online', 30, 100, 1.11, true, date '${TODAY}' - 3),
-  ('${B}', 'THEIRS', 'M',      'THEIRS-M', 'online', 99, 900, 10.0, true, date '${TODAY}' - 1);
+   total_available_quantity, qty_7d, sold_30, qty_90d, qty_120d, qty_365d,
+   avg_day_7, avg_day_30, avg_day_90, avg_day_120, avg_day_365,
+   velocity_matched, last_sold_date) values
+  ('${A}', 'STEADY', 'S',      'STEADY-S', 'online', 60,  7, 100, 300, 400, 1200, 1.0, 3.33, 3.33, 3.33, 3.29, true, date '${TODAY}' - 1),
+  ('${A}', 'STEADY', 'Small',  'STEADY-S', 'retail', 40,  0,  30, 100, 130,  400, 0.0, 1.00, 1.11, 1.08, 1.10, true, date '${TODAY}' - 2),
+  ('${A}', 'STEADY', 'M',      'STEADY-M', 'online', 10,  7, 160, 500, 650, 2000, 1.0, 5.33, 5.55, 5.42, 5.48, true, date '${TODAY}' - 1),
+  ('${A}', 'STEADY', 'L',      'STEADY-L', 'online', 30, 56,  40, 100, 130,  400, 8.0, 1.33, 1.11, 1.08, 1.10, true, date '${TODAY}' - 3),
+  ('${A}', 'INFLIGHT', 'M',    'INFLIGHT-M', 'online', 200, 28, 120, 360, 480, 1400, 4.0, 4.0, 4.0, 4.0, 3.8, true, date '${TODAY}' - 1),
+  ('${B}', 'THEIRS', 'M',      'THEIRS-M', 'online', 99,  70, 300, 900, 1200, 3600, 10.0, 10.0, 10.0, 10.0, 9.8, true, date '${TODAY}' - 1);
 `);
 
 // ---------------------------------------------------------------------------
@@ -274,20 +308,20 @@ const mutate = (find, replace) => {
 if (MUT === 'leadsilent') {
   // Every row claims the company median, so a measured lead time and a guess
   // read the same on screen.
-  mutate("when b.title_received_pos >= 2   then 'this title''s own receipts'",
+  mutate("when lt.received_pos >= 2   then 'this title''s own receipts'",
                     "when false then 'this title''s own receipts'");
 }
 if (MUT === 'plannedismeasured') {
   // Planned dates are reported as measured. Production's planned dates run
   // about 19 days optimistic, so this is a date a buyer would trust wrongly.
-  mutate("when b.title_planned_pos >= 2 or b.factory_planned_pos >= 2   then 'planned'",
-                    "when b.title_planned_pos >= 2 or b.factory_planned_pos >= 2   then 'received'");
+  mutate("when lt.planned_pos >= 2 or lfac.planned_pos >= 2   then 'planned'",
+                    "when lt.planned_pos >= 2 or lfac.planned_pos >= 2   then 'received'");
 }
 if (MUT === 'seasonguess') {
   // The year-of-history guard goes, so a six-week-old title whose arrival
   // window is empty because it did not exist gets a confident verdict.
-  mutate('when p.has_year_of_history\n         and coalesce(p.window_units_last_year, 0) = 0',
-                    'when coalesce(p.window_units_last_year, 0) = 0');
+  mutate('         p.has_year_of_history\n         and coalesce(p.window_units_last_year, 0) = 0',
+                    '         coalesce(p.window_units_last_year, 0) = 0');
 }
 if (MUT === 'excludedbuys') {
   // A title somebody took out of the plan is bought again.
@@ -310,6 +344,22 @@ if (MUT === 'nothreshold') {
 if (MUT === 'anycompany') {
   // The stock read loses its company filter.
   mutate('and i.company_entity_id = co.cid', 'and true');
+}
+if (MUT === 'companywindow') {
+  // Every title is judged on ONE company-wide arrival window again, so a
+  // title that ships in two weeks is tested against evidence from the season
+  // its company's median lead would have landed in.
+  mutate('(round(tl.lead_days / 7.0) * 7)::integer as lead_bucket',
+         '(round(coalesce((select days from lead_co), 90) / 7.0) * 7)::integer as lead_bucket');
+}
+if (MUT === 'seasonbuys') {
+  // The plan says do not order it, and hands over a quantity anyway.
+  mutate('    when p.out_of_season then null::numeric\n', '');
+}
+if (MUT === 'fixed90') {
+  // The size split is pinned to 90 days whatever window the workspace chose.
+  mutate('           when velocity_days < 19  then 7', '           when velocity_days < 19  then 90');
+  mutate('           when velocity_days < 60  then 30', '           when velocity_days < 60  then 90');
 }
 
 await asSuper();
@@ -444,6 +494,59 @@ test('J  another workspace sees none of it, and no member writes the plan', asyn
   const settings = await fails(
     `insert into public.demand_plan_settings (company_entity_id, safety_days) values ($1, 0)`, [A]);
   assert.ok(settings, 'a plain member cannot change the planning numbers');
+});
+
+test('L  a title with its own lead is judged on ITS OWN arrival window', async () => {
+  await as(UA, A, true);
+  const q = await plan('SHORTLEAD');
+  assert.equal(Number(q.lead_days), 14, 'its own receipts, not the company median');
+  assert.equal(q.lead_source, "this title's own receipts");
+  const co = await plan('STEADY');
+  assert.ok(Number(co.lead_days) > 60, 'while the company/title median elsewhere is months');
+  // The evidence it is judged on is the window its OWN units would land in.
+  assert.ok(Number(q.window_units_last_year) > 0,
+    'it sold in its own window a year ago');
+  assert.notEqual(q.status, 'out_of_season',
+    'the company-wide window is empty for it, and judging it on that would drop it');
+  assert.equal(q.status, 'order_now');
+  // And the window it reports is the one it read: the same weeks a year ago
+  // that its own units would land in.
+  const center = new Date(q.window_start);
+  center.setDate(center.getDate() + Number(q.seasonal_window_days));
+  const expected = new Date(TODAY);
+  expected.setDate(expected.getDate() + 14 - 365);
+  assert.ok(Math.abs(center - expected) / 86400000 <= 4,
+    `the window it read is its own: ${q.window_start}..${q.window_end}`);
+});
+
+test('M  an out-of-season title carries no quantity, only what the maths asked', async () => {
+  await as(UA, A, true);
+  const s = await plan('SANTA');
+  assert.equal(s.status, 'out_of_season');
+  assert.equal(s.suggested_order_qty, null, 'nothing that orders by this can pick it up');
+  assert.ok(Number(s.would_have_ordered_qty) > 0,
+    'what the flat arithmetic would have asked for is still reported, for the refusal to quote');
+});
+
+test('N  the size mix follows the window the workspace chose', async () => {
+  await as(UA, A, true);
+  const share = async (sku) => {
+    const vs = await rows(
+      'select variant_sku, demand_share_pct, window_days from public.demand_plan_variants_v where product_title = $1',
+      ['STEADY']);
+    return vs.find((v) => v.variant_sku === sku);
+  };
+  const at90 = await share('STEADY-L');
+  assert.equal(Number(at90.window_days), 90);
+  assert.ok(Number(at90.demand_share_pct) < 15, `90 days: ${at90.demand_share_pct}%`);
+
+  await db.query(`insert into public.demand_plan_settings (company_entity_id, velocity_days)
+                  values ($1, 14) on conflict (company_entity_id) do update set velocity_days = excluded.velocity_days`, [A]);
+  const at7 = await share('STEADY-L');
+  assert.equal(Number(at7.window_days), 7, 'the nearest window the workboard keeps');
+  assert.ok(Number(at7.demand_share_pct) > 60,
+    `the size that just took over: ${at7.demand_share_pct}%`);
+  await db.query('delete from public.demand_plan_settings where company_entity_id = $1', [A]);
 });
 
 test('K  the verify fragment answers ok, and parses where nothing exists', async () => {

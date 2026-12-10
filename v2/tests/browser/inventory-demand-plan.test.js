@@ -29,6 +29,15 @@ const MUTATIONS = {
   // has asked for yet.
   eagerleads: ['/v2/demand-plan.js',
     "if (S.tab === 'settings' && S.leads === null) loadLeads();", 'loadLeads();'],
+  // A factory name reaches the page as markup.
+  rawfactory: ['/v2/demand-plan.js',
+    "esc(names.length ? names.join(', ') : 'no factory')",
+    "(names.length ? names.join(', ') : 'no factory')"],
+  // "Not now" becomes a one-way door.
+  noundo: ['/v2/demand-plan.js', "r.status === 'excluded'\n                ?", "false\n                ?"],
+  // A rejected line leaves its empty Draft PO behind.
+  orphanheader: ['/v2/demand-plan.js',
+    "          await S.db.from('po_headers').delete().eq('id', made.data.id);\n", ''],
   // The lead time stops saying where it came from.
   nobasis: ['/v2/demand-plan.js', "+ basisPill(r) + '</td>'", "+ '' + '</td>'"],
 };
@@ -72,6 +81,11 @@ const BUY = [
   row({ product_title: 'MENS CAP', factory_id: 'f1', factory_name: 'FACTORY ONE',
         on_hand: 0, weekly_velocity: 140, days_of_cover: 0,
         suggested_order_qty: 2300, risk_30d: 31000 }),
+  // A factory name is a person's own text. This one is markup.
+  row({ product_title: 'ODD FACTORY TEE', factory_id: 'f3',
+        factory_name: '<img src=x onerror="window.__PWNED__=1">',
+        on_hand: 10, weekly_velocity: 20, days_of_cover: 3,
+        suggested_order_qty: 300, risk_30d: 1200 }),
   row({ product_title: 'NEW HOODIE', factory_id: 'f2', factory_name: 'FACTORY TWO',
         on_hand: 60, weekly_velocity: 70, days_of_cover: 6,
         suggested_order_qty: 900, risk_30d: 12000,
@@ -85,9 +99,13 @@ const RISK = [
         suggested_order_qty: 400, risk_30d: 22000 }),
 ];
 const DONT = [
+  row({ product_title: 'TAKEN OUT', status: 'excluded', factory_id: 'f1',
+        factory_name: 'FACTORY ONE', on_hand: 300, weekly_velocity: 40,
+        days_of_cover: 52, suggested_order_qty: null, risk_30d: 4000,
+        excluded_reason: 'not now, from the demand plan' }),
   row({ product_title: 'HALLOWEEN BAG', status: 'out_of_season', factory_id: 'f1',
         factory_name: 'FACTORY ONE', on_hand: 800, weekly_velocity: 20,
-        days_of_cover: 280, suggested_order_qty: 15368, risk_30d: 900,
+        days_of_cover: 280, suggested_order_qty: null, would_have_ordered_qty: 15368, risk_30d: 900,
         window_units_last_year: 0 }),
   row({ product_title: 'DEAD STOCK', status: 'no_demand', factory_id: 'f1',
         factory_name: 'FACTORY ONE', on_hand: 4000, weekly_velocity: 0,
@@ -98,13 +116,13 @@ const DONT = [
 /* The measured size case: one SKU per size, YM thin while YS is covered. */
 const sizes = {
   'YOUTH TEE': [
-    { variant_sku: 'YS-1', variant_title: 'YS', locations: 20, on_hand: 801, on_order: 1175, units_90d: 1790, daily_velocity: 20, velocity_matched: true, demand_share_pct: 30, days_of_cover: 40, suggested_order_qty: 1578 },
-    { variant_sku: 'YM-1', variant_title: 'YM', locations: 20, on_hand: 90, on_order: 1955, units_90d: 1752, daily_velocity: 19, velocity_matched: true, demand_share_pct: 29, days_of_cover: 5, suggested_order_qty: 1525 },
-    { variant_sku: 'YL-1', variant_title: 'YL', locations: 20, on_hand: 158, on_order: 1020, units_90d: 1725, daily_velocity: 19, velocity_matched: true, demand_share_pct: 28, days_of_cover: 8, suggested_order_qty: 1472 },
-    { variant_sku: 'YXL-1', variant_title: 'YXL', locations: 20, on_hand: 401, on_order: 385, units_90d: 793, daily_velocity: 8, velocity_matched: true, demand_share_pct: 13, days_of_cover: 50, suggested_order_qty: 685 },
+    { variant_sku: 'YS-1', variant_title: 'YS', locations: 20, on_hand: 801, on_order: 1175, units_window: 1790, daily_velocity: 20, velocity_matched: true, demand_share_pct: 30, days_of_cover: 40, suggested_order_qty: 1578 },
+    { variant_sku: 'YM-1', variant_title: 'YM', locations: 20, on_hand: 90, on_order: 1955, units_window: 1752, daily_velocity: 19, velocity_matched: true, demand_share_pct: 29, days_of_cover: 5, suggested_order_qty: 1525 },
+    { variant_sku: 'YL-1', variant_title: 'YL', locations: 20, on_hand: 158, on_order: 1020, units_window: 1725, daily_velocity: 19, velocity_matched: true, demand_share_pct: 28, days_of_cover: 8, suggested_order_qty: 1472 },
+    { variant_sku: 'YXL-1', variant_title: 'YXL', locations: 20, on_hand: 401, on_order: 385, units_window: 793, daily_velocity: 8, velocity_matched: true, demand_share_pct: 13, days_of_cover: 50, suggested_order_qty: 685 },
   ],
   'MENS CAP': [
-    { variant_sku: 'CAP-OS', variant_title: 'OS', locations: 12, on_hand: 0, on_order: 0, units_90d: 1800, daily_velocity: 20, velocity_matched: true, demand_share_pct: 100, days_of_cover: 0, suggested_order_qty: 2300 },
+    { variant_sku: 'CAP-OS', variant_title: 'OS', locations: 12, on_hand: 0, on_order: 0, units_window: 1800, daily_velocity: 20, velocity_matched: true, demand_share_pct: 100, days_of_cover: 0, suggested_order_qty: 2300 },
   ],
 };
 
@@ -238,6 +256,23 @@ const r = createReporter('inventory-demand-plan');
   r.ok('each carries its share of demand', vars.every((v) => /% of demand/.test(v)), JSON.stringify(vars));
   r.ok('the thin size shows its cover', vars.some((v) => /YM/.test(v) && /5d/.test(v)), JSON.stringify(vars));
 
+  /* ---- 4b. a factory name is text, not markup -------------------------- */
+  console.log('\n── a factory name is somebody\u2019s own text ──');
+  await page.evaluate(() => {
+    const c = document.querySelector('#demandPane [data-pick="ODD FACTORY TEE"]');
+    c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(150);
+  const oddFoot = await page.$eval('#demandPane .dp-foot-note', (e) => e.textContent.trim());
+  r.ok('the name is shown literally', /<img src=x onerror=/.test(oddFoot), oddFoot);
+  r.ok('and nothing it contains ran',
+    await page.evaluate(() => !window.__PWNED__ && !document.querySelector('#demandPane img')));
+  await page.evaluate(() => {
+    const c = document.querySelector('#demandPane [data-pick="ODD FACTORY TEE"]');
+    c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(100);
+
   /* ---- 5. a PO cannot span two factories ------------------------------- */
   console.log('\n── a purchase order goes to one factory ──');
   await page.evaluate(() => {
@@ -328,14 +363,58 @@ const r = createReporter('inventory-demand-plan');
     whys.some((w) => /sold nothing between/.test(w)) && whys.some((w) => /no sale in the last 90 days/.test(w)),
     JSON.stringify(whys));
 
+  r.ok('the settings came from their own table, not from the plan',
+    await page2.evaluate(() => window.__QUERIES__.some((q) => q.args
+      && /from public\.demand_plan_settings/.test(String(q.args.query)))));
+
+  console.log('\n── \u201cnot now\u201d is not a one-way door ──');
+  await page2.click('#demandPane [data-tab="dont"]');
+  await page2.waitForTimeout(150);
+  const undo = await page2.$('#demandPane [data-include="TAKEN OUT"]');
+  r.ok('an excluded title carries the press that puts it back', !!undo);
+  await page2.evaluate(() => { window.__QUERIES__.length = 0; });
+  await page2.click('#demandPane [data-include="TAKEN OUT"]');
+  await page2.waitForTimeout(400);
+  const deletes = await page2.evaluate(() => window.__QUERIES__
+    .filter((q) => q._op === 'delete').map((q) => ({ t: q.table, f: q.filters })));
+  r.ok('and the press deletes its exclusion row',
+    deletes.length === 1 && deletes[0].t === 'demand_plan_exclusions', JSON.stringify(deletes));
+  r.ok('scoped to the title and the workspace',
+    JSON.stringify(deletes[0].f || []).includes('TAKEN OUT')
+    && JSON.stringify(deletes[0].f || []).includes('company_entity_id'),
+    JSON.stringify(deletes[0].f));
+
+  console.log('\n── a PO that cannot be written is not left half-made ──');
+  await page2.click('#demandPane [data-tab="buy"]');
+  await page2.waitForTimeout(150);
+  await page2.evaluate(() => {
+    window.__FAIL_WRITES__ = [{ table: 'po_lines', code: '23502', message: 'injected line failure' }];
+    const c = document.querySelector('#demandPane [data-pick="MENS CAP"]');
+    c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page2.waitForTimeout(150);
+  await page2.evaluate(() => { window.__QUERIES__.length = 0; });
+  await page2.click('#demandPane [data-startsel]');
+  await page2.waitForTimeout(600);
+  const after = await page2.evaluate(() => window.__QUERIES__
+    .filter((q) => q._op === 'insert' || q._op === 'delete')
+    .map((q) => q.table + '.' + q._op));
+  r.ok('the header it had already written is taken back',
+    after.includes('po_headers.insert') && after.includes('po_headers.delete'), JSON.stringify(after));
+  r.ok('it stays on the plan and says what failed',
+    /Could not start the PO/.test(await page2.$eval('#demandPane #dpStatus', (e) => e.textContent).catch(() => ''))
+    && !/po-builder/.test(page2.url()), page2.url());
+  await page2.evaluate(() => {
+    window.__FAIL_WRITES__ = [];
+    const c = document.querySelector('#demandPane [data-pick="MENS CAP"]');
+    if (c) { c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); }
+  });
+  await page2.waitForTimeout(100);
+
   const leadsBefore = await page2.evaluate(() => window.__QUERIES__
     .filter((q) => q.args && /demand_lead_time_v/.test(String(q.args.query))).length);
   r.ok('where the lead times came from is not read until it is asked for',
     leadsBefore === 0, String(leadsBefore));
-  r.ok('and the settings came from their own table, not from the plan',
-    await page2.evaluate(() => window.__QUERIES__.some((q) => q.args
-      && /from public\.demand_plan_settings/.test(String(q.args.query)))));
-
   await page2.click('#demandPane [data-tab="settings"]');
   await page2.waitForTimeout(400);
   const leadsAfter = await page2.evaluate(() => window.__QUERIES__

@@ -245,9 +245,6 @@ lead_co as (
     from public.demand_lead_time_v l
    where l.scope = 'company'
 ),
-arrival as (
-  select (select d from today) + coalesce((select days from lead_co), 90)::integer as ad
-),
 onhand as (
   select i.product_title,
          min(i.product_type) as product_type,
@@ -269,22 +266,6 @@ recent as (
    where s.company_entity_id = co.cid
      and s.day_date >= t.d - cfg.velocity_days::integer
      and s.day_date <  t.d
-   group by s.product_title
-),
-window_ly as (
-  select s.product_title, sum(s.units_sold)::numeric as units
-    from public.sales_by_product_title_daily_v s, cfg, arrival a, co
-   where s.company_entity_id = co.cid
-     and s.day_date between (a.ad - 365 - cfg.seasonal_window_days)
-                        and (a.ad - 365 + cfg.seasonal_window_days)
-   group by s.product_title
-),
-window_2y as (
-  select s.product_title, sum(s.units_sold)::numeric as units
-    from public.sales_by_product_title_daily_v s, cfg, arrival a, co
-   where s.company_entity_id = co.cid
-     and s.day_date between (a.ad - 730 - cfg.seasonal_window_days)
-                        and (a.ad - 730 + cfg.seasonal_window_days)
    group by s.product_title
 ),
 -- Was this title selling at all a year ago? Bounded on purpose: it separates
@@ -344,6 +325,95 @@ universe as (
   union select product_title from recent
   union select product_title from onorder
 ),
+-- The lead time falls through six steps, best evidence first, and the step it
+-- stopped at is reported rather than hidden. It is resolved HERE, before the
+-- seasonal windows, because each title's own lead decides which window its
+-- units would land in -- one company-wide window judged a 30-day title on a
+-- 90-day arrival and could call it out of season on evidence from the wrong
+-- two months.
+title_lead as (
+  select u.product_title,
+         lf.factory_id,
+         lf.factory_name,
+         lt.received_pos as title_received_pos,
+         lt.planned_pos as title_planned_pos,
+         lfac.received_pos as factory_received_pos,
+         lfac.planned_pos as factory_planned_pos,
+         case
+           when lt.received_pos >= 2   then lt.received_median_days
+           when lfac.received_pos >= 2 then lfac.received_median_days
+           when lt.planned_pos >= 2    then lt.planned_median_days
+           when lfac.planned_pos >= 2  then lfac.planned_median_days
+           else (select days from lead_co)
+         end as lead_days,
+         case
+           when lt.received_pos >= 2   then 'this title''s own receipts'
+           when lfac.received_pos >= 2 then 'this factory''s receipts'
+           when lt.planned_pos >= 2    then 'this title''s planned dates'
+           when lfac.planned_pos >= 2  then 'this factory''s planned dates'
+           else 'company median'
+         end as lead_source,
+         case
+           when lt.received_pos >= 2 or lfac.received_pos >= 2 then 'received'
+           when lt.planned_pos >= 2 or lfac.planned_pos >= 2   then 'planned'
+           else (select basis from lead_co)
+         end as lead_basis
+    from universe u
+    left join last_factory lf on lf.product_title = u.product_title
+    left join lead_title lt   on lt.product_title = u.product_title
+    left join lead_factory lfac on lfac.factory_id = lf.factory_id
+),
+-- Leads are rounded into 7-day buckets so the windows below stay a handful of
+-- bounded index ranges rather than one range per title. The rounding moves a
+-- window by at most 3 days inside a window that is 30 days wide by default,
+-- and the bucket's own dates are what the view reports as the window it read.
+bucketed as (
+  select tl.*, (round(tl.lead_days / 7.0) * 7)::integer as lead_bucket
+    from title_lead tl
+),
+buckets as materialized (
+  select distinct lead_bucket from bucketed where lead_bucket is not null
+),
+-- ONE index range per window, not one per bucket. Measured on production
+-- (2026-12-10): nine buckets read as nine 61-day ranges cost 1.5s warm and
+-- 6.2s cold for the last-year window alone; read as a single span of the
+-- days any bucket can reach, and joined to the buckets in memory, the same
+-- answer is ~0.6s. The span is bounded by the buckets themselves, so it is
+-- still an index range and never a scan of the history.
+span as (
+  select (select min(lead_bucket) from buckets) as lo,
+         (select max(lead_bucket) from buckets) as hi
+),
+ly_days as materialized (
+  select s.product_title, s.day_date, s.units_sold
+    from public.sales_by_product_title_daily_v s, span, cfg, today t
+   where s.company_entity_id = (select cid from co)
+     and s.day_date between (t.d + span.lo - 365 - cfg.seasonal_window_days)
+                        and (t.d + span.hi - 365 + cfg.seasonal_window_days)
+),
+two_year_days as materialized (
+  select s.product_title, s.day_date, s.units_sold
+    from public.sales_by_product_title_daily_v s, span, cfg, today t
+   where s.company_entity_id = (select cid from co)
+     and s.day_date between (t.d + span.lo - 730 - cfg.seasonal_window_days)
+                        and (t.d + span.hi - 730 + cfg.seasonal_window_days)
+),
+window_ly as (
+  select b.lead_bucket, d.product_title, sum(d.units_sold)::numeric as units
+    from buckets b
+    join ly_days d
+      on d.day_date between ((select d from today) + b.lead_bucket - 365 - (select seasonal_window_days from cfg))
+                        and ((select d from today) + b.lead_bucket - 365 + (select seasonal_window_days from cfg))
+   group by b.lead_bucket, d.product_title
+),
+window_2y as (
+  select b.lead_bucket, d.product_title, sum(d.units_sold)::numeric as units
+    from buckets b
+    join two_year_days d
+      on d.day_date between ((select d from today) + b.lead_bucket - 730 - (select seasonal_window_days from cfg))
+                        and ((select d from today) + b.lead_bucket - 730 + (select seasonal_window_days from cfg))
+   group by b.lead_bucket, d.product_title
+),
 base as (
   select u.product_title,
          coalesce(oh.product_type, r.product_type) as product_type,
@@ -357,69 +427,47 @@ base as (
          coalesce(oo.on_order, 0) as on_order,
          oo.next_arrival,
          nullif(coalesce(oo.on_order_past_due, 0), 0) as on_order_past_due,
-         lf.factory_id,
-         lf.factory_name,
+         bk.factory_id,
+         bk.factory_name,
+         bk.lead_days,
+         bk.lead_source,
+         bk.lead_basis,
+         bk.lead_bucket,
+         bk.title_received_pos,
+         bk.title_planned_pos,
+         bk.factory_received_pos,
+         bk.factory_planned_pos,
          wl.units as window_units_last_year,
          w2.units as window_units_two_years,
          ya.units as units_a_year_ago,
-         lt.received_pos as title_received_pos,
-         lt.planned_pos as title_planned_pos,
-         lt.received_median_days as title_received_days,
-         lt.planned_median_days as title_planned_days,
-         lfac.received_pos as factory_received_pos,
-         lfac.planned_pos as factory_planned_pos,
-         lfac.received_median_days as factory_received_days,
-         lfac.planned_median_days as factory_planned_days,
          ex.reason as excluded_reason,
          (ex.product_title is not null) as excluded
     from universe u
     left join onhand oh      on oh.product_title = u.product_title
     left join recent r       on r.product_title = u.product_title
     left join onorder oo     on oo.product_title = u.product_title
-    left join last_factory lf on lf.product_title = u.product_title
+    left join bucketed bk    on bk.product_title = u.product_title
     left join window_ly wl   on wl.product_title = u.product_title
+                            and wl.lead_bucket = bk.lead_bucket
     left join window_2y w2   on w2.product_title = u.product_title
+                            and w2.lead_bucket = bk.lead_bucket
     left join a_year_ago ya  on ya.product_title = u.product_title
-    left join lead_title lt  on lt.product_title = u.product_title
-    left join lead_factory lfac on lfac.factory_id = lf.factory_id
     left join public.demand_plan_exclusions ex
            on ex.product_title = u.product_title
           and ex.company_entity_id = (select cid from co)
-),
--- The lead time falls through six steps, best evidence first, and the step it
--- stopped at is reported rather than hidden.
-leaded as (
-  select b.*,
-         case
-           when b.title_received_pos >= 2   then b.title_received_days
-           when b.factory_received_pos >= 2 then b.factory_received_days
-           when b.title_planned_pos >= 2    then b.title_planned_days
-           when b.factory_planned_pos >= 2  then b.factory_planned_days
-           else (select days from lead_co)
-         end as lead_days,
-         case
-           when b.title_received_pos >= 2   then 'this title''s own receipts'
-           when b.factory_received_pos >= 2 then 'this factory''s receipts'
-           when b.title_planned_pos >= 2    then 'this title''s planned dates'
-           when b.factory_planned_pos >= 2  then 'this factory''s planned dates'
-           else 'company median'
-         end as lead_source,
-         case
-           when b.title_received_pos >= 2 or b.factory_received_pos >= 2 then 'received'
-           when b.title_planned_pos >= 2 or b.factory_planned_pos >= 2   then 'planned'
-           else (select basis from lead_co)
-         end as lead_basis
-    from base b
 ),
 calc as (
   select l.*,
          c.velocity_days, c.review_days, c.safety_days, c.risk_threshold,
          c.seasonal_window_days,
          t.d as as_of,
-         (select ad from arrival) as arrival_date,
+         -- When this title's units would land, from ITS OWN lead time.
+         (t.d + l.lead_days::integer) as arrival_date,
+         -- And the window actually read a year ago, which is its bucket's.
+         (t.d + l.lead_bucket) as window_center,
          case when l.units_window > 0 then l.units_window / c.velocity_days end as daily_velocity,
          case when coalesce(l.units_window, 0) > 0 then l.net_window / l.units_window end as price_per_unit
-    from leaded l, cfg c, today t
+    from base l, cfg c, today t
 ),
 planned as (
   select c.*,
@@ -435,6 +483,16 @@ planned as (
           or coalesce(c.window_units_last_year, 0) > 0
           or coalesce(c.window_units_two_years, 0) > 0) as has_year_of_history
     from calc c
+),
+-- The seasonal verdict is decided ONCE here, because the status and the
+-- quantity have to agree: a title the plan says not to order must not also
+-- carry a number to order.
+seasonal as (
+  select p.*,
+         p.has_year_of_history
+         and coalesce(p.window_units_last_year, 0) = 0
+         and coalesce(p.window_units_two_years, 0) = 0 as out_of_season
+    from planned p
 )
 select
   (select cid from co) as company_entity_id,
@@ -465,8 +523,17 @@ select
   case
     when p.excluded or np.product_type is not null then null::numeric
     when p.reorder_point is null then null::numeric
+    -- A title whose units would land after its season gets NO quantity. The
+    -- flat arithmetic still has one, and it is reported separately, because
+    -- "15,368 units the flat maths would have asked for" is the point of the
+    -- refusal -- but nothing ordering by suggested_order_qty can pick it up.
+    when p.out_of_season then null::numeric
     else greatest(0, round(p.reorder_point - coalesce(p.on_hand, 0) - p.on_order))
   end as suggested_order_qty,
+  case
+    when p.reorder_point is null then null::numeric
+    else greatest(0, round(p.reorder_point - coalesce(p.on_hand, 0) - p.on_order))
+  end as would_have_ordered_qty,
   case
     when p.days_of_cover is null or p.lead_days is null then null::date
     else p.as_of + (greatest(0, floor(p.days_of_cover - p.lead_days::numeric - p.safety_days)))::integer
@@ -474,8 +541,11 @@ select
   p.has_year_of_history,
   p.window_units_last_year,
   p.window_units_two_years,
-  (p.arrival_date - p.seasonal_window_days) as window_start,
-  (p.arrival_date + p.seasonal_window_days) as window_end,
+  -- The window actually read: the same weeks a YEAR AGO that this title's
+  -- units would land in, which is the evidence behind an out_of_season
+  -- verdict and is reported as the dates it covers.
+  (p.window_center - 365 - p.seasonal_window_days) as window_start,
+  (p.window_center - 365 + p.seasonal_window_days) as window_end,
   p.excluded,
   p.excluded_reason,
   np.classification_note as not_planned_because,
@@ -484,9 +554,7 @@ select
     when np.product_type is not null then 'type_excluded'
     when p.daily_velocity is null then 'no_demand'
     when p.lead_days is null then 'no_lead_time'
-    when p.has_year_of_history
-         and coalesce(p.window_units_last_year, 0) = 0
-         and coalesce(p.window_units_two_years, 0) = 0 then 'out_of_season'
+    when p.out_of_season then 'out_of_season'
     when p.on_order > 0
          and p.next_arrival is not null
          and p.days_of_cover is not null
@@ -507,7 +575,7 @@ select
   p.safety_days,
   p.risk_threshold,
   p.seasonal_window_days
-from planned p
+from seasonal p
 left join not_planned np on np.product_type = p.product_type;
 
 alter view public.demand_plan_v set (security_invoker = true);
@@ -534,13 +602,39 @@ cfg as (
   select coalesce(s.velocity_days, 90)::numeric as velocity_days
     from co left join public.demand_plan_settings s on s.company_entity_id = co.cid
 ),
+-- The size mix is read over the SAME window the title plan uses. The
+-- workboard keeps 7 / 30 / 90 / 120 / 365-day columns, so velocity_days picks
+-- the nearest of them: a workspace that sets 14 days to catch a mix that just
+-- moved would otherwise split its quantity by last quarter's mix.
+window_pick as (
+  select case
+           when velocity_days < 19  then 7
+           when velocity_days < 60  then 30
+           when velocity_days < 105 then 90
+           when velocity_days < 243 then 120
+           else 365
+         end as days
+    from cfg
+),
 stock as (
   select w.product_title,
          w.variant_sku,
          min(w.variant_title) as variant_title,
          sum(coalesce(w.total_available_quantity, 0))::numeric as on_hand,
-         sum(coalesce(w.qty_90d, 0))::numeric as units_90d,
-         sum(coalesce(w.avg_day_90, 0))::numeric as daily_velocity,
+         sum(case (select days from window_pick)
+               when 7   then coalesce(w.qty_7d, 0)
+               when 30  then coalesce(w.sold_30, 0)
+               when 90  then coalesce(w.qty_90d, 0)
+               when 120 then coalesce(w.qty_120d, 0)
+               else          coalesce(w.qty_365d, 0)
+             end)::numeric as units_window,
+         sum(case (select days from window_pick)
+               when 7   then coalesce(w.avg_day_7, 0)
+               when 30  then coalesce(w.avg_day_30, 0)
+               when 90  then coalesce(w.avg_day_90, 0)
+               when 120 then coalesce(w.avg_day_120, 0)
+               else          coalesce(w.avg_day_365, 0)
+             end)::numeric as daily_velocity,
          bool_or(w.velocity_matched) as velocity_matched,
          max(w.last_sold_date) as last_sold_date,
          (count(distinct w.location_tag))::integer as locations
@@ -566,7 +660,7 @@ joined as (
          coalesce(s.variant_sku, o.variant_sku) as variant_sku,
          s.variant_title,
          coalesce(s.on_hand, 0) as on_hand,
-         coalesce(s.units_90d, 0) as units_90d,
+         coalesce(s.units_window, 0) as units_window,
          s.daily_velocity,
          s.velocity_matched,
          s.last_sold_date,
@@ -584,16 +678,17 @@ select
   j.locations,
   j.on_hand,
   j.on_order,
-  j.units_90d,
+  j.units_window,
+  (select days from window_pick) as window_days,
   round(j.daily_velocity, 2) as daily_velocity,
   j.velocity_matched,
   j.last_sold_date,
-  case when sum(j.units_90d) over (partition by j.product_title) > 0
-       then round(100 * j.units_90d / sum(j.units_90d) over (partition by j.product_title), 1)
+  case when sum(j.units_window) over (partition by j.product_title) > 0
+       then round(100 * j.units_window / sum(j.units_window) over (partition by j.product_title), 1)
   end as demand_share_pct,
   case when j.daily_velocity > 0 then round(j.on_hand / j.daily_velocity) end as days_of_cover,
-  case when sum(j.units_90d) over (partition by j.product_title) > 0
-       then round(p.suggested_order_qty * j.units_90d / sum(j.units_90d) over (partition by j.product_title))
+  case when sum(j.units_window) over (partition by j.product_title) > 0
+       then round(p.suggested_order_qty * j.units_window / sum(j.units_window) over (partition by j.product_title))
   end as suggested_order_qty
 from joined j
 left join public.demand_plan_v p on p.product_title = j.product_title;

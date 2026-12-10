@@ -73,6 +73,7 @@
     'on_hand', 'on_order', 'on_order_past_due', 'next_arrival', 'on_hand_retail',
     'weekly_velocity', 'days_of_cover', 'reorder_point', 'suggested_order_qty',
     'order_by_date', 'arrival_date', 'risk_30d', 'price_per_unit', 'lead_days',
+    'would_have_ordered_qty',
     'lead_source', 'lead_basis', 'has_year_of_history', 'window_units_last_year',
     'window_start', 'window_end', 'days_with_sales', 'last_sold_date',
     'excluded_reason', 'not_planned_because', 'as_of'
@@ -176,10 +177,10 @@
     if (S.variants[title]) return S.variants[title];
     try {
       S.variants[title] = await query(
-        'select variant_sku, variant_title, locations, on_hand, on_order, units_90d,' +
+        'select variant_sku, variant_title, locations, on_hand, on_order, units_window, window_days,' +
         ' daily_velocity, velocity_matched, demand_share_pct, days_of_cover, suggested_order_qty' +
         ' from public.demand_plan_variants_v where product_title = ' + lit(title) +
-        ' order by units_90d desc nulls last limit 200');
+        ' order by units_window desc nulls last limit 200');
     } catch (err) {
       S.variants[title] = [];
       if (!quiet) S.error = (err && err.message) ? err.message : String(err);
@@ -246,7 +247,10 @@
     }
 
     if (dont.length) {
-      var units = dont.reduce(function (t, r) { return t + num(r.suggested_order_qty); }, 0);
+      // The view gives an out-of-season title NO suggested quantity, on
+      // purpose. What the flat arithmetic would have asked for is reported
+      // beside it, and that is the number worth saying out loud.
+      var units = dont.reduce(function (t, r) { return t + num(r.would_have_ordered_qty); }, 0);
       var first = dont[0];
       out.push({
         kind: 'season',
@@ -481,7 +485,11 @@
           '<td class="dp-r' + (num(r.days_of_cover) <= 14 ? ' dp-neg' : '') + '">' +
           (r.days_of_cover === null || r.days_of_cover === undefined ? '—' : fmt(r.days_of_cover) + 'd') + '</td>' +
           (tab === 'dont'
-            ? '<td class="dp-why bcn-mono">' + esc(whyNot(r)) + '</td>'
+            ? '<td class="dp-why bcn-mono">' + esc(whyNot(r)) +
+              (r.status === 'excluded'
+                ? ' <button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono dp-undo" data-include="' +
+                  esc(t) + '">PUT BACK</button>'
+                : '') + '</td>'
             : '<td class="dp-r">' + (r.suggested_order_qty === null || r.suggested_order_qty === undefined
               ? '—' : fmt(r.suggested_order_qty)) + '</td>') +
           '<td class="dp-r">' + (r.risk_30d === null || r.risk_30d === undefined ? '—' : money(r.risk_30d)) + '</td>' +
@@ -536,9 +544,10 @@
   function whyNot(r) {
     if (r.status === 'excluded') return r.excluded_reason || 'taken out of the plan by hand';
     if (r.status === 'out_of_season') {
-      return 'sold nothing between ' + (r.window_start || '') + ' and ' + (r.window_end || '') + ' a year ago';
+      return 'sold nothing between ' + (r.window_start || '') + ' and ' + (r.window_end || '') +
+        ', the same weeks a year ago its units would land in';
     }
-    return 'no sale in the last ' + fmt(S.settings ? S.settings.velocity_days : 90) + ' days · ' +
+    return 'no sale in the last ' + fmt(settingsOrDefaults().velocity_days) + ' days · ' +
       money(r.on_hand_retail) + ' on hand';
   }
 
@@ -554,7 +563,7 @@
       '<span class="bcn-mono dp-foot-note">' +
       (picked.length
         ? picked.length + ' selected · ' + fmt(rows.reduce(function (t, r) { return t + num(r.suggested_order_qty); }, 0)) +
-          ' units · ' + (names.length ? names.join(', ') : 'no factory')
+          ' units · ' + esc(names.length ? names.join(', ') : 'no factory')
         : esc(lead)) +
       '</span>' +
       '<button type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono" data-startsel="1"' +
@@ -668,6 +677,9 @@
     pane.querySelectorAll('[data-exclude]').forEach(function (b) {
       b.addEventListener('click', function () { exclude(b.getAttribute('data-exclude')); });
     });
+    pane.querySelectorAll('[data-include]').forEach(function (b) {
+      b.addEventListener('click', function () { include(b.getAttribute('data-include')); });
+    });
     var save = pane.querySelector('[data-savesettings]');
     if (save) save.addEventListener('click', saveSettings);
   }
@@ -695,6 +707,24 @@
       await loadAll();
     } catch (err) {
       note('Could not take it out of the plan: ' + (err.message || err), 'neg');
+    }
+  }
+
+  /* And back again. "Not now" would be a one-way door without this: the row
+   * stays in Don't buy, labelled with the reason, carrying the press that
+   * undoes it. */
+  async function include(title) {
+    try {
+      var co = await (window.__SILO_CONFIG__ && window.__SILO_CONFIG__.ensureActiveCompany
+        ? window.__SILO_CONFIG__.ensureActiveCompany(S.db) : null);
+      var q = S.db.from('demand_plan_exclusions').delete().eq('product_title', title);
+      if (co && co.id) q = q.eq('company_entity_id', co.id);
+      var r = await q;
+      if (r.error) throw r.error;
+      note('Put ' + title + ' back in the plan.', 'pos');
+      await loadAll();
+    } catch (err) {
+      note('Could not put it back: ' + (err.message || err), 'neg');
     }
   }
 
@@ -784,7 +814,14 @@
       });
       if (lines.length) {
         var put = await S.db.from('po_lines').insert(lines);
-        if (put.error) throw put.error;
+        if (put.error) {
+          // The header and its lines are two writes, so a rejected line would
+          // otherwise leave an empty Draft PO behind, with its name spent, and
+          // a second press would make another. Undo the header we just made
+          // and report the line's own error.
+          await S.db.from('po_headers').delete().eq('id', made.data.id);
+          throw put.error;
+        }
       }
       window.location.href = 'po-builder.html?po_id=' + encodeURIComponent(made.data.id);
     } catch (err) {
