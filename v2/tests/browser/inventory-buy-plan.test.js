@@ -65,6 +65,27 @@ const MUTATIONS = {
   // The drill-down's percentages go back to a label that reads as a share of
   // what the LOCATION holds rather than of the category.
   sharemislabel: ['/v2/buy-plan.js', "'% of this category\\u2019s stock is here, '", "'% of the stock here, '"],
+  // A product TITLE -- a person's own text from their own catalog -- reaches
+  // the page as markup.
+  rawtitle: ['/v2/buy-plan.js',
+    "          esc(r.product_title) + '</button></td>' +",
+    "          r.product_title + '</button></td>' +"],
+  // A category cannot be opened, so the page is a list of categories with no
+  // way into the titles inside them.
+  nocatdrill: ['/v2/buy-plan.js', "        openCategory(el.getAttribute('data-bpcat'));", ''],
+  // A title cannot be opened, so the sizes -- where 43% of what is on order
+  // sat in one size on production -- cannot be reached.
+  nosizedrill: ['/v2/buy-plan.js', "        openTitle(el.getAttribute('data-bptitle'));", ''],
+  // The drill-down leads with the shortfall rather than the quantity to
+  // order, so a title light inside a covered category reads as units to buy.
+  coveredoffersunits: ['/v2/buy-plan.js',
+    "      var lead = num(r.buy_units) > 0 ? fmt(r.buy_units) : '—';",
+    '      var lead = fmt(r.gap_units);'],
+  // BACK jumps all the way out of the drill-down, losing the category a buyer
+  // was reading.
+  backjumpsout: ['/v2/buy-plan.js',
+    "        if (S.titleOpen) S.titleOpen = '';\n        else if (S.catOpen) S.catOpen = '';\n        else S.locOpen = '';",
+    "        S.titleOpen = ''; S.catOpen = ''; S.locOpen = '';"],
   // The exclusion is shown as saved and never written, so stock a workspace
   // told the plan to ignore goes on covering it.
   excludenotsaved: ['/v2/buy-plan.js',
@@ -208,8 +229,85 @@ const LOC_CATS = {
   ],
 };
 
+/* ---- the drill-down fixture ------------------------------------------- */
+/* Youth Boxers is 718 short as a category. Its titles divide that 718 by
+ * their share of its sales -- and the shortfalls do NOT add up to it, which is
+ * the whole point: on production the title-level shortfalls came to 119,269
+ * units against a category open to buy of 4,736. Tee is covered six times
+ * over, so none of its titles is handed anything at all. Deliberately not in
+ * the order the page claims to show them in. */
+
+const TITLE = {
+  horizon_days: 90, mix_window_days: 90, share_basis: 'net', has_plan: true,
+  plan_source: 'hybrid', on_hand_excluded: 0, on_order_late: 0,
+  momentum_pct: 10, last_sold_date: '2026-12-09', price_per_unit: 24,
+};
+const ttl = (over) => Object.assign({}, TITLE, over);
+
+const TITLES = {
+  'Youth Boxers': [
+    ttl({ product_type: 'Youth Boxers', product_title: 'Boxer Classic', units_window: 540,
+          net_window: 12960, share_pct: 60, on_hand: 300, on_order: 82, position_units: 382,
+          plan_units: 720, gap_units: 338, buy_units: 431, cover_x: 0.53, cover_days: 48,
+          category_plan_units: 1200, category_allocated_units: 1200, category_open_to_buy: 718,
+          stance: 'light' }),
+    ttl({ product_type: 'Youth Boxers', product_title: 'Boxer Pack', units_window: 270,
+          net_window: 6480, share_pct: 30, on_hand: 100, on_order: 0, position_units: 100,
+          plan_units: 360, gap_units: 260, buy_units: 215, cover_x: 0.28, cover_days: 25,
+          stance: 'light' }),
+    // Sold nothing in the window and holding stock: the units count for the
+    // category and the row is never a quantity.
+    ttl({ product_type: 'Youth Boxers', product_title: 'Boxer Retired', units_window: 0,
+          net_window: 0, share_pct: 0, on_hand: 1, on_order: 0, position_units: 1,
+          plan_units: 0, gap_units: -1, buy_units: 0, cover_x: null, cover_days: null,
+          last_sold_date: '2026-02-01', stance: 'no sales' }),
+    // A title name is a person's own text, and this one is markup.
+    ttl({ product_type: 'Youth Boxers', product_title: '<img src=x onerror="window.__PWNED_TITLE__=1">',
+          units_window: 90, net_window: 2160, share_pct: 10, on_hand: 0, on_order: 0,
+          position_units: 0, plan_units: 120, gap_units: 120, buy_units: 72,
+          cover_x: 0, cover_days: 0, stance: 'light' }),
+  ],
+  Tee: [
+    ttl({ product_type: 'Tee', product_title: 'Tee Heavy', units_window: 800, net_window: 19200,
+          share_pct: 90, on_hand: 6000, on_order: 0, position_units: 6000, plan_units: 900,
+          gap_units: -5100, buy_units: null, cover_x: 6.7, cover_days: 600,
+          category_plan_units: 1000, category_allocated_units: 1000, category_open_to_buy: 0,
+          stance: 'stranded' }),
+    // Light, inside a category that is covered six times over. Its 90 units
+    // of shortfall are a mix reading and must not be offered as an order.
+    ttl({ product_type: 'Tee', product_title: 'Tee Light', units_window: 89, net_window: 2133,
+          share_pct: 10, on_hand: 0, on_order: 0, position_units: 0, plan_units: 100,
+          gap_units: 100, buy_units: null, cover_x: 0, cover_days: 0,
+          category_plan_units: 1000, category_allocated_units: 1000, category_open_to_buy: 0,
+          stance: 'light' }),
+  ],
+};
+
+const SIZE = { window_days: 90, on_hand_excluded: 0, on_order_late: 0, last_sold_date: '2026-12-09' };
+const sz = (over) => Object.assign({}, SIZE, over);
+
+const SIZES = {
+  'Boxer Classic': [
+    sz({ product_title: 'Boxer Classic', variant_sku: 'YB-S', variant_title: 'YS',
+         variant_labels: 2, units_window: 270, share_pct: 50, on_hand: 240, on_order: 0,
+         position_units: 240, plan_units: 360, gap_units: 120, buy_units: 216,
+         cover_days: 80, title_buy_units: 431, stance: 'light' }),
+    sz({ product_title: 'Boxer Classic', variant_sku: 'YB-M', variant_title: 'YM',
+         variant_labels: 1, units_window: 216, share_pct: 40, on_hand: 60, on_order: 82,
+         position_units: 142, plan_units: 288, gap_units: 146, buy_units: 172,
+         cover_days: 59, title_buy_units: 431, stance: 'light' }),
+    // A size nothing in stock knows about: it exists only on an open PO.
+    sz({ product_title: 'Boxer Classic', variant_sku: 'YB-L', variant_title: 'YL',
+         variant_labels: 0, units_window: 54, share_pct: 10, on_hand: 0, on_order: 0,
+         position_units: 0, plan_units: 72, gap_units: 72, buy_units: 43,
+         cover_days: 0, title_buy_units: 431, stance: 'light' }),
+  ],
+};
+
 const FIX = {
   categories: CATEGORIES,
+  titles: TITLES,
+  sizes: SIZES,
   settings: [{ horizon_days: 90, mix_window_days: 90, excluded_location_tags: ['wholesale'] }],
   locations: LOCATIONS,
   locCats: LOC_CATS,
@@ -222,6 +320,14 @@ function planRpc(args) {
   const q = String((args && args.query) || '');
   const F = window.__PLAN_FIXTURE__;
   if (q.includes('buy_plan_settings')) return F.settings;
+  if (q.includes('buy_plan_titles_v')) {
+    var t = q.match(/product_type = '([^']*)'/);
+    return (t && F.titles[t[1]]) || [];
+  }
+  if (q.includes('buy_plan_sizes_v')) {
+    var z = q.match(/product_title = '([^']*)'/);
+    return (z && F.sizes[z[1]]) || [];
+  }
   if (q.includes('buy_plan_location_categories_v')) {
     var m = q.match(/location_tag = '([^']*)'/);
     return (m && F.locCats[m[1]]) || [];
@@ -441,6 +547,122 @@ const r = createReporter('inventory-buy-plan');
     null, { timeout: 15000 });
   r.ok('and Enter opens that location',
     /Scottsdale/.test(await page.$eval('#demandPane .bp-drill-head', (e) => e.textContent)));
+  await page.click('#demandPane [data-bpback]');
+  await page.waitForTimeout(150);
+
+  /* ---- 4d. one category opened, and one title inside it --------------- */
+  console.log('\n── inside one category, and one title ──');
+  await page.click('#demandPane [data-bptab="buy"]');
+  await page.waitForTimeout(150);
+  r.ok('a category can be opened from the phone\u2019s list too',
+    !!(await page.$('#demandPane .bp-list button[data-bpcat="Youth Boxers"]')));
+  await page.click('#demandPane .bp-card--table button[data-bpcat="Youth Boxers"]');
+  await page.waitForFunction(() => !!document.querySelector('#demandPane .bp-drill-head'),
+    null, { timeout: 15000 });
+  const catHead = await page.$eval('#demandPane .bp-drill-head', (e) => e.textContent.replace(/\s+/g, ' ').trim());
+  r.ok('the category is named at the top, with what it plans and holds',
+    /Youth Boxers/.test(catHead) && /1,200 planned/.test(catHead) && /482 held/.test(catHead), catHead);
+  const otbNote = await page.$eval('#demandPane .bp-late', (e) => e.textContent.replace(/\s+/g, ' ').trim());
+  r.ok('the quantity to order is the category\u2019s own, split by share',
+    /718 to order in this category/.test(otbNote) && /share of its sales/.test(otbNote), otbNote);
+
+  const tRows = await page.$$eval('#demandPane .bp-list .bp-item', (els) => els.map((e) => ({
+    name: e.querySelector('b').textContent.trim(),
+    n: e.querySelector('.bp-item-n').textContent.trim(),
+    why: e.querySelector('.bp-item-w').textContent.replace(/\s+/g, ' ').trim(),
+    pills: Array.from(e.querySelectorAll('.bp-pill')).map((x) => x.textContent.trim()),
+  })));
+  r.ok('its titles are there, the biggest quantity to order first',
+    tRows[0] && tRows[0].name === 'Boxer Classic', JSON.stringify(tRows.map((t) => t.name)));
+  r.ok('and the number on the row is that quantity, not its shortfall',
+    tRows[0] && tRows[0].n === '431', tRows[0] && tRows[0].n);
+  r.ok('the row says what share of the category\u2019s sales earned it',
+    /60% of the mix/.test(tRows[0].why), tRows[0].why);
+  r.ok('and what it is under its share by, which is a different number',
+    /338 under its share/.test(tRows[0].why), tRows[0].why);
+  r.ok('the titles asked for exactly the category\u2019s open to buy',
+    tRows.reduce((sum, t) => sum + Number(String(t.n).replace(/[^\d]/g, '') || 0), 0) === 718,
+    JSON.stringify(tRows.map((t) => t.n)));
+  r.ok('a title that sold nothing says so and carries no quantity',
+    tRows.some((t) => /Boxer Retired/.test(t.name) && /nothing sold in 90 days/.test(t.why)
+      && t.n === '—'), JSON.stringify(tRows.map((t) => [t.name, t.n, t.why])));
+
+  /* A product title is a person's own text. */
+  r.ok('a title that is markup reaches the page as text',
+    (await page.evaluate(() => window.__PWNED_TITLE__)) === undefined);
+  r.ok('and is shown, not swallowed',
+    tRows.some((t) => /<img src=x/.test(t.name)), JSON.stringify(tRows.map((t) => t.name)));
+
+  // The size level, and the keyboard route to it.
+  await page.focus('#demandPane .bp-card--table button[data-bptitle="Boxer Classic"]');
+  const tFocus = await page.evaluate(() => {
+    const el = document.activeElement;
+    return { tag: el && el.tagName, title: el && el.getAttribute('data-bptitle') };
+  });
+  r.ok('a title\u2019s press target is a real button, and it takes focus',
+    tFocus.tag === 'BUTTON' && tFocus.title === 'Boxer Classic', JSON.stringify(tFocus));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => {
+    const head = document.querySelector('#demandPane .bp-drill-head');
+    return !!head && /Boxer Classic/.test(head.textContent);
+  }, null, { timeout: 15000 });
+  // One head, one BACK: with the category's head left above the title's, the
+  // first BACK a selector or a keyboard reaches would jump out of the title.
+  r.ok('the title replaces the category at the top, and names it',
+    (await page.$$eval('#demandPane .bp-drill-head', (els) => els.length)) === 1
+    && /Youth Boxers/.test(await page.$eval('#demandPane .bp-drill-head', (e) => e.textContent)),
+    await page.$eval('#demandPane .bp-drill-head', (e) => e.textContent.replace(/\s+/g, ' ').trim()));
+  const sizeNote = await page.$eval('#demandPane .bp-late', (e) => e.textContent.replace(/\s+/g, ' ').trim());
+  r.ok('the sizes say which window they were weighted over',
+    /90 days/.test(sizeNote) && /per SKU/.test(sizeNote), sizeNote);
+  const sRows = await page.$$eval('#demandPane .bp-list .bp-item', (els) => els.map((e) => ({
+    name: e.querySelector('b').textContent.trim(),
+    n: e.querySelector('.bp-item-n').textContent.trim(),
+    why: e.querySelector('.bp-item-w').textContent.replace(/\s+/g, ' ').trim(),
+  })));
+  r.ok('the sizes are there, biggest quantity first',
+    sRows.length === 3 && sRows[0].name.indexOf('YS') === 0, JSON.stringify(sRows.map((x) => x.name)));
+  r.ok('one SKU arriving under two labels says how many it collapsed',
+    /2 labels/.test(sRows[0].name), sRows[0].name);
+  r.ok('and the sizes asked for exactly what the title was given',
+    sRows.reduce((sum, x) => sum + Number(String(x.n).replace(/[^\d]/g, '') || 0), 0) === 431,
+    JSON.stringify(sRows.map((x) => x.n)));
+  const skus = await page.$$eval('#demandPane .bp-card--table tbody tr td:nth-child(2)',
+    (els) => els.map((e) => e.textContent.trim()));
+  r.ok('the table carries the SKU to order against', skus.includes('YB-S'), JSON.stringify(skus));
+
+  await page.click('#demandPane [data-bpback]');
+  await page.waitForTimeout(200);
+  r.ok('BACK returns to the titles, not out of the category',
+    /Youth Boxers/.test(await page.$eval('#demandPane .bp-drill-head', (e) => e.textContent))
+    && !!(await page.$('#demandPane [data-bptitle]')));
+  await page.click('#demandPane [data-bpback]');
+  await page.waitForTimeout(200);
+  r.ok('and BACK again returns to the categories',
+    !(await page.$('#demandPane .bp-drill-head')) && !!(await page.$('#demandPane [data-bpcat]')));
+
+  /* A covered category hands out nothing, however light one of its titles. */
+  await page.click('#demandPane [data-bptab="over"]');
+  await page.waitForTimeout(150);
+  await page.click('#demandPane .bp-card--table button[data-bpcat="Tee"]');
+  await page.waitForFunction(() => {
+    const head = document.querySelector('#demandPane .bp-drill-head');
+    return !!head && /Tee/.test(head.textContent);
+  }, null, { timeout: 15000 });
+  const coveredNote = await page.$eval('#demandPane .bp-late', (e) => e.textContent.replace(/\s+/g, ' ').trim());
+  r.ok('a covered category says there is nothing to order here',
+    /Nothing to order here/.test(coveredNote) && /mix, not quantities/.test(coveredNote), coveredNote);
+  const cRows = await page.$$eval('#demandPane .bp-list .bp-item', (els) => els.map((e) => ({
+    name: e.querySelector('b').textContent.trim(),
+    n: e.querySelector('.bp-item-n').textContent.trim(),
+    why: e.querySelector('.bp-item-w').textContent.replace(/\s+/g, ' ').trim(),
+  })));
+  r.ok('and no title inside it carries a quantity to order',
+    cRows.length === 2 && cRows.every((x) => x.n === '—'),
+    JSON.stringify(cRows.map((x) => [x.name, x.n])));
+  r.ok('while the one that is light still says it is light',
+    cRows.some((x) => /Tee Light/.test(x.name) && /100 under its share/.test(x.why)),
+    JSON.stringify(cRows.map((x) => x.why)));
   await page.click('#demandPane [data-bpback]');
   await page.waitForTimeout(150);
 

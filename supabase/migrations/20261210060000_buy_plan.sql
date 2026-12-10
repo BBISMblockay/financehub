@@ -200,7 +200,15 @@ comment on table public.buy_plan_mix_overrides is
 -- view` refuses to hand back a view with fewer columns than the one standing.
 -- Without the drop, re-running the whole chain over a database that already
 -- has the later migration fails here with "cannot drop columns from view".
-drop view if exists public.buy_plan_v;
+--
+-- CASCADE because later migrations BUILD ON this view: 20261210170000's
+-- buy_plan_titles_v reads the category plan from it, and buy_plan_sizes_v
+-- reads that. Both are recreated by their own file, which the composed
+-- rebuild runs after this one, in version order -- so a re-run drops them
+-- here and puts them back there, inside the same transaction. Without
+-- cascade the re-run stops at "cannot drop view buy_plan_v because other
+-- objects depend on it".
+drop view if exists public.buy_plan_v cascade;
 create view public.buy_plan_v as
 with co as (select public.active_company_id() as cid),
 today as (select public.silo_business_today() as d),
