@@ -255,6 +255,11 @@ on:
       # both margin RPCs, so the base migration triggers it too.
       - 'scripts/tests/cost-above-price-database.test.mjs'
       - 'supabase/migrations/*cost_above_price_guard.sql'
+      # The demand plan views (demand-plan-database.test.mjs): per-title lead
+      # time and its prior-year arrival window, no quantity for an
+      # out-of-season title, variant shares over the chosen window.
+      - 'scripts/tests/demand-plan-database.test.mjs'
+      - 'supabase/migrations/*demand_plan.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3968,6 +3973,23 @@ jobs:
           node scripts/tests/cost-above-price-database.test.mjs
           for m in guardoff pickwins nopricenoguard ratioignored netnotgross crosstenant agreeall nofilter refreshleak keptnotcounted; do
             if COST_PRICE_DB_MUTATION="$m" node scripts/tests/cost-above-price-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The demand plan views (20261210003000): a lead time says whether it was
+      # measured or planned, a title with no year of history gets no seasonal
+      # verdict, an excluded title gets no quantity, variants group by SKU, the
+      # arrival window uses each TITLE's own lead rather than the company
+      # median, an out-of-season title carries no suggestion, and the size mix
+      # follows the chosen velocity window.
+      - name: Execute demand plan regressions
+        run: |
+          node scripts/tests/demand-plan-database.test.mjs
+          for m in leadsilent plannedismeasured seasonguess excludedbuys variantbyname nothreshold anycompany companywindow seasonbuys fixed90; do
+            if DEMAND_PLAN_MUTATION="$m" node scripts/tests/demand-plan-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
