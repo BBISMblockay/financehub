@@ -266,6 +266,12 @@ on:
       - 'scripts/tests/buy-plan-database.test.mjs'
       - 'supabase/migrations/*buy_plan.sql'
       - 'supabase/verify_v2_schema.d/buy_plan.sql'
+      # Locations on the buy plan (buy-plan-locations-database.test.mjs): a
+      # location's demand is its OWN sales, nothing on order is divided
+      # between locations, and excluded stock stops covering the plan.
+      - 'scripts/tests/buy-plan-locations-database.test.mjs'
+      - 'supabase/migrations/*buy_plan_locations.sql'
+      - 'supabase/verify_v2_schema.d/buy_plan_locations.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3491,6 +3497,23 @@ jobs:
 
       - name: RLS policies the browser can satisfy (real PostgreSQL)
         run: node scripts/tests/policy-browser-reachable.test.mjs
+
+      # Locations on the buy plan (20261210100000): a location's demand is its
+      # own sales and not the company's, the view carries NO per-location
+      # number for what is on order (purchase orders have no destination, so
+      # any such number is invented), the placement readings are distinct, and
+      # stock at an excluded location stops counting as coverage while being
+      # reported as held out. Its verify fragment is EXECUTED here too.
+      - name: Execute buy plan location regressions
+        run: |
+          node scripts/tests/buy-plan-locations-database.test.mjs
+          for m in excludedcounted excludedsilent exclusionunstocks anycompanyloc demandnotmine sharefromstock strandednever onorderperloc emptyrowskept anytagok nulltagslip; do
+            if BUY_PLAN_LOC_MUTATION="$m" node scripts/tests/buy-plan-locations-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
 
   finance-database-4:
     name: Finance database regressions (4/4)

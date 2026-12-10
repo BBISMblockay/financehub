@@ -22,6 +22,16 @@
  * row: projection, history, or the hybrid that a 90-day window over 21 days
  * of projections actually is.
  *
+ * LOCATIONS are a section, not a filter over the page. Two of the three
+ * numbers can be split by location -- sales and stock both carry a location
+ * tag -- and the third cannot: purchase orders have no destination, so
+ * filtering the whole plan by location would drop every unit in flight
+ * (406,577 of them when this was measured) and make every location read
+ * short. So the section asks the question location can answer, which is
+ * whether the stock is standing where it sells, and says once that what is
+ * on order belongs to nobody in particular. Settings carries the other half:
+ * the locations whose stock does not count as coverage at all.
+ *
  * MOBILE FIRST, deliberately: the list of category rows is the page, and the
  * table is what appears when there is room for it. The tab it replaced was a
  * desktop page narrowed, and that was the first thing its first user said.
@@ -46,7 +56,13 @@
     note: null,
     noteTimer: null,
     titlesHost: null,   // where the per-title view is mounted, once
-    titlesMounted: false
+    titlesMounted: false,
+    locations: [],      // one row per location tag
+    locOpen: '',        // the location whose categories are showing
+    locCats: {},        // location tag -> its categories, read on demand
+    locBusy: '',
+    locError: '',       // why the locations could not be read, if they could not
+    excluded: []        // location tags whose stock does not count as coverage
   };
 
   /* ---------------------------------------------------------------- SQL */
@@ -82,6 +98,19 @@
     'launches_in_window', 'next_launch_date', 'not_planned', 'not_planned_because'
   ].join(', ');
 
+  var LOC_COLUMNS = [
+    'location_tag', 'location_name', 'as_of', 'horizon_days', 'mix_window_days',
+    'units_window', 'net_window', 'share_units_pct', 'share_net_pct',
+    'stock_rows', 'on_hand', 'on_hand_retail', 'plan_units', 'gap_units',
+    'cover_days', 'is_excluded', 'placement'
+  ].join(', ');
+
+  var LOC_CAT_COLUMNS = [
+    'location_tag', 'product_type', 'units_window', 'net_window', 'on_hand',
+    'on_hand_retail', 'plan_units', 'gap_units', 'cover_days',
+    'category_units_window', 'category_on_hand', 'stock_share_pct', 'sales_share_pct'
+  ].join(', ');
+
   /* --------------------------------------------------------------- load */
 
   async function loadAll() {
@@ -98,6 +127,11 @@
       S.settings = (answers[1] && answers[1][0]) || null;
       S.asOf = S.rows.length ? String(S.rows[0].as_of || '').slice(0, 10) : '';
       S.loaded = true;
+      // Deliberately after the plan, and deliberately unable to fail it: the
+      // static page deploys on the same merge that applies the migration, so
+      // for a few minutes the location views may not exist yet. A section
+      // that cannot be read says so; it does not take the whole tab down.
+      await loadLocations();
     } catch (err) {
       S.error = err.message || String(err);
     }
@@ -105,11 +139,32 @@
     render();
   }
 
+  async function loadLocations() {
+    S.locError = '';
+    try {
+      var answers = await Promise.all([
+        query('select excluded_location_tags from public.buy_plan_settings limit 1'),
+        // ~21 locations on the biggest workspace measured, so one read.
+        query('select ' + LOC_COLUMNS + ' from public.buy_plan_locations_v' +
+          ' order by location_tag limit 500')
+      ]);
+      var row = (answers[0] && answers[0][0]) || {};
+      S.excluded = Array.isArray(row.excluded_location_tags) ? row.excluded_location_tags : [];
+      S.locations = answers[1] || [];
+    } catch (err) {
+      S.locError = err.message || String(err);
+      S.locations = [];
+      S.excluded = [];
+    }
+    S.locCats = {};
+  }
+
   function settingsOrDefaults() {
     var s = S.settings || {};
     return {
       horizon_days: num(s.horizon_days) || 90,
-      mix_window_days: num(s.mix_window_days) || 90
+      mix_window_days: num(s.mix_window_days) || 90,
+      excluded: Array.isArray(S.excluded) ? S.excluded.slice() : []
     };
   }
 
@@ -158,6 +213,223 @@
     return (b - a) / 86400000 <= 7;
   }
 
+  /* ----------------------------------------------------------- locations */
+
+  /* Where the stock is against where it sells. This is a PLACEMENT question,
+   * not a buying one: nothing on order is allocated to a location, because a
+   * purchase order carries no destination, so the section says so once and
+   * divides that number between nobody. */
+
+  var LOC_STUCK = ['no sales', 'stranded', 'excluded'];
+
+  /** Worst placement first: stock standing where nothing sells, then too much
+   *  of it, then the locations that are simply running their own window. */
+  function locRank(r) {
+    var p = String(r.placement || '');
+    if (LOC_STUCK.indexOf(p) >= 0) return 3;
+    if (p === 'heavy') return 2;
+    if (p === 'light' || p === 'out of stock') return 1;
+    return 0;
+  }
+
+  /** Units a location is holding over what its own sales need. A location
+   *  that sells nothing is holding ALL of them, which is why this is not
+   *  simply gap_units -- and so is one the workspace excluded, whatever it
+   *  sells, because none of its stock is covering the plan any more. */
+  function locStuck(r) {
+    if (LOC_STUCK.indexOf(String(r.placement || '')) >= 0) return num(r.on_hand);
+    return Math.max(num(r.gap_units), 0);
+  }
+
+  function sortLocations(rows) {
+    return rows.slice().sort(function (a, b) {
+      return (locRank(b) - locRank(a)) || (locStuck(b) - locStuck(a)) ||
+        (num(b.on_hand) - num(a.on_hand));
+    });
+  }
+
+  function locTotals(rows) {
+    var t = { stuck: 0, stuckAt: 0, onHand: 0 };
+    rows.forEach(function (r) {
+      t.onHand += num(r.on_hand);
+      if (LOC_STUCK.indexOf(String(r.placement || '')) >= 0 && num(r.on_hand) > 0) {
+        t.stuck += num(r.on_hand); t.stuckAt += 1;
+      }
+    });
+    return t;
+  }
+
+  /** The sentence under a location name, in the numbers it was read from. */
+  function locLine(r) {
+    var bits = [];
+    var sold = fmt(r.units_window) + ' sold in ' + num(r.mix_window_days) + 'd';
+    if (String(r.placement) === 'no sales' || String(r.placement) === 'nothing here') {
+      bits.push('nothing sold here in ' + num(r.mix_window_days) + ' days');
+    } else {
+      bits.push(sold);
+      if (r.cover_days !== null && r.cover_days !== undefined) {
+        bits.push(fmt(r.cover_days) + ' days of cover');
+      }
+    }
+    if (r.gap_units !== null && r.gap_units !== undefined && num(r.gap_units) !== 0) {
+      bits.push(num(r.gap_units) > 0
+        ? fmt(r.gap_units) + ' more than its window needs'
+        : fmt(Math.abs(num(r.gap_units))) + ' short of its own window');
+    }
+    if (r.share_units_pct !== null && r.share_units_pct !== undefined) {
+      bits.push(pct(r.share_units_pct) + '% of demand');
+    }
+    return bits.filter(Boolean).join(' \u00b7 ');
+  }
+
+  function placementPill(r) {
+    var p = String(r.placement || '');
+    var kind = LOC_STUCK.indexOf(p) >= 0 ? 'warn'
+      : p === 'heavy' ? 'warn' : p === 'balanced' ? 'proj' : 'hist';
+    return pill(p || 'unread', kind);
+  }
+
+  async function openLocation(tag) {
+    S.locOpen = tag;
+    if (S.locCats[tag]) { render(); return; }
+    S.locBusy = tag; render();
+    try {
+      S.locCats[tag] = await query('select ' + LOC_CAT_COLUMNS +
+        ' from public.buy_plan_location_categories_v where location_tag = ' + lit(tag) +
+        ' order by product_type limit 900');
+    } catch (err) {
+      S.locCats[tag] = null;
+      note('Could not read that location: ' + (err.message || err), 'neg');
+    }
+    S.locBusy = ''; render();
+  }
+
+  /** Inside one location: what it holds against what it sells, most
+   *  overstocked first. A category it has never sold is holding all of it. */
+  function sortLocCats(rows) {
+    return rows.slice().sort(function (a, b) {
+      var la = a.gap_units === null || a.gap_units === undefined ? num(a.on_hand) : num(a.gap_units);
+      var lb = b.gap_units === null || b.gap_units === undefined ? num(b.on_hand) : num(b.gap_units);
+      return lb - la;
+    });
+  }
+
+  function locBody() {
+    if (S.locError) {
+      return '<div class="bp-empty bp-empty--bad">Could not read the locations: ' +
+        esc(S.locError) + '</div>';
+    }
+    var rows = sortLocations(S.locations);
+    if (!rows.length) return '<div class="bp-empty">No location has stock or sales in this window.</div>';
+    if (S.locOpen) return locDrill(S.locOpen);
+    var t = locTotals(rows);
+    var onOrder = S.rows.reduce(function (sum, r) { return sum + num(r.on_order); }, 0);
+    return '<div class="bp-late bcn-mono">' + fmt(onOrder) +
+      ' units on order are company-wide. Purchase orders carry no destination, so none of it is counted at a location.</div>' +
+      (t.stuck
+        ? '<div class="bcn-kpi-band bp-kpis bp-kpis--sub">' +
+          kpi('Standing still', fmt(t.stuck), t.stuckAt + ' location' + (t.stuckAt === 1 ? '' : 's'), 'warn') +
+          kpi('Locations', fmt(rows.length), fmt(t.onHand) + ' units held') +
+          '</div>'
+        : '') +
+      locList(rows) + locTable(rows);
+  }
+
+  function locList(rows) {
+    var html = '<div class="bp-list">';
+    rows.forEach(function (r) {
+      html += '<button type="button" class="bp-item bp-item--press" data-bploc="' + esc(r.location_tag) + '">' +
+        '<div class="bp-item-h"><b>' + esc(r.location_name || r.location_tag) + '</b>' +
+        '<span class="bp-item-n bcn-mono">' + fmt(r.on_hand) + '</span></div>' +
+        '<div class="bp-item-w bcn-mono">' + esc(locLine(r)) + '</div>' +
+        '<div class="bp-item-p">' + placementPill(r) + '</div>' +
+        '</button>';
+    });
+    return html + '</div>';
+  }
+
+  function locTable(rows) {
+    var html = '<div class="bcn-card bp-card bp-card--table"><div class="bcn-matrix-scroll">' +
+      '<table class="bcn-table bp-table"><thead><tr>' +
+      '<th>Location</th><th class="bp-r">On hand</th><th class="bp-r">Sold</th>' +
+      '<th class="bp-r">Share</th><th class="bp-r">Cover</th>' +
+      '<th class="bp-r">Long / short</th><th></th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      html += '<tr class="bp-row bp-row--press" data-bplocrow="' + esc(r.location_tag) + '">' +
+        // A real button, not a clickable row: at this width the list of
+        // buttons is hidden, so a row with a click handler and nothing else
+        // leaves a keyboard-only buyer with no way into the drill-down.
+        '<td><button type="button" class="bp-rowbtn" data-bploc="' + esc(r.location_tag) + '">' +
+          esc(r.location_name || r.location_tag) + '</button>' +
+          (r.location_name ? ' <span class="bp-pill bp-pill--hist">' + esc(r.location_tag) + '</span>' : '') + '</td>' +
+        '<td class="bp-r">' + fmt(r.on_hand) + '</td>' +
+        '<td class="bp-r">' + fmt(r.units_window) + '</td>' +
+        '<td class="bp-r">' + (r.share_units_pct === null || r.share_units_pct === undefined
+          ? '—' : pct(r.share_units_pct) + '%') + '</td>' +
+        '<td class="bp-r">' + (r.cover_days === null || r.cover_days === undefined
+          ? '—' : fmt(r.cover_days) + 'd') + '</td>' +
+        '<td class="bp-r">' + (r.gap_units === null || r.gap_units === undefined
+          ? '—' : (num(r.gap_units) > 0 ? '+' : '') + fmt(r.gap_units)) + '</td>' +
+        '<td class="bp-r">' + placementPill(r) + '</td>' +
+        '</tr>';
+    });
+    return html + '</tbody></table></div></div>';
+  }
+
+  function locDrill(tag) {
+    var head = S.locations.filter(function (r) { return r.location_tag === tag; })[0] || {};
+    var cats = S.locCats[tag];
+    var html = '<div class="bp-drill-head">' +
+      '<button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-bpback="1">BACK</button>' +
+      '<b>' + esc(head.location_name || tag) + '</b>' + placementPill(head) + '</div>';
+    if (S.locBusy === tag) return html + '<div class="bp-empty">Reading that location…</div>';
+    if (!cats) return html + '<div class="bp-empty bp-empty--bad">That location could not be read.</div>';
+    if (!cats.length) return html + '<div class="bp-empty">Nothing is stocked or sold here.</div>';
+    var rows = sortLocCats(cats);
+    var list = '<div class="bp-list">';
+    rows.forEach(function (r) {
+      var long = r.gap_units === null || r.gap_units === undefined ? num(r.on_hand) : num(r.gap_units);
+      var bits = [fmt(r.on_hand) + ' on hand \u00b7 ' + fmt(r.units_window) + ' sold'];
+      if (r.cover_days !== null && r.cover_days !== undefined) bits.push(fmt(r.cover_days) + 'd cover');
+      if (r.stock_share_pct !== null && r.stock_share_pct !== undefined) {
+        // Whose share of what: this is the location's share of the CATEGORY,
+        // not the category's share of what the location holds. "95.7% of the
+        // stock here" read as the second one, which is a different number.
+        bits.push(pct(r.stock_share_pct) + '% of this category\u2019s stock is here, ' +
+          pct(r.sales_share_pct) + '% of its sales');
+      }
+      list += '<div class="bp-item">' +
+        '<div class="bp-item-h"><b>' + esc(r.product_type) + '</b>' +
+        '<span class="bp-item-n bcn-mono">' + (long > 0 ? '+' : '') + fmt(long) + '</span></div>' +
+        '<div class="bp-item-w bcn-mono">' + esc(bits.join(' \u00b7 ')) + '</div>' +
+        '</div>';
+    });
+    list += '</div>';
+    var table = '<div class="bcn-card bp-card bp-card--table"><div class="bcn-matrix-scroll">' +
+      '<table class="bcn-table bp-table"><thead><tr>' +
+      '<th>Category</th><th class="bp-r">On hand</th><th class="bp-r">Sold</th>' +
+      '<th class="bp-r">Cover</th><th class="bp-r">Long / short</th>' +
+      '<th class="bp-r">Share of category stock</th>' +
+      '<th class="bp-r">Share of category sales</th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      var long = r.gap_units === null || r.gap_units === undefined ? num(r.on_hand) : num(r.gap_units);
+      table += '<tr class="bp-row">' +
+        '<td>' + esc(r.product_type) + '</td>' +
+        '<td class="bp-r">' + fmt(r.on_hand) + '</td>' +
+        '<td class="bp-r">' + fmt(r.units_window) + '</td>' +
+        '<td class="bp-r">' + (r.cover_days === null || r.cover_days === undefined
+          ? '—' : fmt(r.cover_days) + 'd') + '</td>' +
+        '<td class="bp-r"><b>' + (long > 0 ? '+' : '') + fmt(long) + '</b></td>' +
+        '<td class="bp-r">' + (r.stock_share_pct === null || r.stock_share_pct === undefined
+          ? '—' : pct(r.stock_share_pct) + '%') + '</td>' +
+        '<td class="bp-r">' + (r.sales_share_pct === null || r.sales_share_pct === undefined
+          ? '—' : pct(r.sales_share_pct) + '%') + '</td>' +
+        '</tr>';
+    });
+    table += '</tbody></table></div></div>';
+    return html + list + table;
+  }
+
   /* ------------------------------------------------------------- render */
 
   function render() {
@@ -197,6 +469,7 @@
       tab('buy', 'Open to buy', g.buy.length) +
       tab('over', 'Covered', g.over.length) +
       tab('quiet', 'No plan', g.quiet.length) +
+      tab('locations', 'Locations', S.locations.length) +
       tab('titles', 'Titles', null) +
       tab('settings', 'Settings', null) +
       '</div>';
@@ -209,6 +482,7 @@
 
   function body(g, t) {
     if (S.tab === 'settings') return settingsBody();
+    if (S.tab === 'locations') return locBody();
     if (S.tab === 'titles') return '<div id="bpTitles"></div>';
     var rows = S.tab === 'over' ? g.over : S.tab === 'quiet' ? g.quiet : g.buy;
     if (!rows.length) {
@@ -363,6 +637,7 @@
     return '<div class="bcn-card bp-card"><div class="bcn-card-body bp-settings">' +
       field('Plan window (days)', 'horizon_days', cfg.horizon_days) +
       field('Sales mix window (days)', 'mix_window_days', cfg.mix_window_days) +
+      excludeField(cfg) +
       '<div class="bp-save"><button type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono"' +
       ' data-savesettings="1"' + (S.busy === 'settings' ? ' disabled' : '') + '>SAVE</button></div>' +
       '</div></div>' +
@@ -371,6 +646,23 @@
         ' days of history. ' + frozen + ' of ' + rows.length +
         ' planned categories have a frozen forecast behind them; the rest use their own run rate.') +
       '</div></div>';
+  }
+
+  /** Which locations' stock does not count as coverage. Stock only: their
+   *  sales still count as demand, which the label says, because a setting
+   *  that quietly does two things is the one nobody can reason about. */
+  function excludeField(cfg) {
+    if (!S.locations.length) return '';
+    var html = '<div class="bcn-field bp-field bp-field--wide">' +
+      '<span>Stock not counted as coverage</span><div class="bp-checks">';
+    sortLocations(S.locations).forEach(function (r) {
+      var on = cfg.excluded.indexOf(r.location_tag) >= 0;
+      html += '<label class="bp-check"><input type="checkbox" data-bpexclude="' + esc(r.location_tag) + '"' +
+        (on ? ' checked' : '') + ' /><span class="bcn-mono">' +
+        esc(r.location_name || r.location_tag) + '</span>' +
+        '<span class="bp-check-n bcn-mono">' + fmt(r.on_hand) + '</span></label>';
+    });
+    return html + '</div></div>';
   }
 
   function field(label, key, value) {
@@ -384,6 +676,13 @@
     pane.querySelectorAll('[data-setting]').forEach(function (el) {
       row[el.getAttribute('data-setting')] = Number(el.value);
     });
+    var excluded = [];
+    pane.querySelectorAll('[data-bpexclude]').forEach(function (el) {
+      if (el.checked) excluded.push(el.getAttribute('data-bpexclude'));
+    });
+    // Written whenever the panel is on screen, so clearing every box is a
+    // save of "count everything" rather than a no-op.
+    if (pane.querySelector('[data-bpexclude]')) row.excluded_location_tags = excluded;
     S.busy = 'settings'; render();
     try {
       var co = await (window.__SILO_CONFIG__ && window.__SILO_CONFIG__.ensureActiveCompany
@@ -428,10 +727,25 @@
     pane.querySelectorAll('[data-bptab]').forEach(function (b) {
       b.addEventListener('click', function () {
         S.tab = b.getAttribute('data-bptab');
+        S.locOpen = '';
         render();
         showBody();
       });
     });
+    pane.querySelectorAll('[data-bploc]').forEach(function (el) {
+      el.addEventListener('click', function (ev) {
+        // The whole table row is pressable as a convenience and the button
+        // inside it is the control; without this the row's handler runs the
+        // same open a second time.
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openLocation(el.getAttribute('data-bploc'));
+      });
+    });
+    pane.querySelectorAll('[data-bplocrow]').forEach(function (el) {
+      el.addEventListener('click', function () { openLocation(el.getAttribute('data-bplocrow')); });
+    });
+    var back = pane.querySelector('[data-bpback]');
+    if (back) back.addEventListener('click', function () { S.locOpen = ''; render(); });
     var save = pane.querySelector('[data-savesettings]');
     if (save) save.addEventListener('click', saveSettings);
   }
@@ -453,6 +767,10 @@
   /* ------------------------------------------------------------- format */
 
   function num(v) { var n = Number(v); return Number.isFinite(n) ? n : 0; }
+  /** A share, kept to one decimal: a location that is 0.1% of demand and
+   *  holds 8% of the stock is the whole finding, and rounding it to 0% is
+   *  the one number on the row that must not disappear. */
+  function pct(v) { return String(Math.round(num(v) * 10) / 10); }
   function fmt(n) { return Math.round(num(n)).toLocaleString('en-US'); }
   function esc(s) {
     return String(s === null || s === undefined ? '' : s)
@@ -480,6 +798,15 @@
     // The pills are what a buyer reads the plan's honesty off, so their words
     // are asserted in a node test rather than only in a browser.
     pills: { source: sourcePill, lead: leadPill, launch: launchPill },
-    _internals: { lit: lit, query: query, state: S, useDb: function (db) { S.db = db; } }
+    // The location lens, exported for the same reason: its words and its
+    // order are what a buyer reads a placement off.
+    locations: {
+      rank: locRank, stuck: locStuck, sort: sortLocations,
+      totals: locTotals, line: locLine, sortCats: sortLocCats
+    },
+    _internals: {
+      lit: lit, query: query, state: S, loadAll: loadAll,
+      useDb: function (db) { S.db = db; }
+    }
   };
 }());
