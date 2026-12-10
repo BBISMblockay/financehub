@@ -88,3 +88,7 @@ table.bcn-table.dp-table td.dp-why {
   .dp-dec-acts { width: 100%; }
   .dp-field input { width: 100%; }
 }
+
+.dp-pickfac { margin: 8px 0 0; }
+.dp-pickfac-b { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dp-pickfac-s { min-width: 180px; }

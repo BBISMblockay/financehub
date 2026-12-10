@@ -40,6 +40,8 @@
     expanded: {},       // product_title -> true
     selected: {},       // product_title -> true
     tab: 'buy',
+    factories: null,    // lazy: only read when a PO needs a factory picked
+    needFactory: null,  // titles waiting on that pick
     asOf: '',
     busy: '',
     note: null,
@@ -210,7 +212,7 @@
         why: [
           stockPhrase(r),
           fmt(num(r.weekly_velocity)) + '/wk',
-          num(r.on_order) ? fmt(num(r.on_order)) + ' on order, next arrival ' + (r.next_arrival || 'unknown')
+          num(r.on_order) ? fmt(num(r.on_order)) + ' on order, next arrival ' + (r.next_arrival ? arrivalPhrase(r.next_arrival) : 'unknown')
             : 'nothing on order',
           money(num(r.risk_30d)) + ' at risk over 30 days'
         ].filter(Boolean).join(' · '),
@@ -231,12 +233,11 @@
 
     if (risk.length) {
       var r0 = risk[0];
-      var short = num(r0.days_of_cover);
       out.push({
         kind: 'risk',
         tone: 'warn',
-        title: r0.product_title + ' runs out in ' + fmt(short) + ' days; its ' +
-          fmt(num(r0.on_order)) + ' units land ' + (r0.next_arrival || 'with no date'),
+        title: r0.product_title + ' ' + runsOutPhrase(r0) + '; its ' +
+          fmt(num(r0.on_order)) + ' units land ' + arrivalPhrase(r0.next_arrival),
         why: [
           fmt(num(r0.weekly_velocity)) + '/wk',
           money(num(r0.risk_30d)) + ' at risk',
@@ -313,7 +314,43 @@
     var oh = num(r.on_hand);
     if (oh < 0) return 'oversold by ' + fmt(Math.abs(oh));
     if (oh === 0) return 'none on hand';
-    return fmt(oh) + ' on hand, ' + fmt(num(r.days_of_cover)) + ' days of cover';
+    var cover = fmt(oh) + ' on hand, ' + days(num(r.days_of_cover)) + ' of cover';
+    // Cover alone reads as a contradiction on a buy row -- 77 days of cover
+    // and order now. What makes it a buy is the lead time running past it, so
+    // say that in the same breath rather than leaving the buyer to work it out.
+    var lead = num(r.lead_days);
+    if (lead && num(r.days_of_cover) < lead) cover += ' against a ' + fmt(lead) + '-day lead';
+    return cover;
+  }
+
+  /** Days of cover as a person would say it. A cover figure at or below zero
+   *  is not "-1 days": the units are gone, and the page says so. */
+  function runsOutPhrase(r) {
+    if (r.days_of_cover === null || r.days_of_cover === undefined) return 'has no measurable cover';
+    var d = num(r.days_of_cover);
+    if (d <= 0) return 'is out of stock now';
+    return 'runs out in ' + days(d);
+  }
+
+  function days(n) {
+    var v = Math.round(num(n));
+    return fmt(v) + (Math.abs(v) === 1 ? ' day' : ' days');
+  }
+
+  /** A date a buyer can act on: today and tomorrow said plainly, because
+   *  "land 2026-12-11" on the tenth is a date they have to count. */
+  function arrivalPhrase(date) {
+    if (!date) return 'with no date';
+    var today = S.asOf || new Date().toISOString().slice(0, 10);
+    if (date === today) return 'today';
+    var t = Date.parse(today + 'T00:00:00Z');
+    var a = Date.parse(String(date) + 'T00:00:00Z');
+    if (Number.isFinite(t) && Number.isFinite(a)) {
+      var gap = Math.round((a - t) / 86400000);
+      if (gap === 1) return 'tomorrow';
+      if (gap < 0) return 'on ' + date + ', already past';
+    }
+    return date;
   }
 
   /* -------------------------------------------------------------- format */
@@ -387,6 +424,8 @@
         '<div class="dp-dec-acts">' + decisionActions(d, i) + '</div></div>';
     });
 
+    if (S.needFactory) html += factoryBar();
+
     // Each count is the rows the section actually lists, never the plan's own
     // total: a tab reading 529 over a table of three is a lie about the page.
     html += '<div class="bcn-tabs dp-tabs">' +
@@ -413,6 +452,25 @@
       '" data-tab="' + key + '">' + esc(label) +
       (count === null || count === undefined ? '' : ' <span class="bcn-mono dp-tab-n">' + fmt(count) + '</span>') +
       '</button>';
+  }
+
+  /** A PO needs a factory and no past PO names one for these titles. The
+   *  quantities are already worked out, so the page asks for the one missing
+   *  thing here instead of sending the buyer to start again in PO Builder. */
+  function factoryBar() {
+    var list = S.factories || [];
+    return '<div class="bcn-card dp-pickfac"><div class="bcn-card-body dp-pickfac-b">' +
+      '<span>' + esc(S.needFactory.unknown.join(', ')) + ' has no factory on any past PO.</span>' +
+      '<select class="bcn-field dp-pickfac-s" data-factorysel>' +
+      '<option value="">Pick a factory</option>' +
+      list.map(function (f) {
+        return '<option value="' + esc(f.id) + '"' +
+          (f.id === S.needFactory.preset ? ' selected' : '') + '>' + esc(f.factory_name) +
+          (f.short_code ? ' · ' + esc(f.short_code) : '') + '</option>';
+      }).join('') + '</select>' +
+      '<button type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono" data-factorygo>START PO</button>' +
+      '<button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-factorycancel>CANCEL</button>' +
+      '</div></div>';
   }
 
   function decisionActions(d, i) {
@@ -483,7 +541,7 @@
           '<td class="dp-r">' + fmt(r.on_order) + '</td>' +
           '<td class="dp-r">' + fmt(r.weekly_velocity) + '</td>' +
           '<td class="dp-r' + (num(r.days_of_cover) <= 14 ? ' dp-neg' : '') + '">' +
-          (r.days_of_cover === null || r.days_of_cover === undefined ? '—' : fmt(r.days_of_cover) + 'd') + '</td>' +
+          (r.days_of_cover === null || r.days_of_cover === undefined ? '—' : fmt(Math.max(0, num(r.days_of_cover))) + 'd') + '</td>' +
           (tab === 'dont'
             ? '<td class="dp-why bcn-mono">' + esc(whyNot(r)) +
               (r.status === 'excluded'
@@ -521,7 +579,7 @@
         '<td class="dp-r">' + fmt(v.on_order) + '</td>' +
         '<td class="dp-r">' + fmt(num(v.daily_velocity) * 7) + '</td>' +
         '<td class="dp-r' + (v.days_of_cover !== null && v.days_of_cover !== undefined && num(v.days_of_cover) <= 14 ? ' dp-neg' : '') + '">' +
-        (v.days_of_cover === null || v.days_of_cover === undefined ? '—' : fmt(v.days_of_cover) + 'd') + '</td>' +
+        (v.days_of_cover === null || v.days_of_cover === undefined ? '—' : fmt(Math.max(0, num(v.days_of_cover))) + 'd') + '</td>' +
         (tab === 'dont' ? '<td></td>'
           : '<td class="dp-r">' + (v.suggested_order_qty === null || v.suggested_order_qty === undefined
             ? '—' : fmt(v.suggested_order_qty)) + '</td>') +
@@ -647,11 +705,16 @@
       b.addEventListener('click', function () {
         S.tab = b.getAttribute('data-tab');
         render();
+        showBody();
         if (S.tab === 'settings' && S.leads === null) loadLeads();
       });
     });
     pane.querySelectorAll('[data-gotab]').forEach(function (b) {
-      b.addEventListener('click', function () { S.tab = b.getAttribute('data-gotab'); render(); });
+      b.addEventListener('click', function () {
+        S.tab = b.getAttribute('data-gotab');
+        render();
+        showBody();
+      });
     });
     pane.querySelectorAll('[data-open]').forEach(function (b) {
       b.addEventListener('click', async function () {
@@ -680,8 +743,27 @@
     pane.querySelectorAll('[data-include]').forEach(function (b) {
       b.addEventListener('click', function () { include(b.getAttribute('data-include')); });
     });
+    var fgo = pane.querySelector('[data-factorygo]');
+    if (fgo) fgo.addEventListener('click', function () {
+      var sel2 = pane.querySelector('[data-factorysel]');
+      var id = sel2 ? sel2.value : '';
+      if (!id) { note('Pick a factory for this PO.', 'warn'); return; }
+      var titles = (S.needFactory && S.needFactory.titles) || [];
+      S.needFactory = null;
+      startPo(titles, id);
+    });
+    var fcan = pane.querySelector('[data-factorycancel]');
+    if (fcan) fcan.addEventListener('click', function () { S.needFactory = null; render(); });
+
     var save = pane.querySelector('[data-savesettings]');
     if (save) save.addEventListener('click', saveSettings);
+  }
+
+  /** On a phone the section strip sits at the end of the decisions, so a
+   *  press changes a section the person cannot see. Bring it into view. */
+  function showBody() {
+    var el = S.pane && S.pane.querySelector('.dp-body');
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
   /* This tab keeps its own status line rather than writing into the Stock
@@ -750,28 +832,59 @@
     }
   }
 
+  /** The factory list, read once and only when a PO needs one picked. */
+  async function askFactory(titles, unknown, preset) {
+    if (S.factories === null) {
+      var co = await (window.__SILO_CONFIG__ && window.__SILO_CONFIG__.ensureActiveCompany
+        ? window.__SILO_CONFIG__.ensureActiveCompany(S.db) : null);
+      var q = S.db.from('factories').select('id, factory_name, short_code').order('factory_name');
+      if (co && co.id) q = q.eq('company_entity_id', co.id);
+      var got = await q;
+      if (got.error) { note('Could not read the factory list: ' + got.error.message, 'neg'); return; }
+      S.factories = got.data || [];
+    }
+    if (!S.factories.length) {
+      note('No factory exists in this workspace yet. Add one in the PO Builder first.', 'warn');
+      return;
+    }
+    S.needFactory = { titles: titles, unknown: unknown || titles, preset: preset || '' };
+    render();
+  }
+
   /* A draft PO, made the way the PO Builder makes one: a header and its lines
    * under the caller's own RLS, then the builder opens it. One PO per factory
    * -- a purchase order belongs to one factory, so a selection spanning two
    * cannot be one PO and the page says so rather than guessing. */
-  async function startPo(titles) {
+  async function startPo(titles, chosenFactoryId) {
     if (!titles.length) return;
     var rows = S.rows.buy.concat(S.rows.risk).filter(function (r) {
       return titles.indexOf(r.product_title) >= 0;
     });
     if (!rows.length) return;
+    // A title no past PO names a factory for is not a SECOND factory: it is a
+    // missing one. Counting it as a conflict refused the ordinary case -- one
+    // known factory and one unknown title together -- and never asked.
     var factories = {};
-    rows.forEach(function (r) { factories[r.factory_id || ''] = true; });
+    var unknown = [];
+    rows.forEach(function (r) {
+      var id = chosenFactoryId || r.factory_id;
+      if (id) factories[id] = true; else unknown.push(r.product_title);
+    });
     var ids = Object.keys(factories);
     if (ids.length > 1) {
       note('A purchase order goes to one factory. Select titles from one factory at a time.', 'warn');
       return;
     }
-    var factoryId = ids[0] || null;
-    if (!factoryId) {
-      note('These titles have no factory on any past PO. Open the PO Builder and pick one.', 'warn');
+    if (unknown.length) {
+      // A PO belongs to one factory and these titles name none. The page asks
+      // for it here rather than sending the buyer away to start again: the
+      // quantities are already worked out. Where the rest of the selection
+      // does name one, that is what the picker offers first -- it is a
+      // suggestion to confirm, never a factory chosen on the buyer's behalf.
+      await askFactory(titles, unknown, ids[0] || null);
       return;
     }
+    var factoryId = ids[0] || null;
 
     S.busy = 'po'; render();
     try {

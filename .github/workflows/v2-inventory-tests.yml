@@ -434,7 +434,7 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in qtyless anyshare nofatsize deadisseasonal soonisnow everybuy rawquote fullpageok; do
+          for m in qtyless anyshare nofatsize deadisseasonal soonisnow everybuy rawquote fullpageok negativedays coverwithoutlead; do
             out="$(DEMAND_PLAN_MUTATION="$m" node v2/tests/unit/demand-plan.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
@@ -449,7 +449,7 @@ jobs:
       - name: Demand plan tab guards (mutations)
         run: |
           set -u
-          for m in eagerstock eagerleads anyfactory linebyname nobasis; do
+          for m in eagerstock eagerleads anyfactory linebyname nobasis nofactoryask missingisconflict; do
             out="$(DEMAND_PLAN_PAGE_MUTATION="$m" node v2/tests/browser/inventory-demand-plan.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
