@@ -127,13 +127,17 @@
         'select velocity_days, review_days, safety_days, risk_threshold, seasonal_window_days' +
         ' from public.demand_plan_v limit 1'))[0] || null;
 
-      // The size-mix decision needs variants, and only for the few titles that
-      // could carry one: the biggest buys that look covered at title level.
-      var candidates = S.rows.buy.slice(0, 12).concat(S.rows.risk.slice(0, 6));
-      for (var i = 0; i < candidates.length && i < 12; i++) {
-        await loadVariants(candidates[i].product_title, true);
-      }
       S.loaded = true;
+      render();
+
+      // The size-mix decision needs variant rows, and the variant view joins
+      // the plan, so each read costs something. Only the few biggest titles
+      // are worth one -- in parallel, AFTER the page is already on screen, so
+      // the decision appears when it is known rather than holding the tab
+      // shut until it is.
+      var candidates = S.rows.buy.slice(0, 4).concat(S.rows.risk.slice(0, 2));
+      Promise.all(candidates.map(function (c) { return loadVariants(c.product_title, true); }))
+        .then(function () { if (S.loaded) render(); });
     } catch (err) {
       S.error = (err && err.message) ? err.message : String(err);
     } finally {
@@ -731,9 +735,11 @@
         });
         if (vs.length) {
           vs.forEach(function (v) { lines.push(line(made.data.id, r, v, products, co)); });
-        } else {
+        } else if (num(r.suggested_order_qty) > 0) {
           // A title whose SKUs carry no split still belongs on the PO, as one
-          // line a person fills in, rather than being silently dropped.
+          // line a person fills in, rather than being silently dropped. A
+          // title with no quantity at all does not: a zero line is noise on a
+          // PO somebody has to read.
           lines.push(line(made.data.id, r, null, products, co));
         }
       });
