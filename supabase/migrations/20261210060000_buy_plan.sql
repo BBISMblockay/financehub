@@ -125,6 +125,15 @@ create table if not exists public.buy_plan_mix_overrides (
 -- SET, so it needs a constraint trigger: deferrable, so a buyer can move a
 -- share from one category to another inside one transaction without the
 -- intermediate state being refused.
+--
+-- The lock is the other half of it, and without it the check does not hold at
+-- all: under READ COMMITTED two sessions inserting 60% for two different
+-- categories each see only their own uncommitted row, each sum to 60%, and
+-- both commit -- 120%. There is no row for the other writer to have locked,
+-- because the conflict is between rows that do not exist yet, so a
+-- transaction-scoped advisory lock on the COMPANY is what serialises them.
+-- It is taken before the sum, and released when the transaction ends either
+-- way.
 create or replace function public.buy_plan_mix_overrides_total_ok()
 returns trigger
 language plpgsql
@@ -138,6 +147,12 @@ declare
   v_company uuid := new.company_entity_id;
   v_total numeric;
 begin
+  -- The two-key form takes integers, which is what hashtext returns; the
+  -- one-key form takes a bigint and casting into it would be a second way to
+  -- spell the same lock.
+  perform pg_advisory_xact_lock(
+    hashtext('public.buy_plan_mix_overrides'),
+    hashtext(v_company::text));
   select coalesce(sum(share_pct), 0) into v_total
     from public.buy_plan_mix_overrides
    where company_entity_id = v_company;
@@ -228,7 +243,15 @@ mix_total as (select nullif(sum(net_window), 0) as net_all from mix),
 -- so one dollar of projection is never allocated twice. With no overrides at
 -- all this is arithmetically the plain share of actual sales.
 mix_claimed as (
-  select coalesce(sum(o.share_pct), 0)::numeric as override_pct_total
+  select coalesce(sum(o.share_pct), 0)::numeric as override_pct_total,
+         -- Defence in depth, and the reason the plan is right even if the
+         -- write path is ever wrong: a stored set adding up past 100% is
+         -- scaled back to 100% HERE, so no arrangement of rows can make the
+         -- view plan the same projected dollar twice. The row says it was
+         -- scaled rather than showing a number nobody typed as if it were
+         -- theirs.
+         case when coalesce(sum(o.share_pct), 0) > 100
+              then 100 / sum(o.share_pct) else 1 end as override_scale
     from public.buy_plan_mix_overrides o, co
    where o.company_entity_id = co.cid
 ),
@@ -389,9 +412,11 @@ base as (
          case when mt.net_all is not null and m.net_window is not null
               then 100 * m.net_window / mt.net_all end as share_actual_pct,
          case when nullif(mu.net_unclaimed, 0) is not null and m.net_window is not null
-              then greatest(100 - mc.override_pct_total, 0) * m.net_window / mu.net_unclaimed
+              then greatest(100 - least(mc.override_pct_total, 100), 0)
+                   * m.net_window / mu.net_unclaimed
          end                          as share_remainder_pct,
-         o.share_pct                  as share_override_pct,
+         (o.share_pct * mc.override_scale) as share_override_pct,
+         (mc.override_scale < 1)       as override_was_scaled,
          case when coalesce(m.units_window, 0) > 0
               then m.net_window / m.units_window end as price_per_unit,
          p.proj_sales,
@@ -462,7 +487,9 @@ leaded as (
 planned as (
   select l.*,
          coalesce(l.share_override_pct, l.share_remainder_pct) as share_pct,
-         case when l.share_override_pct is not null then 'override' else 'actuals' end as mix_source,
+         case when l.share_override_pct is null then 'actuals'
+              when l.override_was_scaled then 'override, scaled to fit'
+              else 'override' end as mix_source,
          greatest(l.horizon_days - l.proj_days, 0) as history_days,
          case when l.forecast_qty is not null
               then l.forecast_qty / l.forecast_horizon_days

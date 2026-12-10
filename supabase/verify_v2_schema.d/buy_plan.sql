@@ -63,6 +63,13 @@ select
          and t.tgname = 'buy_plan_mix_overrides_total'
          and not t.tgisinternal)
       then 'BROKEN: buy_plan_mix_overrides lost the trigger holding its shares to 100 percent; two categories can each be given the whole projection and the plan counts the same dollar twice'
+    when position('pg_advisory_xact_lock' in (
+           select pg_get_functiondef(p.oid) from pg_proc p
+            where p.pronamespace = 'public'::regnamespace
+              and p.proname = 'buy_plan_mix_overrides_total_ok')) = 0
+      then 'BROKEN: the buy plan mix check no longer serialises writers per workspace; two concurrent writes can each pass it and leave the shares over 100 percent'
+    when position('override_scale' in pg_get_viewdef(to_regclass('public.buy_plan_v'))) = 0
+      then 'BROKEN: buy_plan_v no longer scales a stored set of hand-set shares back to 100 percent, so a bad row set makes the plan allocate the same projected dollar twice'
     when position('share_remainder_pct' in pg_get_viewdef(to_regclass('public.buy_plan_v'))) = 0
       then 'BROKEN: buy_plan_v no longer gives the categories without a hand-set share only what is left over, so a projected dollar is planned more than once'
     when exists (

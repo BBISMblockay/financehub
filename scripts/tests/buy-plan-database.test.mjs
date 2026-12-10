@@ -54,7 +54,7 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 const MUT = process.env.BUY_PLAN_MUTATION || '';
 const MUTS = ['latededucted', 'anyforecast', 'notstockedbuys', 'plannedbuys',
   'negativeotb', 'pastorderby', 'leadsilent', 'mixsilent', 'anycompany',
-  'projtwice', 'overallocate', 'oversum'];
+  'projtwice', 'overallocate', 'oversum', 'noracelock', 'unscaledoverride'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -346,7 +346,9 @@ if (MUT === 'leadsilent') {
 }
 if (MUT === 'mixsilent') {
   // A share a person set by hand is reported as a measurement.
-  mutate("         case when l.share_override_pct is not null then 'override' else 'actuals' end as mix_source,",
+  mutate(`         case when l.share_override_pct is null then 'actuals'
+              when l.override_was_scaled then 'override, scaled to fit'
+              else 'override' end as mix_source,`,
          "         'actuals' as mix_source,");
 }
 if (MUT === 'projtwice') {
@@ -369,6 +371,21 @@ if (MUT === 'oversum') {
   // The set of hand-set shares may add up past 100%, so two categories can
   // each be given the whole projected total.
   mutate('  if v_total > 100 then', '  if v_total > 1000000 then');
+}
+if (MUT === 'noracelock') {
+  // The per-company lock goes, so two sessions inserting 60% for two
+  // different categories each see only their own uncommitted row, each sum to
+  // 60%, and both commit. PGlite is one connection, so this is caught at the
+  // source rather than by two live writers -- see the note on check K.
+  mutate(`  perform pg_advisory_xact_lock(
+    hashtext('public.buy_plan_mix_overrides'),
+    hashtext(v_company::text));`, '');
+}
+if (MUT === 'unscaledoverride') {
+  // A stored set over 100% is planned as it stands.
+  mutate(`         case when coalesce(sum(o.share_pct), 0) > 100
+              then 100 / sum(o.share_pct) else 1 end as override_scale`,
+         '         1::numeric as override_scale');
 }
 if (MUT === 'anycompany') {
   // The sales mix drops its company filter, so another workspace's sales
@@ -539,6 +556,42 @@ test('K  a hand-set mix share takes from the others, and a set over 100% is refu
   await db.exec('commit;');
   const sock = await cat('Sock');
   assert.equal(n(sock.mix_share_pct), 60, 'the move went through as one change');
+
+  await db.query('delete from public.buy_plan_mix_overrides where company_entity_id = $1', [A]);
+});
+
+test('K2 the check is serialised per company, and the plan is right even if it is not', async () => {
+  // TWO WRITERS. PGlite is a single connection, so the race itself cannot be
+  // staged here: what is asserted is that the check takes a transaction-scoped
+  // lock on the company BEFORE it sums, which is the only thing that
+  // serialises two inserts of rows that do not exist yet (there is no row for
+  // the second writer to have locked). Mutation `noracelock`. The live
+  // two-session proof belongs on a real database and is named in the PR.
+  await db.exec('reset role;');
+  const body = (await one(
+    "select pg_get_functiondef(p.oid) as src from pg_proc p where p.proname = 'buy_plan_mix_overrides_total_ok'")).src;
+  const lockAt = body.indexOf('pg_advisory_xact_lock');
+  const sumAt = body.indexOf('sum(share_pct)');
+  assert.ok(lockAt > 0, 'the check must serialise writers for the company');
+  assert.ok(lockAt < sumAt, 'the lock has to be taken before the sum, or it serialises nothing');
+
+  // And the state that race would leave cannot make the PLAN wrong. Written
+  // here with the trigger off, which is exactly what two winning writers
+  // would have produced.
+  await db.exec('alter table public.buy_plan_mix_overrides disable trigger buy_plan_mix_overrides_total;');
+  await db.query(`insert into public.buy_plan_mix_overrides (company_entity_id, product_type, share_pct)
+       values ($1, 'Hat', 60), ($1, 'Tee', 60)`, [A]);
+  await db.exec('alter table public.buy_plan_mix_overrides enable trigger buy_plan_mix_overrides_total;');
+  await as(UA, A, true);
+
+  const hat = await cat('Hat');
+  const tee = await cat('Tee');
+  assert.equal(hat.mix_source, 'override, scaled to fit', 'the row says the number is not the one typed');
+  assert.ok(Math.abs(n(hat.mix_share_pct) - 50) < 0.05, `Hat took ${hat.mix_share_pct}`);
+  assert.ok(Math.abs(n(tee.mix_share_pct) - 50) < 0.05, `Tee took ${tee.mix_share_pct}`);
+  const shares = (await rows('select mix_share_pct from public.buy_plan_v where mix_share_pct is not null'))
+    .reduce((t, r) => t + n(r.mix_share_pct), 0);
+  assert.ok(Math.abs(shares - 100) < 0.2, `120% stored, ${shares}% planned`);
 
   await db.query('delete from public.buy_plan_mix_overrides where company_entity_id = $1', [A]);
 });
