@@ -60,10 +60,26 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
   const { data: programs, error } = await q;
   if (error) throw new Error(`affiliate_programs: ${error.message}`);
 
+  // EARNING PROGRAMS FIRST, and the chained run visits only those.
+  //
+  // Two reasons, both found reviewing this change:
+  //  * An order belongs to the program that records it FIRST -- the resolver's
+  //    upsert keeps the row it finds and only counts the loser as a
+  //    cross-program conflict -- and nothing stops a closed program and a
+  //    live one sharing a code's text (closing a program retires nothing). A
+  //    live rep's commission must not be lost to a program that cannot pay,
+  //    so the program that can pay goes first.
+  //  * The chained run fires on every sync, up to twelve times a day, and a
+  //    closed program's orders are not urgent: it stays on the money
+  //    programs, and the nightly sweep is what records the rest.
+  const swept = (programs || [])
+    .filter((p) => source === 'nightly' || EARNING_PROGRAM_STATUSES.includes(p.status))
+    .sort((a, b) => Number(EARNING_PROGRAM_STATUSES.includes(b.status)) - Number(EARNING_PROGRAM_STATUSES.includes(a.status)));
+
   const lookupDone = new Set();               // companies whose customer lookup this run refreshed
   const to = dayOffset(now(), -1);            // tomorrow (UTC) covers every zone's today
   const from = dayOffset(now(), lookbackDays);
-  for (const p of programs || []) {
+  for (const p of swept) {
     summary.programs += 1;
     const started = now().toISOString();
     // A program that is not active is RECORDED only: its orders are matched
@@ -77,7 +93,15 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
     try {
       const r1 = await supabase.rpc('affiliate_resolve_attributions', { p_program: p.id, p_from: from, p_to: to });
       if (r1.error) throw new Error(`resolve: ${r1.error.message}`);
-      const r2 = earns ? await supabase.rpc('affiliate_accrue_commissions', { p_program: p.id, p_from: from, p_to: to }) : { data: null };
+      // Accrual runs for every program this run records, active or not. It
+      // is the DATABASE that refuses a new commission on a program that is
+      // not active (20261210190000, the same rule a paused rep has had since
+      // 20261204090000), because the reversal and the accrual are the same
+      // step: skipping the call on a closed program would leave an in-window
+      // refund permanently payable -- the resolver above has already written
+      // the reduced base onto the attribution, so the any-age re-read below
+      // finds nothing to disagree with and never takes the money back.
+      const r2 = await supabase.rpc('affiliate_accrue_commissions', { p_program: p.id, p_from: from, p_to: to });
       if (r2.error) throw new Error(`accrue: ${r2.error.message}`);
       result = { ...result, orders_recorded: r1.data?.rows_written ?? null, entries_accrued: r2.data?.entries_accrued ?? 0,
         entries_reduced: r2.data?.entries_reduced ?? 0, net_amount_cents: r2.data?.net_amount_cents ?? 0 };

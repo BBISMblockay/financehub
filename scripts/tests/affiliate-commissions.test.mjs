@@ -20,7 +20,10 @@
 //   AFFILIATE_COMMISSIONS_MUTATION=matchrebuild  the customer lookup is rebuilt once per program, not once per company
 //   AFFILIATE_COMMISSIONS_MUTATION=nosplit       a window that times out is never halved and retried
 //   AFFILIATE_COMMISSIONS_MUTATION=activeonly   a closed or paused program's orders are never recorded
-//   AFFILIATE_COMMISSIONS_MUTATION=closedaccrues a closed or paused program accrues commission
+//   AFFILIATE_COMMISSIONS_MUTATION=closedseeds  a closed or paused program pays a seed back and badges prospects
+//   AFFILIATE_COMMISSIONS_MUTATION=noaccrue     a recorded program's refunds are never reversed
+//   AFFILIATE_COMMISSIONS_MUTATION=earninglast  a program that cannot pay may claim an order before one that can
+//   AFFILIATE_COMMISSIONS_MUTATION=chainedclosed the 12-a-day chained run also walks closed programs
 //   AFFILIATE_COMMISSIONS_MUTATION=oldestfirst   a split window is walked oldest half first, so a failed newer half is recorded as covered
 // Run: node scripts/tests/affiliate-commissions.test.mjs
 import assert from 'node:assert/strict';
@@ -49,8 +52,14 @@ const muts = {
   // A program that closed or paused stops being recorded at all -- the defect
   // Blake found: a code that leaked after its program closed showed no uses.
   activeonly: ["  let q = supabase.from('affiliate_programs').select('id, company_entity_id, name, status').in('status', SWEPT_PROGRAM_STATUSES);", "  let q = supabase.from('affiliate_programs').select('id, company_entity_id, name, status').eq('status', 'active');"],
-  // Recording turns into paying on a program nobody is recruiting or paying for.
-  closedaccrues: ['    const earns = EARNING_PROGRAM_STATUSES.includes(p.status);', '    const earns = true;'],
+  // Paying a seed back and badging prospects are not recording steps.
+  closedseeds: ['    const earns = EARNING_PROGRAM_STATUSES.includes(p.status);', '    const earns = true;'],
+  // Accrual is also the reversal, so a recorded program must still be accrued:
+  // the database is what refuses a new commission on it (20261210190000).
+  noaccrue: ["      const r2 = await supabase.rpc('affiliate_accrue_commissions', { p_program: p.id, p_from: from, p_to: to });", '      const r2 = earns ? await supabase.rpc(\'affiliate_accrue_commissions\', { p_program: p.id, p_from: from, p_to: to }) : { data: null };'],
+  // Whichever program records an order first owns it for good.
+  earninglast: ['    .sort((a, b) => Number(EARNING_PROGRAM_STATUSES.includes(b.status)) - Number(EARNING_PROGRAM_STATUSES.includes(a.status)));', '    .sort(() => 0);'],
+  chainedclosed: ["    .filter((p) => source === 'nightly' || EARNING_PROGRAM_STATUSES.includes(p.status))", '    .filter(() => true)'],
   matchrebuild: ['            refreshLookup: !lookupDone.has(p.company_entity_id),', '            refreshLookup: true,'],
   nosplit: ['    if (depth >= CUSTOMER_WINDOW_SPLITS || span <= 86400000) throw new Error(`customer lookup: ${r.error.message}`);', '    throw new Error(`customer lookup: ${r.error.message}`);'],
   oldestfirst: ['    await refreshWindow(mid, upper, depth + 1);\n    return refreshWindow(sinceMs, mid, depth + 1);', '    await refreshWindow(sinceMs, mid, depth + 1);\n    return refreshWindow(mid, upper, depth + 1);'],
@@ -175,9 +184,15 @@ await test('a closed or paused program is still RECORDED, and accrues nothing', 
   // orders: that is how a leak shows up at all.
   assert.deepEqual(by('affiliate_resolve_attributions'), ['pa', 'pc', 'pp'],
     'every live-or-once-live program is recorded; a draft has nothing to record');
-  // ... and nothing is paid on it.
-  assert.deepEqual(by('affiliate_accrue_commissions'), ['pa'], 'only an active program accrues');
-  assert.deepEqual(by('affiliate_seed_sweep'), ['pa'], 'and only an active program pays a seed back');
+  // ... and accrual is called on all three, because accrual is also the
+  // REVERSAL: a refund inside the window on an order credited while the
+  // program was active is only taken back here, and the resolver above has
+  // already written the reduced base onto the attribution, so the any-age
+  // re-read can no longer see a disagreement. The database refuses the
+  // positive delta (20261210190000); the caller must not skip the call.
+  assert.deepEqual(by('affiliate_accrue_commissions'), ['pa', 'pc', 'pp'],
+    'every recorded program is accrued, so its refunds reverse');
+  assert.deepEqual(by('affiliate_seed_sweep'), ['pa'], 'only an active program pays a seed back');
   // Refunds on what a program accrued WHILE it was active must still reverse
   // after it closes, so this one is not gated on earning.
   assert.deepEqual(by('affiliate_refresh_credited_orders'), ['pa', 'pc', 'pp'],
@@ -186,9 +201,32 @@ await test('a closed or paused program is still RECORDED, and accrues nothing', 
   assert.deepEqual(jobs.map((x) => [x.row.result.program_id, x.row.status, x.row.result.recorded_only, x.row.result.program_status]),
     [['pa', 'success', false, 'active'], ['pc', 'success', true, 'closed'], ['pp', 'success', true, 'paused']],
     'the record says whether the run was recording only, so no entries reads as the rule');
-  assert.equal(s.entries_accrued, 2, 'one accruing program');
+  // The fake accrues on every call; what this asserts is that the run adds up
+  // what the database returned, whatever it refused.
+  assert.equal(s.entries_accrued, 6, 'the run totals what accrual reported');
   // Badging prospects is recruiting, so it stays with the active program.
   assert.deepEqual(jobs.filter((x) => x.row.result.customer_match).map((x) => x.row.result.program_id), ['pa']);
+});
+
+await test('a program that can pay records first, and the chained run skips the ones that cannot', async () => {
+  // Deliberately listed with the closed program FIRST, the way the database
+  // may return them: an order carrying a code that both programs hold is
+  // owned by whichever records it first, for good.
+  const programs = [
+    { id: 'pc', company_entity_id: 'c1', status: 'closed' },
+    { id: 'pp', company_entity_id: 'c1', status: 'paused' },
+    { id: 'pa', company_entity_id: 'c1', status: 'active' },
+  ];
+  const night = fake({ programs });
+  await runCommissions({ supabase: night, now: () => NOW });
+  assert.deepEqual(night.log.filter((x) => x.rpc === 'affiliate_resolve_attributions').map((x) => x.args.p_program),
+    ['pa', 'pc', 'pp'], 'the program that can pay claims an order before one that cannot');
+
+  const chained = fake({ programs });
+  const s = await runCommissions({ supabase: chained, now: () => NOW, onlyCompanyIds: ['c1'], lookbackDays: CHAINED_LOOKBACK_DAYS, source: 'sync' });
+  assert.deepEqual(chained.log.filter((x) => x.rpc === 'affiliate_resolve_attributions').map((x) => x.args.p_program),
+    ['pa'], 'the run that fires on every sync stays on the money programs');
+  assert.equal(s.programs, 1);
 });
 
 await test('one program failing is recorded and does not stop the others; the run fails', async () => {

@@ -57,6 +57,8 @@
 //   AFFILIATE_DB_MUTATION=seedmixedguess a refund on a mixed cart is read as this product's refund
 //   AFFILIATE_DB_MUTATION=company       programs select policy without the company filter
 //   AFFILIATE_DB_MUTATION=gate          can_manage_affiliate_programs() is true for anyone
+//   AFFILIATE_DB_MUTATION=closedprogrampays a closed or paused program accrues a new commission
+//   AFFILIATE_DB_MUTATION=closednoreversal  a refund on a closed program's order is never taken back
 //   AFFILIATE_DB_MUTATION=anyagerate    an old order's refund is re-priced at today's rate
 //   AFFILIATE_DB_MUTATION=anyageup      re-reading a credited order can add commission
 //   AFFILIATE_DB_MUTATION=anyageactive  a refund on a retired code's order is never taken back
@@ -143,6 +145,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+import { readSharedText } from '../lib/shared-file-fragments.mjs';
 
 const MUT = process.env.AFFILIATE_DB_MUTATION || '';
 // A mutation may also break verify_v2_schema.sql itself: readVerify() applies
@@ -400,6 +403,10 @@ const files = {
   // every mutation of the resolver body has to reach it.
   linkcredit: '20261204040000_affiliate_link_credit.sql',
   linkspeed: '20261204170000_affiliate_link_credit_speed.sql',
+  // A program that is not active reverses but never accrues (20261210190000).
+  // The SIXTH and last definition of affiliate_accrue_commissions, so it goes
+  // last in EXEC_ORDER and every mutation of accrual has to reach it.
+  closedreversals: '20261210190000_affiliate_closed_program_reversals.sql',
 };
 const sql = {};
 for (const [k, f] of Object.entries(files)) {
@@ -415,7 +422,7 @@ sql.follow = sql.follow.slice(sql.follow.indexOf('create or replace function pub
 // so a mutation must reach it too or it tests a body production never runs.
 // The order the migrations are APPLIED in below, so `mutate` can reach a
 // later file that re-states the same function.
-const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'autopay', 'linkcredit', 'linkspeed', 'auditfixes'];
+const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'autopay', 'linkcredit', 'linkspeed', 'auditfixes', 'closedreversals'];
 function mutateLive(keys, from, to) {
   for (const k of keys) mutate(k, from, to);
 }
@@ -451,6 +458,9 @@ switch (MUT) {
   case 'ratelock': mutate('auditfixes', '        v_kind := v_first.rate_kind;\n        v_rate := v_first.rate_value;\n', ''); break;
   case 'pausewindow': mutate('auditfixes', '      if v_placed is not null and v_owner.not_earning_ranges @> v_placed then', '      if false then'); break;
   case 'pausewrite': mutate('auditfixes', '  new.not_earning_ranges := old.not_earning_ranges;\n  new.not_earning_since := old.not_earning_since;\n', ''); break;
+  // ── 20261210190000: recording a closed program must not pay it ──
+  case 'closedprogrampays': mutate('closedreversals', "    if coalesce(v_prog.status, 'closed') <> 'active' and v_delta > 0 then", '    if false then'); break;
+  case 'closednoreversal': mutate('closedreversals', "    if coalesce(v_prog.status, 'closed') <> 'active' and v_delta > 0 then", "    if coalesce(v_prog.status, 'closed') <> 'active' then"); break;
   case 'ledgerowner': mutate('auditfixes', '      v_aff := v_first.affiliate_id;\n', ''); break;
   case 'ledgerownerrefresh': mutate('auditfixes', 'coalesce(v_rate.affiliate_id, r.affiliate_id), v_period, r.id,', 'r.affiliate_id, v_period, r.id,'); break;
   // ── 20261121210000: staff scoped to one program, a share named for some ──
@@ -4147,6 +4157,63 @@ await check('P11 nothing about link credit is client-writable', async () => {
   await assert.rejects(db.query(`update affiliate_attributions set credit_source = 'link_visit', affiliate_id = $1 where order_id = '3003'`, [affLee]));
   await assert.rejects(db.query(`insert into affiliate_attributions(company_entity_id, program_id, affiliate_id, shop_domain, order_id, order_day, codes_on_order, basis, credit_source, commissionable_cents)
                                  values ($1,$2,$3,'c.myshopify.com','9999','2026-11-10',0,'affiliate_link_visit','link_visit',99999)`, [A, progL, affLee]));
+});
+
+// ── Q: a program that is not active (20261210190000) ──────────────────────
+//
+// The nightly run records orders for every non-draft program, because closing
+// a program switches nothing off in the store and a code that leaks after its
+// program closes has to be visible. So the refusal to PAY moved into
+// accrual itself, and these two are what keep recording from becoming paying.
+await check('Q1 a closed program accrues nothing new, and still takes a refund back', async () => {
+  await asSuper();
+  // An order credited and accrued while the program was running.
+  await db.query(`update affiliate_programs set status = 'active' where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+  await db.query(`select public.affiliate_accrue_commissions($1,'2026-11-10','2026-11-10')`, [progL]);
+  const owed = async () => Number((await one(`select coalesce(sum(amount_cents),0) as s from affiliate_commission_ledger
+                                              where company_entity_id = $1 and program_id = $2 and order_id = '3001'`, [A, progL])).s);
+  const before = await owed();
+  assert.ok(before > 0, 'the rep earned on it while the program was running');
+
+  // The program closes, and a NEW order arrives on its still-live code.
+  await asSuper();
+  await db.query(`update affiliate_programs set status = 'closed' where id = $1`, [progL]);
+  await linkOrder('3020', ORD, { codes: ['LEE10'] });
+  await as(U.mgrA, A);
+  await resolveL();
+  assert.ok((await linkRows())['3020'], 'the order IS recorded -- that is the point of the change');
+  const r = (await one(`select public.affiliate_accrue_commissions($1,'2026-11-10','2026-11-10') as r`, [progL])).r;
+  assert.equal(Number((await one(`select coalesce(sum(amount_cents),0) as s from affiliate_commission_ledger
+                                  where company_entity_id = $1 and program_id = $2 and order_id = '3020'`, [A, progL])).s), 0,
+    'and it pays nobody');
+  assert.ok(r.skipped_inactive_program >= 1, 'the run says what it refused');
+
+  // ... while a refund on the order that DID earn is still taken back. This
+  // is why the caller must not skip accrual on a closed program: the resolver
+  // has already written the reduced base onto the attribution, so the any-age
+  // re-read sees nothing to disagree with.
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = subtotal_price where company_entity_id = $1 and order_id = '3001'`, [A]);
+  await as(U.mgrA, A);
+  await resolveL();
+  await db.query(`select public.affiliate_accrue_commissions($1,'2026-11-10','2026-11-10')`, [progL]);
+  assert.equal(await owed(), 0, 'the whole order came back, so the whole commission did');
+
+  await asSuper();
+  await db.query(`update shopify_orders set refunded_subtotal = 0 where company_entity_id = $1 and order_id = '3001'`, [A]);
+  await db.query(`delete from shopify_orders where company_entity_id = $1 and order_id = '3020'`, [A]);
+  await db.query(`update affiliate_programs set status = 'active' where id = $1`, [progL]);
+});
+
+await check('Q2 the guard is checked on production', async () => {
+  await asSuper();
+  const verify = readSharedText('verify');
+  const start = verify.indexOf("select\n  'Affiliate closed program reversals' as check_name");
+  assert.ok(start > 0, 'the check exists in verify_v2_schema.sql plus its fragments');
+  const row = await one(verify.slice(start, verify.indexOf(';', verify.indexOf('end as status', start))));
+  assert.equal(row.status, 'ok', `Affiliate closed program reversals: ${row.status}`);
 });
 
 await check('N1 verify_v2_schema.sql reads ok for order codes and Affiliate Studio', async () => {
