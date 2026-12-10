@@ -13,3 +13,7 @@ Fixes from Blake's first visit to the live tab.
 - Pressing a section (Buy list, At risk, Settings…) scrolls it into view, so on a phone the
   press is not silent.
 - The breadcrumb said WORKBENCH while the page is called Inventory Manager.
+- Review cycle 1: a title with no factory was counted as a second factory, so one known
+  factory plus one unknown title was refused as a conflict and never reached the picker.
+  A missing factory is now a missing one, and the picker offers the factory the rest of
+  the selection already uses.

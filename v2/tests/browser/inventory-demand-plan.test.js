@@ -39,8 +39,13 @@ const MUTATIONS = {
   orphanheader: ['/v2/demand-plan.js',
     "          await S.db.from('po_headers').delete().eq('id', made.data.id);\n", ''],
   // A PO with no factory behind it is refused instead of asking for one.
-  nofactoryask: ['/v2/demand-plan.js', '      await askFactory(titles);',
+  nofactoryask: ['/v2/demand-plan.js', '      await askFactory(titles, unknown, ids[0] || null);',
     "      note('These titles have no factory on any past PO.', 'warn');"],
+  // A title with no factory counts as a second factory, so a mixed selection
+  // is refused as a conflict instead of asking for the missing one.
+  missingisconflict: ['/v2/demand-plan.js',
+    'if (id) factories[id] = true; else unknown.push(r.product_title);',
+    "factories[id || ''] = true; if (!id) unknown.push(r.product_title);"],
   // The lead time stops saying where it came from.
   nobasis: ['/v2/demand-plan.js', "+ basisPill(r) + '</td>'", "+ '' + '</td>'"],
 };
@@ -463,6 +468,40 @@ const r = createReporter('inventory-demand-plan');
   r.ok('the factory list is the workspace’s, scoped by company',
     await page2.evaluate(() => window.__QUERIES__.some((q) => q.table === 'factories'
       && JSON.stringify(q.filters || []).includes('company_entity_id'))));
+
+  // One known factory and one title with no factory is the ordinary mixed
+  // case, not two conflicting factories: it asks, and offers the known one.
+  await page2.evaluate(() => {
+    document.querySelectorAll('#demandPane [data-pick]').forEach((c) => {
+      const t = c.getAttribute('data-pick');
+      const want = t === 'NO FACTORY TEE' || t === 'YOUTH TEE';
+      if (c.checked !== want) { c.checked = want; c.dispatchEvent(new Event('change', { bubbles: true })); }
+    });
+  });
+  await page2.waitForTimeout(100);
+  await page2.click('#demandPane [data-startsel]');
+  await page2.waitForTimeout(400);
+  const mixedRefusal = await page2.$eval('#demandPane #dpStatus', (e) => e.textContent.trim()).catch(() => '');
+  r.ok('a missing factory is not refused as a second one', !/one factory/.test(mixedRefusal), mixedRefusal);
+  const mixedBar = await page2.$('#demandPane .dp-pickfac');
+  r.ok('it asks for the missing factory instead', !!mixedBar);
+  r.ok('the sentence names only the title that has none',
+    /NO FACTORY TEE has no factory/.test(await page2.$eval('#demandPane .dp-pickfac-b span', (e) => e.textContent)),
+    await page2.$eval('#demandPane .dp-pickfac-b span', (e) => e.textContent));
+  r.ok('the factory the rest of the selection already uses is offered first',
+    await page2.$eval('#demandPane [data-factorysel]', (e) => e.value) === 'f1');
+
+  await page2.click('#demandPane [data-factorycancel]');
+  await page2.waitForTimeout(150);
+  await page2.evaluate(() => {
+    document.querySelectorAll('#demandPane [data-pick]').forEach((c) => {
+      const want = c.getAttribute('data-pick') === 'NO FACTORY TEE';
+      if (c.checked !== want) { c.checked = want; c.dispatchEvent(new Event('change', { bubbles: true })); }
+    });
+  });
+  await page2.waitForTimeout(100);
+  await page2.click('#demandPane [data-startsel]');
+  await page2.waitForTimeout(400);
 
   // Pressing with nothing picked writes nothing: the page asks again.
   await page2.evaluate(() => { window.__QUERIES__.length = 0; });

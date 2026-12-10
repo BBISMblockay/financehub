@@ -460,11 +460,12 @@
   function factoryBar() {
     var list = S.factories || [];
     return '<div class="bcn-card dp-pickfac"><div class="bcn-card-body dp-pickfac-b">' +
-      '<span>' + esc(S.needFactory.join(', ')) + ' has no factory on any past PO.</span>' +
+      '<span>' + esc(S.needFactory.unknown.join(', ')) + ' has no factory on any past PO.</span>' +
       '<select class="bcn-field dp-pickfac-s" data-factorysel>' +
       '<option value="">Pick a factory</option>' +
       list.map(function (f) {
-        return '<option value="' + esc(f.id) + '">' + esc(f.factory_name) +
+        return '<option value="' + esc(f.id) + '"' +
+          (f.id === S.needFactory.preset ? ' selected' : '') + '>' + esc(f.factory_name) +
           (f.short_code ? ' · ' + esc(f.short_code) : '') + '</option>';
       }).join('') + '</select>' +
       '<button type="button" class="bcn-btn bcn-btn--primary bcn-btn--mono" data-factorygo>START PO</button>' +
@@ -747,7 +748,7 @@
       var sel2 = pane.querySelector('[data-factorysel]');
       var id = sel2 ? sel2.value : '';
       if (!id) { note('Pick a factory for this PO.', 'warn'); return; }
-      var titles = S.needFactory || [];
+      var titles = (S.needFactory && S.needFactory.titles) || [];
       S.needFactory = null;
       startPo(titles, id);
     });
@@ -832,7 +833,7 @@
   }
 
   /** The factory list, read once and only when a PO needs one picked. */
-  async function askFactory(titles) {
+  async function askFactory(titles, unknown, preset) {
     if (S.factories === null) {
       var co = await (window.__SILO_CONFIG__ && window.__SILO_CONFIG__.ensureActiveCompany
         ? window.__SILO_CONFIG__.ensureActiveCompany(S.db) : null);
@@ -846,7 +847,7 @@
       note('No factory exists in this workspace yet. Add one in the PO Builder first.', 'warn');
       return;
     }
-    S.needFactory = titles;
+    S.needFactory = { titles: titles, unknown: unknown || titles, preset: preset || '' };
     render();
   }
 
@@ -860,21 +861,30 @@
       return titles.indexOf(r.product_title) >= 0;
     });
     if (!rows.length) return;
+    // A title no past PO names a factory for is not a SECOND factory: it is a
+    // missing one. Counting it as a conflict refused the ordinary case -- one
+    // known factory and one unknown title together -- and never asked.
     var factories = {};
-    rows.forEach(function (r) { factories[chosenFactoryId || r.factory_id || ''] = true; });
+    var unknown = [];
+    rows.forEach(function (r) {
+      var id = chosenFactoryId || r.factory_id;
+      if (id) factories[id] = true; else unknown.push(r.product_title);
+    });
     var ids = Object.keys(factories);
     if (ids.length > 1) {
       note('A purchase order goes to one factory. Select titles from one factory at a time.', 'warn');
       return;
     }
-    var factoryId = ids[0] || null;
-    if (!factoryId) {
-      // No past PO names a factory for these titles, and a PO belongs to one.
-      // The page asks for it here rather than sending the buyer away to start
-      // again: the quantities are already worked out.
-      await askFactory(titles);
+    if (unknown.length) {
+      // A PO belongs to one factory and these titles name none. The page asks
+      // for it here rather than sending the buyer away to start again: the
+      // quantities are already worked out. Where the rest of the selection
+      // does name one, that is what the picker offers first -- it is a
+      // suggestion to confirm, never a factory chosen on the buyer's behalf.
+      await askFactory(titles, unknown, ids[0] || null);
       return;
     }
+    var factoryId = ids[0] || null;
 
     S.busy = 'po'; render();
     try {
