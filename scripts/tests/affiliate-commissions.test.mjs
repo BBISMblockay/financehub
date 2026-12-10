@@ -51,7 +51,7 @@ const muts = {
   matchchained: ["      if (source === 'nightly' && earns) {\n        try {\n          result.customer_match", '      if (true) {\n        try {\n          result.customer_match'],
   // A program that closed or paused stops being recorded at all -- the defect
   // Blake found: a code that leaked after its program closed showed no uses.
-  activeonly: ["  let q = supabase.from('affiliate_programs').select('id, company_entity_id, name, status').in('status', SWEPT_PROGRAM_STATUSES);", "  let q = supabase.from('affiliate_programs').select('id, company_entity_id, name, status').eq('status', 'active');"],
+  activeonly: ["export const SWEPT_PROGRAM_STATUSES = ['draft', 'active', 'paused', 'closed'];", "export const SWEPT_PROGRAM_STATUSES = ['active'];"],
   // Paying a seed back and badging prospects are not recording steps.
   closedseeds: ['    const earns = EARNING_PROGRAM_STATUSES.includes(p.status);', '    const earns = true;'],
   // Accrual is also the reversal, so a recorded program must still be accrued:
@@ -161,8 +161,8 @@ await test('each active program: match orders, then accrue, over the last 45 day
   assert.equal(rpcs[0].args.p_from, '2026-09-26');
   assert.equal(rpcs[0].args.p_to, '2026-11-11', 'through tomorrow UTC, so every zone\'s today is in');
   assert.equal(rpcs[1].args.p_period, undefined, 'new lines go to the open period that contains each order');
-  assert.deepEqual(sb.log.find((x) => x.select).f, { 'in:status': ['active', 'paused', 'closed'] },
-    'every program that was ever live is swept, drafts are not');
+  assert.deepEqual(sb.log.find((x) => x.select).f, { 'in:status': ['draft', 'active', 'paused', 'closed'] },
+    'every program is swept, whatever its status');
   const jobs = sb.log.filter((x) => x.insert === 'sync_jobs');
   assert.deepEqual(jobs.map((x) => [x.row.company_entity_id, x.row.job_type, x.row.status]), [['c1', 'affiliate_commissions', 'success'], ['c2', 'affiliate_commissions', 'success']]);
   assert.equal(s.entries_accrued, 4);
@@ -182,28 +182,28 @@ await test('a closed or paused program is still RECORDED, and accrues nothing', 
   const by = (n) => rpcs.filter((x) => x.rpc === n).map((x) => x.args.p_program);
   // A code or link that outlives its program keeps being matched to its
   // orders: that is how a leak shows up at all.
-  assert.deepEqual(by('affiliate_resolve_attributions'), ['pa', 'pc', 'pp'],
-    'every live-or-once-live program is recorded; a draft has nothing to record');
+  assert.deepEqual(by('affiliate_resolve_attributions'), ['pa', 'pc', 'pp', 'pd'],
+    'every program is recorded, so no status hides a live code');
   // ... and accrual is called on all three, because accrual is also the
   // REVERSAL: a refund inside the window on an order credited while the
   // program was active is only taken back here, and the resolver above has
   // already written the reduced base onto the attribution, so the any-age
   // re-read can no longer see a disagreement. The database refuses the
   // positive delta (20261210190000); the caller must not skip the call.
-  assert.deepEqual(by('affiliate_accrue_commissions'), ['pa', 'pc', 'pp'],
+  assert.deepEqual(by('affiliate_accrue_commissions'), ['pa', 'pc', 'pp', 'pd'],
     'every recorded program is accrued, so its refunds reverse');
   assert.deepEqual(by('affiliate_seed_sweep'), ['pa'], 'only an active program pays a seed back');
   // Refunds on what a program accrued WHILE it was active must still reverse
   // after it closes, so this one is not gated on earning.
-  assert.deepEqual(by('affiliate_refresh_credited_orders'), ['pa', 'pc', 'pp'],
+  assert.deepEqual(by('affiliate_refresh_credited_orders'), ['pa', 'pc', 'pp', 'pd'],
     'a refund on an old credited order still reverses after the program closed');
   const jobs = sb.log.filter((x) => x.insert === 'sync_jobs');
   assert.deepEqual(jobs.map((x) => [x.row.result.program_id, x.row.status, x.row.result.recorded_only, x.row.result.program_status]),
-    [['pa', 'success', false, 'active'], ['pc', 'success', true, 'closed'], ['pp', 'success', true, 'paused']],
+    [['pa', 'success', false, 'active'], ['pc', 'success', true, 'closed'], ['pp', 'success', true, 'paused'], ['pd', 'success', true, 'draft']],
     'the record says whether the run was recording only, so no entries reads as the rule');
   // The fake accrues on every call; what this asserts is that the run adds up
   // what the database returned, whatever it refused.
-  assert.equal(s.entries_accrued, 6, 'the run totals what accrual reported');
+  assert.equal(s.entries_accrued, 8, 'the run totals what accrual reported');
   // Badging prospects is recruiting, so it stays with the active program.
   assert.deepEqual(jobs.filter((x) => x.row.result.customer_match).map((x) => x.row.result.program_id), ['pa']);
 });

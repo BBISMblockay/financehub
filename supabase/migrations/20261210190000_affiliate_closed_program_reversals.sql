@@ -14,7 +14,11 @@
 -- affiliate_refresh_credited_orders then sees no disagreement and never
 -- reverses the ledger. So accrual is called for every program the run
 -- records, and refuses a POSITIVE delta unless the program is active --
--- exactly the rule 20261204090000 gave a paused or terminated affiliate.
+-- the rule 20261204090000 gave a paused or terminated affiliate. (Only that
+-- rule's first half: a program has no not_earning_ranges, so an order placed
+-- while a program was paused does become payable if the program is resumed
+-- inside the lookback -- which it would have anyway, since resuming brings
+-- the program back into a 45-day sweep.)
 --
 -- This RE-STATES affiliate_accrue_commissions (last definition wins), copied
 -- from 20261204090000 with the one guard and its counter added. Idempotent.
@@ -266,3 +270,48 @@ begin
   );
 end;
 $$;
+
+-- ──────────────────────────────────────────────────────────────────────────
+-- A program that cannot pay does not keep an order from one that can.
+--
+-- The resolver's upsert is keyed on the ORDER, and it deliberately refuses to
+-- take over a row another program owns -- otherwise a second program's run
+-- would move an attributed order, and its money, from one rep to another.
+-- Until now only active programs ever resolved, so the owner was always a
+-- program that pays. Now that a closed or paused program records too, it can
+-- get there first: a brand that reuses a code's text on a new program (the
+-- old code out of window, which is a refused `code_outside_window` row with
+-- no money on it) would find the live rep could never be credited, and
+-- attributions are not client-writable, so there would be no way back.
+--
+-- So the guard gains one exception, in both passes: an ACTIVE program may
+-- take over a row owned by a program that is not active, and only while that
+-- row has no ledger entry of its own -- money already accrued must never
+-- change program, because accrual reads the ledger by attribution.
+--
+-- PATCHED from the live definition, not restated: the resolver is 400 lines
+-- of money logic with five earlier definitions, and a restatement here would
+-- undo any later patch of it. The pattern is ONE line and appears in both
+-- passes, which is where it is wanted. It does nothing once applied and
+-- RAISES if the line it expects is gone, so a drifted body fails the apply.
+do $$
+declare
+  d text;
+  v_old text := 'where affiliate_attributions.program_id = excluded.program_id';
+  v_new text := 'where (affiliate_attributions.program_id = excluded.program_id'
+    || ' or (v_prog.status = ''active'''
+    || ' and not exists (select 1 from public.affiliate_programs pr'
+    || ' where pr.id = affiliate_attributions.program_id and pr.status = ''active'')'
+    || ' and not exists (select 1 from public.affiliate_commission_ledger l'
+    || ' where l.company_entity_id = affiliate_attributions.company_entity_id'
+    || ' and l.attribution_id = affiliate_attributions.id)))';
+begin
+  d := pg_get_functiondef('public.affiliate_resolve_attributions(uuid,date,date)'::regprocedure);
+  if position('pr.status = ''active''' in d) = 0 then
+    if position(v_old in d) = 0 then
+      raise exception 'affiliate_resolve_attributions: the cross-program guard has changed; patch it by hand';
+    end if;
+    d := replace(d, v_old, v_new);
+    execute d;
+  end if;
+end $$;

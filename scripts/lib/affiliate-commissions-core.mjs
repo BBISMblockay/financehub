@@ -33,7 +33,12 @@ export const CHAINED_LOOKBACK_DAYS = 3;
 // is used most after the program it belongs to is forgotten. So the run
 // records orders for every program that was ever live, and only an active one
 // accrues a commission on them.
-export const SWEPT_PROGRAM_STATUSES = ['active', 'paused', 'closed'];
+// Every status there is, deliberately. The first draft of this read
+// active/paused/closed, which left one way back into the same defect: a
+// manager tidying up can set a program to Draft, and its codes would go
+// invisible again. Nothing judges a program by being swept -- the database
+// decides what earns -- so there is no reason to leave any of them out.
+export const SWEPT_PROGRAM_STATUSES = ['draft', 'active', 'paused', 'closed'];
 export const EARNING_PROGRAM_STATUSES = ['active'];
 
 export async function runCommissions({ supabase, now = () => new Date(), deliverNotices = null, log = () => {}, onlyProgramId = '', onlyCompanyIds = null, lookbackDays = LOOKBACK_DAYS, source = 'nightly' }) {
@@ -43,7 +48,7 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
   // on nothing would quietly resolve the whole platform on a single store's
   // sync.
   if (Array.isArray(onlyCompanyIds) && onlyCompanyIds.length === 0) return summary;
-  // Every program that is not a DRAFT, not just the active ones. Closing or
+  // EVERY program, not just the active ones. Closing or
   // pausing a program switches nothing off in the store: its discount codes
   // and its trackable links stay usable at checkout, so the orders keep
   // arriving. Sweeping active programs only meant SILO stopped RECORDING

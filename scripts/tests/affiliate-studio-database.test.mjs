@@ -58,6 +58,8 @@
 //   AFFILIATE_DB_MUTATION=company       programs select policy without the company filter
 //   AFFILIATE_DB_MUTATION=gate          can_manage_affiliate_programs() is true for anyone
 //   AFFILIATE_DB_MUTATION=closedprogrampays a closed or paused program accrues a new commission
+//   AFFILIATE_DB_MUTATION=closedkeepsorder  a program that cannot pay keeps an order a live program could credit
+//   AFFILIATE_DB_MUTATION=takeoverpaid      a row with money on it changes program
 //   AFFILIATE_DB_MUTATION=closednoreversal  a refund on a closed program's order is never taken back
 //   AFFILIATE_DB_MUTATION=anyagerate    an old order's refund is re-priced at today's rate
 //   AFFILIATE_DB_MUTATION=anyageup      re-reading a credited order can add commission
@@ -460,6 +462,8 @@ switch (MUT) {
   case 'pausewrite': mutate('auditfixes', '  new.not_earning_ranges := old.not_earning_ranges;\n  new.not_earning_since := old.not_earning_since;\n', ''); break;
   // ── 20261210190000: recording a closed program must not pay it ──
   case 'closedprogrampays': mutate('closedreversals', "    if coalesce(v_prog.status, 'closed') <> 'active' and v_delta > 0 then", '    if false then'); break;
+  case 'closedkeepsorder': mutate('closedreversals', "    || ' or (v_prog.status = ''active'''", "    || ' or (v_prog.status = ''never-happens'''"); break;
+  case 'takeoverpaid': mutate('closedreversals', "    || ' and l.attribution_id = affiliate_attributions.id)))';", "    || ' and false)))';"); break;
   case 'closednoreversal': mutate('closedreversals', "    if coalesce(v_prog.status, 'closed') <> 'active' and v_delta > 0 then", "    if coalesce(v_prog.status, 'closed') <> 'active' then"); break;
   case 'ledgerowner': mutate('auditfixes', '      v_aff := v_first.affiliate_id;\n', ''); break;
   case 'ledgerownerrefresh': mutate('auditfixes', 'coalesce(v_rate.affiliate_id, r.affiliate_id), v_period, r.id,', 'r.affiliate_id, v_period, r.id,'); break;
@@ -4203,17 +4207,73 @@ await check('Q1 a closed program accrues nothing new, and still takes a refund b
 
   await asSuper();
   await db.query(`update shopify_orders set refunded_subtotal = 0 where company_entity_id = $1 and order_id = '3001'`, [A]);
+  // The attribution goes with the order, or a later accrual would pay a
+  // commission on an order that is not there any more -- and the any-age
+  // re-read could not correct it, because its join no longer matches.
+  await db.query(`delete from affiliate_attributions where company_entity_id = $1 and order_id = '3020'`, [A]);
   await db.query(`delete from shopify_orders where company_entity_id = $1 and order_id = '3020'`, [A]);
   await db.query(`update affiliate_programs set status = 'active' where id = $1`, [progL]);
 });
 
-await check('Q2 the guard is checked on production', async () => {
+await check('Q3 a program that cannot pay does not keep an order from one that can', async () => {
+  // The brand reused a code's text: SUM10 ran on a program that has since
+  // closed, and now names a rep on a live one. Before the nightly run
+  // recorded closed programs, the closed one never claimed anything; now it
+  // can get there first, and the resolver refuses to take over another
+  // program's row -- so the live rep would never be credited, and nobody can
+  // edit an attribution by hand.
+  const progT = await seedProgram(U.ownerA, A, 'takeover', { commission_percent: 10, terms_markdown: 'Be nice.' });
+  await asSuper();
+  const affTom = (await one(`insert into affiliates(company_entity_id, program_id, display_name, contact_email, status, terms_version_accepted, terms_accepted_at)
+                             values ($1,$2,'Tom','tom@takeover.test','active',1,now()) returning id`, [A, progT])).id;
+  await db.query(`insert into affiliate_codes(company_entity_id, program_id, affiliate_id, code, starts_on, ends_on, status)
+                  values ($1,$2,$3,'SUM10','2026-09-01','2026-10-01','active')`, [A, progL, affLee]);
+  await db.query(`insert into affiliate_codes(company_entity_id, program_id, affiliate_id, code, starts_on, status)
+                  values ($1,$2,$3,'SUM10','2026-11-01','active')`, [A, progT, affTom]);
+  await db.query(`update affiliate_programs set status = 'closed' where id = $1`, [progL]);
+  await linkOrder('3030', ORD, { codes: ['SUM10'] });
+  await linkOrder('3031', ORD, { codes: ['SUM10'] });
+
+  // The closed program records both first, as the nightly run now does.
+  await as(U.mgrA, A);
+  await resolveL();
+  const owner = async (id) => await one(`select program_id, affiliate_id, basis from affiliate_attributions
+                                          where company_entity_id = $1 and order_id = $2`, [A, id]);
+  assert.equal((await owner('3030')).program_id, progL, 'the closed program got there first');
+  assert.equal((await owner('3030')).basis, 'code_outside_window', 'and earns nothing on it');
+
+  // One of the two has money on it, which must never change program: accrual
+  // reads the ledger by attribution, so a row with an entry stays put.
+  await as(U.finA, A);
+  await db.query(`insert into affiliate_commission_ledger(company_entity_id, program_id, affiliate_id, attribution_id, kind, amount_cents, currency, source, memo)
+                  select $1,$2,$3,id,'manual_adjustment',100,'USD','manual','paid while it was running'
+                    from affiliate_attributions where company_entity_id = $1 and order_id = '3031'`, [A, progL, affLee]);
+
+  await as(U.mgrA, A);
+  await one(`select public.affiliate_resolve_attributions($1,'2026-11-10','2026-11-10') as r`, [progT]);
+  const taken = await owner('3030');
+  assert.equal(taken.program_id, progT, 'the live program takes the unpaid row over');
+  assert.equal(taken.affiliate_id, affTom, 'and the rep who earned it is credited');
+  assert.equal(taken.basis, 'single_affiliate_code');
+  assert.equal((await owner('3031')).program_id, progL, 'a row with a ledger entry is left exactly where it is');
+
+  // Two programs that can both pay are unchanged: neither takes the other's.
+  await asSuper();
+  await db.query(`update affiliate_programs set status = 'active' where id = $1`, [progL]);
+  await as(U.mgrA, A);
+  await resolveL();
+  assert.equal((await owner('3030')).program_id, progT, 'an active program does not lose its row to another active one');
+});
+
+await check('Q2 both guards are checked on production', async () => {
   await asSuper();
   const verify = readSharedText('verify');
-  const start = verify.indexOf("select\n  'Affiliate closed program reversals' as check_name");
-  assert.ok(start > 0, 'the check exists in verify_v2_schema.sql plus its fragments');
-  const row = await one(verify.slice(start, verify.indexOf(';', verify.indexOf('end as status', start))));
-  assert.equal(row.status, 'ok', `Affiliate closed program reversals: ${row.status}`);
+  for (const name of ['Affiliate closed program reversals', 'Affiliate closed program order takeover']) {
+    const start = verify.indexOf(`select\n  '${name}' as check_name`);
+    assert.ok(start > 0, `${name}: the check exists in verify_v2_schema.sql plus its fragments`);
+    const row = await one(verify.slice(start, verify.indexOf(';', verify.indexOf('end as status', start))));
+    assert.equal(row.status, 'ok', `${name}: ${row.status}`);
+  }
 });
 
 await check('N1 verify_v2_schema.sql reads ok for order codes and Affiliate Studio', async () => {
