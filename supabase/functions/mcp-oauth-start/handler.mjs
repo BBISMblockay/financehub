@@ -224,6 +224,20 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     companyId = existing.company_entity_id;
     if (catalogSlug) {
       const entry = await catalogEntry(caller, catalogSlug);
+      // THE SAME REFUSAL ON THE WAY BACK IN. A key expires -- ApparelMagic's
+      // can be given one when it is made -- and an expired credential is a
+      // 401, which marks the connection needing a sign-in. Without this, the
+      // only button the row then offers would send the person to the vendor's
+      // authorize endpoint, which is the 400 page this route exists to avoid,
+      // and there is no other way back: a new key would mean removing the
+      // connection and losing the tools chosen on it. Found in review.
+      if (entry?.sign_in_route === 'paste_key') {
+        throw new Refusal(
+          `${entry.name} does not let SILO sign you in. Make a new key in your own ${entry.name} account and paste it here instead.`,
+          409,
+          'needs_key',
+        );
+      }
       // The catalog is where a server's address lives, so a vendor that moves
       // theirs is followed on the next sign-in rather than stranding everyone.
       if (entry?.server_url) serverUrl = entry.server_url;

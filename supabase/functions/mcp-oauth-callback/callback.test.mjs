@@ -187,6 +187,18 @@ test('the connection records WHICH redirect its client was registered with', asy
     'the redirect recorded must be the one on the client id host, which is what the vendor accepted');
 });
 
+test('an OAuth sign-in clears any header a pasted key was travelling in', async () => {
+  // A connection can be made with a key in the vendor's own header and later
+  // be signed in to properly. Leaving that header set would send the new
+  // bearer token in X-API-Key, on a row the page shows as healthy -- refused
+  // every call, with nothing to look at. Found in review.
+  const admin = fakeAdmin({ mayShare: true });
+  await run(admin);
+  const inserted = admin.writes.find((w) => w.table === 'silo_mcp_connections' && w.op === 'insert');
+  assert.equal(inserted.row.auth_kind, 'bearer');
+  assert.equal(inserted.row.auth_header, null, 'an OAuth token travels the standard way');
+});
+
 test('the person is sent back to the page they pressed Sign in on', async () => {
   const chat = fakeAdmin({ state: { ...STATE, is_shared: false, return_page: 'silo-chat' } });
   assert.match((await run(chat)).headers.get('location'), /\/v2\/silo-chat\.html\?/);

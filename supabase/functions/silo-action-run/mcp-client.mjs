@@ -897,18 +897,29 @@ export function modernRoutingHeaders(protocolVersion, body) {
  *  wants is therefore carried as data on its directory row and arrives here
  *  as `{ value, header }`.
  *
- *  A header TOKEN only, and never `authorization` -- that one is this
- *  function's own, and a row that asks for it would be rewriting the standard
- *  shape rather than naming an alternative to it. The database CHECK says the
- *  same; this is the backstop, because the only thing worse than refusing a
- *  bad header name is interpolating it into a request. */
+ *  A header TOKEN only, and never one THIS CLIENT SETS ITSELF. These headers
+ *  are spread last, so a row naming `mcp-method` or `content-type` would not
+ *  add a header -- it would overwrite one the protocol depends on, with the
+ *  credential as its value, breaking every call and putting the secret in a
+ *  field the far side logs as routing data. `authorization` is reserved for
+ *  the same reason from the other side: a row asking for it would be
+ *  rewriting the standard shape rather than naming an alternative to it.
+ *  The database CHECK says the same; this is the backstop, because the only
+ *  thing worse than refusing a bad header name is interpolating it into a
+ *  request. Found in review. */
+export const CLIENT_OWN_HEADERS = [
+  'authorization', 'content-type', 'accept', 'mcp-session-id',
+  'mcp-protocol-version', 'mcp-method', 'mcp-name',
+];
+
 export function credentialHeaders(token) {
   if (!token) return {};
   if (typeof token === 'string') return { authorization: `Bearer ${token}` };
   const value = typeof token?.value === 'string' ? token.value : '';
   if (!value) return {};
   const header = typeof token?.header === 'string' ? token.header.trim() : '';
-  if (!header || header.toLowerCase() === 'authorization' || !/^[A-Za-z][A-Za-z0-9-]{1,40}$/.test(header)) {
+  if (!header || CLIENT_OWN_HEADERS.includes(header.toLowerCase())
+      || !/^[A-Za-z][A-Za-z0-9-]{1,40}$/.test(header)) {
     return { authorization: `Bearer ${value}` };
   }
   return { [header.toLowerCase()]: value };

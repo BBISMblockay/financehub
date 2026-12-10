@@ -96,12 +96,32 @@ await test('a header SILO could not safely send falls back to the standard one',
   assert.deepEqual(credentialHeaders({ value: 'k', header: 'X-API-Key' }), { 'x-api-key': 'k' });
   // The database CHECK refuses each of these; this is the backstop, because
   // the only thing worse than refusing a bad header name is interpolating it.
-  for (const header of ['X-API-Key: v', 'X Api Key', 'Authorization', 'authorization', '', '1x', 'X'.repeat(64)]) {
+  // The four routing headers and the two content ones are the client's own:
+  // these are spread LAST, so a row naming one would overwrite it with the
+  // credential rather than adding a header. Found in review.
+  for (const header of ['X-API-Key: v', 'X Api Key', 'Authorization', 'authorization', '', '1x', 'X'.repeat(64),
+                        'Content-Type', 'accept', 'MCP-Protocol-Version', 'mcp-session-id', 'Mcp-Method', 'mcp-name']) {
     assert.deepEqual(credentialHeaders({ value: 'k', header }), { authorization: 'Bearer k' },
       `${JSON.stringify(header)} must not become a header`);
   }
   assert.deepEqual(credentialHeaders(null), {});
   assert.deepEqual(credentialHeaders({ value: '', header: 'X-API-Key' }), {});
+});
+
+await test('a row cannot overwrite a protocol header with the credential', async () => {
+  // Spread order is what makes this a real risk rather than a tidiness
+  // point: the credential goes in last. A server that routes on MCP-Method
+  // would see the key where the method should be.
+  const { seen, fetchImpl } = server({ content: [{ type: 'text', text: 'done' }] });
+  await callTool({
+    fetchImpl, url: 'https://api.example.com/mcp',
+    token: { value: 'secret', header: 'MCP-Method' },
+    toolName: 'list_orders', args: {},
+  });
+  for (const headers of seen) {
+    assert.notEqual(headerOf(headers, 'mcp-method'), 'secret', 'the routing header must survive');
+    assert.equal(headerOf(headers, 'authorization'), 'Bearer secret', 'and the credential falls back to the standard header');
+  }
 });
 
 await test('every call the handler makes goes through credentialFor()', async () => {
@@ -110,13 +130,22 @@ await test('every call the handler makes goes through credentialFor()', async ()
   // refused every time -- on one path only, which is the hardest kind to
   // report.
   const source = await readFile(new URL('./handler.mjs', import.meta.url), 'utf8');
-  // Code only: a comment that happens to say "token:" is prose, not a call.
-  const code = source.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
-  // ...and calls only: `const { connection, token: sendToken } = await ...`
-  // is a rename of what came back, not a credential being handed on.
-  const sites = code.split('\n')
+  // Code only: a comment that happens to say "token" is prose, not a call.
+  const code = source.split('\n').filter((line) => !line.trim().startsWith('//'));
+  // Every way a credential can be handed to a call: `token: x`, and the
+  // SHORTHAND `token,` -- which is the shape this change replaced, so a guard
+  // blind to it would not see the very regression it exists to catch. Found
+  // in review.
+  const sites = code
+    // credentialFor() itself hands the credential back; it does not pass one.
+    .filter((line) => !/^\s*return header \?/.test(line))
+    // `const { connection, token: sendToken } = await ...` is a rename of
+    // what came back, not a credential being handed on.
     .filter((line) => !/^\s*(const|let|var)\b/.test(line))
-    .flatMap((line) => [...line.matchAll(/[^_a-zA-Z]token:\s*([^,\n]+)/g)].map((m) => m[1].trim()));
+    .flatMap((line) => [
+      ...[...line.matchAll(/[^_a-zA-Z]token:\s*([^,\n]+)/g)].map((m) => m[1].trim()),
+      ...[...line.matchAll(/[^_a-zA-Z.]token\s*(,|$)/g)].map(() => 'token'),
+    ]);
   assert.ok(sites.length >= 6, `expected the known call sites, found ${sites.length}`);
   for (const site of sites) {
     assert.match(site, /^credentialFor\(/, `a call passes ${site} rather than the connection's own credential`);

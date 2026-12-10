@@ -43,3 +43,38 @@ vendor.
 
 No key was used at any point: every finding above came from unauthenticated
 probes and made-up values.
+
+Review cycle 1 found seven, every one fixed here:
+
+- **An expired key had no way back.** The `paste_key` refusal was only on the
+  tile press, not on signing in again — and an ApparelMagic key can be given
+  an expiry, so a 401 would have marked the connection and offered the one
+  button that can only reach their refusal page. Re-keying now opens the key
+  form bound to that connection, keeping the tools chosen on it.
+- **The key form kept the last vendor's address.** Pressing a key vendor, going
+  back, then pressing one with no sign-in left the first vendor's name and
+  address under the second's message. It now keeps what is typed only when the
+  sign-in was started from the form itself.
+- **A row could overwrite a protocol header with the credential.** Only
+  `authorization` was reserved, and these headers are spread last, so
+  `mcp-method` or `content-type` would have put the secret where the routing
+  value belongs. Both the CHECK and `credentialHeaders()` now reserve all
+  seven of the client's own.
+- **An OAuth sign-in left a pasted key's header in place**, which would send a
+  bearer token in `X-API-Key` on a row the page shows as healthy. The callback
+  clears it.
+- **`catalog_slug` was sticky** while the header followed the address, so a
+  connection moved to the customer's own server kept the vendor's slug — and
+  `mcp-oauth-start` reads the address off that row, which would have moved it
+  back. The slug follows the address too.
+- **`docs_url` had no check at either end**, and the key form is the first
+  thing to put it in an href. Now `https://` only, in the database and in the
+  page.
+- **The call-site guard was blind to the shorthand `token,`** — the very shape
+  this change replaced.
+
+Tests: `scripts/tests/mcp-directory-database.test.mjs` 29 checks and 7
+mutations, `credential-header.test.mjs` 6, the two sign-in suites, and
+`v2/tests/browser/ask-silo-mcp-directory.test.js` 87 checks. Four more fixes
+mutation-proved by hand.
+

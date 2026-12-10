@@ -757,6 +757,37 @@ test('a vendor whose sign-in refuses SILO is sent to its key form, not to the ve
   assert.equal(fetchImpl.calls.length, 0);
 });
 
+test('a key connection asking to sign in again is sent to the key form too', async () => {
+  // A key can be given an expiry when it is made, and an expired one is a
+  // 401, which marks the connection as needing a sign-in. The only button
+  // the row then offers is Sign in -- so without this refusal the person is
+  // sent to the vendor's authorize endpoint, which is the page this route
+  // exists to avoid, and the only way back would be removing the connection
+  // and losing the tools chosen on it. Found in review.
+  const fetchImpl = fakeFetch(DISCOVERY);
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({
+        catalog: { ...CATALOG_ROW, slug: 'apparelmagic', name: 'ApparelMagic', sign_in_route: 'paste_key' },
+        connection: {
+          id: 'conn-1', company_entity_id: 'co-1', label: 'ApparelMagic', server_url: SERVER,
+          catalog_slug: 'apparelmagic', owner_user_id: 'user-1', is_shared: false, auth_kind: 'bearer',
+        },
+      }),
+      admin: fakeCaller(),
+      fetchImpl,
+      reconnectId: 'conn-1',
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_key');
+      assert.match(error.message, /new key in your own ApparelMagic account/);
+      return true;
+    },
+  );
+  assert.equal(fetchImpl.calls.length, 0, 'and nothing was asked of the vendor');
+});
+
 test('a listed-only catalog row cannot blank the address of a connection being re-signed-in', async () => {
   // The reconnect path re-reads the server address from the catalog, so a
   // vendor that moves theirs is followed. A row whose address is null must not

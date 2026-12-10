@@ -54,17 +54,35 @@
 alter table public.silo_mcp_catalog
   add column if not exists auth_header text;
 
+-- The key form links to where a vendor's key is made, which makes docs_url
+-- the first catalog value the page puts in an href. Every other value a row
+-- carries is already refused unless it is what it claims to be (a hex
+-- triplet, a bare filename, a path with no angle brackets); this one was not
+-- checked at all, and `javascript:` in an href runs. Found in review.
+alter table public.silo_mcp_catalog
+  drop constraint if exists silo_mcp_catalog_docs_url_https;
+alter table public.silo_mcp_catalog
+  add constraint silo_mcp_catalog_docs_url_https check (
+    docs_url is null or docs_url ~ '^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/|$)'
+  );
+
 alter table public.silo_mcp_catalog
   drop constraint if exists silo_mcp_catalog_auth_header_name;
+-- A header TOKEN, and never one the CLIENT sets itself. These headers are
+-- added last by the client, so a row naming `mcp-method` or `content-type`
+-- would not add a header -- it would overwrite one the protocol depends on,
+-- with the credential as its value. Found in review.
 alter table public.silo_mcp_catalog
   add constraint silo_mcp_catalog_auth_header_name check (
     auth_header is null
     or (auth_header ~ '^[A-Za-z][A-Za-z0-9-]{1,40}$'
-        and lower(auth_header) <> 'authorization')
+        and lower(auth_header) not in ('authorization', 'content-type', 'accept',
+                                       'mcp-session-id', 'mcp-protocol-version',
+                                       'mcp-method', 'mcp-name'))
   );
 
 comment on column public.silo_mcp_catalog.auth_header is
-  'The HTTP header this server wants its credential in, e.g. X-API-Key. Null means Authorization: Bearer, which is what every OAuth sign-in produces. A header TOKEN only -- no colon, no space, no value -- so a row can never introduce a second header or a header SILO sets itself.';
+  'The HTTP header this server wants its credential in, e.g. X-API-Key. Null means Authorization: Bearer, which is what every OAuth sign-in produces. A header TOKEN only -- no colon, no space, no value -- and never one the client sets itself (authorization, content-type, accept and the four mcp-* routing headers), which it would overwrite rather than add to.';
 
 alter table public.silo_mcp_connections
   add column if not exists auth_header text;
@@ -75,7 +93,9 @@ alter table public.silo_mcp_connections
   add constraint silo_mcp_connections_auth_header_name check (
     auth_header is null
     or (auth_header ~ '^[A-Za-z][A-Za-z0-9-]{1,40}$'
-        and lower(auth_header) <> 'authorization')
+        and lower(auth_header) not in ('authorization', 'content-type', 'accept',
+                                       'mcp-session-id', 'mcp-protocol-version',
+                                       'mcp-method', 'mcp-name'))
   );
 
 comment on column public.silo_mcp_connections.auth_header is
@@ -202,7 +222,14 @@ begin
          -- moves it away from a listed server drops back to the default. A
          -- stale header is a refused call nobody can diagnose.
          auth_header = v_header,
-         catalog_slug = coalesce(catalog_slug, v_slug),
+         -- AND SO DOES THE SLUG. Kept sticky, a connection adopted at a
+         -- vendor's address and later moved to the customer's own server
+         -- would still carry that vendor's slug -- and mcp-oauth-start reads
+         -- the server address off the catalog row for any connection that
+         -- has one, so the next sign-in would silently move the connection
+         -- back to the vendor. Losing a logo is the cheaper mistake. Found
+         -- in review.
+         catalog_slug = v_slug,
          -- A person who has just supplied a credential is not awaiting one.
          needs_reauth = case when v_token is not null then false else needs_reauth end,
          enabled = coalesce(p_enabled, enabled),

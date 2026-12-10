@@ -48,6 +48,8 @@
 //   MCP_DIRECTORY_MUTATION=nokeyadopt   a pasted connection is not adopted by the directory row at its address
 //   MCP_DIRECTORY_MUTATION=keyrouteplain a vendor that refuses SILO's sign-in is pressed as if it did not
 //   MCP_DIRECTORY_MUTATION=keyundecided the new credential-header column is left undecided in the grant list
+//   MCP_DIRECTORY_MUTATION=stickyslug   a connection keeps a vendor's slug after being moved off that vendor's address
+//   MCP_DIRECTORY_MUTATION=anydocsurl   a directory row may link anywhere, javascript: included
 //
 // Run: node --test scripts/tests/mcp-directory-database.test.mjs
 import assert from 'node:assert/strict';
@@ -56,7 +58,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['dialectundecided', 'dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse', 'keyheaderany', 'keypeek', 'nokeyadopt', 'keyrouteplain', 'keyundecided'];
+const MUTS = ['dialectundecided', 'dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse', 'keyheaderany', 'keypeek', 'nokeyadopt', 'keyrouteplain', 'keyundecided', 'stickyslug', 'anydocsurl'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -690,6 +692,10 @@ if (MUT === 'keypeek') keys += '\ngrant select (auth_header) on public.silo_mcp_
 if (MUT === 'nokeyadopt') {
   mutateKeys("     and rtrim(c.server_url, '/') = rtrim(v_url, '/')", '     and false');
 }
+if (MUT === 'stickyslug') mutateKeys('         catalog_slug = v_slug,', '         catalog_slug = coalesce(catalog_slug, v_slug),');
+if (MUT === 'anydocsurl') {
+  mutateKeys("    docs_url is null or docs_url ~ '^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/|$)'", '    true');
+}
 if (MUT === 'keyrouteplain') {
   mutateKeys("   'https://api.apparelmagic.com/mcp', 'paste_key', 'X-API-Key'",
     "   'https://api.apparelmagic.com/mcp', 'discover', 'X-API-Key'");
@@ -1026,6 +1032,21 @@ await test('S: a credential may travel in the vendor’s own header, and a key r
   await asService();
   assert.equal((await one('select auth_header from public.silo_mcp_connections where id = $1', [own])).auth_header,
     null, 'and moving it away drops back to the default');
+
+  // THE SLUG FOLLOWS THE ADDRESS TOO. mcp-oauth-start reads a connection's
+  // server address off its catalog row, so a sticky slug on a connection
+  // moved to the customer's own server would silently move it back to the
+  // vendor at the next sign-in. Found in review.
+  await asService();
+  assert.equal((await one('select catalog_slug from public.silo_mcp_connections where id = $1', [own])).catalog_slug,
+    null, 'a connection moved off a listed address carries no vendor slug');
+
+  // A docs link is the one catalog value the page puts in an href.
+  for (const bad of ['javascript:alert(1)', 'http://apparelmagic.example/keys', '/keys', 'data:text/html,x']) {
+    assert.match(String(await fails(
+      `update public.silo_mcp_catalog set docs_url = $1 where slug = 'apparelmagic'`, [bad])),
+      /docs_url_https/, `a row must not link to ${bad}`);
+  }
 
   // How the token travels is not the browser's business, and the view does
   // not carry it.
