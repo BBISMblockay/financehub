@@ -454,24 +454,33 @@ r.test('no company, entity key or id is named anywhere in the module', () => {
   r.eq(code.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g), null);
 });
 
+/* The tab is called Buy plan since 20261210060000: the category view is the
+ * page and this per-title module is one of its sections. The page still loads
+ * and still carries this module; what mounts it moved. */
 r.test('the tab is on the inventory page with its module and its styles', () => {
   r.has(page, 'href="demand-plan.css"');
   r.has(page, 'src="demand-plan.js"');
   r.has(page, 'id="tabStock"');
   r.has(page, 'id="tabDemand"');
-  r.has(page, '>Demand plan<');
+  r.has(page, '>Buy plan<');
   r.has(page, 'id="stockPane"');
   r.has(page, 'id="demandPane"');
 });
 
 r.test('opening the tab by URL does not pay for the stock load', () => {
   r.has(page, 'if (PANES.active() === "stock") await loadAll();');
-  r.has(page, 'location.hash === "#demand-plan"');
+  // #demand-plan still opens the tab: it was live and bookmarked before the
+  // rename, so the page answers to both hashes.
+  r.has(page, 'isPlanHash(location.hash)');
+  r.has(page, 'h === "#buy-plan" || h === "#demand-plan"');
 });
 
 r.test('the plan mounts once, with the page’s own client', () => {
-  r.has(page, 'window.SiloDemandPlan.mount({ pane: panes.demand, supabaseClient: SUPABASE })');
+  r.has(page, 'window.SiloBuyPlan.mount({ pane: panes.demand, supabaseClient: SUPABASE })');
   r.has(page, 'demandMounted = true;');
+  // This module is now mounted by the category page, into a child of its own.
+  r.has(fs.readFileSync(path.join(REPO_ROOT, 'v2', 'buy-plan.js'), 'utf8'),
+    'window.SiloDemandPlan.mount');
 });
 
 (async () => {

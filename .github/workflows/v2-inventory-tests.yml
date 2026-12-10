@@ -194,7 +194,7 @@ jobs:
           area asksilo      '^(v2/(silo-chat|routines)\.html|v2/mcp-connect\.js|v2/tests/browser/(ask-silo-|routines-))'
           area margin       '^(v2/product-margin\.html|v2/tests/browser/product-margin)'
           area underwriting '^v2/underwriting/'
-          area demand       '^(v2/(inventory|demand-plan)\.(html|js|css)|v2/tests/(browser/inventory-demand-plan|unit/demand-plan)\.)'
+          area demand       '^(v2/(inventory|demand-plan|buy-plan)\.(html|js|css)|v2/tests/(browser/inventory-(demand|buy)-plan|unit/(demand|buy)-plan)\.)'
 
   unit:
     name: Unit
@@ -451,6 +451,41 @@ jobs:
           set -u
           for m in eagerstock eagerleads anyfactory linebyname nobasis nofactoryask missingisconflict; do
             out="$(DEMAND_PLAN_PAGE_MUTATION="$m" node v2/tests/browser/inventory-demand-plan.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
+      # The CATEGORY view, which is the tab itself since 20261210060000. What
+      # has to hold is which section a category lands in and what its totals
+      # count: the per-title list it replaced asked for $1.44M of stock in
+      # categories already covered for the quarter, because it never added
+      # anything up.
+      - name: Buy plan decisions
+        run: node v2/tests/unit/buy-plan.test.js
+      - name: Those guards, removed, must break it
+        run: |
+          set -u
+          for m in unplannedcounts notstockedbuys unsorted nobasis runrateisforecast nolaunchflag alldue hidesettings fullpageok; do
+            out="$(BUY_PLAN_PAGE_MUTATION="$m" node v2/tests/unit/buy-plan.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'matched nothing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
+      - name: Buy plan tab
+        run: node v2/tests/browser/inventory-buy-plan.test.js
+      - name: Buy plan tab guards (mutations)
+        run: |
+          set -u
+          for m in rawtype nolate nosort unstockedbuys notitles bothlayouts hidesettings nocompanysave; do
+            out="$(BUY_PLAN_PAGE_MUTATION="$m" node v2/tests/browser/inventory-buy-plan.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

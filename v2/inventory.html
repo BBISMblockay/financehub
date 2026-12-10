@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="v2-mobile.css" />
   <link rel="stylesheet" href="suite-nav.css" />
   <link rel="stylesheet" href="demand-plan.css" />
+  <link rel="stylesheet" href="buy-plan.css" />
   <script src="../pages/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
   <script src="nav-config.js"></script>
@@ -16,6 +17,7 @@
   <script src="silo-chrome.js"></script>
   <script src="inventory-signals.js"></script>
   <script src="demand-plan.js"></script>
+  <script src="buy-plan.js"></script>
   <style>
     /* This page used to carry its OWN palette and its own font (Inter over a
      * hand-written slate ramp), which is why it read as older than the rest of
@@ -597,7 +599,7 @@
 
       <div class="bcn-tabs dp-paneltabs" id="invPaneTabs" role="tablist">
         <button type="button" class="bcn-tab bcn-tab--active" id="tabStock" role="tab" aria-selected="true" data-pane="stock">Stock</button>
-        <button type="button" class="bcn-tab" id="tabDemand" role="tab" aria-selected="false" data-pane="demand">Demand plan</button>
+        <button type="button" class="bcn-tab" id="tabDemand" role="tab" aria-selected="false" data-pane="demand">Buy plan</button>
       </div>
 
       <div id="stockPane">
@@ -3387,13 +3389,17 @@
       });
     }
 
-    /* Stock | Demand plan. The Demand plan tab is a separate module reading the
-     * aggregate buy-plan views, mounted the first time it is opened. */
+    /* Stock | Buy plan. The Buy plan tab is a separate module reading the
+     * aggregate buy_plan_v, mounted the first time it is opened. It owns the
+     * per-title view as one of its own sections, so nothing that was on the
+     * Demand plan tab is lost. #demand-plan still opens it: the tab was live
+     * and bookmarked before it was renamed. */
     let PANES = { active: () => "stock", show: () => {} };
+    const isPlanHash = (h) => h === "#buy-plan" || h === "#demand-plan";
     function initPanes() {
       const tabs = { stock: el("tabStock"), demand: el("tabDemand") };
       const panes = { stock: el("stockPane"), demand: el("demandPane") };
-      let active = location.hash === "#demand-plan" ? "demand" : "stock";
+      let active = isPlanHash(location.hash) ? "demand" : "stock";
       let stockStarted = false;
       let demandMounted = false;
 
@@ -3405,14 +3411,14 @@
           tabs[key].setAttribute("aria-selected", key === active ? "true" : "false");
         }
         if (pushHash) {
-          const want = active === "demand" ? "#demand-plan" : "";
+          const want = active === "demand" ? "#buy-plan" : "";
           if ((location.hash || "") !== want) {
             history.replaceState(null, "", location.pathname + location.search + want);
           }
         }
-        if (active === "demand" && !demandMounted && window.SiloDemandPlan) {
+        if (active === "demand" && !demandMounted && window.SiloBuyPlan) {
           demandMounted = true;
-          window.SiloDemandPlan.mount({ pane: panes.demand, supabaseClient: SUPABASE });
+          window.SiloBuyPlan.mount({ pane: panes.demand, supabaseClient: SUPABASE });
         }
         if (active === "stock" && !stockStarted && !HAS_DATA) {
           stockStarted = true;
@@ -3423,7 +3429,7 @@
       tabs.stock.addEventListener("click", () => show("stock", true));
       tabs.demand.addEventListener("click", () => show("demand", true));
       window.addEventListener("hashchange", () => {
-        show(location.hash === "#demand-plan" ? "demand" : "stock", false);
+        show(isPlanHash(location.hash) ? "demand" : "stock", false);
       });
 
       PANES = { active: () => active, show };
@@ -3445,7 +3451,7 @@
       setMode(MODE);
       APP_READY = true;
       initPanes();
-      // Arriving on #demand-plan must not pay for the Stock tab's 68,000-row
+      // Arriving on #buy-plan must not pay for the Stock tab's 68,000-row
       // walk; the stock load waits until that tab is actually shown.
       if (PANES.active() === "stock") await loadAll();
     })();
