@@ -103,6 +103,8 @@ on:
       - 'scripts/tests/mcp-catalog-authorize-params-database.test.mjs'
       - 'supabase/migrations/20261208220000_silo_mcp_catalog_authorize_params.sql'
       - 'supabase/verify_v2_schema.d/silo_mcp_catalog_authorize_params.sql'
+      - 'supabase/migrations/20261209233000_mcp_catalog_key_header.sql'
+      - 'supabase/verify_v2_schema.d/silo_mcp_catalog_auth_header.sql'
       # silo-chat ships a copy of this file (report-params-lib.mjs); the copy
       # check must run when the original changes.
       - 'v3/js/report-params.js'
@@ -252,7 +254,7 @@ jobs:
       - name: The click-to-connect guards, removed, must break it
         run: |
           set -u
-          for m in dialectundecided dialectpeek dialectany nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl stripestilllisted newrowlogoless; do
+          for m in dialectundecided dialectpeek dialectany nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl stripestilllisted newrowlogoless keyheaderany keypeek nokeyadopt keyrouteplain keyundecided stickyslug anydocsurl rederivealways; do
             if MCP_DIRECTORY_MUTATION="$m" node --test scripts/tests/mcp-directory-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

@@ -541,7 +541,7 @@ test('the page a vendor returns to forwards the code and adds nothing', async ()
 // ---- what a slug may point at ----------------------------------------------
 
 function fakeCaller({ catalog = null, connection = null, profile = { active_company_id: 'co-1' },
-  isAdmin = true, adminError = null } = {}) {
+  listedAtAddress = null, isAdmin = true, adminError = null } = {}) {
   return {
     rpc: async (name, args) => {
       if (name === 'silo_mcp_catalog_entry') {
@@ -554,7 +554,13 @@ function fakeCaller({ catalog = null, connection = null, profile = { active_comp
     },
     from: (table) => ({
       select: () => ({
-        eq: () => ({ maybeSingle: async () => ({ data: table === 'profiles' ? profile : connection }) }),
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: table === 'profiles' ? profile
+              : table === 'silo_mcp_catalog_v' ? listedAtAddress
+                : connection,
+          }),
+        }),
       }),
     }),
   };
@@ -726,6 +732,91 @@ test('a vendor listed with no server is refused here, not just on the page', asy
   // And nothing was asked of anybody: a null address must not reach the
   // network at all.
   assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('a vendor whose sign-in refuses SILO is sent to its key form, not to the vendor', async () => {
+  // Measured 2026-12-09: ApparelMagic's authorize endpoint answers 400 for
+  // SILO's client document and says in words to use an API key instead. The
+  // tile opens the key form, but a slug arrives in a request body, so the
+  // refusal lives here too -- and it says what to do, because discovery's own
+  // wording ("that server offers no sign-in") is not true of this one: it has
+  // one, and it is not open to SILO.
+  const keyVendor = { ...CATALOG_ROW, slug: 'apparelmagic', name: 'ApparelMagic', sign_in_route: 'paste_key' };
+  const fetchImpl = fakeFetch(DISCOVERY);
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: keyVendor }),
+      admin: fakeCaller(),
+      fetchImpl,
+      slug: 'apparelmagic',
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_key');
+      assert.equal(error.status, 409);
+      assert.match(error.message, /key in your own ApparelMagic account/);
+      return true;
+    },
+  );
+  // Nothing was asked of the vendor: their answer is already known, and a
+  // discovery round trip here would end at the same refusal.
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('a key connection asking to sign in again is sent to the key form too', async () => {
+  // A key can be given an expiry when it is made, and an expired one is a
+  // 401, which marks the connection as needing a sign-in. The only button
+  // the row then offers is Sign in -- so without this refusal the person is
+  // sent to the vendor's authorize endpoint, which is the page this route
+  // exists to avoid, and the only way back would be removing the connection
+  // and losing the tools chosen on it. Found in review.
+  const fetchImpl = fakeFetch(DISCOVERY);
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({
+        catalog: { ...CATALOG_ROW, slug: 'apparelmagic', name: 'ApparelMagic', sign_in_route: 'paste_key' },
+        connection: {
+          id: 'conn-1', company_entity_id: 'co-1', label: 'ApparelMagic', server_url: SERVER,
+          catalog_slug: 'apparelmagic', owner_user_id: 'user-1', is_shared: false, auth_kind: 'bearer',
+        },
+      }),
+      admin: fakeCaller(),
+      fetchImpl,
+      reconnectId: 'conn-1',
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_key');
+      assert.match(error.message, /new key in your own ApparelMagic account/);
+      return true;
+    },
+  );
+  assert.equal(fetchImpl.calls.length, 0, 'and nothing was asked of the vendor');
+});
+
+test('typing a key vendor’s address by hand is refused the same way', async () => {
+  // The key form starts a sign-in when the token box is left empty, so
+  // "Add a server by URL" was the way round the refusal the tile press and
+  // the reconnect both make -- and it ends at the vendor's own 400 page,
+  // which is what this route exists to avoid. Found in review cycle 2.
+  const fetchImpl = fakeFetch(DISCOVERY);
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({
+        listedAtAddress: { slug: 'apparelmagic', name: 'ApparelMagic', sign_in_route: 'paste_key', server_url: SERVER },
+      }),
+      admin: fakeCaller(),
+      fetchImpl,
+      rawUrl: `${SERVER}/`,
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_key');
+      assert.match(error.message, /key in your own ApparelMagic account/);
+      return true;
+    },
+  );
+  assert.equal(fetchImpl.calls.length, 0, 'and discovery never ran');
 });
 
 test('a listed-only catalog row cannot blank the address of a connection being re-signed-in', async () => {

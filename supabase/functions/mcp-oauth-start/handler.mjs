@@ -224,6 +224,20 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     companyId = existing.company_entity_id;
     if (catalogSlug) {
       const entry = await catalogEntry(caller, catalogSlug);
+      // THE SAME REFUSAL ON THE WAY BACK IN. A key expires -- ApparelMagic's
+      // can be given one when it is made -- and an expired credential is a
+      // 401, which marks the connection needing a sign-in. Without this, the
+      // only button the row then offers would send the person to the vendor's
+      // authorize endpoint, which is the 400 page this route exists to avoid,
+      // and there is no other way back: a new key would mean removing the
+      // connection and losing the tools chosen on it. Found in review.
+      if (entry?.sign_in_route === 'paste_key') {
+        throw new Refusal(
+          `${entry.name} does not let SILO sign you in. Make a new key in your own ${entry.name} account and paste it here instead.`,
+          409,
+          'needs_key',
+        );
+      }
       // The catalog is where a server's address lives, so a vendor that moves
       // theirs is followed on the next sign-in rather than stranding everyone.
       if (entry?.server_url) serverUrl = entry.server_url;
@@ -244,6 +258,19 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
         'not_available',
       );
     }
+    // A vendor whose sign-in is NOT OPEN TO SILO. Its server is real and its
+    // address is here, but its authorization endpoint refuses any client it
+    // has not approved itself, so the only way in is a key the person makes
+    // in their own account. Pressing the tile opens the key form; this is the
+    // same refusal for a slug that arrives in a request body, and it says
+    // what to do rather than letting discovery fail with its own wording.
+    if (entry.sign_in_route === 'paste_key') {
+      throw new Refusal(
+        `${entry.name} does not let SILO sign you in. Make a key in your own ${entry.name} account and paste it here instead.`,
+        409,
+        'needs_key',
+      );
+    }
     label = entry.name;
     serverUrl = entry.server_url;
     catalogSlug = entry.slug;
@@ -258,6 +285,20 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     const url = assertSafeUrl(rawUrl);
     serverUrl = url.toString();
     label = typeof rawUrl === 'string' && url.hostname ? url.hostname : 'Server';
+    // ...except that it MAY be one SILO lists, typed out by hand: the key
+    // form starts a sign-in when the token box is left empty, so without this
+    // "Add a server by URL" was the way round the refusal the tile press and
+    // the reconnect both make, and it ends at the same page the vendor shows
+    // nobody can act on. Matched on the address, the way the save RPC adopts
+    // one. Found in review cycle 2.
+    const listed = await catalogAtAddress(caller, serverUrl);
+    if (listed?.sign_in_route === 'paste_key') {
+      throw new Refusal(
+        `${listed.name} does not let SILO sign you in. Make a key in your own ${listed.name} account and paste it here instead.`,
+        409,
+        'needs_key',
+      );
+    }
   } else {
     throw new Refusal('Say which server to connect.', 400, 'no_server');
   }
@@ -344,6 +385,21 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     scope,
     authorizeParams,
   };
+}
+
+/** The directory row at this ADDRESS, if SILO lists one. The view is the
+ *  caller's own read and carries only active rows, which is the same thing
+ *  the save RPC matches on. A trailing slash is the one difference that is
+ *  not a difference. */
+async function catalogAtAddress(caller, serverUrl) {
+  const address = String(serverUrl || '').replace(/\/+$/, '');
+  if (!address) return null;
+  const { data } = await caller
+    .from('silo_mcp_catalog_v')
+    .select('slug,name,sign_in_route,server_url')
+    .eq('server_url', address)
+    .maybeSingle();
+  return data && data.sign_in_route ? data : null;
 }
 
 async function catalogEntry(caller, slug) {

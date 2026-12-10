@@ -62,6 +62,23 @@ import {
  *  moves to the newer dialect is picked up without anyone reconnecting. */
 const DIALECT_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** THE CREDENTIAL, IN THE SHAPE THIS SERVER WANTS IT.
+ *
+ *  Almost every server takes `Authorization: Bearer`, which is what an OAuth
+ *  sign-in produces and what a plain string still means. A few want their own
+ *  header instead -- measured 2026-12-09 on an apparel ERP whose
+ *  `Authorization: Bearer` is a DIFFERENT validator from its `X-API-Key`, so
+ *  a customer's key sent as a bearer token is refused however right it is.
+ *
+ *  Which header is a fact about the vendor, so it is carried as data on the
+ *  connection (copied from its directory row when it was made) and applied
+ *  here, at every call, rather than remembered in code. A connection with no
+ *  header set is byte-for-byte what it was before this existed. */
+function credentialFor(connection, token) {
+  const header = connection?.auth_header;
+  return header ? { value: token, header } : token;
+}
+
 async function callTool({ admin, connectionId, probe = false, now = () => new Date(), ...call }) {
   let known = null;
   try {
@@ -1819,7 +1836,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
 
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_token,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,is_actions_only,company_entity_id,owner_user_id')
+    .select('id,label,server_url,auth_token,auth_header,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,is_actions_only,company_entity_id,owner_user_id')
     .eq('id', visible.id)
     .maybeSingle();
   if (connectionError || !connection) throw new Refusal('That connection is not available.', 404);
@@ -1849,7 +1866,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
     try {
       outcome = await callTool({
         admin, connectionId: connection.id, probe: true, now,
-        fetchImpl, url: connection.server_url, token,
+        fetchImpl, url: connection.server_url, token: credentialFor(connection, token),
         toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}`,
       });
     } catch (error) {
@@ -1862,7 +1879,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
       if (!isReadBlip(error)) throw error;
       outcome = await callTool({
         admin, connectionId: connection.id, probe: true, now,
-        fetchImpl, url: connection.server_url, token,
+        fetchImpl, url: connection.server_url, token: credentialFor(connection, token),
         toolName, args, timeoutMs: 20000, requestId: `read:${connection.id}:retry`,
       });
     }
@@ -1918,7 +1935,7 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
 
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_token,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,company_entity_id,owner_user_id')
+    .select('id,label,server_url,auth_token,auth_header,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,company_entity_id,owner_user_id')
     .eq('id', connectionId)
     .maybeSingle();
   if (connectionError || !connection) throw new Refusal('That connection is not available.', 404);
@@ -1937,7 +1954,7 @@ async function probeConnection({ connectionId, caller, admin, fetchImpl, now, us
   let tools;
   try {
     tools = await listTools({
-      fetchImpl, url: connection.server_url, token: probeToken, requestId: `probe:${connectionId}`,
+      fetchImpl, url: connection.server_url, token: credentialFor(connection, probeToken), requestId: `probe:${connectionId}`,
     });
   } catch (error) {
     const message = error instanceof McpError ? error.message : String(error?.message || error);
@@ -1998,7 +2015,7 @@ async function loadWriteConnection({ action, admin, fetchImpl, now, userId, tool
   // reason the service role exists in this function.
   const { data: connection, error: connectionError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_kind,auth_token,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,tool_allowlist,write_allowlist,enabled,company_entity_id,owner_user_id')
+    .select('id,label,server_url,auth_kind,auth_token,auth_header,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,tool_allowlist,write_allowlist,enabled,company_entity_id,owner_user_id')
     .eq('id', action.connection_id)
     .eq('company_entity_id', action.company_entity_id)
     .maybeSingle();
@@ -2220,7 +2237,7 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId, proofKind
       connectionId: connection.id,
       fetchImpl,
       url: connection.server_url,
-      token,
+      token: credentialFor(connection, token),
       toolName,
       args,
       requestId: idempotencyKey,
@@ -2444,7 +2461,7 @@ async function recoverUnknownAction({ actionId, caller, admin, fetchImpl, now, u
   // connection, including whose account it is.
   const { data: full, error: fullError } = await admin
     .from('silo_mcp_connections')
-    .select('id,label,server_url,auth_token,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,company_entity_id,owner_user_id')
+    .select('id,label,server_url,auth_token,auth_header,refresh_token,token_expires_at,oauth_token_endpoint,oauth_client_id,oauth_client_secret,company_entity_id,owner_user_id')
     .eq('id', connection.id)
     .eq('company_entity_id', action.company_entity_id)
     .maybeSingle();
@@ -2470,7 +2487,7 @@ async function recoverUnknownAction({ actionId, caller, admin, fetchImpl, now, u
       now,
       fetchImpl,
       url: full.server_url,
-      token,
+      token: credentialFor(full, token),
       toolName: search.tool,
       args: { [search.queryKey]: marker },
       requestId: `recover:${action.id}`,
@@ -2620,7 +2637,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
       connectionId: connection.id,
       fetchImpl,
       url: connection.server_url,
-      token: sendToken,
+      token: credentialFor(connection, sendToken),
       toolName,
       args: filled,
       requestId: idempotencyKey,

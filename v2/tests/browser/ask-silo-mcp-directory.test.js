@@ -18,6 +18,10 @@
  *     address of its own, then follows the URL the function returns
  *   - a vendor that needs the customer's own client id opens that form rather
  *     than failing, and one with no OAuth at all falls back to the paste form
+ *   - a vendor whose sign-in refuses SILO goes straight to the key form with
+ *     its own name, address and key link filled in, starts no sign-in at any
+ *     point, and refuses an empty box rather than falling through to one --
+ *     while Add a server by URL still opens an empty form
  *   - a connection waiting for a fresh sign-in offers Sign in, not Tools
  *   - Escape closes the overlay
  */
@@ -35,11 +39,16 @@ const CATALOG = [
   { slug: 'resend', name: 'Resend', category: 'Email', server_url: 'https://mcp.resend.com/mcp', sign_in_route: 'discover', mark_path: 'M2 4h20v16H2z', mark_hex: '000000', icon_file: 'resend.svg', docs_url: null, sort: 10 },
   { slug: 'linear', name: 'Linear', category: 'Work', server_url: 'https://mcp.linear.app/mcp', sign_in_route: 'discover', mark_path: 'M3 12l9 9', mark_hex: '5E6AD2', icon_file: '../mcp-connect.js', docs_url: null, sort: 20 },
   { slug: 'gmail', name: 'Gmail', category: 'Email', server_url: 'https://mcp.example.com/gmail', sign_in_route: 'own_client', mark_path: '<script>x</script>', mark_hex: 'zzzz', icon_file: 'https://evil.example/x.svg', docs_url: null, sort: 30 },
+  // A vendor whose sign-in is closed to SILO: real server, its own key.
+  { slug: 'apparelmagic', name: 'ApparelMagic', category: 'Work', server_url: 'https://api.apparelmagic.com/mcp', sign_in_route: 'paste_key', mark_path: null, mark_hex: '0072EE', icon_file: 'apparelmagic.png', docs_url: 'https://apparelmagic.example/keys', sort: 35 },
   // Listed so a brand can see SILO knows it, with no server to sign in to.
   { slug: 'recharge', name: 'Recharge', category: 'Work', server_url: null, sign_in_route: 'not_available', mark_path: null, mark_hex: '4B2E83', icon_file: null, docs_url: null, sort: 40 },
 ];
 
 const CONNECTIONS = [
+  // A key that expired: the row asks to be signed in again, and this vendor
+  // has no sign-in SILO can use.
+  { id: 'c3', label: 'ApparelMagic', server_url: 'https://api.apparelmagic.com/mcp', has_token: true, is_shared: false, is_mine: true, owner_user_id: 'u1', catalog_slug: 'apparelmagic', registration_route: 'paste', needs_reauth: true, is_actions_only: false, tool_allowlist: ['list_orders'], write_allowlist: [], enabled: true, last_ok_at: null, last_error: 'Sign in again to reconnect this app.', last_checked_at: null },
   { id: 'c1', label: 'Resend', server_url: 'https://mcp.resend.com/mcp', has_token: true, is_shared: false, is_mine: true, owner_user_id: 'u1', catalog_slug: 'resend', registration_route: 'cimd', needs_reauth: false, is_actions_only: false, tool_allowlist: ['send-email'], write_allowlist: ['send-email'], enabled: true, last_ok_at: null, last_error: null, last_checked_at: null },
   { id: 'c2', label: 'Linear', server_url: 'https://mcp.linear.app/mcp', has_token: true, is_shared: false, is_mine: true, owner_user_id: 'u1', catalog_slug: 'linear', registration_route: 'dcr', needs_reauth: true, is_actions_only: false, tool_allowlist: [], write_allowlist: [], enabled: false, last_ok_at: null, last_error: null, last_checked_at: null },
 ];
@@ -61,6 +70,11 @@ const CONNECTIONS = [
     if (body.slug === 'gmail') {
       return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'needs_own_client', error: 'Your IT registers an app for this one.' }) });
     }
+    // A server the person typed themselves that turns out to offer no
+    // sign-in: the refusal brings them back to the form.
+    if (body.server_url === 'https://mcp.nokey.example/mcp') {
+      return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'no_oauth', error: 'That server offers no sign-in.' }) });
+    }
     if (body.slug === 'linear') {
       return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'no_oauth', error: 'That server offers no sign-in.' }) });
     }
@@ -71,7 +85,12 @@ const CONNECTIONS = [
     silo_mcp_catalog_v: CATALOG,
     silo_mcp_connections_v: rows === undefined ? CONNECTIONS : rows,
   }, {
-    rpc: gate ? { silo_actions_enabled: () => true } : { silo_actions_enabled: () => false },
+    rpc: gate
+      ? {
+        silo_actions_enabled: () => true,
+        silo_mcp_connection_save: (args) => { (window.__saves = window.__saves || []).push(args); return 'new-id'; },
+      }
+      : { silo_actions_enabled: () => false },
     ready: () => !!document.getElementById('input'),
   });
 
@@ -111,7 +130,7 @@ const CONNECTIONS = [
     !document.querySelector('[data-mcp-view="directory"]').hidden
     && document.querySelector('[data-mcp-view="list"]').hidden));
   r.test('every catalog row is a tile', async () =>
-    r.eq(await on.evaluate(() => document.querySelectorAll('[data-mcp-pick]').length), 3));
+    r.eq(await on.evaluate(() => document.querySelectorAll('[data-mcp-pick]').length), 4));
   r.test('grouped by category, each heading once', async () =>
     r.eq(await on.evaluate(() => [...document.querySelectorAll('.mcp-cat')].map((e) => e.textContent).join('|')), 'Email|Work'));
   r.ok('a vendor needing the customer\'s own app says so on its tile',
@@ -246,6 +265,16 @@ const CONNECTIONS = [
   await fb.waitForTimeout(500);
   r.ok('a server with no sign-in at all falls back to the paste form', await fb.evaluate(() =>
     !document.querySelector('[data-mcp-view="paste"]').hidden));
+  // ...with what the person typed still there. SILO tries a sign-in on their
+  // behalf when they leave the token empty, and a refusal must not cost them
+  // the address they entered.
+  await fb.fill('[data-mcp-paste-url]', 'https://mcp.nokey.example/mcp');
+  await fb.fill('[data-mcp-paste-label]', 'Our own');
+  await fb.click('[data-mcp-paste-go]');
+  await fb.waitForTimeout(500);
+  r.ok('a refused sign-in leaves what they typed in the form', await fb.evaluate(() =>
+    document.querySelector('[data-mcp-paste-url]').value === 'https://mcp.nokey.example/mcp'
+    && document.querySelector('[data-mcp-paste-label]').value === 'Our own'));
 
   // ── 6. listed, and plainly not connectable ─────────────────────────────
   //
@@ -425,6 +454,177 @@ const CONNECTIONS = [
   r.test('...and never changes which tools are switched ON',
     () => r.eq(after2.on.join(','), before.on.join(',')));
   await says.close();
+
+  // ── 7c. a vendor that will not sign SILO in ────────────────────────────
+  //
+  // Measured 2026-12-09: ApparelMagic's authorize endpoint refuses SILO's
+  // client document outright and says to use an API key instead. So the press
+  // must go straight to the key form -- a sign-in started here could only end
+  // at their refusal, in their browser, where SILO would never see it.
+  starts.length = 0;
+  const key = await open(true);
+  // A PAGE route, which wins over the blocking one section 7 left on the
+  // context.
+  await key.route('**/functions/v1/mcp-oauth-start', async (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    starts.push(body);
+    return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'no_oauth', error: 'That server offers no sign-in.' }) });
+  });
+  await key.waitForTimeout(700);
+  await key.click('#btnTools');
+  await key.click('[data-mcp-open]');
+  await key.waitForTimeout(250);
+  r.ok('a key vendor says so on its tile',
+    /your own key/i.test(await key.textContent('[data-mcp-pick="apparelmagic"]')));
+  await key.click('[data-mcp-pick="apparelmagic"]');
+  await key.waitForTimeout(400);
+  r.ok('pressing it opens the key form', await key.evaluate(() =>
+    !document.querySelector('[data-mcp-view="paste"]').hidden));
+  r.test('and no sign-in was started for it', () => r.eq(starts.length, 0));
+  const filled = await key.evaluate(() => ({
+    label: document.querySelector('[data-mcp-paste-label]').value,
+    url: document.querySelector('[data-mcp-paste-url]').value,
+    token: document.querySelector('[data-mcp-paste-token]').value,
+    docs: document.querySelector('[data-mcp-paste-docs]').hidden
+      ? null : document.querySelector('[data-mcp-paste-docs]').getAttribute('href'),
+    note: document.querySelector('[data-mcp-paste-note]').textContent,
+  }));
+  r.test('the vendor is filled in, so the only thing to do is paste',
+    () => r.eq(filled.label + ' ' + filled.url, 'ApparelMagic https://api.apparelmagic.com/mcp'));
+  r.test('...with nothing left in the token box', () => r.eq(filled.token, ''));
+  r.test('...and a link to where the key is made',
+    () => r.eq(filled.docs, 'https://apparelmagic.example/keys'));
+  r.ok('...saying it is their own key', /key you make in your own/i.test(filled.note));
+
+  // An empty box must not fall through to a sign-in: this vendor has none.
+  await key.click('[data-mcp-paste-go]');
+  await key.waitForTimeout(300);
+  r.test('pressing Add with no key starts no sign-in', () => r.eq(starts.length, 0));
+  r.ok('...and says to paste the key, inside the overlay', await key.evaluate(() => {
+    const line = document.querySelector('[data-mcp-say]');
+    return !line.hidden && /paste the key/i.test(line.textContent);
+  }));
+
+  await key.fill('[data-mcp-paste-token]', 'am-key-123');
+  await key.click('[data-mcp-paste-go]');
+  await key.waitForTimeout(400);
+  const saved = await key.evaluate(() => (window.__saves || [])[0] || null);
+  r.ok('a pasted key is saved against that vendor’s own address',
+    !!saved && saved.p_server_url === 'https://api.apparelmagic.com/mcp' && saved.p_auth_token === 'am-key-123');
+  r.test('...with no sign-in attempted at any point', () => r.eq(starts.length, 0));
+
+  // The refusal names the vendor only while the form still points at it.
+  // Replace the address with your own server and the empty-token press must
+  // go back to trying a sign-in, not keep refusing in that vendor's name.
+  // Found in review cycle 2.
+  await key.click('[data-mcp-open]');
+  await key.waitForTimeout(200);
+  await key.click('[data-mcp-pick="apparelmagic"]');
+  await key.waitForTimeout(300);
+  await key.fill('[data-mcp-paste-url]', 'https://mcp.internal.example/mcp');
+  await key.fill('[data-mcp-paste-label]', 'Our own');
+  starts.length = 0;
+  await key.click('[data-mcp-paste-go]');
+  await key.waitForTimeout(600);
+  r.ok('changing the address stops the refusal naming that vendor',
+    starts.some((b) => b.server_url === 'https://mcp.internal.example/mcp'));
+  await key.click('[data-mcp-view="paste"] [data-mcp-close]');
+
+  // A DIFFERENT vendor's refusal must not leave the LAST one's address in the
+  // form. Keeping the fields on any message at all did exactly that: press a
+  // key vendor, go back, press a vendor with no sign-in, and a key pasted
+  // under that vendor's message would have gone to the first company. Found
+  // in review.
+  starts.length = 0;
+  await key.click('[data-mcp-open]');
+  await key.waitForTimeout(200);
+  await key.click('[data-mcp-pick="linear"]');
+  await key.waitForTimeout(600);
+  r.ok('a refusal for one vendor never leaves another’s address in the form', await key.evaluate(() =>
+    !document.querySelector('[data-mcp-view="paste"]').hidden
+    && document.querySelector('[data-mcp-paste-url]').value === ''
+    && document.querySelector('[data-mcp-paste-label]').value === ''));
+  await key.click('[data-mcp-view="paste"] [data-mcp-close]');
+
+  // And the escape hatch is unchanged: by-URL opens an EMPTY form.
+  await key.click('[data-mcp-open]');
+  await key.waitForTimeout(200);
+  await key.click('[data-mcp-view="directory"] [data-mcp-paste]');
+  await key.waitForTimeout(250);
+  const blank = await key.evaluate(() => ({
+    label: document.querySelector('[data-mcp-paste-label]').value,
+    url: document.querySelector('[data-mcp-paste-url]').value,
+    docs: document.querySelector('[data-mcp-paste-docs]').hidden,
+  }));
+  r.ok('adding a server by URL still opens an empty form',
+    blank.label === '' && blank.url === '' && blank.docs === true);
+  await key.close();
+
+  // ── 7d. re-keying a connection whose key ran out ───────────────────────
+  //
+  // ApparelMagic keys can be given an expiry. An expired one is a 401, which
+  // marks the connection as needing a sign-in -- and the only button the row
+  // then offers is Sign in, which for this vendor can only reach their "this
+  // app is not set up to connect" page. Found in review: without this the
+  // only way back would be Remove, losing the tools chosen on it.
+  const rekey = await open(true);
+  // A PAGE route, which wins over the context one: section 7 left a handler
+  // on the context that blocks until it is released, and it would hold this
+  // press for ever.
+  await rekey.route('**/functions/v1/mcp-oauth-start', async (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    starts.push(body);
+    return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ code: 'needs_key', error: 'ApparelMagic does not let SILO sign you in. Make a new key in your own ApparelMagic account and paste it here instead.' }) });
+  });
+  await rekey.waitForTimeout(700);
+  await rekey.click('#btnTools');
+  await rekey.waitForTimeout(250);
+  r.ok('the expired key asks to be signed in again', await rekey.evaluate(() =>
+    !!document.querySelector('[data-mcp-row="c3"] [data-mcp-signin]')));
+  await rekey.click('[data-mcp-row="c3"] [data-mcp-signin]');
+  await rekey.waitForTimeout(600);
+  r.ok('...and the connection it names is the one being re-keyed',
+    starts.some((b) => b.connection_id === 'c3'));
+  r.ok('pressing it opens the key form, not the vendor', await rekey.evaluate(() =>
+    !document.querySelector('[data-mcp-view="paste"]').hidden));
+  r.ok('...filled in from the connection itself', await rekey.evaluate(() =>
+    document.querySelector('[data-mcp-paste-label]').value === 'ApparelMagic'
+    && document.querySelector('[data-mcp-paste-url]').value === 'https://api.apparelmagic.com/mcp'));
+  await rekey.fill('[data-mcp-paste-token]', 'am-key-456');
+  await rekey.click('[data-mcp-paste-go]');
+  await rekey.waitForTimeout(400);
+  const rekeyed = await rekey.evaluate(() => (window.__saves || [])[0] || null);
+  r.ok('the new key is saved onto that same connection',
+    !!rekeyed && rekeyed.p_id === 'c3' && rekeyed.p_auth_token === 'am-key-456');
+  r.ok('...keeping the tools chosen on it', !!rekeyed
+    && JSON.stringify(rekeyed.p_tool_allowlist) === JSON.stringify(['list_orders'])
+    && rekeyed.p_enabled === true);
+  await rekey.close();
+
+  // ── 7e. a docs link the page will not follow ───────────────────────────
+  //
+  // docs_url is the one catalog value this page puts in an href, and every
+  // other value a row carries is refused unless it is what it claims to be.
+  const hostileDocs = CATALOG.map((c) => (c.slug === 'apparelmagic'
+    ? { ...c, docs_url: 'javascript:window.__pwned = 1' } : c));
+  const evil = await suite.open('/v2/silo-chat.html', {
+    silo_mcp_catalog_v: hostileDocs,
+    silo_mcp_connections_v: CONNECTIONS,
+  }, {
+    rpc: { silo_actions_enabled: () => true },
+    ready: () => !!document.getElementById('input'),
+  });
+  await evil.waitForTimeout(700);
+  await evil.click('#btnTools');
+  await evil.click('[data-mcp-open]');
+  await evil.waitForTimeout(250);
+  await evil.click('[data-mcp-pick="apparelmagic"]');
+  await evil.waitForTimeout(400);
+  r.ok('a docs link that is not an https address is not rendered at all', await evil.evaluate(() => {
+    const a = document.querySelector('[data-mcp-paste-docs]');
+    return a.hidden && !a.getAttribute('href');
+  }));
+  await evil.close();
 
   // ── 8. Escape closes it ────────────────────────────────────────────────
   await fb.keyboard.press('Escape');
