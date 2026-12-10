@@ -1,0 +1,74 @@
+/* Buy plan tab on /v2/inventory.html. Beacon classes carry the look; these
+ * rules only place things, and every colour is a Beacon token so the tab
+ * follows light and dark with the rest of the app. No new CSS variable.
+ *
+ * Written narrow first: the category LIST is the default and the table appears
+ * at 760px. The tab this replaced was a desktop page narrowed, and the first
+ * thing its first user said about it was that the phone layout was unusable. */
+
+.bp-status-wrap { padding: 2px 0; }
+.bp-kpis { padding-top: 4px; padding-bottom: 4px; }
+.bp-kpi-sub { font-size: 11px; color: var(--bcn-ink-3); margin-top: 2px; }
+.bp-neg { color: var(--bcn-neg); }
+.bp-pos { color: var(--bcn-pos); }
+.bp-warn { color: var(--bcn-warn); }
+
+.bp-tabs { margin: 10px 0 8px; }
+.bp-tab-n { color: var(--bcn-ink-3); margin-left: 4px; }
+
+.bp-late {
+  padding: 8px 10px; margin-bottom: 8px; font-size: 11px;
+  color: var(--bcn-ink-2); background: var(--bcn-sunken);
+  border: 1px solid var(--bcn-border); border-radius: 4px;
+}
+.bp-late-n { font-size: 10px; color: var(--bcn-warn); }
+
+/* The phone's view. */
+.bp-list { display: flex; flex-direction: column; gap: 6px; }
+.bp-item {
+  padding: 10px 12px; background: var(--bcn-surface);
+  border: 1px solid var(--bcn-border); border-radius: 4px;
+}
+.bp-item-h { display: flex; align-items: baseline; gap: 10px; justify-content: space-between; }
+.bp-item-h b { font-size: 13px; font-weight: 600; color: var(--bcn-ink); min-width: 0; }
+.bp-item-n {
+  flex: 0 0 auto; font-size: 14px; font-weight: 600; color: var(--bcn-ink);
+}
+.bp-item-w { font-size: 11px; color: var(--bcn-ink-2); margin-top: 4px; }
+.bp-item-p { margin-top: 4px; }
+
+.bp-card { margin-bottom: 10px; }
+table.bcn-table.bp-table th, table.bcn-table.bp-table td { white-space: nowrap; }
+table.bcn-table.bp-table th { text-align: left; }
+table.bcn-table.bp-table td.bp-r, table.bcn-table.bp-table th.bp-r {
+  text-align: right; font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+table.bcn-table.bp-table tr.bp-row--due td { background: var(--bcn-sunken); }
+
+.bp-pill { font-size: 10px; }
+.bp-pill--proj { color: var(--bcn-accent); }
+.bp-pill--hyb { color: var(--bcn-accent); }
+.bp-pill--hist { color: var(--bcn-ink-3); }
+.bp-pill--warn { color: var(--bcn-warn); }
+
+.bp-settings { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.bp-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--bcn-ink-2); }
+.bp-field input { width: 100%; }
+.bp-save { flex: 0 0 auto; }
+.bp-where { font-size: 11px; color: var(--bcn-ink-3); }
+
+.bp-empty {
+  padding: 18px 12px; font-size: 12px; color: var(--bcn-ink-3);
+  border: 1px solid var(--bcn-border); border-radius: 4px;
+  background: var(--bcn-surface); margin-bottom: 10px;
+}
+.bp-empty--bad { color: var(--bcn-neg); }
+
+/* The table is the wide screen's view of the same rows; the list is the
+ * narrow one's. Exactly one of them is ever on screen. */
+.bp-card { display: none; }
+@media (min-width: 760px) {
+  .bp-list { display: none; }
+  .bp-card { display: block; }
+  .bp-field input { width: 160px; }
+}

@@ -1,5 +1,10 @@
-/* The Demand plan tab, driven in Chromium on the REAL v2/inventory.html
+/* The per-title view, driven in Chromium on the REAL v2/inventory.html
  * against fixture answers from the real read path.
+ *
+ * Since 20261210060000 the tab is called Buy plan and the CATEGORY view is the
+ * page; this per-title view is its Titles section, mounted into a child of the
+ * same pane. So every block below opens the tab and then presses Titles --
+ * `titles(page)` -- and nothing else about what it proves has changed.
  *
  * The unit suite proves which decisions the module makes. This one proves the
  * tab is wired to them: that opening it by URL does not pay for the stock
@@ -178,6 +183,16 @@ const planRpcSrc = String(planRpc).replace('window.__PLAN_FIXTURE__', JSON.strin
 
 const r = createReporter('inventory-demand-plan');
 
+/* The Buy plan page's Titles section, which is where this view now lives. Its
+ * own strip is data-bptab; the per-title strip inside it is data-tab. */
+const titles = async (page) => {
+  await page.waitForFunction(() => !!document.querySelector('#demandPane [data-bptab="titles"]'),
+    null, { timeout: 15000 });
+  await page.click('#demandPane [data-bptab="titles"]');
+  await page.waitForFunction(() => !!document.querySelector('#demandPane .dp-tabs'),
+    null, { timeout: 15000 });
+};
+
 (async () => {
   const suite = await startSuite({ viewport: { width: 1440, height: 980 }, transform });
   // Straight to the plan by URL, which is the path a bookmark or a link takes.
@@ -196,8 +211,9 @@ const r = createReporter('inventory-demand-plan');
       chat_run_readonly_query: planRpcSrc,
       generate_next_po_name: () => 'PO-FIXTURE-001',
     },
-    ready: () => !!document.querySelector('#demandPane .bcn-kpi-value'),
+    ready: () => !!document.querySelector('#demandPane [data-bptab="titles"]'),
   });
+  await titles(page);
 
   /* ---- 1. the tab opens without the stock walk ------------------------- */
   console.log('\n── opening the plan does not pay for the stock walk ──');
@@ -220,7 +236,9 @@ const r = createReporter('inventory-demand-plan');
 
   /* ---- 2. three numbers and a handful of decisions --------------------- */
   console.log('\n── the shape of the screen ──');
-  const kpis = await page.$$eval('#demandPane .bcn-kpi', (els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+  // Scoped to this view's own band: the category page it sits inside has a
+  // KPI band of its own in the same pane.
+  const kpis = await page.$$eval('#demandPane .dp-kpis .bcn-kpi', (els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
   r.ok('there are three KPIs, not a wall', kpis.length === 3, JSON.stringify(kpis));
   r.ok('the first is the money to buy', /\$1\.63M/.test(kpis[0]), kpis[0]);
   r.ok('it says how many titles are over the threshold', /510 titles/.test(kpis[0]), kpis[0]);
@@ -360,18 +378,20 @@ const r = createReporter('inventory-demand-plan');
   await page2.waitForFunction(() => document.querySelectorAll('#tbody tr').length > 0, null, { timeout: 20000 });
   r.ok('the stock table is what a plain visit shows', !(await page2.$eval('#stockPane', (el) => el.hidden)));
   await page2.click('#tabDemand');
-  await page2.waitForFunction(() => !!document.querySelector('#demandPane .bcn-kpi-value'), null, { timeout: 15000 });
+  await page2.waitForFunction(() => !!document.querySelector('#demandPane [data-bptab="titles"]'), null, { timeout: 15000 });
   r.ok('and the plan opens from the tab', !(await page2.$eval('#demandPane', (el) => el.hidden)));
+  await titles(page2);
   await page2.click('#tabStock');
   await page2.waitForTimeout(150);
   r.ok('Stock comes back', !(await page2.$eval('#stockPane', (el) => el.hidden)));
-  r.ok('the hash follows the tab', /#demand-plan/.test(await page2.evaluate(() => location.hash)) === false,
+  r.ok('the hash follows the tab', /#(buy|demand)-plan/.test(await page2.evaluate(() => location.hash)) === false,
     await page2.evaluate(() => location.hash));
 
   /* ---- 8. the other sections ------------------------------------------- */
   console.log('\n── the other sections ──');
   await page2.click('#tabDemand');
   await page2.waitForTimeout(200);
+  await titles(page2);
   await page2.click('#demandPane [data-tab="dont"]');
   await page2.waitForTimeout(150);
   const whys = await page2.$$eval('#demandPane .dp-why', (els) => els.map((e) => e.textContent.trim()));

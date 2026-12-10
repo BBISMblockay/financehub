@@ -260,6 +260,12 @@ on:
       # out-of-season title, variant shares over the chosen window.
       - 'scripts/tests/demand-plan-database.test.mjs'
       - 'supabase/migrations/*demand_plan.sql'
+      # The category buy plan (buy-plan-database.test.mjs): a plan that names
+      # its source, late PO units counted as coverage and reported, no open to
+      # buy for a category nobody stocks, and an order-by date never in the past.
+      - 'scripts/tests/buy-plan-database.test.mjs'
+      - 'supabase/migrations/*buy_plan.sql'
+      - 'supabase/verify_v2_schema.d/buy_plan.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3990,6 +3996,24 @@ jobs:
           node scripts/tests/demand-plan-database.test.mjs
           for m in leadsilent plannedismeasured seasonguess excludedbuys variantbyname nothreshold anycompany companywindow seasonbuys fixed90; do
             if DEMAND_PLAN_MUTATION="$m" node scripts/tests/demand-plan-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The category buy plan (20261210060000): the plan names which of the
+      # three sources it used, the frozen forecast is the method the company's
+      # own competition SELECTED, units past their ETA count as coverage and
+      # are reported separately, a category nobody stocks gets no open to buy,
+      # an over-bought one is not a negative order, and the order-by date is
+      # never a day in the past. The verify fragment is EXECUTED here, because
+      # nothing else in this repo runs one before production does.
+      - name: Execute buy plan regressions
+        run: |
+          node scripts/tests/buy-plan-database.test.mjs
+          for m in latededucted anyforecast notstockedbuys plannedbuys negativeotb pastorderby leadsilent mixsilent anycompany; do
+            if BUY_PLAN_MUTATION="$m" node scripts/tests/buy-plan-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
