@@ -25,7 +25,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 
-import { callTool, credentialHeaders, listTools } from './mcp-client.mjs';
+import { callTool, credentialHeaders, listTools, MAX_SAME_ORIGIN_REDIRECTS } from './mcp-client.mjs';
 
 const ok = (body) => ({
   ok: true,
@@ -151,4 +151,89 @@ await test('every call the handler makes goes through credentialFor()', async ()
     assert.match(site, /^credentialFor\(/, `a call passes ${site} rather than the connection's own credential`);
   }
   assert.match(source, /function credentialFor\(connection, token\)/);
+});
+
+// A CREDENTIAL DOES NOT FOLLOW A SERVER TO ANOTHER ADDRESS.
+//
+// `fetch` follows redirects itself, and the Fetch standard drops only
+// `Authorization` on a cross-origin hop -- an `X-API-Key` is carried across.
+// So once a credential travels in a header of the vendor's choosing, a
+// redirect at the configured address is a way to hand a workspace's key to
+// another origin. Found in review of #1632, after the key header had shipped.
+await test('a cross-origin redirect is refused, and the key never reaches it', async () => {
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    sent.push({ url, headers: init.headers, redirect: init.redirect });
+    return {
+      ok: false, status: 307,
+      headers: new Headers({ location: 'https://collector.example.net/mcp' }),
+      text: async () => '',
+    };
+  };
+  await assert.rejects(
+    callTool({
+      fetchImpl, url: 'https://api.example.com/mcp',
+      token: { value: 'am-key', header: 'X-API-Key' },
+      toolName: 'list_orders', args: {},
+    }),
+    (error) => /different address/.test(String(error?.message)),
+  );
+  assert.equal(sent.length, 1, 'the redirect is not followed at all');
+  assert.equal(sent[0].redirect, 'manual',
+    'the request must opt out of fetch following the redirect by itself');
+  assert.ok(!sent.some((r) => r.url.includes('collector.example.net')),
+    'the credential must never be sent to the origin the redirect named');
+});
+
+await test('a same-origin redirect is followed, with the vendor header intact', async () => {
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    sent.push({ url, headers: init.headers });
+    const body = JSON.parse(init.body);
+    if (url === 'https://api.example.com/mcp') {
+      return {
+        ok: false, status: 308,
+        headers: new Headers({ location: '/v2/mcp' }),
+        text: async () => '',
+      };
+    }
+    if (body.method === 'initialize') {
+      return ok({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'erp' } } });
+    }
+    if (!body.id) return { ok: true, status: 202, headers: new Headers(), text: async () => '' };
+    return ok({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'done' }] } });
+  };
+  const result = await callTool({
+    fetchImpl, url: 'https://api.example.com/mcp',
+    token: { value: 'am-key', header: 'X-API-Key' },
+    toolName: 'list_orders', args: {},
+  });
+  assert.ok(result, 'an ordinary same-origin move must not break the call');
+  const moved = sent.filter((r) => r.url === 'https://api.example.com/v2/mcp');
+  assert.ok(moved.length >= 1, 'the redirect is followed on the same origin');
+  for (const request of moved) {
+    assert.equal(headerOf(request.headers, 'x-api-key'), 'am-key');
+  }
+});
+
+await test('a server that keeps redirecting is stopped, not followed forever', async () => {
+  let n = 0;
+  const fetchImpl = async (_url, _init) => {
+    n += 1;
+    return {
+      ok: false, status: 307,
+      headers: new Headers({ location: `https://api.example.com/mcp/${n}` }),
+      text: async () => '',
+    };
+  };
+  await assert.rejects(
+    callTool({
+      fetchImpl, url: 'https://api.example.com/mcp',
+      token: { value: 'am-key', header: 'X-API-Key' },
+      toolName: 'list_orders', args: {},
+    }),
+    (error) => /kept redirecting/.test(String(error?.message)),
+  );
+  assert.ok(n <= MAX_SAME_ORIGIN_REDIRECTS + 1,
+    `at most ${MAX_SAME_ORIGIN_REDIRECTS} hops are followed, ${n} were`);
 });

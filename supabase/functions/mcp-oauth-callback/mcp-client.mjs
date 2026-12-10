@@ -925,6 +925,34 @@ export function credentialHeaders(token) {
   return { [header.toLowerCase()]: value };
 }
 
+/** A CREDENTIAL DOES NOT FOLLOW A SERVER TO ANOTHER ADDRESS. `fetch` follows
+ *  a redirect by itself, and the Fetch standard's redirect algorithm drops
+ *  only `Authorization` when the new address is a different origin -- every
+ *  other header, `X-API-Key` among them, is carried across. So the moment a
+ *  credential can travel in a header of the vendor's choosing, a redirect at
+ *  the configured address becomes a way to hand that workspace's key to
+ *  whatever origin the redirect names. The call is therefore made with
+ *  `redirect: 'manual'`: a redirect to the SAME origin is followed here (a
+ *  server moving `/mcp` to `/mcp/` is ordinary), a redirect anywhere else is
+ *  refused without the credential ever being sent there, and a server that
+ *  keeps redirecting is stopped rather than followed forever. Found in review
+ *  of #1632, where the key header shipped without it.
+ *
+ *  Uniform for a bearer token too: an MCP endpoint that redirects a POST is
+ *  anomalous whatever the credential looks like, and one rule has no path
+ *  left behind. */
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+export const MAX_SAME_ORIGIN_REDIRECTS = 3;
+
+function originOf(address) {
+  try { return new URL(address).origin; } catch { return null; }
+}
+
+function redirectTarget(location, from) {
+  if (!location) return null;
+  try { return new URL(location, from).toString(); } catch { return null; }
+}
+
 /** `token` is either a string -- the bearer token, as it has always been --
  *  or `{ value, header }` for a server that wants it somewhere else. Every
  *  function between here and the caller passes it along untouched, so there
@@ -934,27 +962,51 @@ async function rpc({ fetchImpl, url, token, body, timeoutMs, sessionId, phase = 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response;
-  try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        ...JSON_HEADERS,
-        'mcp-protocol-version': protocolVersion || PROTOCOL_VERSION,
-        ...modernRoutingHeaders(protocolVersion || PROTOCOL_VERSION, body),
-        ...credentialHeaders(token),
-        ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    clearTimeout(timer);
-    const aborted = (error && (error.name === 'AbortError' || error.name === 'TimeoutError'));
-    throw new McpError(
-      aborted
-        ? 'the server did not answer in time, so SILO does not know whether it acted'
-        : `could not reach the server: ${String(error?.message || error)}`,
-      { kind: aborted ? 'timeout' : 'error', phase });
+  let target = url;
+  let hops = 0;
+  for (;;) {
+    try {
+      response = await fetchImpl(target, {
+        method: 'POST',
+        headers: {
+          ...JSON_HEADERS,
+          'mcp-protocol-version': protocolVersion || PROTOCOL_VERSION,
+          ...modernRoutingHeaders(protocolVersion || PROTOCOL_VERSION, body),
+          ...credentialHeaders(token),
+          ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+        redirect: 'manual',
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      const aborted = (error && (error.name === 'AbortError' || error.name === 'TimeoutError'));
+      throw new McpError(
+        aborted
+          ? 'the server did not answer in time, so SILO does not know whether it acted'
+          : `could not reach the server: ${String(error?.message || error)}`,
+        { kind: aborted ? 'timeout' : 'error', phase });
+    }
+
+    if (!REDIRECT_STATUSES.includes(Number(response?.status))) break;
+    const next = redirectTarget(response.headers?.get?.('location') || '', target);
+    // A redirect naming nowhere is not a redirect SILO can follow; let the
+    // ordinary path report whatever the server said.
+    if (!next) break;
+    if (originOf(next) !== originOf(target) || originOf(target) === null) {
+      clearTimeout(timer);
+      throw new McpError(
+        'the server redirected this call to a different address, so SILO stopped rather than send this workspace\'s credential there',
+        { kind: 'error', phase });
+    }
+    if (++hops > MAX_SAME_ORIGIN_REDIRECTS) {
+      clearTimeout(timer);
+      throw new McpError(
+        'the server kept redirecting this call without answering it',
+        { kind: 'error', phase });
+    }
+    target = next;
   }
 
   const contentType = response.headers?.get?.('content-type') || '';
