@@ -613,15 +613,14 @@ jobs:
             fi
           done
 
-      # The Routines page: a routine fires while nobody is watching, so the
-      # page's whole job is to say what happened and why -- a raw skip reason
-      # on screen, or a cadence the pickers did not compose, is the page
-      # misreporting unattended work. Remove is its one irreversible press.
-      - name: Routines page guards (mutations)
+      # What is left of the retired Routines page: the clock still fires what
+      # was saved before it went, so the one control it keeps -- Pause -- has
+      # to work both ways, and the retired interface must not grow back.
+      - name: Routines pause-only guards (mutations)
         run: |
           set -u
-          for m in rawreason fixedcadence fixednumber removesilent keptagain rawrefusal pausedcounts hidebatch exactcount exactbacklog; do
-            out="$(ROUTINES_UI_MUTATION="$m" node v2/tests/browser/routines-page.test.js 2>&1)" && rc=0 || rc=$?
+          for m in nopause pausestuck; do
+            out="$(ROUTINES_PAUSE_MUTATION="$m" node v2/tests/browser/routines-paused-only.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
@@ -635,7 +634,7 @@ jobs:
       - name: Ask SILO header guards (mutations)
         run: |
           set -u
-          for m in studioback conceptback noicons noexit; do
+          for m in studioback conceptback noicons noexit routinesback; do
             if ASK_SILO_HEADER_MUTATION="$m" node v2/tests/browser/ask-silo-header-actions.test.js >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
