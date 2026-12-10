@@ -34,7 +34,7 @@
     error: '',
     summary: [],
     rows: { buy: [], risk: [], dont: [], arrivals: [] },
-    leads: [],
+    leads: null,
     settings: null,
     variants: {},       // product_title -> rows
     expanded: {},       // product_title -> true
@@ -88,44 +88,53 @@
   async function loadAll() {
     S.loading = true; S.error = ''; render();
     try {
-      var summary = await query(
-        'select status, count(*)::bigint as n,' +
-        ' round(coalesce(sum(risk_30d), 0))::bigint as risk,' +
-        ' count(*) filter (where above_threshold)::bigint as over_threshold,' +
-        ' round(coalesce(sum(on_hand_retail), 0))::bigint as retail,' +
-        ' max(as_of::text) as as_of, max(arrival_date::text) as arrival_date' +
-        ' from public.demand_plan_v group by status');
-      S.summary = summary;
-      S.asOf = (summary.find(function (r) { return r.as_of; }) || {}).as_of || '';
+      // In PARALLEL, not one after another. Each of these recomputes the plan
+      // view, so in series the tab would open the way the Stock tab used to
+      // load: five round trips of waiting for an answer that could have been
+      // asked for at the same time.
+      var answers = await Promise.all([
+        query(
+          'select status, count(*)::bigint as n,' +
+          ' round(coalesce(sum(risk_30d), 0))::bigint as risk,' +
+          ' count(*) filter (where above_threshold)::bigint as over_threshold,' +
+          ' round(coalesce(sum(on_hand_retail), 0))::bigint as retail,' +
+          ' max(as_of::text) as as_of' +
+          ' from public.demand_plan_v group by status'),
+        query(planSql("status in ('order_now','order_soon') and above_threshold",
+          'risk_30d desc nulls last', 600)),
+        query(planSql("status = 'at_risk'", 'risk_30d desc nulls last', 200)),
+        query(planSql(
+          "status in ('out_of_season','excluded') or (status = 'no_demand' and coalesce(on_hand, 0) > 0)",
+          'on_hand_retail desc nulls last', 300)),
+        // Not the plan view: the POs already placed that are past their date.
+        query(
+          'select h.po_name, f.factory_name, h.status,' +
+          ' h.expected_arrival_date::text as eta,' +
+          ' (public.silo_business_today() - h.expected_arrival_date) as days_late,' +
+          ' sum(coalesce(l.qty, 0))::bigint as units,' +
+          ' count(distinct l.title_snapshot)::bigint as titles' +
+          ' from public.po_headers h' +
+          ' join public.po_lines l on l.po_header_id = h.id' +
+          ' left join public.factories f on f.id = h.factory_id' +
+          " where coalesce(h.status, '') not in ('Draft','Cancelled','Closed','Received')" +
+          ' and h.expected_arrival_date is not null' +
+          ' and h.expected_arrival_date < public.silo_business_today()' +
+          ' group by h.po_name, f.factory_name, h.status, h.expected_arrival_date' +
+          ' order by h.expected_arrival_date limit 200'),
+        // The workspace's own numbers, read from the table rather than from
+        // the plan: selecting them off the view would compute the whole plan
+        // again to answer a five-column question.
+        query('select velocity_days, review_days, safety_days, risk_threshold,' +
+          ' seasonal_window_days from public.demand_plan_settings limit 1')
+      ]);
 
-      S.rows.buy = await query(planSql(
-        "status in ('order_now','order_soon') and above_threshold", 'risk_30d desc nulls last', 600));
-      S.rows.risk = await query(planSql(
-        "status = 'at_risk'", 'risk_30d desc nulls last', 200));
-      S.rows.dont = await query(planSql(
-        "status in ('out_of_season','excluded') or (status = 'no_demand' and coalesce(on_hand, 0) > 0)",
-        'on_hand_retail desc nulls last', 300));
-      S.rows.arrivals = await query(
-        'select h.po_name, f.factory_name, h.status,' +
-        ' h.expected_arrival_date::text as eta,' +
-        ' (public.silo_business_today() - h.expected_arrival_date) as days_late,' +
-        ' sum(coalesce(l.qty, 0))::bigint as units,' +
-        ' count(distinct l.title_snapshot)::bigint as titles' +
-        ' from public.po_headers h' +
-        ' join public.po_lines l on l.po_header_id = h.id' +
-        ' left join public.factories f on f.id = h.factory_id' +
-        " where coalesce(h.status, '') not in ('Draft','Cancelled','Closed','Received')" +
-        ' and h.expected_arrival_date is not null' +
-        ' and h.expected_arrival_date < public.silo_business_today()' +
-        ' group by h.po_name, f.factory_name, h.status, h.expected_arrival_date' +
-        ' order by h.expected_arrival_date limit 200');
-      S.leads = await query(
-        'select scope, scope_key, received_pos, planned_pos, received_median_days, planned_median_days' +
-        " from public.demand_lead_time_v where scope <> 'title'" +
-        ' order by scope, received_pos desc nulls last, planned_pos desc nulls last limit 200');
-      S.settings = (await query(
-        'select velocity_days, review_days, safety_days, risk_threshold, seasonal_window_days' +
-        ' from public.demand_plan_v limit 1'))[0] || null;
+      S.summary = answers[0];
+      S.asOf = (answers[0].find(function (x) { return x.as_of; }) || {}).as_of || '';
+      S.rows.buy = answers[1];
+      S.rows.risk = answers[2];
+      S.rows.dont = answers[3];
+      S.rows.arrivals = answers[4];
+      S.settings = answers[5][0] || null;
 
       S.loaded = true;
       render();
@@ -144,6 +153,23 @@
       S.loading = false;
       render();
     }
+  }
+
+  /** Where the lead times came from. Only the Settings section shows it, so it
+   *  is read when that section is opened and not before. */
+  async function loadLeads() {
+    if (S.leads) return S.leads;
+    S.leads = [];
+    try {
+      S.leads = await query(
+        'select scope, scope_key, received_pos, planned_pos, received_median_days, planned_median_days' +
+        " from public.demand_lead_time_v where scope <> 'title'" +
+        ' order by scope, received_pos desc nulls last, planned_pos desc nulls last limit 200');
+    } catch (err) {
+      note('Could not read where the lead times came from: ' + (err.message || err), 'neg');
+    }
+    render();
+    return S.leads;
   }
 
   async function loadVariants(title, quiet) {
@@ -561,8 +587,17 @@
       '</tbody></table></div></div>';
   }
 
+  /** A workspace with no settings row plans on these, which are the column
+   *  defaults in migration 20261210003000. They are stated once. */
+  function settingsOrDefaults() {
+    return S.settings || {
+      velocity_days: 90, review_days: 30, safety_days: 28,
+      risk_threshold: 500, seasonal_window_days: 30
+    };
+  }
+
   function settingsBody() {
-    var s = S.settings || { velocity_days: 90, review_days: 30, safety_days: 28, risk_threshold: 500, seasonal_window_days: 30 };
+    var s = settingsOrDefaults();
     var html = '<div class="bcn-card dp-card dp-settings">' +
       '<div class="dp-fields">' +
       field('velocity_days', 'Sales window (days)', s.velocity_days) +
@@ -578,7 +613,7 @@
     html += '<div class="bcn-card dp-card"><div class="bcn-matrix-scroll"><table class="bcn-table dp-table">' +
       '<thead><tr><th>Lead time</th><th class="dp-r">From receipts</th><th class="dp-r">POs received</th>' +
       '<th class="dp-r">From planned dates</th><th class="dp-r">POs planned</th></tr></thead><tbody>' +
-      S.leads.map(function (r) {
+      (S.leads || []).map(function (r) {
         return '<tr><td>' + esc(r.scope === 'company' ? 'Company median' : r.scope_key) + '</td>' +
           '<td class="dp-r">' + (r.received_median_days === null ? '—' : fmt(r.received_median_days) + 'd') + '</td>' +
           '<td class="dp-r">' + fmt(r.received_pos) + '</td>' +
@@ -600,7 +635,11 @@
   function bind() {
     var pane = S.pane;
     pane.querySelectorAll('[data-tab]').forEach(function (b) {
-      b.addEventListener('click', function () { S.tab = b.getAttribute('data-tab'); render(); });
+      b.addEventListener('click', function () {
+        S.tab = b.getAttribute('data-tab');
+        render();
+        if (S.tab === 'settings' && S.leads === null) loadLeads();
+      });
     });
     pane.querySelectorAll('[data-gotab]').forEach(function (b) {
       b.addEventListener('click', function () { S.tab = b.getAttribute('data-gotab'); render(); });

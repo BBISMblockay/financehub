@@ -449,7 +449,7 @@ jobs:
       - name: Demand plan tab guards (mutations)
         run: |
           set -u
-          for m in eagerstock anyfactory linebyname nobasis; do
+          for m in eagerstock eagerleads anyfactory linebyname nobasis; do
             out="$(DEMAND_PLAN_PAGE_MUTATION="$m" node v2/tests/browser/inventory-demand-plan.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

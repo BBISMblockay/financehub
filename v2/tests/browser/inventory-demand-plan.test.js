@@ -25,6 +25,10 @@ const MUTATIONS = {
   // Lines keyed by the variant NAME, which one SKU carries several of.
   linebyname: ['/v2/demand-plan.js',
     'sku_snapshot: v ? v.variant_sku : null', 'sku_snapshot: v ? v.variant_title : null'],
+  // Where the lead times came from is read on open, for a section nobody
+  // has asked for yet.
+  eagerleads: ['/v2/demand-plan.js',
+    "if (S.tab === 'settings' && S.leads === null) loadLeads();", 'loadLeads();'],
   // The lead time stops saying where it came from.
   nobasis: ['/v2/demand-plan.js', "+ basisPill(r) + '</td>'", "+ '' + '</td>'"],
 };
@@ -324,8 +328,19 @@ const r = createReporter('inventory-demand-plan');
     whys.some((w) => /sold nothing between/.test(w)) && whys.some((w) => /no sale in the last 90 days/.test(w)),
     JSON.stringify(whys));
 
+  const leadsBefore = await page2.evaluate(() => window.__QUERIES__
+    .filter((q) => q.args && /demand_lead_time_v/.test(String(q.args.query))).length);
+  r.ok('where the lead times came from is not read until it is asked for',
+    leadsBefore === 0, String(leadsBefore));
+  r.ok('and the settings came from their own table, not from the plan',
+    await page2.evaluate(() => window.__QUERIES__.some((q) => q.args
+      && /from public\.demand_plan_settings/.test(String(q.args.query)))));
+
   await page2.click('#demandPane [data-tab="settings"]');
-  await page2.waitForTimeout(150);
+  await page2.waitForTimeout(400);
+  const leadsAfter = await page2.evaluate(() => window.__QUERIES__
+    .filter((q) => q.args && /demand_lead_time_v/.test(String(q.args.query))).length);
+  r.ok('opening Settings reads it once', leadsAfter === 1, String(leadsAfter));
   await page2.fill('#demandPane [data-setting="risk_threshold"]', '2500');
   await page2.evaluate(() => { window.__QUERIES__.length = 0; });
   await page2.click('#demandPane [data-savesettings]');
