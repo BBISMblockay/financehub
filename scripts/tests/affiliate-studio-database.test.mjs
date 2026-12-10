@@ -400,6 +400,10 @@ const files = {
   // every mutation of the resolver body has to reach it.
   linkcredit: '20261204040000_affiliate_link_credit.sql',
   linkspeed: '20261204170000_affiliate_link_credit_speed.sql',
+  // Seeding comes from the shared side of products only (20261210220000): it
+  // patches affiliate_portal_seed_request in place, so it must run after
+  // `sharedseed`, which carries that function's live body.
+  seedsharedonly: '20261210220000_affiliate_seed_shared_products_only.sql',
 };
 const sql = {};
 for (const [k, f] of Object.entries(files)) {
@@ -415,7 +419,7 @@ sql.follow = sql.follow.slice(sql.follow.indexOf('create or replace function pub
 // so a mutation must reach it too or it tests a body production never runs.
 // The order the migrations are APPLIED in below, so `mutate` can reach a
 // later file that re-states the same function.
-const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'autopay', 'linkcredit', 'linkspeed', 'auditfixes'];
+const EXEC_ORDER = ['orders', 'core', 'ledger', 'portal', 'feed', 'brands', 'photo', 'loop', 'progstores', 'refundnotice', 'twins', 'matchindex', 'paypal', 'claims', 'autoshare', 'seeding', 'seedsweep', 'content', 'follow', 'addprog', 'termsfile', 'portallinks', 'recheck', 'anyage', 'shopifyend', 'orderstate', 'financereads', 'sharedseed', 'scope', 'oneperson', 'reviewfixes', 'closejoin', 'returns', 'repimport', 'autopay', 'linkcredit', 'linkspeed', 'auditfixes', 'seedsharedonly'];
 function mutateLive(keys, from, to) {
   for (const k of keys) mutate(k, from, to);
 }
@@ -452,6 +456,9 @@ switch (MUT) {
   case 'pausewindow': mutate('auditfixes', '      if v_placed is not null and v_owner.not_earning_ranges @> v_placed then', '      if false then'); break;
   case 'pausewrite': mutate('auditfixes', '  new.not_earning_ranges := old.not_earning_ranges;\n  new.not_earning_since := old.not_earning_since;\n', ''); break;
   case 'ledgerowner': mutate('auditfixes', '      v_aff := v_first.affiliate_id;\n', ''); break;
+  // ── 20261210220000: seeding from the shared side of products only ──
+  case 'seedlaunchok': mutate('seedsharedonly', "    || E'\\n       and f.parent_source_id is null'\n", ''); break;
+  case 'seednopathok': mutate('seedsharedonly', "    || E'\\n       and f.product_path is not null;';", "    || E'\\n       and 1 = 1;';"); break;
   case 'ledgerownerrefresh': mutate('auditfixes', 'coalesce(v_rate.affiliate_id, r.affiliate_id), v_period, r.id,', 'r.affiliate_id, v_period, r.id,'); break;
   // ── 20261121210000: staff scoped to one program, a share named for some ──
   // Scope is the whole point: a visible-program answer of "yes, always" is
@@ -2641,6 +2648,44 @@ await check('S1 a shared product is approved as it is asked for; a product they 
       assert.equal((await one(`select has_function_privilege($1, $2, 'execute') as x`, [role, `public.${fn}`])).x, false, `${role} ${fn}`);
     }
   }
+});
+
+// 20261210220000. Blake, seeing a rep's portal offer the seeding price on
+// every product a launch asked them to push: seeding "should only come from
+// the 'shared side' of products, not products in a launch container". A
+// launch's products are a PLAN -- they carry a title and no store path, so a
+// one-product discount cannot be made for one, and a claim against it sits
+// approved forever.
+await check('S1b seeding is offered on the shared side of products only', async () => {
+  await as(U.ownerA, A);
+  await one(`insert into affiliate_feed_items(company_entity_id, program_id, kind, source_id, title, event_on)
+             values ($1,$2,'launch','launch-9','Winter drop', current_date + 7) returning id`, [A, progA]);
+  // With a store path of its own, so what refuses it is the RULE -- a launch
+  // tells reps what to push -- and not the missing path.
+  const pushed = (await one(`insert into affiliate_feed_items(company_entity_id, program_id, kind, source_id, title, parent_source_id, product_path)
+                             values ($1,$2,'product','launch:launch-9:Winter tee','Winter tee','launch-9','/products/winter-tee') returning id`, [A, progA])).id;
+  // A shared row that somehow has no store path is the same dead end, so the
+  // gate names both halves rather than trusting them to agree.
+  const pathless = (await one(`insert into affiliate_feed_items(company_entity_id, program_id, kind, source_id, title)
+                               values ($1,$2,'product','no-path','Mystery box') returning id`, [A, progA])).id;
+  const shared = (await one(`insert into affiliate_feed_items(company_entity_id, program_id, kind, source_id, title, product_path)
+                             values ($1,$2,'product','rain-hat','Rain hat','/products/rain-hat') returning id`, [A, progA])).id;
+  await as(null, null);
+  for (const [id, what] of [[pushed, 'a product inside a launch card'], [pathless, 'a shared product with no store path']]) {
+    await assert.rejects(db.query(`select public.affiliate_portal_seed_request('hash-pat',$1,null,null)`, [id]),
+      /not offered at the seeding price/, `${what} is not claimable at the seeding price`);
+  }
+  // Refused, not quietly parked: nothing was written either time.
+  await asSuper();
+  assert.equal((await one('select count(*)::int as n from affiliate_seed_claims where feed_item_id = any($1)', [[pushed, pathless]])).n,
+    0, 'and no claim is left behind by a refusal');
+  await as(null, null);
+  const ok = (await one(`select public.affiliate_portal_seed_request('hash-pat',$1,null,null) as r`, [shared])).r;
+  assert.equal(ok.state, 'approved', 'while a product the brand shared is still approved as it is asked for');
+  await asSuper();
+  await db.query('delete from affiliate_seed_claims where feed_item_id = $1', [shared]);
+  await db.query('delete from affiliate_feed_items where id = any($1)', [[pushed, pathless, shared]]);
+  await as(null, null);
 });
 
 await check('S2 only a manager answers; approving makes a one-use code locked to the affiliate', async () => {

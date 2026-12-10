@@ -43,7 +43,7 @@
  *   AFFILIATE_UI_MUTATION=sandboxlabel a sandbox send is presented as a real payment
  *   AFFILIATE_UI_MUTATION=logoignored the join and portal pages ignore the company logo
  *   AFFILIATE_UI_MUTATION=logoanyurl  the pages show a logo from any address
- *   AFFILIATE_UI_MUTATION=seedpush    a launch's products cannot be asked for at the seeding price
+ *   AFFILIATE_UI_MUTATION=seedpush    a launch's products are never offered at the seeding price
  *   AFFILIATE_UI_MUTATION=seedstick   a product asked for keeps offering the button
  *   AFFILIATE_UI_MUTATION=feedhtml    a shared item's title is rendered as HTML in the portal
  *   AFFILIATE_UI_MUTATION=badgenone   a creator who never bought is badged a past customer too
@@ -368,7 +368,7 @@ const MUTATIONS = {
   // The PayPal rail (20261113040000).
   connflag: ['/affiliates/studio.js', '  return Boolean(conn && conn.is_active !== false && conn.credentials_set);', '  return Boolean(conn && conn.connected);'],
   // Claims and the order list (20261113070000).
-  seedpush: ['/affiliates/portal.html', "${esc(p.title)}${seedBtn({ kind: 'product', id: p.id })}</span>", "${esc(p.title)}</span>"],
+  seedpush: ['/affiliates/portal.html', "${esc(p.title)}${seedState(p.id)}</span>", "${esc(p.title)}${seedBtn({ kind: 'product', id: p.id })}</span>"],
   seedstick: ['/affiliates/portal.html', "    document.querySelectorAll('[data-seed]').forEach((x) => { if (seedFor(x.dataset.seed)) x.outerHTML = seedBtn({ kind: 'product', id: x.dataset.seed }); });\n", ''],
   seedqall: ['/affiliates/studio.js', "    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested').map((x) => x.id);", "    const ids = (S.d.seeds || []).map((x) => x.id);"],
   seedloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }\n", ''],
@@ -2240,12 +2240,17 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await portal.close();
 
     // ── portal: product seeding ───────────────────────────────────────────
-    // A rep asks for a shared product (or a launch's product, or another one)
-    // at the seeding price; the brand approves each before a code exists.
+    // A rep asks for a product the brand SHARED at the seeding price; the
+    // brand approves anything else before a code exists.
     const seedPage = await suite.open('/v2/affiliates/portal.html?t=' + 'P'.repeat(43), {}, { ready: () => !document.getElementById('kpis').hidden });
     seedPage.on('pageerror', (e) => errors.push(e.message));
     R.has(await text(seedPage, '#feed'), 'Get it 50% off', 'a shared product can be asked for at the seeding price');
-    R.ok('a launch product can be asked for too', !!(await seedPage.$('#calendar [data-cal-item="f3"] [data-seed="g1"]')));
+    // 20261210220000. Blake: seeding "should only come from the 'shared side'
+    // of products, not products in a launch container". A launch's products
+    // are what it asks the rep to push -- often not in the store yet -- so the
+    // seeding price is never offered on one.
+    R.ok('a launch product is not offered at the seeding price', !(await seedPage.$('#calendar [data-cal-item="f3"] [data-seed]')));
+    R.ok('and nothing under a launch carries the offer', !(await text(seedPage, '#calendar')).includes('Get it 50% off'));
     R.has(await text(seedPage, '#seedCard'), '$30.00 / $60.00', 'progress is shown against 3x what they paid');
     R.has(await text(seedPage, '#seedCard'), 'sell 3× what you paid', 'the terms are one line');
     await seedPage.click('#feed [data-seed="f4"]');

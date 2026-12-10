@@ -647,7 +647,7 @@ function calendarCard(feed, today) {
       ? `<button class="bcn-btn ${i.claimed ? 'bcn-btn--ghost' : 'bcn-btn--primary'}" type="button" data-claim="${esc(i.id)}" data-on="${i.claimed ? '1' : ''}">${i.claimed ? '✓ Claimed' : "I'm in"}</button>`
       : '';
     const push = i.claimed && (i.push || []).length
-      ? `<div class="af-push"><span class="af-push-lab">Push</span>${i.push.map((p) => `<span class="af-push-item">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : '<span class="af-push-none"></span>'}${esc(p.title)}${seedBtn({ kind: 'product', id: p.id })}</span>`).join('')}</div>`
+      ? `<div class="af-push"><span class="af-push-lab">Push</span>${i.push.map((p) => `<span class="af-push-item">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : '<span class="af-push-none"></span>'}${esc(p.title)}${seedState(p.id)}</span>`).join('')}</div>`
       : '';
     return `${head}<div class="af-cal-row${soon(d) ? ' is-soon' : ''}" data-cal-date="${esc(d)}" data-cal-item="${esc(i.id || '')}">
       <div class="af-cal-date"><span>${esc(MONTHS[Number(mo) - 1])}</span><span class="af-cal-day">${esc(String(Number(dd)))}</span></div>
@@ -708,6 +708,14 @@ function seedBtn(i) {
   const c = seedFor(i.id);
   if (c) return `${seedPill(c)}`;
   return `<button class="bcn-btn bcn-btn--ghost" type="button" data-seed="${esc(i.id)}">Get it ${esc(SEEDS.offer.percent)}% off</button>`;
+}
+// A launch's products are what it asks the rep to PUSH, not stock to claim
+// (Blake 2026-12-10). They are a plan -- often not in the store yet -- so a
+// one-product discount cannot be made for one, and the portal never offers
+// the seeding price on them. A request already made still shows its state.
+function seedState(id) {
+  const c = id ? seedFor(id) : null;
+  return c ? seedPill(c) : '';
 }
 // Products are asked for only from what the brand shared ("Get it N% off" on
 // a shared product or a launch's product), never typed in (Blake, 2026-11-13).
