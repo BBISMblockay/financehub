@@ -62,6 +62,7 @@ on:
       # the clock. The firing is SQL, so the database suite is where it lives.
       - 'supabase/migrations/20261208230000_silo_routines.sql'
       - 'supabase/verify_v2_schema.d/silo_routines.sql'
+      - 'v2/routines.html'
       # The per-workspace schema map (20261206043000): its suite APPLIES the
       # migration, on real PostgreSQL. Review cycle 2 of #1561 found an edit
       # that had deleted a table the file's own backfill inserts into -- every

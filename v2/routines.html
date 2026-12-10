@@ -1,11 +1,122 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SILO · Ask SILO</title></head>
-<body><p>Routines has been retired. <a id="askLink" href="./silo-chat.html">Open Ask SILO</a>.</p>
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SILO · Scheduled routines</title>
+  <link rel="stylesheet" href="beacon.css" />
+  <link rel="stylesheet" href="silo-brand.css" />
+  <style>
+    .rt-wrap { max-width:720px; margin:0 auto; padding:28px 18px 40px; }
+    .rt-empty { padding:26px 16px; text-align:center; color:var(--bcn-ink-3); font-size:12.5px; }
+    .rt-sub { font-size:11px; color:var(--bcn-ink-3); margin-top:2px; }
+    .rt-name { font-weight:650; color:var(--bcn-ink); font-size:13px; }
+    .rt-when { font-family:var(--bcn-mono); font-size:11.5px; color:var(--bcn-ink-2); }
+  </style>
+</head>
+<!-- The Routines page was retired 2026-12-10 (Blake: "remove current routines
+     as roles will pick up routines later"), and Roles will take the surface
+     over. What is left here is a PAUSE-ONLY screen, with no entry point in the
+     nav or the Ask SILO header: a routine saved before today still fires on
+     pg_cron, so removing the page without leaving a way to stop one would
+     strand a schedule nobody can reach. There is deliberately NO way to create
+     a routine, change a cadence or tune a number here -- that interface is what
+     was retired. The engine (silo_routines, the finders, silo_routines_tick)
+     is untouched. -->
+<body>
+<div class="rt-wrap">
+  <header class="bcn-header">
+    <div>
+      <h1 class="bcn-header-title">Scheduled routines</h1>
+      <div class="bcn-header-sub">Retired surface. Anything still scheduled can be paused here; Roles replace it.</div>
+    </div>
+    <div class="bcn-header-actions">
+      <a class="bcn-btn bcn-btn--ghost" href="./silo-chat.html">Ask SILO</a>
+    </div>
+  </header>
+  <div class="bcn-status" id="status" hidden></div>
+  <div class="bcn-card" style="margin-top:14px">
+    <div class="bcn-card-header"><span>Still scheduled</span></div>
+    <div class="bcn-card-body" style="padding:0" id="listBody"><div class="rt-empty">Loading…</div></div>
+  </div>
+</div>
+
+<script src="../pages/config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-// Pattern 3 stub, no logic. The Routines page was retired 2026-12-10 (Blake:
-// "remove current routines as roles will pick up routines later"). The routine
-// tables, the finder rows and the pg_cron clock are all UNCHANGED underneath --
-// only this page and its two entry points went. Roles will take the surface
-// over and this stub will point at them instead.
-location.replace('./silo-chat.html');
-</script></body></html>
+  const cfg = window.__SILO_CONFIG__ || {};
+  if (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY) throw new Error('Missing Supabase config');
+  const db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+  const esc = (s) => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+
+  function setStatus(msg, type = 'info', ms = 0) {
+    const s = document.getElementById('status');
+    s.className = `bcn-status bcn-status--${type}`;
+    s.textContent = msg; s.hidden = false;
+    if (ms) setTimeout(() => { s.hidden = true; }, ms);
+  }
+
+  let ROUTINES = [];
+
+  const fmtWhen = (iso) => {
+    if (!iso) return '';
+    try { return new Date(iso).toLocaleString(undefined, { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }); }
+    catch { return String(iso); }
+  };
+
+  function render() {
+    const el = document.getElementById('listBody');
+    if (!ROUTINES.length) {
+      el.innerHTML = '<div class="rt-empty">Nothing is scheduled. Roles will take this over.</div>';
+      return;
+    }
+    el.innerHTML = `
+      <table class="bcn-table">
+        <thead><tr><th>Routine</th><th>Next run</th><th></th></tr></thead>
+        <tbody>
+          ${ROUTINES.map((r) => `
+            <tr>
+              <td><div class="rt-name">${esc(r.name || r.card_title || 'Routine')}</div>
+                  ${r.is_paused && r.paused_reason ? `<div class="rt-sub">${esc(r.paused_reason)}</div>` : ''}</td>
+              <td><div class="rt-when">${r.is_paused ? 'paused' : (r.next_run_at ? esc(fmtWhen(r.next_run_at)) : 'being scheduled')}</div></td>
+              <td style="text-align:right">
+                <button class="bcn-btn bcn-btn--ghost" data-pause="${esc(r.id)}">${r.is_paused ? 'Resume' : 'Pause'}</button>
+              </td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
+    el.querySelectorAll('[data-pause]').forEach((b) =>
+      b.addEventListener('click', () => togglePause(b.getAttribute('data-pause'))));
+  }
+
+  async function togglePause(id) {
+    const routine = ROUTINES.find((r) => r.id === id);
+    if (!routine) return;
+    const { error } = await db.rpc('silo_routine_set_paused', { p_id: id, p_paused: !routine.is_paused, p_reason: null });
+    if (error) { setStatus(error.message, 'neg', 7000); return; }
+    setStatus(routine.is_paused ? 'Running again.' : 'Paused.', 'info', 4000);
+    await load();
+  }
+
+  async function load() {
+    const { data, error } = await db
+      .from('silo_routines')
+      .select('id,name,card_title,is_paused,paused_reason,next_run_at')
+      .order('created_at');
+    if (error) { setStatus(error.message, 'neg', 8000); return; }
+    ROUTINES = data || [];
+    render();
+  }
+
+  (async () => {
+    const sess = await db.auth.getSession();
+    if (!sess?.data?.session) {
+      window.location.href = '/pages/login.html?next=' + encodeURIComponent(location.pathname);
+      return;
+    }
+    await window.__SILO_CONFIG__?.ensureActiveCompany?.(db);
+    await load();
+  })();
+</script>
+</body>
+</html>
