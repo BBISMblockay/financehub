@@ -28,8 +28,10 @@
 //      and gets an open to buy, instead of falling silently into "not stocked"
 //   J  the drill-down is one row per location and category with either stock
 //      or sales, and says what share of each stands there
-//   K  the verify_v2_schema fragment answers ok here, and every statement in
-//      it RUNS
+//   K  both verify_v2_schema fragments answer ok here, and every statement in
+//      them RUNS
+//   M  an untagged location -- which the page offers as '(unassigned)' -- can
+//      actually be excluded, rather than being saved and ignored
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   BUY_PLAN_LOC_MUTATION=excludedcounted  excluded stock counts as coverage again, so the open to buy goes to zero
@@ -42,6 +44,7 @@
 //   BUY_PLAN_LOC_MUTATION=onorderperloc    the locations view divides what is on order between locations
 //   BUY_PLAN_LOC_MUTATION=emptyrowskept    the drill-down keeps rows with neither stock nor sales
 //   BUY_PLAN_LOC_MUTATION=anytagok         the setting's sanity check goes, so a null or empty tag excludes nothing
+//   BUY_PLAN_LOC_MUTATION=nulltagslip      the plan tests the raw nullable tag, so excluding '(unassigned)' is saved and does nothing
 //
 // Run: node --test scripts/tests/buy-plan-locations-database.test.mjs
 import assert from 'node:assert/strict';
@@ -53,7 +56,7 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 const MUT = process.env.BUY_PLAN_LOC_MUTATION || '';
 const MUTS = ['excludedcounted', 'excludedsilent', 'exclusionunstocks', 'anycompanyloc',
   'demandnotmine', 'sharefromstock', 'strandednever', 'onorderperloc',
-  'emptyrowskept', 'anytagok'];
+  'emptyrowskept', 'anytagok', 'nulltagslip'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -184,6 +187,10 @@ insert into public.sales_by_product_title_daily_v
   (company_entity_id, product_title, product_type, location_tag, day_date, units_sold, net_sales)
 select '${A}', 'Sock One', 'Sock', 'ghost', d::date, 2, 10
   from generate_series(date '${TODAY}' - 90, date '${TODAY}' - 1, interval '1 day') d;
+insert into public.sales_by_product_title_daily_v
+  (company_entity_id, product_title, product_type, location_tag, day_date, units_sold, net_sales)
+select '${A}', 'Pin One', 'Pin', 'online', d::date, 1, 5
+  from generate_series(date '${TODAY}' - 90, date '${TODAY}' - 1, interval '1 day') d;
 -- Outside the window on both sides: neither is this window's demand.
 insert into public.sales_by_product_title_daily_v
   (company_entity_id, product_title, product_type, location_tag, day_date, units_sold, net_sales)
@@ -207,6 +214,9 @@ insert into public.inventory_on_hand_current_v
   ('${A}', 'Cap One', 'Cap', 'depot', 'The Depot', 180, 1800),
   ('${A}', 'Giveaway Bag', 'Giveaway', 'shed', 'The Shed', 100, 0),
   ('${A}', 'Sock One', 'Sock', 'vault', 'The Vault', 500, 2500),
+  -- location_tag is NULLABLE on the sales series, and an untagged row has to
+  -- be excludable: the Locations section offers it as '(unassigned)'.
+  ('${A}', 'Pin One', 'Pin', null, null, 250, 1250),
   ('${B}', 'Their Tee', 'Tee', 'online', 'Their online', 99999, 999999);
 
 insert into public.demand_lead_time_v
@@ -314,6 +324,13 @@ if (MUT === 'emptyrowskept') {
    and (b.on_hand <> 0 or b.units_window <> 0);`,
          ' where b.product_type is not null;');
 }
+if (MUT === 'nulltagslip') {
+  // The plan compares the raw nullable tag again. `null = any(array)` is
+  // null, so an untagged row can never match an excluded tag: the box is
+  // offered, ticked, saved -- and the units go on covering the plan.
+  mutate(/coalesce\(i\.location_tag, '\(unassigned\)'\) = any\(cfg\.excluded_tags\)/g,
+         'i.location_tag = any(cfg.excluded_tags)');
+}
 if (MUT === 'anytagok') {
   // The sanity check goes, so a null or empty tag can be stored. Neither
   // matches any location through `= any(...)`, so the exclusion is saved,
@@ -336,7 +353,7 @@ await db.exec(sql);
 await as(UA, A, true);
 await db.query(
   `insert into public.buy_plan_settings (company_entity_id, excluded_location_tags)
-   values ($1, array['vault']::text[])
+   values ($1, array['vault', '(unassigned)']::text[])
    on conflict (company_entity_id) do update set excluded_location_tags = excluded.excluded_location_tags`,
   [A]);
 
@@ -372,20 +389,21 @@ test('B  the setting refuses a tag that could never match a location', async () 
   assert.ok(huge && /excluded_sane|check/i.test(huge), `300 tags is not a setting: ${huge}`);
   // The state the rest of the suite reads is untouched by a refused write.
   const still = await one('select excluded_location_tags as tags from public.buy_plan_settings where company_entity_id = $1', [A]);
-  assert.deepEqual(still.tags, ['vault']);
+  assert.deepEqual(still.tags, ['vault', '(unassigned)']);
 });
 
 test('C  a location sells what it sold, and the shares add up to 100', async () => {
   const all = await rows('select * from public.buy_plan_locations_v order by location_tag');
   assert.deepEqual(all.map((r) => r.location_tag),
-    ['depot', 'ghost', 'hub', 'online', 'shed', 'store', 'vault'],
-    'every location with stock or sales, and nothing else');
-  // 90 days: online 720, store 90, hub 90, depot 90, ghost 180 = 1,170.
-  assert.equal(n((await loc('online')).units_window), 720, "today's rows and a day 200 days ago are not this window");
+    ['(unassigned)', 'depot', 'ghost', 'hub', 'online', 'shed', 'store', 'vault'],
+    'every location with stock or sales, and nothing else -- an untagged row included');
+  // 90 days: online 720 + 90 Pin, store 90, hub 90, depot 90, ghost 180 = 1,260.
+  assert.equal(n((await loc('online')).units_window), 810,
+    "720 Tee and 90 Pin; today's rows and a day 200 days ago are not this window");
   assert.equal(n((await loc('store')).units_window), 90);
   assert.equal(n((await loc('shed')).units_window), 0, 'a location that sold nothing sold nothing');
-  assert.ok(Math.abs(n((await loc('online')).share_units_pct) - 61.54) < 0.05,
-    `online was ${(await loc('online')).share_units_pct}% of 1,170 units`);
+  assert.ok(Math.abs(n((await loc('online')).share_units_pct) - 64.29) < 0.05,
+    `online was ${(await loc('online')).share_units_pct}% of 1,260 units`);
   const total = all.reduce((sum, r) => sum + n(r.share_units_pct), 0);
   assert.ok(Math.abs(total - 100) < 0.05, `the shares are a whole: ${total}`);
   assert.equal((await loc('online')).location_name, 'Online store');
@@ -393,11 +411,11 @@ test('C  a location sells what it sold, and the shares add up to 100', async () 
 
 test('D  the gap is that location\'s own run rate over the plan window', async () => {
   const online = await loc('online');
-  // 720 units over 90 days is 8 a day; 8 a day over the 90-day plan window is
-  // 720 again, against 300 standing there.
-  assert.equal(n(online.plan_units), 720);
-  assert.equal(n(online.gap_units), -420, '300 on hand against 720 the window needs');
-  assert.equal(n(online.cover_days), 38, '300 at 8 a day');
+  // 810 units over 90 days is 9 a day; 9 a day over the 90-day plan window is
+  // 810 again, against 300 standing there.
+  assert.equal(n(online.plan_units), 810);
+  assert.equal(n(online.gap_units), -510, '300 on hand against 810 the window needs');
+  assert.equal(n(online.cover_days), 33, '300 at 9 a day');
   const store = await loc('store');
   assert.equal(n(store.plan_units), 90, '1 a day over the window');
   assert.equal(n(store.gap_units), 1910, '2,000 standing against 90 needed');
@@ -411,7 +429,7 @@ test('E  placement names every reading there is', async () => {
   assert.equal((await loc('store')).placement, 'stranded', '2,000 days against a 90-day window');
   assert.equal((await loc('depot')).placement, 'heavy', '180 days: more than the window, short of three of them');
   assert.equal((await loc('hub')).placement, 'balanced', 'exactly the window');
-  assert.equal((await loc('online')).placement, 'light', '38 days, under half the window');
+  assert.equal((await loc('online')).placement, 'light', '33 days, under half the window');
   assert.equal((await loc('shed')).placement, 'no sales', 'stock standing where nothing sold');
   assert.equal((await loc('ghost')).placement, 'out of stock');
   assert.equal((await loc('vault')).placement, 'excluded', 'the workspace said not to count it');
@@ -467,7 +485,7 @@ test('H  excluded stock stops covering the plan, and says how much it was', asyn
   assert.equal(n(covered.on_hand_excluded), 0);
   assert.equal(n(covered.open_to_buy), 0, 'with the vault counted there is nothing to buy');
   await db.query('update public.buy_plan_settings set excluded_location_tags = $2 where company_entity_id = $1',
-    [A, ['vault']]);
+    [A, ['vault', '(unassigned)']]);
 });
 
 test('I  a category whose only stock is excluded is still a category this workspace stocks', async () => {
@@ -505,7 +523,34 @@ test('J  the drill-down is one row per location and category that has either', a
   assert.deepEqual(hub.map((r) => r.product_type), ['Hat'],
     'a stock row standing at zero with no sales behind it is not a line on the page');
   const all = await rows('select count(*) as c from public.buy_plan_location_categories_v');
-  assert.equal(n(all[0].c), 7, 'one row per location and category that actually has one or the other');
+  assert.equal(n(all[0].c), 9, 'one row per location and category that actually has one or the other');
+});
+
+test('M  an untagged location can actually be excluded', async () => {
+  // The Locations section offers '(unassigned)' as a location to exclude, so
+  // the plan has to test the tag the same way. `null = any(array)` is null
+  // rather than true, so without one shared label a person ticks the box,
+  // sees it saved, and nothing happens.
+  const unassigned = await loc('(unassigned)');
+  assert.equal(n(unassigned.on_hand), 250, 'the untagged stock is a location on the page');
+  assert.equal(unassigned.placement, 'excluded');
+
+  const pin = await cat('Pin');
+  assert.equal(n(pin.on_hand), 0, 'and the plan holds those units out, as the box said it would');
+  assert.equal(n(pin.on_hand_excluded), 250);
+  assert.equal(pin.is_stocked, true);
+  assert.equal(n(pin.plan_units), 90, '1 a day over the window');
+  assert.equal(n(pin.open_to_buy), 90, 'the whole window, because nothing countable is standing anywhere');
+
+  // Counted again once the box is cleared, which is the proof it was the
+  // setting that moved the number.
+  await db.query('update public.buy_plan_settings set excluded_location_tags = $2 where company_entity_id = $1',
+    [A, ['vault']]);
+  const counted = await cat('Pin');
+  assert.equal(n(counted.on_hand), 250);
+  assert.equal(n(counted.open_to_buy), 0);
+  await db.query('update public.buy_plan_settings set excluded_location_tags = $2 where company_entity_id = $1',
+    [A, ['vault', '(unassigned)']]);
 });
 
 test('K  both verify fragments run against the recreated view, and answer ok', async () => {
@@ -535,9 +580,9 @@ test('L  the plan window is still the workspace\'s own, and the locations follow
   await db.query('update public.buy_plan_settings set horizon_days = 30 where company_entity_id = $1', [A]);
   const online = await loc('online');
   assert.equal(n(online.horizon_days), 30);
-  assert.equal(n(online.plan_units), 240, '8 a day over 30 days');
-  assert.equal(n(online.gap_units), 60, '300 on hand is more than 30 days now');
-  assert.equal(online.placement, 'heavy', '38 days of cover against a 30-day window');
+  assert.equal(n(online.plan_units), 270, '9 a day over 30 days');
+  assert.equal(n(online.gap_units), 30, '300 on hand is more than 30 days now');
+  assert.equal(online.placement, 'heavy', '33 days of cover against a 30-day window');
   await db.query('update public.buy_plan_settings set horizon_days = 90 where company_entity_id = $1', [A]);
   assert.equal(n((await loc('online')).horizon_days), HORIZON);
 });

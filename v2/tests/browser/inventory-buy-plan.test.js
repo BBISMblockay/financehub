@@ -55,7 +55,16 @@ const MUTATIONS = {
   // A location cannot be opened, so the section is a list with no way into
   // the categories that are stranded there.
   nolocdrill: ['/v2/buy-plan.js',
-    "      el.addEventListener('click', function () { openLocation(el.getAttribute('data-bploc')); });", ''],
+    "        openLocation(el.getAttribute('data-bploc'));", ''],
+  // The wide screen's only press target goes back to being a clickable row,
+  // which a keyboard-only buyer cannot reach at all once the list of buttons
+  // is hidden.
+  rowclickonly: ['/v2/buy-plan.js',
+    "'<td><button type=\"button\" class=\"bp-rowbtn\" data-bploc=\"' + esc(r.location_tag) + '\">' +\n          esc(r.location_name || r.location_tag) + '</button>' +",
+    "'<td>' + esc(r.location_name || r.location_tag) +"],
+  // The drill-down's percentages go back to a label that reads as a share of
+  // what the LOCATION holds rather than of the category.
+  sharemislabel: ['/v2/buy-plan.js', "'% of this category\\u2019s stock is here, '", "'% of the stock here, '"],
   // The exclusion is shown as saved and never written, so stock a workspace
   // told the plan to ignore goes on covering it.
   excludenotsaved: ['/v2/buy-plan.js',
@@ -384,7 +393,7 @@ const r = createReporter('inventory-buy-plan');
   // list button, which is checked at the end of this file.
   r.ok('the narrow screen\u2019s own press target is there too',
     !!(await page.$('#demandPane .bp-list button[data-bploc="cooperstown"]')));
-  await page.click('#demandPane .bp-card--table [data-bploc="cooperstown"]');
+  await page.click('#demandPane .bp-card--table button[data-bploc="cooperstown"]');
   await page.waitForFunction(() => !!document.querySelector('#demandPane .bp-drill-head'),
     null, { timeout: 15000 });
   const drillTables = await page.evaluate(() => window.__QUERIES__.length);
@@ -399,9 +408,14 @@ const r = createReporter('inventory-buy-plan');
     drill[0] && drill[0].name === 'Ornament', JSON.stringify(drill.map((d) => d.name)));
   r.ok('a category it has never sold is counted as all surplus',
     drill[0] && drill[0].n === '+9,000', drill[0] && drill[0].n);
-  r.ok('a row says what share of the stock and of the sales stands there',
-    drill.some((d) => /95.7% of the stock here, 0% of the sales/.test(d.why)),
+  // Whose share of what: the number is this location's share of the
+  // CATEGORY, and "95.7% of the stock here" read as the other one.
+  r.ok('a row says whose share of what the percentages are',
+    drill.some((d) => /95\.7% of this category\u2019s stock is here, 0% of its sales/.test(d.why)),
     JSON.stringify(drill.map((d) => d.why)));
+  r.ok('and so do the table\u2019s headers',
+    /Share of category stock/.test(await page.$eval('#demandPane .bp-card--table thead', (e) => e.textContent))
+    && !/Stock here/.test(await page.$eval('#demandPane .bp-card--table thead', (e) => e.textContent)));
   r.ok('and a category short HERE is still shown as short',
     drill.some((d) => /Youth Boxers/.test(d.name) && d.n === '-34'),
     JSON.stringify(drill.map((d) => d.n)));
@@ -412,6 +426,23 @@ const r = createReporter('inventory-buy-plan');
   await page.waitForTimeout(150);
   r.ok('and BACK returns to the locations',
     !(await page.$('#demandPane .bp-drill-head')) && !!(await page.$('#demandPane [data-bploc]')));
+
+  // At this width the list of buttons is hidden, so the table row is the only
+  // way in -- and a <tr> with a click handler cannot be reached by keyboard.
+  await page.focus('#demandPane .bp-card--table button[data-bploc="scottsdale"]');
+  const focused = await page.evaluate(() => {
+    const el = document.activeElement;
+    return { tag: el && el.tagName, tag2: el && el.getAttribute('data-bploc') };
+  });
+  r.ok('the wide screen\u2019s press target is a real button, and it takes focus',
+    focused.tag === 'BUTTON' && focused.tag2 === 'scottsdale', JSON.stringify(focused));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !!document.querySelector('#demandPane .bp-drill-head'),
+    null, { timeout: 15000 });
+  r.ok('and Enter opens that location',
+    /Scottsdale/.test(await page.$eval('#demandPane .bp-drill-head', (e) => e.textContent)));
+  await page.click('#demandPane [data-bpback]');
+  await page.waitForTimeout(150);
 
   /* ---- 5. the per-title view is kept whole ---------------------------- */
   console.log('\n── the titles underneath ──');

@@ -3507,7 +3507,7 @@ jobs:
       - name: Execute buy plan location regressions
         run: |
           node scripts/tests/buy-plan-locations-database.test.mjs
-          for m in excludedcounted excludedsilent exclusionunstocks anycompanyloc demandnotmine sharefromstock strandednever onorderperloc emptyrowskept anytagok; do
+          for m in excludedcounted excludedsilent exclusionunstocks anycompanyloc demandnotmine sharefromstock strandednever onorderperloc emptyrowskept anytagok nulltagslip; do
             if BUY_PLAN_LOC_MUTATION="$m" node scripts/tests/buy-plan-locations-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

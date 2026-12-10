@@ -44,6 +44,13 @@
 -- into "not stocked" and go quiet. buy_plan_v reports what it held out, as
 -- on_hand_excluded, so the page can say what it is not counting.
 --
+-- ONE LABEL FOR AN UNTAGGED ROW. `location_tag` is nullable on the sales
+-- series, so every view here reads it through `coalesce(location_tag,
+-- '(unassigned)')` -- including the exclusion test inside buy_plan_v, because
+-- `null = any(array)` is null rather than true and an untagged row could
+-- otherwise never be excluded at all. The Locations section offers that label
+-- for exclusion, so the two have to agree or the box does nothing.
+--
 -- Generic by construction: no location, company or id appears here. The tags
 -- are whatever the workspace's own stock and sales rows carry.
 
@@ -175,14 +182,19 @@ frozen as (
 -- category whose only stock sits at an excluded location stays a category
 -- this workspace stocks -- it gets an open to buy rather than falling
 -- silently into "not stocked", which is the whole point of excluding it.
+-- The tag is compared through the SAME coalesce the location views label a
+-- row with. Without it an untagged row can never match an excluded tag --
+-- `null = any(...)` is null, not true -- so a person ticking the box the
+-- Locations section showed them would have seen nothing happen: the units
+-- would go on covering the plan and on_hand_excluded would report zero.
 onhand as (
   select i.product_type,
          (count(*))::integer as stock_rows,
-         sum(case when i.location_tag = any(cfg.excluded_tags) then 0
+         sum(case when coalesce(i.location_tag, '(unassigned)') = any(cfg.excluded_tags) then 0
                   else coalesce(i.total_available_quantity, 0) end)::numeric        as on_hand,
-         sum(case when i.location_tag = any(cfg.excluded_tags) then 0
+         sum(case when coalesce(i.location_tag, '(unassigned)') = any(cfg.excluded_tags) then 0
                   else coalesce(i.total_available_inventory_value, 0) end)::numeric as on_hand_retail,
-         sum(case when i.location_tag = any(cfg.excluded_tags)
+         sum(case when coalesce(i.location_tag, '(unassigned)') = any(cfg.excluded_tags)
                   then coalesce(i.total_available_quantity, 0) else 0 end)::numeric as on_hand_excluded
     from public.inventory_on_hand_current_v i, co, cfg
    where i.company_entity_id = co.cid

@@ -104,3 +104,13 @@ table.bcn-table.bp-table tr.bp-row--press:hover td { background: var(--bcn-sunke
 }
 .bp-check input { margin: 0; }
 .bp-check-n { color: var(--bcn-ink-3); }
+
+/* The control inside a pressable table row. It looks like the row's text and
+ * behaves like a button, because at this width the list of buttons is hidden
+ * and a click handler on the <tr> alone is unreachable by keyboard. */
+.bp-rowbtn {
+  font: inherit; color: var(--bcn-ink); background: none; border: 0;
+  padding: 0; cursor: pointer; text-align: left; text-decoration: underline;
+  text-decoration-color: var(--bcn-border); text-underline-offset: 2px;
+}
+.bp-rowbtn:hover, .bp-rowbtn:focus-visible { text-decoration-color: var(--bcn-accent); }

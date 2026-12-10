@@ -484,7 +484,7 @@ jobs:
       - name: Buy plan tab guards (mutations)
         run: |
           set -u
-          for m in rawtype nolate nosort unstockedbuys notitles bothlayouts hidesettings nocompanysave rawlocation locnosort nolocdrill excludenotsaved; do
+          for m in rawtype nolate nosort unstockedbuys notitles bothlayouts hidesettings nocompanysave rawlocation locnosort nolocdrill rowclickonly sharemislabel excludenotsaved; do
             out="$(BUY_PLAN_PAGE_MUTATION="$m" node v2/tests/browser/inventory-buy-plan.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

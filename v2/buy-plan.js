@@ -355,8 +355,12 @@
       '<th class="bp-r">Share</th><th class="bp-r">Cover</th>' +
       '<th class="bp-r">Long / short</th><th></th></tr></thead><tbody>';
     rows.forEach(function (r) {
-      html += '<tr class="bp-row bp-row--press" data-bploc="' + esc(r.location_tag) + '">' +
-        '<td>' + esc(r.location_name || r.location_tag) +
+      html += '<tr class="bp-row bp-row--press" data-bplocrow="' + esc(r.location_tag) + '">' +
+        // A real button, not a clickable row: at this width the list of
+        // buttons is hidden, so a row with a click handler and nothing else
+        // leaves a keyboard-only buyer with no way into the drill-down.
+        '<td><button type="button" class="bp-rowbtn" data-bploc="' + esc(r.location_tag) + '">' +
+          esc(r.location_name || r.location_tag) + '</button>' +
           (r.location_name ? ' <span class="bp-pill bp-pill--hist">' + esc(r.location_tag) + '</span>' : '') + '</td>' +
         '<td class="bp-r">' + fmt(r.on_hand) + '</td>' +
         '<td class="bp-r">' + fmt(r.units_window) + '</td>' +
@@ -388,8 +392,11 @@
       var bits = [fmt(r.on_hand) + ' on hand \u00b7 ' + fmt(r.units_window) + ' sold'];
       if (r.cover_days !== null && r.cover_days !== undefined) bits.push(fmt(r.cover_days) + 'd cover');
       if (r.stock_share_pct !== null && r.stock_share_pct !== undefined) {
-        bits.push(pct(r.stock_share_pct) + '% of the stock here, ' +
-          pct(r.sales_share_pct) + '% of the sales');
+        // Whose share of what: this is the location's share of the CATEGORY,
+        // not the category's share of what the location holds. "95.7% of the
+        // stock here" read as the second one, which is a different number.
+        bits.push(pct(r.stock_share_pct) + '% of this category\u2019s stock is here, ' +
+          pct(r.sales_share_pct) + '% of its sales');
       }
       list += '<div class="bp-item">' +
         '<div class="bp-item-h"><b>' + esc(r.product_type) + '</b>' +
@@ -402,7 +409,8 @@
       '<table class="bcn-table bp-table"><thead><tr>' +
       '<th>Category</th><th class="bp-r">On hand</th><th class="bp-r">Sold</th>' +
       '<th class="bp-r">Cover</th><th class="bp-r">Long / short</th>' +
-      '<th class="bp-r">Stock here</th><th class="bp-r">Sales here</th></tr></thead><tbody>';
+      '<th class="bp-r">Share of category stock</th>' +
+      '<th class="bp-r">Share of category sales</th></tr></thead><tbody>';
     rows.forEach(function (r) {
       var long = r.gap_units === null || r.gap_units === undefined ? num(r.on_hand) : num(r.gap_units);
       table += '<tr class="bp-row">' +
@@ -725,7 +733,16 @@
       });
     });
     pane.querySelectorAll('[data-bploc]').forEach(function (el) {
-      el.addEventListener('click', function () { openLocation(el.getAttribute('data-bploc')); });
+      el.addEventListener('click', function (ev) {
+        // The whole table row is pressable as a convenience and the button
+        // inside it is the control; without this the row's handler runs the
+        // same open a second time.
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openLocation(el.getAttribute('data-bploc'));
+      });
+    });
+    pane.querySelectorAll('[data-bplocrow]').forEach(function (el) {
+      el.addEventListener('click', function () { openLocation(el.getAttribute('data-bplocrow')); });
     });
     var back = pane.querySelector('[data-bpback]');
     if (back) back.addEventListener('click', function () { S.locOpen = ''; render(); });

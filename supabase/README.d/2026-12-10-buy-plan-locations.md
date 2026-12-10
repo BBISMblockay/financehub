@@ -40,6 +40,13 @@ belongs to no location.
   excluded location stays `is_stocked` and gets an open to buy instead of
   falling silently into "not stocked".
 
+**One label for an untagged row.** `location_tag` is nullable on the sales
+series, so every view here reads it through `coalesce(location_tag,
+'(unassigned)')` — the exclusion test inside `buy_plan_v` included, because
+`null = any(array)` is null rather than true. The Locations section offers that
+label for exclusion, so without the shared coalesce a person would tick the
+box, see it saved, and the units would go on covering the plan.
+
 `20261210060000` now drops `buy_plan_v` before creating it, because this
 migration adds a column and `create or replace view` refuses to hand back a
 view with fewer columns than the one standing.
