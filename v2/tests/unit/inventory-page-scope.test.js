@@ -1,11 +1,14 @@
-/* The inventory page is for stock visibility. Buying recommendations and PO
- * drafting belong to the purchasing pages.
+/* The STOCK tab of the inventory page is for stock visibility. The buy plan
+ * lives beside it on the Demand plan tab (Blake, 2026-12-09: "will be a tab
+ * page on inventory manager"), as its own module reading its own aggregate
+ * views -- NOT as planning maths spliced back into the 68,000-row stock walk,
+ * which is what was removed here and what these assertions still forbid.
  *
- * This suite reads v2/inventory.html as text and asserts the purchasing
+ * This suite reads v2/inventory.html as text and asserts the old purchasing
  * surfaces are gone and stay gone. It is a coarse check on purpose: the point
- * is that someone re-adding a SUGGEST PO button or a draft drawer has to
- * delete a test that says why it was removed, rather than quietly reopening
- * the boundary.
+ * is that someone re-adding a SUGGEST PO button or a draft drawer to the stock
+ * table has to delete a test that says why it was removed, rather than quietly
+ * reopening the boundary.
  *
  * It also guards the things that had to SURVIVE the removal — tagging,
  * selection, exports and all four view levels — because the risk in a
@@ -286,6 +289,26 @@ r.test('KPIs are computed from the whole filtered set, not the painted page', ()
   r.has(body, 'for (const r of VIEW)', 'must iterate the full filtered set');
   r.not(body, 'PAGE_SIZE', 'must not reference the page window');
   r.not(body, '.slice(', 'must not compute over a slice');
+});
+
+console.log('\n── the buy plan is a tab of its own, not stock-table maths ──');
+r.test('the Demand plan tab is on the page', () => {
+  r.has(html, 'id="tabDemand"');
+  r.has(html, 'id="demandPane"');
+  r.has(html, 'src="demand-plan.js"');
+});
+r.test('the stock table still carries no buying column or quantity', () => {
+  // The whole point of the split: the plan is an aggregate read, so none of
+  // its arithmetic may reappear in the per-row stock code.
+  const start = html.indexOf('const COLS_PRODUCT = [');
+  const cols = html.slice(start, html.indexOf('\n    ];', start));
+  r.eq(cols.match(/suggest|buy|reorder|mix/i), null);
+});
+r.test('the plan does its own reading, through its own module', () => {
+  const fs2 = require('fs');
+  const plan = fs2.readFileSync(path.join(REPO_ROOT, 'v2', 'demand-plan.js'), 'utf8');
+  r.has(plan, 'demand_plan_v');
+  r.not(html, 'demand_plan_v');
 });
 
 const out = r.summary();

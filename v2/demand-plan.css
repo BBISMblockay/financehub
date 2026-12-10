@@ -1,0 +1,90 @@
+/* Demand plan tab on /v2/inventory.html. Beacon classes carry the look; these
+ * rules only place things. No new CSS variable: every colour here is a Beacon
+ * token, so the tab follows light and dark with the rest of the app. */
+
+.dp-kpis { padding-top: 4px; padding-bottom: 4px; }
+.dp-kpi-sub { font-size: 11px; color: var(--bcn-ink-3); margin-top: 2px; }
+.dp-neg { color: var(--bcn-neg); }
+.dp-warn { color: var(--bcn-warn); }
+
+.dp-sechead {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; padding: 10px 2px 6px;
+}
+.dp-sechead-t { font-size: 13px; font-weight: 600; color: var(--bcn-ink); }
+.dp-sechead-n { font-size: 11px; color: var(--bcn-ink-3); }
+
+.dp-dec {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px; margin-bottom: 6px;
+  background: var(--bcn-surface);
+  border: 1px solid var(--bcn-border);
+  border-left: 3px solid var(--bcn-border);
+  border-radius: 4px;
+}
+.dp-dec--neg { border-left-color: var(--bcn-neg); }
+.dp-dec--warn { border-left-color: var(--bcn-warn); }
+.dp-dec--accent { border-left-color: var(--bcn-accent); }
+.dp-dec-main { flex: 1 1 320px; min-width: 0; }
+.dp-dec-t { font-size: 13px; font-weight: 600; color: var(--bcn-ink); }
+.dp-dec-w { font-size: 11px; color: var(--bcn-ink-2); margin-top: 3px; }
+.dp-dec-acts { display: flex; gap: 6px; flex: 0 0 auto; }
+
+.dp-tabs { margin: 10px 0 8px; }
+.dp-tab-n { color: var(--bcn-ink-3); margin-left: 4px; }
+
+.dp-card { margin-bottom: 10px; }
+table.bcn-table.dp-table th, table.bcn-table.dp-table td { white-space: nowrap; }
+table.bcn-table.dp-table td.dp-r, table.bcn-table.dp-table th.dp-r {
+  text-align: right; font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+table.bcn-table.dp-table th { text-align: left; }
+table.bcn-table.dp-table th.dp-pick, table.bcn-table.dp-table td.dp-pick { width: 28px; }
+table.bcn-table.dp-table td.dp-group {
+  font-size: 11px; letter-spacing: .04em; color: var(--bcn-ink-3);
+  background: var(--bcn-sunken);
+}
+table.bcn-table.dp-table td.dp-var {
+  padding-left: 26px; font-size: 12px; color: var(--bcn-ink-2);
+}
+table.bcn-table.dp-table tr.dp-varrow td { background: var(--bcn-sunken); }
+table.bcn-table.dp-table td.dp-why {
+  white-space: normal; font-size: 11px; color: var(--bcn-ink-2);
+}
+
+.dp-title {
+  background: none; border: 0; padding: 0; cursor: pointer;
+  font: inherit; color: var(--bcn-ink); text-align: left;
+}
+.dp-title:hover { text-decoration: underline; }
+.dp-share { font-size: 10px; color: var(--bcn-ink-3); margin-left: 6px; }
+
+.dp-pill { margin-left: 6px; font-size: 10px; }
+.dp-pill--ok { color: var(--bcn-ink-2); }
+.dp-pill--warn { color: var(--bcn-warn); }
+.dp-pill--bad { color: var(--bcn-neg); }
+
+.dp-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.dp-foot-note { font-size: 11px; color: var(--bcn-ink-3); }
+
+.dp-settings { padding: 12px; }
+.dp-fields { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.dp-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--bcn-ink-2); }
+.dp-field input { width: 150px; }
+
+.dp-empty {
+  padding: 18px 12px; font-size: 12px; color: var(--bcn-ink-3);
+  border: 1px solid var(--bcn-border); border-radius: 4px;
+  background: var(--bcn-surface); margin-bottom: 10px;
+}
+.dp-empty--bad { color: var(--bcn-neg); }
+
+.dp-paneltabs { margin: 0 0 6px; }
+
+@media (max-width: 760px) {
+  .dp-dec-acts { width: 100%; }
+  .dp-field input { width: 100%; }
+}

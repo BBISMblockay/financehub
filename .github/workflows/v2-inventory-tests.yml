@@ -140,6 +140,7 @@ jobs:
       asksilo: ${{ steps.areas.outputs.asksilo }}
       margin: ${{ steps.areas.outputs.margin }}
       underwriting: ${{ steps.areas.outputs.underwriting }}
+      demand: ${{ steps.areas.outputs.demand }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -152,7 +153,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -u
-          AREAS='shared affiliates billing integrations marketing bell asksilo margin underwriting'
+          AREAS='shared affiliates billing integrations marketing bell asksilo margin underwriting demand'
 
           all_in_scope() {
             echo "$1"
@@ -193,6 +194,7 @@ jobs:
           area asksilo      '^(v2/(silo-chat|routines)\.html|v2/mcp-connect\.js|v2/tests/browser/(ask-silo-|routines-))'
           area margin       '^(v2/product-margin\.html|v2/tests/browser/product-margin)'
           area underwriting '^v2/underwriting/'
+          area demand       '^(v2/(inventory|demand-plan)\.(html|js|css)|v2/tests/(browser/inventory-demand-plan|unit/demand-plan)\.)'
 
   unit:
     name: Unit
@@ -397,6 +399,65 @@ jobs:
   # queue. A change to the Beacon shell, the test harness, this workflow or the
   # package manifests sets `shared`, which runs all of them: the gate narrows
   # what a NARROW change runs, and nothing else.
+
+  guards-demand-plan:
+    name: Demand plan guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.demand == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+
+      # The tab turns a 953-row plan into a handful of decisions. What has to
+      # hold is which decisions it REFUSES to make: no quantity without one
+      # behind it, no seasonal verdict on a title with no history from a year
+      # ago, no mix verdict where demand is in one size, and no PO spanning two
+      # factories.
+      - name: Demand plan decisions
+        run: node v2/tests/unit/demand-plan.test.js
+      - name: Those guards, removed, must break it
+        run: |
+          set -u
+          for m in qtyless anyshare nofatsize deadisseasonal soonisnow everybuy rawquote fullpageok; do
+            out="$(DEMAND_PLAN_MUTATION="$m" node v2/tests/unit/demand-plan.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'matched nothing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
+      - name: Demand plan tab
+        run: node v2/tests/browser/inventory-demand-plan.test.js
+      - name: Demand plan tab guards (mutations)
+        run: |
+          set -u
+          for m in eagerstock anyfactory linebyname nobasis; do
+            out="$(DEMAND_PLAN_PAGE_MUTATION="$m" node v2/tests/browser/inventory-demand-plan.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
 
   guards-billing:
     name: Billing and Shopify install guards

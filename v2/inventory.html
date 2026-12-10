@@ -8,12 +8,14 @@
   <link rel="stylesheet" href="silo-brand.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
   <link rel="stylesheet" href="suite-nav.css" />
+  <link rel="stylesheet" href="demand-plan.css" />
   <script src="../pages/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
   <script src="nav-config.js"></script>
   <script src="suite-nav.js"></script>
   <script src="silo-chrome.js"></script>
   <script src="inventory-signals.js"></script>
+  <script src="demand-plan.js"></script>
   <style>
     /* This page used to carry its OWN palette and its own font (Inter over a
      * hand-written slate ramp), which is why it read as older than the rest of
@@ -593,6 +595,12 @@
         </div>
       </header>
 
+      <div class="bcn-tabs dp-paneltabs" id="invPaneTabs" role="tablist">
+        <button type="button" class="bcn-tab bcn-tab--active" id="tabStock" role="tab" aria-selected="true" data-pane="stock">Stock</button>
+        <button type="button" class="bcn-tab" id="tabDemand" role="tab" aria-selected="false" data-pane="demand">Demand plan</button>
+      </div>
+
+      <div id="stockPane">
       <section class="bcn-kpi-band" aria-label="Key metrics">
         <div class="bcn-kpi"><div class="bcn-kpi-label">ROWS</div><div class="bcn-kpi-value bcn-mono" id="kRows">0</div></div>
         <div class="bcn-kpi"><div class="bcn-kpi-label">UNITS ON HAND</div><div class="bcn-kpi-value bcn-mono" id="kUnits">0</div></div>
@@ -764,6 +772,9 @@
           </div>
         </footer>
       </div>
+      </div>
+
+      <div id="demandPane" hidden></div>
     </div>
     </div>
     </main>
@@ -3376,6 +3387,50 @@
       });
     }
 
+    /* Stock | Demand plan. The Demand plan tab is a separate module reading the
+     * aggregate buy-plan views, mounted the first time it is opened. */
+    let PANES = { active: () => "stock", show: () => {} };
+    function initPanes() {
+      const tabs = { stock: el("tabStock"), demand: el("tabDemand") };
+      const panes = { stock: el("stockPane"), demand: el("demandPane") };
+      let active = location.hash === "#demand-plan" ? "demand" : "stock";
+      let stockStarted = false;
+      let demandMounted = false;
+
+      async function show(which, pushHash) {
+        active = which === "demand" ? "demand" : "stock";
+        for (const key of ["stock", "demand"]) {
+          panes[key].hidden = key !== active;
+          tabs[key].classList.toggle("bcn-tab--active", key === active);
+          tabs[key].setAttribute("aria-selected", key === active ? "true" : "false");
+        }
+        if (pushHash) {
+          const want = active === "demand" ? "#demand-plan" : "";
+          if ((location.hash || "") !== want) {
+            history.replaceState(null, "", location.pathname + location.search + want);
+          }
+        }
+        if (active === "demand" && !demandMounted && window.SiloDemandPlan) {
+          demandMounted = true;
+          window.SiloDemandPlan.mount({ pane: panes.demand, supabaseClient: SUPABASE });
+        }
+        if (active === "stock" && !stockStarted && !HAS_DATA) {
+          stockStarted = true;
+          await loadAll();
+        }
+      }
+
+      tabs.stock.addEventListener("click", () => show("stock", true));
+      tabs.demand.addEventListener("click", () => show("demand", true));
+      window.addEventListener("hashchange", () => {
+        show(location.hash === "#demand-plan" ? "demand" : "stock", false);
+      });
+
+      PANES = { active: () => active, show };
+      stockStarted = active === "stock";
+      show(active, false);
+    }
+
     (async function boot(){
       const ok = await initAuth();
       if (!ok) return;
@@ -3389,7 +3444,10 @@
       bindUiEvents();
       setMode(MODE);
       APP_READY = true;
-      await loadAll();
+      initPanes();
+      // Arriving on #demand-plan must not pay for the Stock tab's 68,000-row
+      // walk; the stock load waits until that tab is actually shown.
+      if (PANES.active() === "stock") await loadAll();
     })();
   </script>
 </body>
