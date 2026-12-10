@@ -152,6 +152,7 @@ declare
   v_url     text := btrim(coalesce(p_server_url, ''));
   v_slug    text;
   v_header  text;
+  v_moved   boolean := true;
   v_owner   uuid;
   v_actions boolean;
 begin
@@ -211,6 +212,22 @@ begin
       using errcode = 'check_violation';
   end if;
 
+  -- ONLY WHEN THE ADDRESS ACTUALLY MOVED. Turning a connection on, or
+  -- choosing its tools, calls this function with the address the row already
+  -- holds -- so re-deriving on every save would quietly re-answer a question
+  -- nobody asked. Two live states make that destructive: a connection made
+  -- against an address the catalog has since corrected (20261207043000 moved
+  -- monday's and deliberately did NOT repoint existing connections), and one
+  -- to a vendor whose row is now active = false. Either would lose its slug
+  -- on a plain Turn off -- and with it the corrected address and the
+  -- authorize parameters the next sign-in reads off that row -- and a key
+  -- connection would lose its header and 401 on every call afterwards, which
+  -- is the undiagnosable refusal this column exists to prevent. Found in
+  -- review cycle 2.
+  select rtrim(server_url, '/') is distinct from rtrim(v_url, '/') into v_moved
+    from public.silo_mcp_connections
+   where id = p_id and company_entity_id = v_company;
+
   update public.silo_mcp_connections
      set label = btrim(p_label),
          server_url = v_url,
@@ -221,7 +238,7 @@ begin
          -- a listed vendor's server takes that vendor's header, and one that
          -- moves it away from a listed server drops back to the default. A
          -- stale header is a refused call nobody can diagnose.
-         auth_header = v_header,
+         auth_header = case when v_moved then v_header else auth_header end,
          -- AND SO DOES THE SLUG. Kept sticky, a connection adopted at a
          -- vendor's address and later moved to the customer's own server
          -- would still carry that vendor's slug -- and mcp-oauth-start reads
@@ -229,9 +246,15 @@ begin
          -- has one, so the next sign-in would silently move the connection
          -- back to the vendor. Losing a logo is the cheaper mistake. Found
          -- in review.
-         catalog_slug = v_slug,
+         catalog_slug = case when v_moved then v_slug else catalog_slug end,
          -- A person who has just supplied a credential is not awaiting one.
          needs_reauth = case when v_token is not null then false else needs_reauth end,
+         -- ...and neither is the row still carrying the refusal that asked
+         -- for it. The OAuth callback clears this on a fresh sign-in; a
+         -- pasted key is the same event, and without this a re-keyed
+         -- connection reads "Connected" with "Sign in again to reconnect
+         -- this app." in red underneath. Found in review cycle 2.
+         last_error = case when v_token is not null then null else last_error end,
          enabled = coalesce(p_enabled, enabled),
          updated_at = now()
    where id = p_id and company_entity_id = v_company;

@@ -513,6 +513,23 @@ const CONNECTIONS = [
     !!saved && saved.p_server_url === 'https://api.apparelmagic.com/mcp' && saved.p_auth_token === 'am-key-123');
   r.test('...with no sign-in attempted at any point', () => r.eq(starts.length, 0));
 
+  // The refusal names the vendor only while the form still points at it.
+  // Replace the address with your own server and the empty-token press must
+  // go back to trying a sign-in, not keep refusing in that vendor's name.
+  // Found in review cycle 2.
+  await key.click('[data-mcp-open]');
+  await key.waitForTimeout(200);
+  await key.click('[data-mcp-pick="apparelmagic"]');
+  await key.waitForTimeout(300);
+  await key.fill('[data-mcp-paste-url]', 'https://mcp.internal.example/mcp');
+  await key.fill('[data-mcp-paste-label]', 'Our own');
+  starts.length = 0;
+  await key.click('[data-mcp-paste-go]');
+  await key.waitForTimeout(600);
+  r.ok('changing the address stops the refusal naming that vendor',
+    starts.some((b) => b.server_url === 'https://mcp.internal.example/mcp'));
+  await key.click('[data-mcp-view="paste"] [data-mcp-close]');
+
   // A DIFFERENT vendor's refusal must not leave the LAST one's address in the
   // form. Keeping the fields on any message at all did exactly that: press a
   // key vendor, go back, press a vendor with no sign-in, and a key pasted

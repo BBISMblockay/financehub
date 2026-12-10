@@ -50,6 +50,7 @@
 //   MCP_DIRECTORY_MUTATION=keyundecided the new credential-header column is left undecided in the grant list
 //   MCP_DIRECTORY_MUTATION=stickyslug   a connection keeps a vendor's slug after being moved off that vendor's address
 //   MCP_DIRECTORY_MUTATION=anydocsurl   a directory row may link anywhere, javascript: included
+//   MCP_DIRECTORY_MUTATION=rederivealways an ordinary save re-derives the header and slug from the address
 //
 // Run: node --test scripts/tests/mcp-directory-database.test.mjs
 import assert from 'node:assert/strict';
@@ -58,7 +59,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.MCP_DIRECTORY_MUTATION || '';
-const MUTS = ['dialectundecided', 'dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse', 'keyheaderany', 'keypeek', 'nokeyadopt', 'keyrouteplain', 'keyundecided', 'stickyslug', 'anydocsurl'];
+const MUTS = ['dialectundecided', 'dialectpeek', 'dialectany', 'nativetile', 'secretgrant', 'statepeek', 'markup', 'actionsread', 'anyonewrites', 'anyoneshares', 'soonurl', 'refusedtile', 'stillactive', 'canvapressable', 'logopath', 'logohidden', 'refuserlisted', 'refuserurl', 'stripestilllisted', 'newrowlogoless', 'mondaysse', 'keyheaderany', 'keypeek', 'nokeyadopt', 'keyrouteplain', 'keyundecided', 'stickyslug', 'anydocsurl', 'rederivealways'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -684,15 +685,26 @@ const mutateKeys = (from, to) => {
   assert.ok(keys.includes(from), `mutation ${MUT}: pattern not found`);
   keys = keys.replace(from, to);
 };
+// MUTATE WHAT THE FILE SAYS NOW. This named the pre-review wording after
+// review cycle 1 widened the CHECK, so it relaxed nothing and the suite
+// failed on a missing pattern rather than on a missing guard -- a mutation
+// indistinguishable from a working one. Found in review cycle 2. Both CHECKs
+// are relaxed, because either alone leaves the other to raise.
 if (MUT === 'keyheaderany') {
-  mutateKeys("    or (auth_header ~ '^[A-Za-z][A-Za-z0-9-]{1,40}$'\n        and lower(auth_header) <> 'authorization')\n  );\n\ncomment on column public.silo_mcp_catalog.auth_header",
-    '    or true\n  );\n\ncomment on column public.silo_mcp_catalog.auth_header');
+  const before = keys;
+  keys = keys.split("    or (auth_header ~ '^[A-Za-z][A-Za-z0-9-]{1,40}$'\n        and lower(auth_header) not in ('authorization', 'content-type', 'accept',\n                                       'mcp-session-id', 'mcp-protocol-version',\n                                       'mcp-method', 'mcp-name'))")
+    .join('    or true');
+  assert.notEqual(keys, before, 'mutation keyheaderany: pattern not found');
+  assert.ok(!keys.includes("'mcp-method', 'mcp-name'"), 'mutation keyheaderany: a CHECK was left standing');
 }
 if (MUT === 'keypeek') keys += '\ngrant select (auth_header) on public.silo_mcp_connections to authenticated;\n';
 if (MUT === 'nokeyadopt') {
   mutateKeys("     and rtrim(c.server_url, '/') = rtrim(v_url, '/')", '     and false');
 }
-if (MUT === 'stickyslug') mutateKeys('         catalog_slug = v_slug,', '         catalog_slug = coalesce(catalog_slug, v_slug),');
+if (MUT === 'stickyslug') mutateKeys('         catalog_slug = case when v_moved then v_slug else catalog_slug end,',
+  '         catalog_slug = coalesce(catalog_slug, v_slug),');
+if (MUT === 'rederivealways') mutateKeys("  select rtrim(server_url, '/') is distinct from rtrim(v_url, '/') into v_moved",
+  '  select true into v_moved');
 if (MUT === 'anydocsurl') {
   mutateKeys("    docs_url is null or docs_url ~ '^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/|$)'", '    true');
 }
@@ -974,7 +986,11 @@ await test('S: a credential may travel in the vendor’s own header, and a key r
   // A header TOKEN, never a value, never a second header, and never the one
   // the client sets itself.
   await asService();
-  for (const bad of ['X-API-Key: v', 'X API Key', 'Authorization', 'authorization', '', 'X'.repeat(64)]) {
+  for (const bad of ['X-API-Key: v', 'X API Key', 'Authorization', 'authorization', '', 'X'.repeat(64),
+                     // The client's own headers: a row naming one would
+                     // overwrite it with the credential, not add a header.
+                     'Content-Type', 'accept', 'MCP-Protocol-Version', 'mcp-session-id',
+                     'Mcp-Method', 'mcp-name']) {
     assert.match(String(await fails(
       `insert into public.silo_mcp_catalog (slug, name, category, server_url, sign_in_route, auth_header, sort)
        values ('bad-header', 'Bad', 'Work and files', 'https://mcp.example.com/bad', 'paste_key', $1, 900)`, [bad])),
@@ -1032,6 +1048,46 @@ await test('S: a credential may travel in the vendor’s own header, and a key r
   await asService();
   assert.equal((await one('select auth_header from public.silo_mcp_connections where id = $1', [own])).auth_header,
     null, 'and moving it away drops back to the default');
+
+  // AN ORDINARY SAVE IS NOT A MOVE. Turning a connection on, or choosing its
+  // tools, calls this with the address the row already holds -- and two live
+  // states make re-deriving there destructive: a connection made against an
+  // address the catalog has since corrected (20261207043000 moved monday's
+  // and deliberately left existing connections alone), and one to a vendor
+  // whose row is now inactive. Found in review cycle 2.
+  await asService();
+  await db.query(`update public.silo_mcp_connections
+                     set server_url = 'https://api.apparelmagic.com/old',
+                         catalog_slug = 'apparelmagic', auth_header = 'X-API-Key'
+                   where id = $1`, [id]);
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'ApparelMagic',
+    'https://api.apparelmagic.com/old', array['list_orders']::text[], array[]::text[], null, true, false)`, [id]);
+  await asService();
+  const unmoved = await one('select auth_header, catalog_slug, enabled from public.silo_mcp_connections where id = $1', [id]);
+  assert.equal(unmoved.auth_header, 'X-API-Key', 'turning a connection on must not drop the header its key travels in');
+  assert.equal(unmoved.catalog_slug, 'apparelmagic', '...nor the row carrying its corrected address');
+  assert.equal(unmoved.enabled, true);
+
+  // A FRESH KEY CLEARS THE REFUSAL THAT ASKED FOR IT. The OAuth callback does
+  // this; a pasted key is the same event, and without it the row reads
+  // "Connected" with "Sign in again" in red underneath. Found in cycle 2.
+  await asService();
+  await db.query(`update public.silo_mcp_connections
+                     set needs_reauth = true, last_error = 'Sign in again to reconnect this app.'
+                   where id = $1`, [id]);
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'ApparelMagic',
+    'https://api.apparelmagic.com/old', array['list_orders']::text[], array[]::text[], 'am-key-2', true, false)`, [id]);
+  await asService();
+  const rekeyed = await one('select needs_reauth, last_error from public.silo_mcp_connections where id = $1', [id]);
+  assert.equal(rekeyed.needs_reauth, false);
+  assert.equal(rekeyed.last_error, null, 'a fresh key clears the line that asked for it');
+
+  // Back to the vendor's real address for what follows.
+  await as(UA, A);
+  await db.query(`select public.silo_mcp_connection_save($1, 'ApparelMagic',
+    'https://api.apparelmagic.com/mcp', array['list_orders']::text[], array[]::text[], null, true, false)`, [id]);
 
   // THE SLUG FOLLOWS THE ADDRESS TOO. mcp-oauth-start reads a connection's
   // server address off its catalog row, so a sticky slug on a connection

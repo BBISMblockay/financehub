@@ -573,8 +573,14 @@
       if (!token) {
         // A vendor already known to refuse SILO's sign-in: there is nothing
         // to try, and trying would end at their refusal with the form gone.
-        const vendorName = (_pasteVendor && _pasteVendor.name)
-          || (_pasteExisting && _pasteExisting.label);
+        // ...and only while the form still points AT that vendor. Replace
+        // the address with your own server and the refusal would otherwise
+        // still name the vendor whose tile opened the form, with no sign-in
+        // tried and no way to tell why. Found in review cycle 2.
+        const bare = (value) => String(value || '').replace(/\/+$/, '');
+        const forVendor = _pasteVendor && bare(_pasteVendor.server_url) === bare(url);
+        const forExisting = _pasteExisting && bare(_pasteExisting.server_url) === bare(url);
+        const vendorName = (forVendor && _pasteVendor.name) || (forExisting && _pasteExisting.label);
         if (vendorName) {
           // Inside the overlay, not on the page behind it: that was the first
           // day's defect and it reads as a dead button.

@@ -541,7 +541,7 @@ test('the page a vendor returns to forwards the code and adds nothing', async ()
 // ---- what a slug may point at ----------------------------------------------
 
 function fakeCaller({ catalog = null, connection = null, profile = { active_company_id: 'co-1' },
-  isAdmin = true, adminError = null } = {}) {
+  listedAtAddress = null, isAdmin = true, adminError = null } = {}) {
   return {
     rpc: async (name, args) => {
       if (name === 'silo_mcp_catalog_entry') {
@@ -554,7 +554,13 @@ function fakeCaller({ catalog = null, connection = null, profile = { active_comp
     },
     from: (table) => ({
       select: () => ({
-        eq: () => ({ maybeSingle: async () => ({ data: table === 'profiles' ? profile : connection }) }),
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: table === 'profiles' ? profile
+              : table === 'silo_mcp_catalog_v' ? listedAtAddress
+                : connection,
+          }),
+        }),
       }),
     }),
   };
@@ -786,6 +792,31 @@ test('a key connection asking to sign in again is sent to the key form too', asy
     },
   );
   assert.equal(fetchImpl.calls.length, 0, 'and nothing was asked of the vendor');
+});
+
+test('typing a key vendor’s address by hand is refused the same way', async () => {
+  // The key form starts a sign-in when the token box is left empty, so
+  // "Add a server by URL" was the way round the refusal the tile press and
+  // the reconnect both make -- and it ends at the vendor's own 400 page,
+  // which is what this route exists to avoid. Found in review cycle 2.
+  const fetchImpl = fakeFetch(DISCOVERY);
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({
+        listedAtAddress: { slug: 'apparelmagic', name: 'ApparelMagic', sign_in_route: 'paste_key', server_url: SERVER },
+      }),
+      admin: fakeCaller(),
+      fetchImpl,
+      rawUrl: `${SERVER}/`,
+      userId: 'user-1',
+    }),
+    (error) => {
+      assert.equal(error.code, 'needs_key');
+      assert.match(error.message, /key in your own ApparelMagic account/);
+      return true;
+    },
+  );
+  assert.equal(fetchImpl.calls.length, 0, 'and discovery never ran');
 });
 
 test('a listed-only catalog row cannot blank the address of a connection being re-signed-in', async () => {

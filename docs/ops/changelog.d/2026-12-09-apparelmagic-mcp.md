@@ -78,3 +78,35 @@ mutations, `credential-header.test.mjs` 6, the two sign-in suites, and
 `v2/tests/browser/ask-silo-mcp-directory.test.js` 87 checks. Four more fixes
 mutation-proved by hand.
 
+Review cycle 2 found seven more:
+
+- **One of cycle 1's own fixes had made a mutation vacuous.** Widening the
+  header CHECK left `keyheaderany` naming wording that no longer exists, so it
+  relaxed nothing and the suite failed on a missing pattern instead of a
+  missing guard — indistinguishable, from CI's side, from a mutation that
+  works. It now mutates what the file says, and asserts that it changed
+  something.
+- **An ordinary save re-derived the header and the slug.** Turning a
+  connection on calls the RPC with the address it already holds, and two live
+  states make that destructive: a connection whose catalog row has since been
+  corrected (20261207043000 moved monday's and deliberately left existing
+  connections alone) and one to a de-listed vendor. Both are only re-derived
+  when the address actually moves.
+- **"Add a server by URL" was the way round the refusal** — the form starts a
+  sign-in when the token box is empty, so typing a key vendor's address by
+  hand reached the vendor's refusal page. That branch now matches the catalog
+  by address too.
+- **The vendor's name outlived the address it was filled in for**: replacing
+  the URL with your own server still refused in that vendor's name, with no
+  sign-in tried.
+- **A re-key left the red line that asked for it.** The callback clears
+  `last_error` on a fresh sign-in; a pasted key is the same event, so the RPC
+  clears it too.
+- `stickyslug` and `anydocsurl` were declared but not in CI's mutation loop,
+  and the new migration and verify fragment were not in the workflow's
+  `paths` — a later correction to either alone would have merged without the
+  suite that applies it.
+
+Eight mutations now, all in CI. 88 browser checks, 29 database, 6 unit, 84 on
+the sign-in path.
+

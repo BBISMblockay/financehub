@@ -285,6 +285,20 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     const url = assertSafeUrl(rawUrl);
     serverUrl = url.toString();
     label = typeof rawUrl === 'string' && url.hostname ? url.hostname : 'Server';
+    // ...except that it MAY be one SILO lists, typed out by hand: the key
+    // form starts a sign-in when the token box is left empty, so without this
+    // "Add a server by URL" was the way round the refusal the tile press and
+    // the reconnect both make, and it ends at the same page the vendor shows
+    // nobody can act on. Matched on the address, the way the save RPC adopts
+    // one. Found in review cycle 2.
+    const listed = await catalogAtAddress(caller, serverUrl);
+    if (listed?.sign_in_route === 'paste_key') {
+      throw new Refusal(
+        `${listed.name} does not let SILO sign you in. Make a key in your own ${listed.name} account and paste it here instead.`,
+        409,
+        'needs_key',
+      );
+    }
   } else {
     throw new Refusal('Say which server to connect.', 400, 'no_server');
   }
@@ -371,6 +385,21 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     scope,
     authorizeParams,
   };
+}
+
+/** The directory row at this ADDRESS, if SILO lists one. The view is the
+ *  caller's own read and carries only active rows, which is the same thing
+ *  the save RPC matches on. A trailing slash is the one difference that is
+ *  not a difference. */
+async function catalogAtAddress(caller, serverUrl) {
+  const address = String(serverUrl || '').replace(/\/+$/, '');
+  if (!address) return null;
+  const { data } = await caller
+    .from('silo_mcp_catalog_v')
+    .select('slug,name,sign_in_route,server_url')
+    .eq('server_url', address)
+    .maybeSingle();
+  return data && data.sign_in_route ? data : null;
 }
 
 async function catalogEntry(caller, slug) {
