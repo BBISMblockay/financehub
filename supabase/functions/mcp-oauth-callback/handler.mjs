@@ -186,6 +186,11 @@ export async function handleCallback({ req, env, fetchImpl, createClient, now = 
     server_url: state.server_url,
     catalog_slug: state.catalog_slug,
     auth_kind: 'bearer',
+    // ...and an OAuth token travels the standard way. A row that had been
+    // connected with a key would otherwise keep that vendor's header and send
+    // the new bearer token in it, on a connection the page shows as healthy.
+    // Found in review.
+    auth_header: null,
     auth_token: accessToken,
     refresh_token: tokenJson.refresh_token || null,
     token_expires_at: expiryFrom(tokenJson, now()),

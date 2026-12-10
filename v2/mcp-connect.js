@@ -204,6 +204,18 @@
       if (!res.ok || !payload.url) {
         if (payload.code === 'needs_own_client') { openOwnClient(body, payload.error); return; }
         if (payload.code === 'no_oauth') { openPaste(payload.error); return; }
+        // The vendor's sign-in is closed to SILO and the server said so: the
+        // key form, with that vendor's own row filled in.
+        if (payload.code === 'needs_key') {
+          // Either a tile press, or a connection whose key expired asking to
+          // be signed in again. The second is why this carries the connection
+          // id: without it the only way to re-key would be Remove and start
+          // over, losing the tools chosen on it.
+          const row = body.connection_id ? rows.find((r) => r.id === body.connection_id) : null;
+          const entry = catalog.find((c) => c.slug === (body.slug || (row && row.catalog_slug))) || null;
+          openPaste(payload.error, entry, row || null);
+          return;
+        }
         say(payload.error || `${name} could not be opened for signing in.`, 'neg', 8000);
         return;
       }
@@ -278,7 +290,10 @@
           // the keyboard and a screen reader read it the same way the eye
           // does, and it carries no data-mcp-pick at all.
           const soon = c.sign_in_route === 'not_available';
-          const note = soon ? 'No sign-in yet' : (c.sign_in_route === 'own_client' ? 'Your IT sets it up' : '');
+          const note = soon ? 'No sign-in yet'
+            : c.sign_in_route === 'own_client' ? 'Your IT sets it up'
+            : c.sign_in_route === 'paste_key' ? 'Your own key'
+            : '';
           return `
           <button type="button" class="mcp-tile${soon ? ' mcp-tile--soon' : ''}"${soon ? ' disabled' : ` data-mcp-pick="${esc(c.slug)}"`}>
             ${markHtml(c, 26)}
@@ -321,6 +336,12 @@
     }
 
     let _pendingBody = null;
+    // The directory row the key form was opened from, if any.
+    let _pasteVendor = null;
+    // Whether the sign-in now in flight was started from the key form itself.
+    let _pasteWasTried = false;
+    // The connection the key form is replacing the credential of, if any.
+    let _pasteExisting = null;
 
     function openOwnClient(body, message) {
       _pendingBody = body;
@@ -336,11 +357,52 @@
       if (secret) secret.value = '';
     }
 
-    function openPaste(message) {
+    /** The key form. `vendor` is the directory row this was opened from, when
+     *  it was opened from one: a vendor whose sign-in is closed to SILO does
+     *  not want a URL typed out, it wants its own key, so the name and the
+     *  address are filled in and the only thing left to do is paste. A press
+     *  that got here from anywhere else is exactly what it was before. */
+    function openPaste(message, vendor, existing) {
+      // A sign-in STARTED FROM THIS FORM and refused lands here carrying the
+      // URL the person just typed, and that is the one case where the form
+      // must keep what it holds -- clearing it would make them type the
+      // address again. Anything else opens a clean form. Keeping it on any
+      // message at all was worse than clearing: pressing a key vendor, going
+      // back, then pressing a vendor with no sign-in left that vendor's
+      // message above the FIRST vendor's address, and a key pasted there
+      // would have gone to the wrong company. Found in review.
+      const keep = _pasteWasTried && !vendor && Boolean(message);
+      _pasteWasTried = false;
+      _pasteVendor = vendor || null;
+      // A connection being RE-KEYED rather than made: the save goes to that
+      // row, so the tools chosen on it survive a key that expired.
+      _pasteExisting = existing && existing.id ? existing : null;
       if (!openPanel('paste')) {
         setStatus(message || 'That server needs a token. Open Connect AI to add it.', 'neg', 8000);
         return;
       }
+      const label = host.querySelector('[data-mcp-paste-label]');
+      const url = host.querySelector('[data-mcp-paste-url]');
+      const token = host.querySelector('[data-mcp-paste-token]');
+      if (!keep) {
+        const from = _pasteExisting || vendor;
+        if (label) label.value = from ? (from.label || from.name || '') : '';
+        if (url) url.value = from ? (from.server_url || '') : '';
+        if (token) token.value = '';
+      }
+      const docs = host.querySelector('[data-mcp-paste-docs]');
+      if (docs) {
+        // Checked here as well as in the database: this is the one catalog
+        // value the page puts in an href, and every other one it draws is
+        // refused unless it is what it claims to be.
+        const raw = vendor && vendor.docs_url ? String(vendor.docs_url) : '';
+        const href = /^https:\/\/[^\s<>"']+$/.test(raw) ? raw : '';
+        docs.hidden = !href;
+        if (href) { docs.href = href; docs.textContent = `Where to find your ${vendor.name} key`; }
+        else docs.removeAttribute('href');
+      }
+      if (vendor && token) token.focus();
+      else if (label) label.focus();
       const note = host.querySelector('[data-mcp-paste-note]');
       if (note) { note.textContent = message || ''; note.hidden = !message; }
     }
@@ -509,19 +571,46 @@
       const shared = host.querySelector('[data-mcp-paste-shared]').checked;
       if (!label || !url) { setStatus('A name and a server address, please.', 'neg'); return; }
       if (!token) {
+        // A vendor already known to refuse SILO's sign-in: there is nothing
+        // to try, and trying would end at their refusal with the form gone.
+        // ...and only while the form still points AT that vendor. Replace
+        // the address with your own server and the refusal would otherwise
+        // still name the vendor whose tile opened the form, with no sign-in
+        // tried and no way to tell why. Found in review cycle 2.
+        const bare = (value) => String(value || '').replace(/\/+$/, '');
+        const forVendor = _pasteVendor && bare(_pasteVendor.server_url) === bare(url);
+        const forExisting = _pasteExisting && bare(_pasteExisting.server_url) === bare(url);
+        const vendorName = (forVendor && _pasteVendor.name) || (forExisting && _pasteExisting.label);
+        if (vendorName) {
+          // Inside the overlay, not on the page behind it: that was the first
+          // day's defect and it reads as a dead button.
+          say(`Paste the key from your ${vendorName} account.`, 'neg', 8000);
+          return;
+        }
         // No token given: try a sign-in first, which is what most servers
-        // want now. If it has none, the refusal brings the person back here.
+        // want now. If it has none, the refusal brings the person back here,
+        // with what they typed still in the form.
+        _pasteWasTried = true;
         await startSignIn({ server_url: url, shared });
         return;
       }
+      // Re-keying an existing connection keeps everything chosen on it: its
+      // tools, its write ticks, whether it is on. Only the credential moves.
+      const existing = _pasteExisting;
       const { error } = await db.rpc('silo_mcp_connection_save', {
-        p_id: null, p_label: label, p_server_url: url,
-        p_tool_allowlist: [], p_write_allowlist: [],
-        p_auth_token: token, p_enabled: false, p_shared: shared,
+        p_id: existing ? existing.id : null, p_label: label, p_server_url: url,
+        p_tool_allowlist: existing ? (existing.tool_allowlist || []) : [],
+        p_write_allowlist: existing ? (existing.write_allowlist || []) : [],
+        p_auth_token: token, p_enabled: existing ? existing.enabled : false,
+        p_shared: existing ? existing.is_shared : shared,
       });
       if (error) { setStatus('Could not add that: ' + error.message, 'neg'); return; }
+      _pasteVendor = null;
+      _pasteExisting = null;
       closePanels();
-      setStatus(`${label} added. Press Tools to choose what SILO may use.`, 'pos', 4000);
+      setStatus(existing
+        ? `${label} has a new key.`
+        : `${label} added. Press Tools to choose what SILO may use.`, 'pos', 4000);
       await refresh();
     }
 
@@ -570,6 +659,13 @@
           return;
         }
         if (entry.sign_in_route === 'own_client') { openOwnClient({ slug: entry.slug }, null); return; }
+        // A vendor that will not sign SILO in. Nothing is opened at the
+        // vendor at all -- the press goes straight to the key form, because
+        // a sign-in started here could only end at their refusal.
+        if (entry.sign_in_route === 'paste_key') {
+          openPaste(`${entry.name} connects with a key you make in your own ${entry.name} account.`, entry);
+          return;
+        }
         press(t, entry.slug, () => startSignIn({ slug: entry.slug }, entry.name));
         return;
       }
@@ -621,6 +717,7 @@
           access_denied: 'The sign-in was declined.',
           missing_params: 'That sign-in came back incomplete. Try again.',
           not_permitted: 'Only an admin can connect a server for the whole workspace. Nothing was saved.',
+          needs_key: 'That one connects with a key from your own account, not a sign-in.',
         }[failed] || `That sign-in did not finish (${failed}).`;
         setStatus(said, 'neg', 8000);
       }

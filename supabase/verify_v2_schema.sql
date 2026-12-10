@@ -12072,7 +12072,13 @@ with withheld(table_name, column_name) as (
     -- not carry it. scripts/tests/mcp-directory-database.test.mjs fails if
     -- either is ever granted.
     ('silo_mcp_connections','protocol_dialect'),
-    ('silo_mcp_connections','protocol_dialect_at')
+    ('silo_mcp_connections','protocol_dialect_at'),
+    -- WHICH HEADER this connection's credential travels in (20261209233000).
+    -- Not a secret -- a header name -- but it is how the token is sent, it is
+    -- copied from the directory row by the save RPC rather than typed, and
+    -- the page draws a row from silo_mcp_connections_v, which does not carry
+    -- it. Granting it would widen the table for nothing.
+    ('silo_mcp_connections','auth_header')
 ), granted as (
   select p.table_name, p.column_name
     from information_schema.column_privileges p
