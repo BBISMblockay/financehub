@@ -147,12 +147,13 @@ test('Ask SILO is its own section right after Start, on both profiles, for the s
   for (const profile of ['grandfathered', 'standard']) {
     const sections = navSectionsForProfile(profile, 'marketing', 'owner_admin', new Set());
     assert.deepEqual(sections.slice(0, 2).map((s) => s.section), ['Start', 'Ask SILO'], profile);
-    // Routines (20261208230000) is a NAV_ITEMS row marked `tabOf`, so it has
-    // its own gate and its own "Jump to" entry while the SIDEBAR still draws
-    // exactly one Ask SILO row -- the section stays a featured single row
-    // rather than becoming an ordinary expandable group.
+    // Ask SILO is one featured row. It briefly had a second `tabOf` row --
+    // Routines, from 20261208230000 -- which was retired 2026-12-10; the
+    // section is back to a single row rather than an expandable group. A new
+    // tabOf row here would appear in navSectionsForProfile but NOT in
+    // sidebarSections, so assert both, as below.
     assert.deepEqual(sections[1].items.map((i) => [i.id, i.label]),
-      [['reports/silo-chat', 'Ask SILO'], ['reports/routines', 'Routines']], profile);
+      [['reports/silo-chat', 'Ask SILO']], profile);
     const drawn = globalStub.SiloNav.sidebarSections(sections)
       .find((s) => s.section === 'Ask SILO');
     assert.deepEqual(drawn.items.map((i) => i.id), ['reports/silo-chat'], `${profile}: one Ask SILO row is drawn`);

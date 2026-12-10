@@ -28,6 +28,11 @@ const MUTATIONS = {
     '<div class="bcn-header-actions"><button id="btnConceptMode" class="bcn-btn bcn-btn--ghost" type="button">New concept</button>'],
   noicons: ['/silo-chat.html', '<span class="ac-btn-ico" aria-hidden="true">', '<span class="ac-btn-gone" hidden aria-hidden="true">'],
   noexit: ['/silo-chat.html', "el('btnExitConceptMode').addEventListener('click', () => setWorkflow(null));", ''],
+  // Routines was retired 2026-12-10. A link back to a stub that only
+  // redirects is a dead action in the header, so the count and the order are
+  // both pinned against it returning.
+  routinesback: ['/silo-chat.html', '<button id="btnNewChat"',
+    '<a id="lnkRoutines" class="bcn-btn bcn-btn--ghost" href="/v2/routines.html"><span class="ac-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="9"/></svg></span>Routines</a><button id="btnNewChat"'],
 };
 const MUT = process.env.ASK_SILO_HEADER_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -73,12 +78,13 @@ const r = createReporter('ask-silo-header-actions');
     stroke: el.querySelector('.ac-btn-ico svg')?.getAttribute('stroke') || null,
   })));
   // Five since 2026-12-07, when History joined them between Tools and New
-  // chat; six since 2026-12-08, when Routines joined on the same terms (it is
-  // an <a>, because it leaves the page rather than opening an overlay here --
-  // the assertions below about icons, colour and layout hold for it too).
-  r.test('six actions remain', () => r.eq(actions.length, 6));
+  // chat. Routines was a sixth from 2026-12-08 and was retired 2026-12-10, so
+  // five again -- and the Routines link must not come back on its own, which
+  // is what pinning the exact order catches.
+  r.test('five actions remain', () => r.eq(actions.length, 5));
   r.test('in the order they were', () => r.eq(actions.map((a) => a.id).join(','),
-    'btnSaved,btnNotes,btnTools,btnHistory,lnkRoutines,btnNewChat'));
+    'btnSaved,btnNotes,btnTools,btnHistory,btnNewChat'));
+  r.ok('the retired Routines link is gone', await page.$('#lnkRoutines') === null);
   r.ok('every one has exactly one icon', actions.every((a) => a.icons === 1));
   r.ok('every one keeps its words', actions.every((a) => a.label.length > 2));
   r.ok('the icons inherit the button\'s colour', actions.every((a) => a.stroke === 'currentColor'));
