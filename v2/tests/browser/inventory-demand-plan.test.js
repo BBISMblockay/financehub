@@ -38,6 +38,9 @@ const MUTATIONS = {
   // A rejected line leaves its empty Draft PO behind.
   orphanheader: ['/v2/demand-plan.js',
     "          await S.db.from('po_headers').delete().eq('id', made.data.id);\n", ''],
+  // A PO with no factory behind it is refused instead of asking for one.
+  nofactoryask: ['/v2/demand-plan.js', '      await askFactory(titles);',
+    "      note('These titles have no factory on any past PO.', 'warn');"],
   // The lead time stops saying where it came from.
   nobasis: ['/v2/demand-plan.js', "+ basisPill(r) + '</td>'", "+ '' + '</td>'"],
 };
@@ -86,6 +89,10 @@ const BUY = [
         factory_name: '<img src=x onerror="window.__PWNED__=1">',
         on_hand: 10, weekly_velocity: 20, days_of_cover: 3,
         suggested_order_qty: 300, risk_30d: 1200 }),
+  // No past PO names a factory for this one, which is most of the 953.
+  row({ product_title: 'NO FACTORY TEE', factory_id: null, factory_name: null,
+        on_hand: 0, weekly_velocity: 60, days_of_cover: 0,
+        suggested_order_qty: 1290, risk_30d: 800 }),
   row({ product_title: 'NEW HOODIE', factory_id: 'f2', factory_name: 'FACTORY TWO',
         on_hand: 60, weekly_velocity: 70, days_of_cover: 6,
         suggested_order_qty: 900, risk_30d: 12000,
@@ -339,6 +346,10 @@ const r = createReporter('inventory-demand-plan');
       { id: 1, product_title: 'YOUTH TEE', product_type: 'T-Shirt', variant_sku: 'YS-1', variant_title: 'YS', location_name: 'HQ', avail_qty: 801, sold_30: 500, company_entity_id: 'test-company', snapshot_at: '2026-12-10T00:00:00Z' },
     ],
     product_tags: [],
+    factories: [
+      { id: 'f1', factory_name: 'FACTORY ONE', short_code: 'F1', company_entity_id: 'test-company' },
+      { id: 'f9', factory_name: 'KCM TAR', short_code: 'KCM', company_entity_id: 'test-company' },
+    ],
   }, { rpc: { chat_run_readonly_query: planRpcSrc, generate_next_po_name: () => 'PO-FIXTURE-002' },
        ready: () => !!document.getElementById('tabDemand') });
   await page2.waitForFunction(() => document.querySelectorAll('#tbody tr').length > 0, null, { timeout: 20000 });
@@ -428,6 +439,53 @@ const r = createReporter('inventory-demand-plan');
   r.ok('the settings are a per-workspace row, not a constant',
     saved.length === 1 && saved[0].t === 'demand_plan_settings' && Number(saved[0].rows.risk_threshold) === 2500,
     JSON.stringify(saved));
+
+  /* ---- 9. a PO for a title no past PO gives a factory for -------------- */
+  console.log('\n── a buy with no factory asks for one ──');
+  await page2.click('#demandPane [data-tab="buy"]');
+  await page2.waitForTimeout(150);
+  await page2.evaluate(() => {
+    document.querySelectorAll('#demandPane [data-pick]').forEach((c) => {
+      const want = c.getAttribute('data-pick') === 'NO FACTORY TEE';
+      if (c.checked !== want) { c.checked = want; c.dispatchEvent(new Event('change', { bubbles: true })); }
+    });
+  });
+  await page2.waitForTimeout(100);
+  await page2.evaluate(() => { window.__QUERIES__.length = 0; });
+  await page2.click('#demandPane [data-startsel]');
+  await page2.waitForTimeout(500);
+  const picker = await page2.$('#demandPane .dp-pickfac');
+  r.ok('it asks for a factory instead of refusing', !!picker);
+  const opts = await page2.$$eval('#demandPane [data-factorysel] option', (els) => els.map((e) => e.textContent.trim()));
+  r.ok('the workspace’s own factories are offered', opts.some((o) => /KCM TAR/.test(o)), JSON.stringify(opts));
+  const wroteNone = await page2.evaluate(() => window.__QUERIES__.filter((q) => q._op === 'insert').map((q) => q.table));
+  r.ok('and nothing is written before the pick', wroteNone.length === 0, JSON.stringify(wroteNone));
+  r.ok('the factory list is the workspace’s, scoped by company',
+    await page2.evaluate(() => window.__QUERIES__.some((q) => q.table === 'factories'
+      && JSON.stringify(q.filters || []).includes('company_entity_id'))));
+
+  // Pressing with nothing picked writes nothing: the page asks again.
+  await page2.evaluate(() => { window.__QUERIES__.length = 0; });
+  await page2.click('#demandPane [data-factorygo]');
+  await page2.waitForTimeout(300);
+  const blank = await page2.evaluate(() => window.__QUERIES__.filter((q) => q._op === 'insert').length);
+  r.ok('an empty pick writes nothing', blank === 0, String(blank));
+
+  await page2.selectOption('#demandPane [data-factorysel]', 'f9');
+  await page2.evaluate(() => {
+    const push = window.__QUERIES__.push.bind(window.__QUERIES__);
+    const seen = [];
+    window.__QUERIES__.push = (q) => {
+      try { seen.push(JSON.parse(JSON.stringify(q))); sessionStorage.setItem('__writes2__', JSON.stringify(seen)); } catch (e) { /* circular */ }
+      return push(q);
+    };
+  });
+  await page2.click('#demandPane [data-factorygo]');
+  await page2.waitForURL(/po-builder\.html\?po_id=/, { timeout: 15000 });
+  const w2 = JSON.parse(await page2.evaluate(() => sessionStorage.getItem('__writes2__') || '[]'));
+  const h2 = w2.find((q) => q.table === 'po_headers' && q._op === 'insert');
+  r.ok('the PO is written against the factory the person picked',
+    !!h2 && h2.rows.factory_id === 'f9', JSON.stringify(h2 && h2.rows));
 
   await page.close();
   await page2.close();

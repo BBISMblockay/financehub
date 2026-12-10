@@ -67,6 +67,14 @@ switch (MUT) {
   case 'rawquote':
     mutate('value.replace(/\'/g, "\'\'")', 'value');
     break;
+  // A cover figure at or below zero is printed as a negative day count.
+  case 'negativedays':
+    mutate("    if (d <= 0) return 'is out of stock now';\n", '');
+    break;
+  // A buy row shows its cover without the lead time that makes it a buy.
+  case 'coverwithoutlead':
+    mutate("if (lead && num(r.days_of_cover) < lead) cover += ' against a ' + fmt(lead) + '-day lead';", '');
+    break;
   // A full page of rows is treated as the whole answer.
   case 'fullpageok':
     mutate("if (r.data.length >= 1000) throw new Error('Too many rows to plan from');\n", '');
@@ -208,6 +216,35 @@ r.test('a title that runs dry before its own PO lands names the arrival', () => 
   r.truthy(risk, 'a risk decision');
   r.has(risk.title, 'INFLIGHT runs out in 11 days');
   r.has(risk.title, '600 units land 2027-01-20');
+});
+
+r.test('a title already out of stock is never "-1 days"', () => {
+  const d = DP.decisionsFor(state({
+    rows: {
+      buy: [],
+      risk: [title({ product_title: 'GONE', status: 'at_risk', on_hand: -5, days_of_cover: -1, on_order: 9275, next_arrival: '2026-12-11', risk_30d: 50000 })],
+      dont: [], arrivals: []
+    },
+    asOf: '2026-12-10'
+  }));
+  const risk = d.find((x) => x.kind === 'risk');
+  r.truthy(risk, 'a risk decision');
+  r.has(risk.title, 'GONE is out of stock now');
+  r.not(risk.title, '-1', 'no negative day count');
+  // The day it lands is the day a buyer acts on, so tomorrow says tomorrow.
+  r.has(risk.title, '9,275 units land tomorrow');
+});
+
+r.test('a buy row with cover left says what makes it a buy', () => {
+  const d = DP.decisionsFor(state({
+    rows: {
+      buy: [title({ product_title: 'COVERED', status: 'order_now', on_hand: 642, days_of_cover: 77, lead_days: 90, weekly_velocity: 58, suggested_order_qty: 605, risk_30d: 31000 })],
+      risk: [], dont: [], arrivals: []
+    }
+  }));
+  const order = d.find((x) => x.kind === 'order');
+  r.truthy(order, 'an order decision');
+  r.has(order.why, '642 on hand, 77 days of cover against a 90-day lead');
 });
 
 r.test('the seasonal refusal is one line over every title it covers', () => {
