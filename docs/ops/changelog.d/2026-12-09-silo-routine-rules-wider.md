@@ -5,7 +5,7 @@ compared to all available capabilities silo has", and it should cover what Ask
 SILO does not have yet. Measured live first: **82 company-scoped tables carry a
 status, stage or state column, and 7 of them have any action card.**
 
-Added (migration `20261209233000`, data only — no table, no function, no new
+Added (migration `20261210030000`, data only — no table, no function, no new
 authority): capabilities `set_ad_idea_status` and `set_launch_status`, and rules
 `ad_ideas_stale_idea` (an idea nobody picked up in N days → retired),
 `launches_planned_near_date` (still only planned with N days to go → assets
