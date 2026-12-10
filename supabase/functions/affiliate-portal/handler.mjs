@@ -246,6 +246,12 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
           kind: i.kind, title: i.title, note: i.note ?? null, event_on: i.event_on ?? null,
           image_url: IMAGE_RE.test(String(i.image_url || '')) ? i.image_url : null,
           link: i.product_path ? affiliateLink(store, code, i.product_path) : null,
+          // Whether the seeding price can be offered on this row at all: a
+          // seed code is a discount restricted to ONE product, so without a
+          // store path there is nothing to restrict it to and the database
+          // refuses the request (20261210220000). Said here so the portal
+          // does not draw an offer that can only come back as an error.
+          seedable: Boolean(i.product_path),
           // A launch the rep has put their hand up for, and what it asks
           // them to push. Absent on everything else.
           ...(i.kind === 'launch' ? {

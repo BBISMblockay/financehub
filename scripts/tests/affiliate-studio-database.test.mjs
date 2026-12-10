@@ -55,6 +55,8 @@
 //   AFFILIATE_DB_MUTATION=seedpaystored the payback ignores a partial refund of the seed order
 //   AFFILIATE_DB_MUTATION=seednullrefund a seed order whose refunds were never measured is paid back
 //   AFFILIATE_DB_MUTATION=seedmixedguess a refund on a mixed cart is read as this product's refund
+//   AFFILIATE_DB_MUTATION=seedlaunchok  a launch's products can be claimed at the seeding price
+//   AFFILIATE_DB_MUTATION=seednopathok  a product with no store path can be claimed, and its code never made
 //   AFFILIATE_DB_MUTATION=company       programs select policy without the company filter
 //   AFFILIATE_DB_MUTATION=gate          can_manage_affiliate_programs() is true for anyone
 //   AFFILIATE_DB_MUTATION=anyagerate    an old order's refund is re-priced at today's rate
@@ -2658,8 +2660,8 @@ await check('S1 a shared product is approved as it is asked for; a product they 
 // approved forever.
 await check('S1b seeding is offered on the shared side of products only', async () => {
   await as(U.ownerA, A);
-  await one(`insert into affiliate_feed_items(company_entity_id, program_id, kind, source_id, title, event_on)
-             values ($1,$2,'launch','launch-9','Winter drop', current_date + 7) returning id`, [A, progA]);
+  const launch = (await one(`insert into affiliate_feed_items(company_entity_id, program_id, kind, source_id, title, event_on)
+                             values ($1,$2,'launch','launch-9','Winter drop', current_date + 7) returning id`, [A, progA])).id;
   // With a store path of its own, so what refuses it is the RULE -- a launch
   // tells reps what to push -- and not the missing path.
   const pushed = (await one(`insert into affiliate_feed_items(company_entity_id, program_id, kind, source_id, title, parent_source_id, product_path)
@@ -2684,7 +2686,7 @@ await check('S1b seeding is offered on the shared side of products only', async 
   assert.equal(ok.state, 'approved', 'while a product the brand shared is still approved as it is asked for');
   await asSuper();
   await db.query('delete from affiliate_seed_claims where feed_item_id = $1', [shared]);
-  await db.query('delete from affiliate_feed_items where id = any($1)', [[pushed, pathless, shared]]);
+  await db.query('delete from affiliate_feed_items where id = any($1)', [[pushed, pathless, shared, launch]]);
   await as(null, null);
 });
 

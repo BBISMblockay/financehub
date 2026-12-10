@@ -707,6 +707,9 @@ function seedBtn(i) {
   if (i.kind !== 'product' || !i.id || !SEEDS.offer?.enabled) return '';
   const c = seedFor(i.id);
   if (c) return `${seedPill(c)}`;
+  // No store path, no offer: the database refuses such a request, so showing
+  // the button would only hand the rep a 403 (20261210220000).
+  if (i.seedable === false) return '';
   return `<button class="bcn-btn bcn-btn--ghost" type="button" data-seed="${esc(i.id)}">Get it ${esc(SEEDS.offer.percent)}% off</button>`;
 }
 // A launch's products are what it asks the rep to PUSH, not stock to claim
@@ -718,7 +721,8 @@ function seedState(id) {
   return c ? seedPill(c) : '';
 }
 // Products are asked for only from what the brand shared ("Get it N% off" on
-// a shared product or a launch's product), never typed in (Blake, 2026-11-13).
+// a product the brand put in the feed), never typed in (Blake, 2026-11-13)
+// and never from a launch's push list (Blake, 2026-12-10).
 function seedCard() {
   const o = SEEDS.offer || {};
   if (!o.enabled && !SEEDS.claims.length) return '';

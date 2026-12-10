@@ -44,6 +44,7 @@
  *   AFFILIATE_UI_MUTATION=logoignored the join and portal pages ignore the company logo
  *   AFFILIATE_UI_MUTATION=logoanyurl  the pages show a logo from any address
  *   AFFILIATE_UI_MUTATION=seedpush    a launch's products are never offered at the seeding price
+ *   AFFILIATE_UI_MUTATION=seednopathui a product with no store page is never offered at the seeding price
  *   AFFILIATE_UI_MUTATION=seedstick   a product asked for keeps offering the button
  *   AFFILIATE_UI_MUTATION=feedhtml    a shared item's title is rendered as HTML in the portal
  *   AFFILIATE_UI_MUTATION=badgenone   a creator who never bought is badged a past customer too
@@ -368,6 +369,7 @@ const MUTATIONS = {
   // The PayPal rail (20261113040000).
   connflag: ['/affiliates/studio.js', '  return Boolean(conn && conn.is_active !== false && conn.credentials_set);', '  return Boolean(conn && conn.connected);'],
   // Claims and the order list (20261113070000).
+  seednopathui: ['/affiliates/portal.html', "  if (i.seedable === false) return '';\n", ''],
   seedpush: ['/affiliates/portal.html', "${esc(p.title)}${seedState(p.id)}</span>", "${esc(p.title)}${seedBtn({ kind: 'product', id: p.id })}</span>"],
   seedstick: ['/affiliates/portal.html', "    document.querySelectorAll('[data-seed]').forEach((x) => { if (seedFor(x.dataset.seed)) x.outerHTML = seedBtn({ kind: 'product', id: x.dataset.seed }); });\n", ''],
   seedqall: ['/affiliates/studio.js', "    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested').map((x) => x.id);", "    const ids = (S.d.seeds || []).map((x) => x.id);"],
@@ -2043,7 +2045,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         { id: 'f1', kind: 'launch', title: 'Spring <b>Drop</b>', event_on: '2099-03-01', note: null, image_url: null, link: 'https://shop.invalid/discount/PAT10?redirect=%2Fcollections%2Fspring', claimed: false, push: [] },
         { id: 'f2', kind: 'launch', title: 'Old drop', event_on: '2026-11-01', note: null, image_url: null, link: 'https://shop.invalid/discount/PAT10?redirect=%2Fcollections%2Fold', claimed: false, push: [] },
         { id: 'f3', kind: 'launch', title: 'Holiday cap', event_on: '2026-11-12', note: 'Limited run.', image_url: 'https://cdn.invalid/cap.jpg', link: 'https://shop.invalid/discount/PAT10?redirect=%2Fproducts%2Fcap', claimed: claimed.has('f3'), push: [{ id: 'g1', title: 'Wool cap', image_url: null, link: null }, { id: 'g2', title: 'Knit beanie', image_url: null, link: null }] },
-        { id: 'f4', kind: 'product', title: 'Trail Hat', image_url: null, link: 'https://shop.invalid/discount/PAT10?redirect=%2Fproducts%2Ftrail-hat' },
+        { id: 'f4', kind: 'product', title: 'Trail Hat', image_url: null, seedable: true, link: 'https://shop.invalid/discount/PAT10?redirect=%2Fproducts%2Ftrail-hat' },
+        { id: 'f5', kind: 'product', title: 'Mystery box', image_url: null, seedable: false, link: null },
         { kind: 'ad', title: 'Mud season', note: 'Grip that holds.', image_url: 'https://cdn.invalid/mud.jpg', link: 'https://shop.invalid/discount/PAT10?redirect=%2Fproducts%2Fmud-shoe' }] }, statement: { currency: 'USD', totals: { earned_cents: 1250, paid_cents: 0, unclaimed_cents: 1250, orders: 2, sales_cents: 12500, today: '2026-11-09' }, monthly: [{ month: '2026-11', orders: 2, amount_cents: 1250 }], codes: [{ code: 'PAT10', starts_on: '2026-10-01', ends_on: '2026-11-09', status: 'active' }, { code: 'PATNEXT', starts_on: '2026-11-10', ends_on: null, status: 'active' }, { code: 'PATOLD', starts_on: '2026-01-01', ends_on: '2026-02-01', status: 'retired' }],
         links: [{ destination_url: 'https://shop.invalid/collections/caps', link: 'https://shop.invalid/discount/PAT10?redirect=%2Fcollections%2Fcaps', starts_on: '2026-10-01', status: 'active' }], payouts: [], affiliate: { status: 'active', terms_version_accepted: 3, terms_accepted_at: now } } });
       if (body.action === 'payout_email') return reply(200, { payout_email: String(body.email || '').trim().toLowerCase() || null });
@@ -2251,6 +2254,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // seeding price is never offered on one.
     R.ok('a launch product is not offered at the seeding price', !(await seedPage.$('#calendar [data-cal-item="f3"] [data-seed]')));
     R.ok('and nothing under a launch carries the offer', !(await text(seedPage, '#calendar')).includes('Get it 50% off'));
+    // Nor a shared product with no store page behind it: the database refuses
+    // such a request, so offering it would only return an error.
+    R.ok('a shared product with no store page is not offered either', !(await seedPage.$('#feed [data-seed="f5"]')));
     R.has(await text(seedPage, '#seedCard'), '$30.00 / $60.00', 'progress is shown against 3x what they paid');
     R.has(await text(seedPage, '#seedCard'), 'sell 3× what you paid', 'the terms are one line');
     await seedPage.click('#feed [data-seed="f4"]');
