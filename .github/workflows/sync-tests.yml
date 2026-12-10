@@ -412,6 +412,8 @@ on:
       - 'v2/accounting-posting-start.js'
       - 'scripts/tests/accounting-posting-start.test.mjs'
       - 'scripts/tests/card-posting-start-database.test.mjs'
+      - 'scripts/tests/card-settlement-line-database.test.mjs'
+      - 'supabase/migrations/*card_batch_settlement_line_always.sql'
       - 'v2/accounting-mode.js'
       - 'scripts/tests/bookkeeping-mode-database.test.mjs'
       - 'scripts/tests/card-payment-match-database.test.mjs'
@@ -3634,6 +3636,22 @@ jobs:
             # A mutation whose target text is gone exits non-zero too, and would pass as killed.
             if grep -q "is stale" /tmp/posting-start-mutation.log; then
               cat /tmp/posting-start-mutation.log; echo "Stale posting cut-over mutation (target text gone): $mutation"; exit 1
+            fi
+          done
+
+      # A card batch's settlement line (the bank account for a feed, the payable
+      # for a card) used to be skipped when the coded lines already netted to
+      # zero. A swept bank account nets to zero, so the monthly entry reached
+      # QuickBooks with no line on the account it came from.
+      - name: Execute card settlement line regressions
+        run: |
+          node scripts/tests/card-settlement-line-database.test.mjs
+          for mutation in only-when-nonzero zero-skips-entity settle-wrong-side; do
+            if CARD_SETTLEMENT_MUTATION="$mutation" node scripts/tests/card-settlement-line-database.test.mjs > /tmp/settlement-mutation.log 2>&1; then
+              cat /tmp/settlement-mutation.log; echo "Survived settlement mutation: $mutation"; exit 1
+            fi
+            if grep -q "is stale" /tmp/settlement-mutation.log; then
+              cat /tmp/settlement-mutation.log; echo "Stale settlement mutation (target text gone): $mutation"; exit 1
             fi
           done
 
