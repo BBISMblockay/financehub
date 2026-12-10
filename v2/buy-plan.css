@@ -77,3 +77,30 @@ table.bcn-table.bp-table tr.bp-row--due td { background: var(--bcn-sunken); }
   .bp-card--table { display: block; }
   .bp-field input { width: 160px; }
 }
+
+/* The Locations section: a placement reading, pressable into one location.
+ * The press target is a <button> so a phone and a keyboard both reach it;
+ * the wide screen presses the table row instead. */
+.bp-item--press {
+  display: block; width: 100%; text-align: left; font: inherit; cursor: pointer;
+}
+.bp-item--press:hover { border-color: var(--bcn-accent); }
+table.bcn-table.bp-table tr.bp-row--press { cursor: pointer; }
+table.bcn-table.bp-table tr.bp-row--press:hover td { background: var(--bcn-sunken); }
+
+.bp-kpis--sub { padding-bottom: 8px; }
+
+.bp-drill-head {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;
+}
+.bp-drill-head b { font-size: 14px; color: var(--bcn-ink); }
+
+.bp-field--wide { flex: 1 1 100%; }
+.bp-checks { display: flex; flex-wrap: wrap; gap: 6px; }
+.bp-check {
+  display: flex; align-items: center; gap: 6px; font-size: 11px;
+  padding: 4px 8px; border: 1px solid var(--bcn-border); border-radius: 4px;
+  background: var(--bcn-surface); color: var(--bcn-ink-2); cursor: pointer;
+}
+.bp-check input { margin: 0; }
+.bp-check-n { color: var(--bcn-ink-3); }

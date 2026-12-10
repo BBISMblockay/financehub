@@ -43,6 +43,23 @@ const MUTATIONS = {
   // Settings stops being saved against the workspace, so a write lands
   // wherever the insert backstop puts it.
   nocompanysave: ['/v2/buy-plan.js', '      if (co && co.id) row.company_entity_id = co.id;', ''],
+  // A location NAME -- a person's own text, from their own store setup --
+  // reaches the page as markup.
+  rawlocation: ['/v2/buy-plan.js',
+    "'<div class=\"bp-item-h\"><b>' + esc(r.location_name || r.location_tag) + '</b>'",
+    "'<div class=\"bp-item-h\"><b>' + (r.location_name || r.location_tag) + '</b>'"],
+  // The locations section stops leading with the stock standing still.
+  locnosort: ['/v2/buy-plan.js',
+    '      return (locRank(b) - locRank(a)) || (locStuck(b) - locStuck(a)) ||\n        (num(b.on_hand) - num(a.on_hand));',
+    '      return 0;'],
+  // A location cannot be opened, so the section is a list with no way into
+  // the categories that are stranded there.
+  nolocdrill: ['/v2/buy-plan.js',
+    "      el.addEventListener('click', function () { openLocation(el.getAttribute('data-bploc')); });", ''],
+  // The exclusion is shown as saved and never written, so stock a workspace
+  // told the plan to ignore goes on covering it.
+  excludenotsaved: ['/v2/buy-plan.js',
+    "    if (pane.querySelector('[data-bpexclude]')) row.excluded_location_tags = excluded;", ''],
 };
 const MUT = process.env.BUY_PLAN_PAGE_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -124,7 +141,70 @@ const CATEGORIES = [
         not_planned_because: 'free with purchase, never bought' }),
 ];
 
-const FIX = { categories: CATEGORIES, settings: [{ horizon_days: 90, mix_window_days: 90 }] };
+/* ---- the locations fixture -------------------------------------------- */
+/* Production, measured 2026-12-10: 21 location tags, one of them 92% of the
+ * units sold, three holding 125,388 units against 591 sales between them, and
+ * one holding 78,556 with no sales in the series at all. Deliberately NOT in
+ * the order the page claims to show them in. */
+
+const LOC = {
+  as_of: '2026-12-10', horizon_days: 90, mix_window_days: 90,
+  stock_rows: 400, is_excluded: false,
+};
+const loc = (over) => Object.assign({}, LOC, over);
+
+const LOCATIONS = [
+  loc({ location_tag: 'online', location_name: 'Online store', units_window: 370347,
+        net_window: 7730619, share_units_pct: 91.8, share_net_pct: 93.1, on_hand: 278021,
+        on_hand_retail: 5600000, plan_units: 370347, gap_units: -92326, cover_days: 68,
+        placement: 'light' }),
+  loc({ location_tag: 'scottsdale', location_name: 'Scottsdale', units_window: 4192,
+        net_window: 112452, share_units_pct: 1.0, share_net_pct: 1.4, on_hand: 14097,
+        on_hand_retail: 280000, plan_units: 4192, gap_units: 9905, cover_days: 303,
+        placement: 'heavy' }),
+  loc({ location_tag: 'cooperstown', location_name: 'Cooperstown', units_window: 591,
+        net_window: 16736, share_units_pct: 0.1, share_net_pct: 0.2, on_hand: 19356,
+        on_hand_retail: 380000, plan_units: 591, gap_units: 18765, cover_days: 2948,
+        placement: 'stranded' }),
+  loc({ location_tag: 'cws', location_name: 'College World Series', units_window: 0,
+        net_window: 0, share_units_pct: 0, share_net_pct: 0, on_hand: 27476,
+        on_hand_retail: 540000, plan_units: null, gap_units: null, cover_days: null,
+        placement: 'no sales' }),
+  // The workspace told the plan not to count this one.
+  loc({ location_tag: 'wholesale', location_name: 'Wholesale', units_window: 0,
+        net_window: 0, share_units_pct: 0, share_net_pct: 0, on_hand: 78556,
+        on_hand_retail: 1500000, plan_units: null, gap_units: null, cover_days: null,
+        is_excluded: true, placement: 'excluded' }),
+  // A location NAME is a person's own text, and this one is markup.
+  loc({ location_tag: 'pwn', location_name: '<img src=x onerror="window.__PWNED_LOC__=1">',
+        units_window: 10, net_window: 100, share_units_pct: 0, share_net_pct: 0,
+        on_hand: 12, on_hand_retail: 100, plan_units: 10, gap_units: 2, cover_days: 108,
+        placement: 'heavy' }),
+];
+
+const LOC_CATS = {
+  cooperstown: [
+    { location_tag: 'cooperstown', product_type: 'Tees', units_window: 190, net_window: 5000,
+      on_hand: 4310, on_hand_retail: 86000, plan_units: 190, gap_units: 4120,
+      cover_days: 2041, category_units_window: 40000, category_on_hand: 60000,
+      stock_share_pct: 7.2, sales_share_pct: 0.5 },
+    { location_tag: 'cooperstown', product_type: 'Ornament', units_window: 0, net_window: 0,
+      on_hand: 9000, on_hand_retail: 27000, plan_units: null, gap_units: null,
+      cover_days: null, category_units_window: 120, category_on_hand: 9400,
+      stock_share_pct: 95.7, sales_share_pct: 0 },
+    { location_tag: 'cooperstown', product_type: 'Youth Boxers', units_window: 46, net_window: 900,
+      on_hand: 12, on_hand_retail: 240, plan_units: 46, gap_units: -34, cover_days: 23,
+      category_units_window: 900, category_on_hand: 412, stock_share_pct: 2.9,
+      sales_share_pct: 5.1 },
+  ],
+};
+
+const FIX = {
+  categories: CATEGORIES,
+  settings: [{ horizon_days: 90, mix_window_days: 90, excluded_location_tags: ['wholesale'] }],
+  locations: LOCATIONS,
+  locCats: LOC_CATS,
+};
 
 /* One answer per read, chosen by what the query asks for. Baked into the
  * function's source below, because the tab reads its plan during boot: a
@@ -133,6 +213,11 @@ function planRpc(args) {
   const q = String((args && args.query) || '');
   const F = window.__PLAN_FIXTURE__;
   if (q.includes('buy_plan_settings')) return F.settings;
+  if (q.includes('buy_plan_location_categories_v')) {
+    var m = q.match(/location_tag = '([^']*)'/);
+    return (m && F.locCats[m[1]]) || [];
+  }
+  if (q.includes('buy_plan_locations_v')) return F.locations;
   if (q.includes('buy_plan_v')) return F.categories;
   return [];
 }
@@ -250,6 +335,84 @@ const r = createReporter('inventory-buy-plan');
     quiet.some((q) => /Giveaway/.test(q.name) && /free with purchase/.test(q.why)),
     JSON.stringify(quiet));
 
+  /* ---- 4b. where the stock is against where it sells ------------------ */
+  console.log('\n── locations ──');
+  await page.click('#demandPane [data-bptab="locations"]');
+  await page.waitForTimeout(200);
+
+  const onOrderNote = await page.$eval('#demandPane .bp-late', (e) => e.textContent.replace(/\s+/g, ' ').trim());
+  r.ok('the section says once that what is on order belongs to no location',
+    /company-wide/.test(onOrderNote) && /no destination/.test(onOrderNote), onOrderNote);
+  r.ok('and the number it refuses to divide is the plan\u2019s own total',
+    /382/.test(onOrderNote), onOrderNote);
+
+  const locs = await page.$$eval('#demandPane .bp-list .bp-item', (els) => els.map((e) => ({
+    name: e.querySelector('b').textContent.trim(),
+    n: e.querySelector('.bp-item-n').textContent.trim(),
+    why: e.querySelector('.bp-item-w').textContent.replace(/\s+/g, ' ').trim(),
+    pills: Array.from(e.querySelectorAll('.bp-pill')).map((p) => p.textContent.trim()),
+  })));
+  r.ok('every location with stock or sales is listed', locs.length === 6,
+    JSON.stringify(locs.map((l) => l.name)));
+  r.ok('the stock standing still leads, biggest pile first',
+    locs[0] && /Wholesale/.test(locs[0].name), JSON.stringify(locs.map((l) => l.name)));
+  r.ok('a location that sold nothing says so, and claims no cover',
+    locs.some((l) => /College World Series/.test(l.name)
+      && /nothing sold here in 90 days/.test(l.why) && !/days of cover/.test(l.why)),
+    JSON.stringify(locs.map((l) => l.why)));
+  r.ok('one holding years of its own demand says how much over it is',
+    locs.some((l) => /Cooperstown/.test(l.name) && /18,765 more than its window needs/.test(l.why)),
+    JSON.stringify(locs.map((l) => l.why)));
+  r.ok('a share under half a percent is not rounded away',
+    locs.some((l) => /Cooperstown/.test(l.name) && /0\.1% of demand/.test(l.why)),
+    JSON.stringify(locs.map((l) => l.why)));
+  r.ok('the one the workspace excluded says so on its row',
+    locs.some((l) => /Wholesale/.test(l.name) && l.pills.includes('excluded')),
+    JSON.stringify(locs.map((l) => l.pills)));
+  r.ok('no row offers a per-location number to order',
+    !locs.some((l) => /open to buy|on order/i.test(l.why)), JSON.stringify(locs.map((l) => l.why)));
+
+  /* A location name comes from a person's own store setup. */
+  r.ok('a location name that is markup reaches the page as text',
+    (await page.evaluate(() => window.__PWNED_LOC__)) === undefined);
+  r.ok('and is shown, not swallowed',
+    locs.some((l) => /<img src=x/.test(l.name)), JSON.stringify(locs.map((l) => l.name)));
+
+  /* ---- 4c. one location opened --------------------------------------- */
+  console.log('\n── inside one location ──');
+  // On a wide screen the press target is the table row; the phone presses the
+  // list button, which is checked at the end of this file.
+  r.ok('the narrow screen\u2019s own press target is there too',
+    !!(await page.$('#demandPane .bp-list button[data-bploc="cooperstown"]')));
+  await page.click('#demandPane .bp-card--table [data-bploc="cooperstown"]');
+  await page.waitForFunction(() => !!document.querySelector('#demandPane .bp-drill-head'),
+    null, { timeout: 15000 });
+  const drillTables = await page.evaluate(() => window.__QUERIES__.length);
+  const drill = await page.$$eval('#demandPane .bp-list .bp-item', (els) => els.map((e) => ({
+    name: e.querySelector('b').textContent.trim(),
+    n: e.querySelector('.bp-item-n').textContent.trim(),
+    why: e.querySelector('.bp-item-w').textContent.replace(/\s+/g, ' ').trim(),
+  })));
+  r.ok('the location is named at the top',
+    /Cooperstown/.test(await page.$eval('#demandPane .bp-drill-head', (e) => e.textContent)));
+  r.ok('its categories are there, biggest surplus first',
+    drill[0] && drill[0].name === 'Ornament', JSON.stringify(drill.map((d) => d.name)));
+  r.ok('a category it has never sold is counted as all surplus',
+    drill[0] && drill[0].n === '+9,000', drill[0] && drill[0].n);
+  r.ok('a row says what share of the stock and of the sales stands there',
+    drill.some((d) => /95.7% of the stock here, 0% of the sales/.test(d.why)),
+    JSON.stringify(drill.map((d) => d.why)));
+  r.ok('and a category short HERE is still shown as short',
+    drill.some((d) => /Youth Boxers/.test(d.name) && d.n === '-34'),
+    JSON.stringify(drill.map((d) => d.n)));
+  r.ok('the drill-down was read for that location alone',
+    drillTables > 0 && (await page.evaluate(() => window.__QUERIES__
+      .filter((q) => q.table === 'rpc:chat_run_readonly_query').length)) >= 3);
+  await page.click('#demandPane [data-bpback]');
+  await page.waitForTimeout(150);
+  r.ok('and BACK returns to the locations',
+    !(await page.$('#demandPane .bp-drill-head')) && !!(await page.$('#demandPane [data-bploc]')));
+
   /* ---- 5. the per-title view is kept whole ---------------------------- */
   console.log('\n── the titles underneath ──');
   await page.click('#demandPane [data-bptab="titles"]');
@@ -263,6 +426,11 @@ const r = createReporter('inventory-buy-plan');
   await page.click('#demandPane [data-bptab="settings"]');
   await page.waitForTimeout(150);
   await page.$eval('#demandPane [data-setting="horizon_days"]', (el) => { el.value = '120'; });
+  // The exclusion a workspace already set is shown as set, and another is
+  // added beside it.
+  const already = await page.$eval('#demandPane [data-bpexclude="wholesale"]', (el) => el.checked);
+  r.ok('a location already excluded is shown as excluded', already === true);
+  await page.click('#demandPane [data-bpexclude="cws"]');
   await page.click('#demandPane [data-savesettings]');
   await page.waitForTimeout(400);
   const wrote = await page.evaluate(() => window.__QUERIES__
@@ -271,6 +439,10 @@ const r = createReporter('inventory-buy-plan');
   r.ok('the plan window is saved against the workspace',
     wrote.length === 1 && Number(wrote[0].horizon_days) === 120
       && typeof wrote[0].company_entity_id === 'string' && wrote[0].company_entity_id.length > 0,
+    JSON.stringify(wrote));
+  r.ok('and so is the stock a workspace says not to count',
+    wrote.length === 1 && Array.isArray(wrote[0].excluded_location_tags)
+      && wrote[0].excluded_location_tags.slice().sort().join(',') === 'cws,wholesale',
     JSON.stringify(wrote));
 
   /* ---- 7. the phone, which is what this page was rebuilt for ---------- */
@@ -306,6 +478,21 @@ const r = createReporter('inventory-buy-plan');
   });
   r.ok('Settings is usable on the phone, not hidden with the table',
     settingsOnPhone.field === true && settingsOnPhone.save === true, JSON.stringify(settingsOnPhone));
+  await phone.click('#demandPane [data-bptab="locations"]');
+  await phone.waitForTimeout(250);
+  const locsOnPhone = await phone.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('#demandPane .bp-list .bp-item'));
+    const table = document.querySelector('#demandPane .bp-card--table');
+    return {
+      rows: rows.length,
+      pressable: rows.filter((e) => e.tagName === 'BUTTON' && e.hasAttribute('data-bploc')).length,
+      table: !!table && getComputedStyle(table).display !== 'none',
+    };
+  });
+  r.ok('the phone gets the locations as a list', locsOnPhone.rows === 6, JSON.stringify(locsOnPhone));
+  r.ok('and every one of them can be opened by thumb',
+    locsOnPhone.pressable === 6, JSON.stringify(locsOnPhone));
+  r.ok('without the desktop\u2019s table underneath', locsOnPhone.table === false, JSON.stringify(locsOnPhone));
   await phone.click('#demandPane [data-bptab="buy"]');
   await phone.waitForTimeout(200);
 

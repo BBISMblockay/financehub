@@ -80,8 +80,37 @@ switch (MUT) {
   // The phone loses Settings: hiding the card CLASS hides the settings panels
   // too, which is the fault this page was rebuilt for, on the same tab.
   case 'hidesettings':
-    mutate("'<div class=\"bcn-card bp-card bp-card--table\"><div class=\"bcn-matrix-scroll\">'",
-           "'<div class=\"bcn-card bp-card\"><div class=\"bcn-matrix-scroll\">'");
+    // Every table card, not the first: the Locations section has two of its
+    // own, and leaving one behind made this mutation pass.
+    mutate(/bcn-card bp-card bp-card--table/g, 'bcn-card bp-card');
+    break;
+  // The locations section stops leading with the stock that is standing
+  // still, so a location holding eight years of its own demand is somewhere
+  // down a list of twenty-one.
+  case 'locunsorted':
+    mutate(`  function sortLocations(rows) {
+    return rows.slice().sort(function (a, b) {
+      return (locRank(b) - locRank(a)) || (locStuck(b) - locStuck(a)) ||
+        (num(b.on_hand) - num(a.on_hand));
+    });
+  }`, '  function sortLocations(rows) { return rows.slice(); }');
+    break;
+  // The section stops saying that what is on order belongs to no location,
+  // which is the one thing a reader would otherwise assume it had divided.
+  case 'locnoonorder':
+    mutate(' units on order are company-wide. Purchase orders carry no destination, so none of it is counted at a location.</div>',
+           ' units on order.</div>');
+    break;
+  // A location that sells nothing is treated as holding nothing over, so the
+  // 106,032 units standing where there are no sales count as zero.
+  case 'locstuckgap':
+    mutate("    if (LOC_STUCK.indexOf(String(r.placement || '')) >= 0) return num(r.on_hand);\n", '');
+    break;
+  // A locations read that fails takes the whole tab down with it, so a page
+  // deployed a minute before its migration applies shows no plan at all
+  // rather than a plan without its new section.
+  case 'locfatal':
+    mutate('      S.locError = err.message || String(err);', '      throw err;');
     break;
   case 'fullpageok':
     mutate("    if (r.data.length >= 1000) throw new Error('Too many categories to plan from');\n", '');
@@ -279,6 +308,139 @@ r.test('a launch inside the window is flagged on its category', () => {
 function sourceOf(one) { return BP.pills.source(one); }
 function launchOf(one) { return BP.pills.launch(one); }
 
+/* ---- locations: where the stock is against where it sells -------------- */
+
+/* Shaped on production, measured 2026-12-10: 21 location tags, one of them
+ * 92% of the units sold, and three holding 125,388 units against 591 sales
+ * between them. */
+
+const lrow = (over) => Object.assign({
+  location_tag: 'a_tag',
+  location_name: 'A Place',
+  as_of: '2026-12-10',
+  horizon_days: 90,
+  mix_window_days: 90,
+  units_window: 1000,
+  net_window: 20000,
+  share_units_pct: 10,
+  share_net_pct: 10,
+  stock_rows: 50,
+  on_hand: 1000,
+  on_hand_retail: 20000,
+  plan_units: 1000,
+  gap_units: 0,
+  cover_days: 90,
+  is_excluded: false,
+  placement: 'balanced'
+}, over || {});
+
+const BUSY = lrow({
+  location_tag: 'online', location_name: 'Online store', units_window: 370347,
+  share_units_pct: 91.8, on_hand: 278021, plan_units: 370347, gap_units: -92326,
+  cover_days: 68, placement: 'light'
+});
+const STRANDED = lrow({
+  location_tag: 'cooperstown', location_name: 'Cooperstown', units_window: 591,
+  share_units_pct: 0.1, on_hand: 19356, plan_units: 591, gap_units: 18765,
+  cover_days: 2948, placement: 'stranded'
+});
+const NO_SALES = lrow({
+  location_tag: 'cws', location_name: 'College World Series', units_window: 0,
+  share_units_pct: 0, on_hand: 27476, plan_units: null, gap_units: null,
+  cover_days: null, placement: 'no sales'
+});
+const HEAVY = lrow({
+  location_tag: 'scottsdale', location_name: 'Scottsdale', units_window: 4192,
+  share_units_pct: 1, on_hand: 14097, plan_units: 4192, gap_units: 9905,
+  cover_days: 303, placement: 'heavy'
+});
+
+console.log('\n── where the stock is against where it sells ──');
+
+r.test('the stock standing still comes first, then too much of it', () => {
+  const order = BP.locations.sort([BUSY, HEAVY, STRANDED, NO_SALES])
+    .map((x) => x.location_tag).join(',');
+  // no sales and stranded rank together; the bigger pile of the two leads.
+  r.eq(order, 'cws,cooperstown,scottsdale,online');
+});
+
+r.test('a location that sells nothing is holding ALL of it over', () => {
+  r.eq(BP.locations.stuck(NO_SALES), 27476);
+  r.eq(BP.locations.stuck(STRANDED), 19356);
+  // Somewhere that sells is only holding its surplus over.
+  r.eq(BP.locations.stuck(HEAVY), 9905);
+  r.eq(BP.locations.stuck(BUSY), 0, 'a location short of its own window holds nothing over');
+});
+
+r.test('standing still is a total of the stock, not of the locations', () => {
+  const t = BP.locations.totals([BUSY, HEAVY, STRANDED, NO_SALES]);
+  r.eq(t.stuck, 19356 + 27476);
+  r.eq(t.stuckAt, 2);
+  r.eq(t.onHand, 278021 + 14097 + 19356 + 27476);
+});
+
+r.test('an excluded location counts as stock standing still', () => {
+  const vault = lrow({ location_tag: 'vault', on_hand: 78556, units_window: 0, placement: 'excluded', is_excluded: true });
+  r.eq(BP.locations.stuck(vault), 78556);
+  r.eq(BP.locations.totals([vault]).stuck, 78556);
+});
+
+r.test('a location line says what it sold, how long it is covered and its share', () => {
+  const line = BP.locations.line(STRANDED);
+  r.has(line, '591 sold in 90d');
+  r.has(line, '2,948 days of cover');
+  r.has(line, '18,765 more than its window needs');
+  r.has(line, '0.1% of demand');
+});
+
+r.test('a location with no sales claims no cover and no gap', () => {
+  const line = BP.locations.line(NO_SALES);
+  r.has(line, 'nothing sold here in 90 days');
+  r.not(line, 'days of cover');
+  r.not(line, 'more than its window needs');
+});
+
+r.test('a location short of its own window says so, in units', () => {
+  r.has(BP.locations.line(BUSY), '92,326 short of its own window');
+});
+
+r.test('inside a location the biggest surplus leads, and a never-sold category is all surplus', () => {
+  const cat = (over) => Object.assign({
+    location_tag: 'cooperstown', product_type: 'C', units_window: 100, on_hand: 200,
+    plan_units: 100, gap_units: 100, cover_days: 180, category_units_window: 1000,
+    category_on_hand: 2000, stock_share_pct: 10, sales_share_pct: 10
+  }, over || {});
+  const order = BP.locations.sortCats([
+    cat({ product_type: 'Small', gap_units: 10, on_hand: 20 }),
+    cat({ product_type: 'Never sold', units_window: 0, plan_units: null, gap_units: null, on_hand: 4310 }),
+    cat({ product_type: 'Big', gap_units: 2870, on_hand: 2990 })
+  ]).map((x) => x.product_type).join(',');
+  r.eq(order, 'Never sold,Big,Small');
+});
+
+r.test('the section says once that what is on order belongs to no location', () => {
+  r.has(source, 'units on order are company-wide');
+  r.has(source, 'Purchase orders carry no destination');
+  // And it never reads a per-location number for it, because there is none.
+  const locCols = source.split('var LOC_COLUMNS = [')[1].split('].join')[0];
+  r.not(locCols, 'on_order');
+  r.not(locCols, 'open_to_buy');
+  r.has(locCols, 'on_hand');
+});
+
+r.test('locations are a section of this page, not a filter over it', () => {
+  r.has(source, "tab('locations', 'Locations', S.locations.length)");
+  r.has(source, 'buy_plan_locations_v');
+  r.has(source, 'buy_plan_location_categories_v');
+});
+
+r.test('the exclusion setting is about stock, and says so', () => {
+  r.has(source, 'Stock not counted as coverage');
+  r.has(source, 'excluded_location_tags');
+  // Clearing every box has to be a save of "count everything", not a no-op.
+  r.has(source, "if (pane.querySelector('[data-bpexclude]')) row.excluded_location_tags = excluded;");
+});
+
 /* ---- the page and its wiring ------------------------------------------ */
 
 console.log('\n── the page it lives on ──');
@@ -353,6 +515,29 @@ check('a page under the limit is returned', async () => {
   BP._internals.useDb(fakeDb([row(), row()]));
   const got = await BP._internals.query('select 1');
   if (got.length !== 2) throw new Error(`got ${got.length} rows`);
+});
+
+check('a locations view that is not there yet does not take the plan down with it', async () => {
+  // The static page deploys on the same merge that applies the migration, so
+  // for a few minutes the location views may not exist.
+  BP._internals.useDb({
+    rpc: async (name, args) => {
+      const q = String((args && args.query) || '');
+      if (q.includes('buy_plan_locations_v')) {
+        return { data: null, error: { message: 'relation "public.buy_plan_locations_v" does not exist' } };
+      }
+      if (q.includes('buy_plan_settings')) return { data: [{ horizon_days: 90, mix_window_days: 90 }], error: null };
+      return { data: [row()], error: null };
+    },
+  });
+  await BP._internals.loadAll();
+  const S = BP._internals.state;
+  if (S.error) throw new Error(`the plan itself failed: ${S.error}`);
+  if (!S.loaded || S.rows.length !== 1) throw new Error('the plan did not load');
+  if (!/does not exist/.test(String(S.locError))) {
+    throw new Error(`the locations section says nothing about why: ${S.locError}`);
+  }
+  if (S.locations.length !== 0) throw new Error('locations were invented');
 });
 
 (async () => {

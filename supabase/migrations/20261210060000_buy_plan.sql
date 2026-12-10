@@ -195,7 +195,13 @@ comment on table public.buy_plan_mix_overrides is
 -- Reading order: settings -> the window -> the plan (projection, then frozen
 -- forecast, then run rate) -> the position (stock, open POs, what is late)
 -- -> lead time -> open to buy and the date it has to be ordered by.
-create or replace view public.buy_plan_v as
+-- Dropped first, not replaced in place: a LATER migration adds a column to
+-- this view (20261210100000 adds on_hand_excluded), and `create or replace
+-- view` refuses to hand back a view with fewer columns than the one standing.
+-- Without the drop, re-running the whole chain over a database that already
+-- has the later migration fails here with "cannot drop columns from view".
+drop view if exists public.buy_plan_v;
+create view public.buy_plan_v as
 with co as (select public.active_company_id() as cid),
 today as (select public.silo_business_today() as d),
 cfg as (
