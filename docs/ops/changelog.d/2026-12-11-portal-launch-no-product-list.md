@@ -20,3 +20,9 @@ and earn.
 products" (`seedCard`), whatever it was asked for against, which is where a claim made against a
 launch product before this change still shows. Mutations `launchpushui` (browser) and `launchpush`
 (edge) put the list back and fail.
+
+Studio's Share list said `N product(s) to push` on a launch row (review cycle 2). It now says
+`N product(s) in it`: nothing is pushed to a rep, so a manager reading the old label believed reps
+were told to post three products they never saw. The child feed rows themselves stay — a seed
+claim already made against one holds it by foreign key — and so does `affiliate_portal_feed`'s
+`push` aggregate, now unread by any caller.

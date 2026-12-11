@@ -4602,8 +4602,13 @@ async function renderShare() {
   const audKnown = Array.isArray(d.audience);
   const audOf = (id) => (audKnown ? d.audience.filter((x) => x.feed_item_id === id) : []);
   const who = (f) => { const n = audOf(f.id).length; return n ? `${num(n)} of ${num(inProgram.length)}` : 'Everyone'; };
+  // A launch's attached products are counted, NOT called products to push
+  // (2026-12-11): the rep portal draws no product list under a launch card, so
+  // telling a manager that three products were pushed would say reps saw
+  // something they never did. They are the launch's own products, which is
+  // what the count means; what a rep can post or ask for is a shared product.
   const sharedRows = sharedAll.map((f) => shareRow(f.image_url, f.title,
-    `${KIND[f.kind] || ''}${f.event_on ? ` · ${fmtDate(f.event_on)}` : ''}${f.kind === 'launch' && childCount(f) ? ` · ${childCount(f)} product(s) to push` : ''} · ${esc(who(f))}`,
+    `${KIND[f.kind] || ''}${f.event_on ? ` · ${fmtDate(f.event_on)}` : ''}${f.kind === 'launch' && childCount(f) ? ` · ${childCount(f)} product(s) in it` : ''} · ${esc(who(f))}`,
     MANAGE ? `${audKnown ? btn('Who sees it', 'feed-who', { id: f.id }, 'surface') : ''}${btn('Stop sharing', 'feed-remove', { id: f.id })}` : ''));
   // The store links open is picked from the program's connected Shopify
   // stores (Blake 2026-11-17), not typed. Typed only with no store connected.
