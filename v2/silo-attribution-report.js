@@ -177,7 +177,7 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     const cell=name=>`${platformMark(name)}<span>${escapeHtml(name)}</span>`;
     const showHit=report.scoped||rows.some(a=>a.product_hit);
     $('orders').innerHTML=rows.length
-      ? `<div class="attr-table-wrap"><table class="bcn-table attr-order-table"><thead><tr><th>Order</th><th>Net sales</th><th>Introduced</th><th>Credited</th><th>Other assists</th>${showHit?'<th>Product</th>':''}<th></th></tr></thead><tbody>${rows.slice(page*PAGE_SIZE,page*PAGE_SIZE+PAGE_SIZE).map(a=>`<tr tabindex="0" role="button" data-order="${escapeHtml(a.order_id)}" title="Open this customer's journey"><td><strong>${escapeHtml(a.order_name||a.order_id)}</strong></td><td class="bcn-mono">${money(a.net_cents)}</td><td><span class="attr-chan">${cell(a.allocation?.introduced_channel||'Not identified')}</span></td><td><span class="attr-chan">${cell(a.channel)}</span></td><td class="attr-assists">${escapeHtml((a.allocation?.assisting_channels||[]).join(', ')||'None observed')}</td>${showHit?`<td class="attr-assists">${escapeHtml(a.product_hit||'—')}</td>`:''}<td class="attr-open">Journey ↗</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="attr-table-wrap"><table class="bcn-table attr-order-table"><thead><tr><th>Order</th><th>Net sales</th><th>Introduced</th><th>Credited</th><th class="attr-assists">Other assists</th>${showHit?'<th class="attr-product">Product</th>':''}<th class="attr-open"></th></tr></thead><tbody>${rows.slice(page*PAGE_SIZE,page*PAGE_SIZE+PAGE_SIZE).map(a=>`<tr tabindex="0" role="button" data-order="${escapeHtml(a.order_id)}" title="Open this customer's journey"><td><strong>${escapeHtml(a.order_name||a.order_id)}</strong></td><td class="bcn-mono">${money(a.net_cents)}</td><td><span class="attr-chan">${cell(a.allocation?.introduced_channel||'Not identified')}</span></td><td><span class="attr-chan">${cell(a.channel)}</span></td><td class="attr-assists">${escapeHtml((a.allocation?.assisting_channels||[]).join(', ')||'None observed')}</td>${showHit?`<td class="attr-product">${escapeHtml(a.product_hit||'—')}</td>`:''}<td class="attr-open">Journey ↗</td></tr>`).join('')}</tbody></table></div>`
       : '<p class="attr-context">No orders match these filters.</p>';
     $('count').textContent=`${rows.length.toLocaleString()} orders${channel?` where ${channel} ${role==='credited'?'was the last click':role==='started'?'started the journey':'appears'}`:''} · Page ${page+1} of ${Math.max(1,Math.ceil(rows.length/PAGE_SIZE))}`;
     $('previous').disabled=page===0;$('next').disabled=(page+1)*PAGE_SIZE>=rows.length;
@@ -363,29 +363,27 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
       let drawn=result;
       // Product / category scope filters AFTER the full-period reconciliation, so the Shopify
       // day check stays intact on the unscoped report while journeys answer the scoped question.
+      // Scope failures keep the full report on screen — never discard a landed ledger (Blake #2).
       if(matchProducts){
         const title=sanitizeTitleQuery(args.product),category=sanitizeCategory(args.category);
         if(title||category){
           loading('Filtering to matching products…');
-          const matched=await matchProducts({
-            connectionId:args.connectionId,
-            orderIds:result.orders.map(o=>o.order_id),
-            title:args.product,category:args.category,
-          });
-          if(current!==sequence)return;
-          if(matched.active)drawn=scopeReport(result,matched.orderIds,matched.hits);
+          try{
+            const matched=await matchProducts({
+              connectionId:args.connectionId,
+              orderIds:result.orders.map(o=>o.order_id),
+              title:args.product,category:args.category,
+            });
+            if(current!==sequence)return;
+            if(matched.tooMany)status('Product filter matched too many orders; narrow the search','neg');
+            else if(matched.active)drawn=scopeReport(result,matched.orderIds,matched.hits);
+          }catch(e){
+            if(current!==sequence)return;
+            status(e.message||'Product filter failed','neg');
+          }
         }
       }
       report=drawn;
-      if(listProductTypes){
-        try{
-          productTypes=await listProductTypes({
-            connectionId:args.connectionId,
-            orderIds:(fullReport.orders||[]).map(o=>o.order_id),
-          });
-          if(current===sequence)fillCategoryOptions(productTypes);
-        }catch{/* category list is discovery only; a miss leaves "All categories" */}
-      }
       if(priorLoadPending){
         const prior=await priorLoadPending;
         if(current!==sequence)return;
@@ -411,6 +409,15 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
       }
       loading('Matching journeys and ad spend…');
       draw();
+      // Category dropdown is discovery-only: one store-scoped RPC after first paint, never a
+      // chunked probe over every order id before draw() (Blake finding #1).
+      if(listProductTypes){
+        listProductTypes({connectionId:args.connectionId}).then(types=>{
+          if(current!==sequence)return;
+          productTypes=types||[];
+          fillCategoryOptions(productTypes);
+        }).catch(()=>{/* miss leaves "All categories" */});
+      }
       $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('journeys').textContent='';
       $('journeymap').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Mapping customer journeys…</p>';
       const [j,s,ps]=await Promise.allSettled([

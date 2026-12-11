@@ -23,8 +23,10 @@ assert.match(matchingOrdersQuery(company, store, orders, { title: '100%' }), /10
 const byCat = matchingOrdersQuery(company, store, orders, { category: "Men's" });
 assert.match(byCat, /product_type = 'Men''s'/);
 
-const types = productTypesQuery(company, store, orders);
+const types = productTypesQuery(company, store);
 assert.match(types, /distinct nullif\(trim\(l\.product_type\)/);
+assert.doesNotMatch(types, /unnest/);
+assert.throws(() => productTypesQuery('not-a-uuid', store));
 
 const report = {
   currency: 'USD', timezone: 'UTC', days: 1, net: 300, total: 300,

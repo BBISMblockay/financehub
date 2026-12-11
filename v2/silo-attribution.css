@@ -65,7 +65,9 @@ table.bcn-table.attr-order-table th:last-child{text-align:right}
 table.bcn-table.attr-order-table td.attr-assists{color:var(--bcn-ink-3);font-size:11px}
 table.bcn-table.attr-order-table td.attr-open{color:var(--bcn-accent);font-size:11px;white-space:nowrap;text-align:right}
 .attr-order-table .attr-logo,.attr-order-table .attr-fallback{width:16px;height:16px}
-@media(max-width:700px){table.bcn-table.attr-order-table td.attr-assists,table.bcn-table.attr-order-table th:nth-child(5),table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th:nth-child(6){display:none}}
+/* Hide assists + journey affordance on narrow screens by class, not nth-child:
+   an optional Product column (scoped reports) shifts nth-child indices (Blake #4). */
+@media(max-width:700px){table.bcn-table.attr-order-table td.attr-assists,table.bcn-table.attr-order-table th.attr-assists,table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th.attr-open{display:none}}
 @media(max-width:600px){#attribution .attr-controls{padding:12px}.attr-coverage{margin:6px 12px 12px}.attr-ctl{width:100%}.attr-ctl--range{width:100%}#attribution .sdr{width:100%}}
 
 /* The credit window. 30 days is still the page's decision (Blake, 2026-12-01) and almost nobody
@@ -128,7 +130,9 @@ table.bcn-table.attr-order-table td.attr-open{color:var(--bcn-accent);font-size:
 .attr-share .attr-bar-track{flex:1;height:6px}
 .attr-share-pct{font-size:11px;color:var(--bcn-ink-3);min-width:30px;text-align:right}
 .attr-bar-track span.attr-bar-gap{background:var(--bcn-ink-4)}
-table.bcn-table.attr-scorecard td:nth-child(5){text-align:left;width:170px}
+/* Share column — class, not nth-child(5): an optional “vs prior” column shifts
+   indices and was stealing this rule (Blake finding #3). */
+table.bcn-table.attr-scorecard td.attr-share-cell{text-align:left;width:170px}
 
 /* Journeys: one ranked list of paths. */
 table.bcn-table.attr-paths tbody tr{cursor:pointer}

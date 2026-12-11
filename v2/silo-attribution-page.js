@@ -121,7 +121,7 @@ async function boot(){
   }catch(e){console.warn('[attribution] AI summary unavailable',e);}
   const app=mountReport(root,{ai,journeys:(orders,args)=>withCompany(()=>loadJourneyRecords(db,company.id,args.connectionId,orders)),spend:args=>withCompany(()=>loadSpend(db,company.id,args.start,args.end)),load:args=>withCompany(()=>loadRows(db,company.id,args.connectionId,args.start,args.end,args.windowDays,args.onProgress)),evidence:row=>withCompany(async()=>{
     const {data,error}=await db.from('shopify_attribution_orders').select('evidence,fetched_at').eq('company_entity_id',company.id).eq('connection_id',row.connection_id).eq('order_id',row.order_id).single();if(error)throw error;return data;
-  }),matchProducts:args=>withCompany(()=>loadProductMatches(db,company.id,args.connectionId,args.orderIds,{title:args.title,category:args.category})),listProductTypes:args=>withCompany(()=>loadProductTypes(db,company.id,args.connectionId,args.orderIds))});
+  }),matchProducts:args=>withCompany(()=>loadProductMatches(db,company.id,args.connectionId,args.orderIds,{title:args.title,category:args.category})),listProductTypes:args=>withCompany(()=>loadProductTypes(db,company.id,args.connectionId))});
   const params=new URLSearchParams(location.search);
   const requested=params.get('store'),selected=stores.some(s=>s.id===requested)?requested:stores[0].id;
   root.querySelector('#store').value=selected;

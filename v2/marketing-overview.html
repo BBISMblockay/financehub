@@ -121,8 +121,8 @@
         <label class="mo-compare" style="display:grid;gap:2px;font-size:10.5px;color:var(--bcn-ink-3)">
           Compare to
           <select id="compare" class="bcn-field" aria-label="Compare to" style="min-width:150px;font-size:12px">
-            <option value="off">No compare</option>
-            <option value="prior" selected>Prior period</option>
+            <option value="off" selected>No compare</option>
+            <option value="prior">Prior period</option>
             <option value="yoy">Same period last year</option>
           </select>
         </label>
@@ -1444,8 +1444,8 @@
     el('btnRefresh').disabled = true;
     try {
       const compareMode = el('compare')?.value || 'off';
-      // Default is prior; only write a non-default compare into the address bar.
-      setUrlParams({ compare: compareMode === 'prior' ? null : compareMode });
+      // Default is off (same as Attribution); only write a non-default compare into the URL.
+      setUrlParams({ compare: compareMode === 'off' ? null : compareMode });
 
       const start = sinceIso();
       const end = isFixedRange() ? RANGE.end : todayIso();
@@ -1454,16 +1454,19 @@
       try { compareRange = Compare?.resolveCompareRange?.(compareMode, start, end) || null; }
       catch { compareRange = null; }
 
-      const loads = [
+      // Core loads stay on Promise.all so a hard failure still fails the page. Prior-period
+      // loads are isolated: a refused prior must not discard the current window (Blake #5).
+      const [rows, merRows, adPerf, creatives, organic, pageDays, linksLoaded, redo,
+             igProfile, igAccountDays, pagePosts, customConv, klaviyo] = await Promise.all([
         loadRows(), loadMer(), loadAdPerf(), loadCreatives(), loadOrganic(), loadPageInsights(), loadLaunchLinks(), loadRedo(),
         loadIgAccount(), loadIgAccountDays(), loadPagePosts(), loadCustomConversions(), loadKlaviyo(),
-      ];
-      if (compareRange) loads.push(loadRows(compareRange), loadMer(compareRange));
-      const settled = await Promise.all(loads);
-      const [rows, merRows, adPerf, creatives, organic, pageDays, linksLoaded, redo,
-             igProfile, igAccountDays, pagePosts, customConv, klaviyo] = settled;
-      const priorRows = compareRange ? settled[13] : null;
-      const priorMer = compareRange ? settled[14] : null;
+      ]);
+      let priorRows = null, priorMer = null;
+      if (compareRange) {
+        const [pr, pm] = await Promise.allSettled([loadRows(compareRange), loadMer(compareRange)]);
+        if (pr.status === 'fulfilled') priorRows = pr.value;
+        if (pm.status === 'fulfilled') priorMer = pm.value;
+      }
       _adPerf = adPerf; _creatives = creatives; _redo = redo; _klaviyo = klaviyo; _campaignRows = rows;
       const hasAny = rows.length > 0 || (merRows||[]).some(m => Number(m.online_net_sales||0) > 0);
       el('dataModePill').textContent = hasAny ? 'LIVE' : 'NOT CONNECTED';

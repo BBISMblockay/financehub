@@ -3,6 +3,8 @@
    shopify_order_lines row. Pure over the report; the matcher talks to Supabase
    through the same chat_run_readonly_query path the ledger uses. */
 
+import { inFlight } from './silo-attribution-pool.js';
+
 const ISO_UUID = /^[0-9a-f-]{36}$/i;
 
 function escLiteral(value) {
@@ -28,18 +30,13 @@ export function sanitizeCategory(raw) {
   return s;
 }
 
-/** Distinct product_type values for the report's orders (category dropdown). */
-export function productTypesQuery(companyId, connectionId, orderIds) {
+/** Distinct product_type values for the store (category dropdown).
+    One round-trip — never chunked over the period's order ids. A period-scoped
+    probe was awaiting ~N/400 sequential RPCs before first paint (Blake finding #1). */
+export function productTypesQuery(companyId, connectionId) {
   if (!ISO_UUID.test(companyId) || !ISO_UUID.test(connectionId)) throw Error('Invalid product-scope filters');
-  if (!Array.isArray(orderIds) || !orderIds.length) return null;
-  if (orderIds.some((id) => typeof id !== 'string' || !id || /['\\\s]/.test(id) || id.length > 64)) {
-    throw Error('Invalid order id in product-scope query');
-  }
-  const list = orderIds.map((id) => `'${escLiteral(id)}'`).join(',');
-  return `with ids as materialized (select unnest(array[${list}]::text[]) as order_id)
-select distinct nullif(trim(l.product_type), '') as product_type
+  return `select distinct nullif(trim(l.product_type), '') as product_type
 from public.shopify_order_lines l
-join ids on ids.order_id = l.order_id
 where l.company_entity_id='${companyId}'::uuid
   and l.connection_id='${connectionId}'::uuid
   and nullif(trim(l.product_type), '') is not null
@@ -125,29 +122,40 @@ export function scopeReport(report, orderIdSet, hits = []) {
 const CHUNK = 400;
 
 async function queryChunks(db, orderIds, build) {
-  const out = [];
-  for (let i = 0; i < orderIds.length; i += CHUNK) {
-    const query = build(orderIds.slice(i, i + CHUNK));
-    if (!query) continue;
+  const chunks = [];
+  for (let i = 0; i < orderIds.length; i += CHUNK) chunks.push(orderIds.slice(i, i + CHUNK));
+  if (!chunks.length) return [];
+  // Bounded concurrency — same ceiling as the day ledger — so a 30-day match
+  // does not walk hundreds of chunks one RPC at a time.
+  const parts = await inFlight(chunks, 4, async (chunk) => {
+    const query = build(chunk);
+    if (!query) return [];
     const { data, error } = await db.rpc('chat_run_readonly_query', { query, p_offset: 0 });
     if (error) throw error;
     if (!Array.isArray(data)) throw Error('Unexpected product-scope result');
-    out.push(...data);
-  }
-  return out;
+    return data;
+  });
+  return parts.flat();
 }
 
 export async function loadProductMatches(db, companyId, connectionId, orderIds, filters) {
   const probe = matchingOrdersQuery(companyId, connectionId, orderIds.slice(0, Math.min(1, orderIds.length)), filters);
   if (!probe) return { active: false, orderIds: new Set(orderIds), hits: [] };
   const data = await queryChunks(db, orderIds, (chunk) => matchingOrdersQuery(companyId, connectionId, chunk, filters));
-  if (data.length >= 1000) throw Error('Product filter matched too many orders; narrow the search');
+  // Refuse the filter without throwing: a throw after the ledger landed used to
+  // discard the whole good report (Blake finding #2).
+  if (data.length >= 1000) {
+    return { active: false, tooMany: true, orderIds: new Set(), hits: [] };
+  }
   const hits = data.filter((r) => r && r.order_id);
   return { active: true, orderIds: new Set(hits.map((r) => r.order_id)), hits };
 }
 
-export async function loadProductTypes(db, companyId, connectionId, orderIds) {
-  if (!orderIds.length) return [];
-  const data = await queryChunks(db, orderIds, (chunk) => productTypesQuery(companyId, connectionId, chunk));
+export async function loadProductTypes(db, companyId, connectionId) {
+  const query = productTypesQuery(companyId, connectionId);
+  const { data, error } = await db.rpc('chat_run_readonly_query', { query, p_offset: 0 });
+  if (error) throw error;
+  if (!Array.isArray(data)) throw Error('Unexpected product-scope result');
+  // chat_run_readonly_query pages at 1000; distinct types for a store fit in one page.
   return [...new Set(data.map((r) => r?.product_type).filter(Boolean))].sort();
 }
