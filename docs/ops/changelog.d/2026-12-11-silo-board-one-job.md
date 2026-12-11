@@ -22,6 +22,10 @@ decide that before you read anything.
   Each block answers from a one-row source, so a workspace with no launch still gets a sentence —
   a block that returns nothing is skipped by the page, and a blank page reads as an all-clear.
 - **The thirteen department blocks are switched off, not deleted** (`active = false`).
+- **An unknown number is never printed as zero.** A connected bank account that has reported no
+  balance makes the board say cash cannot be stated, rather than quoting a total that silently
+  leaves an unknown amount out of it; a payment request with no amount filled in is named beside
+  the figure it is not in. Both are latent on Baseballism today, which is why they are tested.
 - **`/v2/today.html`** draws decision → numbered evidence → what moved → quiet line, with a trace
   strip naming the checks that answered. Every claim opens **its own query and the rows it
   returned**, inline: a claim you cannot open is a claim you have to trust. Still no model call,

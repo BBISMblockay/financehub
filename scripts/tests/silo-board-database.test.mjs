@@ -91,7 +91,7 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   // PR 2, the job board.
   'jobwritegrant', 'jobanycompany', 'nextlaunchdefiner', 'emptydecision',
   'suitestillon', 'offsitehref', 'mirrorsubtract', 'pickanylaunch',
-  'poolshared', 'creditiscash'];
+  'poolshared', 'creditiscash', 'nullcash', 'nullamount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -325,7 +325,11 @@ insert into public.plaid_accounts (id, company_entity_id, name, mask, type, curr
   ('ffffffff-0000-4000-8000-000000000002', '${A}', 'Savings', '9001', 'depository', 1000, 1000, now()),
   -- A credit card is not cash. It must not be summed into a cash sentence.
   ('ffffffff-0000-4000-8000-000000000003', '${A}', 'Card', '4036', 'credit', 25000, 0, now()),
-  ('ffffffff-0000-4000-8000-000000000009', '${B}', 'Their Bank', '7777', 'depository', 42, 42, now());
+  ('ffffffff-0000-4000-8000-000000000009', '${B}', 'Their Bank', '7777', 'depository', 42, 42, now()),
+  -- A depository account that has reported NO balance: freshly connected, or
+  -- a sync that did not come back. Read as zero it is silently left out of a
+  -- total that still reads like the whole of cash.
+  ('ffffffff-0000-4000-8000-00000000000b', '${B}', 'Just Connected', '8888', 'depository', null, null, null);
 
 insert into public.card_transactions (company_entity_id, plaid_account_id, amount, txn_date, provider_status) values
   ('${A}', 'ffffffff-0000-4000-8000-000000000001', 300, current_date, 'pending'),
@@ -544,7 +548,8 @@ $q$),
     // that the two are the same figure. On production that reports an
     // operating account of -$233,713.25 against 17 pending rows of exactly
     // $233,713.25 as $0 of cash, which is a number nobody can act on.
-    swap("(coalesce(p.n, 0) > 0 and abs(d.balance + coalesce(p.pending, 0)) < 1) as mirrors",
+    swap(`(coalesce(p.n, 0) > 0 and d.balance is not null
+          and abs(d.balance + coalesce(p.pending, 0)) < 1) as mirrors`,
       'false as mirrors');
     swap("else 'Cash reads $' || to_char((select sum(balance) from m), 'FM999,999,999')",
       "else 'Cash reads $' || to_char((select sum(balance + pending_sum) from m), 'FM999,999,999')");
@@ -565,6 +570,25 @@ $q$),
      and max(t.units) > 0)`,
       `  having count(*) > 1
      and max(t.units) > 0)`);
+  }
+  if (MUT === 'nullamount') {
+    // A request with no amount summed as zero, and not named either. The
+    // figure then reads like the whole of what is owed while leaving a bill
+    // out of it. Latent on the workspace this was built against -- all 225
+    // open requests carry an amount today -- which is the kind a test has to
+    // hold.
+    swap(`                 || case when z.no_amount = 0 then ''
+                         when z.no_amount = 1 then ' One of them carries no amount, so it is not in that figure.'
+                         else ' ' || z.no_amount || ' of them carry no amount, so they are not in that figure.' end end as claim,`,
+      '                 end as claim,');
+  }
+  if (MUT === 'nullcash') {
+    // An unreported balance read as zero. The total then reads like the whole
+    // of cash while silently leaving an unknown amount out of it.
+    swap('select a.id, a.name, a.mask, a.current_balance as balance, a.balance_updated_at',
+      'select a.id, a.name, a.mask, coalesce(a.current_balance, 0) as balance, a.balance_updated_at');
+    swap(`            when (select count(*) from m where balance is null) > 0`,
+      '            when false');
   }
   if (MUT === 'creditiscash') {
     // A credit card balance summed into a cash sentence.
@@ -1443,6 +1467,47 @@ test('S  the money evidence refuses what it cannot stand behind', async () => {
   const cost = (await jobRows('job.launch.ev.cost'))[0];
   assert.equal(cost.claim, 'Unit cost is set on 1 of 4 products, so margin is not quoted here.');
   assert.match(cost.detail, /SILO says what it cannot stand behind/);
+
+  // AN AMOUNT NOBODY FILLED IN IS NOT ZERO EITHER. Staged rather than left in
+  // the fixture, because every other check counts these rows: all 225 open
+  // requests on the workspace this was built against carry an amount today, so
+  // this fault is latent there, which is exactly the kind a test has to hold.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`insert into public.payment_requests
+        (company_entity_id, vendor_name, invoice_number, amount_due, due_date,
+         workflow_status, assigned_to, created_by, created_at)
+      values ('${A}', 'No Amount Vendor', 'INV-NA', null, null, 'new', null, '${UB}', now())`);
+    await db.exec('set role authenticated;');
+    const withNull = (await jobRows('job.launch.ev.ap'))[0];
+    assert.match(withNull.claim, /across 7 requests/);
+    assert.match(withNull.claim, /One of them carries no amount, so it is not in that figure\.$/,
+      'a bill with no amount is named, not silently summed as nothing');
+  } finally {
+    await db.exec('rollback');
+  }
+  await as(UA, A);
+
+  // AN UNREPORTED BALANCE IS NOT ZERO. Workspace B holds one account that
+  // reads 42 and one freshly connected account that has reported nothing.
+  // Coalesced to zero, the board states "Cash reads $42 across the connected
+  // accounts" -- a total that reads like all of their cash while leaving an
+  // unknown amount out of it.
+  await as(UB, B);
+  const theirCash = (await rows((await (async () => {
+    await db.exec('reset role;');
+    const row = await one(
+      `select query from public.silo_board_blocks where block_key = 'job.launch.ev.cash'`);
+    await db.exec('set role authenticated;');
+    return row.query.split('{{company}}').join(`'${B}'::uuid`);
+  })())))[0];
+  assert.equal(theirCash.claim,
+    'One connected account has not reported a balance, so cash cannot be stated today.');
+  assert.doesNotMatch(theirCash.claim, /Cash reads/,
+    'a figure that excludes an unknown amount is not a figure to put in front of somebody');
+  assert.match(theirCash.detail, /read across 2 cash accounts · 1 of them have reported no balance at all/);
+  await as(UA, A);
 
   // AND THE MONEY WAITING. Every unpaid request, not only the new ones.
   const ap = (await jobRows('job.launch.ev.ap'))[0];

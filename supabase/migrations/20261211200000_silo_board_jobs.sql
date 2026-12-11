@@ -293,12 +293,19 @@ select case when z.open_n = 0 then 'No request is waiting to be paid.'
             else '$' || to_char(z.amount, 'FM999,999,999') || ' is waiting to be paid across ' || z.open_n || ' requests'
                  || case when z.past = 0 then ', none of them past a due date.'
                          when z.past = 1 then ', one of them past its due date.'
-                         else ', ' || z.past || ' of them past their due date.' end end as claim,
+                         else ', ' || z.past || ' of them past their due date.' end
+                 -- An amount nobody has filled in is not nothing. Summed as
+                 -- zero it leaves a bill out of a figure that still reads like
+                 -- the whole of what is owed.
+                 || case when z.no_amount = 0 then ''
+                         when z.no_amount = 1 then ' One of them carries no amount, so it is not in that figure.'
+                         else ' ' || z.no_amount || ' of them carry no amount, so they are not in that figure.' end end as claim,
        'A discount weekend is a money question as well as a marketing one' as detail,
        'Open in Request Manager' as open_label,
        '/v2/request_manager.html' as open_href
   from (select count(*) as open_n,
                coalesce(sum(amount_due), 0) as amount,
+               count(*) filter (where amount_due is null) as no_amount,
                count(*) filter (where due_date < (select public.silo_business_today())) as past
           from public.payment_requests
          where company_entity_id = {{company}}
@@ -308,7 +315,7 @@ $q$),
 ('job.launch.ev.cash', null, 'job.launch', null, 60, 'evidence', 'What the bank feed says', null,
 $q$
 with d as (
-  select a.id, a.name, a.mask, coalesce(a.current_balance, 0) as balance, a.balance_updated_at
+  select a.id, a.name, a.mask, a.current_balance as balance, a.balance_updated_at
     from public.plaid_accounts a
    where a.company_entity_id = {{company}} and a.type = 'depository'),
 p as (
@@ -319,18 +326,32 @@ p as (
    group by t.plaid_account_id),
 m as (
   select d.*, coalesce(p.n, 0) as pending_n, coalesce(p.pending, 0) as pending_sum,
-         (coalesce(p.n, 0) > 0 and abs(d.balance + coalesce(p.pending, 0)) < 1) as mirrors
+         (coalesce(p.n, 0) > 0 and d.balance is not null
+          and abs(d.balance + coalesce(p.pending, 0)) < 1) as mirrors
     from d left join p on p.plaid_account_id = d.id)
 select case when (select count(*) from m) = 0 then 'No bank account is connected, so cash is not on this board.'
             when (select count(*) from m where mirrors) > 0
               then 'A connected balance is the exact mirror of its pending rows, so cash cannot be stated from it today.'
+            -- A balance of NULL is a balance NOBODY HAS REPORTED: a freshly
+            -- connected account, or one whose last sync did not come back.
+            -- Read as zero it is silently left out of a total that still reads
+            -- like the whole of cash, which is the one way this sentence could
+            -- be wrong without looking wrong.
+            when (select count(*) from m where balance is null) > 0
+              then case when (select count(*) from m where balance is null) = 1
+                          then 'One connected account has not reported a balance, so cash cannot be stated today.'
+                        else (select count(*) from m where balance is null)
+                             || ' connected accounts have not reported a balance, so cash cannot be stated today.' end
             else 'Cash reads $' || to_char((select sum(balance) from m), 'FM999,999,999') || ' across the connected accounts.' end as claim,
        coalesce((select 'Account ' || m.mask || ' reads $' || to_char(m.balance, 'FM999,999,999.00')
                         || ' against ' || m.pending_n || ' pending rows of $' || to_char(m.pending_sum, 'FM999,999,999.00')
                         || ' · pending is reported beside cash, never subtracted from it'
                    from m where m.mirrors order by abs(m.balance) desc limit 1),
                 'Pending is reported beside cash, never subtracted from it')
-         || ' · read across ' || (select count(*) from m) || ' cash accounts' as detail,
+         || ' · read across ' || (select count(*) from m) || ' cash accounts'
+         || case when (select count(*) from m where balance is null) = 0 then ''
+                 else ' · ' || (select count(*) from m where balance is null)
+                      || ' of them have reported no balance at all' end as detail,
        'Open in Transactions' as open_label,
        '/v2/transactions.html' as open_href
 $q$),
