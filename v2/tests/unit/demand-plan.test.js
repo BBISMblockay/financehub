@@ -75,6 +75,12 @@ switch (MUT) {
   case 'coverwithoutlead':
     mutate("if (lead && num(r.days_of_cover) < lead) cover += ' against a ' + fmt(lead) + '-day lead';", '');
     break;
+  // The arrival phrase reads the real clock instead of the plan's own as-of
+  // date, so "lands tomorrow" becomes "lands today" the moment the calendar
+  // catches up -- which is how this suite went red on 2026-12-11.
+  case 'clockasof':
+    mutate('var today = asOf ||', 'var today = \'\' ||');
+    break;
   // A full page of rows is treated as the whole answer.
   case 'fullpageok':
     mutate("if (r.data.length >= 1000) throw new Error('Too many rows to plan from');\n", '');
