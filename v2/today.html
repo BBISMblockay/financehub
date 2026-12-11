@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SILO · Today</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="beacon.css" />
+  <link rel="stylesheet" href="silo-brand.css" />
+  <script src="../pages/config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
+  <link rel="stylesheet" href="today-board.css" />
+  <link rel="stylesheet" href="beacon-mirrors-unified.css" />
+  <link rel="stylesheet" href="v2-mobile.css" />
+  <script src="v2-shell.js" defer></script>
+</head>
+<body>
+<div class="silo-app" id="silo-app">
+  <main class="silo-main">
+    <header class="bcn-header">
+      <div>
+        <h1 class="bcn-header-title">Today</h1>
+      </div>
+    </header>
+
+    <div class="bcn-status" id="status" hidden></div>
+
+    <div class="tb-wrap" id="tb-root"></div>
+  </main>
+</div>
+
+<script src="nav-config.js"></script>
+<script src="avatar.js"></script>
+<script src="silo-chrome.js"></script>
+<script src="today-board.js"></script>
+<script>
+(async () => {
+  function setStatus(msg, type = 'info', ms = 0) {
+    const el = document.getElementById('status');
+    el.className = `bcn-status bcn-status--${type}`;
+    el.textContent = msg;
+    el.hidden = false;
+    if (ms) setTimeout(() => { el.hidden = true; }, ms);
+  }
+
+  const cfg = window.__SILO_CONFIG__ || {};
+  const SUPABASE_URL      = cfg.SUPABASE_URL      || '';
+  const SUPABASE_ANON_KEY = cfg.SUPABASE_ANON_KEY || '';
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    setStatus('Missing Supabase config — check pages/config.js', 'neg');
+    return;
+  }
+
+  const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+  const { data: { session } } = await db.auth.getSession();
+  if (!session) {
+    location.href = '/pages/login.html?next=/v2/today.html';
+    return;
+  }
+
+  // ensureActiveCompany, never getActiveCompany: every block's query is
+  // scoped by the active company's id, and getActiveCompany reads per-tab
+  // sessionStorage, so a bookmarked tab would hand the board a null company
+  // and every block would silently come back empty.
+  const company = await window.__SILO_CONFIG__?.ensureActiveCompany?.(db) || null;
+
+  let role = 'user';
+  let person = '';
+  try {
+    const me = await db.from('profiles').select('name, role').eq('id', session.user.id).single();
+    if (me.data) {
+      role = me.data.role || role;
+      person = (me.data.name || '').trim().split(/\s+/)[0] || '';
+    }
+  } catch (err) { /* the greeting is not worth a failed page */ }
+
+  if (window.SiloChrome && window.SiloChrome.mount) {
+    window.SiloChrome.mount({
+      appEl: '#silo-app',
+      active: 'start/today',
+      user: { email: session.user.email || '', role },
+      crumbs: ['Start', 'Today'],
+      supabaseClient: db,
+    });
+  }
+
+  if (!company || !company.id) {
+    setStatus('No active company — pick a workspace to see today.', 'warn');
+    return;
+  }
+
+  await window.SiloTodayBoard.boot({ db, company, person });
+})();
+</script>
+</body>
+</html>

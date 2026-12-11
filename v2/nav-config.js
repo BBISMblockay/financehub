@@ -414,6 +414,14 @@
     // Back for STANDARD workspaces only, under Insights (Blake, 2026-10-06);
     // Baseballism's menu stays without it for now.
     { departments: FINANCE_DEPTS, id: 'start/on-deck', section: 'Insights', label: 'On Deck', href: '/v2/on-deck.html', profiles: ['standard'] },
+    // Today (20261211090000): the suite's board -- what SILO already looked at
+    // before anyone opened a page, composed from silo_board_blocks and read
+    // under the viewer's own RLS. It is a SECOND DOOR, never a replacement:
+    // every row on it names and opens the page that owns the work, so no page
+    // here is retired or redirected by it. No phoneTab: Home and Ask already
+    // hold orders 1 and 2 of the phone tab bar, and quietly taking one of
+    // those is a change to a surface this PR was not asked to touch.
+    { id: 'start/today', section: 'Start', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'] },
     { id: 'people/profile', section: 'Start', label: 'My Profile', href: '/v2/profile.html', profiles: ['grandfathered', 'standard'] , tabOf: 'finance/menu'},
     { id: 'start/help', section: 'Start', label: 'Help', href: '/v2/help.html', profiles: ['grandfathered', 'standard'] , tabOf: 'finance/menu'},
     // Standard-profile only, and admin-only within that. Baseballism is years

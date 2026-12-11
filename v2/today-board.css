@@ -1,0 +1,124 @@
+/* Today -- the suite board. Beacon tokens only; no new CSS variables.
+ *
+ * The lead is the one piece of editorial typography on the page: a decision in
+ * a sentence, not a card of numbers. Everything under it is a hairline list,
+ * because a board of cards reads as a dashboard and this is meant to read as
+ * what SILO already found. Numbers and records are IBM Plex Mono, per Beacon.
+ */
+
+.tb-wrap { display: flex; flex-direction: column; gap: 18px; }
+
+/* ---------------------------------------------------------------- switcher */
+.tb-tabs { margin: 0; }
+
+.tb-kick {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-family: var(--bcn-mono);
+  font-size: 11px; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--bcn-ink-3);
+}
+.tb-kick-suite { color: var(--bcn-ink); font-weight: 700; }
+.tb-kick-hello { color: var(--bcn-ink-2); text-transform: none; letter-spacing: 0; font-size: 12px; }
+.tb-kick-read::before,
+.tb-kick-hello::before { content: '·'; margin-right: 10px; color: var(--bcn-ink-3); }
+.tb-kick-read--live { color: var(--bcn-accent); }
+.tb-again {
+  margin-left: auto;
+  background: none; border: 1px solid var(--bcn-border); border-radius: 6px;
+  color: var(--bcn-ink-2); font-family: var(--bcn-mono);
+  font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+  padding: 5px 10px; cursor: pointer;
+}
+.tb-again:hover { color: var(--bcn-ink); border-color: var(--bcn-accent); }
+
+/* -------------------------------------------------------------------- lead */
+.tb-block--lead { border-top: 1px solid var(--bcn-border); padding-top: 16px; }
+.tb-lead-head {
+  font-size: clamp(24px, 3.2vw, 40px);
+  line-height: 1.1; font-weight: 700; letter-spacing: -.02em;
+  color: var(--bcn-ink); max-width: 30ch;
+}
+.tb-lead-sub {
+  margin-top: 10px;
+  font-family: var(--bcn-mono); font-size: 11.5px; line-height: 1.6;
+  color: var(--bcn-ink-3); max-width: 70ch;
+}
+
+/* ----------------------------------------------------------------- numbers */
+.tb-nums {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  border-top: 1px solid var(--bcn-border);
+}
+.tb-num { padding: 14px 18px 14px 0; min-width: 0; }
+.tb-num-label {
+  font-size: 11px; color: var(--bcn-ink-3); letter-spacing: .03em;
+  text-transform: uppercase;
+}
+.tb-num-value {
+  margin-top: 6px;
+  font-family: var(--bcn-mono); font-size: 26px; font-weight: 600;
+  color: var(--bcn-ink); overflow-wrap: anywhere;
+}
+.tb-tone--neg { color: var(--bcn-neg); }
+.tb-tone--warn { color: var(--bcn-warn); }
+.tb-tone--pos { color: var(--bcn-pos); }
+
+/* -------------------------------------------------------------------- bars */
+.tb-bars { display: flex; flex-direction: column; gap: 8px; }
+.tb-bar { display: grid; grid-template-columns: minmax(0, 14ch) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.tb-bar-label { font-size: 12px; color: var(--bcn-ink-2); min-width: 0; overflow-wrap: anywhere; }
+.tb-bar-track { height: 6px; background: var(--bcn-sunken); border-radius: 3px; overflow: hidden; }
+.tb-bar-fill { height: 100%; background: var(--bcn-accent); }
+.tb-bar-fill.tb-tone--neg { background: var(--bcn-neg); }
+.tb-bar-fill.tb-tone--warn { background: var(--bcn-warn); }
+.tb-bar-value { font-family: var(--bcn-mono); font-size: 12px; color: var(--bcn-ink); }
+
+/* ------------------------------------------------------------------- queue */
+.tb-block-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.tb-block-title {
+  margin: 0; font-size: 12px; font-weight: 700;
+  letter-spacing: .07em; text-transform: uppercase; color: var(--bcn-ink-3);
+}
+.tb-block-sub { font-size: 11px; color: var(--bcn-ink-3); }
+
+.tb-queue { display: flex; flex-direction: column; }
+.tb-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px; align-items: center;
+  padding: 13px 0; border-top: 1px solid var(--bcn-border);
+}
+.tb-row:last-child { border-bottom: 1px solid var(--bcn-border); }
+.tb-row-main { min-width: 0; }
+.tb-row-title { font-size: 14.5px; font-weight: 600; color: var(--bcn-ink); overflow-wrap: anywhere; }
+.tb-row-detail { margin-top: 3px; font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-2); overflow-wrap: anywhere; }
+.tb-row-record { margin-top: 3px; font-family: var(--bcn-mono); font-size: 10.5px; color: var(--bcn-ink-3); overflow-wrap: anywhere; }
+.tb-row--neg .tb-row-detail { color: var(--bcn-neg); }
+.tb-row--warn .tb-row-detail { color: var(--bcn-warn); }
+
+.tb-row-side { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.tb-tag {
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .07em;
+  text-transform: uppercase; padding: 3px 7px; border-radius: 4px;
+  border: 1px solid var(--bcn-border); color: var(--bcn-ink-3); white-space: nowrap;
+}
+.tb-tag--mine { color: var(--bcn-accent); border-color: var(--bcn-accent); }
+.tb-open { white-space: nowrap; }
+
+/* ------------------------------------------------------------ quiet + foot */
+.tb-quiet {
+  border-top: 1px solid var(--bcn-border); padding-top: 14px;
+  font-family: var(--bcn-mono); font-size: 11px; line-height: 1.7;
+  color: var(--bcn-ink-3); max-width: 80ch;
+}
+.tb-empty { font-family: var(--bcn-mono); font-size: 12px; color: var(--bcn-ink-3); padding: 10px 0; }
+.tb-foot {
+  font-family: var(--bcn-mono); font-size: 10px; letter-spacing: .03em;
+  color: var(--bcn-ink-3); padding-top: 4px; max-width: 80ch;
+}
+
+@media (max-width: 680px) {
+  .tb-row { grid-template-columns: minmax(0, 1fr); }
+  .tb-row-side { justify-content: flex-start; }
+  .tb-again { margin-left: 0; }
+  .tb-num { padding-right: 0; }
+}
