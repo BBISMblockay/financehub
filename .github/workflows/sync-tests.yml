@@ -285,7 +285,9 @@ on:
       # purchase order marked received is not sellable stock.
       - 'scripts/tests/silo-board-database.test.mjs'
       - 'supabase/migrations/*silo_board_blocks.sql'
+      - 'supabase/migrations/*silo_board_business_date.sql'
       - 'supabase/verify_v2_schema.d/silo_board_blocks.sql'
+      - 'supabase/verify_v2_schema.d/silo_board_business_date.sql'
       - 'v2/today-board.js'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
@@ -3549,6 +3551,29 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
+  suite-board-database:
+    name: Suite board regressions
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
+    # runs these rather than skipping them. A gate that goes quiet when the gate
+    # itself breaks is worse than no gate.
+    #
+    # Its OWN job, and not a step of finance-database-3, where it started: that
+    # shard was already close to its 30-minute cap, and the board's 23
+    # mutations -- each a fresh PGlite instance with two migrations applied
+    # twice -- pushed it over. A cancelled shard reads as a failure of whatever
+    # happened to be running last, which is the worst way for a gate to go
+    # quiet. A sweep this size needs its own clock.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL test dependency
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       # The suite board (20261211090000): only a migration can put SQL on a
       # board (no write policy, no write grant, and a CHECK holding every row
       # to one self-scoping SELECT), the thirteen shipped blocks all RUN and
@@ -3559,7 +3584,7 @@ jobs:
       - name: Execute suite board regressions
         run: |
           node --test scripts/tests/silo-board-database.test.mjs
-          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural apnewonly rawtitle exactstatus closedunlessopen leadbytitle shortwindow noplural; do
+          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural apnewonly rawtitle exactstatus closedunlessopen leadbytitle shortwindow noplural nulltitle nullstatus optionfanout sessiondate leadfromview sessionstamp; do
             out="$(SILO_BOARD_MUTATION="$m" node --test scripts/tests/silo-board-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
