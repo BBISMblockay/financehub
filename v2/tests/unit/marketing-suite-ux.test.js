@@ -104,8 +104,20 @@ r.test('Product match tooMany refuses without throwing away the report', () => {
   if (!report.includes('matched.tooMany')) {
     throw new Error('refresh must handle matched.tooMany without discarding the ledger');
   }
-  if (!report.includes("status(e.message||'Product filter failed','neg')")) {
-    throw new Error('scope catch must status and keep the full report');
+  // The end-of-try status('') wipe must not be the only home for the notice.
+  if (!report.includes('scopeNotice')) {
+    throw new Error('refused/failed product filter must park a scopeNotice on the chip row');
+  }
+  if (!report.includes("if(!active&&!scopeNotice)")) {
+    throw new Error('drawScopeChips must show when scopeNotice is set even if unscoped');
+  }
+  if (/if\(matched\.tooMany\)status\(/.test(report) || /scopeNotice[\s\S]*status\([^)]*too many/i.test(report)) {
+    throw new Error('tooMany must not rely on #status (cleared by trailing status(\'\'))');
+  }
+  const clearIdx = report.lastIndexOf("status('')");
+  const noticeIdx = report.indexOf("scopeNotice='Matched too many");
+  if (!(noticeIdx > 0 && clearIdx > noticeIdx)) {
+    throw new Error('tooMany scopeNotice must be set before the end-of-load status clear');
   }
 });
 

@@ -147,7 +147,7 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
 // (silo-attribution-product-scope.js). Without them the Product / Category
 // controls stay idle and the full report draws as before.
 export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProducts=null,listProductTypes=null}) {
-  let report=null,fullReport=null,priorReport=null,priorUnavailable=false,page=0,sequence=0,productTypes=[];
+  let report=null,fullReport=null,priorReport=null,priorUnavailable=false,scopeNotice='',page=0,sequence=0,productTypes=[];
   const $=id=>root.querySelector('#'+id),money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency}).format(n/100);
   const deltaClass=pct=>pct==null?'attr-kpi-delta--flat':pct>=0?'attr-kpi-delta--pos':'attr-kpi-delta--neg';
   function setDelta(id,current,prior,suffix=''){
@@ -183,15 +183,19 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     $('previous').disabled=page===0;$('next').disabled=(page+1)*PAGE_SIZE>=rows.length;
   }
   function drawScopeChips(active){
+    // Scope chips also carry a refused/failed product filter: #status is cleared at the end of
+    // every successful refresh, so a too-many / match-error notice parked there vanishes once
+    // journeys finish (Blake). The chip row sits next to the filled-in filters and survives.
     const box=$('scopechips');if(!box)return;
-    if(!active){box.hidden=true;box.innerHTML='';return;}
+    if(!active&&!scopeNotice){box.hidden=true;box.innerHTML='';return;}
     const title=sanitizeTitleQuery($('product')?.value||'');
     const cat=sanitizeCategory($('category')?.value||'');
     const bits=[];
     if(title)bits.push(`<span class="bcn-pill bcn-pill--accent">Title · ${escapeHtml(title)}</span>`);
     if(cat)bits.push(`<span class="bcn-pill bcn-pill--accent">Category · ${escapeHtml(cat)}</span>`);
-    bits.push(`<span>${(report?.orders.length||0).toLocaleString()} of ${(fullReport?.orders.length||0).toLocaleString()} orders</span>`);
-    box.innerHTML=`<span>Journey scope</span>${bits.join('')}`;
+    if(active)bits.push(`<span>${(report?.orders.length||0).toLocaleString()} of ${(fullReport?.orders.length||0).toLocaleString()} orders</span>`);
+    if(scopeNotice)bits.push(`<span class="attr-warn">${escapeHtml(scopeNotice)}</span>`);
+    box.innerHTML=`<span>${active?'Journey scope':'Product filter'}</span>${bits.join('')}`;
     box.hidden=false;
   }
   function fillCategoryOptions(types){
@@ -337,7 +341,7 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     }catch{/* address-bar sync never fails a report */}
   }
   async function refresh(){
-    const current=++sequence,args=filters();report=null;fullReport=null;priorReport=null;priorUnavailable=false;ai?.setData(null);$('results').hidden=true;$('journey').close();$('tieout-detail').close();
+    const current=++sequence,args=filters();report=null;fullReport=null;priorReport=null;priorUnavailable=false;scopeNotice='';ai?.setData(null);$('results').hidden=true;$('journey').close();$('tieout-detail').close();
     drawScopeChips(false);syncFilterUrl(args);
     root.querySelectorAll('#overview dialog[open],#journeys dialog[open]').forEach(d=>d.close());
     status('');busy(true);loading('Reading your orders day by day…');
@@ -375,11 +379,13 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
               title:args.product,category:args.category,
             });
             if(current!==sequence)return;
-            if(matched.tooMany)status('Product filter matched too many orders; narrow the search','neg');
-            else if(matched.active)drawn=scopeReport(result,matched.orderIds,matched.hits);
+            if(matched.tooMany){
+              // Stay on the unscoped report; explain via chips (not #status — cleared below).
+              scopeNotice='Matched too many orders — showing the full period. Narrow the search.';
+            }else if(matched.active)drawn=scopeReport(result,matched.orderIds,matched.hits);
           }catch(e){
             if(current!==sequence)return;
-            status(e.message||'Product filter failed','neg');
+            scopeNotice=(e.message||'Product filter failed')+' — showing the full period.';
           }
         }
       }
