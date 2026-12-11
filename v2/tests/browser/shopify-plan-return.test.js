@@ -28,6 +28,8 @@
 //   SHOPIFY_RETURN_MUTATION=always-force  every visit forces a fresh read
 //   SHOPIFY_RETURN_MUTATION=keep-param    the parameter survives the arrival
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { startSuite } = require('../lib/harness');
 
 const MUTATIONS = {
@@ -44,6 +46,20 @@ const MUTATIONS = {
   // included/top-up split are three numbers that cannot exist on this rail.
   'credit-on-shopify': ["if (_rail === 'shopify') {\n      el('creditCard').hidden = true;\n      el('usageCard').hidden = true;\n      return;\n    }", ''],
   'swallow-detail': ['${sh.detail ? ` <span class="bcn-mono">${esc(sh.detail)}</span>` : \'\'}', ''],
+  // The markup paints before readRail() answers, so anything it NAMES is on
+  // screen for every workspace -- including a Shopify-billed one. Shopify's
+  // reviewer quoted both of these back at us on 2026-12-11 (requirement
+  // 1.2.1); they had been moved out of the markup's reach, and these two
+  // mutations put them back.
+  'markup-names-stripe': ['<div class="bil-sub" id="planCardSub"></div>',
+    '<div class="bil-sub" id="planCardSub">Secure checkout with Stripe.</div>'],
+  'plan-card-paints': ['<div class="bcn-card bil-card" id="planCard" hidden>',
+    '<div class="bcn-card bil-card" id="planCard">'],
+  // The Shopify rail must SAY Shopify where the Stripe rail says Stripe; the
+  // reviewer read this very line.
+  'shopify-rail-keeps-stripe-words': [
+    "      foot.innerHTML = '<span data-pay-icon=\"lock\"></span> Payment is handled by Shopify, on your Shopify bill.';",
+    "      foot.innerHTML = '<span data-pay-icon=\"lock\"></span> Card details stay with Stripe.';"],
 };
 const mutation = process.env.SHOPIFY_RETURN_MUTATION || '';
 assert.ok(!mutation || mutation in MUTATIONS, `Unknown mutation ${mutation}`);
@@ -218,6 +234,42 @@ const rpc = {
       assert.doesNotMatch(disc, /AI credit runs out/,
         'nothing runs out on this rail; the caps are what bound spend');
       assert.match(disc, /Shopify bill/);
+    });
+
+    // ── Nothing names a payment processor before the rail is known ─────────
+    // The page's own markup, as it is served. Everything in it is on screen
+    // from first paint, for every workspace, whichever rail bills it -- and
+    // two round trips happen before JS can take a word of it back.
+    await check('the Billing markup names no payment processor at all', async () => {
+      const file = path.join(__dirname, '..', '..', 'billing.html');
+      const html = transform('/billing.html', fs.readFileSync(file, 'utf8'));
+      const markup = html.slice(0, html.indexOf('<script>'))
+        .replace(/<!--[\s\S]*?-->/g, '');     // comments are not painted
+      assert.doesNotMatch(markup, /Stripe/i,
+        'a Shopify-billed workspace would see this before readRail() answers');
+      assert.match(markup, /id="planCard" hidden/,
+        'the plans card must not paint before the rail is known');
+    });
+
+    await check('and on the Shopify rail the whole page never says Stripe', async () => {
+      const page = await shopPage.locator('.silo-main').innerText();
+      assert.doesNotMatch(page, /Stripe/i, `the page said: ${page.replace(/\s+/g, ' ').slice(0, 400)}`);
+    });
+
+    // The same strings DO belong on the Stripe rail: taking them out of the
+    // markup must not take them out of the product.
+    const stripePage = await suite.open('/v2/billing.html', { profiles: [{ id: 'test-user', role: 'owner' }] }, {
+      rpc: { billing_source_for_company: () => 'stripe',
+        billing_entitlement: () => [{ source: 'stripe', state: 'trialing', required: true, locked: false }],
+        is_exec_or_owner: () => true },
+      ready: () => !!document.getElementById('payFootnote')
+        && !!document.getElementById('payFootnote').textContent.trim(),
+    });
+    await check('a Stripe-billed workspace is still told who takes the card', async () => {
+      const page = (await stripePage.locator('.bil-page').textContent()).replace(/\s+/g, ' ');
+      assert.match(page, /Card details stay with Stripe/);
+      const disc = (await stripePage.locator('.pay-disclosure').textContent()).replace(/\s+/g, ' ');
+      assert.match(disc, /Manage cards, plan changes and cancellation in Stripe/);
     });
 
     console.log(`\n${passed} passed`);

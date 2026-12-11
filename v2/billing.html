@@ -107,7 +107,7 @@
           <div class="bcn-header-sub bcn-header-sub--trimmed">This workspace's SILO subscription.</div>
         </div>
         <div class="bcn-header-actions">
-          <button class="bcn-btn bcn-btn--ghost" id="btnSync" aria-label="Refresh from Stripe" title="Refresh from Stripe"><span data-pay-icon="refresh"></span></button>
+          <button class="bcn-btn bcn-btn--ghost" id="btnSync" aria-label="Refresh billing" title="Refresh billing"><span data-pay-icon="refresh"></span></button>
           <button class="bcn-btn bcn-btn--primary" id="btnPortal" hidden>Manage billing <span data-pay-icon="arrow"></span></button>
         </div>
       </header>
@@ -188,11 +188,19 @@
             <div class="bil-body" id="current"><div class="bil-empty">Loading…</div></div>
           </div>
 
-          <div class="bcn-card bil-card" id="planCard">
+          <!-- Hidden, and WORDLESS, until the rail is known. Shopify App Store
+               requirement 1.2.1 forbids an app billed by Shopify from offering
+               any other way to pay, and their reviewer quoted this card's own
+               sub-line ("Secure checkout with Stripe.") back at us on
+               2026-12-11. It used to be in the markup, so it was on screen from
+               first paint for every workspace -- including a Shopify-billed one
+               -- until two round trips later JS hid the card. Nothing on this
+               page may name a payment processor before readRail() answers. -->
+          <div class="bcn-card bil-card" id="planCard" hidden>
             <div class="bil-card-head">
               <div>
                 <div class="bil-title">Plans</div>
-                <div class="bil-sub">Secure checkout with Stripe.</div>
+                <div class="bil-sub" id="planCardSub"></div>
               </div>
             </div>
             <div class="bil-body"><div class="bil-plans" id="plans"></div></div>
@@ -222,8 +230,10 @@
           </div>
         </div>
 
-        <div class="pay-footnote"><span data-pay-icon="lock"></span> Card details stay with Stripe.</div>
-        <details class="pay-disclosure"><summary>Billing &amp; access</summary><p>Manage cards, plan changes and cancellation in Stripe. A past-due subscription does not automatically switch off SILO access; we follow up with you. When AI credit runs out, AI features (Ask SILO, On Deck, card coding suggestions, invoice reading and Affiliate Studio's Find creators) pause until credit is added; everything else in SILO keeps working, including entering details by hand.</p></details>
+        <!-- Both of these are written by the rail (applyStripeRail /
+             applyShopifyRail) and start empty for the reason above. -->
+        <div class="pay-footnote" id="payFootnote" hidden></div>
+        <details class="pay-disclosure" id="payDisclosure" hidden><summary>Billing &amp; access</summary><p id="payDisclosureBody"></p></details>
       </div>
     </main>
   </div>
@@ -487,6 +497,35 @@
       ? `as of ${new Date(sh.synced_at).toLocaleString()}` : '';
   }
 
+  /** The Stripe wording, written only once the rail is known to be Stripe.
+   *  See the comment on #planCard: this page must not name a payment
+   *  processor before then, so these three strings live here and not in the
+   *  markup. */
+  function applyStripeRail() {
+    const sync = el('btnSync');
+    if (sync) {
+      sync.setAttribute('aria-label', 'Refresh from Stripe');
+      sync.setAttribute('title', 'Refresh from Stripe');
+    }
+    const sub = el('planCardSub');
+    if (sub) sub.textContent = 'Secure checkout with Stripe.';
+    const foot = el('payFootnote');
+    if (foot) {
+      foot.innerHTML = '<span data-pay-icon="lock"></span> Card details stay with Stripe.';
+      foot.hidden = false;
+    }
+    const disc = el('payDisclosureBody');
+    if (disc) {
+      disc.textContent = 'Manage cards, plan changes and cancellation in Stripe. '
+        + 'A past-due subscription does not automatically switch off SILO access; we follow up with you. '
+        + 'When AI credit runs out, AI features (Ask SILO, On Deck, card coding suggestions, invoice reading '
+        + "and Affiliate Studio's Find creators) pause until credit is added; everything else in SILO keeps "
+        + 'working, including entering details by hand.';
+      el('payDisclosure').hidden = false;
+    }
+    decorate();
+  }
+
   /** Hide every Stripe surface on this page, and say Shopify where it said
    *  Stripe. Wording matters here: the reviewer quoted ours back at us. */
   function applyShopifyRail() {
@@ -497,10 +536,14 @@
       sync.setAttribute('aria-label', 'Refresh from Shopify');
       sync.setAttribute('title', 'Refresh from Shopify');
     }
-    const foot = document.querySelector('.pay-footnote');
-    if (foot) foot.innerHTML = `<span data-pay-icon="lock"></span> Payment is handled by Shopify, on your Shopify bill.`;
-    const disc = document.querySelector('.pay-disclosure p');
+    const foot = el('payFootnote');
+    if (foot) {
+      foot.innerHTML = '<span data-pay-icon="lock"></span> Payment is handled by Shopify, on your Shopify bill.';
+      foot.hidden = false;
+    }
+    const disc = el('payDisclosureBody');
     if (disc) {
+      el('payDisclosure').hidden = false;
       // No credit balance on this rail, so nothing runs out: what bounds AI
       // spend here are the caps and limits on this page.
       disc.textContent = 'Your SILO plan and AI usage are charged by Shopify on your Shopify bill. '
@@ -999,8 +1042,10 @@
     // is the same on both rails, but the top-up buttons are not, so it is not
     // drawn until the rail is known either.
     el('credit').innerHTML = '<div class="bil-empty">Not shown while billing cannot be read.</div>';
-    const foot = document.querySelector('.pay-footnote');
-    if (foot) foot.textContent = '';
+    const foot = el('payFootnote');
+    if (foot) { foot.textContent = ''; foot.hidden = true; }
+    const disc = el('payDisclosure');
+    if (disc) disc.hidden = true;
     decorate();
   }
 
@@ -1011,6 +1056,7 @@
       return;
     }
     _rail = rail;
+    if (_rail === 'stripe') applyStripeRail();
 
     if (_rail === 'shopify') {
       applyShopifyRail();

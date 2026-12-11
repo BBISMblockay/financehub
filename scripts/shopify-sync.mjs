@@ -150,14 +150,20 @@ async function finishJob(jobId, status, payload) {
  * is not a stage that succeeded.
  */
 async function finishScopeSkipped(jobId, connection, jobType, result) {
-  const missing = result.missing?.join(', ') || result.reason || 'unknown';
+  // A step can be skipped for two different reasons, and calling both of them
+  // "missing scope" put a false reason in the stored record: a store with no
+  // Shopify Payments has every scope it needs and simply has no payouts.
+  const scopeMissing = result.missing?.length ? result.missing.join(', ') : null;
+  const why = scopeMissing
+    ? `missing Shopify scope(s): ${scopeMissing}`
+    : `nothing to read: ${result.reason || 'unknown'}`;
   await finishJob(jobId, 'skipped', {
     ...result,
-    reason: `missing Shopify scope(s): ${missing}`,
-    scope_skipped: true,
+    reason: why,
+    scope_skipped: !!scopeMissing,
   });
-  record(connection, jobType, 'scope_skipped', `missing Shopify scope(s): ${missing}`);
-  console.log(`[skip] ${connection.shop_domain} ${jobType}: missing scope(s) ${missing}`);
+  record(connection, jobType, 'scope_skipped', why);
+  console.log(`[skip] ${connection.shop_domain} ${jobType}: ${why}`);
 }
 
 /** Record a stage that was NOT run, and why.
@@ -327,9 +333,15 @@ async function syncConnection(connection) {
         console.log(`[ok] ${connection.shop_domain} payouts_sync: ${result.payouts_upserted} payouts since ${result.since}`);
       }
     } catch (err) {
+      // Recorded, not raised. Nothing after this step reads payouts, and
+      // raising here abandoned the rest of the run -- collections, draft
+      // orders, customers, inventory and the catalog all went unimported
+      // because a store could not answer one financial endpoint. The run
+      // run still ends non-zero on a manual run (runOutcomeReport reads the
+      // recorded outcome), so the failure is not hidden.
       await finishJob(jobId, 'error', { error: err.message || String(err) });
       record(connection, 'payouts_sync', 'error', err.message || String(err));
-      throw err;
+      console.error(`[error] ${connection.shop_domain} payouts_sync: ${err.message || err}`);
     }
   }
 
