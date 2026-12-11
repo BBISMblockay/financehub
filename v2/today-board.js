@@ -84,7 +84,9 @@
   var RELOOK_MS = 5 * 60 * 1000;
   var TICK_MS = 30 * 1000;
 
-  var SEEN_KEY = 'silo.today.seen.v1';
+  var SEEN_KEY = 'silo.today.seen.v2';
+  // v1 held the answers themselves. Removed on sight, not just abandoned.
+  var OLD_SEEN_KEYS = ['silo.today.seen.v1'];
 
   var S = {
     db: null,
@@ -149,15 +151,33 @@
 
   /* ------------------------------------------------- what moved since then */
 
-  /* The answer a check gave, as one string. Compared, never shown -- so it can
-   * be the rows themselves and does not need a hand-written per-kind summary
-   * that would then have to be kept in step with the column contracts. */
+  /* A DIGEST of the answer a check gave -- NEVER the answer itself.
+   *
+   * The comparison only needs equality, and what these blocks answer with
+   * includes a bank balance and the last four of an account. localStorage
+   * outlives a sign-out and belongs to the browser, not to the session, so an
+   * answer left there is readable by the next person at a shared machine --
+   * where RLS would refuse the live query outright. So the rows are hashed and
+   * thrown away: two 32-bit mixes over the serialised rows, which is enough to
+   * tell "the same answer" from "a different one" and carries none of it. */
   function rowSig(rows) {
-    try { return JSON.stringify(rows); } catch (e) { return String(rows && rows.length); }
+    var text;
+    try { text = JSON.stringify(rows); } catch (e) { text = String(rows && rows.length); }
+    var a = 0x811c9dc5, b = 0x9e3779b9;
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charCodeAt(i);
+      a = Math.imul(a ^ c, 16777619) >>> 0;
+      b = Math.imul((b + c) >>> 0, 2246822519) >>> 0;
+      b = ((b << 13) | (b >>> 19)) >>> 0;
+    }
+    return ('0000000' + a.toString(16)).slice(-8) + ('0000000' + b.toString(16)).slice(-8);
   }
 
   function seenStore() {
     try {
+      // Anything written by an older shape of this file held the answers, not
+      // a digest of them. Clear it rather than leave it sitting there.
+      for (var i = 0; i < OLD_SEEN_KEYS.length; i++) window.localStorage.removeItem(OLD_SEEN_KEYS[i]);
       var raw = window.localStorage.getItem(SEEN_KEY);
       var parsed = raw ? JSON.parse(raw) : null;
       return (parsed && typeof parsed === 'object') ? parsed : {};

@@ -44,6 +44,7 @@
  *   TODAY_BOARD_MUTATION=movedforever   every check claims to have moved on a first read
  *   TODAY_BOARD_MUTATION=followloose    a follow-up chip may point anywhere
  *   TODAY_BOARD_MUTATION=flushleft      the page loses the shell's own indent
+ *   TODAY_BOARD_MUTATION=storeraw       the answers themselves are left in browser storage
  */
 'use strict';
 
@@ -83,6 +84,10 @@ const MUTATIONS = {
   // notice a change, and one that claims everything changed, are both lies.
   nomemory: ['/today-board.js', '      if (slot.sig !== sig) S.moved[key] = true;', ''],
   movedforever: ['/today-board.js', '    entry.moved = !!S.moved[key];', '    entry.moved = true;'],
+  // What it remembers is a DIGEST. localStorage outlives a sign-out, and these
+  // blocks answer with bank balances and the last four of an account.
+  storeraw: ['/today-board.js', "    return ('0000000' + a.toString(16)).slice(-8) + ('0000000' + b.toString(16)).slice(-8);",
+    '    return text;'],
   // A chip with nowhere to go says nothing, so an href this page will not
   // follow must not become one.
   followloose: ['/today-board.js', '      if (!href || !HREF_OK.test(href)) return;', ''],
@@ -330,6 +335,20 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       'and on a first read nothing has moved');
     R.eq(await page.locator('.tb-moved-tag').count(), 0,
       'so no row claims to have changed');
+    // What it remembers has to be a DIGEST: localStorage outlives a sign-out
+    // and belongs to the browser, so an answer left there is readable by the
+    // next person at a shared machine, where RLS would refuse the live query.
+    const kept = await page.evaluate(() => {
+      const out = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        out[k] = localStorage.getItem(k);
+      }
+      return JSON.stringify(out);
+    });
+    R.ok('nothing a block answered is left in browser storage',
+      !kept.includes('planned') && !kept.includes('Requests raised')
+      && !kept.includes('167,096') && !kept.includes('claim'));
 
     // ── where to go next ───────────────────────────────────────────────
     R.test('a follow-up is a count it can read and the page that owns it', async () => {});

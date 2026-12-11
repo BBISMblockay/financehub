@@ -15,6 +15,7 @@ const window = {
   localStorage: {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
   },
 };
 vm.runInNewContext(
@@ -126,12 +127,31 @@ const { rowSig, noteAnswer, clockText, SEEN_KEY, RELOOK_MS } = api._internals;
 store.clear();
 state.moved = {};
 state.lastLook = {};
-const entry = (rows) => ({ block: { block_key: 'b1' }, rows, moved: false });
+const entry = (rows, key) => ({ block: { block_key: key || 'b1' }, rows, moved: false });
+
+// An older shape of this file wrote the ANSWERS here. They are cleared, not
+// left behind, the first time this one reads the store.
+store.set('silo.today.seen.v1', '{"x|y":{"sig":"[{\\"claim\\":\\"$52,710.85 at 2588\\"}]"}}');
 
 const first = entry([{ claim: 'two of eight cannot sell' }]);
 noteAnswer(first);
 assert.equal(first.moved, false, 'the first time this browser reads a check, nothing has moved');
-assert.ok(store.get(SEEN_KEY).includes('two of eight'), 'the answer is what is remembered');
+assert.equal(store.has('silo.today.seen.v1'), false,
+  'and anything an older shape of this file left in storage is cleared');
+
+// WHAT IS REMEMBERED IS A DIGEST, NEVER THE ANSWER. localStorage outlives a
+// sign-out and belongs to the browser, not the session, and these blocks
+// answer with bank balances and the last four of an account -- which the next
+// person at a shared machine could read, where RLS would refuse the live
+// query. The comparison only needs equality.
+const money = entry([{ claim: 'Account 2588 reads $52,710.85', detail: 'across 17 pending rows' }], 'cash');
+noteAnswer(money);
+const held = store.get(SEEN_KEY);
+for (const leak of ['2588', '52,710.85', 'claim', 'pending', 'two of eight']) {
+  assert.ok(!held.includes(leak), `the store must not hold ${leak} -- that is the answer, not a digest`);
+}
+assert.match(SEEN_KEY, /v2$/, 'and the key is versioned, so an old raw entry is never read as one');
+assert.match(rowSig([{ a: 1 }]), /^[0-9a-f]{16}$/, 'a digest, of fixed length');
 
 const same = entry([{ claim: 'two of eight cannot sell' }]);
 noteAnswer(same);
@@ -159,6 +179,7 @@ state.company = { id: '11111111-1111-1111-1111-111111111111' };
 
 assert.equal(rowSig([{ a: 1 }]), rowSig([{ a: 1 }]), 'the signature is stable');
 assert.notEqual(rowSig([{ a: 1 }]), rowSig([{ a: 2 }]));
+assert.notEqual(rowSig([{ a: '1' }]), rowSig([{ a: 1 }]), 'and it is of the rows, not of their shape');
 
 // ------------------------------------------------------------- the read clock
 state.job = 'j';
