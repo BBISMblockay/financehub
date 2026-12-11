@@ -212,7 +212,7 @@
         why: [
           stockPhrase(r),
           fmt(num(r.weekly_velocity)) + '/wk',
-          num(r.on_order) ? fmt(num(r.on_order)) + ' on order, next arrival ' + (r.next_arrival ? arrivalPhrase(r.next_arrival) : 'unknown')
+          num(r.on_order) ? fmt(num(r.on_order)) + ' on order, next arrival ' + (r.next_arrival ? arrivalPhrase(r.next_arrival, state.asOf) : 'unknown')
             : 'nothing on order',
           money(num(r.risk_30d)) + ' at risk over 30 days'
         ].filter(Boolean).join(' · '),
@@ -237,7 +237,7 @@
         kind: 'risk',
         tone: 'warn',
         title: r0.product_title + ' ' + runsOutPhrase(r0) + '; its ' +
-          fmt(num(r0.on_order)) + ' units land ' + arrivalPhrase(r0.next_arrival),
+          fmt(num(r0.on_order)) + ' units land ' + arrivalPhrase(r0.next_arrival, state.asOf),
         why: [
           fmt(num(r0.weekly_velocity)) + '/wk',
           money(num(r0.risk_30d)) + ' at risk',
@@ -338,10 +338,14 @@
   }
 
   /** A date a buyer can act on: today and tomorrow said plainly, because
-   *  "land 2026-12-11" on the tenth is a date they have to count. */
-  function arrivalPhrase(date) {
+   *  "land 2026-12-11" on the tenth is a date they have to count. The as-of
+   *  date comes from the PLAN being read, not from the module's own state:
+   *  reading `S.asOf` here made the phrase depend on the real clock for any
+   *  caller holding its own state, and said "today" for tomorrow's arrival
+   *  once the real date caught up. */
+  function arrivalPhrase(date, asOf) {
     if (!date) return 'with no date';
-    var today = S.asOf || new Date().toISOString().slice(0, 10);
+    var today = asOf || new Date().toISOString().slice(0, 10);
     if (date === today) return 'today';
     var t = Date.parse(today + 'T00:00:00Z');
     var a = Date.parse(String(date) + 'T00:00:00Z');

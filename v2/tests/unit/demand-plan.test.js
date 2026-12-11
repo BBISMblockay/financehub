@@ -75,6 +75,12 @@ switch (MUT) {
   case 'coverwithoutlead':
     mutate("if (lead && num(r.days_of_cover) < lead) cover += ' against a ' + fmt(lead) + '-day lead';", '');
     break;
+  // The arrival phrase reads the real clock instead of the plan's own as-of
+  // date, so "lands tomorrow" becomes "lands today" the moment the calendar
+  // catches up -- which is how this suite went red on 2026-12-11.
+  case 'clockasof':
+    mutate('var today = asOf ||', 'var today = \'\' ||');
+    break;
   // A full page of rows is treated as the whole answer.
   case 'fullpageok':
     mutate("if (r.data.length >= 1000) throw new Error('Too many rows to plan from');\n", '');
@@ -153,11 +159,17 @@ const SIZES = [
   variant({ variant_sku: 'YXL-1', variant_title: 'YXL', on_hand: 401, units_window: 793, daily_velocity: 8, demand_share_pct: 13, days_of_cover: 50 })
 ];
 
+/** A plan as the page holds it. `asOf` is a DEFAULT, not decoration: without
+ *  one, arrivalPhrase falls back to the real clock and any fixture naming an
+ *  arrival date starts reading "tomorrow", then "today", then "already past"
+ *  as the calendar reaches it -- which is how this suite went red on
+ *  2026-12-11. Every fixture gets a fixed as-of date unless it names its own. */
 function state(over) {
   return Object.assign({
     rows: { buy: [], risk: [], dont: [], arrivals: [] },
     variants: {},
-    summary: []
+    summary: [],
+    asOf: '2026-12-10'
   }, over || {});
 }
 
