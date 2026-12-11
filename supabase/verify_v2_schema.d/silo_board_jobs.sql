@@ -53,7 +53,10 @@ select
     when exists (
       select 1 from public.silo_board_blocks b
        where b.active and (to_jsonb(b) ->> 'job_key') is not null
-         and b.kind not in ('decision', 'evidence', 'moved', 'quiet'))
+         -- 'followup' arrives with 20261211230000. It is allowed here as
+         -- well, because this check runs against production while that apply
+         -- may still be owed, and a kind the page CAN draw is not a fault.
+         and b.kind not in ('decision', 'evidence', 'moved', 'quiet', 'followup'))
       then 'BROKEN: an active job block carries a kind v2/today-board.js cannot draw, so it would be skipped'
     when not exists (
       select 1 from public.silo_board_blocks b
