@@ -36,8 +36,15 @@ assert.equal(Object.keys(REQUIRED).sort().join(','), 'bars,lead,numbers,queue,qu
 assert.equal(keeps('lead', []), false, 'no rows is not a block');
 assert.equal(keeps('lead', [{ headline: 'a', detail: 'b' }]), true);
 assert.equal(keeps('lead', [{ headline: 'a' }]), false, 'a lead with no detail is skipped');
-assert.equal(keeps('queue', [{ title: 'a', detail: 'b' }]), true);
+// A queue row must be able to open the record it belongs to: that is the
+// claim that this board is a second door and not a second version of the
+// truth. A row with no way in is not a row this page may draw.
+assert.equal(keeps('queue', [{ title: 'a', detail: 'b', record: 'c', open_label: 'Open', open_href: '/v2/x.html' }]), true);
+assert.equal(keeps('queue', [{ title: 'a', detail: 'b' }]), false, 'no record and no way in');
+assert.equal(keeps('queue', [{ title: 'a', detail: 'b', record: 'c', open_label: 'Open' }]), false, 'a label with no href');
 assert.equal(keeps('queue', [{ title: 'a' }]), false);
+assert.equal(REQUIRED.queue.join(',').includes('open_href'), true,
+  'the contract the comments promise is the contract that is enforced');
 assert.equal(keeps('numbers', [{ label: 'a', value: '1' }]), true);
 assert.equal(keeps('bars', [{ label: 'a', value: '1' }]), false, 'a bar needs its percentage');
 assert.equal(keeps('bars', [{ label: 'a', value: '1', pct: 10 }]), true);

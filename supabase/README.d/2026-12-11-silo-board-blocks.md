@@ -71,3 +71,25 @@ rows are asserted against the shape in
 `drop table if exists public.silo_board_blocks;`,
 `drop function if exists public.silo_day_count(integer);`, and remove the nav
 row. Nothing else reads any of the three, and nothing writes.
+
+**Amendments from review cycle 1** (same migration, before merge):
+
+* `launch_stock_readiness_v` matches the product title on `lower(btrim(...))`,
+  and the migration creates
+  `inventory_on_hand_current_mv_title_key_idx (company_entity_id, lower(btrim(product_title)))`
+  so the lateral is an index lookup rather than a scan of the company's whole
+  partition.
+* The view is dropped WITHOUT `cascade`, so a later dependent makes a replay
+  fail loudly instead of disappearing.
+* Open AP in every block is `workflow_status not in ('paid','rejected','cancelled')`,
+  not `= 'new'`: the column allows eight values and an allowlist loses a bill
+  that is still owed.
+* Every `po_status_options` join is a LEFT join on
+  `lower(btrim(o.name)) = lower(btrim(p.status))` with `coalesce(o.is_open, true)`:
+  an order whose status matches no option counts as still owed.
+* Every launch block reads the same `current_date - 14 .. + 45` window, and the
+  lead groups by `launch_id`.
+* `REQUIRED.queue` in `v2/today-board.js` is
+  `title, detail, record, open_label, open_href` — a queue row must be able to
+  open its own record, or it is not drawn.
+* A board whose blocks all failed says so; it never says "Nothing … needs you."

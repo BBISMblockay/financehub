@@ -402,17 +402,16 @@
     // Today (20261211090000): the suite's board -- what SILO already looked at
     // before anyone opened a page, composed from silo_board_blocks and read
     // under the viewer's own RLS. It is a SECOND DOOR, never a replacement:
-    // every row on it names and opens the page that owns the work, so no page
-    // here is retired or redirected by it.
+    // every row on it names and opens the page that owns the work.
     //
-    // Its OWN section, featured, for the same reason Ask SILO has one: `Start`
-    // is drawn as a single direct Home link because it holds exactly one drawn
-    // row, and a second row there turns it back into an expandable group --
-    // v2/tests/browser/nav-solo-and-home-suite.test.js asserts that shape, and
-    // it caught this. No phoneTab either: Home and Ask hold orders 1 and 2 of
-    // the phone tab bar, and quietly taking one is a change to a surface this
-    // work was not asked to touch.
-    { id: 'start/today', section: 'Today', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'], featured: true },
+    // NOT DRAWN IN THE SIDEBAR. Blake, 2026-12-11: "Don't want in nav." So this
+    // is a `tabOf` row, exactly as Routines is: the menu is UNCHANGED, and the
+    // row exists only so the page is not orphaned -- "Jump to" can find it by
+    // name and the active marker works when it is open. tabOf Home rather than
+    // Ask SILO because Home carries no gate: the board is for everyone who can
+    // read rows, and Ask SILO's row is exec/owner or a silo_chat_managers
+    // grant. No phoneTab either.
+    { id: 'start/today', section: 'Start', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'], tabOf: 'finance/menu' },
     // Routines (20261208230000): the cards somebody keeps, and the log of what
     // the clock did with them. A `tabOf` row, so the sidebar is UNCHANGED --
     // Ask SILO stays the single accented link it was asked to be (featured
@@ -678,7 +677,7 @@
   // appends leftovers; this one does not) -- 'Sales' and 'Marketing' are
   // Sales remains listed as a safe landing place for a future canonical
   // dashboard/page, but no standalone Sales report is exposed today.
-  const STANDARD_SECTION_ORDER = ['Start', 'Ask SILO', 'Today', 'Insights', 'Finance', 'Marketing', 'Planning', 'Team', 'Purchasing', 'Product & inventory', 'Sales', 'Settings'];
+  const STANDARD_SECTION_ORDER = ['Start', 'Ask SILO', 'Insights', 'Finance', 'Marketing', 'Planning', 'Team', 'Purchasing', 'Product & inventory', 'Sales', 'Settings'];
 
   // ── Sidebar grouping and icons (presentation only) ───────────────────
   // Blake, 2026-12-03: "i like b flat list grouped with icons, and i think it

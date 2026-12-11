@@ -68,7 +68,8 @@ import { readSharedText } from '../lib/shared-file-fragments.mjs';
 const MUT = process.env.SILO_BOARD_MUTATION || '';
 const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanytoken',
   'blockanycompany', 'sellablestatus', 'unknowniszero', 'definerview', 'readmatview',
-  'daysplural'];
+  'daysplural', 'apnewonly', 'rawtitle', 'exactstatus', 'closedunlessopen',
+  'leadbytitle', 'shortwindow', 'noplural'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -182,6 +183,16 @@ insert into public.factories (id, company_entity_id, factory_name) values
 
 insert into public.po_headers (id, company_entity_id, po_name, status, expected_arrival_date, factory_id, created_by) values
   ('dddddddd-0000-4000-8000-000000000001', '${A}', 'PO-1', 'Sent to Factory', current_date - 3, 'cccccccc-0000-4000-8000-000000000001', '${UA}'),
+  -- The same step, typed in another case with a trailing space. An exact
+  -- match drops this order out of the join and the board reports it as not
+  -- late, which is a confident reassurance about an order nobody is chasing.
+  ('dddddddd-0000-4000-8000-000000000005', '${A}', 'PO-5', 'sent to factory ', current_date - 7, null, '${UB}'),
+  -- A status this workspace no longer offers (renamed, deactivated, or typed
+  -- before the options were seeded). Unknown must count as STILL OWED.
+  ('dddddddd-0000-4000-8000-000000000006', '${A}', 'PO-6', 'Vanished Step', current_date - 5, null, '${UB}'),
+  -- A CLOSED step typed in lower case. This order arrived; calling it still
+  -- owed sends a buyer to chase a factory that already shipped.
+  ('dddddddd-0000-4000-8000-000000000007', '${A}', 'PO-7', 'received', current_date - 50, null, '${UB}'),
   ('dddddddd-0000-4000-8000-000000000002', '${A}', 'PO-2', 'Received', current_date - 200, null, '${UB}'),
   ('dddddddd-0000-4000-8000-000000000003', '${A}', 'PO-3', 'Partially Received', current_date - 100, null, '${UB}'),
   ('dddddddd-0000-4000-8000-000000000004', '${A}', 'PO-4', 'Sent to Factory', current_date + 30, null, '${UB}'),
@@ -189,6 +200,12 @@ insert into public.po_headers (id, company_entity_id, po_name, status, expected_
 
 insert into public.launch_calendar (id, company_entity_id, title, launch_date, status, archived_at) values
   ('eeeeeeee-0000-4000-8000-000000000001', '${A}', 'Drop One', current_date + 2, 'planned', null),
+  -- The SAME title on the SAME date. Grouping the lead by title merges the
+  -- two and reports one launch's products as the other's.
+  ('eeeeeeee-0000-4000-8000-000000000003', '${A}', 'Drop One', current_date + 2, 'planned', null),
+  -- 40 days out: inside the 45-day window every launch block now uses, and
+  -- outside the 30-day one the lead and the tile used to use on their own.
+  ('eeeeeeee-0000-4000-8000-000000000004', '${A}', 'Far Drop', current_date + 40, 'planned', null),
   ('eeeeeeee-0000-4000-8000-000000000002', '${A}', 'Gone Drop', current_date - 2, 'planned', now()),
   ('eeeeeeee-0000-4000-8000-000000000009', '${B}', 'Other Drop', current_date + 1, 'planned', null);
 
@@ -196,6 +213,11 @@ insert into public.launch_product_readiness (company_entity_id, launch_id, produ
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'Sellable Tee', 'PO-1', 'approved', 'live', 500),
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'Received Tee', 'PO-2', 'not_reviewed', 'not_started', 500),
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'Never Made Tee', null, 'not_reviewed', 'not_started', 500),
+  -- Typed with a leading and trailing space, and held in stock under another
+  -- case. This product HAS 90 units; an exact title match calls it unknown.
+  ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', ' Case Tee ', 'PO-1', 'approved', 'live', 100),
+  ('${A}', 'eeeeeeee-0000-4000-8000-000000000003', 'Twin Tee', 'PO-1', 'approved', 'live', 10),
+  ('${A}', 'eeeeeeee-0000-4000-8000-000000000004', 'Far Tee', 'PO-4', 'not_reviewed', 'not_started', 10),
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000002', 'Archived Tee', 'PO-1', 'approved', 'live', 10),
   ('${B}', 'eeeeeeee-0000-4000-8000-000000000009', 'Other Tee', 'PO-B1', 'approved', 'live', 10);
 
@@ -203,6 +225,8 @@ insert into public.inventory_on_hand_current_v (company_entity_id, product_title
   ('${A}', 'Sellable Tee', 'S-1', 70, now()),
   ('${A}', 'Sellable Tee', 'S-2', 50, now()),
   ('${A}', 'Received Tee', 'R-1', 0, now()),
+  ('${A}', 'case tee', 'C-1', 90, now()),
+  ('${A}', 'Twin Tee', 'T-1', 10, now()),
   ('${B}', 'Other Tee', 'O-1', 999, now());
 
 insert into public.launch_channel_items (company_entity_id, launch_id, channel, item_title, scheduled_date, status, assigned_to, created_by) values
@@ -215,6 +239,11 @@ insert into public.payment_requests (company_entity_id, vendor_name, vendor_name
   ('${A}', 'Late Vendor', null, 'INV-1', 1000, current_date - 30, 'new', '${UA}', '${UB}', now() - interval '40 days'),
   ('${A}', 'Soon Vendor', null, 'INV-2', 2000, current_date + 5, 'new', null, '${UA}', now() - interval '3 days'),
   ('${A}', null, 'Typed Vendor', null, 500, null, 'new', null, '${UB}', now() - interval '1 day'),
+  -- Open AP is not workflow_status = 'new'. A bill somebody asked a question
+  -- about, and one an approver moved on, are both still unpaid and both still
+  -- overdue; filtering on 'new' makes them vanish from the board.
+  ('${A}', 'Info Vendor', null, 'INV-3', 300, current_date - 10, 'needs_info', null, '${UB}', now() - interval '12 days'),
+  ('${A}', 'Approved Vendor', null, 'INV-4', 400, current_date - 2, 'approved', null, '${UB}', now() - interval '5 days'),
   ('${A}', 'Paid Vendor', null, 'INV-9', 9999, current_date - 90, 'paid', null, '${UB}', now() - interval '99 days'),
   ('${B}', 'Other Vendor', null, 'INV-B', 777, current_date - 1, 'new', null, '${UB}', now());
 `);
@@ -264,6 +293,32 @@ function mutate(sql) {
   if (MUT === 'definerview') swap("alter view public.launch_stock_readiness_v set (security_invoker = true);", 'select 1');
   if (MUT === 'readmatview') swap('public.inventory_on_hand_current_v i', 'public.inventory_on_hand_current_mv i');
   if (MUT === 'daysplural') swap("case when abs(coalesce(n, 0)) = 1 then ' day' else ' days' end", "' days'");
+  // Review cycle 1's findings, each as a mutation, so the fix is pinned.
+  if (MUT === 'apnewonly') {
+    sql = sql.split("workflow_status not in ('paid', 'rejected', 'cancelled')")
+      .join("workflow_status = 'new'");
+  }
+  if (MUT === 'rawtitle') {
+    swap('where lower(btrim(i.product_title)) = lower(btrim(r.product_title))',
+      'where i.product_title = r.product_title');
+  }
+  if (MUT === 'exactstatus') {
+    sql = sql.split('lower(btrim(o.name)) = lower(btrim(p.status))').join('o.name = p.status');
+  }
+  if (MUT === 'closedunlessopen') {
+    // An unknown status counts as closed instead of open -- the inner-join
+    // behaviour, by another route.
+    sql = sql.split('coalesce(o.is_open, true)').join('coalesce(o.is_open, false)');
+  }
+  if (MUT === 'leadbytitle') swap('   group by r.launch_id\n)', '   group by r.launch_title, r.launch_date, r.days_to_launch\n)');
+  if (MUT === 'shortwindow') {
+    swap('   and not is_sellable\n   and launch_date between current_date - 14 and current_date + 45',
+      '   and not is_sellable\n   and launch_date between current_date - 14 and current_date + 30');
+  }
+  if (MUT === 'noplural') {
+    swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
+      "when false then ''");
+  }
   return sql;
 }
 
@@ -396,25 +451,46 @@ test('E  every shipped query runs and returns what its kind promises', async () 
 
   // The sentences themselves, on the staged production shape.
   const lead = seen['owner.lead.launch_at_risk'][0];
-  assert.equal(lead.headline, '2 of 3 products on Drop One cannot sell.');
+  // FOUR products on Drop One, not three: ' Case Tee ' is held in stock as
+  // 'case tee', and the titles are matched on lower(btrim(...)). And it names
+  // ONE launch: the second 'Drop One' on the same date is its own launch_id
+  // and is not merged into this sentence.
+  assert.equal(lead.headline, '2 of 4 products on Drop One cannot sell.');
   assert.match(lead.detail, /Goes live in 2 days/);
   assert.match(lead.detail, /one of them is not in the stock snapshot at all/);
 
   const nums = seen['owner.numbers.three'];
-  assert.equal(nums.find((r) => /cannot sell/.test(r.label)).value, '2');
-  // PO-1 and PO-3 are open and past their arrival date. PO-2 is past its date
-  // too but is Received, which this workspace marks not open; PO-4 is open and
-  // not yet due. So the honest answer is two, and it comes from the
-  // workspace's own po_status_options rather than from a status name in code.
-  assert.equal(nums.find((r) => /arrival date/.test(r.label)).value, '2');
+  // Drop One's two, plus Far Tee 40 days out. The tile and the list below it
+  // read the SAME window, so a reader cannot see "2" over a list of three.
+  assert.equal(nums.find((r) => /cannot sell/.test(r.label)).value, '3');
+  const queueTotal = seen['owner.queue.launches']
+    .reduce((t, r) => t + Number(String(r.detail).match(/^(?:One|Its one|(\d+))/)[1] || 1), 0);
+  assert.equal(queueTotal, 3, 'the number above the list is the list');
+  // FOUR orders are still owed past their arrival date: PO-1 and PO-3, plus
+  // PO-5 whose status is the same step typed in another case with a trailing
+  // space, plus PO-6 whose status this workspace no longer offers at all.
+  // PO-2 is past its date too but is Received, which this workspace marks not
+  // open; PO-4 is open and not yet due. Every one of those judgements comes
+  // from the workspace's own po_status_options, never a status name in code.
+  assert.equal(nums.find((r) => /arrival date/.test(r.label)).value, '4');
+  // Open AP: the 'new' rows plus needs_info plus approved. All five are
+  // unpaid; three of them are past their due date.
+  assert.equal(nums.find((r) => /waiting to be paid/i.test(r.label)).value, '$4,200');
 
   const buyLead = seen['buy.lead.late_orders'][0];
-  assert.equal(buyLead.headline, '2 open orders are past the date they were due to arrive.');
-  assert.match(buyLead.detail, /100 days ago/);
-  assert.match(buyLead.detail, /1 are waiting on a receipt|waiting on a receipt/);
+  assert.equal(buyLead.headline, '4 open orders are past the date they were due to arrive.');
+  // Exactly, not an alternation: a permissive pattern here is how "1 are
+  // waiting on a receipt" survived its own review.
+  assert.equal(buyLead.detail,
+    'The oldest was due 100 days ago · one is waiting on a receipt being recorded');
 
   const finQueue = seen['fin.queue.oldest'];
-  assert.equal(finQueue.length, 3, 'only the open requests, and not the paid one');
+  assert.equal(finQueue.length, 5, 'every unpaid request, not only the new ones');
+  assert.ok(finQueue.some((r) => r.title === 'Info Vendor'),
+    'a request somebody asked a question about is still owed');
+  assert.ok(finQueue.some((r) => r.title === 'Approved Vendor'),
+    'and so is one an approver has moved on');
+  assert.ok(!finQueue.some((r) => /Paid Vendor/.test(r.title)), 'a paid request is not a queue');
   assert.equal(finQueue[0].title, 'Late Vendor');
   assert.match(finQueue[0].detail, /past its due date by 30 days/);
   assert.equal(finQueue[0].is_mine, true, 'the record names this person');
@@ -432,17 +508,25 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     'an item assigned to somebody else is not yours');
 
   const buyQueue = seen['buy.queue.late_orders'];
-  assert.equal(buyQueue.length, 2);
+  assert.equal(buyQueue.length, 4);
   assert.equal(buyQueue[0].title, 'PO-3', 'the oldest first');
   assert.equal(buyQueue[0].tone, 'neg');
+  assert.ok(buyQueue.some((r) => r.title === 'PO-5'), 'a status typed in another case is still a status');
+  assert.ok(buyQueue.some((r) => r.title === 'PO-6'), 'and an unknown status is still owed, not quietly fine');
+  assert.ok(!buyQueue.some((r) => r.title === 'PO-7'),
+    'a CLOSED step typed in lower case is still closed -- nobody chases an order that arrived');
   assert.equal(buyQueue.find((r) => r.title === 'PO-1').record, 'Acme Mills');
   assert.equal(buyQueue.find((r) => r.title === 'PO-1').is_mine, true);
 
   const ownerQueue = seen['owner.queue.launches'];
-  assert.equal(ownerQueue.length, 1, 'the archived launch is not on the board');
-  assert.equal(ownerQueue[0].title, 'Drop One');
-  assert.match(ownerQueue[0].detail, /2 of 3 products have no stock/);
+  assert.equal(ownerQueue.length, 2, 'the archived launch is not on the board; the far one is');
+  assert.equal(ownerQueue[0].title, 'Drop One', 'soonest first');
+  assert.match(ownerQueue[0].detail, /2 of 4 products have no stock/);
   assert.match(ownerQueue[0].detail, /one never reached the stock snapshot/);
+  assert.equal(ownerQueue[1].title, 'Far Drop');
+  assert.equal(ownerQueue[1].detail,
+    'Its one product has no stock · one never reached the stock snapshot',
+    'never "1 of 1 products have no stock", and never "1 never reached"');
   assert.match(ownerQueue[0].open_href, /^\/v2\/[a-z-]+\.html$/);
 });
 
@@ -450,7 +534,17 @@ test('F  a received purchase order is not sellable stock', async () => {
   await as(UA, A);
   const r = await rows(`select product_title, po_status, on_hand_units, is_sellable, unknown_to_stock
     from public.launch_stock_readiness_v order by product_title`);
-  assert.equal(r.length, 3, 'three products, and nothing from the archived launch');
+  assert.equal(r.length, 6, 'every product on the three live launches, and none from the archived one');
+
+  // The title is matched on lower(btrim(...)). This row is typed with spaces
+  // around it and held in stock under another case; an exact match reports it
+  // as a product the snapshot has never heard of, and the board then says a
+  // launch cannot sell a product that has ninety units.
+  const cased = r.find((x) => x.product_title === ' Case Tee ');
+  assert.ok(cased, 'the readiness row keeps the title as it was typed');
+  assert.equal(n(cased.on_hand_units), 90, 'stock found under a different case');
+  assert.equal(cased.is_sellable, true);
+  assert.equal(cased.unknown_to_stock, false);
 
   const sellable = r.find((x) => x.product_title === 'Sellable Tee');
   assert.equal(n(sellable.on_hand_units), 120, 'both stock rows for the title are summed');
@@ -473,6 +567,36 @@ test('F  a received purchase order is not sellable stock', async () => {
   assert.equal(n(never.on_hand_units), 0);
   assert.equal(never.is_sellable, false);
   assert.equal(never.unknown_to_stock, true, 'no stock row at all is "unknown", not "zero"');
+});
+
+test('F2 the launch blocks all measure the same window, and the lead names one launch', async () => {
+  await as(UA, A);
+  // Every launch block reads current_date - 14 .. + 45. The number in one
+  // block and the list in the next are then the same set by construction,
+  // which is the only way a board of several queries cannot disagree with
+  // itself in front of somebody.
+  const windows = (await rows(`select block_key, query from public.silo_board_blocks
+    where query like '%launch_date between%' order by block_key`));
+  assert.ok(windows.length >= 3, 'the launch blocks are still the ones being checked');
+  for (const b of windows) {
+    const found = [...b.query.matchAll(/launch_date between current_date - (\d+) and current_date \+ (\d+)/g)]
+      .map((m) => m[1] + '..' + m[2]);
+    assert.ok(found.length >= 1, `${b.block_key} no longer states its window`);
+    for (const w of found) {
+      assert.equal(w, '14..45', `${b.block_key} measures ${w} while the others measure 14..45`);
+    }
+  }
+
+  // Two launches share a title and a date. The lead groups by launch_id, so
+  // it reports one of them, not the two added together.
+  const lead = (await rows((await one(
+    `select query from public.silo_board_blocks where block_key = 'owner.lead.launch_at_risk'`))
+    .query.split('{{company}}').join(`'${A}'::uuid`)))[0];
+  assert.equal(lead.headline, '2 of 4 products on Drop One cannot sell.',
+    'the twin launch of the same name is not folded in');
+  const twin = await rows(`select count(*) as c from public.launch_stock_readiness_v
+    where launch_title = 'Drop One'`);
+  assert.equal(n(twin[0].c), 5, 'both launches of that name are in the view; only the grouping separates them');
 });
 
 test('G  another workspace reaches none of it', async () => {

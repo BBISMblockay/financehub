@@ -26,9 +26,9 @@
  *
  * COLUMN CONTRACTS. A block declares its kind and the kind fixes the columns:
  *   lead     headline, detail
- *   queue    title, detail, record, tone, open_label, open_href, is_mine
- *   numbers  label, value, tone
- *   bars     label, value, pct, tone
+ *   queue    title, detail, record, open_label, open_href  (tone, is_mine extra)
+ *   numbers  label, value                                  (tone extra)
+ *   bars     label, value, pct                             (tone extra)
  *   quiet    label
  * A block whose first row is missing a required column is SKIPPED, not drawn
  * with blanks -- a half-drawn block is how a board starts lying.
@@ -56,7 +56,12 @@
 
   var REQUIRED = {
     lead:    ['headline', 'detail'],
-    queue:   ['title', 'detail'],
+    // A queue row must be able to open the record it belongs to: that is the
+    // whole claim that this board is a second door and not a second version
+    // of the truth. So open_label and open_href are REQUIRED, not optional.
+    // tone and is_mine are not: a row with no tone is drawn plainly, and a
+    // row that names nobody says so.
+    queue:   ['title', 'detail', 'record', 'open_label', 'open_href'],
     numbers: ['label', 'value'],
     bars:    ['label', 'value', 'pct'],
     quiet:   ['label']
@@ -71,6 +76,7 @@
     data: {},              // suite -> [{ block, rows }]
     loading: {},           // suite -> true
     error: {},             // suite -> message
+    failed: {},            // suite -> how many blocks could not be read
     readAt: {}             // suite -> Date
   };
 
@@ -132,6 +138,7 @@
 
     var mine = (S.blocks || []).filter(function (b) { return b.suite === suite; });
     var out = [];
+    var failed = 0;
     try {
       var results = await Promise.all(mine.map(function (b) {
         return runBlock(b).then(
@@ -141,7 +148,11 @@
       }));
       results.forEach(function (res) {
         if (res.failed) {
-          // One block that cannot run must not take the board down with it.
+          // One block that cannot run must not take the board down with it --
+          // but it must be COUNTED. "Nothing could be read" and "nothing needs
+          // you" are different sentences, and a board that says the second
+          // when it means the first is a false all-clear.
+          failed += 1;
           if (window.console) window.console.warn('Board block failed: ' + res.block.block_key, res.message);
           return;
         }
@@ -149,6 +160,7 @@
         out.push(res);
       });
       S.data[suite] = out;
+      S.failed[suite] = failed;
       S.readAt[suite] = new Date();
     } catch (err) {
       S.error[suite] = err.message || String(err);
@@ -327,6 +339,14 @@
       if (!S.loading[S.suite]) root.appendChild(el('div', 'tb-empty', '—'));
       return;
     }
+    if (!(S.blocks || []).some(function (b) { return b.suite === S.suite; })) {
+      // No blocks at all for this suite: the migration has not been applied,
+      // or none ship for it. Either way nothing was measured, which is not
+      // the same as nothing needing attention.
+      root.appendChild(el('div', 'tb-empty', 'There is no board for ' + suite.label.toLowerCase() + ' yet.'));
+      root.appendChild(el('div', 'tb-foot', 'Nothing was read, so nothing here says your work is clear.'));
+      return;
+    }
 
     var drawn = 0;
     entries.forEach(function (entry) {
@@ -334,8 +354,18 @@
       if (node) { root.appendChild(node); drawn++; }
     });
 
+    var failed = S.failed[S.suite] || 0;
     if (!drawn) {
-      root.appendChild(el('div', 'tb-empty', 'Nothing in ' + suite.label.toLowerCase() + ' needs you.'));
+      root.appendChild(el('div', 'tb-empty', failed
+        ? 'This board could not be read. ' + (failed === 1 ? 'Its one block' : 'All ' + failed + ' of its blocks')
+          + ' failed; nothing here says anything about your work.'
+        : 'Nothing in ' + suite.label.toLowerCase() + ' needs you.'));
+    } else if (failed) {
+      // Something IS drawn, so the board is not empty -- but it is not whole,
+      // and a reader deciding from it should know which.
+      root.appendChild(el('div', 'tb-empty', failed === 1
+        ? 'One block of this board could not be read, so something is missing from it.'
+        : failed + ' blocks of this board could not be read, so something is missing from it.'));
     }
 
     root.appendChild(el('div', 'tb-foot', 'Everyone in ' + suite.label.toLowerCase() + ' sees this same board. What you can read is what you could query yourself.'));

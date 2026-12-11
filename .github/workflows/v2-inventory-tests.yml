@@ -141,6 +141,7 @@ jobs:
       margin: ${{ steps.areas.outputs.margin }}
       underwriting: ${{ steps.areas.outputs.underwriting }}
       demand: ${{ steps.areas.outputs.demand }}
+      board: ${{ steps.areas.outputs.board }}
     steps:
       - uses: actions/checkout@v4
         with:

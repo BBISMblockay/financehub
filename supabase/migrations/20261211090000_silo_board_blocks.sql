@@ -42,11 +42,31 @@
 -- to see stock from an invoker view, and the wrapper carries its own
 -- active_company_id() filter.
 --
+-- THE TITLE IS MATCHED ON lower(btrim(...)), never raw. It is the only link
+-- between a launch row and stock, and a launch row's title is typed by a
+-- person: an exact match turns "Tech Travel Duffel " into "the snapshot has
+-- never heard of this product", which this board then prints as a headline.
+-- Every other title resolver in this schema normalises the same way
+-- (launch_product_readiness_v, wow_report_rpc), and 20260826080000 already
+-- builds lower(btrim(product_title)) indexes for exactly this reason.
+--
 -- WHY on_hand IS A LATERAL AND NOT A JOIN: the wrapper is 68,000-odd rows for
 -- a real workspace and a launch names a handful of titles. As a join filter
--- the planner walks the whole wrapper; inside the lateral it is a title lookup
--- that is skipped entirely for a launch with no products.
-drop view if exists public.launch_stock_readiness_v cascade;
+-- the planner walks the whole wrapper; inside the lateral it is an index
+-- lookup on the key below, skipped entirely for a launch with no products.
+
+-- The index that makes that lookup a lookup. Without it every lateral
+-- iteration filters the whole company partition, which on a 68,600-row
+-- workspace is the realistic route to chat_run_readonly_query's statement
+-- timeout. It goes on the matview, because that is where the rows are; the
+-- definer wrapper over it uses the same index.
+create index if not exists inventory_on_hand_current_mv_title_key_idx
+  on public.inventory_on_hand_current_mv (company_entity_id, lower(btrim(product_title)));
+-- No `cascade`: a later view built on this one should make a replay FAIL
+-- loudly rather than be deleted in silence. This repo has already met a view
+-- that existed only in the database, where dropping the wrapper failed
+-- without it (production, 2026-11-04).
+drop view if exists public.launch_stock_readiness_v;
 create view public.launch_stock_readiness_v as
 select
   l.id                                        as launch_id,
@@ -84,7 +104,7 @@ left join lateral (
   select sum(i.total_available_quantity) as on_hand_units,
          max(i.snapshot_at)              as stock_as_of
     from public.inventory_on_hand_current_v i
-   where i.product_title = r.product_title
+   where lower(btrim(i.product_title)) = lower(btrim(r.product_title))
      and i.company_entity_id = l.company_entity_id
 ) s on true
 where l.archived_at is null;
@@ -113,11 +133,11 @@ create table if not exists public.silo_board_blocks (
   slot integer not null default 100,
 
   -- How the page draws it. Each kind names the columns its query must return,
-  -- and silo-board.js refuses a row missing them rather than printing blanks:
+  -- and today-board.js refuses a row missing them rather than printing blanks:
   --   lead     headline, detail
-  --   queue    title, detail, record, open_label, open_href, tone
-  --   numbers  label, value, tone
-  --   bars     label, value, pct, tone
+  --   queue    title, detail, record, open_label, open_href  (tone, is_mine extra)
+  --   numbers  label, value                                  (tone extra)
+  --   bars     label, value, pct                             (tone extra)
   --   quiet    label
   kind text not null check (kind in ('lead', 'queue', 'numbers', 'bars', 'quiet')),
 
@@ -158,7 +178,7 @@ comment on table public.silo_board_blocks is
 comment on column public.silo_board_blocks.query is
   'One SELECT or WITH, no semicolon, containing the literal {{company}} where the active company''s uuid belongs. The page substitutes it after validating the uuid and runs the result as the signed-in user.';
 comment on column public.silo_board_blocks.kind is
-  'lead | queue | numbers | bars | quiet. Each names the columns its query must return; silo-board.js refuses a block whose first row is missing them rather than drawing empty cells.';
+  'lead | queue | numbers | bars | quiet. Each names the columns its query must return; today-board.js refuses a block whose first row is missing them rather than drawing empty cells.';
 
 create index if not exists silo_board_blocks_suite_idx
   on public.silo_board_blocks (suite, slot)
@@ -215,22 +235,35 @@ insert into public.silo_board_blocks
 values
 
 -- ===== owner =============================================================
+-- Grouped by launch_id, NOT by title: two launches can share a title and a
+-- date (a recurring weekly release, a duplicated calendar row), and merging
+-- them reports one launch's products as another's. The window is the same
+-- current_date - 14 .. + 45 every other launch block uses, so a number in one
+-- block and the list in the next cannot disagree.
+--
+-- The note lives HERE and not inside the query, because a comment inside a
+-- declared query is part of the query TEXT: the first draft of it said
+-- "a recurring drop", and the shape CHECK refused the row on the word `drop`.
+-- That is the CHECK working, and it is a reason to keep prose out of a block.
 ('owner.lead.launch_at_risk', null, 'owner', 10, 'lead',
  'Before Friday', null,
 $q$
 with x as (
-  select launch_title, launch_date, days_to_launch,
+  select r.launch_id, max(r.launch_title) as launch_title,
+         max(r.launch_date) as launch_date, max(r.days_to_launch) as days_to_launch,
          count(*) as products,
-         count(*) filter (where not is_sellable) as blocked,
-         count(*) filter (where unknown_to_stock) as missing
-    from public.launch_stock_readiness_v
-   where company_entity_id = {{company}}
-     and launch_date between current_date - 14 and current_date + 30
-   group by 1, 2, 3
+         count(*) filter (where not r.is_sellable) as blocked,
+         count(*) filter (where r.unknown_to_stock) as missing
+    from public.launch_stock_readiness_v r
+   where r.company_entity_id = {{company}}
+     and r.launch_date between current_date - 14 and current_date + 45
+   group by r.launch_id
 )
 select case
          when products = 0 then launch_title || ' has no products on it yet.'
          when blocked = products then launch_title || ' has nothing sellable on it.'
+         when blocked = 1 and products = 1 then 'The one product on ' || launch_title || ' cannot sell.'
+         when blocked = 1 then 'One of ' || products || ' products on ' || launch_title || ' cannot sell.'
          when blocked > 0 then blocked || ' of ' || products || ' products on ' || launch_title || ' cannot sell.'
          else launch_title || ' can sell every product on it.'
        end as headline,
@@ -257,7 +290,7 @@ select 'Requests waiting to be paid' as label,
        case when count(*) > 0 then 'warn' else 'ok' end as tone
   from public.payment_requests
  where company_entity_id = {{company}}
-   and workflow_status = 'new'
+   and workflow_status not in ('paid', 'rejected', 'cancelled')
 union all
 select 'Products on a launch that cannot sell',
        count(*)::text,
@@ -265,25 +298,28 @@ select 'Products on a launch that cannot sell',
   from public.launch_stock_readiness_v
  where company_entity_id = {{company}}
    and not is_sellable
-   and launch_date between current_date - 14 and current_date + 30
+   and launch_date between current_date - 14 and current_date + 45
 union all
 select 'Orders still owed past their arrival date',
        count(*)::text,
        case when count(*) > 0 then 'warn' else 'ok' end
   from public.po_headers p
-  join public.po_status_options o
+  left join public.po_status_options o
     on o.company_entity_id = p.company_entity_id
-   and o.name = p.status
-   and o.is_open
+   and lower(btrim(o.name)) = lower(btrim(p.status))
  where p.company_entity_id = {{company}}
    and p.expected_arrival_date < current_date
+   and coalesce(o.is_open, true)
 $q$),
 
 ('owner.queue.launches', null, 'owner', 30, 'queue',
  'Launches that cannot sell what they name', null,
 $q$
 select launch_title as title,
-       count(*) filter (where not is_sellable) || ' of ' || count(*) || ' products have no stock'
+       case when count(*) = 1 then 'Its one product has no stock'
+            when count(*) filter (where not is_sellable) = 1
+            then 'One of ' || count(*) || ' products has no stock'
+            else count(*) filter (where not is_sellable) || ' of ' || count(*) || ' products have no stock' end
        || case when count(*) filter (where unknown_to_stock) = 1
                then ' · one never reached the stock snapshot'
                when count(*) filter (where unknown_to_stock) > 1
@@ -296,7 +332,7 @@ select launch_title as title,
        false as is_mine
   from public.launch_stock_readiness_v
  where company_entity_id = {{company}}
-   and launch_date between current_date - 21 and current_date + 45
+   and launch_date between current_date - 14 and current_date + 45
  group by launch_id, launch_title
 having count(*) filter (where not is_sellable) > 0
  order by max(launch_date)
@@ -306,8 +342,8 @@ $q$),
 ('owner.quiet.checked', null, 'owner', 90, 'quiet',
  null, null,
 $q$
-select 'Looked at ' || (select count(*) from public.launch_stock_readiness_v where company_entity_id = {{company}} and launch_date between current_date - 21 and current_date + 45)
-       || ' launch products, ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and workflow_status = 'new')
+select 'Looked at ' || (select count(*) from public.launch_stock_readiness_v where company_entity_id = {{company}} and launch_date between current_date - 14 and current_date + 45)
+       || ' launch products, ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled'))
        || ' open requests and ' || (select count(*) from public.po_headers where company_entity_id = {{company}})
        || ' purchase orders. Margin is not quoted here: unit cost is set on too few products to stand behind.' as label
 $q$),
@@ -379,19 +415,19 @@ select 'Waiting to be paid' as label,
        count(*)::text as value,
        case when count(*) > 0 then 'warn' else 'ok' end as tone
   from public.payment_requests
- where company_entity_id = {{company}} and workflow_status = 'new'
+ where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled')
 union all
 select 'Past their due date',
        count(*)::text,
        case when count(*) > 0 then 'neg' else 'ok' end
   from public.payment_requests
- where company_entity_id = {{company}} and workflow_status = 'new' and due_date < current_date
+ where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled') and due_date < current_date
 union all
 select 'Open amount',
        '$' || to_char(coalesce(sum(amount_due), 0), 'FM999,999,999'),
        'ok'
   from public.payment_requests
- where company_entity_id = {{company}} and workflow_status = 'new'
+ where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled')
 $q$),
 
 ('fin.queue.oldest', null, 'finance', 20, 'queue',
@@ -410,7 +446,7 @@ select coalesce(nullif(btrim(coalesce(vendor_name_manual, vendor_name)), ''), 'n
        (assigned_to = auth.uid() or (assigned_to is null and created_by = auth.uid())) as is_mine
   from public.payment_requests
  where company_entity_id = {{company}}
-   and workflow_status = 'new'
+   and workflow_status not in ('paid', 'rejected', 'cancelled')
  order by coalesce(due_date, created_at::date), coalesce(amount_due, 0) desc
  limit 12
 $q$),
@@ -418,7 +454,7 @@ $q$),
 ('fin.quiet.checked', null, 'finance', 90, 'quiet',
  null, null,
 $q$
-select 'Looked at ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and workflow_status = 'new')
+select 'Looked at ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled'))
        || ' open requests. A request marked paid can still sit past its due date, so this counts only what is still open, and nothing here moves money.' as label
 $q$),
 
@@ -428,15 +464,15 @@ $q$),
 $q$
 with x as (
   select count(*) as late_orders,
-         count(*) filter (where o.needs_receipt) as awaiting_receipt,
+         count(*) filter (where coalesce(o.needs_receipt, false)) as awaiting_receipt,
          min(p.expected_arrival_date) as oldest
     from public.po_headers p
-    join public.po_status_options o
+    left join public.po_status_options o
       on o.company_entity_id = p.company_entity_id
-     and o.name = p.status
-     and o.is_open
+     and lower(btrim(o.name)) = lower(btrim(p.status))
    where p.company_entity_id = {{company}}
      and p.expected_arrival_date < current_date
+     and coalesce(o.is_open, true)
 )
 select case
          when late_orders = 0 then 'Every open order is inside its arrival date.'
@@ -446,7 +482,9 @@ select case
        case
          when late_orders = 0 then 'Nothing to chase'
          else 'The oldest was due ' || public.silo_day_count(current_date - oldest) || ' ago'
-              || case when awaiting_receipt > 0 then ' · ' || awaiting_receipt || ' are waiting on a receipt being recorded' else '' end
+              || case when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'
+                      when awaiting_receipt > 1 then ' · ' || awaiting_receipt || ' are waiting on a receipt being recorded'
+                      else '' end
        end as detail
   from x
 $q$),
@@ -463,15 +501,15 @@ select p.po_name as title,
        '/v2/po-report.html' as open_href,
        (p.created_by = auth.uid()) as is_mine
   from public.po_headers p
-  join public.po_status_options o
+  left join public.po_status_options o
     on o.company_entity_id = p.company_entity_id
-   and o.name = p.status
-   and o.is_open
+   and lower(btrim(o.name)) = lower(btrim(p.status))
   left join public.factories f
     on f.id = p.factory_id
    and f.company_entity_id = p.company_entity_id
  where p.company_entity_id = {{company}}
    and p.expected_arrival_date < current_date
+   and coalesce(o.is_open, true)
  order by p.expected_arrival_date
  limit 12
 $q$),

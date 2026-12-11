@@ -30,6 +30,8 @@
  *   TODAY_BOARD_MUTATION=noscope      the company placeholder is left in the query
  *   TODAY_BOARD_MUTATION=blockkills   one failing block takes the whole board down
  *   TODAY_BOARD_MUTATION=nofoot       the board stops saying the suite shares it
+ *   TODAY_BOARD_MUTATION=falseallclear a board that could not be read reads as "nothing needs you"
+ *   TODAY_BOARD_MUTATION=looseq       a queue row may be drawn with no way into its record
  */
 'use strict';
 
@@ -49,6 +51,12 @@ const MUTATIONS = {
   blockkills: ['/today-board.js', 'function (err) { return { block: b, rows: [], failed: true, message: err.message }; }',
     'function (err) { throw err; }'],
   nofoot: ['/today-board.js', "root.appendChild(el('div', 'tb-foot', 'Everyone in '", "if (false) root.appendChild(el('div', 'tb-foot', 'Everyone in '"],
+  // Review cycle 1: a board that could not be read must not read as a board
+  // with nothing on it.
+  falseallclear: ['/today-board.js', 'var failed = S.failed[S.suite] || 0;', 'var failed = 0;'],
+  // And a queue row must be able to open its own record.
+  looseq: ['/today-board.js', "queue:   ['title', 'detail', 'record', 'open_label', 'open_href'],",
+    "queue:   ['title', 'detail'],"],
 };
 const MUT = process.env.TODAY_BOARD_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -88,6 +96,12 @@ const BLOCKS = [
     query: "select 'QUIET' as marker where company_entity_id = {{company}}" },
   { block_key: 'fin.queue', suite: 'finance', slot: 10, kind: 'queue', title: 'Oldest first', subtitle: null,
     query: "select 'FINQ' as marker where company_entity_id = {{company}}" },
+  // Purchasing is a suite whose every block fails, which is what a statement
+  // timeout or an expired token looks like from the page's side.
+  { block_key: 'buy.one', suite: 'purchasing', slot: 10, kind: 'numbers', title: 'Still owed', subtitle: null,
+    query: "select 'ERROR' as marker, 1 where company_entity_id = {{company}}" },
+  { block_key: 'buy.two', suite: 'purchasing', slot: 20, kind: 'queue', title: 'Past the date', subtitle: null,
+    query: "select 'ERROR' as marker, 2 where company_entity_id = {{company}}" },
 ];
 
 // One router, keyed on the marker each declared query carries. The ARGUMENTS
@@ -121,8 +135,9 @@ const ANSWERS = (args) => {
         tone: 'neg', open_label: 'Open in Launch Calendar', open_href: 'javascript:window.__PWNED2__=1',
         is_mine: true }];
   }
-  // Promises title AND detail; answers with title alone.
-  if (q.includes('SHORT')) return [{ title: 'Half a row' }];
+  // A queue row with no way into the record it belongs to. The board's whole
+  // claim is that it is a second door, so this is not a row it may draw.
+  if (q.includes('SHORT')) return [{ title: 'Half a row', detail: 'no way in', record: 'r' }];
   if (q.includes('ERROR')) return { __error: { message: 'canceling statement due to statement timeout' } };
   if (q.includes('QUIET')) return [{ label: 'Looked at 49 launch products. Margin is not quoted here.' }];
   if (q.includes('FINQ')) {
@@ -228,6 +243,17 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.eq(asked.length, 7, 'six owner blocks and then the one finance block');
     R.ok('no query reached the database with its placeholder unfilled',
       asked.every((q) => !q.includes('{{company}}')));
+
+    // ── a board that could not be read is not a board with nothing on it ──
+    await page.click('.tb-tabs [data-suite="purchasing"]');
+    await page.waitForFunction(() => document.querySelector('.tb-kick-suite')
+      && document.querySelector('.tb-kick-suite').textContent.trim() === 'Purchasing');
+    await page.waitForFunction(() => !!document.querySelector('#tb-root .tb-empty'));
+    R.test('a board whose every block failed says so, instead of a false all-clear', async () => {});
+    const said = await text(page, '#tb-root .tb-empty');
+    R.has(said, 'could not be read', 'the page says what actually happened');
+    R.ok('and never tells the person their work is clear', !/needs you/.test(said));
+    R.eq((await keys(page)).length, 0, 'nothing was drawn, because nothing could be');
 
     // ── 10: a phone ────────────────────────────────────────────────────
     await page.click('.tb-tabs [data-suite="owner"]');

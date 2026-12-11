@@ -55,3 +55,64 @@ snapshot at all." One real column fault was caught that way:
 
 **Applies on merge** (`auto-apply-migrations.yml`). No edge function changed.
 Nothing in this change writes, sends or moves money.
+
+**Not in the nav.** Blake, 2026-12-11: *"Don't want in nav."* The row is a
+`tabOf` row — the sidebar is unchanged, and the row exists only so the page is
+not orphaned ("Jump to" finds it, the active marker works). `tabOf` Home
+rather than Ask SILO, because Home carries no gate and the board is for
+everyone who can read rows.
+
+**Review cycle 1 found thirteen things; every one is fixed and pinned by a
+test.** The six that changed what the board SAYS:
+
+1. **Open AP was `workflow_status = 'new'`** in seven places. The column's own
+   CHECK allows `new / in_review / needs_info / approved / processing / paid /
+   rejected / cancelled`, so a bill an approver had moved on vanished from the
+   board while still being unpaid and overdue. Now an exclusion list — not
+   paid, rejected or cancelled — so a status nobody here has seen counts as
+   open and fails loudly. On Baseballism: 220 open rows for $3,692,316 rather
+   than 219 for $3,692,077.
+2. **The stock lateral matched `product_title` exactly.** A title typed with a
+   trailing space or in another case read as "the snapshot has never heard of
+   this product", which this board prints as a headline. Now
+   `lower(btrim(...))`, as every other title resolver in the schema does, with
+   a matching index on `inventory_on_hand_current_mv (company_entity_id,
+   lower(btrim(product_title)))` — without which each lateral iteration
+   filtered the whole 68,600-row company partition, which is the realistic
+   route to the statement timeout.
+3. **The `po_status_options` join was inner and case-sensitive**, so an order
+   whose status matched no option, or matched in another case, silently
+   dropped out and the board said "Every open order is inside its arrival
+   date." Now a left join with `coalesce(o.is_open, true)`: still owed unless
+   the workspace marks that status closed.
+4. **A board that could not be read said "Nothing in … needs you."** Block
+   failures were counted into nothing. Now the count is kept: every block
+   failing says the board could not be read, and a partial failure says
+   something is missing from it.
+5. **Four launch blocks measured three different windows** (−14…+30, −21…+45,
+   −14…+45), so a number could sit over a list it disagreed with. All of them
+   now read −14…+45, and a test asserts every launch block states that same
+   window.
+6. **The lead grouped by title and date instead of `launch_id`**, so two
+   launches sharing a name merged and one's products were reported as the
+   other's.
+
+And: the queue contract the comments promised (`record`, `open_label`,
+`open_href`) is now the one `REQUIRED` enforces, so a row can always open its
+own record; `drop view … cascade` lost its `cascade`, so a future dependent
+fails loudly instead of being deleted in silence; "1 are waiting on a receipt"
+and "1 of 1 products have no stock" got their singular branches, and the test
+that had papered over the first with a permissive alternation now asserts the
+sentence exactly; and the `scope` job now publishes its `board` output, without
+which the new guards would have skipped for a change to the very file they
+protect.
+
+Measured after the fixes: on Baseballism today none of 1, 2 or 3 changes a
+number by more than one row — zero purchase orders carry an unmatched status
+and zero launch products are found only by the normalised title. The faults
+were latent, not live, which is exactly the kind a test has to hold.
+
+One finding worth keeping as a rule: **a comment inside a declared query is
+part of the query text.** The first draft of the lead's note said "a recurring
+drop", and the shape CHECK refused the row on the word `drop`. The note moved
+outside the block.
