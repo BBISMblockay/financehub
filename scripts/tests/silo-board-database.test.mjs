@@ -1,5 +1,8 @@
-// 20261211090000_silo_board_blocks.sql on real PostgreSQL (PGlite), applied
-// and then applied AGAIN, the way apply_all_post_merge.sql re-runs every file.
+// 20261211090000_silo_board_blocks.sql and 20261211120000_silo_board_business_date.sql
+// on real PostgreSQL (PGlite), applied IN ORDER and then applied AGAIN, the
+// way apply_all_post_merge.sql re-runs every file. Both, because the second
+// re-ships every block under the same key: testing the first alone would hold
+// text that nothing on production runs any more.
 //
 // WHY THIS FILE EXISTS. Two things in this migration are load-bearing in a way
 // a fixture in v2/tests cannot see.
@@ -43,6 +46,13 @@
 //   I  the verify fragment answers ok, and every statement in it RUNS
 //   J  the column contracts in v2/today-board.js are the ones the blocks
 //      actually return
+//   K  a dated launch with NO products reaches the owner's lead -- it cannot
+//      come out of the readiness view, which inner-joins products, and a
+//      launch nobody has linked a product to is the one most likely to be in
+//      trouble
+//   L  every date on the board is the COMPANY's date, not the session's: with
+//      the company a day ahead of the database, a launch dated tomorrow reads
+//      "goes live today" and tomorrow's window includes it
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   SILO_BOARD_MUTATION=noshape        the query-shape CHECK is dropped, so a block could carry anything
@@ -56,6 +66,8 @@
 //   SILO_BOARD_MUTATION=definerview    the view stops being security_invoker
 //   SILO_BOARD_MUTATION=readmatview    the view reads the matview, which authenticated cannot read
 //   SILO_BOARD_MUTATION=daysplural     silo_day_count always says "days"
+//   SILO_BOARD_MUTATION=sessiondate    the board goes back to current_date, the database session's day
+//   SILO_BOARD_MUTATION=leadfromview   the owner lead reads the readiness view again, so an empty launch vanishes
 //
 // Run: node --test scripts/tests/silo-board-database.test.mjs
 import assert from 'node:assert/strict';
@@ -70,7 +82,8 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'blockanycompany', 'sellablestatus', 'unknowniszero', 'definerview', 'readmatview',
   'daysplural', 'apnewonly', 'rawtitle', 'exactstatus', 'closedunlessopen',
   'leadbytitle', 'shortwindow', 'noplural',
-  'nulltitle', 'nullstatus', 'optionfanout'];
+  'nulltitle', 'nullstatus', 'optionfanout',
+  'sessiondate', 'leadfromview'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -109,6 +122,11 @@ create function auth.uid() returns uuid language sql stable as
 create function public.active_company_id() returns uuid language sql stable as
   $$ select nullif(current_setting('test.company', true), '')::uuid $$;
 create function public.attach_stamp_company_entity_id_triggers() returns void language plpgsql as $$ begin return; end $$;
+-- On production this is (now() at time zone the company's own zone)::date.
+-- Here it is settable, which is the only way to stage the hours when the
+-- company's day and the session's day are different days.
+create function public.silo_business_today() returns date language sql stable as
+  $$ select coalesce(nullif(current_setting('test.today', true), '')::date, current_date) $$;
 
 create table public.entities (id uuid primary key);
 insert into public.entities (id) values ('${A}'), ('${B}');
@@ -266,6 +284,8 @@ insert into public.payment_requests (company_entity_id, vendor_name, vendor_name
 // ---------------------------------------------------------------------------
 const MIGRATION = new URL('../../supabase/migrations/20261211090000_silo_board_blocks.sql',
   import.meta.url);
+const MIGRATION2 = new URL('../../supabase/migrations/20261211120000_silo_board_business_date.sql',
+  import.meta.url);
 
 function mutate(sql) {
   if (!MUT) return sql;
@@ -326,15 +346,25 @@ function mutate(sql) {
     // behaviour, by another route.
     sql = sql.split('coalesce(o.is_open, true)').join('coalesce(o.is_open, false)');
   }
-  if (MUT === 'leadbytitle') swap('   group by r.launch_id\n)', '   group by r.launch_title, r.launch_date, r.days_to_launch\n)');
+  if (MUT === 'leadbytitle') {
+    // The lead joins its products on launch_id. Joining on the TITLE instead
+    // folds a twin launch's products into both sentences, which is the fault
+    // grouping by title used to cause, by the route the rewritten lead has.
+    swap(`      on r.launch_id = cal.launch_id
+     and r.company_entity_id = {{company}}`,
+      `      on r.launch_title = cal.launch_title
+     and r.company_entity_id = {{company}}`);
+  }
   if (MUT === 'shortwindow') {
-    swap('   and not is_sellable\n   and launch_date between current_date - 14 and current_date + 45',
-      '   and not is_sellable\n   and launch_date between current_date - 14 and current_date + 30');
+    // Every launch block reads the same 45-day window. Shortening one of them
+    // puts a number over a list it disagrees with.
+    swap('   and not is_sellable\n   and launch_date between (select public.silo_business_today()) - 14 and (select public.silo_business_today()) + 45',
+      '   and not is_sellable\n   and launch_date between (select public.silo_business_today()) - 14 and (select public.silo_business_today()) + 30');
   }
   // Review cycle 2.
   if (MUT === 'nulltitle') {
-    swap("coalesce(nullif(btrim(max(r.launch_title)), ''), 'An untitled launch') as launch_title",
-      'max(r.launch_title) as launch_title');
+    swap("coalesce(nullif(btrim(c.title), ''), 'An untitled launch') as launch_title",
+      'c.title as launch_title');
     swap("select coalesce(nullif(btrim(launch_title), ''), 'Untitled launch') as title",
       'select launch_title as title');
   }
@@ -355,6 +385,21 @@ function mutate(sql) {
     on o.company_entity_id = p.company_entity_id
    and lower(btrim(o.name)) = lower(btrim(p.status))`);
   }
+  if (MUT === 'sessiondate') {
+    // Back to the database session's day. On a workspace west of it, that is
+    // tomorrow's board for most of the working day.
+    const before = sql;
+    sql = sql.split('(select public.silo_business_today())').join('current_date');
+    assert.notEqual(sql, before, `mutation ${MUT} could not find its target`);
+  }
+  if (MUT === 'leadfromview') {
+    // An inner join to the readiness view is what made a launch with no
+    // products unreachable in the first place.
+    swap(`    left join public.launch_stock_readiness_v r
+      on r.launch_id = cal.launch_id`,
+      `    join public.launch_stock_readiness_v r
+      on r.launch_id = cal.launch_id`);
+  }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
       "when false then ''");
@@ -362,7 +407,10 @@ function mutate(sql) {
   return sql;
 }
 
-const migrationSql = mutate(await readFile(MIGRATION, 'utf8'));
+// One string, so a mutation that targets text appearing in both files changes
+// both. Where only one file carries the pattern, mutate() asserts it found it.
+const migrationSql = mutate(
+  `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -621,15 +669,30 @@ test('F  a received purchase order is not sellable stock', async () => {
 
 test('F2 the launch blocks all measure the same window, and the lead names one launch', async () => {
   await as(UA, A);
-  // Every launch block reads current_date - 14 .. + 45. The number in one
-  // block and the list in the next are then the same set by construction,
-  // which is the only way a board of several queries cannot disagree with
-  // itself in front of somebody.
+  // Every launch block reads the company's own today - 14 .. + 45. The number
+  // in one block and the list in the next are then the same set by
+  // construction, which is the only way a board of several queries cannot
+  // disagree with itself in front of somebody.
   const windows = (await rows(`select block_key, query from public.silo_board_blocks
     where query like '%launch_date between%' order by block_key`));
   assert.ok(windows.length >= 3, 'the launch blocks are still the ones being checked');
+  // And NO shipped block reads the database session's date: that is the
+  // company's business date, through silo_business_today(), every time.
+  for (const b of await rows('select block_key, query from public.silo_board_blocks')) {
+    assert.doesNotMatch(b.query, /\bcurrent_date\b/,
+      `${b.block_key} reads the session's date instead of the company's`);
+  }
+  const viewdef = (await one(
+    `select pg_get_viewdef('public.launch_stock_readiness_v'::regclass) as d`)).d;
+  assert.doesNotMatch(viewdef, /\bcurrent_date\b/,
+    "launch_stock_readiness_v counts days from the session's date");
   for (const b of windows) {
-    const found = [...b.query.matchAll(/launch_date between current_date - (\d+) and current_date \+ (\d+)/g)]
+    // Written two ways -- as a scalar subquery, and as a one-row CTE joined in
+    // where a block needs the date more than twice -- so both are normalised
+    // before the window itself is compared.
+    const text = b.query.split('(select public.silo_business_today())').join('TODAY')
+      .split('t.d').join('TODAY');
+    const found = [...text.matchAll(/launch_date between TODAY - (\d+) and TODAY \+ (\d+)/g)]
       .map((m) => m[1] + '..' + m[2]);
     assert.ok(found.length >= 1, `${b.block_key} no longer states its window`);
     for (const w of found) {
@@ -714,8 +777,17 @@ test('I  the verify fragment runs and answers ok', async () => {
     'the verify fragment must not read a row of the new view');
 
   await db.exec('reset role;');
-  const statements = splitSqlStatements(text);
-  assert.ok(statements.length >= 2, 'the fragment has to contain both checks');
+  // The business-date fragment DOES read rows of silo_board_blocks, and may:
+  // the table is created by the earlier migration, which was applied before
+  // that fragment shipped, so nothing in it resolves against an object that
+  // might not exist yet.
+  const dateText = await readFile(
+    new URL('../../supabase/verify_v2_schema.d/silo_board_business_date.sql', import.meta.url),
+    'utf8');
+  assert.ok(readSharedText('verify').includes('silo_board_business_date'),
+    'the business-date fragment has to be reachable through the composed verify text');
+  const statements = [...splitSqlStatements(text), ...splitSqlStatements(dateText)];
+  assert.ok(statements.length >= 3, 'the fragments have to contain all three checks');
   for (const statement of statements) {
     const answer = await rows(statement.text);
     assert.equal(answer.length, 1, 'each check answers with one row');
@@ -749,6 +821,93 @@ test('J  the page and the blocks agree on every kind', async () => {
   assert.equal(re.test('javascript:alert(1)'), false);
   assert.equal(re.test('https://example.com/v2/x.html'), false);
   assert.equal(re.test('/v2/../pages/login.html'), false);
+});
+
+// ---------------------------------------------------------------------------
+const blockQuery = async (key) => (await one(
+  `select query from public.silo_board_blocks where block_key = $1`, [key])).query
+  .split('{{company}}').join(`'${A}'::uuid`);
+
+test('K  a launch with no products is counted, and leads when nothing is blocked', async () => {
+  await as(UA, A);
+  await db.exec('begin');
+  try {
+    // Staged as the owner: `authenticated` has no insert grant on these
+    // fixture tables, which is the production shape too.
+    await db.exec('reset role;');
+    await db.exec(`insert into public.launch_calendar
+        (id, company_entity_id, title, launch_date, status, archived_at)
+      values ('eeeeeeee-0000-4000-8000-00000000000e', '${A}', 'Bare Drop',
+              current_date + 1, 'planned', null)`);
+    await db.exec('set role authenticated;');
+
+    // It does NOT take the lead off a launch that cannot sell what it names.
+    // On the workspace this was built against, 21 of 27 launches in the window
+    // have no product linked -- a promo or a send is a launch row too -- so an
+    // empty launch leading would bury the real one.
+    const lead = (await rows(await blockQuery('owner.lead.launch_at_risk')))[0];
+    assert.equal(lead.headline, '2 of 4 products on Drop One cannot sell.',
+      'a blocked launch outranks an empty one');
+
+    // But it is COUNTED, in the line whose job is what was looked at.
+    const quiet = (await rows(await blockQuery('owner.quiet.checked')))[0].label;
+    const empty = Number(quiet.match(/(\d+) of the launches in that window have no product/)[1]);
+    assert.ok(empty >= 1, `the quiet line does not count the empty launch: ${quiet}`);
+
+    // And with nothing blocked, the empty launch IS the lead -- the sentence
+    // that could not be reached at all while the lead read only the readiness
+    // view, which inner-joins products.
+    await db.exec('reset role;');
+    await db.exec(`delete from public.launch_product_readiness where company_entity_id = '${A}'`);
+    await db.exec('set role authenticated;');
+    const bare = (await rows(await blockQuery('owner.lead.launch_at_risk')))[0];
+    assert.equal(bare.headline, 'Bare Drop has nothing on it yet.',
+      'a dated launch nobody has linked a product to is reported, not omitted');
+    assert.match(bare.detail, /no product is named on it/);
+    // And it does not claim to have measured anything against stock.
+    assert.doesNotMatch(bare.detail, /measured against stock/);
+  } finally {
+    await db.exec('rollback');
+  }
+  await as(UA, A);
+});
+
+test('L  every date is the company\'s day, not the database session\'s', async () => {
+  await as(UA, A);
+  const say = async () => (await rows(await blockQuery('owner.lead.launch_at_risk')))[0].detail;
+  assert.match(await say(), /Goes live in 2 days/, 'the fixture launch is two days out');
+
+  // The company is a day ahead of the session -- the hours between a Pacific
+  // midnight and a UTC one, by the other sign.
+  await db.query('select set_config($1,$2,false)', ['test.today', 'tomorrow']);
+  try {
+    assert.match(await say(), /Goes live in 1 day/,
+      'with the company a day ahead, the same launch is one day out');
+
+    // And a window edge moves with it: an order due the session's today is
+    // not late today, and is late once the company's day has turned.
+    await db.exec('begin');
+    try {
+      await db.exec('reset role;');
+      await db.exec(`insert into public.po_headers
+          (id, company_entity_id, po_name, status, expected_arrival_date, factory_id, created_by)
+        values ('dddddddd-0000-4000-8000-00000000000e', '${A}', 'PO-EDGE',
+                'Sent to Factory', current_date, null, '${UB}')`);
+      await db.exec('set role authenticated;');
+      const late = await rows(await blockQuery('buy.queue.late_orders'));
+      assert.ok(late.some((r) => r.title === 'PO-EDGE'),
+        'an order due the company\'s yesterday is in the late queue');
+      await db.query('select set_config($1,$2,false)', ['test.today', '']);
+      const lateToday = await rows(await blockQuery('buy.queue.late_orders'));
+      assert.ok(!lateToday.some((r) => r.title === 'PO-EDGE'),
+        'and an order due the company\'s own today is not');
+    } finally {
+      await db.exec('rollback');
+    }
+  } finally {
+    await db.query('select set_config($1,$2,false)', ['test.today', '']);
+    await as(UA, A);
+  }
 });
 
 test.after(async () => { await db.close(); });

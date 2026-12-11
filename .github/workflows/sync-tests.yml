@@ -285,7 +285,9 @@ on:
       # purchase order marked received is not sellable stock.
       - 'scripts/tests/silo-board-database.test.mjs'
       - 'supabase/migrations/*silo_board_blocks.sql'
+      - 'supabase/migrations/*silo_board_business_date.sql'
       - 'supabase/verify_v2_schema.d/silo_board_blocks.sql'
+      - 'supabase/verify_v2_schema.d/silo_board_business_date.sql'
       - 'v2/today-board.js'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
@@ -3559,7 +3561,7 @@ jobs:
       - name: Execute suite board regressions
         run: |
           node --test scripts/tests/silo-board-database.test.mjs
-          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural apnewonly rawtitle exactstatus closedunlessopen leadbytitle shortwindow noplural; do
+          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural apnewonly rawtitle exactstatus closedunlessopen leadbytitle shortwindow noplural nulltitle nullstatus optionfanout sessiondate leadfromview; do
             out="$(SILO_BOARD_MUTATION="$m" node --test scripts/tests/silo-board-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
