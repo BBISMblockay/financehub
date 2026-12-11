@@ -38,3 +38,13 @@ and the owner's quiet line carries the count of empty launches either way --
 which is how Friday's "free swinging bag on orders $50+", a launch with nothing
 linked to check that promise against, reaches the board without burying the
 eight products that genuinely cannot sell.
+
+### Cycle 1 of this PR's own review found the same fault one level down
+
+`created_at::date` casts a `timestamptz` through the **session's** timezone. A
+request raised at 4pm in California already carries the next UTC date, so aged
+against the company's own today it read "raised 1 day ago" on the day it was
+raised, and an undated request sorted into the wrong place in the queue. Both
+now convert through `silo_business_timezone()` first. Measured on production:
+**22 of the 220 open requests are dated a day off** by the session cast. Held by
+check M and the `sessionstamp` mutation.

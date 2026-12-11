@@ -3584,7 +3584,7 @@ jobs:
       - name: Execute suite board regressions
         run: |
           node --test scripts/tests/silo-board-database.test.mjs
-          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural apnewonly rawtitle exactstatus closedunlessopen leadbytitle shortwindow noplural nulltitle nullstatus optionfanout sessiondate leadfromview; do
+          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural apnewonly rawtitle exactstatus closedunlessopen leadbytitle shortwindow noplural nulltitle nullstatus optionfanout sessiondate leadfromview sessionstamp; do
             out="$(SILO_BOARD_MUTATION="$m" node --test scripts/tests/silo-board-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"

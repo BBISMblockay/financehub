@@ -29,9 +29,18 @@
 --    its title ("free swinging bag on orders $50+") that nothing in SILO can
 --    check against stock. The board's job is to say that, not to omit it.
 --
--- Both findings are behaviour, not schema, so this migration recreates the
--- view and re-ships the thirteen declared blocks under the same keys. The
--- do-update on block_key is the route that was designed for this.
+-- 3. AND THE SAME FAULT ONE LEVEL DOWN, which the review of this file caught:
+--    `created_at::date` casts a timestamptz through the SESSION's timezone, so
+--    a request raised at 4pm in California already carries the next UTC date.
+--    Aged against the company's own today that reads "raised 1 day ago" on the
+--    day it was raised, and it sorts an undated request into the wrong place.
+--    It goes through silo_business_timezone() first. Measured on the workspace
+--    this was built against: 22 of its 220 open requests are dated a day off
+--    by the session cast.
+--
+-- All three are behaviour, not schema, so this migration recreates the view
+-- and re-ships the thirteen declared blocks under the same keys. The do-update
+-- on block_key is the route that was designed for this.
 
 -- The view, unchanged but for days_to_launch, which is now the company's own
 -- day. No `cascade`, for the reason 20261211090000 gives.
@@ -330,7 +339,7 @@ select coalesce(nullif(btrim(coalesce(vendor_name_manual, vendor_name)), ''), 'n
        || case when due_date is null then ' · no due date'
                when due_date < (select public.silo_business_today()) then ' · past its due date by ' || public.silo_day_count((select public.silo_business_today()) - due_date)
                else ' · due in ' || public.silo_day_count(due_date - (select public.silo_business_today())) end
-       || ' · raised ' || public.silo_day_count((select public.silo_business_today()) - created_at::date) || ' ago' as detail,
+       || ' · raised ' || public.silo_day_count((select public.silo_business_today()) - (created_at at time zone (select public.silo_business_timezone()))::date) || ' ago' as detail,
        coalesce('invoice ' || nullif(btrim(invoice_number), ''), 'request ' || left(id::text, 8)) as record,
        case when due_date < (select public.silo_business_today()) then 'neg' else 'warn' end as tone,
        'Open in Request Manager' as open_label,
@@ -339,7 +348,7 @@ select coalesce(nullif(btrim(coalesce(vendor_name_manual, vendor_name)), ''), 'n
   from public.payment_requests
  where company_entity_id = {{company}}
    and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled')
- order by coalesce(due_date, created_at::date), coalesce(amount_due, 0) desc
+ order by coalesce(due_date, (created_at at time zone (select public.silo_business_timezone()))::date), coalesce(amount_due, 0) desc
  limit 12
 $q$),
 

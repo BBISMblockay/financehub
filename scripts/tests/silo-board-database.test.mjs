@@ -50,6 +50,9 @@
 //      come out of the readiness view, which inner-joins products, and a
 //      launch nobody has linked a product to is the one most likely to be in
 //      trouble
+//   M  a request raised late in the company's afternoon is "raised 0 days
+//      ago", not yesterday: a timestamptz cast to date goes through the
+//      SESSION's zone unless it is converted first
 //   L  every date on the board is the COMPANY's date, not the session's: with
 //      the company a day ahead of the database, a launch dated tomorrow reads
 //      "goes live today" and tomorrow's window includes it
@@ -68,6 +71,7 @@
 //   SILO_BOARD_MUTATION=daysplural     silo_day_count always says "days"
 //   SILO_BOARD_MUTATION=sessiondate    the board goes back to current_date, the database session's day
 //   SILO_BOARD_MUTATION=leadfromview   the owner lead reads the readiness view again, so an empty launch vanishes
+//   SILO_BOARD_MUTATION=sessionstamp   created_at is cast to a date through the session's zone, not the company's
 //
 // Run: node --test scripts/tests/silo-board-database.test.mjs
 import assert from 'node:assert/strict';
@@ -83,7 +87,7 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'daysplural', 'apnewonly', 'rawtitle', 'exactstatus', 'closedunlessopen',
   'leadbytitle', 'shortwindow', 'noplural',
   'nulltitle', 'nullstatus', 'optionfanout',
-  'sessiondate', 'leadfromview'];
+  'sessiondate', 'leadfromview', 'sessionstamp'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -127,6 +131,11 @@ create function public.attach_stamp_company_entity_id_triggers() returns void la
 -- company's day and the session's day are different days.
 create function public.silo_business_today() returns date language sql stable as
   $$ select coalesce(nullif(current_setting('test.today', true), '')::date, current_date) $$;
+-- The company's zone. A timestamptz cast to date goes through the SESSION's
+-- zone unless it is converted first, and the session here is UTC, as it is on
+-- production.
+create function public.silo_business_timezone() returns text language sql stable as
+  $$ select coalesce(nullif(current_setting('test.tz', true), ''), 'America/Los_Angeles') $$;
 
 create table public.entities (id uuid primary key);
 insert into public.entities (id) values ('${A}'), ('${B}');
@@ -390,6 +399,13 @@ function mutate(sql) {
     // tomorrow's board for most of the working day.
     const before = sql;
     sql = sql.split('(select public.silo_business_today())').join('current_date');
+    assert.notEqual(sql, before, `mutation ${MUT} could not find its target`);
+  }
+  if (MUT === 'sessionstamp') {
+    // created_at cast straight to date, through the session's zone.
+    const before = sql;
+    sql = sql.split('(created_at at time zone (select public.silo_business_timezone()))::date')
+      .join('created_at::date');
     assert.notEqual(sql, before, `mutation ${MUT} could not find its target`);
   }
   if (MUT === 'leadfromview') {
@@ -908,6 +924,31 @@ test('L  every date is the company\'s day, not the database session\'s', async (
     await db.query('select set_config($1,$2,false)', ['test.today', '']);
     await as(UA, A);
   }
+});
+
+test('M  a request is aged by the company\'s day, not the session\'s', async () => {
+  await as(UA, A);
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    // 01:00 UTC tomorrow is 17:00 today in California: raised today, and
+    // already carrying tomorrow's date in the session's zone.
+    await db.exec(`insert into public.payment_requests
+        (company_entity_id, vendor_name, invoice_number,
+         amount_due, due_date, workflow_status, assigned_to, created_by, created_at)
+      values ('${A}', 'Late Afternoon Vendor', 'INV-TZ', 4242, null, 'new',
+              null, '${UB}', date_trunc('day', now()) + interval '25 hours')`);
+    await db.exec('set role authenticated;');
+
+    const row = (await rows(await blockQuery('fin.queue.oldest')))
+      .find((r) => /Late Afternoon Vendor/.test(String(r.title)));
+    assert.ok(row, 'the staged request is on the finance queue');
+    assert.match(String(row.detail), /raised 0 days ago/,
+      `a request raised this afternoon was not raised yesterday: ${row.detail}`);
+  } finally {
+    await db.exec('rollback');
+  }
+  await as(UA, A);
 });
 
 test.after(async () => { await db.close(); });
