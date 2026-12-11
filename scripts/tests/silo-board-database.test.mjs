@@ -93,7 +93,7 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'suitestillon', 'offsitehref', 'mirrorsubtract', 'pickanylaunch',
   'poolshared', 'creditiscash', 'nullcash', 'nullamount',
   // PR 3, the follow-up strip and the dock note.
-  'followoffsite', 'followunlinked', 'nodocknote'];
+  'followoffsite', 'followunlinked', 'nodocknote', 'barecount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -386,6 +386,10 @@ const MIGRATION3 = new URL('../../supabase/migrations/20261211200000_silo_board_
 // the rows are not -- so they are here.
 const MIGRATION4 = new URL('../../supabase/migrations/20261211230000_silo_board_followups.sql',
   import.meta.url);
+// A chip reads 21,596, not 21596: every other number on this board is grouped,
+// and one that is not reads as a different kind of number.
+const MIGRATION5 = new URL('../../supabase/migrations/20261212000000_silo_board_followup_counts.sql',
+  import.meta.url);
 
 function mutate(sql) {
   if (!MUT) return sql;
@@ -602,6 +606,12 @@ $q$),
     swap("where a.company_entity_id = {{company}} and a.type = 'depository')",
       'where a.company_entity_id = {{company}})');
   }
+  if (MUT === 'barecount') {
+    swap(`       to_char((select count(*) from public.products_master
+         where company_entity_id = {{company}} and coalesce(unit_cost, 0) = 0)::bigint, 'FM999,999,999')`,
+      `       (select count(*) from public.products_master
+         where company_entity_id = {{company}} and coalesce(unit_cost, 0) = 0)`);
+  }
   if (MUT === 'followoffsite') {
     // A chip is a link built from a table row. One that leaves SILO is a chip
     // the page must refuse, and the page's own guard is asserted against
@@ -611,10 +621,11 @@ $q$),
   if (MUT === 'followunlinked') {
     // The chip and the quiet line count the same thing. A chip that counts
     // every launch in the window reads like a disaster that is not there.
+    // Both copies: 20261212000000 re-declares the block, so changing only the
+    // first file changes text nothing reads.
     swap(`           and not exists (select 1 from public.launch_product_readiness r
-                            where r.launch_id = c.id and r.company_entity_id = c.company_entity_id))
-       || ' launches in the window with nothing linked' as label`,
-      "           )\n       || ' launches in the window with nothing linked' as label");
+                            where r.launch_id = c.id and r.company_entity_id = c.company_entity_id))`,
+      '           )');
   }
   if (MUT === 'nodocknote') {
     swap(`update public.silo_board_blocks set subtitle = 'Counted across every location the snapshot holds, not the web store alone.'
@@ -632,7 +643,8 @@ $q$),
 const migrationSql = mutate(
   `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`
   + `\n${await readFile(MIGRATION3, 'utf8')}`
-  + `\n${await readFile(MIGRATION4, 'utf8')}`);
+  + `\n${await readFile(MIGRATION4, 'utf8')}`
+  + `\n${await readFile(MIGRATION5, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -1575,8 +1587,20 @@ test('U  the follow-up strip is a live count and the page that owns it', async (
     assert.ok(re.test(String(chip.open_href)),
       `a chip to ${chip.open_href} is one the page will refuse to draw`);
     assert.match(String(chip.label), /^\d/, 'a chip leads with the count it read');
+    // Every other number this board says is grouped. A bare run of four digits
+    // is one chip disagreeing with the page it sits on.
+    assert.doesNotMatch(String(chip.label), /\d{4}/,
+      `${chip.label} carries an ungrouped number`);
     assert.ok(String(chip.label).length >= 12, 'and says what the count is of');
   }
+  // Every count goes through to_char. Asserted on the query itself, because a
+  // fixture whose counts fit in three digits would never show the fault in a
+  // label -- which is exactly how it reached production.
+  const followSql = (await one(
+    `select query from public.silo_board_blocks where block_key = 'job.launch.followup'`)).query;
+  assert.equal((followSql.match(/to_char\(/g) || []).length, chips.length,
+    'every chip count is grouped, as every other number on this board is');
+
   // Ordered by the query, not by the planner: the first chip is the one the
   // decision is about.
   assert.match(chips[0].label, /launches in the window with nothing linked$/);
@@ -1587,7 +1611,7 @@ test('U  the follow-up strip is a live count and the page that owns it', async (
   const quiet = (await jobRows('job.launch.quiet'))[0].label;
   const inQuiet = quiet.match(/of which (\d+) have nothing linked/);
   assert.ok(inQuiet, 'the quiet line still carries the count it is compared with');
-  assert.equal(chips[0].label.match(/^(\d+)/)[1], inQuiet[1],
+  assert.equal(chips[0].label.match(/^([\d,]+)/)[1].replace(/,/g, ''), inQuiet[1],
     'the chip and the quiet line disagree, so one of them is wrong');
 
   // And each chip is read from this workspace's rows: another workspace gets
