@@ -279,6 +279,14 @@ on:
       - 'scripts/tests/buy-plan-drilldown-database.test.mjs'
       - 'supabase/migrations/*buy_plan_drilldown.sql'
       - 'supabase/verify_v2_schema.d/buy_plan_drilldown.sql'
+      # The suite board (silo-board-database.test.mjs): the blocks a board is
+      # made of are declared SQL nobody but a migration can write, and the
+      # launch -> purchase order -> stock join must keep saying that a
+      # purchase order marked received is not sellable stock.
+      - 'scripts/tests/silo-board-database.test.mjs'
+      - 'supabase/migrations/*silo_board_blocks.sql'
+      - 'supabase/verify_v2_schema.d/silo_board_blocks.sql'
+      - 'v2/today-board.js'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3535,6 +3543,24 @@ jobs:
           node --test scripts/tests/buy-plan-drilldown-database.test.mjs
           for m in titleownbuy unsignedgap unitshare negativeshare deadtitleplan anycompanytitle skuperlabel bucketfixed sizeownbuy titleskipexcluded sizeskipexcluded orderonlysize naiveroundtitle naiveroundsize; do
             if BUY_PLAN_DRILL_MUTATION="$m" node --test scripts/tests/buy-plan-drilldown-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # The suite board (20261211090000): only a migration can put SQL on a
+      # board (no write policy, no write grant, and a CHECK holding every row
+      # to one self-scoping SELECT), the thirteen shipped blocks all RUN and
+      # return the columns the page reads, and a purchase order reading
+      # "Received" over an empty stock row is still not sellable -- the
+      # production fault the view was built for. Its verify fragment is
+      # EXECUTED here too, and asserted NOT to read a row of the new table.
+      - name: Execute suite board regressions
+        run: |
+          node --test scripts/tests/silo-board-database.test.mjs
+          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural; do
+            if SILO_BOARD_MUTATION="$m" node --test scripts/tests/silo-board-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

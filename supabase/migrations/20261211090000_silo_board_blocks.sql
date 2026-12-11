@@ -121,14 +121,19 @@ create table if not exists public.silo_board_blocks (
   --   quiet    label
   kind text not null check (kind in ('lead', 'queue', 'numbers', 'bars', 'quiet')),
 
-  title text not null,
+  -- A quiet block is one sentence and carries no heading; every other kind
+  -- names itself, so the CHECK below asks for a title from the kinds that
+  -- draw one rather than from all of them.
+  title text,
   subtitle text,
 
   query text not null,
   active boolean not null default true,
   created_at timestamptz not null default now(),
 
-  constraint silo_board_blocks_title_len check (length(btrim(title)) between 2 and 80),
+  constraint silo_board_blocks_title_len
+    check (kind = 'quiet'
+           or (title is not null and length(btrim(title)) between 2 and 80)),
   constraint silo_board_blocks_subtitle_len
     check (subtitle is null or length(btrim(subtitle)) between 2 and 80),
   constraint silo_board_blocks_slot_range check (slot between 0 and 10000),
@@ -234,7 +239,9 @@ select case
          when days_to_launch = 0 then 'Goes live today'
          else 'Goes live in ' || public.silo_day_count(days_to_launch)
        end
-       || case when missing > 0 then ' · ' || missing || ' of them are not in the stock snapshot at all' else '' end
+       || case when missing = 1 then ' · one of them is not in the stock snapshot at all'
+               when missing > 1 then ' · ' || missing || ' of them are not in the stock snapshot at all'
+               else '' end
        || ' · measured against stock on hand, not against the purchase order status'
        as detail
   from x
@@ -277,7 +284,9 @@ $q$),
 $q$
 select launch_title as title,
        count(*) filter (where not is_sellable) || ' of ' || count(*) || ' products have no stock'
-       || case when count(*) filter (where unknown_to_stock) > 0
+       || case when count(*) filter (where unknown_to_stock) = 1
+               then ' · one never reached the stock snapshot'
+               when count(*) filter (where unknown_to_stock) > 1
                then ' · ' || count(*) filter (where unknown_to_stock) || ' never reached the stock snapshot'
                else '' end as detail,
        to_char(max(launch_date), 'Mon FMDD') || ' · ' || coalesce(max(launch_status), 'no status') as record,
@@ -431,6 +440,7 @@ with x as (
 )
 select case
          when late_orders = 0 then 'Every open order is inside its arrival date.'
+         when late_orders = 1 then 'One open order is past the date it was due to arrive.'
          else late_orders || ' open orders are past the date they were due to arrive.'
        end as headline,
        case

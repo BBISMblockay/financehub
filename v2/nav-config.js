@@ -399,6 +399,20 @@
     // link (no expand step) so it stands out (Blake, 2026-10-08). Styling
     // only -- the same visibility filter applies.
     { roles: EXEC_ROLES, grantTable: 'silo_chat_managers', id: 'reports/silo-chat', section: 'Ask SILO', label: 'Ask SILO', href: '/v2/silo-chat.html', profiles: ['grandfathered', 'standard'], featured: true, phoneTab: { key: 'ask', label: 'Ask', order: 2 } },
+    // Today (20261211090000): the suite's board -- what SILO already looked at
+    // before anyone opened a page, composed from silo_board_blocks and read
+    // under the viewer's own RLS. It is a SECOND DOOR, never a replacement:
+    // every row on it names and opens the page that owns the work, so no page
+    // here is retired or redirected by it.
+    //
+    // Its OWN section, featured, for the same reason Ask SILO has one: `Start`
+    // is drawn as a single direct Home link because it holds exactly one drawn
+    // row, and a second row there turns it back into an expandable group --
+    // v2/tests/browser/nav-solo-and-home-suite.test.js asserts that shape, and
+    // it caught this. No phoneTab either: Home and Ask hold orders 1 and 2 of
+    // the phone tab bar, and quietly taking one is a change to a surface this
+    // work was not asked to touch.
+    { id: 'start/today', section: 'Today', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'], featured: true },
     // Routines (20261208230000): the cards somebody keeps, and the log of what
     // the clock did with them. A `tabOf` row, so the sidebar is UNCHANGED --
     // Ask SILO stays the single accented link it was asked to be (featured
@@ -414,14 +428,6 @@
     // Back for STANDARD workspaces only, under Insights (Blake, 2026-10-06);
     // Baseballism's menu stays without it for now.
     { departments: FINANCE_DEPTS, id: 'start/on-deck', section: 'Insights', label: 'On Deck', href: '/v2/on-deck.html', profiles: ['standard'] },
-    // Today (20261211090000): the suite's board -- what SILO already looked at
-    // before anyone opened a page, composed from silo_board_blocks and read
-    // under the viewer's own RLS. It is a SECOND DOOR, never a replacement:
-    // every row on it names and opens the page that owns the work, so no page
-    // here is retired or redirected by it. No phoneTab: Home and Ask already
-    // hold orders 1 and 2 of the phone tab bar, and quietly taking one of
-    // those is a change to a surface this PR was not asked to touch.
-    { id: 'start/today', section: 'Start', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'] },
     { id: 'people/profile', section: 'Start', label: 'My Profile', href: '/v2/profile.html', profiles: ['grandfathered', 'standard'] , tabOf: 'finance/menu'},
     { id: 'start/help', section: 'Start', label: 'Help', href: '/v2/help.html', profiles: ['grandfathered', 'standard'] , tabOf: 'finance/menu'},
     // Standard-profile only, and admin-only within that. Baseballism is years
@@ -672,7 +678,7 @@
   // appends leftovers; this one does not) -- 'Sales' and 'Marketing' are
   // Sales remains listed as a safe landing place for a future canonical
   // dashboard/page, but no standalone Sales report is exposed today.
-  const STANDARD_SECTION_ORDER = ['Start', 'Ask SILO', 'Insights', 'Finance', 'Marketing', 'Planning', 'Team', 'Purchasing', 'Product & inventory', 'Sales', 'Settings'];
+  const STANDARD_SECTION_ORDER = ['Start', 'Ask SILO', 'Today', 'Insights', 'Finance', 'Marketing', 'Planning', 'Team', 'Purchasing', 'Product & inventory', 'Sales', 'Settings'];
 
   // ── Sidebar grouping and icons (presentation only) ───────────────────
   // Blake, 2026-12-03: "i like b flat list grouped with icons, and i think it
