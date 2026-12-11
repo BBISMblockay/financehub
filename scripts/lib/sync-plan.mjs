@@ -161,7 +161,7 @@ export function shouldRecordSkippedJob(stage, { manual } = {}) {
  * is deliberately NOT a success — the data is legitimate and keeping it is the
  * point, but the WINDOW was not covered, and a run that reports success there
  * is telling the next person the backfill happened. */
-export const STAGE_STATES = ['success', 'partial', 'error', 'skipped', 'scope_skipped'];
+export const STAGE_STATES = ['success', 'partial', 'error', 'skipped', 'scope_skipped', 'nothing_to_read'];
 
 /* Every state in which the stage did not do what was asked.
  *
@@ -178,6 +178,14 @@ export const STAGE_STATES = ['success', 'partial', 'error', 'skipped', 'scope_sk
  * It stays non-fatal on a SCHEDULED run for the usual reason: a store that has
  * never granted the scope would make the nightly permanently red, and a
  * permanently red nightly is one nobody reads.
+ *
+ * `nothing_to_read` is deliberately NOT in here, and it is the one case the
+ * paragraph above does not cover: the step ran, asked the store, and the store
+ * has nothing of that kind -- a development store has no Shopify Payments, so
+ * it has no payouts, for ever. There is no fix to point at, and a MANUAL run
+ * is what a first import is, so judging it a failure made the first import of
+ * every such store red and retrying (2026-12-11, the Shopify review store).
+ * Only the reasons named in shopify-sync.mjs's NOTHING_TO_READ get it.
  */
 const NOT_DONE = new Set(['partial', 'error', 'skipped', 'scope_skipped']);
 

@@ -758,6 +758,15 @@ jobs:
       - name: Shopify order payment terms
         run: node scripts/tests/shopify-order-terms.test.mjs
 
+      # A development store's orders are ALL test orders, so the rule that keeps
+      # test orders out of a real store's books imported nothing from one --
+      # which is what Shopify's App Store reviewer saw (requirement 2.1.4).
+      # Also: a refused call carries its status (an empty body used to be
+      # reported as the bare word "Error"), and a store with no Shopify
+      # Payments skips payouts instead of abandoning the rest of the run.
+      - name: Development-store orders, HTTP errors and the payouts skip
+        run: node scripts/tests/shopify-dev-store-orders.test.mjs
+
       # Unmapped + no typed default -> the Shopify store's name, never skipped.
       - name: Shopify store-name sales fallback
         run: node scripts/tests/shopify-store-name-fallback.test.mjs

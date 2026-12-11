@@ -101,13 +101,29 @@ export async function fetchWithRetry(url, opts = {}, tries = 5) {
   return fetch(url, opts);
 }
 
+/** A refused Shopify call, in words. An Error built from an EMPTY non-OK
+ *  body has no message and prints as the bare word "Error", which is all the
+ *  Shopify reviewer's failed payouts call reported on 2026-12-11. Mirrors
+ *  scripts/lib/shopify-sync-core.mjs. */
+export async function shopifyHttpError(res, url) {
+  let body = '';
+  try { body = (await res.text() || '').slice(0, 300); } catch (_) { /* no body */ }
+  let where = '';
+  try { where = new URL(url).pathname; } catch (_) { where = ''; }
+  const err = new Error(`${res.status} ${res.statusText || ''}`.trim()
+    + (where ? ` on ${where}` : '')
+    + `: ${body || '(empty response body)'}`);
+  err.status = res.status;
+  return err;
+}
+
 export async function getAll(headers, url) {
   let out = [];
   let nextUrl = url;
 
   while (nextUrl) {
     const res = await fetchWithRetry(nextUrl, { headers });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw await shopifyHttpError(res, nextUrl);
 
     const data = await res.json();
     const firstKey = Object.keys(data || {})[0];
@@ -813,6 +829,93 @@ async function loadLocationContext(supabase, connection, headers, base) {
   };
 }
 
+/* ── Test orders, and the one kind of store where they are the only orders ──
+ * A Shopify DEVELOPMENT store cannot take a real payment, so every order it
+ * has is a test order and dropping them imports nothing -- which is what
+ * Shopify's App Store reviewer saw on 2026-12-11 (requirement 2.1.4). The
+ * store itself says which kind it is; that answer is cached on the connection
+ * as data, and unknown means "a real store". Mirrors
+ * scripts/lib/shopify-sync-core.mjs, which carries the full note. */
+export const DEV_STORE_PLAN_NAMES = new Set([
+  'partner_test', 'affiliate', 'staff', 'staff_business', 'plus_partner_sandbox', 'dev_preview',
+]);
+
+export function includesTestOrders(connection) {
+  return connection?.meta?.shop_plan?.partner_development === true;
+}
+
+/** REST only here: this copy has no GraphQL client. plan_name is the same
+ *  fact `shop.plan.partnerDevelopment` reports. */
+export async function readShopPlan(connection, { fetchJson = null } = {}) {
+  const apiVersion = connection.api_version || DEFAULT_API_VERSION;
+  const base = `https://${connection.shop_domain}/admin/api/${apiVersion}`;
+  const headers = {
+    'X-Shopify-Access-Token': connection.access_token,
+    'Content-Type': 'application/json',
+  };
+  try {
+    let shop;
+    if (fetchJson) {
+      shop = (await fetchJson(`${base}/shop.json`, headers))?.shop;
+    } else {
+      // One attempt: an optional probe must not sit on the default retry
+      // ladder ahead of the import that matters.
+      const res = await fetchWithRetry(`${base}/shop.json`, { headers }, 1);
+      if (!res.ok) throw await shopifyHttpError(res, `${base}/shop.json`);
+      shop = (await res.json())?.shop;
+    }
+    const planName = shop?.plan_name ? String(shop.plan_name) : null;
+    if (!planName) return null;
+    return {
+      partner_development: DEV_STORE_PLAN_NAMES.has(planName),
+      display_name: shop?.plan_display_name || null,
+      plan_name: planName,
+      source: 'rest',
+      read_at: new Date().toISOString(),
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+export const SHOP_PLAN_TTL_MS = 24 * 60 * 60 * 1000;
+
+export async function ensureShopPlan(supabase, connection, opts = {}) {
+  const stored = connection?.meta?.shop_plan;
+  const readAt = stored?.read_at ? Date.parse(stored.read_at) : NaN;
+  if (stored && Number.isFinite(readAt) && Date.now() - readAt < SHOP_PLAN_TTL_MS) return stored;
+
+  const plan = await readShopPlan(connection, opts);
+  if (!plan) {
+    console.warn(`[warn] ${connection.shop_domain}: Shopify would not say which kind of store this is`
+      + `${stored ? ', keeping the stored answer' : ''}; treated as a real store.`);
+    return stored || null;
+  }
+  if (stored?.partner_development === true && plan.partner_development === false) {
+    console.warn(`[warn] ${connection.shop_domain} is no longer a Shopify development store. Orders`
+      + ' imported while it was one were its test orders and are still in SILO; start a fresh'
+      + ' history import for this store to replace them.');
+  }
+
+  // This run uses it whether or not the row can be written. While a backfill
+  // is RUNNING nothing is written at all: `meta` also carries
+  // history_backfill, and writing the whole column back is the stomp
+  // history-chunk-persist.mjs exists to prevent -- the answer is held in
+  // memory for this import instead. Mirrors scripts/lib/shopify-sync-core.mjs.
+  const backfillRunning = connection?.meta?.history_backfill?.status === 'running';
+  if (connection.id && supabase && !backfillRunning) {
+    const { data: fresh } = await supabase
+      .from('shopify_connections').select('meta').eq('id', connection.id).maybeSingle();
+    const base = fresh?.meta && typeof fresh.meta === 'object' ? fresh.meta : (connection.meta || {});
+    const merged = { ...base, shop_plan: plan };
+    await supabase.from('shopify_connections').update({ meta: merged }).eq('id', connection.id);
+    connection.meta = merged;
+    return plan;
+  }
+  connection.meta = { ...(connection.meta || {}), shop_plan: plan };
+  return plan;
+}
+
 export async function ordersToSalesRows({
   orders,
   connection,
@@ -826,7 +929,8 @@ export async function ordersToSalesRows({
   const refundRows = [];
   let newestOrderStamp = null;
   let newestUpdatedStamp = null;
-  const skipped = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0 };
+  const skipped = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
+  const keepTestOrders = includesTestOrders(connection);
 
   for (const order of orders) {
     newestUpdatedStamp = maxIso(newestUpdatedStamp, order.updated_at || order.created_at);
@@ -837,7 +941,9 @@ export async function ordersToSalesRows({
     // cancelled TikTok-Shop "Seller discount" orders on 2026-06-07 alone —
     // the bulk of the BI-vs-Shopify report variance. Only test orders are
     // excluded. cancelled_orders is still counted for observability.
-    if (order.test) continue;
+    if (order.test) {
+      if (!keepTestOrders) { skipped.test_orders += 1; continue; }
+    }
     if (order.cancelled_at) skipped.cancelled_orders += 1;
 
     newestOrderStamp = maxIso(newestOrderStamp, order.created_at);
@@ -1116,9 +1222,10 @@ export function ordersToOrderRows({ orders, connection, skuMeta, syncedAt, batch
   const domain = connection.shop_domain;
   const orderRows = [];
   const lineRows = [];
+  const keepTestOrders = includesTestOrders(connection);
 
   for (const order of orders) {
-    if (order.test) continue;
+    if (order.test && !keepTestOrders) continue;
 
     const customer = order.customer || {};
     const customerName = [customer.first_name, customer.last_name].filter(Boolean).join(' ') || null;
@@ -1363,6 +1470,11 @@ export async function runHistoryChunk(supabase, connection, {
     throw new Error('No active history backfill on this connection');
   }
 
+  // Which kind of store this is decides whether its test orders are its only
+  // orders (includesTestOrders). Before the first window is fetched, after the
+  // check above, so a call with no backfill to run costs no Shopify calls.
+  await ensureShopPlan(supabase, connection);
+
   const win = nextHistoryWindow(state);
   if (!win) {
     return { done: true, state: { ...state, status: 'complete', completed_at: new Date().toISOString() } };
@@ -1509,9 +1621,24 @@ export async function runPayoutsSync(supabase, connection, { batchId } = {}) {
       `${base}/shopify_payments/payouts.json?limit=250&date_min=${since}`,
     );
   } catch (err) {
-    // Stores without Shopify Payments enabled 404 on this endpoint.
-    if (/404|Not Found/i.test(String(err?.message || err))) {
-      return { skipped: true, reason: 'no_shopify_payments' };
+    // Three different facts, and only 404 is "this store has nothing here":
+    // 404 the endpoint is absent (no Shopify Payments, the standing state of a
+    // development store); 403 Shopify refused, which can mean the live token's
+    // scopes no longer match SILO's stored copy; 402 the SHOP IS FROZEN over
+    // an unpaid Shopify bill -- a real store whose payouts are merely
+    // unreadable today. The decision is the STATUS, never the message, which
+    // now carries Shopify's response body. Mirrors
+    // scripts/lib/shopify-sync-core.mjs, which carries the full note.
+    const status = err?.status;
+    const text = String(err?.message || err);
+    if (status === 404) {
+      return { skipped: true, reason: 'no_shopify_payments', detail: text.slice(0, 200) };
+    }
+    if (status === 403) {
+      return { skipped: true, reason: 'payouts_refused_by_shopify', detail: text.slice(0, 200) };
+    }
+    if (status === 402) {
+      return { skipped: true, reason: 'shop_frozen_unpaid_shopify_bill', detail: text.slice(0, 200) };
     }
     throw err;
   }
@@ -1745,6 +1872,8 @@ export async function runIncrementalSales(supabase, connection, {
   if (missing.length) {
     return { skipped: true, missing };
   }
+
+  await ensureShopPlan(supabase, connection);
 
   const now = new Date();
   const syncedAt = now.toISOString();

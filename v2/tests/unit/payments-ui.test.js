@@ -33,9 +33,18 @@ async function page(name, scenario = 'active', extra = {}) {
   }
   function element() {
     let markup = '';
+    // attributes, because a page may label a control for the rail that bills
+    // this workspace (Billing's Refresh button says Stripe or Shopify) and a
+    // fake element without setAttribute turns that into a TypeError deep in
+    // the page's own load path.
+    const attrs = {};
     return { textContent: '', hidden: false, open: false, value: '', dataset: {}, listeners: {},
       get innerHTML() { return markup; }, set innerHTML(value) { markup = value; scan(value); },
       addEventListener(type, fn) { this.listeners[type] = fn; },
+      setAttribute(name, value) { attrs[name] = String(value); },
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+      removeAttribute(name) { delete attrs[name]; },
+      hasAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name); },
       showModal() { this.open = true; }, close() { this.open = false; },
       querySelectorAll() { return []; },
     };
