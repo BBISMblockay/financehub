@@ -509,9 +509,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+      # Every other job in this workflow installs this way, and it is the one
+      # that works: v2/tests carries a package.json and NO lock file, so
+      # `npm ci` there refuses before it installs anything.
       - name: Install test dependencies
-        run: npm ci --prefix v2/tests --ignore-scripts
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
       - name: Install Chromium
+        working-directory: v2/tests
         run: npx playwright install --with-deps chromium
 
       # The board draws rows that came out of the database, so what has to hold
