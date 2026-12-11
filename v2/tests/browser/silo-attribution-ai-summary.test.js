@@ -64,6 +64,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
       return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
     })()]
+    :/shopify_order_lines/.test(args&&args.query||'')?[]
     :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()}),from(table){const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(resolve){
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});

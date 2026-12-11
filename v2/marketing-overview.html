@@ -87,6 +87,13 @@
     .mo-funnel-count { font-family:var(--bcn-mono); font-size:12.5px; text-align:right; font-variant-numeric:tabular-nums; }
     .mo-funnel-drop { font-family:var(--bcn-mono); font-size:11px; text-align:right; color:var(--bcn-ink-3); }
     .mo-funnel-drop.mo-funnel-drop--warn { color:var(--bcn-neg); font-weight:600; }
+    .mo-view-tabs {
+      position:sticky; top:0; z-index:4; background:var(--bcn-surface);
+      border-bottom:1px solid var(--bcn-border); flex:none;
+    }
+    .mo-kpi-delta--pos { color:var(--bcn-pos); }
+    .mo-kpi-delta--neg { color:var(--bcn-neg); }
+    .mo-kpi-delta--flat { color:var(--bcn-ink-3); }
   </style>
 </head>
 <body class="silo-brand">
@@ -111,20 +118,21 @@
              the shared control (silo-date-range.js) -- the same one Explorer
              and Search performance mount (2026-11-20). -->
         <div id="rangeCtl"></div>
+        <label class="mo-compare" style="display:grid;gap:2px;font-size:10.5px;color:var(--bcn-ink-3)">
+          Compare to
+          <select id="compare" class="bcn-field" aria-label="Compare to" style="min-width:150px;font-size:12px">
+            <option value="off" selected>No compare</option>
+            <option value="prior">Prior period</option>
+            <option value="yoy">Same period last year</option>
+          </select>
+        </label>
         <span id="dataModePill" class="bcn-pill bcn-pill--accent" style="font-family:var(--bcn-mono);font-size:10.5px">—</span>
         <button id="btnRefresh" class="bcn-btn bcn-btn--ghost">Refresh</button>
       </div>
     </header>
 
-    <div class="bcn-kpi-band">
-      <div class="bcn-kpi"><div class="bcn-kpi-label">Ad Spend</div><div id="kpiSpend" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiSpendDelta">Paid platforms</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended ROAS</div><div id="kpiRoas" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta">Platform-attributed value ÷ spend</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">MER</div><div id="kpiMer" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiMerDelta">Online net sales ÷ ad spend</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended CPA</div><div id="kpiCpa" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta">Spend ÷ paid conversions</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">Online Net Sales</div><div id="kpiOrganic" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiOrganicDelta">Shopify, online store</div></div>
-    </div>
-
-    <div class="bcn-tabs" style="padding:0 18px">
+    <!-- View tabs above KPIs and sticky, same stack as Attribution (2026-12-11). -->
+    <div class="bcn-tabs mo-view-tabs" style="padding:0 18px">
       <!-- "Summary", not "Overview": the Performance strip above already has an Overview tab (this page). -->
       <button class="bcn-tab bcn-tab--active" data-tab="overview">Summary</button>
       <button class="bcn-tab" data-tab="campaigns">Campaigns</button>
@@ -133,6 +141,14 @@
       <button class="bcn-tab" data-tab="funnel">Funnel</button>
       <button class="bcn-tab" data-tab="channels">Channels</button>
       <button class="bcn-tab" data-tab="organic">Organic</button>
+    </div>
+
+    <div class="bcn-kpi-band">
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Ad Spend</div><div id="kpiSpend" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiSpendDelta">Paid platforms</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended ROAS</div><div id="kpiRoas" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiRoasDelta">Platform-attributed value ÷ spend</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">MER</div><div id="kpiMer" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiMerDelta">Online net sales ÷ ad spend</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended CPA</div><div id="kpiCpa" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiCpaDelta">Spend ÷ paid conversions</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Online Net Sales</div><div id="kpiOrganic" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiOrganicDelta">Shopify, online store</div></div>
     </div>
 
     <div class="mo-content">
@@ -500,23 +516,29 @@
   // NOT optional -- the whole page is built on it -- so it must never be the
   // thing that fails.
   const KPI_COLS = 'platform,account_name,day_date,campaign_id,campaign_name,impressions,clicks,spend,conversions,conversion_value,sessions,source,view_content,add_to_cart,initiate_checkout';
-  async function loadRows(){
-    const q = (cols) => loadPaged(() => scopeQ(
-      upTo(sb.from('marketing_kpis_daily')
-        .select(cols)
-        .gte('day_date', sinceIso()))
-        .order('day_date', { ascending:true }).order('id', { ascending:true })));
+  // Optional {start,end} loads a compare window; omitting them keeps the page's
+  // current sinceIso/upTo behaviour for the selected range.
+  async function loadRows(range = null){
+    const start = range?.start || sinceIso();
+    const end = range?.end || (isFixedRange() ? RANGE.end : null);
+    const q = (cols) => loadPaged(() => {
+      let query = scopeQ(sb.from('marketing_kpis_daily').select(cols).gte('day_date', start));
+      if (end) query = query.lte('day_date', end);
+      return query.order('day_date', { ascending:true }).order('id', { ascending:true });
+    });
     try { return await q(KPI_COLS + ',reach,frequency'); }
     catch(e){ console.warn('marketing_kpis_daily without reach/frequency', e); return q(KPI_COLS); }
   }
 
-  async function loadMer(){
+  async function loadMer(range = null){
     try {
-      return await loadPaged(() => scopeQ(
-        upTo(sb.from('v_marketing_mer_daily')
-          .select('day_date,ad_spend,online_net_sales')
-          .gte('day_date', sinceIso()))
-          .order('day_date', { ascending:true })));
+      const start = range?.start || sinceIso();
+      const end = range?.end || (isFixedRange() ? RANGE.end : null);
+      return await loadPaged(() => {
+        let query = scopeQ(sb.from('v_marketing_mer_daily').select('day_date,ad_spend,online_net_sales').gte('day_date', start));
+        if (end) query = query.lte('day_date', end);
+        return query.order('day_date', { ascending:true });
+      });
     } catch(e){ console.warn('v_marketing_mer_daily unavailable', e); return []; }
   }
 
@@ -696,52 +718,74 @@
   }
 
   // ── KPI band (ratios only over days both inputs cover) ─────────
-  function renderKpis(rows, merRows){
+  function kpiBundle(rows, merRows){
     const paid = rows.filter(r => r.platform !== 'ga4');
     const ga4 = rows.filter(r => r.platform === 'ga4');
     const sum = (arr,k) => arr.reduce((a,r)=>a+Number(r[k]||0),0);
-
     const paidSpend = sum(paid,'spend');
     const paidConversions = sum(paid,'conversions');
     const paidConvValue = sum(paid,'conversion_value');
     const ga4Revenue = sum(ga4,'conversion_value');
-
     const shopDays = new Set((merRows||[]).filter(m => Number(m.online_net_sales||0) > 0).map(m => m.day_date));
     const spendDays = new Set(paid.filter(r => Number(r.spend||0) > 0).map(r => r.day_date));
     const ga4Days = new Set(ga4.map(r => r.day_date));
-
     const merDays = new Set([...spendDays].filter(d => shopDays.has(d)));
     const merSpend = sum(paid.filter(r => merDays.has(r.day_date)),'spend');
     const merOnline = sum((merRows||[]).filter(m => merDays.has(m.day_date)),'online_net_sales');
-
     const capDays = new Set([...ga4Days].filter(d => shopDays.has(d)));
     const capGa4 = sum(ga4.filter(r => capDays.has(r.day_date)),'conversion_value');
     const capOnline = sum((merRows||[]).filter(m => capDays.has(m.day_date)),'online_net_sales');
-
     const onlineNet = sum(merRows||[],'online_net_sales');
+    const mer = merSpend && merOnline ? merOnline/merSpend
+      : (paidSpend && ga4Revenue ? ga4Revenue/paidSpend : null);
+    return {
+      paidSpend, paidConversions, paidConvValue, ga4Revenue, merDays, merSpend, merOnline,
+      capDays, capGa4, capOnline, onlineNet,
+      roas: paidSpend ? paidConvValue/paidSpend : null,
+      mer,
+      merFromGa4: !(merSpend && merOnline) && !!(paidSpend && ga4Revenue),
+      cpa: paidConversions ? paidSpend/paidConversions : null,
+      sales: onlineNet || ga4Revenue,
+      salesFromGa4: !onlineNet,
+    };
+  }
 
-    el('kpiSpend').textContent = money(paidSpend);
-    el('kpiSpendDelta').textContent = `Paid platforms (${windowLabel()})`;
-    el('kpiRoas').textContent = ratioFmt(paidSpend ? paidConvValue/paidSpend : null);
-    if (merSpend && merOnline){
-      el('kpiMer').textContent = ratioFmt(merOnline/merSpend);
-      el('kpiMerDelta').textContent = merDays.size < WINDOW_DAYS
-        ? `Online net ÷ spend (${merDays.size}d overlap)` : 'Online net sales ÷ ad spend';
-    } else if (paidSpend && ga4Revenue){
-      el('kpiMer').textContent = ratioFmt(ga4Revenue/paidSpend);
-      el('kpiMerDelta').textContent = 'GA4 site revenue ÷ ad spend';
+  function renderKpis(rows, merRows, prior = null){
+    const cur = kpiBundle(rows, merRows);
+    const Compare = window.SiloPeriodCompare;
+    const deltaLine = (current, priorVal, fallback) => {
+      if (!prior || !Compare) return fallback;
+      const label = Compare.formatDelta(current, priorVal, { empty: 'no prior' });
+      const pct = Compare.deltaPct(current, priorVal);
+      const cls = pct == null ? 'mo-kpi-delta--flat' : pct >= 0 ? 'mo-kpi-delta--pos' : 'mo-kpi-delta--neg';
+      return `<span class="${cls}">${esc(label)}</span> · ${esc(fallback)}`;
+    };
+
+    el('kpiSpend').textContent = money(cur.paidSpend);
+    el('kpiSpendDelta').innerHTML = deltaLine(cur.paidSpend, prior?.paidSpend, `Paid platforms (${windowLabel()})`);
+    el('kpiRoas').textContent = ratioFmt(cur.roas);
+    el('kpiRoasDelta').innerHTML = deltaLine(cur.roas, prior?.roas, 'Platform-attributed value ÷ spend');
+    if (cur.mer != null){
+      el('kpiMer').textContent = ratioFmt(cur.mer);
+      const merFallback = cur.merFromGa4 ? 'GA4 site revenue ÷ ad spend'
+        : (cur.merDays.size < WINDOW_DAYS
+          ? `Online net ÷ spend (${cur.merDays.size}d overlap)` : 'Online net sales ÷ ad spend');
+      el('kpiMerDelta').innerHTML = deltaLine(cur.mer, prior?.mer, merFallback);
     } else {
       el('kpiMer').textContent = '—';
+      el('kpiMerDelta').textContent = 'Online net sales ÷ ad spend';
     }
-    el('kpiCpa').textContent = paidConversions ? money(paidSpend/paidConversions) : '—';
-    if (onlineNet){
-      el('kpiOrganic').textContent = money(onlineNet);
-      el('kpiOrganicDelta').textContent = (capGa4 && capOnline)
-        ? `GA4 sees ${Math.round(capGa4/capOnline*100)}% of it (${capDays.size}d overlap)`
+    el('kpiCpa').textContent = cur.cpa != null ? money(cur.cpa) : '—';
+    el('kpiCpaDelta').innerHTML = deltaLine(cur.cpa, prior?.cpa, 'Spend ÷ paid conversions');
+    if (cur.onlineNet){
+      el('kpiOrganic').textContent = money(cur.onlineNet);
+      const salesFallback = (cur.capGa4 && cur.capOnline)
+        ? `GA4 sees ${Math.round(cur.capGa4/cur.capOnline*100)}% of it (${cur.capDays.size}d overlap)`
         : `Shopify, online store (${windowLabel()})`;
+      el('kpiOrganicDelta').innerHTML = deltaLine(cur.onlineNet, prior?.onlineNet ?? prior?.sales, salesFallback);
     } else {
-      el('kpiOrganic').textContent = money(ga4Revenue);
-      el('kpiOrganicDelta').textContent = 'GA4 site revenue (no Shopify data)';
+      el('kpiOrganic').textContent = money(cur.ga4Revenue);
+      el('kpiOrganicDelta').innerHTML = deltaLine(cur.ga4Revenue, prior?.ga4Revenue ?? prior?.sales, 'GA4 site revenue (no Shopify data)');
     }
   }
 
@@ -1399,16 +1443,36 @@
     setStatus('Loading…');
     el('btnRefresh').disabled = true;
     try {
+      const compareMode = el('compare')?.value || 'off';
+      // Default is off (same as Attribution); only write a non-default compare into the URL.
+      setUrlParams({ compare: compareMode === 'off' ? null : compareMode });
+
+      const start = sinceIso();
+      const end = isFixedRange() ? RANGE.end : todayIso();
+      const Compare = window.SiloPeriodCompare;
+      let compareRange = null;
+      try { compareRange = Compare?.resolveCompareRange?.(compareMode, start, end) || null; }
+      catch { compareRange = null; }
+
+      // Core loads stay on Promise.all so a hard failure still fails the page. Prior-period
+      // loads are isolated: a refused prior must not discard the current window (Blake #5).
       const [rows, merRows, adPerf, creatives, organic, pageDays, linksLoaded, redo,
              igProfile, igAccountDays, pagePosts, customConv, klaviyo] = await Promise.all([
         loadRows(), loadMer(), loadAdPerf(), loadCreatives(), loadOrganic(), loadPageInsights(), loadLaunchLinks(), loadRedo(),
         loadIgAccount(), loadIgAccountDays(), loadPagePosts(), loadCustomConversions(), loadKlaviyo(),
       ]);
+      let priorRows = null, priorMer = null;
+      if (compareRange) {
+        const [pr, pm] = await Promise.allSettled([loadRows(compareRange), loadMer(compareRange)]);
+        if (pr.status === 'fulfilled') priorRows = pr.value;
+        if (pm.status === 'fulfilled') priorMer = pm.value;
+      }
       _adPerf = adPerf; _creatives = creatives; _redo = redo; _klaviyo = klaviyo; _campaignRows = rows;
       const hasAny = rows.length > 0 || (merRows||[]).some(m => Number(m.online_net_sales||0) > 0);
       el('dataModePill').textContent = hasAny ? 'LIVE' : 'NOT CONNECTED';
       el('dataModePill').className = `bcn-pill ${hasAny ? 'bcn-pill--pos' : 'bcn-pill--accent'}`;
-      renderKpis(rows, merRows);
+      const prior = priorRows ? kpiBundle(priorRows, priorMer || []) : null;
+      renderKpis(rows, merRows, prior);
       renderPlatformTable(rows);
       renderDailyTable(rows, merRows);
       renderCreatives();
@@ -1444,6 +1508,7 @@
   });
 
   el('btnRefresh').addEventListener('click', runLoad);
+  el('compare')?.addEventListener('change', runLoad);
   el('activeOnly').addEventListener('change', renderCreatives);
 
   document.querySelectorAll('.bcn-tab[data-tab]').forEach(tab => {
@@ -1460,6 +1525,10 @@
 
   async function boot(){
     await rangeReady;
+    try { window.SiloPeriodCompare = await import('./silo-period-compare.js'); }
+    catch (e) { console.warn('period compare helpers unavailable', e); }
+    const cmp = urlParam('compare');
+    if (el('compare') && ['off','prior','yoy'].includes(cmp)) el('compare').value = cmp;
     const sess = await sb.auth.getSession();
     if (!sess?.data?.session){ window.location.href=(window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html'); return; }
     const user = sess.data.session.user;
