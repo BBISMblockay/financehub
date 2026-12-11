@@ -159,11 +159,17 @@ const SIZES = [
   variant({ variant_sku: 'YXL-1', variant_title: 'YXL', on_hand: 401, units_window: 793, daily_velocity: 8, demand_share_pct: 13, days_of_cover: 50 })
 ];
 
+/** A plan as the page holds it. `asOf` is a DEFAULT, not decoration: without
+ *  one, arrivalPhrase falls back to the real clock and any fixture naming an
+ *  arrival date starts reading "tomorrow", then "today", then "already past"
+ *  as the calendar reaches it -- which is how this suite went red on
+ *  2026-12-11. Every fixture gets a fixed as-of date unless it names its own. */
 function state(over) {
   return Object.assign({
     rows: { buy: [], risk: [], dont: [], arrivals: [] },
     variants: {},
-    summary: []
+    summary: [],
+    asOf: '2026-12-10'
   }, over || {});
 }
 
