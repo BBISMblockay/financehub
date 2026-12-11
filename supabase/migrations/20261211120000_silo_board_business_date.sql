@@ -43,8 +43,16 @@
 -- on block_key is the route that was designed for this.
 
 -- The view, unchanged but for days_to_launch, which is now the company's own
--- day. No `cascade`, for the reason 20261211090000 gives.
-drop view if exists public.launch_stock_readiness_v;
+-- day.
+--
+-- CASCADE, amended 2026-12-11 when 20261211200000 added silo_next_launch_v on
+-- top of this view. apply_all_post_merge.sql replays every file in version
+-- order in one transaction, so on a rebuild this drop runs while the later
+-- view exists and depends on it -- without cascade the whole rebuild fails
+-- here, which is the trap 20261210060000 paid for with buy_plan_v. Cascade is
+-- safe BECAUSE the file that creates the dependent view runs after this one:
+-- anything dropped here is recreated later in the same transaction.
+drop view if exists public.launch_stock_readiness_v cascade;
 create view public.launch_stock_readiness_v as
 select
   l.id                                        as launch_id,

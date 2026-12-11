@@ -1,39 +1,41 @@
-/* /v2/today.html — the suite board, with the real page and the real renderer.
+/* /v2/today.html — ONE JOB, with the real page and the real renderer.
  *
- * Blake, 2026-12-11: "How would this look to workers this feels like ceo board
- * lol", then "If all same just call it more suite orn department and say hello
- * Jenny." So what is asserted here is mostly about honesty rather than layout:
+ * Blake, 2026-12-11, on what PR 1 shipped: "This page looks like just suite
+ * department lists. Not great. Or even close to our plan." So the suite tabs
+ * are gone and this suite asserts the shape that replaced them, and mostly
+ * asserts honesty rather than layout:
  *
- *   1. the board opens already full -- a lead sentence, numbers, a queue -- with
- *      no prompt and nothing to press first
- *   2. the kick line names the SUITE and greets the person, and the footer says
- *      plainly that everyone in the suite sees these same rows
- *   3. a row says "yours" ONLY where the record names this person, and
- *      otherwise says who it does belong to -- the suite
- *   4. every queue row carries its own record and a button into the page that
- *      owns it, so the board is a second door and not a replacement
- *   5. a block whose query does not return the columns its kind promises is
- *      SKIPPED, not drawn with blanks
- *   6. a hostile open_href never becomes a link, and the row still renders
- *   7. a hostile title renders as TEXT -- asserted on the DOM, because a
- *      "no script ran" assertion depends on when the browser gives up on a
- *      failed fetch and passes in CI while failing locally
- *   8. switching suite re-reads that suite and redraws the whole board
- *   9. a block that errors does not take the board down with it
+ *   1. the page opens already full -- a question, a decision, numbered
+ *      evidence, what moved -- with nothing to press or type first, and with
+ *      NO department switcher anywhere on it
+ *   2. the decision leads and carries its trade-off, not a fact and not a list
+ *   3. every evidence row opens its own query AND the rows it returned, where
+ *      it sits; the dock shows the DECLARED query, never the viewer's uuid
+ *   4. a block whose query does not return the columns its kind promises is
+ *      counted as broken, not drawn with blanks and not silently dropped
+ *   5. a block that errors does not take the page down with it, and a page
+ *      whose every block failed never reads as "nothing needs you"
+ *   6. a truncated answer (a full 1000-row page) is refused, not drawn
+ *   7. hostile text renders as TEXT -- asserted on the DOM, because a "no
+ *      script ran" assertion depends on when the browser gives up on a failed
+ *      fetch and passes in CI while failing locally
+ *   8. the trace strip names only what was actually drawn
+ *   9. every query reaches the database scoped to the active company
  *  10. no horizontal overflow at 390px
  *
  * Mutations (CI runs each and requires the suite to FAIL):
- *   TODAY_BOARD_MUTATION=drawanyway   a block is drawn whatever its query returned
- *   TODAY_BOARD_MUTATION=minealways   every row reads "yours"
- *   TODAY_BOARD_MUTATION=trusthref    open_href becomes a link without being checked
- *   TODAY_BOARD_MUTATION=innerhtml    a row's title is written as markup
- *   TODAY_BOARD_MUTATION=noscope      the company placeholder is left in the query
- *   TODAY_BOARD_MUTATION=blockkills   one failing block takes the whole board down
- *   TODAY_BOARD_MUTATION=nofoot       the board stops saying the suite shares it
- *   TODAY_BOARD_MUTATION=falseallclear a board that could not be read reads as "nothing needs you"
- *   TODAY_BOARD_MUTATION=looseq       a queue row may be drawn with no way into its record
- *   TODAY_BOARD_MUTATION=earlycache   a suite pressed before the blocks land caches its empty answer
- *   TODAY_BOARD_MUTATION=silentcontract a block that broke its contract vanishes without being counted
+ *   TODAY_BOARD_MUTATION=drawanyway     a block is drawn whatever its query returned
+ *   TODAY_BOARD_MUTATION=silentcontract a block that broke its contract vanishes uncounted
+ *   TODAY_BOARD_MUTATION=noscope        the company placeholder is left in the query
+ *   TODAY_BOARD_MUTATION=dockleak       the dock shows the filled-in query instead of the declared one
+ *   TODAY_BOARD_MUTATION=nodock         the chip stops opening the query and the rows
+ *   TODAY_BOARD_MUTATION=innerhtml      a claim is written as markup
+ *   TODAY_BOARD_MUTATION=blockkills     one failing block takes the whole page down
+ *   TODAY_BOARD_MUTATION=falseallclear  a page that could not be read reads as an answer
+ *   TODAY_BOARD_MUTATION=nofoot         the page stops saying the queries ran as the reader
+ *   TODAY_BOARD_MUTATION=fullpage       a truncated 1000-row answer is drawn as an answer
+ *   TODAY_BOARD_MUTATION=tracealways    the trace strip lights a block that was never drawn
+ *   TODAY_BOARD_MUTATION=looseev        an evidence block may be drawn with no claim
  */
 'use strict';
 
@@ -44,32 +46,31 @@ const R = createReporter('today-board');
 
 const MUTATIONS = {
   drawanyway: ['/today-board.js', 'if (!keeps(res.block.kind, res.rows)) {', 'if (false) {'],
-  minealways: ['/today-board.js', 'var tag = row.is_mine === true', 'var tag = true'],
-  trusthref: ['/today-board.js', 'if (href && HREF_OK.test(href)) {', 'if (href) {'],
-  innerhtml: ['/today-board.js', "main.appendChild(el('div', 'tb-row-title', row.title));",
-    "var t = el('div', 'tb-row-title'); t.innerHTML = row.title; main.appendChild(t);"],
+  // A block that broke its own contract must be COUNTED, or a malfunction is
+  // indistinguishable from "there was nothing to say".
+  silentcontract: ['/today-board.js', '          res.broken = true;\n', ''],
   noscope: ['/today-board.js', "return String(query).split('{{company}}').join(companyLiteral());",
     'companyLiteral(); return String(query);'],
-  blockkills: ['/today-board.js', 'function (err) { return { block: b, rows: [], failed: true, message: err.message }; }',
+  // The dock is the page's claim to be checkable. It must show the query as
+  // the migration declared it, not the viewer's own uuid pasted in.
+  dockleak: ['/today-board.js', "return String(query).split('{{company}}').join('$company').trim();",
+    'return fill(query).trim();'],
+  nodock: ['/today-board.js', '    if (S.open[entry.block.block_key]) main.appendChild(drawDock(entry));', ''],
+  innerhtml: ['/today-board.js', "    main.appendChild(el('div', 'tb-ev-claim', row.claim));",
+    "    var c = el('div', 'tb-ev-claim'); c.innerHTML = row.claim; main.appendChild(c);"],
+  blockkills: ['/today-board.js',
+    'function (err) { return { block: b, rows: [], failed: true, broken: false, message: err.message }; }',
     'function (err) { throw err; }'],
-  nofoot: ['/today-board.js', "root.appendChild(el('div', 'tb-foot', 'Everyone in '", "if (false) root.appendChild(el('div', 'tb-foot', 'Everyone in '"],
-  // Review cycle 1: a board that could not be read must not read as a board
-  // with nothing on it.
-  falseallclear: ['/today-board.js', 'var failed = S.failed[S.suite] || 0;', 'var failed = 0;'],
-  // Review cycle 2: a suite read before the blocks have landed must not cache
-  // its empty answer, or that suite says "Nothing needs you" about a board it
-  // never read.
-  // All three guards go together: the disabled tab, the handler's own check,
-  // and the one inside loadSuite.
-  earlycache: ['/today-board.js',
-    '    if (!S.blocks) return;\n    if (S.loading[suite]) return;', '    if (S.loading[suite]) return;',
-    '      if (!S.blocks) b.disabled = true;', '',
-    '        if (!S.blocks) return;\n        if (S.suite === s.key) return;', '        if (S.suite === s.key) return;'],
-  // And a block that broke its own contract is counted, not silently dropped.
-  silentcontract: ['/today-board.js', "          failed += 1;\n          if (window.console) {\n            window.console.warn('Board block broke its own column contract: '", "          if (window.console) {\n            window.console.warn('Board block broke its own column contract: '"],
-  // And a queue row must be able to open its own record.
-  looseq: ['/today-board.js', "queue:   ['title', 'detail', 'record', 'open_label', 'open_href'],",
-    "queue:   ['title', 'detail'],"],
+  falseallclear: ['/today-board.js', '      if (entry.failed || entry.broken) { broke += 1; return; }',
+    '      if (entry.failed || entry.broken) { return; }'],
+  nofoot: ['/today-board.js', "    root.appendChild(el('div', 'tb-foot',\n      'Every query here ran as you'",
+    "    if (false) root.appendChild(el('div', 'tb-foot',\n      'Every query here ran as you'"],
+  fullpage: ['/today-board.js', "    if (r.data.length >= 1000) throw new Error('Block returned a full page');", ''],
+  // The trace strip says what the page looked at. A pill for a block the page
+  // could not draw is the page claiming a check it never showed.
+  tracealways: ['/today-board.js', "      var state = loading ? 'live' : (entry.failed || entry.broken ? 'bad' : 'ok');",
+    "      var state = 'ok';"],
+  looseev: ['/today-board.js', "    evidence: ['claim'],", '    evidence: [],'],
 };
 const MUT = process.env.TODAY_BOARD_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -107,27 +108,35 @@ const USER = 'test-user';
 const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
 const HOSTILE = '<img src=x onerror="window.__PWNED__=1">';
 
+const JOBS = [
+  { job_key: 'job.launch', question: 'Can we still run the next launch?', slot: 10 },
+];
+
 const BLOCKS = [
-  { block_key: 'owner.lead', suite: 'owner', slot: 10, kind: 'lead', title: 'Before Friday', subtitle: null,
-    query: "select 'LEAD' as marker where company_entity_id = {{company}}" },
-  { block_key: 'owner.numbers', suite: 'owner', slot: 20, kind: 'numbers', title: 'Where the money is', subtitle: null,
-    query: "select 'NUMS' as marker where company_entity_id = {{company}}" },
-  { block_key: 'owner.queue', suite: 'owner', slot: 30, kind: 'queue', title: 'Launches that cannot sell', subtitle: null,
-    query: "select 'QUEUE' as marker where company_entity_id = {{company}}" },
-  { block_key: 'owner.broken', suite: 'owner', slot: 40, kind: 'queue', title: 'Half a block', subtitle: null,
+  { block_key: 'job.decision', job_key: 'job.launch', slot: 10, kind: 'decision', title: null, subtitle: null,
+    query: "select 'DECIDE' as marker where company_entity_id = {{company}}" },
+  { block_key: 'job.ev.one', job_key: 'job.launch', slot: 20, kind: 'evidence', title: 'Launch record', subtitle: null,
+    query: "select 'EV1' as marker where company_entity_id = {{company}}" },
+  { block_key: 'job.ev.two', job_key: 'job.launch', slot: 30, kind: 'evidence', title: 'Stock on it', subtitle: null,
+    query: "select 'EV2' as marker where company_entity_id = {{company}}" },
+  // An evidence block whose query answers with a column this kind cannot
+  // draw: a column renamed under the block.
+  { block_key: 'job.ev.broken', job_key: 'job.launch', slot: 40, kind: 'evidence', title: 'Half a claim', subtitle: null,
     query: "select 'SHORT' as marker where company_entity_id = {{company}}" },
-  { block_key: 'owner.angry', suite: 'owner', slot: 50, kind: 'numbers', title: 'A block that errors', subtitle: null,
+  // One that cannot run at all, which is what a statement timeout looks like.
+  { block_key: 'job.ev.angry', job_key: 'job.launch', slot: 50, kind: 'evidence', title: 'A block that errors', subtitle: null,
     query: "select 'ERROR' as marker where company_entity_id = {{company}}" },
-  { block_key: 'owner.quiet', suite: 'owner', slot: 90, kind: 'quiet', title: null, subtitle: null,
+  // One that answers with a full page, which means its answer was truncated.
+  { block_key: 'job.ev.huge', job_key: 'job.launch', slot: 60, kind: 'evidence', title: 'A truncated answer', subtitle: null,
+    query: "select 'HUGE' as marker where company_entity_id = {{company}}" },
+  // A kind this page does not draw: the suite kinds PR 1 shipped. It must not
+  // reach the page, and must not be counted as a check it looked at.
+  { block_key: 'job.stray', job_key: 'job.launch', slot: 70, kind: 'lead', title: 'A kind from PR 1', subtitle: null,
+    query: "select 'STRAY' as marker where company_entity_id = {{company}}" },
+  { block_key: 'job.moved', job_key: 'job.launch', slot: 80, kind: 'moved', title: 'What moved since yesterday', subtitle: null,
+    query: "select 'MOVED' as marker where company_entity_id = {{company}}" },
+  { block_key: 'job.quiet', job_key: 'job.launch', slot: 90, kind: 'quiet', title: null, subtitle: null,
     query: "select 'QUIET' as marker where company_entity_id = {{company}}" },
-  { block_key: 'fin.queue', suite: 'finance', slot: 10, kind: 'queue', title: 'Oldest first', subtitle: null,
-    query: "select 'FINQ' as marker where company_entity_id = {{company}}" },
-  // Purchasing is a suite whose every block fails, which is what a statement
-  // timeout or an expired token looks like from the page's side.
-  { block_key: 'buy.one', suite: 'purchasing', slot: 10, kind: 'numbers', title: 'Still owed', subtitle: null,
-    query: "select 'ERROR' as marker, 1 where company_entity_id = {{company}}" },
-  { block_key: 'buy.two', suite: 'purchasing', slot: 20, kind: 'queue', title: 'Past the date', subtitle: null,
-    query: "select 'ERROR' as marker, 2 where company_entity_id = {{company}}" },
 ];
 
 // One router, keyed on the marker each declared query carries. The ARGUMENTS
@@ -136,41 +145,38 @@ const BLOCKS = [
 //
 // This function is SERIALISED into the page by the harness, so it can close
 // over nothing: every value it needs is written out here. A reference to an
-// outer const throws inside the page, every block fails, and the board reads
-// "Nothing in owner needs you" -- which looks exactly like a page bug.
+// outer const throws inside the page, every block fails, and the page reads
+// as a board that found nothing -- which looks exactly like a page bug.
 const ANSWERS = (args) => {
   const ID = '11111111-1111-1111-1111-111111111111';
   const HOSTILE_IN = '<img src=x onerror="window.__PWNED__=1">';
   const q = String((args && args.query) || '');
   if (!q.includes("'" + ID + "'::uuid")) return { __error: { message: 'the query was not scoped' } };
   if (q.includes('{{company}}')) return { __error: { message: 'the placeholder was not filled' } };
-  if (q.includes('LEAD')) {
-    return [{ headline: 'Tech Travel Collection has nothing sellable on it.',
-      detail: 'Went live 1 day ago · one of them is not in the stock snapshot at all' }];
+  if (q.includes('DECIDE')) {
+    return [{ headline: 'Nothing on Tech Travel Collection can sell.',
+      tradeoff: 'Pull those products off the launch, or run it short. Stock is read from the snapshot, not from the purchase order status.' }];
   }
-  if (q.includes('NUMS')) {
-    return [{ label: 'Requests waiting to be paid', value: '$3,692,077', tone: 'warn' },
-      { label: 'Products that cannot sell', value: '2', tone: 'neg' }];
+  if (q.includes('EV1')) {
+    return [{ claim: 'The record reads planned and carries 8 products.',
+      detail: 'Tech Travel Collection · Dec 10' }];
   }
-  if (q.includes('QUEUE')) {
-    return [
-      { title: 'Drop One', detail: '2 of 3 products have no stock', record: 'Dec 12 · planned',
-        tone: 'warn', open_label: 'Open in Launch Calendar', open_href: '/v2/launch-calendar.html',
-        is_mine: false },
-      { title: HOSTILE_IN, detail: 'one never reached the stock snapshot', record: 'Dec 20 · planned',
-        tone: 'neg', open_label: 'Open in Launch Calendar', open_href: 'javascript:window.__PWNED2__=1',
-        is_mine: true }];
+  if (q.includes('EV2')) {
+    return [{ claim: HOSTILE_IN, detail: 'Snapshot taken Dec 11 00:10' }];
   }
-  // A queue row with no way into the record it belongs to. The board's whole
-  // claim is that it is a second door, so this is not a row it may draw.
-  if (q.includes('SHORT')) return [{ title: 'Half a row', detail: 'no way in', record: 'r' }];
+  if (q.includes('SHORT')) return [{ headline: 'a claim by another name' }];
   if (q.includes('ERROR')) return { __error: { message: 'canceling statement due to statement timeout' } };
-  if (q.includes('QUIET')) return [{ label: 'Looked at 49 launch products. Margin is not quoted here.' }];
-  if (q.includes('FINQ')) {
-    return [{ title: 'Late Vendor', detail: '$1,000.00 · past its due date by 30 days',
-      record: 'invoice INV-1', tone: 'neg', open_label: 'Open in Request Manager',
-      open_href: '/v2/request_manager.html', is_mine: false }];
+  if (q.includes('HUGE')) {
+    const rows = [];
+    for (let i = 0; i < 1000; i++) rows.push({ claim: 'row ' + i });
+    return rows;
   }
+  if (q.includes('STRAY')) return [{ headline: 'from the old board', detail: 'and not drawn here' }];
+  if (q.includes('MOVED')) {
+    return [{ label: 'Requests raised', value: '16', note: '$167,096 in 24 hours' },
+      { label: 'Orders yesterday', value: '1,499', note: '$93,909' }];
+  }
+  if (q.includes('QUIET')) return [{ label: 'Also checked and not raised here: 292 purchase orders.' }];
   return [];
 };
 
@@ -178,10 +184,11 @@ const TABLES = {
   profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin',
     department: 'accounting', is_active: true, active_company_id: CO.id }],
   entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
+  silo_board_jobs: JOBS,
   silo_board_blocks: BLOCKS,
 };
 
-const READY = () => !!document.querySelector('#tb-root .tb-lead-head')
+const READY = () => !!document.querySelector('#tb-root .tb-decision-head')
   || !!document.querySelector('#tb-root .tb-empty');
 
 const text = (page, sel) => page.$eval(sel, (e) => e.textContent.trim());
@@ -193,148 +200,141 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     const page = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS } });
 
-    // ── 1: already full ────────────────────────────────────────────────
-    R.test('the board opens already full, with no prompt to answer first', async () => {});
-    R.has(await text(page, '.tb-lead-head'), 'nothing sellable on it',
-      'the lead is a sentence about the business');
-    R.eq(await page.locator('.tb-num').count(), 2, 'the numbers are drawn');
-    R.eq(await page.locator('.tb-queue .tb-row').count(), 2, 'and the queue');
+    // ── 1: already full, and not a department menu ─────────────────────
+    R.test('the page opens already answered, with no tabs and nothing to type', async () => {});
+    R.has(await text(page, '.tb-kick-q'), 'Can we still run the next launch?',
+      'the question the page answers is on it, in the words a person asks it');
+    R.eq(await page.locator('#tb-root [data-suite]').count(), 0,
+      'no suite or department switcher anywhere -- the tabs were the failure');
+    R.eq(await page.locator('#tb-root .bcn-tabs').count(), 0,
+      'one job ships, so there is no switcher at all');
     R.ok('nothing on the page asks for a question first',
       !(await page.locator('#tb-root textarea, #tb-root input[type=text]').count()));
 
-    // ── 2: whose board this is ─────────────────────────────────────────
-    R.test('the kick line names the suite and greets the person', async () => {});
-    R.eq(await text(page, '.tb-kick-suite'), 'Owner');
-    R.eq(await text(page, '.tb-kick-hello'), 'hello Jenny', 'the first name, from their own profile');
-    R.has(await text(page, '.tb-kick-read'), 'read ', 'and when it was read');
-    R.has(await text(page, '.tb-foot'), 'Everyone in owner sees this same board',
-      'the page does not pretend the board is personal');
+    // ── 2: the decision leads ──────────────────────────────────────────
+    R.test('the decision leads, and carries its trade-off', async () => {});
+    R.has(await text(page, '.tb-decision-head'), 'can sell', 'a decision in a sentence');
+    R.has(await text(page, '.tb-decision-trade'), 'or run it short',
+      'and what it costs either way');
+    const firstBlock = (await keys(page))[0];
+    R.eq(firstBlock, 'job.decision', 'and it is the first thing on the page');
 
-    // ── 3: yours, or the suite's ───────────────────────────────────────
-    R.test('a row says "yours" only where the record names this person', async () => {});
-    const tags = await page.$$eval('.tb-queue .tb-row .tb-tag', (ns) => ns.map((n) => n.textContent.trim()));
-    R.eq(tags[0], 'anyone in owner', 'a record that names nobody belongs to the suite');
-    R.eq(tags[1], 'yours', 'and one that names this person says so');
+    // ── 3: numbered evidence that opens its own query ───────────────────
+    R.test('evidence is numbered, and each row opens its query and its rows', async () => {});
+    const nums = await page.$$eval('.tb-ev .tb-ev-num', (ns) => ns.map((n) => n.textContent.trim()));
+    R.eq(nums.join(','), '1,2', 'the two readable evidence rows are numbered in order');
+    R.eq(await page.locator('.tb-dock').count(), 0, 'nothing is open until it is asked for');
+    await page.click('.tb-ev[data-block="job.ev.one"] .tb-chip');
+    await page.waitForFunction(() => !!document.querySelector('.tb-dock'));
+    const sql = await text(page, '.tb-dock-sql');
+    R.has(sql, "select 'EV1' as marker", 'the dock shows the query that ran');
+    R.has(sql, '$company', 'declared as the migration wrote it');
+    R.ok('and never pastes the viewer\'s own company id into the page',
+      !sql.includes('11111111-1111-1111-1111-111111111111'));
+    R.has(await text(page, '.tb-dock-table'), 'The record reads planned',
+      'and the rows it returned, so the claim can be checked rather than trusted');
+    R.eq(await page.$eval('.tb-ev[data-block="job.ev.one"] .tb-chip',
+      (b) => b.getAttribute('aria-expanded')), 'true');
 
-    // ── 4: the second door ─────────────────────────────────────────────
-    R.test('every row carries its record and opens the page that owns it', async () => {});
-    R.eq(await text(page, '.tb-queue .tb-row:first-child .tb-row-record'), 'Dec 12 · planned');
-    R.eq(await page.$eval('.tb-queue .tb-row:first-child .tb-open', (a) => a.getAttribute('href')),
-      '/v2/launch-calendar.html');
-    R.eq(await text(page, '.tb-queue .tb-row:first-child .tb-open'), 'Open in Launch Calendar');
-
-    // ── 5 and 9: a block that cannot be trusted is not drawn ───────────
+    // ── 4, 5, 6: a block that cannot be trusted is counted, not drawn ───
     const drawn = await keys(page);
-    R.test('a block missing a promised column is skipped, not drawn with blanks', async () => {});
-    R.ok('the short block is not on the page', !drawn.includes('owner.broken'));
-    R.test('a block that errors does not take the board with it', async () => {});
-    R.ok('the failing block is not on the page', !drawn.includes('owner.angry'));
-    R.eq(drawn.join(','), 'owner.lead,owner.numbers,owner.queue',
-      'and everything else is still there, in slot order');
-    R.ok('the quiet line is drawn, without a heading',
-      !!(await page.locator('.tb-quiet').count()));
-    // Two of this suite's blocks could not be used -- one errored, one broke
-    // its own column contract -- so the board says something is missing from
-    // it. A malfunction must not be indistinguishable from an absence.
-    R.has(await text(page, '#tb-root .tb-empty'), '2 blocks of this board could not be read',
-      'a partly-read board says so');
+    R.test('a block that broke its contract, errored or truncated is not drawn', async () => {});
+    R.ok('the block missing its claim is not on the page', !drawn.includes('job.ev.broken'));
+    R.ok('the failing block is not on the page', !drawn.includes('job.ev.angry'));
+    R.ok('the truncated answer is not on the page', !drawn.includes('job.ev.huge'));
+    R.ok('a kind this page does not draw never reaches it', !drawn.includes('job.stray'));
+    R.eq(drawn.join(','), 'job.decision,job.ev.one,job.ev.two,job.moved',
+      'decision, then evidence, then what moved -- in that order whatever order they arrived in');
+    R.ok('the quiet line is drawn, without a heading', !!(await page.locator('.tb-quiet').count()));
+    R.has(await text(page, '#tb-root .tb-empty'), '3 checks could not be read',
+      'and a partly-read answer says what is missing from it');
 
-    // ── 6 and 7: a row is data, never markup ───────────────────────────
-    R.test('a hostile open_href never becomes a link', async () => {});
-    R.eq(await page.locator('.tb-queue .tb-row:nth-child(2) .tb-open').count(), 0,
-      'no button on a row whose link is not one of SILO\'s pages');
-    R.ok('and the row itself is still drawn', !!(await page.locator('.tb-queue .tb-row:nth-child(2)').count()));
-    R.test('a hostile title renders as text', async () => {});
+    // ── 8: the trace strip ─────────────────────────────────────────────
+    R.test('the trace strip names only the checks that answered', async () => {});
+    const pillClasses = await page.$$eval('.tb-trace .tb-pill', (ns) => ns.map((n) => n.className));
+    R.eq(pillClasses.filter((c) => c.includes('tb-pill--bad')).length, 3,
+      'the three that could not be read are marked as such, not lit');
+    R.eq(pillClasses.filter((c) => c.includes('tb-pill--ok')).length, 5,
+      'and the five that answered are the five the page drew');
+
+    // ── 7: a claim is data, never markup ───────────────────────────────
+    R.test('a hostile claim renders as text', async () => {});
     // Asserted on the DOM, not on a "no script ran" flag: an injected onerror
     // only fires once the browser has finished failing the fetch, so the flag
     // is a race and the DOM is true the moment the row renders.
-    R.eq(await page.$eval('.tb-queue .tb-row:nth-child(2) .tb-row-title',
+    R.eq(await page.$eval('.tb-ev[data-block="job.ev.two"] .tb-ev-claim',
       (e) => e.querySelectorAll('*').length), 0, 'no element was built from the row');
-    R.eq(await text(page, '.tb-queue .tb-row:nth-child(2) .tb-row-title'), HOSTILE,
-      'the row still shows what the record says');
+    R.eq(await text(page, '.tb-ev[data-block="job.ev.two"] .tb-ev-claim'), HOSTILE,
+      'the row still shows what the query said');
 
-    // ── 8: the switcher recomposes ─────────────────────────────────────
-    R.test('switching suite reads that suite and redraws the board', async () => {});
-    await page.click('.tb-tabs [data-suite="finance"]');
-    await page.waitForFunction(() => document.querySelector('.tb-kick-suite')
-      && document.querySelector('.tb-kick-suite').textContent.trim() === 'Accounts payable');
-    R.eq(await text(page, '.tb-kick-suite'), 'Accounts payable',
-      'the suite is named for what the people in it do');
-    R.eq((await keys(page)).join(','), 'fin.queue', 'only that suite\'s blocks');
-    R.eq(await text(page, '.tb-queue .tb-row:first-child .tb-row-title'), 'Late Vendor');
-    R.has(await text(page, '.tb-foot'), 'Everyone in accounts payable sees this same board');
-    R.eq(await page.locator('.tb-lead-head').count(), 0, 'the owner lead is gone, not left behind');
+    // ── what moved, and who can read this ──────────────────────────────
+    R.test('what moved is drawn from the rows, and the foot says whose read it was', async () => {});
+    R.eq(await page.locator('.tb-moved-cell').count(), 2);
+    R.eq(await text(page, '.tb-moved-cell:first-child .tb-moved-value'), '16');
+    R.has(await text(page, '.tb-moved-cell:first-child .tb-moved-note'), '$167,096');
+    R.has(await text(page, '.tb-foot'), 'ran as you, Jenny',
+      'the page says the read was the reader\'s own, which is what RLS makes true');
 
-    // Every query that ran carried a filled-in uuid; the router answers with
-    // an error if one does not, so an un-scoped read would already have shown
-    // up as an empty board.
+    // ── 9: every query arrived scoped ──────────────────────────────────
     const asked = await page.evaluate(() => (window.__QUERIES__ || [])
       .filter((q) => q.table === 'rpc:chat_run_readonly_query')
       .map((q) => q.args.query));
-    R.eq(asked.length, 7, 'six owner blocks and then the one finance block');
+    R.test('every query reaches the database scoped to the active company', async () => {});
+    R.eq(asked.length, 8, 'the eight blocks this page can draw, and not the ninth');
     R.ok('no query reached the database with its placeholder unfilled',
       asked.every((q) => !q.includes('{{company}}')));
+    R.ok('and every one carried the company as a uuid literal',
+      asked.every((q) => q.includes("'" + CO.id + "'::uuid")));
 
-    // ── a board that could not be read is not a board with nothing on it ──
-    await page.click('.tb-tabs [data-suite="purchasing"]');
-    await page.waitForFunction(() => document.querySelector('.tb-kick-suite')
-      && document.querySelector('.tb-kick-suite').textContent.trim() === 'Purchasing');
-    await page.waitForFunction(() => !!document.querySelector('#tb-root .tb-empty'));
-    R.test('a board whose every block failed says so, instead of a false all-clear', async () => {});
-    const said = await text(page, '#tb-root .tb-empty');
-    R.has(said, 'could not be read', 'the page says what actually happened');
-    R.ok('and never tells the person their work is clear', !/needs you/.test(said));
-    R.eq((await keys(page)).length, 0, 'nothing was drawn, because nothing could be');
-
-    // ── pressed before the blocks have landed ──────────────────────────
-    // The board's own read is held in flight, which is what a slow first load
-    // looks like. A suite pressed in that window must not cache an empty
-    // answer and then tell the person their work is clear.
-    R.test('a suite pressed before the board has loaded still reads itself', async () => {});
-    const slow = await suite.open('/v2/today.html', TABLES, {
-      cachedCompany: CO, rpc: { chat_run_readonly_query: ANSWERS },
-      gateTables: ['silo_board_blocks'],
-      ready: () => !!document.querySelector('#tb-root .tb-tabs'),
-    });
-    if (MUT !== 'earlycache') {
-      R.eq(await slow.$eval('.tb-tabs [data-suite="finance"]', (b) => b.disabled), true,
-        'a suite cannot be pressed before there is a board to read');
-    }
-    // Pressed anyway, as a mouse on a slow connection would. With the guards
-    // gone this caches an empty answer for the suite.
-    await slow.$eval('.tb-tabs [data-suite="finance"]', (b) => b.click());
-    await slow.evaluate(() => window.__RELEASE_TABLE__('silo_board_blocks'));
-    await slow.waitForFunction(() => !!document.querySelector('#tb-root .tb-foot'));
-    // Whichever suite is showing, it must not be a suite that was never read.
-    await slow.waitForFunction(() => {
-      const b = document.querySelector('.tb-tabs [data-suite=\"finance\"]');
-      return b && !b.disabled;
-    });
-    await slow.click('.tb-tabs [data-suite="finance"]').catch(() => {});
-    await slow.waitForFunction(() => document.querySelector('.tb-kick-suite')
-      && document.querySelector('.tb-kick-suite').textContent.trim() === 'Accounts payable');
-    await slow.waitForTimeout(150);
-    const after = await slow.$eval('#tb-root', (e) => e.textContent);
-    R.ok('the suite pressed too early is not left saying nothing needs you',
-      !/needs you/.test(after));
-    R.has(after, 'Late Vendor', 'it reads itself once there is a board to read');
-    await slow.close();
+    // ── looking again ──────────────────────────────────────────────────
+    R.test('looking again re-reads the whole job', async () => {});
+    await page.click('#tb-again');
+    await page.waitForFunction(() => (window.__QUERIES__ || [])
+      .filter((q) => q.table === 'rpc:chat_run_readonly_query').length >= 16);
+    R.has(await text(page, '.tb-decision-head'), 'can sell', 'the decision is still there after a re-read');
 
     // ── 10: a phone ────────────────────────────────────────────────────
-    await page.click('.tb-tabs [data-suite="owner"]');
-    await page.waitForFunction(() => document.querySelector('.tb-lead-head'));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
-    R.test('the board fits a phone', async () => {});
+    R.test('the page fits a phone', async () => {});
     const widths = await page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,
       client: document.documentElement.clientWidth,
     }));
     R.eq(widths.scroll, widths.client, 'no horizontal overflow at 390px');
-    R.ok('and the lead is still the first thing on it',
-      !!(await page.locator('.tb-lead-head').count()));
-
+    R.ok('and the decision is still the first thing on it',
+      !!(await page.locator('.tb-decision-head').count()));
     await page.close();
+
+    // ── 5 again: a job whose every block failed ────────────────────────
+    R.test('a job whose every block failed says so, instead of a false answer', async () => {});
+    const allBad = await suite.open('/v2/today.html', {
+      ...TABLES,
+      silo_board_blocks: [
+        { block_key: 'bad.one', job_key: 'job.launch', slot: 10, kind: 'decision', title: null, subtitle: null,
+          query: "select 'ERROR' as marker, 1 where company_entity_id = {{company}}" },
+        { block_key: 'bad.two', job_key: 'job.launch', slot: 20, kind: 'evidence', title: 'Also gone', subtitle: null,
+          query: "select 'ERROR' as marker, 2 where company_entity_id = {{company}}" },
+      ],
+    }, { cachedCompany: CO, rpc: { chat_run_readonly_query: ANSWERS },
+      ready: () => !!document.querySelector('#tb-root .tb-empty') });
+    const said = await text(allBad, '#tb-root .tb-empty');
+    R.has(said, 'could not be read', 'the page says what actually happened');
+    R.ok('and never says the question is answered',
+      !/Nothing answered this question/.test(said));
+    R.eq((await keys(allBad)).length, 0, 'nothing was drawn, because nothing could be');
+    await allBad.close();
+
+    // ── no job at all ──────────────────────────────────────────────────
+    R.test('a workspace with no job is told nothing was looked at', async () => {});
+    const noJob = await suite.open('/v2/today.html', { ...TABLES, silo_board_jobs: [], silo_board_blocks: [] },
+      { cachedCompany: CO, rpc: { chat_run_readonly_query: ANSWERS },
+        ready: () => !!document.querySelector('#tb-root .tb-empty') });
+    const none = await noJob.$eval('#tb-root', (e) => e.textContent);
+    R.has(none, 'no job on this board yet', 'it says there is no job');
+    R.has(none, 'nothing here says your work is clear',
+      'and refuses the all-clear it never measured');
+    await noJob.close();
   } catch (err) {
     R.ok('suite ran without throwing', false, err && err.stack);
   } finally {

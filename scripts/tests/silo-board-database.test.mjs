@@ -87,7 +87,11 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'daysplural', 'apnewonly', 'rawtitle', 'exactstatus', 'closedunlessopen',
   'leadbytitle', 'shortwindow', 'noplural',
   'nulltitle', 'nullstatus', 'optionfanout',
-  'sessiondate', 'leadfromview', 'sessionstamp'];
+  'sessiondate', 'leadfromview', 'sessionstamp',
+  // PR 2, the job board.
+  'jobwritegrant', 'jobanycompany', 'nextlaunchdefiner', 'emptydecision',
+  'suitestillon', 'offsitehref', 'mirrorsubtract', 'pickanylaunch',
+  'poolshared', 'creditiscash'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -142,7 +146,8 @@ insert into public.entities (id) values ('${A}'), ('${B}');
 
 create table public.launch_calendar (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid,
-  title text, launch_date date, status text, archived_at timestamptz);
+  title text, launch_date date, status text, archived_at timestamptz,
+  updated_at timestamptz default now());
 create table public.launch_product_readiness (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid,
   launch_id uuid, product_title text, po_number text, vendor_name text,
@@ -151,11 +156,11 @@ create table public.launch_product_readiness (
 create table public.launch_channel_items (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid,
   launch_id uuid, channel text, item_title text, scheduled_date date,
-  status text, assigned_to uuid, created_by uuid);
+  status text, owner text, assigned_to uuid, created_by uuid);
 create table public.po_headers (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid,
   po_name text, status text, expected_arrival_date date, factory_id uuid,
-  created_by uuid);
+  created_by uuid, updated_at timestamptz default now());
 create table public.po_status_options (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid,
   name text, sort_order integer, is_open boolean, needs_receipt boolean,
@@ -171,6 +176,21 @@ create table public.payment_requests (
 create table public.inventory_on_hand_current_v (
   company_entity_id uuid, product_title text, variant_sku text,
   total_available_quantity numeric, snapshot_at timestamptz);
+-- The tables the job's own evidence reads. Every column here exists on
+-- production with this name; what is modelled rather than copied is RLS.
+create table public.plaid_accounts (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid,
+  name text, mask text, type text, current_balance numeric,
+  available_balance numeric, balance_updated_at timestamptz);
+create table public.card_transactions (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid,
+  plaid_account_id uuid, amount numeric, txn_date date, provider_status text);
+create table public.products_master (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid,
+  product_title text, unit_cost numeric);
+create table public.shopify_orders (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid,
+  total_price numeric, created_at timestamptz default now());
 -- The matview itself, unreadable to a client role, exactly as 20260708060000
 -- leaves it. The readmatview mutation points the view at this on purpose.
 create table public.inventory_on_hand_current_mv (
@@ -185,7 +205,8 @@ revoke all on public.inventory_on_hand_current_mv from authenticated, anon;
 // real tables carry: read what belongs to the active company.
 for (const t of ['launch_calendar', 'launch_product_readiness', 'launch_channel_items',
   'po_headers', 'po_status_options', 'factories', 'payment_requests',
-  'inventory_on_hand_current_v']) {
+  'inventory_on_hand_current_v', 'plaid_accounts', 'card_transactions',
+  'products_master', 'shopify_orders']) {
   await db.exec(`
     alter table public.${t} enable row level security;
     create policy ${t}_sel on public.${t} for select to authenticated
@@ -267,11 +288,11 @@ insert into public.inventory_on_hand_current_v (company_entity_id, product_title
   ('${A}', 'Twin Tee', 'T-1', 10, now()),
   ('${B}', 'Other Tee', 'O-1', 999, now());
 
-insert into public.launch_channel_items (company_entity_id, launch_id, channel, item_title, scheduled_date, status, assigned_to, created_by) values
-  ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'email', 'Teaser One', current_date - 1, 'planned', null, '${UA}'),
-  ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'organic', 'Launch Post', current_date + 3, 'planned', '${UB}', '${UB}'),
-  ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'email', 'Old Post', current_date - 2, 'done', null, '${UA}'),
-  ('${B}', 'eeeeeeee-0000-4000-8000-000000000009', 'email', 'Other Teaser', current_date, 'planned', null, '${UB}');
+insert into public.launch_channel_items (company_entity_id, launch_id, channel, item_title, scheduled_date, status, owner, assigned_to, created_by) values
+  ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'email', 'Teaser One', current_date - 1, 'planned', 'Mike', null, '${UA}'),
+  ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'organic', 'Launch Post', current_date + 3, 'planned', 'Mike', '${UB}', '${UB}'),
+  ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', 'email', 'Old Post', current_date - 2, 'done', null, null, '${UA}'),
+  ('${B}', 'eeeeeeee-0000-4000-8000-000000000009', 'email', 'Other Teaser', current_date, 'planned', null, null, '${UB}');
 
 insert into public.payment_requests (company_entity_id, vendor_name, vendor_name_manual, invoice_number, amount_due, due_date, workflow_status, assigned_to, created_by, created_at) values
   ('${A}', 'Late Vendor', null, 'INV-1', 1000, current_date - 30, 'new', '${UA}', '${UB}', now() - interval '40 days'),
@@ -290,10 +311,69 @@ insert into public.payment_requests (company_entity_id, vendor_name, vendor_name
   ('${B}', 'Other Vendor', null, 'INV-B', 777, current_date - 1, 'new', null, '${UB}', now());
 `);
 
+// The rows the JOB's own evidence reads (migration 20261211200000). Three
+// faults are staged on purpose, because each one is a sentence the board must
+// get right rather than a number it can print:
+//   * a bank balance that is the EXACT mirror of the day's pending rows, which
+//     is what a sync artefact looks like and is not cash
+//   * a giveaway listing sharing its SKU with a product the shop sells, so one
+//     pool of units is promised twice
+//   * unit cost set on almost nothing, so margin cannot be quoted at all
+await db.exec(`
+insert into public.plaid_accounts (id, company_entity_id, name, mask, type, current_balance, available_balance, balance_updated_at) values
+  ('ffffffff-0000-4000-8000-000000000001', '${A}', 'Operating', '2588', 'depository', -500, -500, now()),
+  ('ffffffff-0000-4000-8000-000000000002', '${A}', 'Savings', '9001', 'depository', 1000, 1000, now()),
+  -- A credit card is not cash. It must not be summed into a cash sentence.
+  ('ffffffff-0000-4000-8000-000000000003', '${A}', 'Card', '4036', 'credit', 25000, 0, now()),
+  ('ffffffff-0000-4000-8000-000000000009', '${B}', 'Their Bank', '7777', 'depository', 42, 42, now());
+
+insert into public.card_transactions (company_entity_id, plaid_account_id, amount, txn_date, provider_status) values
+  ('${A}', 'ffffffff-0000-4000-8000-000000000001', 300, current_date, 'pending'),
+  ('${A}', 'ffffffff-0000-4000-8000-000000000001', 200, current_date, 'pending'),
+  -- A posted row is not pending, and a removed one is not a transaction at
+  -- all: 275 removed rows totalling $4.03M sat in 30 days of production.
+  ('${A}', 'ffffffff-0000-4000-8000-000000000001', 7000, current_date - 1, 'posted'),
+  ('${A}', 'ffffffff-0000-4000-8000-000000000001', 9000, current_date - 1, 'removed'),
+  ('${B}', 'ffffffff-0000-4000-8000-000000000009', 11, current_date, 'pending');
+
+insert into public.products_master (company_entity_id, product_title, unit_cost) values
+  ('${A}', 'Sellable Tee', 10), ('${A}', 'Received Tee', null),
+  ('${A}', 'Never Made Tee', 0), ('${A}', 'Twin Tee', null),
+  ('${B}', 'Other Tee', 5);
+
+insert into public.shopify_orders (company_entity_id, total_price, created_at) values
+  -- Yesterday in the COMPANY's zone, stated in UTC: 08:00 UTC is midnight in
+  -- California, so this pair is yesterday there and yesterday here.
+  ('${A}', 100, date_trunc('day', now()) - interval '16 hours'),
+  ('${A}', 50, date_trunc('day', now()) - interval '14 hours'),
+  ('${A}', 999, now()),
+  ('${B}', 7, date_trunc('day', now()) - interval '15 hours');
+
+-- A giveaway listing and a product the shop sells, under ONE SKU. Production
+-- holds 49 of these pairs with units in stock.
+insert into public.inventory_on_hand_current_v (company_entity_id, product_title, variant_sku, total_available_quantity, snapshot_at) values
+  ('${A}', 'Flag Socks', 'FS-1', 100, now()),
+  ('${A}', 'Flag Socks (Free With Purchase)', 'FS-1', 100, now()),
+  -- A pair with nothing left: a promise nobody can take up either way, and
+  -- not worth a sentence.
+  ('${A}', 'Gone Pin', 'GP-1', 0, now()),
+  ('${A}', 'Gone Pin (Free with Purchase)', 'GP-1', 0, now()),
+  -- TWO LISTINGS, NEITHER FREE. One SKU listed twice is ordinary -- a colour
+  -- way, a bundle, a re-listing -- and saying it gives away stock is a false
+  -- alarm on a page somebody decides from.
+  ('${A}', 'Twin Listing A', 'TL-1', 40, now()),
+  ('${A}', 'Twin Listing B', 'TL-1', 40, now());
+`);
+
 // ---------------------------------------------------------------------------
 const MIGRATION = new URL('../../supabase/migrations/20261211090000_silo_board_blocks.sql',
   import.meta.url);
 const MIGRATION2 = new URL('../../supabase/migrations/20261211120000_silo_board_business_date.sql',
+  import.meta.url);
+// PR 2: the suite tabs become ONE JOB. Applied here too, because the board
+// production runs is all three files in order: the 13 suite blocks are
+// switched OFF by this file, and the nine job blocks are what a person reads.
+const MIGRATION3 = new URL('../../supabase/migrations/20261211200000_silo_board_jobs.sql',
   import.meta.url);
 
 function mutate(sql) {
@@ -416,6 +496,81 @@ function mutate(sql) {
       `    join public.launch_stock_readiness_v r
       on r.launch_id = cal.launch_id`);
   }
+  // ---- PR 2 -------------------------------------------------------------
+  if (MUT === 'jobwritegrant') {
+    swap('revoke insert, update, delete on table public.silo_board_jobs from authenticated;',
+      'grant insert, update, delete on table public.silo_board_jobs to authenticated;');
+  }
+  if (MUT === 'jobanycompany') {
+    swap(`      using (active and (company_entity_id is null or company_entity_id = public.active_company_id()));
+  end if;
+end $$;
+
+revoke all on table public.silo_board_jobs from anon;`,
+      `      using (active);
+  end if;
+end $$;
+
+revoke all on table public.silo_board_jobs from anon;`);
+  }
+  if (MUT === 'nextlaunchdefiner') {
+    swap('alter view public.silo_next_launch_v set (security_invoker = true);', 'select 1');
+  }
+  if (MUT === 'emptydecision') {
+    // The decision reads the picked launch through a LEFT join from a one-row
+    // source, so a workspace with no launch in the window still gets a
+    // sentence. An inner join gives it NO ROW, the page skips the block, and
+    // a blank page reads as an all-clear.
+    swap(`  from (select 1 as one) z
+  left join public.silo_next_launch_v n on n.company_entity_id = {{company}}
+$q$),
+
+('job.launch.ev.record'`,
+      `  from (select 1 as one) z
+  join public.silo_next_launch_v n on n.company_entity_id = {{company}}
+$q$),
+
+('job.launch.ev.record'`);
+  }
+  if (MUT === 'suitestillon') {
+    // The department lists Blake rejected, left switched on underneath the job.
+    swap('update public.silo_board_blocks set active = false where job_key is null;', 'select 1');
+  }
+  if (MUT === 'offsitehref') {
+    swap("'/v2/request_manager.html' as open_href", "'https://example.com/request_manager.html' as open_href");
+  }
+  if (MUT === 'mirrorsubtract') {
+    // Netting the day's pending rows off the balance, and no longer noticing
+    // that the two are the same figure. On production that reports an
+    // operating account of -$233,713.25 against 17 pending rows of exactly
+    // $233,713.25 as $0 of cash, which is a number nobody can act on.
+    swap("(coalesce(p.n, 0) > 0 and abs(d.balance + coalesce(p.pending, 0)) < 1) as mirrors",
+      'false as mirrors');
+    swap("else 'Cash reads $' || to_char((select sum(balance) from m), 'FM999,999,999')",
+      "else 'Cash reads $' || to_char((select sum(balance + pending_sum) from m), 'FM999,999,999')");
+  }
+  if (MUT === 'pickanylaunch') {
+    // The picker drops "a launch that cannot sell first", so whichever is
+    // nearest leads and the one in trouble is not the one you read about.
+    swap(`order by c.company_entity_id,
+         (coalesce(s.blocked, 0) > 0) desc,
+         (coalesce(s.products, 0) = 0) desc,`,
+      `order by c.company_entity_id,`);
+  }
+  if (MUT === 'poolshared') {
+    // The giveaway check stops requiring a listing that says free, so every
+    // SKU sold under two titles is reported as a giveaway.
+    swap(`  having count(*) filter (where t.is_free) > 0
+     and count(*) filter (where not t.is_free) > 0
+     and max(t.units) > 0)`,
+      `  having count(*) > 1
+     and max(t.units) > 0)`);
+  }
+  if (MUT === 'creditiscash') {
+    // A credit card balance summed into a cash sentence.
+    swap("where a.company_entity_id = {{company}} and a.type = 'depository')",
+      'where a.company_entity_id = {{company}})');
+  }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
       "when false then ''");
@@ -426,7 +581,8 @@ function mutate(sql) {
 // One string, so a mutation that targets text appearing in both files changes
 // both. Where only one file carries the pattern, mutate() asserts it found it.
 const migrationSql = mutate(
-  `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`);
+  `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`
+  + `\n${await readFile(MIGRATION3, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -497,17 +653,17 @@ test('C  the shape CHECK refuses anything but one self-scoping SELECT', async ()
   await db.exec(`delete from public.silo_board_blocks where block_key like 'test.%'`);
 });
 
-test('D  the thirteen shipped blocks satisfy their own rule', async () => {
+test('D  every shipped block satisfies its own rule', async () => {
   await db.exec('reset role;');
-  const all = await rows('select * from public.silo_board_blocks order by suite, slot');
-  assert.equal(all.length, 13, 'thirteen blocks ship');
+  const all = await rows('select * from public.silo_board_blocks order by coalesce(suite, job_key), slot');
+  assert.equal(all.length, 22, 'thirteen suite blocks and nine job blocks');
   const suites = new Set(['owner', 'marketing', 'finance', 'purchasing']);
-  const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet']);
+  const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet', 'decision', 'evidence', 'moved']);
   for (const b of all) {
-    assert.ok(suites.has(b.suite), `${b.block_key} has an unknown suite`);
+    assert.ok(b.suite !== null || b.job_key !== null, `${b.block_key} belongs to neither a suite nor a job`);
+    if (b.suite !== null) assert.ok(suites.has(b.suite), `${b.block_key} has an unknown suite`);
     assert.ok(kinds.has(b.kind), `${b.block_key} has an unknown kind`);
     assert.equal(b.company_entity_id, null, `${b.block_key} must ship to every workspace`);
-    assert.ok(b.active, `${b.block_key} must ship active`);
     assert.ok(b.query.includes('{{company}}'), `${b.block_key} does not scope itself`);
     assert.equal(b.query.includes(';'), false, `${b.block_key} carries a semicolon`);
     assert.match(b.query, /^\s*(select|with)\s/i, `${b.block_key} is not a SELECT`);
@@ -515,6 +671,17 @@ test('D  the thirteen shipped blocks satisfy their own rule', async () => {
     // workspace-specific block is a ROW with a company_entity_id.
     assert.doesNotMatch(b.query, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
       `${b.block_key} hard-codes a uuid`);
+  }
+
+  // Blake, 2026-12-11: "This page looks like just suite department lists."
+  // The thirteen are kept in the table -- a workspace may have its own row
+  // pointing at one, and a migration that deletes rows deletes somebody's --
+  // but every one of them is OFF, so nothing draws a department list.
+  for (const b of all.filter((x) => x.job_key === null)) {
+    assert.equal(b.active, false, `${b.block_key} is a suite block and must ship switched off`);
+  }
+  for (const b of all.filter((x) => x.job_key !== null)) {
+    assert.equal(b.active, true, `${b.block_key} is a job block and must ship on`);
   }
   for (const suite of suites) {
     assert.ok(all.some((b) => b.suite === suite), `${suite} has no blocks`);
@@ -531,10 +698,16 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     const m = line.match(/^\s*(\w+):\s*\[(.*)\]/);
     if (m) contracts[m[1]] = (m[2].match(/'[a-z_]+'/g) || []).map((s) => s.replace(/'/g, ''));
   }
-  assert.ok(Object.keys(contracts).length === 5, 'five kinds are declared in v2/today-board.js');
+  assert.ok(Object.keys(contracts).length === 4,
+    'four kinds are declared in v2/today-board.js: decision, evidence, moved, quiet');
 
+  // The list is read as the owner, because the suite blocks ship switched off
+  // and the read policy only returns an active one. Every query is then RUN as
+  // authenticated, which is the half that has to be true on somebody's board.
+  await db.exec('reset role;');
+  const all = await rows(
+    'select * from public.silo_board_blocks order by coalesce(suite, job_key), slot');
   await as(UA, A);
-  const all = await rows('select * from public.silo_board_blocks order by suite, slot');
   const seen = {};
   for (const b of all) {
     const sql = b.query.split('{{company}}').join(`'${A}'::uuid`);
@@ -546,7 +719,10 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     }
     assert.ok(out.length >= 1, `${b.block_key} returned nothing against the fixture`);
     assert.ok(out.length < 1000, `${b.block_key} has lost its limit`);
-    for (const col of contracts[b.kind]) {
+    // The suite blocks still RUN -- they are kept, switched off -- but their
+    // kinds are not ones this page draws any more, so only the job's kinds
+    // are held to the page's column contracts.
+    for (const col of contracts[b.kind] || []) {
       assert.ok(Object.prototype.hasOwnProperty.call(out[0], col),
         `${b.block_key} (${b.kind}) does not return ${col}`);
     }
@@ -689,7 +865,8 @@ test('F2 the launch blocks all measure the same window, and the lead names one l
   // in one block and the list in the next are then the same set by
   // construction, which is the only way a board of several queries cannot
   // disagree with itself in front of somebody.
-  const windows = (await rows(`select block_key, query from public.silo_board_blocks
+  await db.exec('reset role;');
+  const windows = (await rows(`select block_key, job_key, query from public.silo_board_blocks
     where query like '%launch_date between%' order by block_key`));
   assert.ok(windows.length >= 3, 'the launch blocks are still the ones being checked');
   // And NO shipped block reads the database session's date: that is the
@@ -702,19 +879,41 @@ test('F2 the launch blocks all measure the same window, and the lead names one l
     `select pg_get_viewdef('public.launch_stock_readiness_v'::regclass) as d`)).d;
   assert.doesNotMatch(viewdef, /\bcurrent_date\b/,
     "launch_stock_readiness_v counts days from the session's date");
+  // TWO boards now, each with ONE window: the suite blocks PR 1 shipped read
+  // 14..45, and the job reads 7..21 -- the same window its own picker view
+  // reads, which is what stops the quiet line counting launches the decision
+  // could never have been about.
+  const JOB_WINDOW = '7..21';
+  const SUITE_WINDOW = '14..45';
+  // pg_get_viewdef re-prints a scalar subquery as "( SELECT
+  // silo_business_today() AS silo_business_today)", so the date is normalised
+  // by pattern rather than by string, in both the stored block text and the
+  // printed view definition.
+  const norm = (q) => q
+    .replace(/\(\s*select\s+(?:public\.)?silo_business_today\(\)[^)]*\)/gi, 'TODAY')
+    .split('t.d').join('TODAY');
   for (const b of windows) {
     // Written two ways -- as a scalar subquery, and as a one-row CTE joined in
     // where a block needs the date more than twice -- so both are normalised
     // before the window itself is compared.
-    const text = b.query.split('(select public.silo_business_today())').join('TODAY')
-      .split('t.d').join('TODAY');
-    const found = [...text.matchAll(/launch_date between TODAY - (\d+) and TODAY \+ (\d+)/g)]
+    const want = b.job_key ? JOB_WINDOW : SUITE_WINDOW;
+    const found = [...norm(b.query).matchAll(/launch_date between TODAY - (\d+) and TODAY \+ (\d+)/g)]
       .map((m) => m[1] + '..' + m[2]);
     assert.ok(found.length >= 1, `${b.block_key} no longer states its window`);
     for (const w of found) {
-      assert.equal(w, '14..45', `${b.block_key} measures ${w} while the others measure 14..45`);
+      assert.equal(w, want, `${b.block_key} measures ${w} while its board measures ${want}`);
     }
   }
+  // And the view the job's decision reads measures the same window as the
+  // job's own blocks, or the sentence and the count behind it disagree.
+  const nextdef = norm((await one(
+    `select pg_get_viewdef('public.silo_next_launch_v'::regclass) as d`)).d);
+  const viewWindow = nextdef.match(/launch_date >= \(TODAY - (\d+)\)[\s\S]*?launch_date <= \(TODAY \+ (\d+)\)/i)
+    || nextdef.match(/launch_date between TODAY - (\d+) and TODAY \+ (\d+)/i)
+    || nextdef.match(/launch_date >= \(TODAY - '(\d+) days'::interval\)[\s\S]*?launch_date <= \(TODAY \+ '(\d+) days'::interval\)/i);
+  assert.ok(viewWindow, `silo_next_launch_v no longer states its window: ${nextdef}`);
+  assert.equal(viewWindow[1] + '..' + viewWindow[2], JOB_WINDOW,
+    'the picker and the job blocks must measure the same days');
 
   // Two launches share a title and a date. The lead groups by launch_id, so
   // it reports one of them, not the two added together.
@@ -740,8 +939,13 @@ test('G  another workspace reaches none of it', async () => {
   assert.deepEqual(theirs.map((r) => r.product_title), ['Other Tee'],
     'workspace B sees only its own launch');
 
+  // Nine, not twenty-two: a block with no company ships to every workspace,
+  // and the read policy returns the ACTIVE ones -- which is the job's nine,
+  // because the thirteen department blocks ship switched off.
   const blocks = await rows('select block_key from public.silo_board_blocks');
-  assert.equal(blocks.length, 13, 'a block with no company ships to every workspace');
+  assert.equal(blocks.length, 9, 'the job blocks ship to every workspace');
+  assert.ok(blocks.every((b) => b.block_key.startsWith('job.')),
+    'and a client role is served the job, never a department list');
 
   // A company's own block belongs to that company alone. Inserted as the
   // migration would, because no client role can write this table.
@@ -764,7 +968,7 @@ test('G  another workspace reaches none of it', async () => {
   // reads nothing rather than reading everything.
   await as(UA, '');
   assert.equal((await rows('select 1 from public.launch_stock_readiness_v')).length, 0);
-  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 13,
+  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 9,
     'the blocks themselves are not company data; their ROWS are');
 });
 
@@ -802,8 +1006,26 @@ test('I  the verify fragment runs and answers ok', async () => {
     'utf8');
   assert.ok(readSharedText('verify').includes('silo_board_business_date'),
     'the business-date fragment has to be reachable through the composed verify text');
-  const statements = [...splitSqlStatements(text), ...splitSqlStatements(dateText)];
-  assert.ok(statements.length >= 3, 'the fragments have to contain all three checks');
+
+  // The job fragment, same rule, one level on: it may read ROWS of
+  // silo_board_blocks (that table predates it) but NOT of silo_board_jobs,
+  // which its own migration creates -- and not its new job_key COLUMN either,
+  // because a column reference resolves at plan time too. to_jsonb(b) is how
+  // it reads that column without naming it.
+  const jobText = await readFile(
+    new URL('../../supabase/verify_v2_schema.d/silo_board_jobs.sql', import.meta.url), 'utf8');
+  assert.ok(readSharedText('verify').includes('silo_board_jobs'),
+    'the job fragment has to be reachable through the composed verify text');
+  assert.doesNotMatch(jobText, /from\s+public\.silo_board_jobs/i,
+    'the job fragment must not read a row of the table its own migration creates');
+  assert.doesNotMatch(jobText, /from\s+public\.silo_next_launch_v/i,
+    'nor of the view it creates');
+  assert.doesNotMatch(jobText, /\bb\.job_key\b/,
+    'nor name the column its own migration adds -- that resolves at plan time');
+
+  const statements = [...splitSqlStatements(text), ...splitSqlStatements(dateText),
+    ...splitSqlStatements(jobText)];
+  assert.ok(statements.length >= 4, 'the fragments have to contain every check');
   for (const statement of statements) {
     const answer = await rows(statement.text);
     assert.equal(answer.length, 1, 'each check answers with one row');
@@ -815,13 +1037,19 @@ test('I  the verify fragment runs and answers ok', async () => {
 
 test('J  the page and the blocks agree on every kind', async () => {
   const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
-  const suites = (page.split('var SUITES = [')[1].split('];')[0].match(/key: '(\w+)'/g) || [])
-    .map((s) => s.replace(/key: '|'/g, ''));
-  assert.deepEqual(suites.slice().sort(), ['finance', 'marketing', 'owner', 'purchasing'],
-    'the page draws exactly the suites the CHECK allows');
+  // The four suites are gone from the page entirely: not relabelled, not
+  // hidden behind a flag. A department switcher was the thing Blake rejected.
+  assert.ok(!page.includes('var SUITES = ['), 'the page must not keep a suite switcher');
+  assert.doesNotMatch(page, /data-suite/, 'nor anything that draws one');
+  const order = page.match(/var ORDER = \[([^\]]*)\]/);
+  assert.ok(order, 'the page declares the order it draws a job in');
+  assert.equal((order[1].match(/'[a-z]+'/g) || []).join(',').replace(/'/g, ''),
+    'decision,evidence,moved,quiet');
 
   await as(UA, A);
-  const kinds = (await rows('select distinct kind from public.silo_board_blocks')).map((r) => r.kind);
+  const kinds = (await rows(
+    'select distinct kind from public.silo_board_blocks where active and job_key is not null'))
+    .map((r) => r.kind);
   for (const kind of kinds) {
     assert.ok(page.includes(`block.kind === '${kind}'`),
       `v2/today-board.js cannot draw a '${kind}' block, so it would be skipped silently`);
@@ -840,9 +1068,17 @@ test('J  the page and the blocks agree on every kind', async () => {
 });
 
 // ---------------------------------------------------------------------------
-const blockQuery = async (key) => (await one(
-  `select query from public.silo_board_blocks where block_key = $1`, [key])).query
-  .split('{{company}}').join(`'${A}'::uuid`);
+const blockQuery = async (key) => {
+  // Read as the OWNER, then hand the role back: the read policy only returns
+  // an ACTIVE block, and the thirteen suite blocks ship switched off, so a
+  // client role cannot see the ones these checks are about. The query is then
+  // RUN as authenticated, which is the part that matters.
+  await db.exec('reset role;');
+  const row = await one(`select query from public.silo_board_blocks where block_key = $1`, [key]);
+  await db.exec('set role authenticated;');
+  assert.ok(row, `no block named ${key}`);
+  return row.query.split('{{company}}').join(`'${A}'::uuid`);
+};
 
 test('K  a launch with no products is counted, and leads when nothing is blocked', async () => {
   await as(UA, A);
@@ -949,6 +1185,298 @@ test('M  a request is aged by the company\'s day, not the session\'s', async () 
     await db.exec('rollback');
   }
   await as(UA, A);
+});
+
+// ---------------------------------------------------------------------------
+// PR 2: the job board. Blake, 2026-12-11: "This page looks like just suite
+// department lists. Not great. Or even close to our plan."
+
+const jobQuery = async (key) => {
+  await db.exec('reset role;');
+  const row = await one(`select query from public.silo_board_blocks where block_key = $1`, [key]);
+  await db.exec('set role authenticated;');
+  assert.ok(row, `no block named ${key}`);
+  return row.query.split('{{company}}').join(`'${A}'::uuid`);
+};
+const jobRows = async (key) => rows(await jobQuery(key));
+
+test('N  a job is data too, and nobody but a migration can write one', async () => {
+  await db.exec('reset role;');
+  assert.equal((await one(`select c.relrowsecurity as rls from pg_class c
+    where c.oid = 'public.silo_board_jobs'::regclass`)).rls, true, 'RLS must be on');
+  for (const priv of ['insert', 'update', 'delete']) {
+    assert.equal((await one(
+      `select has_table_privilege('authenticated', 'public.silo_board_jobs', $1) as ok`, [priv])).ok,
+      false, `authenticated must not ${priv} a job`);
+  }
+  assert.equal((await one(
+    `select has_table_privilege('anon', 'public.silo_board_jobs', 'select') as ok`)).ok, false,
+    'anon must not read a job');
+  assert.equal((await rows(`select p.polcmd from pg_policy p
+    where p.polrelid = 'public.silo_board_jobs'::regclass and p.polcmd <> 'r'`)).length, 0,
+    'a write policy would let a browser choose the question the board answers');
+  assert.match((await one(`select pg_get_expr(p.polqual, p.polrelid) as q from pg_policy p
+    where p.polrelid = 'public.silo_board_jobs'::regclass and p.polcmd = 'r'`)).q,
+    /active_company_id/, 'a job belongs to every workspace or to one, like a block');
+
+  await as(UA, A);
+  const jobs = await rows('select * from public.silo_board_jobs order by slot');
+  assert.equal(jobs.length, 1, 'one job ships: prove it on one real cross-team job first');
+  assert.equal(jobs[0].job_key, 'job.launch');
+  // The question is the words a person asks it in, which is the whole premise:
+  // nobody should have to decide whether it is a marketing, buying or finance
+  // question before they can read the answer.
+  assert.match(jobs[0].question, /^Can we still run the next launch\?$/);
+  assert.equal(jobs[0].company_entity_id, null, 'it ships to every workspace');
+  // Another workspace reads the same shipped job and none of its rows.
+  await as(UB, B);
+  assert.equal((await rows('select job_key from public.silo_board_jobs')).length, 1);
+  await as(UA, A);
+});
+
+test('O  the job draws one decision, six pieces of evidence, what moved and a quiet line',
+  async () => {
+    await as(UA, A);
+    const blocks = await rows(`select block_key, kind, slot, title from public.silo_board_blocks
+      where job_key = 'job.launch' order by slot`);
+    assert.equal(blocks.length, 9);
+    assert.equal(blocks.filter((b) => b.kind === 'decision').length, 1,
+      'exactly one decision -- two decisions is a list of options, which is what this replaced');
+    assert.equal(blocks.filter((b) => b.kind === 'evidence').length, 6);
+    assert.equal(blocks.filter((b) => b.kind === 'moved').length, 1);
+    assert.equal(blocks.filter((b) => b.kind === 'quiet').length, 1);
+    assert.equal(blocks[0].kind, 'decision', 'the decision is the first thing on the page');
+    for (const b of blocks.filter((x) => x.kind === 'evidence')) {
+      assert.ok(b.title && b.title.length >= 2, `${b.block_key} needs a label a reader can scan`);
+    }
+
+    // The decision itself, on the staged production shape: Drop One is two
+    // days out with 2 of its 4 products unable to sell, and the twin launch of
+    // the same name on the same date is NOT folded into it.
+    const decision = (await jobRows('job.launch.decision'))[0];
+    assert.equal(decision.headline, '2 of 4 products on Drop One cannot sell.');
+    assert.match(decision.tradeoff, /Pull those products off the launch, or run it short/,
+      'a decision carries what it costs either way, or it is only a fact');
+    assert.match(decision.tradeoff, /not from the purchase order status/,
+      'and says what it measured, because "Received" is not sellable stock');
+    assert.equal(decision.open_href, '/v2/launch-calendar.html',
+      'v4 is a second door: the decision opens the page that owns the record');
+
+    const record = (await jobRows('job.launch.ev.record'))[0];
+    assert.match(record.claim, /The record reads planned/);
+    assert.match(record.claim, /4 products and 3 scheduled items/,
+      'the record is quoted as it stands: three items, two of them still open (see P)');
+    assert.match(record.detail, /Mike/, 'and it names who owns the items');
+
+    const stock = (await jobRows('job.launch.ev.stock'))[0];
+    assert.match(stock.claim, /^2 of its 4 products have no units in the snapshot/);
+    assert.match(stock.claim, /one of them is not in the snapshot at all\.$/,
+      'never "1 of them", and never "are not" about one product');
+
+    const moved = await jobRows('job.launch.moved');
+    assert.equal(moved.length, 4, 'four things moved: requests, orders, orders touched, the snapshot');
+    const orders = moved.find((r) => /Orders yesterday/.test(r.label));
+    assert.equal(orders.value, '2', 'yesterday in the COMPANY\'s zone, not the session\'s');
+    assert.match(orders.note, /\$150$/);
+    assert.equal(moved.find((r) => /Stock snapshot/.test(r.label)).value.length, 5,
+      'the snapshot is quoted as a clock time in the company\'s own zone');
+
+    const quiet = (await jobRows('job.launch.quiet'))[0].label;
+    assert.match(quiet, /Also checked and not raised here/);
+    assert.match(quiet, /runs as whoever opens it/,
+      'and says plainly that what you can read is what you could query yourself');
+  });
+
+test('P  the picker names the launch in trouble, one per workspace', async () => {
+  await db.exec('reset role;');
+  const v = await one(`select c.reloptions from pg_class c
+    where c.oid = 'public.silo_next_launch_v'::regclass`);
+  assert.ok((v.reloptions || []).includes('security_invoker=true'),
+    'silo_next_launch_v must be security_invoker, or it reads past RLS');
+  assert.equal((await one(
+    `select has_table_privilege('anon', 'public.silo_next_launch_v', 'select') as ok`)).ok, false);
+
+  await as(UA, A);
+  const picked = await rows('select * from public.silo_next_launch_v');
+  assert.equal(picked.length, 1, 'one launch per workspace, so a block reads it instead of copying the picker');
+  assert.equal(picked[0].launch_title, 'Drop One');
+  assert.equal(n(picked[0].products), 4);
+  assert.equal(n(picked[0].blocked), 2);
+  assert.equal(n(picked[0].missing), 1);
+  assert.equal(n(picked[0].items), 3);
+  assert.equal(n(picked[0].items_open), 2, 'a finished item is not open work');
+  assert.equal(picked[0].item_owner, 'Mike');
+
+  // A launch that cannot sell what it names outranks one that is merely
+  // nearer. On the workspace this was built against, 21 of 27 launches in the
+  // window have nothing linked at all, so "nearest" would have led with a
+  // record nobody finished instead of the launch in trouble.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`insert into public.launch_calendar
+        (id, company_entity_id, title, launch_date, status, archived_at)
+      values ('eeeeeeee-0000-4000-8000-00000000000a', '${A}', 'Tomorrow Drop',
+              (select public.silo_business_today()) + 1, 'planned', null)`);
+    await db.exec('set role authenticated;');
+    const still = await rows('select launch_title from public.silo_next_launch_v');
+    assert.equal(still[0].launch_title, 'Drop One',
+      'a launch that cannot sell outranks a nearer one with nothing linked');
+
+    // With nothing blocked, the EMPTY launch is what the job is about -- and
+    // the decision says it is a record nobody carried through, which is
+    // Blake's own correction: "employees didn't flow the launch container all
+    // the way through. So it may be live in reality."
+    await db.exec('reset role;');
+    await db.exec(`delete from public.launch_product_readiness where company_entity_id = '${A}'`);
+    await db.exec('set role authenticated;');
+    const bare = (await jobRows('job.launch.decision'))[0];
+    assert.match(bare.headline, /with nothing linked to it\.$/);
+    assert.match(bare.tradeoff, /a record nobody finished rather than proof the launch is off/,
+      'an unlinked launch is a data gap, not a launch that cannot sell');
+    const bareRecord = (await jobRows('job.launch.ev.record'))[0];
+    assert.match(bareRecord.detail, /a container nobody carried through/);
+    const bareStock = (await jobRows('job.launch.ev.stock'))[0];
+    assert.match(bareStock.claim, /nothing to measure against stock/,
+      'and it does not claim to have measured stock it could not measure');
+  } finally {
+    await db.exec('rollback');
+  }
+  await as(UA, A);
+
+  // Another workspace's launch reaches none of it.
+  await as(UB, B);
+  const theirs = await rows('select launch_title from public.silo_next_launch_v');
+  assert.deepEqual(theirs.map((r) => r.launch_title), ['Other Drop']);
+  await as(UA, A);
+});
+
+test('R  a workspace with no launch in the window still gets a sentence', async () => {
+  await as(UA, A);
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`delete from public.launch_calendar where company_entity_id = '${A}'`);
+    await db.exec('set role authenticated;');
+    assert.equal((await rows('select 1 from public.silo_next_launch_v')).length, 0,
+      'nothing is in the window');
+
+    // A BLOCK THAT RETURNS NO ROW IS SKIPPED BY THE PAGE, and a page with no
+    // decision on it reads as an all-clear. So the three blocks that are
+    // about the launch answer from a one-row source and say there is nothing
+    // in the window, which is a different sentence from "you are fine".
+    for (const key of ['job.launch.decision', 'job.launch.ev.record', 'job.launch.ev.stock']) {
+      const out = await jobRows(key);
+      assert.equal(out.length, 1, `${key} answered with no row, so the page would skip it`);
+    }
+    const decision = (await jobRows('job.launch.decision'))[0];
+    assert.equal(decision.headline, 'No launch is dated in the next three weeks.');
+    assert.match(decision.tradeoff, /an absence of launches, not an all clear on the rest/,
+      'and it does not let an empty window read as a clean bill of health');
+    assert.equal(decision.open_href, null, 'with no launch there is no record to open');
+
+    // The money evidence does not depend on a launch at all, so it still
+    // answers: the job is cross-team by construction.
+    assert.match((await jobRows('job.launch.ev.ap'))[0].claim, /waiting to be paid/);
+    assert.match((await jobRows('job.launch.ev.cost'))[0].claim, /margin is not quoted/);
+  } finally {
+    await db.exec('rollback');
+  }
+  await as(UA, A);
+});
+
+test('Q  every way out of the job is one of SILO\'s own pages', async () => {
+  const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
+  const guard = page.match(/var HREF_OK = (\/.*\/);/);
+  assert.ok(guard, 'the page must keep its open_href guard');
+  const re = new RegExp(guard[1].slice(1, -1));
+
+  await as(UA, A);
+  const blocks = await rows(`select block_key, kind from public.silo_board_blocks
+    where job_key = 'job.launch' and kind in ('decision', 'evidence') order by slot`);
+  let linked = 0;
+  for (const b of blocks) {
+    for (const row of await jobRows(b.block_key)) {
+      if (row.open_href === null || row.open_href === undefined) continue;
+      linked += 1;
+      assert.ok(re.test(String(row.open_href)),
+        `${b.block_key} offers ${row.open_href}, which the page will refuse to draw`);
+      assert.ok(String(row.open_label || '').length >= 2,
+        `${b.block_key} has a link with nothing to press`);
+    }
+  }
+  assert.ok(linked >= 6, `only ${linked} blocks name the page that owns their work`);
+});
+
+test('S  the money evidence refuses what it cannot stand behind', async () => {
+  await as(UA, A);
+
+  // THE BANK FEED, NOT THE BANK. The operating account reads -500 and its two
+  // pending rows today sum to +500 -- the exact mirror, which is what a sync
+  // artefact looks like. On production that was -$233,713.25 against 17
+  // pending rows of $233,713.25 to the cent. A board that nets pending off
+  // the balance reports that as $0 and calls it cash.
+  const cash = (await jobRows('job.launch.ev.cash'))[0];
+  assert.match(cash.claim, /exact mirror of its pending rows, so cash cannot be stated/);
+  assert.doesNotMatch(cash.claim, /Cash reads/, 'it must not state a figure it cannot stand behind');
+  assert.match(cash.detail, /Account 2588 reads \$-500\.00 against 2 pending rows of \$500\.00/);
+  assert.match(cash.detail, /never subtracted from it/);
+  // The credit card is not cash, and its 25,000 must not reach the sentence.
+  assert.doesNotMatch(cash.claim, /25,000/);
+  assert.doesNotMatch(cash.detail, /4036/);
+  assert.match(cash.detail, /read across 2 cash accounts/,
+    'the two depository accounts, and not the credit card');
+
+  // ONE POOL, PROMISED TWICE. A giveaway listing sharing a SKU with a product
+  // the shop sells. The pair with nothing left is not a sentence: a promise
+  // nobody can take up either way.
+  const give = (await jobRows('job.launch.ev.giveaway'))[0];
+  assert.match(give.claim, /^One giveaway listing shares its SKU with a product you sell/);
+  assert.match(give.detail, /Flag Socks \(Free With Purchase\) and Flag Socks · 100 units in one pool/);
+  assert.doesNotMatch(give.detail, /Gone Pin/, 'a pair with no units left is not worth a sentence');
+  assert.doesNotMatch(give.detail, /Twin Listing/,
+    'and one SKU under two listings that both SELL is not a giveaway at all');
+
+  // MARGIN IS NOT QUOTED. Unit cost is set on one of four products, so the
+  // board says so instead of quoting a margin it cannot source. On production
+  // it is 2 of 21,598.
+  const cost = (await jobRows('job.launch.ev.cost'))[0];
+  assert.equal(cost.claim, 'Unit cost is set on 1 of 4 products, so margin is not quoted here.');
+  assert.match(cost.detail, /SILO says what it cannot stand behind/);
+
+  // AND THE MONEY WAITING. Every unpaid request, not only the new ones.
+  const ap = (await jobRows('job.launch.ev.ap'))[0];
+  // Six, not three: a request somebody asked a question about, one an
+  // approver moved on, and one with NO status at all are all still unpaid --
+  // and a plain NOT IN is NULL for that last one, which EXCLUDES it.
+  assert.match(ap.claim, /^\$4,800 is waiting to be paid across 6 requests, 4 of them past their due date\.$/);
+  assert.equal(ap.open_href, '/v2/request_manager.html', 'and it opens the page that owns them');
+});
+
+test('T  CI runs every mutation, because it reads the list out of the suite', async () => {
+  // Cycle 2 of #1650 claimed the loop had been extended to 21 names; it still
+  // listed 18, and the three guards that cycle had just added were run by
+  // nothing. A list with two homes drifts, so neither workflow may carry one.
+  const checks = [
+    ['../../.github/workflows/sync-tests.yml',
+      'silo-board-database.test.mjs', "const MUTS = ["],
+    ['../../.github/workflows/v2-inventory-tests.yml',
+      'browser/today-board.test.js', 'const MUTATIONS = {'],
+  ];
+  for (const [rel, runs, marker] of checks) {
+    const yml = await readFile(new URL(rel, import.meta.url), 'utf8');
+    // Only the board's own step, because other suites in the same workflow
+    // keep their own loops and some share a mutation NAME with this one.
+    const steps = yml.split('- name:').filter((step) => step.includes(runs));
+    assert.ok(steps.length >= 1, `${rel} no longer runs ${runs}`);
+    const mine = steps.join('\n');
+    assert.ok(mine.includes(marker),
+      `${rel} must read the board's mutation names out of the suite, not list them`);
+    for (const name of MUTS) {
+      assert.ok(!new RegExp(`for m in [^\n]*\\b${name}\\b`).test(mine),
+        `${rel} hard-codes mutation ${name} -- that list is how the newest guards go unrun`);
+    }
+  }
 });
 
 test.after(async () => { await db.close(); });

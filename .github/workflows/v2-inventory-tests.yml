@@ -524,17 +524,25 @@ jobs:
       # The board draws rows that came out of the database, so what has to hold
       # is what it REFUSES: a block whose query did not return the columns its
       # kind promises is skipped rather than drawn with blanks, a row says
-      # "yours" only where the record names that person, a link is checked
-      # before it becomes a link, a title is text and never markup, and a query
-      # with its company placeholder unfilled never reaches the database.
+      # kind promises is counted as broken rather than drawn with blanks, a
+      # claim opens the query it came from, a link is checked before it becomes
+      # a link, a claim is text and never markup, a truncated answer is refused,
+      # and a query with its company placeholder unfilled never reaches the
+      # database.
       - name: Board contracts (no browser)
         run: node v2/tests/unit/today-board.test.js
-      - name: The suite board
+      - name: The job board
         run: node v2/tests/browser/today-board.test.js
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in drawanyway minealways trusthref innerhtml noscope blockkills nofoot falseallclear looseq earlycache silentcontract; do
+          # The names are READ OUT OF THE SUITE, never listed here. A loop that
+          # carries its own copy of the list runs every mutation except the ones
+          # added most recently, which are the ones a review just asked for.
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-board.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
             out="$(TODAY_BOARD_MUTATION="$m" node v2/tests/browser/today-board.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
