@@ -35,14 +35,6 @@ export function mountOverview(root,journeysRoot,{report,records=null,journeyErro
   const rows=channelTeamwork(report,analysis,spend).filter(r=>r.orders||r.touched||r.started||r.assisted||r.spend?.cents),items=findings(report,rows,analysis,money),paths=analysis?pathRevenue(report,analysis.paths):[];
   const share=multiChannelShare(report),pct=share.total?Math.round(share.multi/share.total*100):0;
   const priorByChannel=new Map((priorReport?.channels||[]).map(c=>[c.channel,c]));
-  const salesDelta=(channel,current)=>{
-    if(!priorReport)return '';
-    const prior=priorByChannel.get(channel)?.net_cents;
-    if(prior==null||prior===0)return current?`<span class="attr-kpi-delta--flat">no prior</span>`:`<span class="attr-kpi-delta--flat">—</span>`;
-    const pctChange=(current-prior)/Math.abs(prior);
-    const cls=pctChange>=0?'attr-kpi-delta--pos':'attr-kpi-delta--neg';
-    return `<span class="${cls}">${pctChange>=0?'▲':'▼'} ${(Math.abs(pctChange)*100).toFixed(0)}%</span>`;
-  };
   // "Where spend comes from" was a five-column table inside the explainer. Its one column that
   // was not already here -- why this figure is what it is -- rides on the cell itself.
   //
@@ -64,6 +56,18 @@ export function mountOverview(root,journeysRoot,{report,records=null,journeyErro
   let credit='last';
   const sales=r=>credit==='shared'?(r.shared_cents||0):r.net_cents;
   const back=r=>credit==='shared'?r.shared_roas:r.roas;
+  // Prior channel nets are last-click only (the published allocation). Shared credit needs a
+  // prior journey analysis we do not load, so the vs-prior cell is labelled — never compared
+  // against last-click — while Shared is selected (review cycle 1).
+  const salesDelta=(channel,current)=>{
+    if(!priorReport)return '';
+    if(credit==='shared')return '<span class="attr-kpi-delta--flat" title="vs prior is last-click only">n/a</span>';
+    const prior=priorByChannel.get(channel)?.net_cents;
+    if(prior==null||prior===0)return current?`<span class="attr-kpi-delta--flat">no prior</span>`:`<span class="attr-kpi-delta--flat">—</span>`;
+    const pctChange=(current-prior)/Math.abs(prior);
+    const cls=pctChange>=0?'attr-kpi-delta--pos':'attr-kpi-delta--neg';
+    return `<span class="${cls}">${pctChange>=0?'▲':'▼'} ${(Math.abs(pctChange)*100).toFixed(0)}%</span>`;
+  };
   const lead=()=>{
     const f=items[0];
     if(!f)return '<span class="attr-context">Not enough data yet to point out a pattern.</span>';
@@ -73,7 +77,7 @@ export function mountOverview(root,journeysRoot,{report,records=null,journeyErro
     const cap=Math.max(1,...rows.map(r=>Math.abs(sales(r))));
     const showPrior=!!priorReport;
     return `<table class="bcn-table attr-scorecard"><thead><tr><th>Channel</th><th>Spend</th><th>${credit==='shared'?'Shared sales':'Last-click sales'}</th><th>Return</th>${showPrior?'<th>vs prior</th>':''}<th>Share of sales</th><th>Started</th><th>Helped</th><th>Closed</th></tr></thead><tbody>
-    ${rows.map(r=>{const v=sales(r);return `<tr class="${GAPS.includes(r.channel)?'attr-row-gap':''}"><td><button class="bcn-btn bcn-btn--ghost" data-channel="${esc(r.channel)}" data-role="any">${platformMark(r.channel)} ${esc(r.channel)}</button></td><td class="bcn-mono">${spendCell(r)}</td><td class="bcn-mono">${money(v)}</td><td class="bcn-mono">${ratio(back(r))}</td>${showPrior?`<td class="bcn-mono">${GAPS.includes(r.channel)?'':salesDelta(r.channel,r.net_cents)}</td>`:''}<td><span class="attr-share"><span class="attr-bar-track"><span style="width:${Math.abs(v)/cap*100}%" class="${v<0?'attr-bar-negative':''}${GAPS.includes(r.channel)?' attr-bar-gap':''}"></span></span><span class="bcn-mono attr-share-pct">${report.net?Math.round(v/report.net*100):0}%</span></span></td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.started.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.assisted.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.closed.toLocaleString()}</td></tr>`;}).join('')}
+    ${rows.map(r=>{const v=sales(r);return `<tr class="${GAPS.includes(r.channel)?'attr-row-gap':''}"><td><button class="bcn-btn bcn-btn--ghost" data-channel="${esc(r.channel)}" data-role="any">${platformMark(r.channel)} ${esc(r.channel)}</button></td><td class="bcn-mono">${spendCell(r)}</td><td class="bcn-mono">${money(v)}</td><td class="bcn-mono">${ratio(back(r))}</td>${showPrior?`<td class="bcn-mono">${GAPS.includes(r.channel)?'':salesDelta(r.channel,v)}</td>`:''}<td><span class="attr-share"><span class="attr-bar-track"><span style="width:${Math.abs(v)/cap*100}%" class="${v<0?'attr-bar-negative':''}${GAPS.includes(r.channel)?' attr-bar-gap':''}"></span></span><span class="bcn-mono attr-share-pct">${report.net?Math.round(v/report.net*100):0}%</span></span></td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.started.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.assisted.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.closed.toLocaleString()}</td></tr>`;}).join('')}
     </tbody><tfoot><tr><th>Total</th><td class="bcn-mono">${!spend?'—':total.complete?money(total.cents):total.anyKnown?`${money(total.cents)} so far`:'Unknown'}</td><td class="bcn-mono">${money(report.net)}</td><td class="bcn-mono">${ratio(total.complete&&total.cents>0?report.net/total.cents:null)}</td>${showPrior?'<td></td>':''}<td colspan="4"></td></tr></tfoot></table>`;
   }
   const sharedReady=!!analysis;

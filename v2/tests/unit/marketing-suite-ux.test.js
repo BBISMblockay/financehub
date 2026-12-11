@@ -42,5 +42,28 @@ r.test('Shared helpers exist', () => {
   }
 });
 
+// Review cycle 1: Shared toggle must not show a last-click vs-prior arrow next to Shared sales.
+r.test('Channels vs-prior is n/a under Shared credit', () => {
+  const src = read('silo-attribution-overview-ui.js');
+  if (!src.includes("credit==='shared'")) throw new Error('Shared guard missing from salesDelta');
+  if (!src.includes('vs prior is last-click only')) throw new Error('Shared vs-prior label missing');
+  if (!/salesDelta\(r\.channel,\s*v\)/.test(src)) {
+    throw new Error('salesDelta must receive the displayed sales value, not raw net_cents');
+  }
+  if (/salesDelta\(r\.channel,\s*r\.net_cents\)/.test(src)) {
+    throw new Error('salesDelta still hard-codes last-click net_cents');
+  }
+});
+
+// Review cycle 1: a failed prior product match must not fall back to the unscoped prior.
+r.test('Prior product-scope failure leaves priorReport unset', () => {
+  const src = read('silo-attribution-report.js');
+  if (/catch\{priorReport=prior;\}/.test(src) || /catch\{\s*priorReport\s*=\s*prior\s*;\s*\}/.test(src)) {
+    throw new Error('prior-scope catch still assigns the unscoped prior');
+  }
+  if (!src.includes('priorUnavailable=true')) throw new Error('priorUnavailable flag missing');
+  if (!src.includes('prior unavailable')) throw new Error('prior unavailable label missing');
+});
+
 const out = r.summary();
 process.exit(out.fail ? 1 : 0);

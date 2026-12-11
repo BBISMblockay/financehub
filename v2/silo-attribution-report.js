@@ -147,11 +147,15 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
 // (silo-attribution-product-scope.js). Without them the Product / Category
 // controls stay idle and the full report draws as before.
 export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProducts=null,listProductTypes=null}) {
-  let report=null,fullReport=null,priorReport=null,page=0,sequence=0,productTypes=[];
+  let report=null,fullReport=null,priorReport=null,priorUnavailable=false,page=0,sequence=0,productTypes=[];
   const $=id=>root.querySelector('#'+id),money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency}).format(n/100);
   const deltaClass=pct=>pct==null?'attr-kpi-delta--flat':pct>=0?'attr-kpi-delta--pos':'attr-kpi-delta--neg';
   function setDelta(id,current,prior,suffix=''){
     const el=$(id);if(!el)return;
+    if(priorUnavailable){
+      el.innerHTML=`<span class="attr-kpi-delta--flat">prior unavailable</span>${suffix?` · ${escapeHtml(suffix)}`:''}`;
+      el.className='attr-kpi-note';return;
+    }
     if(prior==null||priorReport==null){el.textContent=suffix;el.className='attr-kpi-note';return;}
     const label=formatDelta(current,prior,{empty:'no prior'});
     const pct=deltaPct(current,prior);
@@ -333,7 +337,7 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     }catch{/* address-bar sync never fails a report */}
   }
   async function refresh(){
-    const current=++sequence,args=filters();report=null;fullReport=null;priorReport=null;ai?.setData(null);$('results').hidden=true;$('journey').close();$('tieout-detail').close();
+    const current=++sequence,args=filters();report=null;fullReport=null;priorReport=null;priorUnavailable=false;ai?.setData(null);$('results').hidden=true;$('journey').close();$('tieout-detail').close();
     drawScopeChips(false);syncFilterUrl(args);
     root.querySelectorAll('#overview dialog[open],#journeys dialog[open]').forEach(d=>d.close());
     status('');busy(true);loading('Reading your orders day by day…');
@@ -387,6 +391,8 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
         if(current!==sequence)return;
         if(prior&&!prior.message&&prior.orders){
           // Apply the same product scope to the prior window so deltas compare like with like.
+          // A failed prior-scope match must NOT fall back to the unscoped prior: that would
+          // compare a product slice to every prior order (review cycle 1).
           if(report.scoped&&matchProducts){
             try{
               const matched=await matchProducts({
@@ -394,9 +400,13 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
                 orderIds:prior.orders.map(o=>o.order_id),
                 title:args.product,category:args.category,
               });
-              priorReport=matched.active?scopeReport(prior,matched.orderIds,matched.hits):prior;
-            }catch{priorReport=prior;}
+              if(matched.active)priorReport=scopeReport(prior,matched.orderIds,matched.hits);
+              else{priorReport=null;priorUnavailable=true;}
+            }catch{priorReport=null;priorUnavailable=true;}
           }else priorReport=prior;
+        }else if(compareRange){
+          // Prior window refused (coverage, timeout, etc.): say so rather than leaving quiet blanks.
+          priorUnavailable=true;
         }
       }
       loading('Matching journeys and ad spend…');
