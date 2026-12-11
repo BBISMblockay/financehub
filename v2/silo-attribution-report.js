@@ -5,6 +5,8 @@ export {platformMark};
 import {summarizeSpend,spendTotal} from './silo-attribution-spend.js';
 import {mountOverview} from './silo-attribution-overview-ui.js';
 import {mountJourneyMap} from './silo-attribution-journey-map-ui.js';
+import {resolveCompareRange,formatDelta,deltaPct} from './silo-period-compare.js';
+import {scopeReport,sanitizeTitleQuery,sanitizeCategory} from './silo-attribution-product-scope.js';
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function summarize(rows,controls,windowDays) {
   const unique=new Set(),byDay=new Map(),orders=new Map(),channels=new Map();
@@ -140,9 +142,22 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
 // silo-attribution-ai-summary.js. Optional on purpose: without it the page is
 // exactly what it was, which is also what happens if its configuration is
 // missing.
-export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
-  let report=null,page=0,sequence=0;
+//
+// `matchProducts` / `listProductTypes` are optional product-scope hooks
+// (silo-attribution-product-scope.js). Without them the Product / Category
+// controls stay idle and the full report draws as before.
+export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProducts=null,listProductTypes=null}) {
+  let report=null,fullReport=null,priorReport=null,page=0,sequence=0,productTypes=[];
   const $=id=>root.querySelector('#'+id),money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency}).format(n/100);
+  const deltaClass=pct=>pct==null?'attr-kpi-delta--flat':pct>=0?'attr-kpi-delta--pos':'attr-kpi-delta--neg';
+  function setDelta(id,current,prior,suffix=''){
+    const el=$(id);if(!el)return;
+    if(prior==null||priorReport==null){el.textContent=suffix;el.className='attr-kpi-note';return;}
+    const label=formatDelta(current,prior,{empty:'no prior'});
+    const pct=deltaPct(current,prior);
+    el.innerHTML=`<span class="${deltaClass(pct)}">${escapeHtml(label)}</span>${suffix?` · ${escapeHtml(suffix)}`:''}`;
+    el.className='attr-kpi-note';
+  }
   function status(message,type='info'){$('status').textContent=message;$('status').className='bcn-status bcn-status--'+type;$('status').hidden=!message;}
   // One order per ROW, not per card. Three big cards across used a screen for nine orders and
   // repeated "Introduced / Credited / Purchased" nine times; the same information is four columns
@@ -153,42 +168,94 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
     if(!report)return;
     const query=$('search').value.toLowerCase(),channel=$('channel').value,role=$('role').value;
     const plays=a=>role==='credited'?a.channel===channel:role==='started'?a.allocation?.introduced_channel===channel:[a.channel,a.allocation?.introduced_channel,...(a.allocation?.assisting_channels||[])].includes(channel);
-    const rows=report.orders.filter(a=>(!channel||plays(a))&&[a.order_name,a.order_id,a.channel,a.allocation?.campaign_name,a.allocation?.campaign,a.allocation?.reason].join(' ').toLowerCase().includes(query));
+    const rows=report.orders.filter(a=>(!channel||plays(a))&&[a.order_name,a.order_id,a.channel,a.allocation?.campaign_name,a.allocation?.campaign,a.allocation?.reason,a.product_hit].join(' ').toLowerCase().includes(query));
     page=Math.min(page,Math.max(0,Math.ceil(rows.length/PAGE_SIZE)-1));
     const cell=name=>`${platformMark(name)}<span>${escapeHtml(name)}</span>`;
+    const showHit=report.scoped||rows.some(a=>a.product_hit);
     $('orders').innerHTML=rows.length
-      ? `<div class="attr-table-wrap"><table class="bcn-table attr-order-table"><thead><tr><th>Order</th><th>Net sales</th><th>Introduced</th><th>Credited</th><th>Other assists</th><th></th></tr></thead><tbody>${rows.slice(page*PAGE_SIZE,page*PAGE_SIZE+PAGE_SIZE).map(a=>`<tr tabindex="0" role="button" data-order="${escapeHtml(a.order_id)}" title="Open this customer's journey"><td><strong>${escapeHtml(a.order_name||a.order_id)}</strong></td><td class="bcn-mono">${money(a.net_cents)}</td><td><span class="attr-chan">${cell(a.allocation?.introduced_channel||'Not identified')}</span></td><td><span class="attr-chan">${cell(a.channel)}</span></td><td class="attr-assists">${escapeHtml((a.allocation?.assisting_channels||[]).join(', ')||'None observed')}</td><td class="attr-open">Journey ↗</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="attr-table-wrap"><table class="bcn-table attr-order-table"><thead><tr><th>Order</th><th>Net sales</th><th>Introduced</th><th>Credited</th><th>Other assists</th>${showHit?'<th>Product</th>':''}<th></th></tr></thead><tbody>${rows.slice(page*PAGE_SIZE,page*PAGE_SIZE+PAGE_SIZE).map(a=>`<tr tabindex="0" role="button" data-order="${escapeHtml(a.order_id)}" title="Open this customer's journey"><td><strong>${escapeHtml(a.order_name||a.order_id)}</strong></td><td class="bcn-mono">${money(a.net_cents)}</td><td><span class="attr-chan">${cell(a.allocation?.introduced_channel||'Not identified')}</span></td><td><span class="attr-chan">${cell(a.channel)}</span></td><td class="attr-assists">${escapeHtml((a.allocation?.assisting_channels||[]).join(', ')||'None observed')}</td>${showHit?`<td class="attr-assists">${escapeHtml(a.product_hit||'—')}</td>`:''}<td class="attr-open">Journey ↗</td></tr>`).join('')}</tbody></table></div>`
       : '<p class="attr-context">No orders match these filters.</p>';
     $('count').textContent=`${rows.length.toLocaleString()} orders${channel?` where ${channel} ${role==='credited'?'was the last click':role==='started'?'started the journey':'appears'}`:''} · Page ${page+1} of ${Math.max(1,Math.ceil(rows.length/PAGE_SIZE))}`;
     $('previous').disabled=page===0;$('next').disabled=(page+1)*PAGE_SIZE>=rows.length;
   }
+  function drawScopeChips(active){
+    const box=$('scopechips');if(!box)return;
+    if(!active){box.hidden=true;box.innerHTML='';return;}
+    const title=sanitizeTitleQuery($('product')?.value||'');
+    const cat=sanitizeCategory($('category')?.value||'');
+    const bits=[];
+    if(title)bits.push(`<span class="bcn-pill bcn-pill--accent">Title · ${escapeHtml(title)}</span>`);
+    if(cat)bits.push(`<span class="bcn-pill bcn-pill--accent">Category · ${escapeHtml(cat)}</span>`);
+    bits.push(`<span>${(report?.orders.length||0).toLocaleString()} of ${(fullReport?.orders.length||0).toLocaleString()} orders</span>`);
+    box.innerHTML=`<span>Journey scope</span>${bits.join('')}`;
+    box.hidden=false;
+  }
+  function fillCategoryOptions(types){
+    const sel=$('category');if(!sel)return;
+    const keep=sel.value||'all';
+    const opts=['<option value="all">All categories</option>',...types.map(t=>`<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`)];
+    // Preserve a deep-linked category that this period's types have not listed yet
+    // (e.g. the URL arrived before the type probe finished).
+    if(keep&&keep!=='all'&&!types.includes(keep))opts.push(`<option value="${escapeHtml(keep)}">${escapeHtml(keep)}</option>`);
+    sel.innerHTML=opts.join('');
+    sel.value=[...sel.options].some(o=>o.value===keep)?keep:'all';
+  }
   function draw(){
     $('trend').innerHTML=trendChart(report);
     $('net').textContent=money(report.net);$('ordercount').textContent=report.orders.length.toLocaleString();
+    setDelta('netdelta',report.net,priorReport?.net,report.scoped?'product-scoped':'');
+    setDelta('orderdelta',report.orders.length,priorReport?.orders?.length||null,'');
     // The tie-out was a sentence under the figures ("Matches Shopify for all 30 days · credit
     // goes to the last channel within 30 days"), plus a daily table folded inside an explainer.
     // Half of that sentence is now the credit-window control in the filter bar, and the rest is
     // one pill beside the title that opens the day list when somebody asks for it.
+    // A product-scoped net is NOT the Shopify day total, so the pill says so instead of claiming
+    // a full-period match.
     const tieout=$('tieout');
-    if(tieout){tieout.hidden=false;tieout.textContent=`\u2713 Matches Shopify \u00b7 ${report.days}/${report.days} days`;}
+    if(tieout){
+      tieout.hidden=false;
+      tieout.textContent=report.scoped
+        ? `Product scope · ${(fullReport?.days||report.days)}/${(fullReport?.days||report.days)} days`
+        : `\u2713 Matches Shopify \u00b7 ${report.days}/${report.days} days`;
+    }
     $('spend').textContent='Loading…';$('spendnote').textContent='';$('roas').textContent='—';
+    if($('roasdelta'))$('roasdelta').textContent='Sales ÷ spend';
     const selected=$('channel').value,names=new Set(report.channels.map(c=>c.channel));
     for(const o of report.orders)for(const c of [o.allocation?.introduced_channel,...(o.allocation?.assisting_channels||[])])if(c)names.add(c);
     $('channel').innerHTML='<option value="">All channels</option>'+[...names].sort().map(c=>`<option>${escapeHtml(c)}</option>`).join('');$('channel').value=names.has(selected)?selected:'';
     // Two of this table's five columns were always exactly zero -- the reconciliation is what
     // makes summarize() return at all, so a difference cannot reach here. They are gone.
-    $('daily').innerHTML=report.reconciliation.map(d=>`<tr><td>${escapeHtml(d.day)}</td><td class="bcn-mono">${money(Number(d.net_cents))}</td><td class="bcn-mono">${money(Number(d.total_cents))}</td></tr>`).join('');
+    const recon=fullReport?.reconciliation||report.reconciliation;
+    $('daily').innerHTML=recon.map(d=>`<tr><td>${escapeHtml(d.day)}</td><td class="bcn-mono">${money(Number(d.net_cents))}</td><td class="bcn-mono">${money(Number(d.total_cents))}</td></tr>`).join('');
+    drawScopeChips(!!report.scoped);
     $('results').hidden=false;drawOrders();
   }
-  function drawSpend(summary,error){
+  function drawSpend(summary,error,priorSpendSummary=null){
     if(error){$('spend').textContent='Unavailable';$('spendnote').textContent=error;return;}
     // Only a complete-period total is "marketing spend" and a valid return denominator.
     const t=spendTotal(summary);
     $('spend').textContent=t.complete?money(t.cents):t.anyKnown?`${money(t.cents)} so far`:'Unknown';
-    $('roas').textContent=t.complete&&t.cents>0?`${(report.net/t.cents).toFixed(1)}x`:'—';
+    const roas=t.complete&&t.cents>0?report.net/t.cents:null;
+    $('roas').textContent=roas==null?'—':`${roas.toFixed(1)}x`;
     $('spendnote').textContent=t.complete?'All ads + Redo sending costs':`Still missing: ${t.gaps.map(g=>g.channel).join(', ')||'no spend source'}. Return hidden until complete.`;
+    const priorT=priorSpendSummary?spendTotal(priorSpendSummary):null;
+    const priorSpend=priorT?.complete?priorT.cents:null;
+    const priorRoas=priorSpend&&priorReport?priorReport.net/priorSpend:null;
+    if(priorSpend!=null)setDelta('spendnote',t.complete?t.cents:null,priorSpend,t.complete?'All ads + Redo sending costs':$('spendnote').textContent);
+    if($('roasdelta')){
+      if(priorRoas==null||roas==null){$('roasdelta').textContent='Sales ÷ spend';$('roasdelta').className='attr-kpi-note';}
+      else{
+        const pct=deltaPct(roas,priorRoas);
+        $('roasdelta').innerHTML=`<span class="${deltaClass(pct)}">${escapeHtml(formatDelta(roas,priorRoas))}</span> · Sales ÷ spend`;
+        $('roasdelta').className='attr-kpi-note';
+      }
+    }
   }
-  const filters=()=>({start:$('start').value,end:$('end').value,windowDays:Number($('window').value),connectionId:$('store').value});
+  const filters=()=>({
+    start:$('start').value,end:$('end').value,windowDays:Number($('window').value),connectionId:$('store').value,
+    compare:$('compare')?.value||'off',
+    product:$('product')?.value||'',category:$('category')?.value||'all',
+  });
   // Four tabs, one screen each: Overview (what a journey looks like at all), Channels (who
   // earns what), Journeys (which path), Orders (the orders themselves). Nothing is shown on
   // two of them -- Overview is additive and took nothing from the other three.
@@ -254,8 +321,20 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
     if(reload){reload.disabled=on;reload.textContent=on?'Loading…':'Reload';reload.setAttribute('aria-busy',String(on));}
     root.querySelector('.attr-controls')?.classList.toggle('is-busy',on);
   }
+  function syncFilterUrl(args){
+    try{
+      const url=new URL(location.href);
+      if(args.compare&&args.compare!=='off')url.searchParams.set('compare',args.compare);else url.searchParams.delete('compare');
+      const product=String(args.product||'').trim();
+      if(product)url.searchParams.set('product',product);else url.searchParams.delete('product');
+      const category=args.category&&args.category!=='all'?args.category:'';
+      if(category)url.searchParams.set('category',category);else url.searchParams.delete('category');
+      history.replaceState(null,'',url);
+    }catch{/* address-bar sync never fails a report */}
+  }
   async function refresh(){
-    const current=++sequence,args=filters();report=null;ai?.setData(null);$('results').hidden=true;$('journey').close();$('tieout-detail').close();
+    const current=++sequence,args=filters();report=null;fullReport=null;priorReport=null;ai?.setData(null);$('results').hidden=true;$('journey').close();$('tieout-detail').close();
+    drawScopeChips(false);syncFilterUrl(args);
     root.querySelectorAll('#overview dialog[open],#journeys dialog[open]').forEach(d=>d.close());
     status('');busy(true);loading('Reading your orders day by day…');
     try{
@@ -265,28 +344,86 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
       // a read that refuses on the spot belongs to the same failure path as the ledger's.
       // The catch is only to keep an early rejection from going unobserved while the ledger is
       // still reading; Promise.allSettled below is what reads the outcome.
+      const compareRange=resolveCompareRange(args.compare,args.start,args.end);
       const spendPending=spend(args);spendPending.catch(()=>{});
+      // Prior-period KPIs are opt-in (Compare to). They load in parallel with the current window
+      // so a visit with compare off stays as fast as before.
+      let priorSpendPending=null,priorLoadPending=null;
+      if(compareRange){
+        priorSpendPending=spend({...args,start:compareRange.start,end:compareRange.end});
+        priorSpendPending.catch(()=>{});
+        priorLoadPending=load({...args,start:compareRange.start,end:compareRange.end,onProgress:null}).catch(err=>err);
+      }
       const result=await load({...args,onProgress:(done,total)=>{if(current===sequence)loading('Reading your orders day by day…',done,total);}});
-      if(current!==sequence)return;report=result;page=0;
+      if(current!==sequence)return;fullReport=result;page=0;
+      let drawn=result;
+      // Product / category scope filters AFTER the full-period reconciliation, so the Shopify
+      // day check stays intact on the unscoped report while journeys answer the scoped question.
+      if(matchProducts){
+        const title=sanitizeTitleQuery(args.product),category=sanitizeCategory(args.category);
+        if(title||category){
+          loading('Filtering to matching products…');
+          const matched=await matchProducts({
+            connectionId:args.connectionId,
+            orderIds:result.orders.map(o=>o.order_id),
+            title:args.product,category:args.category,
+          });
+          if(current!==sequence)return;
+          if(matched.active)drawn=scopeReport(result,matched.orderIds,matched.hits);
+        }
+      }
+      report=drawn;
+      if(listProductTypes){
+        try{
+          productTypes=await listProductTypes({
+            connectionId:args.connectionId,
+            orderIds:(fullReport.orders||[]).map(o=>o.order_id),
+          });
+          if(current===sequence)fillCategoryOptions(productTypes);
+        }catch{/* category list is discovery only; a miss leaves "All categories" */}
+      }
+      if(priorLoadPending){
+        const prior=await priorLoadPending;
+        if(current!==sequence)return;
+        if(prior&&!prior.message&&prior.orders){
+          // Apply the same product scope to the prior window so deltas compare like with like.
+          if(report.scoped&&matchProducts){
+            try{
+              const matched=await matchProducts({
+                connectionId:args.connectionId,
+                orderIds:prior.orders.map(o=>o.order_id),
+                title:args.product,category:args.category,
+              });
+              priorReport=matched.active?scopeReport(prior,matched.orderIds,matched.hits):prior;
+            }catch{priorReport=prior;}
+          }else priorReport=prior;
+        }
+      }
       loading('Matching journeys and ad spend…');
       draw();
       $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('journeys').textContent='';
       $('journeymap').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Mapping customer journeys…</p>';
-      const [j,s]=await Promise.allSettled([journeys(result.orders,args),spendPending.then(raw=>summarizeSpend(raw,{start:args.start,end:args.end,currency:result.currency}))]);
+      const [j,s,ps]=await Promise.allSettled([
+        journeys(drawn.orders,args),
+        spendPending.then(raw=>summarizeSpend(raw,{start:args.start,end:args.end,currency:result.currency})),
+        priorSpendPending
+          ? priorSpendPending.then(raw=>summarizeSpend(raw,{start:compareRange.start,end:compareRange.end,currency:result.currency}))
+          : Promise.resolve(null),
+      ]);
       if(current!==sequence)return;
       const why=r=>r.status==='rejected'?(r.reason?.message||String(r.reason)):null;
-      drawSpend(s.value,why(s));
+      drawSpend(s.value,why(s),ps.status==='fulfilled'?ps.value:null);
       let overview=null;
-      try{overview=mountOverview($('overview'),$('journeys'),{report:result,records:j.value||null,journeyError:why(j),spend:s.value||null,spendError:why(s)});}
+      try{overview=mountOverview($('overview'),$('journeys'),{report:drawn,records:j.value||null,journeyError:why(j),spend:s.value||null,spendError:why(s),priorReport});}
       catch(e){$('overview').textContent='Channels unavailable: '+e.message+'. The orders themselves are still on the Orders tab.';}
       // Overview is drawn from the SAME analysis the Channels and Journeys tabs just used, so a
       // journey load that failed leaves one honest line here rather than a second failure path.
-      try{mountJourneyMap($('journeymap'),{report:result,analysis:overview?.analysis||null,journeyError:why(j),openOrders});}
+      try{mountJourneyMap($('journeymap'),{report:drawn,analysis:overview?.analysis||null,journeyError:why(j),openOrders});}
       catch(e){$('journeymap').textContent='Overview unavailable: '+e.message+'. Everything else on this page is unaffected.';}
       // The AI summary is handed the figures that were just rendered. An
       // overview that failed to render leaves it with the report-level figures
       // only rather than nothing, since those are reconciled on their own.
-      ai?.setData(summaryData(result,overview,s.value,args));
+      ai?.setData(summaryData(drawn,overview,s.value,args));
       status('');
     }catch(e){if(current===sequence)status(e.message||String(e),'neg');}
     finally{if(current===sequence){loaded();busy(false);}}
@@ -297,7 +434,16 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null}) {
   // selected. Dates and store are re-anchored by the page before it calls refresh(), which is why
   // they are not wired here. refresh() already discards a load whose filters have moved on.
   if($('load'))$('load').onclick=refresh;
-  $('window').onchange=refresh;$('search').oninput=()=>{page=0;drawOrders();};$('channel').onchange=$('role').onchange=()=>{page=0;drawOrders();};$('previous').onclick=()=>{page--;drawOrders();};$('next').onclick=()=>{page++;drawOrders();};$('close').onclick=()=>$('journey').close();
+  $('window').onchange=refresh;
+  if($('compare'))$('compare').onchange=refresh;
+  // Product title: Enter or blur reloads; category change reloads immediately. Typing alone does
+  // not, so a half-typed title never fires a scoped report mid-keystroke.
+  if($('product')){
+    $('product').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();refresh();}});
+    $('product').addEventListener('change',refresh);
+  }
+  if($('category'))$('category').onchange=refresh;
+  $('search').oninput=()=>{page=0;drawOrders();};$('channel').onchange=$('role').onchange=()=>{page=0;drawOrders();};$('previous').onclick=()=>{page--;drawOrders();};$('next').onclick=()=>{page++;drawOrders();};$('close').onclick=()=>$('journey').close();
   if($('tieout'))$('tieout').onclick=()=>$('tieout-detail').showModal();
   $('tieout-detail').querySelector('[data-close]').onclick=()=>$('tieout-detail').close();
   root.addEventListener('click',async event=>{

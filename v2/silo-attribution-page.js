@@ -3,6 +3,7 @@ import {loadSpend} from './silo-attribution-spend.js';
 import {mountReport,loadRows} from './silo-attribution-report.js';
 import {periodRange,QUICK_PICKS,MAX_PERIOD_DAYS,coverageNote} from './silo-attribution-period.js';
 import {mountAISummary,askSiloSummary,aiCreditNote} from './silo-attribution-ai-summary.js';
+import {loadProductMatches,loadProductTypes} from './silo-attribution-product-scope.js';
 const cfg=window.__SILO_CONFIG__||{},root=document.querySelector('#attribution'),status=root.querySelector('#status');
 function fail(message){
   // A failure ends the loading signal: a spinner left spinning under an error message is the one
@@ -120,11 +121,19 @@ async function boot(){
   }catch(e){console.warn('[attribution] AI summary unavailable',e);}
   const app=mountReport(root,{ai,journeys:(orders,args)=>withCompany(()=>loadJourneyRecords(db,company.id,args.connectionId,orders)),spend:args=>withCompany(()=>loadSpend(db,company.id,args.start,args.end)),load:args=>withCompany(()=>loadRows(db,company.id,args.connectionId,args.start,args.end,args.windowDays,args.onProgress)),evidence:row=>withCompany(async()=>{
     const {data,error}=await db.from('shopify_attribution_orders').select('evidence,fetched_at').eq('company_entity_id',company.id).eq('connection_id',row.connection_id).eq('order_id',row.order_id).single();if(error)throw error;return data;
-  })});
+  }),matchProducts:args=>withCompany(()=>loadProductMatches(db,company.id,args.connectionId,args.orderIds,{title:args.title,category:args.category})),listProductTypes:args=>withCompany(()=>loadProductTypes(db,company.id,args.connectionId,args.orderIds))});
   const params=new URLSearchParams(location.search);
   const requested=params.get('store'),selected=stores.some(s=>s.id===requested)?requested:stores[0].id;
   root.querySelector('#store').value=selected;
   if(['7','14','30','60'].includes(params.get('window')))root.querySelector('#window').value=params.get('window');
+  if(['off','prior','yoy'].includes(params.get('compare')))root.querySelector('#compare').value=params.get('compare');
+  if(params.get('product'))root.querySelector('#product').value=params.get('product');
+  if(params.get('category')){
+    const cat=params.get('category');
+    const sel=root.querySelector('#category');
+    if(![...sel.options].some(o=>o.value===cat))sel.append(new Option(cat,cat));
+    sel.value=cat;
+  }
 
   // Dates. The shared control (v2/silo-date-range.js) that Marketing Overview, Explorer and
   // Search performance already mount: the calendar start and end are ALWAYS on screen, with the
@@ -164,6 +173,12 @@ async function boot(){
     const url=new URL(location.href);
     url.searchParams.set('store',root.querySelector('#store').value);
     for(const [k,v] of Object.entries(dates.urlParams())){if(v)url.searchParams.set(k,v);else url.searchParams.delete(k);}
+    const compare=root.querySelector('#compare')?.value||'off';
+    if(compare&&compare!=='off')url.searchParams.set('compare',compare);else url.searchParams.delete('compare');
+    const product=(root.querySelector('#product')?.value||'').trim();
+    if(product)url.searchParams.set('product',product);else url.searchParams.delete('product');
+    const category=root.querySelector('#category')?.value||'all';
+    if(category&&category!=='all')url.searchParams.set('category',category);else url.searchParams.delete('category');
     history.replaceState(null,'',url);
   }
   // How much history this store actually has, from the same aggregate that dates the presets, plus

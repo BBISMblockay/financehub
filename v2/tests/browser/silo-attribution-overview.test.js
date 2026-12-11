@@ -65,6 +65,9 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
       return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
     })()]
+    // Product title / category scope (2026-12-11): types dropdown and matching order ids.
+    // The fixture has no line items, so both answer empty rather than unexpected.
+    :/shopify_order_lines/.test(args&&args.query||'')?[]
     :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()};log('end '+tag);return out;},from(table){log('start '+table);const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(settle){const resolve=v=>{setTimeout(()=>{log('end '+table);settle(v);},2);};
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});

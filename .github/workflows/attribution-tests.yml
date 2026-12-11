@@ -38,6 +38,8 @@ jobs:
       - run: node --test scripts/tests/silo-attribution-pool.test.mjs
       - run: node --test scripts/tests/silo-attribution-next-checks.test.mjs
       - run: node --test scripts/tests/silo-attribution-access.test.mjs scripts/tests/nav-profile.test.mjs
+      - run: node scripts/tests/silo-period-compare.test.mjs
+      - run: node scripts/tests/silo-attribution-product-scope.test.mjs
       # Each mutation breaks one guarantee of the Overview tab's journey map and must fail the
       # suite that claims it. The map is read-only arithmetic over journeys the page already
       # decoded, so a wrong cut of it is silent -- a picture that is merely plausible.

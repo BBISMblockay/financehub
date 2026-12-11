@@ -1,0 +1,46 @@
+/* Marketing suite UX (2026-12-11): compare control, Attribution product filters,
+ * and view tabs that sit above KPIs (so they stop jumping between tabs). */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { createReporter } = require('../lib/assert');
+const { REPO_ROOT } = require('../lib/load');
+
+const r = createReporter('marketing-suite-ux');
+const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, 'v2', rel), 'utf8');
+
+r.test('Attribution chrome: compare + product filters + tabs above KPIs', () => {
+  const html = read('silo-attribution.html');
+  if (!html.includes('id="compare"')) throw new Error('compare select missing');
+  if (!html.includes('id="product"')) throw new Error('product title search missing');
+  if (!html.includes('id="category"')) throw new Error('category select missing');
+  if (!html.includes('attr-view-tabs')) throw new Error('sticky view-tabs class missing');
+  const tabsAt = html.indexOf('attr-view-tabs');
+  const kpisAt = html.indexOf('attr-kpis');
+  const resultsAt = html.indexOf('id="results"');
+  if (!(tabsAt > 0 && tabsAt < kpisAt)) throw new Error('view tabs must precede the KPI band');
+  if (!(tabsAt < resultsAt)) throw new Error('view tabs must sit outside #results');
+});
+
+r.test('Marketing Overview: compare control + sticky tabs above KPIs', () => {
+  const html = read('marketing-overview.html');
+  if (!html.includes('id="compare"')) throw new Error('compare select missing');
+  if (!html.includes('mo-view-tabs')) throw new Error('sticky view-tabs class missing');
+  const tabsAt = html.indexOf('class="bcn-tabs mo-view-tabs"');
+  const kpisAt = html.indexOf('<div class="bcn-kpi-band">');
+  if (!(tabsAt > 0 && tabsAt < kpisAt)) throw new Error('view tabs must precede the KPI band');
+  if (!html.includes('silo-period-compare.js')) throw new Error('period compare import missing');
+});
+
+r.test('Shared helpers exist', () => {
+  if (!fs.existsSync(path.join(REPO_ROOT, 'v2', 'silo-period-compare.js'))) {
+    throw new Error('silo-period-compare.js missing');
+  }
+  if (!fs.existsSync(path.join(REPO_ROOT, 'v2', 'silo-attribution-product-scope.js'))) {
+    throw new Error('silo-attribution-product-scope.js missing');
+  }
+});
+
+const out = r.summary();
+process.exit(out.fail ? 1 : 0);
