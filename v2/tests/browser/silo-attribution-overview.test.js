@@ -415,6 +415,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.locator('#load').click();
   await page.locator('#overview-tab').click();
   await page.waitForFunction(()=>/0 of 8 orders/.test(document.querySelector('#journeymap')?.textContent||''),null,{timeout:20000});
+  // "What to check next" opens shut; open it before reading visible copy.
+  assert.equal(await page.evaluate(()=>document.getElementById('checksfold')?.open),false,'pending-only checks card opens shut');
+  await page.locator('.attr-checks summary').click();
+  await page.waitForTimeout(40);
   const pending=await page.locator('#journeymap').innerText();
   assert.match(pending,/What to check next/);
   assert.match(pending,/0 of 8 orders have a full visit history/);
