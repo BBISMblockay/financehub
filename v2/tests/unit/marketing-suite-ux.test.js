@@ -75,25 +75,36 @@ r.test('Prior product-scope failure leaves priorReport unset', () => {
 });
 
 // Blake findings 1–4, 8 (post cycle-2 authorized batch).
-r.test('Category types load after draw and do not chunk order ids', () => {
+r.test('Category list is the control\'s own data, and the match takes a period', () => {
   const report = read('silo-attribution-report.js');
   const scope = read('silo-attribution-product-scope.js');
-  const drawAt = report.indexOf('draw();\n');
-  const typesAt = report.indexOf('listProductTypes({connectionId');
-  if (!(drawAt > 0 && typesAt > drawAt)) {
-    throw new Error('listProductTypes must start after draw() (Blake #1)');
+  const page = read('silo-attribution-page.js');
+  // The browser suite proves a whole load reads it zero times; this keeps the shape that makes
+  // that true, so the two cannot drift apart.
+  const refresh = report.slice(report.indexOf('async function refresh()'), report.indexOf('if($(\'load\'))'));
+  if (/listProductTypes/.test(refresh)) {
+    throw new Error('refresh() must not read the category list (Blake #1)');
   }
-  if (/listProductTypes\(\{[\s\S]*?orderIds/.test(report)) {
-    throw new Error('listProductTypes must not pass period orderIds');
+  if (!/addEventListener\('pointerdown',ensureProductTypes\)/.test(report)) {
+    throw new Error('the category list must be read when the control is opened');
   }
-  if (!scope.includes('productTypesQuery(companyId, connectionId)')) {
-    throw new Error('productTypesQuery must be store-scoped (no orderIds)');
+  if (!scope.includes('export function productTypesQuery(companyId)')) {
+    throw new Error('productTypesQuery takes the company alone');
   }
-  if (/export function productTypesQuery\([^)]*orderIds/.test(scope)) {
-    throw new Error('productTypesQuery still takes orderIds');
+  if (!/from public\.products_master/.test(scope) || /distinct[\s\S]{0,200}shopify_order_lines/.test(scope)) {
+    throw new Error('the category list comes from the catalogue, not a scan of the order lines');
+  }
+  // The match reads the period inside the query; a list of order ids is what made it 172 calls.
+  if (/matchProducts\(\{[^}]*orderIds/.test(report) || /loadProductMatches\([^)]*orderIds/.test(page)) {
+    throw new Error('no order id list is sent to the matcher (Blake #1)');
+  }
+  if (!/matchProducts\(\{[^}]*start:/.test(report)) {
+    throw new Error('the matcher is given the period instead');
+  }
+  if (!scope.includes("jsonb_array_elements(d.ledger)") || /unnest/.test(scope)) {
+    throw new Error('the matcher scopes by the day ledger, not an id array');
   }
 });
-
 r.test('Product match tooMany refuses without throwing away the report', () => {
   const scope = read('silo-attribution-product-scope.js');
   const report = read('silo-attribution-report.js');

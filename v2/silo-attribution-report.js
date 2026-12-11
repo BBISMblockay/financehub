@@ -145,7 +145,9 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
 //
 // `matchProducts` / `listProductTypes` are optional product-scope hooks
 // (silo-attribution-product-scope.js). Without them the Product / Category
-// controls stay idle and the full report draws as before.
+// controls stay idle and the full report draws as before. `matchProducts` takes
+// the PERIOD, not a list of order ids: one query for the whole window. The
+// category list is read on first use of the control, never during a load.
 export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProducts=null,listProductTypes=null}) {
   let report=null,fullReport=null,priorReport=null,priorUnavailable=false,scopeNotice='',page=0,sequence=0,productTypes=[];
   const $=id=>root.querySelector('#'+id),money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency}).format(n/100);
@@ -374,8 +376,7 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
           loading('Filtering to matching products…');
           try{
             const matched=await matchProducts({
-              connectionId:args.connectionId,
-              orderIds:result.orders.map(o=>o.order_id),
+              connectionId:args.connectionId,start:args.start,end:args.end,
               title:args.product,category:args.category,
             });
             if(current!==sequence)return;
@@ -400,8 +401,7 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
           if(report.scoped&&matchProducts){
             try{
               const matched=await matchProducts({
-                connectionId:args.connectionId,
-                orderIds:prior.orders.map(o=>o.order_id),
+                connectionId:args.connectionId,start:compareRange.start,end:compareRange.end,
                 title:args.product,category:args.category,
               });
               if(matched.active)priorReport=scopeReport(prior,matched.orderIds,matched.hits);
@@ -415,15 +415,6 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
       }
       loading('Matching journeys and ad spend…');
       draw();
-      // Category dropdown is discovery-only: one store-scoped RPC after first paint, never a
-      // chunked probe over every order id before draw() (Blake finding #1).
-      if(listProductTypes){
-        listProductTypes({connectionId:args.connectionId}).then(types=>{
-          if(current!==sequence)return;
-          productTypes=types||[];
-          fillCategoryOptions(productTypes);
-        }).catch(()=>{/* miss leaves "All categories" */});
-      }
       $('overview').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Matching customer journeys and ad spend…</p>';$('journeys').textContent='';
       $('journeymap').innerHTML='<p class="attr-context attr-inline-loading"><span class="attr-spinner" aria-hidden="true"></span>Mapping customer journeys…</p>';
       const [j,s,ps]=await Promise.allSettled([
@@ -466,6 +457,20 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     $('product').addEventListener('change',refresh);
   }
   if($('category'))$('category').onchange=refresh;
+  // The category list is the CONTROL'S OWN data: nothing on the page needs it until somebody
+  // opens the control. Reading it during every load cost a 2.6M-row scan on a live store
+  // (8.4s, measured 2026-12-11), so it is read on first use and never inside a load.
+  let typesLoaded=false;
+  async function ensureProductTypes(){
+    if(!listProductTypes||typesLoaded)return;
+    typesLoaded=true;
+    try{productTypes=await listProductTypes();fillCategoryOptions(productTypes);}
+    catch{typesLoaded=false;/* a miss leaves "All categories" and tries again next time */}
+  }
+  if($('category')){
+    $('category').addEventListener('pointerdown',ensureProductTypes);
+    $('category').addEventListener('focus',ensureProductTypes);
+  }
   $('search').oninput=()=>{page=0;drawOrders();};$('channel').onchange=$('role').onchange=()=>{page=0;drawOrders();};$('previous').onclick=()=>{page--;drawOrders();};$('next').onclick=()=>{page++;drawOrders();};$('close').onclick=()=>$('journey').close();
   if($('tieout'))$('tieout').onclick=()=>$('tieout-detail').showModal();
   $('tieout-detail').querySelector('[data-close]').onclick=()=>$('tieout-detail').close();

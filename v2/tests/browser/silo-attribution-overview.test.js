@@ -36,13 +36,36 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
    // Every read this page makes, in order, with its start and its end: what proves the boot
    // reads overlap and that ad spend is asked for alongside the orders rather than after them.
    window.callLog=[];const log=e=>window.callLog.push(e);
-   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>{const tag=/as days_collected/.test(args&&args.query||'')?'coverage':/jsonb_array_elements/.test(args&&args.query||'')?'ledger-day':/shopify_attribution_orders/.test(args&&args.query||'')?'journeys':name;log('start '+tag);await new Promise(r=>setTimeout(r,window.slowRpc||2));const out={data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
+   // Every query this page sends to shopify_order_lines, verbatim: one probe that carries an
+   // order id list is one that grows with the period (2026-12-11).
+   window.orderLineQueries=[];window.productTypeQueries=[];
+   // When the report FIRST becomes visible. A read that starts after this cannot have held up
+   // the first paint, which is the only thing that makes a discovery probe safe.
+   (()=>{const results=document.getElementById('results');if(!results)return;
+    new MutationObserver(()=>{if(!results.hidden&&!window.callLog.includes('paint results'))log('paint results');}).observe(results,{attributes:true,attributeFilter:['hidden']});})();
+   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>{const tag=/shopify_order_lines/.test(args&&args.query||'')?'order-lines':/products_master/.test(args&&args.query||'')?'product-types':/as days_collected/.test(args&&args.query||'')?'coverage':/jsonb_array_elements/.test(args&&args.query||'')?'ledger-day':/shopify_attribution_orders/.test(args&&args.query||'')?'journeys':name;log('start '+tag);await new Promise(r=>setTimeout(r,window.slowRpc||2));const out={data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
     // Both report reads go through the reporting engine: the ledger rows, and the journeys
     // projected to the fields the rollup classifies.
     :/as days_collected/.test(args&&args.query||'')?[{connection_id:fixture.store,first_day:'2026-08-01',last_day:'2026-09-30',days_collected:61,funded_days:61}]
     // The ledger read names the day's ledger array; it also mentions shopify_attribution_orders
     // (it looks the day's order ids up there by id, which is what makes it fast), so it has to be
     // recognised BEFORE the journey read. It answers in chunks of up to 2000 entries, not rows.
+    // Product scope (2026-12-11). The match query names the day ledger too -- it reads the
+    // period there instead of being handed order ids -- so it has to be recognised BEFORE the
+    // ledger read. One row: the count, and the ids only while the answer is worth carrying.
+    // lineFixture gives the store two matching orders; manyLines answers past the cap, which
+    // is the only way to reach the refusal.
+    :/shopify_order_lines/.test(args&&args.query||'')?(()=>{
+      window.orderLineQueries.push(String(args&&args.query||''));
+      if(!window.lineFixture)return [{matched_orders:0,order_ids:[],titles:[]}];
+      if(window.manyLines)return [{matched_orders:30000,order_ids:null,titles:null}];
+      return [{matched_orders:2,order_ids:['1','2'],titles:['Synthetic tee','Synthetic tee']}];
+    })()
+    // The category list: the company's own catalogue, read only when somebody opens the control.
+    :/products_master/.test(args&&args.query||'')?(()=>{
+      window.productTypeQueries.push(String(args&&args.query||''));
+      return window.lineFixture?[{product_type:'Hats'},{product_type:'Tees'}]:[];
+    })()
     :String(args&&args.query||'').includes('jsonb_array_elements(d.ledger)')?(window.emptyFixture?[]:[{chunk:0,rows:fixture.rows}])
     // The journey read answers with ONE row: the five fields classify() reads, once per distinct
     // combination, plus one compact entry per order referring to them by index.
@@ -65,9 +88,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
       return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
     })()]
-    // Product title / category scope (2026-12-11): types dropdown and matching order ids.
-    // The fixture has no line items, so both answer empty rather than unexpected.
-    :/shopify_order_lines/.test(args&&args.query||'')?[]
+
     :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()};log('end '+tag);return out;},from(table){log('start '+table);const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(settle){const resolve=v=>{setTimeout(()=>{log('end '+table);settle(v);},2);};
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});
@@ -424,6 +445,94 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.ok(!/Faire/.test(scorecard),'a channel no ad platform answers to is not invented as a spend source');
   assert.equal(await page.locator('#spend').innerText(),'$402.50','Amazon spend joins the marketing total');
 
-  assert.deepEqual(errors,[]);console.log('Attribution browser: four tabs, the Overview journey map, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states passed');
+  // ---- A control's own data never delays the first paint (2026-12-11) ---------------------
+  // The Category dropdown's probe shipped AWAITED BEFORE draw(), chunked over every order id in
+  // the period at 400 a query: ~170 round trips in front of the first paint on a real 30-day
+  // period. Nothing that only fills a control belongs in that path, and nothing in it may scale
+  // with the number of rows. Both halves are pinned here because neither changes what the page
+  // DRAWS, so no assertion about the drawing could have caught it.
+  await page.evaluate(()=>{window.callLog.length=0;window.orderLineQueries.length=0;window.productTypeQueries.length=0;});
+  await page.locator('#load').click();
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
+  const probeLog=await page.evaluate(()=>window.callLog.slice());
+  assert.ok(probeLog.includes('paint results'),'the report became visible');
+  assert.deepEqual(await page.evaluate(()=>window.productTypeQueries.slice()),[],
+    'a whole load reads the category list zero times (saw '+JSON.stringify(probeLog)+')');
+  assert.deepEqual(await page.evaluate(()=>window.orderLineQueries.slice()),[],
+    'and an idle product filter asks nothing of the order lines');
+  // Opening the control is what reads its data, once, from the company's own catalogue.
+  const openCategory=()=>page.evaluate(()=>{
+   const sel=document.querySelector('#category');
+   sel.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+   sel.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+  });
+  await openCategory();
+  await page.waitForFunction(()=>window.productTypeQueries.length>0,null,{timeout:20000});
+  // Opening it again reads nothing: the list belongs to the store, not to this press.
+  await openCategory();await page.waitForTimeout(250);
+  const typeQueries=await page.evaluate(()=>window.productTypeQueries.slice());
+  assert.equal(typeQueries.length,1,'read once, not once per open');
+  assert.ok(!/unnest\(array\[/.test(typeQueries[0]),'the list carries no order id list');
+  assert.ok(!/shopify_order_lines/.test(typeQueries[0]),'and does not scan the order lines for it');
+
+  // ---- A refusal outlives the load that produced it (2026-12-11) --------------------------
+  // refresh() clears #status when it finishes, so a notice parked there is wiped by its own
+  // load a few seconds later -- leaving a filter filled in and nothing saying why it did
+  // nothing. The scope chip row sits beside the filters and survives the load.
+  await page.evaluate(()=>{window.amazonFixture=false;window.lineFixture=true;window.manyLines=true;window.orderLineQueries.length=0;});
+  await page.evaluate(()=>{const p=document.querySelector('#product');p.value='tee';p.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForFunction(()=>/too many orders/i.test(document.querySelector('#scopechips')?.innerText||''),null,{timeout:20000});
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
+  await page.waitForFunction(()=>document.querySelector('#status').hidden,null,{timeout:20000});
+  assert.match(await page.locator('#scopechips').innerText(),/too many orders/i,
+    'the refusal is still on screen after the load that raised it finished');
+  assert.match(await page.locator('#scopechips').innerText(),/tee/,'next to the filter it refused');
+  // ONE query for the whole period, reading the period from the day ledger. Chunks of 400
+  // order ids were 172 round trips on a real 30-day window (measured 2026-12-11).
+  const matchQueries=await page.evaluate(()=>window.orderLineQueries.slice());
+  assert.equal(matchQueries.length,1,'one match query per search, whatever the order count');
+  assert.ok(/jsonb_array_elements\(d\.ledger\)/.test(matchQueries[0]),'the period is read in the query');
+  assert.ok(!/unnest\(array\[/.test(matchQueries[0]),'so the browser sends no order id list');
+  // And the report it could not scope is the full one, not an empty screen.
+  assert.equal(await page.locator('#tieout').innerText(),'✓ Matches Shopify · 1/1 days');
+
+  // ---- An optional column never steals another column's rule (2026-12-11) -----------------
+  // Both of this page's conditional columns -- "vs prior" when compare is on, "Product" when a
+  // scope matches -- were inserted in front of rules written as nth-child, so turning either on
+  // moved a width and an alignment onto the wrong cell and hid the wrong header on a phone.
+  // Column rules are classes now; these are the assertions that keep them that way.
+  await page.evaluate(()=>{window.manyLines=false;});
+  await page.evaluate(()=>{const c=document.querySelector('#compare');c.value='prior';c.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForFunction(()=>/vs prior/i.test(document.querySelector('.attr-scorecard thead')?.innerText||''),null,{timeout:20000});
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
+  await page.locator('#orders-tab').click();
+  await page.waitForSelector('.attr-order-table');
+  assert.match(await page.locator('.attr-order-table thead').innerText(),/Product/,'a scoped report names the product it matched');
+  const columns=await page.evaluate(()=>{
+   const tables=[...document.querySelectorAll('table.bcn-table')].filter(t=>t.offsetParent&&t.querySelector('tbody tr'))
+    .map(t=>({name:t.className,head:t.querySelectorAll('thead th').length,body:t.querySelector('tbody tr').children.length}));
+   const at=sel=>{const el=document.querySelector(sel);return el?getComputedStyle(el).textAlign:null;};
+   return {tables,share:at('.attr-scorecard td.attr-share-cell'),delta:at('.attr-scorecard tbody tr td.bcn-mono:nth-child(5)')};
+  });
+  assert.ok(columns.tables.length>=1,'a table with rows is on screen');
+  for(const t of columns.tables)assert.equal(t.body,t.head,`header and body cells agree on ${t.name} (${t.head} vs ${t.body})`);
+  // The share column's rule is the one an inserted column used to take.
+  assert.equal(columns.share,'left','the share cell keeps its own alignment with vs prior in front of it');
+  assert.equal(columns.delta,'right','and the inserted column did not inherit it');
+  // On a phone the two columns hidden by class are still the assists and the journey
+  // affordance, however many optional columns sit between them.
+  await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
+  // WHICH columns, not how many: hiding the wrong header leaves the same count on both rows
+  // while the body sits one column off its heading, which is how the nth-child rule read.
+  const narrowCols=await page.evaluate(()=>{
+   const t=document.querySelector('.attr-order-table');
+   const shown=els=>[...els].map((el,i)=>el.offsetParent!==null?i:null).filter(i=>i!==null);
+   return {heads:shown(t.querySelectorAll('thead th')),cells:shown(t.querySelector('tbody tr').children)};
+  });
+  assert.deepEqual(narrowCols.cells,narrowCols.heads,
+    `a phone hides the same columns in the head and the body (headers ${narrowCols.heads} vs cells ${narrowCols.cells})`);
+  await page.setViewportSize({width:1440,height:1050});await page.waitForTimeout(150);
+
+  assert.deepEqual(errors,[]);console.log('Attribution browser: four tabs, the Overview journey map, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states, the discovery probe off the paint path, a refusal that outlives its load and conditional columns that steal no rules passed');
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

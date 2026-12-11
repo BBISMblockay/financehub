@@ -255,4 +255,40 @@ jobs:
           run checkslast v2/silo-attribution-journey-map-ui.js \
             "s@root.innerHTML=strip+checksCard()@root.innerHTML=strip@; s@+card('Channels per order','',depth(map,money));@+card('Channels per order','',depth(map,money))+checksCard();@" \
             v2/tests/browser/silo-attribution-overview.test.js
+          # ---- What a diff cannot show (2026-12-11, review of #1646) --------------------------
+          # Three faults shipped past both review cycles and every test in this repo, because
+          # none of them changes what the page says: a control's own data read inside the load,
+          # a notice wiped by the load that raised it, and an optional column taking a rule
+          # written as nth-child. Each is pinned to the assertion that catches it, and each
+          # mutation restores the shipped fault.
+          #
+          # The category list read during the load, which cost a 2.6M-row scan per load.
+          run probeinload v2/silo-attribution-report.js \
+            "s@      loading('Matching journeys and ad spend…');@      loading('Matching journeys and ad spend…');if(listProductTypes){try{fillCategoryOptions(await listProductTypes()||[]);}catch{}}@" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # Read again on every open instead of once.
+          run probereadseverytime v2/silo-attribution-report.js \
+            's@if(!listProductTypes||typesLoaded)return;@if(!listProductTypes)return;@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # The list taken from the order lines (2.6M rows, 8.4s) rather than the catalogue.
+          run typesfromorderlines v2/silo-attribution-product-scope.js \
+            's@from public.products_master@from public.shopify_order_lines@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # The match handed a list of order ids again: one query becomes one per 400 orders.
+          run matchbyorderidlist v2/silo-attribution-product-scope.js \
+            "s@  select distinct (jsonb_array_elements(d.ledger) ->> 'order_id') as order_id@  select unnest(array['1','2']::text[]) as order_id@" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # The refusal parked on #status, which refresh() clears when it finishes.
+          run refusalonstatus v2/silo-attribution-report.js \
+            "s@              scopeNotice='Matched too many orders — showing the full period. Narrow the search.';@              status('Product filter matched too many orders; narrow the search','neg');@" \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # The share column's width and alignment keyed to nth-child(5), which "vs prior" takes.
+          run scorecardnthchild v2/silo-attribution.css \
+            's@table.bcn-table.attr-scorecard td.attr-share-cell{@table.bcn-table.attr-scorecard td:nth-child(5){@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # The phone rule hiding header 5 and 6 by position: with a Product column between them
+          # the head and the body hide DIFFERENT columns and the table sits one column off.
+          run mobilenthchild v2/silo-attribution.css \
+            's@table.bcn-table.attr-order-table th.attr-assists,table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th.attr-open@table.bcn-table.attr-order-table th:nth-child(5),table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th:nth-child(6)@' \
+            v2/tests/browser/silo-attribution-overview.test.js
           exit $fail
