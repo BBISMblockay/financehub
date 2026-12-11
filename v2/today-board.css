@@ -1,26 +1,29 @@
-/* Today -- the suite board. Beacon tokens only; no new CSS variables.
+/* Today -- one job, a decision, and evidence you can open. Beacon tokens
+ * only; no new CSS variables.
  *
- * The lead is the one piece of editorial typography on the page: a decision in
- * a sentence, not a card of numbers. Everything under it is a hairline list,
+ * The decision is the one piece of editorial typography on the page: a
+ * sentence, not a card of numbers. Everything under it sits on hairlines,
  * because a board of cards reads as a dashboard and this is meant to read as
- * what SILO already found. Numbers and records are IBM Plex Mono, per Beacon.
+ * what SILO already found. Numbers, records and query text are IBM Plex Mono,
+ * per Beacon.
  */
 
-.tb-wrap { display: flex; flex-direction: column; gap: 18px; }
+.tb-wrap { display: flex; flex-direction: column; gap: 20px; }
 
-/* ---------------------------------------------------------------- switcher */
+/* -------------------------------------------------------- question + clock */
 .tb-tabs { margin: 0; }
 
 .tb-kick {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   font-family: var(--bcn-mono);
-  font-size: 11px; letter-spacing: .04em; text-transform: uppercase;
+  font-size: 11px; letter-spacing: .04em;
   color: var(--bcn-ink-3);
 }
-.tb-kick-suite { color: var(--bcn-ink); font-weight: 700; }
-.tb-kick-hello { color: var(--bcn-ink-2); text-transform: none; letter-spacing: 0; font-size: 12px; }
-.tb-kick-read::before,
-.tb-kick-hello::before { content: '·'; margin-right: 10px; color: var(--bcn-ink-3); }
+.tb-kick-q {
+  color: var(--bcn-ink); font-weight: 700;
+  text-transform: uppercase; letter-spacing: .07em;
+}
+.tb-kick-read::before { content: '·'; margin-right: 10px; color: var(--bcn-ink-3); }
 .tb-kick-read--live { color: var(--bcn-accent); }
 .tb-again {
   margin-left: auto;
@@ -30,79 +33,102 @@
   padding: 5px 10px; cursor: pointer;
 }
 .tb-again:hover { color: var(--bcn-ink); border-color: var(--bcn-accent); }
+.tb-again[disabled] { opacity: .5; cursor: default; }
 
-/* -------------------------------------------------------------------- lead */
-.tb-block--lead { border-top: 1px solid var(--bcn-border); padding-top: 16px; }
-.tb-lead-head {
-  font-size: clamp(24px, 3.2vw, 40px);
-  line-height: 1.1; font-weight: 700; letter-spacing: -.02em;
-  color: var(--bcn-ink); max-width: 30ch;
-}
-.tb-lead-sub {
-  margin-top: 10px;
-  font-family: var(--bcn-mono); font-size: 11.5px; line-height: 1.6;
-  color: var(--bcn-ink-3); max-width: 70ch;
-}
-
-/* ----------------------------------------------------------------- numbers */
-.tb-nums {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
-  border-top: 1px solid var(--bcn-border);
-}
-.tb-num { padding: 14px 18px 14px 0; min-width: 0; }
-.tb-num-label {
-  font-size: 11px; color: var(--bcn-ink-3); letter-spacing: .03em;
-  text-transform: uppercase;
-}
-.tb-num-value {
-  margin-top: 6px;
-  font-family: var(--bcn-mono); font-size: 26px; font-weight: 600;
-  color: var(--bcn-ink); overflow-wrap: anywhere;
-}
-.tb-tone--neg { color: var(--bcn-neg); }
-.tb-tone--warn { color: var(--bcn-warn); }
-.tb-tone--pos { color: var(--bcn-pos); }
-
-/* -------------------------------------------------------------------- bars */
-.tb-bars { display: flex; flex-direction: column; gap: 8px; }
-.tb-bar { display: grid; grid-template-columns: minmax(0, 14ch) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
-.tb-bar-label { font-size: 12px; color: var(--bcn-ink-2); min-width: 0; overflow-wrap: anywhere; }
-.tb-bar-track { height: 6px; background: var(--bcn-sunken); border-radius: 3px; overflow: hidden; }
-.tb-bar-fill { height: 100%; background: var(--bcn-accent); }
-.tb-bar-fill.tb-tone--neg { background: var(--bcn-neg); }
-.tb-bar-fill.tb-tone--warn { background: var(--bcn-warn); }
-.tb-bar-value { font-family: var(--bcn-mono); font-size: 12px; color: var(--bcn-ink); }
-
-/* ------------------------------------------------------------------- queue */
-.tb-block-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
-.tb-block-title {
-  margin: 0; font-size: 12px; font-weight: 700;
-  letter-spacing: .07em; text-transform: uppercase; color: var(--bcn-ink-3);
-}
-.tb-block-sub { font-size: 11px; color: var(--bcn-ink-3); }
-
-.tb-queue { display: flex; flex-direction: column; }
-.tb-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px; align-items: center;
-  padding: 13px 0; border-top: 1px solid var(--bcn-border);
-}
-.tb-row:last-child { border-bottom: 1px solid var(--bcn-border); }
-.tb-row-main { min-width: 0; }
-.tb-row-title { font-size: 14.5px; font-weight: 600; color: var(--bcn-ink); overflow-wrap: anywhere; }
-.tb-row-detail { margin-top: 3px; font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-2); overflow-wrap: anywhere; }
-.tb-row-record { margin-top: 3px; font-family: var(--bcn-mono); font-size: 10.5px; color: var(--bcn-ink-3); overflow-wrap: anywhere; }
-.tb-row--neg .tb-row-detail { color: var(--bcn-neg); }
-.tb-row--warn .tb-row-detail { color: var(--bcn-warn); }
-
-.tb-row-side { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
-.tb-tag {
+/* ------------------------------------------------------------ trace strip */
+.tb-trace { display: flex; flex-wrap: wrap; gap: 6px; }
+.tb-pill {
   font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .07em;
-  text-transform: uppercase; padding: 3px 7px; border-radius: 4px;
-  border: 1px solid var(--bcn-border); color: var(--bcn-ink-3); white-space: nowrap;
+  text-transform: uppercase; white-space: nowrap;
+  padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--bcn-border); color: var(--bcn-ink-3);
+  background: var(--bcn-sunken);
 }
-.tb-tag--mine { color: var(--bcn-accent); border-color: var(--bcn-accent); }
-.tb-open { white-space: nowrap; }
+.tb-pill--ok { color: var(--bcn-ink-2); }
+.tb-pill--live { color: var(--bcn-accent); border-color: var(--bcn-accent); }
+.tb-pill--bad { color: var(--bcn-neg); border-color: var(--bcn-neg); }
+
+/* ---------------------------------------------------------------- decision */
+.tb-decision { border-top: 1px solid var(--bcn-border); padding-top: 18px; }
+.tb-decision-head {
+  margin: 0;
+  font-size: clamp(26px, 3.6vw, 46px);
+  line-height: 1.08; font-weight: 700; letter-spacing: -.025em;
+  color: var(--bcn-ink); max-width: 32ch;
+}
+.tb-decision-trade {
+  margin-top: 12px;
+  font-size: 13.5px; line-height: 1.65;
+  color: var(--bcn-ink-2); max-width: 74ch;
+}
+
+/* ---------------------------------------------------------------- evidence */
+.tb-ev {
+  display: grid; grid-template-columns: 2.4ch minmax(0, 1fr);
+  gap: 14px; align-items: start;
+  padding: 15px 0; border-top: 1px solid var(--bcn-border);
+}
+.tb-ev-num { font-size: 11px; color: var(--bcn-ink-3); padding-top: 3px; }
+.tb-ev-main { min-width: 0; }
+.tb-ev-label {
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--bcn-ink-3); margin-bottom: 5px;
+}
+.tb-ev-claim { font-size: 15px; line-height: 1.5; color: var(--bcn-ink); overflow-wrap: anywhere; }
+.tb-ev-detail {
+  margin-top: 5px;
+  font-family: var(--bcn-mono); font-size: 11px; line-height: 1.6;
+  color: var(--bcn-ink-3); overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------- source dock */
+.tb-chip {
+  margin-top: 9px;
+  background: none; border: 1px dashed var(--bcn-border); border-radius: 5px;
+  color: var(--bcn-ink-3); font-family: var(--bcn-mono);
+  font-size: 9.5px; letter-spacing: .07em; text-transform: uppercase;
+  padding: 4px 8px; cursor: pointer;
+}
+.tb-chip:hover, .tb-chip--open { color: var(--bcn-accent); border-color: var(--bcn-accent); border-style: solid; }
+
+.tb-dock {
+  margin-top: 10px; padding: 12px 14px;
+  background: var(--bcn-sunken); border: 1px solid var(--bcn-border); border-radius: 8px;
+  overflow-x: auto;
+}
+.tb-dock-head {
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--bcn-ink-3); margin-bottom: 7px;
+}
+.tb-dock-head + .tb-dock-head,
+.tb-dock-sql + .tb-dock-head { margin-top: 14px; }
+.tb-dock-sql {
+  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 10.5px; line-height: 1.55; color: var(--bcn-ink-2);
+}
+.tb-dock-empty { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); }
+table.tb-dock-table { width: 100%; font-size: 11px; }
+table.tb-dock-table th {
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--bcn-ink-3);
+}
+table.tb-dock-table td { vertical-align: top; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------- what moved */
+.tb-moved { border-top: 1px solid var(--bcn-border); padding-top: 15px; }
+.tb-moved-head {
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--bcn-ink-3);
+}
+.tb-moved-band {
+  margin-top: 10px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 14px;
+}
+.tb-moved-cell { min-width: 0; }
+.tb-moved-label { font-size: 11px; color: var(--bcn-ink-3); }
+.tb-moved-value { margin-top: 4px; font-size: 24px; font-weight: 600; color: var(--bcn-ink); overflow-wrap: anywhere; }
+.tb-moved-note { margin-top: 3px; font-family: var(--bcn-mono); font-size: 10.5px; color: var(--bcn-ink-3); overflow-wrap: anywhere; }
 
 /* ------------------------------------------------------------ quiet + foot */
 .tb-quiet {
@@ -117,8 +143,13 @@
 }
 
 @media (max-width: 680px) {
-  .tb-row { grid-template-columns: minmax(0, 1fr); }
-  .tb-row-side { justify-content: flex-start; }
+  .tb-ev { grid-template-columns: 2ch minmax(0, 1fr); gap: 10px; }
   .tb-again { margin-left: 0; }
-  .tb-num { padding-right: 0; }
+  .tb-dock { padding: 10px; }
 }
+
+/* The chip and the way into the page that owns the work, side by side. */
+.tb-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tb-decision .tb-acts { margin-top: 14px; }
+.tb-open { white-space: nowrap; }
+.tb-acts .tb-chip { margin-top: 0; }

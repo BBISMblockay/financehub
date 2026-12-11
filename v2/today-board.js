@@ -1,37 +1,40 @@
-/* Today -- the board SILO has already looked at, by suite.
+/* Today -- ONE JOB, answered before you got here, with its evidence openable.
  *
- * WHAT IT IS. Blake, 2026-12-11: "v4 can be ask silo in concept but like a
- * proactive generative ask silo page and not stale waiting for prompts", and
- * then, on the first mockup, "How would this look to workers this feels like
- * ceo board lol" and "If all same just call it more suite or department and
- * say hello Jenny." So this page opens already full, and it is honest about
- * whose board it is: it greets the person by name and says plainly that
- * everyone in the suite sees these same rows.
+ * WHY THIS REPLACED THE SUITE TABS. Blake, 2026-12-11, on the board PR 1
+ * shipped: "This page looks like just suite department lists. Not great. Or
+ * even close to our plan." The tabs were the failure, not the contents: the
+ * whole premise of v4 is that you should not have to decide whether "can we
+ * still run the next launch?" is a Marketing, Buying or Finance question --
+ * it is all three -- and a tab strip makes you decide that before you read
+ * anything. So this page asks one question, answers it with a decision and a
+ * trade-off, and numbers the evidence underneath.
  *
- * WHERE EVERY WORD COMES FROM. public.silo_board_blocks (migration
- * 20261211090000) -- one row per block, carrying its kind, its title and one
- * declared SELECT, written only by migration. This file runs those queries
- * through `chat_run_readonly_query` (SECURITY INVOKER, SELECT-only), so RLS is
- * the tenant boundary exactly as on every other page, and a board costs no
- * model call at all. Nothing here is generated, and nothing here writes.
+ * WHAT MAKES A CLAIM CHECKABLE. Every evidence row carries the query that
+ * produced it and the rows it returned, openable where it sits. A claim you
+ * cannot open is a claim you have to trust, and this page is meant to be read
+ * by somebody deciding whether to run a launch.
  *
- * WHAT IT REFUSES TO DO. It does not restate a number another page owns in
- * different words: a queue row names its own record and opens the page that
- * owns it, and that page stays the record. It does not offer an action,
- * because PR 1 ships no write path and a button that only opens a drawer is a
- * worse answer than a link. It does not call a row "yours" unless the record
- * actually names the person -- on production `assigned_to` is null on every
- * open payment request, so almost every finance row reads "anyone in accounts
- * payable", which is the truth about the data and not a personalisation.
+ * WHERE EVERY WORD COMES FROM. public.silo_board_jobs (the question) and
+ * public.silo_board_blocks (the decision, the evidence, what moved), migration
+ * 20261211200000. One declared SELECT per block, written only by a migration,
+ * run here through `chat_run_readonly_query` (SECURITY INVOKER, SELECT-only),
+ * so RLS is the tenant boundary exactly as on every other page and the page
+ * costs no model call at all. Nothing here is generated, and nothing writes.
  *
- * COLUMN CONTRACTS. A block declares its kind and the kind fixes the columns:
- *   lead     headline, detail
- *   queue    title, detail, record, open_label, open_href  (tone, is_mine extra)
- *   numbers  label, value                                  (tone extra)
- *   bars     label, value, pct                             (tone extra)
- *   quiet    label
- * A block whose first row is missing a required column is SKIPPED, not drawn
- * with blanks -- a half-drawn block is how a board starts lying.
+ * WHAT IT STILL REFUSES TO DO. It offers no action: there is no write path for
+ * this board yet, and a button that only opens a drawer is a worse answer than
+ * a link into the page that owns the work. It does not restate a number in
+ * different words from the page that owns it. And it does not report an
+ * all-clear it did not measure: a block that fails, or answers with columns
+ * its kind cannot draw, is COUNTED and said out loud.
+ *
+ * COLUMN CONTRACTS. The kind fixes the columns:
+ *   decision  headline, tradeoff
+ *   evidence  claim                        (detail extra)
+ *   moved     label, value                 (note extra)
+ *   quiet     label
+ * A block whose first row is missing a required column is counted as broken,
+ * not drawn with blanks -- a half-drawn block is how a board starts lying.
  *
  * Generic by construction: no company, entity_key or id appears anywhere here.
  */
@@ -44,44 +47,34 @@
    * database row, so it is checked here rather than trusted: one of SILO's own
    * v2 pages, optionally with a query string, and nothing else. A row that
    * fails this is drawn WITHOUT its button instead of being dropped, because
-   * the row itself is still true. */
+   * the claim itself is still true. */
   var HREF_OK = /^\/v2\/[A-Za-z0-9._-]+\.html(\?[A-Za-z0-9=&_.%-]*)?$/;
 
-  var SUITES = [
-    { key: 'owner',      label: 'Owner' },
-    { key: 'marketing',  label: 'Marketing' },
-    { key: 'finance',    label: 'Accounts payable' },
-    { key: 'purchasing', label: 'Purchasing' }
-  ];
-
   var REQUIRED = {
-    lead:    ['headline', 'detail'],
-    // A queue row must be able to open the record it belongs to: that is the
-    // whole claim that this board is a second door and not a second version
-    // of the truth. So open_label and open_href are REQUIRED, not optional.
-    // tone and is_mine are not: a row with no tone is drawn plainly, and a
-    // row that names nobody says so.
-    queue:   ['title', 'detail', 'record', 'open_label', 'open_href'],
-    numbers: ['label', 'value'],
-    bars:    ['label', 'value', 'pct'],
-    quiet:   ['label']
+    decision: ['headline', 'tradeoff'],
+    evidence: ['claim'],
+    moved:    ['label', 'value'],
+    quiet:    ['label']
   };
+
+  /* The order the page draws, whatever order the rows arrive in. A kind this
+   * page does not know (the four PR 1 suite kinds, or one added later by a
+   * migration this file has not caught up with) is not drawn at all -- and
+   * because it is never drawn it is never counted as read either. */
+  var ORDER = ['decision', 'evidence', 'moved', 'quiet'];
 
   var S = {
     db: null,
     company: null,
     person: '',
-    // Null until loadBlocks() has answered. Nothing may be read, cached or
-    // offered as a press before then: a suite loaded with no blocks caches an
-    // empty result, and the board then says "Nothing in … needs you" about a
-    // suite it never read -- the false all-clear by another route.
-    blocks: null,          // every block row this workspace can read
-    suite: 'owner',
-    data: {},              // suite -> [{ block, rows }]
-    loading: {},           // suite -> true
-    error: {},             // suite -> message
-    failed: {},            // suite -> how many blocks could not be read
-    readAt: {}             // suite -> Date
+    jobs: null,            // null until read; [] means none ship for this workspace
+    job: null,             // the job_key being shown
+    blocks: null,          // every block row this workspace can read, any job
+    entries: {},           // job_key -> [{ block, rows, failed, broken }]
+    loading: {},           // job_key -> true
+    error: {},             // job_key -> message
+    readAt: {},            // job_key -> Date
+    open: {}               // block_key -> true  (its dock is open)
   };
 
   /* ------------------------------------------------------------------ SQL */
@@ -97,6 +90,13 @@
    *  built here, which is what keeps the SQL reviewable in the migration. */
   function fill(query) {
     return String(query).split('{{company}}').join(companyLiteral());
+  }
+
+  /** What the dock SHOWS. The company id is the viewer's own workspace and
+   *  adds nothing to a reader, so the dock shows the declared form with a
+   *  readable name in its place -- the query as the migration wrote it. */
+  function shown(query) {
+    return String(query).split('{{company}}').join('$company').trim();
   }
 
   async function runBlock(block) {
@@ -123,65 +123,72 @@
 
   /* ------------------------------------------------------------- loading */
 
-  async function loadBlocks() {
-    var r = await S.db
-      .from('silo_board_blocks')
-      .select('block_key, suite, slot, kind, title, subtitle, query')
-      .order('suite')
+  async function loadJobs() {
+    var jobs = await S.db
+      .from('silo_board_jobs')
+      .select('job_key, question, slot')
       .order('slot');
-    if (r.error) throw new Error(r.error.message || 'Could not read the board');
-    S.blocks = r.data || [];
+    if (jobs.error) throw new Error(jobs.error.message || 'Could not read the board');
+    var blocks = await S.db
+      .from('silo_board_blocks')
+      .select('block_key, job_key, slot, kind, title, subtitle, query')
+      .not('job_key', 'is', null)
+      .order('slot');
+    if (blocks.error) throw new Error(blocks.error.message || 'Could not read the board');
+    S.jobs = jobs.data || [];
+    S.blocks = blocks.data || [];
+    if (!S.job && S.jobs.length) S.job = S.jobs[0].job_key;
   }
 
-  async function loadSuite(suite, force) {
-    if (!S.blocks) return;
-    if (S.loading[suite]) return;
-    if (S.data[suite] && !force) return;
-    S.loading[suite] = true;
-    S.error[suite] = '';
+  function blocksOf(jobKey) {
+    return (S.blocks || [])
+      .filter(function (b) { return b.job_key === jobKey && ORDER.indexOf(b.kind) >= 0; })
+      .sort(function (a, b) {
+        var ka = ORDER.indexOf(a.kind), kb = ORDER.indexOf(b.kind);
+        if (ka !== kb) return ka - kb;
+        return (a.slot || 0) - (b.slot || 0);
+      });
+  }
+
+  async function loadJob(jobKey, force) {
+    if (!jobKey || !S.blocks) return;
+    if (S.loading[jobKey]) return;
+    if (S.entries[jobKey] && !force) return;
+    S.loading[jobKey] = true;
+    S.error[jobKey] = '';
     render();
 
-    var mine = (S.blocks || []).filter(function (b) { return b.suite === suite; });
-    var out = [];
-    var failed = 0;
+    var mine = blocksOf(jobKey);
     try {
       var results = await Promise.all(mine.map(function (b) {
         return runBlock(b).then(
-          function (rows) { return { block: b, rows: rows, failed: false }; },
-          function (err) { return { block: b, rows: [], failed: true, message: err.message }; }
+          function (rows) { return { block: b, rows: rows, failed: false, broken: false }; },
+          function (err) { return { block: b, rows: [], failed: true, broken: false, message: err.message }; }
         );
       }));
       results.forEach(function (res) {
         if (res.failed) {
-          // One block that cannot run must not take the board down with it --
-          // but it must be COUNTED. "Nothing could be read" and "nothing needs
-          // you" are different sentences, and a board that says the second
-          // when it means the first is a false all-clear.
-          failed += 1;
           if (window.console) window.console.warn('Board block failed: ' + res.block.block_key, res.message);
           return;
         }
         if (!keeps(res.block.kind, res.rows)) {
-          // Not an absence: the query ran and answered with something this
-          // kind cannot draw, which is a column renamed under the block. It
-          // is counted and logged like a failure, or a malfunction becomes
-          // indistinguishable from "there was nothing to say".
-          failed += 1;
+          // The query ran and answered with something this kind cannot draw,
+          // which is a column renamed under the block. Counted and logged like
+          // a failure, or a malfunction becomes indistinguishable from "there
+          // was nothing to say".
+          res.broken = true;
           if (window.console) {
             window.console.warn('Board block broke its own column contract: '
               + res.block.block_key + ' (' + res.block.kind + ')');
           }
-          return;
         }
-        out.push(res);
       });
-      S.data[suite] = out;
-      S.failed[suite] = failed;
-      S.readAt[suite] = new Date();
+      S.entries[jobKey] = results;
+      S.readAt[jobKey] = new Date();
     } catch (err) {
-      S.error[suite] = err.message || String(err);
+      S.error[jobKey] = err.message || String(err);
     } finally {
-      S.loading[suite] = false;
+      S.loading[jobKey] = false;
       render();
     }
   }
@@ -195,109 +202,146 @@
     return n;
   }
 
-  function toneClass(tone) {
-    if (tone === 'neg') return 'tb-tone--neg';
-    if (tone === 'warn') return 'tb-tone--warn';
-    if (tone === 'pos') return 'tb-tone--pos';
-    return '';
+  function cellText(v) {
+    if (v === null || v === undefined) return '';
+    if (typeof v === 'object') { try { return JSON.stringify(v); } catch (e) { return String(v); } }
+    return String(v);
   }
 
-  function drawLead(block, rows) {
-    var row = rows[0];
-    var box = el('div', 'tb-lead');
-    box.appendChild(el('div', 'tb-lead-head', row.headline));
-    box.appendChild(el('div', 'tb-lead-sub', row.detail));
+  /* The dock: the block's own query and the rows it returned, where the claim
+   * sits. This is the whole difference between a page that tells you something
+   * and a page you can check. */
+  function drawDock(entry) {
+    var dock = el('div', 'tb-dock');
+    dock.setAttribute('data-dock', entry.block.block_key);
+
+    var qhead = el('div', 'tb-dock-head', 'The query it ran');
+    dock.appendChild(qhead);
+    dock.appendChild(el('pre', 'tb-dock-sql bcn-mono', shown(entry.block.query)));
+
+    var rows = entry.rows || [];
+    dock.appendChild(el('div', 'tb-dock-head', rows.length === 1
+      ? 'The row it returned'
+      : 'The ' + rows.length + ' rows it returned'));
+
+    if (!rows.length) {
+      dock.appendChild(el('div', 'tb-dock-empty', 'It returned nothing.'));
+      return dock;
+    }
+
+    var cols = Object.keys(rows[0] || {});
+    var table = el('table', 'bcn-table tb-dock-table');
+    var thead = el('thead');
+    var hr = el('tr');
+    cols.forEach(function (c) { hr.appendChild(el('th', null, c)); });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    var tbody = el('tbody');
+    rows.forEach(function (row) {
+      var tr = el('tr');
+      cols.forEach(function (c) { tr.appendChild(el('td', 'bcn-mono', cellText(row[c]))); });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    dock.appendChild(table);
+    return dock;
+  }
+
+  function drawDecision(entry) {
+    var row = entry.rows[0];
+    var box = el('section', 'tb-decision');
+    box.setAttribute('data-block', entry.block.block_key);
+    box.appendChild(el('h2', 'tb-decision-head', row.headline));
+    box.appendChild(el('div', 'tb-decision-trade', row.tradeoff));
+    var acts = el('div', 'tb-acts');
+    acts.appendChild(sourceChip(entry));
+    var link = openLink(row);
+    if (link) acts.appendChild(link);
+    box.appendChild(acts);
+    if (S.open[entry.block.block_key]) box.appendChild(drawDock(entry));
     return box;
   }
 
-  function drawNumbers(block, rows) {
-    var band = el('div', 'tb-nums');
-    rows.forEach(function (row) {
-      var cell = el('div', 'tb-num');
-      cell.appendChild(el('div', 'tb-num-label', row.label));
-      cell.appendChild(el('div', 'tb-num-value ' + toneClass(row.tone), row.value));
+  /* The page that OWNS the work. v4 is a second door, never a replacement, so
+   * a claim says which page holds the record behind it and goes there. The
+   * href is matched, not trusted: it arrives from a table row. */
+  function openLink(row) {
+    var href = row && row.open_href ? String(row.open_href) : '';
+    if (!href || !HREF_OK.test(href)) return null;
+    var link = el('a', 'bcn-btn bcn-btn--ghost tb-open', row.open_label || 'Open');
+    link.href = href;
+    return link;
+  }
+
+  function sourceChip(entry) {
+    var key = entry.block.block_key;
+    var open = !!S.open[key];
+    var chip = el('button', 'tb-chip' + (open ? ' tb-chip--open' : ''), open ? 'Hide the query' : 'Open the query');
+    chip.type = 'button';
+    chip.setAttribute('data-chip', key);
+    chip.setAttribute('aria-expanded', open ? 'true' : 'false');
+    chip.addEventListener('click', function () {
+      if (S.open[key]) delete S.open[key]; else S.open[key] = true;
+      render();
+    });
+    return chip;
+  }
+
+  function drawEvidence(entry, n) {
+    var row = entry.rows[0];
+    var sec = el('section', 'tb-ev');
+    sec.setAttribute('data-block', entry.block.block_key);
+
+    var num = el('div', 'tb-ev-num bcn-mono', String(n));
+    sec.appendChild(num);
+
+    var main = el('div', 'tb-ev-main');
+    if (entry.block.title) main.appendChild(el('div', 'tb-ev-label', entry.block.title));
+    main.appendChild(el('div', 'tb-ev-claim', row.claim));
+    if (row.detail) main.appendChild(el('div', 'tb-ev-detail', row.detail));
+    var acts = el('div', 'tb-acts');
+    acts.appendChild(sourceChip(entry));
+    var link = openLink(row);
+    if (link) acts.appendChild(link);
+    main.appendChild(acts);
+    if (S.open[entry.block.block_key]) main.appendChild(drawDock(entry));
+    sec.appendChild(main);
+    return sec;
+  }
+
+  function drawMoved(entry) {
+    var sec = el('section', 'tb-moved');
+    sec.setAttribute('data-block', entry.block.block_key);
+    if (entry.block.title) sec.appendChild(el('div', 'tb-moved-head', entry.block.title));
+    var band = el('div', 'tb-moved-band');
+    entry.rows.forEach(function (row) {
+      var cell = el('div', 'tb-moved-cell');
+      cell.appendChild(el('div', 'tb-moved-label', row.label));
+      cell.appendChild(el('div', 'tb-moved-value bcn-mono', row.value));
+      if (row.note) cell.appendChild(el('div', 'tb-moved-note', row.note));
       band.appendChild(cell);
     });
-    return band;
-  }
-
-  function drawBars(block, rows) {
-    var wrap = el('div', 'tb-bars');
-    rows.forEach(function (row) {
-      var line = el('div', 'tb-bar');
-      line.appendChild(el('div', 'tb-bar-label', row.label));
-      var track = el('div', 'tb-bar-track');
-      var fill = el('div', 'tb-bar-fill ' + toneClass(row.tone));
-      var pct = Number(row.pct);
-      fill.style.width = (isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0) + '%';
-      track.appendChild(fill);
-      line.appendChild(track);
-      line.appendChild(el('div', 'tb-bar-value', row.value));
-      wrap.appendChild(line);
-    });
-    return wrap;
-  }
-
-  function drawQueue(block, rows, suiteLabel) {
-    var list = el('div', 'tb-queue');
-    rows.forEach(function (row) {
-      var item = el('div', 'tb-row');
-
-      var main = el('div', 'tb-row-main');
-      main.appendChild(el('div', 'tb-row-title', row.title));
-      main.appendChild(el('div', 'tb-row-detail', row.detail));
-      if (row.record) main.appendChild(el('div', 'tb-row-record', row.record));
-      item.appendChild(main);
-
-      var side = el('div', 'tb-row-side');
-      // "yours" ONLY where the record itself names this person. Everything
-      // else says who it belongs to, which is the suite.
-      var tag = row.is_mine === true
-        ? el('span', 'tb-tag tb-tag--mine', 'yours')
-        : el('span', 'tb-tag tb-tag--free', 'anyone in ' + suiteLabel.toLowerCase());
-      side.appendChild(tag);
-
-      var href = row.open_href ? String(row.open_href) : '';
-      if (href && HREF_OK.test(href)) {
-        var link = el('a', 'bcn-btn bcn-btn--ghost tb-open', row.open_label || 'Open');
-        link.href = href;
-        side.appendChild(link);
-      }
-      item.appendChild(side);
-
-      if (row.tone) item.classList.add('tb-row--' + String(row.tone).replace(/[^a-z]/g, ''));
-      list.appendChild(item);
-    });
-    return list;
-  }
-
-  function drawQuiet(block, rows) {
-    return el('div', 'tb-quiet', rows[0].label);
-  }
-
-  function drawBlock(entry, suiteLabel) {
-    var block = entry.block;
-    var rows = entry.rows;
-    var body;
-    if (block.kind === 'lead') body = drawLead(block, rows);
-    else if (block.kind === 'numbers') body = drawNumbers(block, rows);
-    else if (block.kind === 'bars') body = drawBars(block, rows);
-    else if (block.kind === 'queue') body = drawQueue(block, rows, suiteLabel);
-    else if (block.kind === 'quiet') body = drawQuiet(block, rows);
-    else return null;
-
-    if (block.kind === 'quiet') return body;
-
-    var sec = el('section', 'tb-block tb-block--' + block.kind);
-    sec.setAttribute('data-block', block.block_key);
-    if (block.title) {
-      var head = el('div', 'tb-block-head');
-      head.appendChild(el('h2', 'tb-block-title', block.title));
-      if (block.subtitle) head.appendChild(el('div', 'tb-block-sub', block.subtitle));
-      sec.appendChild(head);
-    }
-    sec.appendChild(body);
+    sec.appendChild(band);
+    sec.appendChild(sourceChip(entry));
+    if (S.open[entry.block.block_key]) sec.appendChild(drawDock(entry));
     return sec;
+  }
+
+  /* The trace strip: one pill per block of the job, so the page says what it
+   * looked at before you read a word of what it concluded. A pill is lit only
+   * when that block actually answered. */
+  function drawTrace(entries, loading) {
+    var strip = el('div', 'tb-trace');
+    entries.forEach(function (entry) {
+      var state = loading ? 'live' : (entry.failed || entry.broken ? 'bad' : 'ok');
+      var label = entry.block.title
+        || (entry.block.kind === 'decision' ? 'the decision'
+            : entry.block.kind === 'quiet' ? 'everything else' : entry.block.kind);
+      var pill = el('span', 'tb-pill tb-pill--' + state, label);
+      pill.setAttribute('data-pill', entry.block.block_key);
+      strip.appendChild(pill);
+    });
+    return strip;
   }
 
   function clockTime(d) {
@@ -309,85 +353,110 @@
     return h + ':' + (m < 10 ? '0' : '') + m + ' ' + ampm;
   }
 
+  function currentJob() {
+    var jobs = S.jobs || [];
+    for (var i = 0; i < jobs.length; i++) if (jobs[i].job_key === S.job) return jobs[i];
+    return jobs[0] || null;
+  }
+
   function render() {
     var root = document.getElementById('tb-root');
     if (!root) return;
     root.textContent = '';
 
-    var suite = SUITES.filter(function (s) { return s.key === S.suite; })[0] || SUITES[0];
+    var job = currentJob();
 
-    // The switcher.
-    var tabs = el('div', 'bcn-tabs tb-tabs');
-    SUITES.forEach(function (s) {
-      var b = el('button', 'bcn-tab' + (s.key === S.suite ? ' bcn-tab--active' : ''), s.label);
-      b.type = 'button';
-      b.setAttribute('data-suite', s.key);
-      if (!S.blocks) b.disabled = true;
-      b.addEventListener('click', function () {
-        if (!S.blocks) return;
-        if (S.suite === s.key) return;
-        S.suite = s.key;
-        render();
-        loadSuite(s.key, false);
+    // More than one job ships: the questions are a switcher, never a
+    // department menu. One job ships today, so nothing is drawn.
+    if ((S.jobs || []).length > 1) {
+      var tabs = el('div', 'bcn-tabs tb-tabs');
+      S.jobs.forEach(function (j) {
+        var b = el('button', 'bcn-tab' + (j.job_key === (job && job.job_key) ? ' bcn-tab--active' : ''), j.question);
+        b.type = 'button';
+        b.setAttribute('data-job', j.job_key);
+        b.addEventListener('click', function () {
+          if (S.job === j.job_key) return;
+          S.job = j.job_key;
+          S.open = {};
+          render();
+          loadJob(j.job_key, false);
+        });
+        tabs.appendChild(b);
       });
-      tabs.appendChild(b);
-    });
-    root.appendChild(tabs);
+      root.appendChild(tabs);
+    }
 
-    // The kick line: the suite, the person, and when this was read.
+    var jobKey = job && job.job_key;
+
     var kick = el('div', 'tb-kick');
-    kick.appendChild(el('span', 'tb-kick-suite', suite.label));
-    if (S.person) kick.appendChild(el('span', 'tb-kick-hello', 'hello ' + S.person));
-    if (S.loading[S.suite]) kick.appendChild(el('span', 'tb-kick-read tb-kick-read--live', 'reading now'));
-    else if (S.readAt[S.suite]) kick.appendChild(el('span', 'tb-kick-read', 'read ' + clockTime(S.readAt[S.suite])));
-    var again = el('button', 'tb-again', 'Read again');
+    kick.appendChild(el('span', 'tb-kick-q', job ? job.question : 'Today'));
+    if (S.loading[jobKey]) kick.appendChild(el('span', 'tb-kick-read tb-kick-read--live', 'looking now'));
+    else if (S.readAt[jobKey]) kick.appendChild(el('span', 'tb-kick-read', 'looked at ' + clockTime(S.readAt[jobKey])));
+    var again = el('button', 'tb-again', 'Look again');
     again.type = 'button';
     again.id = 'tb-again';
-    if (!S.blocks) again.disabled = true;
-    again.addEventListener('click', function () { loadSuite(S.suite, true); });
+    if (!S.blocks || !jobKey) again.disabled = true;
+    again.addEventListener('click', function () { loadJob(jobKey, true); });
     kick.appendChild(again);
     root.appendChild(kick);
 
-    if (S.error[S.suite]) {
-      root.appendChild(el('div', 'tb-empty', S.error[S.suite]));
+    if (S.error[jobKey]) {
+      root.appendChild(el('div', 'tb-empty', S.error[jobKey]));
       return;
     }
 
-    var entries = S.data[S.suite];
+    if (S.jobs && !S.jobs.length) {
+      root.appendChild(el('div', 'tb-empty', 'There is no job on this board yet.'));
+      root.appendChild(el('div', 'tb-foot', 'Nothing was looked at, so nothing here says your work is clear.'));
+      return;
+    }
+
+    var entries = S.entries[jobKey];
     if (!entries) {
-      if (!S.loading[S.suite]) root.appendChild(el('div', 'tb-empty', '—'));
+      if (!S.loading[jobKey]) root.appendChild(el('div', 'tb-empty', '—'));
       return;
     }
-    if (!(S.blocks || []).some(function (b) { return b.suite === S.suite; })) {
-      // No blocks at all for this suite: the migration has not been applied,
-      // or none ship for it. Either way nothing was measured, which is not
-      // the same as nothing needing attention.
-      root.appendChild(el('div', 'tb-empty', 'There is no board for ' + suite.label.toLowerCase() + ' yet.'));
-      root.appendChild(el('div', 'tb-foot', 'Nothing was read, so nothing here says your work is clear.'));
+
+    if (!blocksOf(jobKey).length) {
+      // No blocks at all: the migration has not been applied, or none ship.
+      // Either way nothing was measured, which is not the same as nothing
+      // needing attention.
+      root.appendChild(el('div', 'tb-empty', 'There is nothing behind this question yet.'));
+      root.appendChild(el('div', 'tb-foot', 'Nothing was looked at, so nothing here says your work is clear.'));
       return;
     }
+
+    root.appendChild(drawTrace(entries, !!S.loading[jobKey]));
 
     var drawn = 0;
+    var broke = 0;
+    var evidence = 0;
     entries.forEach(function (entry) {
-      var node = drawBlock(entry, suite.label);
-      if (node) { root.appendChild(node); drawn++; }
+      if (entry.failed || entry.broken) { broke += 1; return; }
+      var node = null;
+      if (entry.block.kind === 'decision') node = drawDecision(entry);
+      else if (entry.block.kind === 'evidence') { evidence += 1; node = drawEvidence(entry, evidence); }
+      else if (entry.block.kind === 'moved') node = drawMoved(entry);
+      else if (entry.block.kind === 'quiet') node = el('div', 'tb-quiet', entry.rows[0].label);
+      if (node) { root.appendChild(node); drawn += 1; }
     });
 
-    var failed = S.failed[S.suite] || 0;
     if (!drawn) {
-      root.appendChild(el('div', 'tb-empty', failed
-        ? 'This board could not be read. ' + (failed === 1 ? 'Its one block' : 'All ' + failed + ' of its blocks')
-          + ' failed; nothing here says anything about your work.'
-        : 'Nothing in ' + suite.label.toLowerCase() + ' needs you.'));
-    } else if (failed) {
+      root.appendChild(el('div', 'tb-empty', broke
+        ? 'This board could not be read. ' + (broke === 1 ? 'Its one block' : 'All ' + broke + ' of its blocks')
+          + ' failed, so nothing here says anything about your work.'
+        : 'Nothing answered this question.'));
+    } else if (broke) {
       // Something IS drawn, so the board is not empty -- but it is not whole,
       // and a reader deciding from it should know which.
-      root.appendChild(el('div', 'tb-empty', failed === 1
-        ? 'One block of this board could not be read, so something is missing from it.'
-        : failed + ' blocks of this board could not be read, so something is missing from it.'));
+      root.appendChild(el('div', 'tb-empty', broke === 1
+        ? 'One check could not be read, so something is missing from this answer.'
+        : broke + ' checks could not be read, so something is missing from this answer.'));
     }
 
-    root.appendChild(el('div', 'tb-foot', 'Everyone in ' + suite.label.toLowerCase() + ' sees this same board. What you can read is what you could query yourself.'));
+    root.appendChild(el('div', 'tb-foot',
+      'Every query here ran as you' + (S.person ? ', ' + S.person : '')
+      + '. What you can read is what you could query yourself.'));
   }
 
   /* ----------------------------------------------------------------- boot */
@@ -398,18 +467,22 @@
     S.person = opts.person || '';
     render();
     try {
-      await loadBlocks();
+      await loadJobs();
     } catch (err) {
-      S.error[S.suite] = err.message || String(err);
+      S.error[S.job] = err.message || String(err);
       render();
       return;
     }
-    await loadSuite(S.suite, false);
+    render();
+    await loadJob(S.job, false);
   }
 
   window.SiloTodayBoard = {
     boot: boot,
     // Named for the tests, which assert the contracts rather than the pixels.
-    _internals: { SUITES: SUITES, REQUIRED: REQUIRED, HREF_OK: HREF_OK, keeps: keeps, fill: fill, state: S }
+    _internals: {
+      REQUIRED: REQUIRED, ORDER: ORDER, HREF_OK: HREF_OK, keeps: keeps, fill: fill, shown: shown,
+      blocksOf: blocksOf, state: S
+    }
   };
 })();

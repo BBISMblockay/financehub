@@ -3004,7 +3004,15 @@ jobs:
     # itself breaks is worse than no gate.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45, raised from 30 on 2026-12-11. This shard takes 24 minutes on a fast
+    # runner (main, 0e67d762) and it was CANCELLED at the cap twice on a slower
+    # one -- once on main itself (0d2a8711) and twice on #1652, both times
+    # part-way through a buy-plan test that neither diff touched. A cancelled
+    # shard reads as a failure of whatever happened to be running last, which
+    # is the worst way for a gate to go quiet, and the thing it was quiet about
+    # was never the diff. The cap is there to stop a hang, not to race a
+    # suite that legitimately takes this long; nothing is skipped to fit it.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -3552,7 +3560,7 @@ jobs:
           done
 
   suite-board-database:
-    name: Suite board regressions
+    name: Board regressions
     needs: scope
     # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
     # runs these rather than skipping them. A gate that goes quiet when the gate
@@ -3574,17 +3582,25 @@ jobs:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
-      # The suite board (20261211090000): only a migration can put SQL on a
-      # board (no write policy, no write grant, and a CHECK holding every row
-      # to one self-scoping SELECT), the thirteen shipped blocks all RUN and
-      # return the columns the page reads, and a purchase order reading
-      # "Received" over an empty stock row is still not sellable -- the
-      # production fault the view was built for. Its verify fragment is
-      # EXECUTED here too, and asserted NOT to read a row of the new table.
-      - name: Execute suite board regressions
+      # The board (20261211090000, 20261211120000, 20261211200000): only a
+      # migration can put SQL on a board (no write policy, no write grant, and
+      # a CHECK holding every row to one self-scoping SELECT), every shipped
+      # block RUNS and returns the columns the page reads, the department
+      # blocks ship switched OFF, a purchase order reading "Received" over an
+      # empty stock row is still not sellable -- the production fault the view
+      # was built for -- and a bank balance that mirrors the day's pending rows
+      # is not quoted as cash. The verify fragments are EXECUTED here too, and
+      # asserted not to read a row, or a column, their own migration creates.
+      - name: Execute board regressions
         run: |
           node --test scripts/tests/silo-board-database.test.mjs
-          for m in noshape writepolicy writegrant noboundary nocompanytoken blockanycompany sellablestatus unknowniszero definerview readmatview daysplural apnewonly rawtitle exactstatus closedunlessopen leadbytitle shortwindow noplural nulltitle nullstatus optionfanout sessiondate leadfromview sessionstamp; do
+          # The names are READ OUT OF THE SUITE, never listed here. This loop
+          # once carried its own copy and ran 18 of 21, missing exactly the
+          # three a review had just added -- so the list has one home now.
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-board-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
             out="$(SILO_BOARD_MUTATION="$m" node --test scripts/tests/silo-board-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"

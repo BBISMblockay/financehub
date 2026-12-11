@@ -73,11 +73,17 @@
 -- definer wrapper over it uses the same index.
 create index if not exists inventory_on_hand_current_mv_title_key_idx
   on public.inventory_on_hand_current_mv (company_entity_id, lower(btrim(product_title)));
--- No `cascade`: a later view built on this one should make a replay FAIL
--- loudly rather than be deleted in silence. This repo has already met a view
--- that existed only in the database, where dropping the wrapper failed
--- without it (production, 2026-11-04).
-drop view if exists public.launch_stock_readiness_v;
+-- CASCADE, amended 2026-12-11. This file originally refused cascade so that a
+-- later view built on this one would make a replay FAIL loudly rather than be
+-- deleted in silence. 20261211200000 then added silo_next_launch_v on top of
+-- it, and apply_all_post_merge.sql replays every file in version order inside
+-- ONE transaction -- so without cascade the whole rebuild stops here, which is
+-- what 20261210060000 paid for with buy_plan_v. Cascade is safe BECAUSE the
+-- file that creates the dependent view runs after this one: anything dropped
+-- here is recreated later in the same transaction. A view that exists only in
+-- the database, and in no migration, is the case this loses -- and the drift
+-- check is what catches that.
+drop view if exists public.launch_stock_readiness_v cascade;
 create view public.launch_stock_readiness_v as
 select
   l.id                                        as launch_id,
