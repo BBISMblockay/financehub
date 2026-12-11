@@ -32,7 +32,11 @@ export function mountOverview(root,journeysRoot,{report,records=null,journeyErro
   let analysis=null;if(records){try{analysis=analyzeJourneys(report,records);}catch(e){journeyError=e.message;}}
   const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);
   // A spend source with no spend and no orders in the period is left out entirely.
-  const rows=channelTeamwork(report,analysis,spend).filter(r=>r.orders||r.touched||r.started||r.assisted||r.spend?.cents),items=findings(report,rows,analysis,money),paths=analysis?pathRevenue(report,analysis.paths):[];
+  const rows=channelTeamwork(report,analysis,spend).filter(r=>r.orders||r.touched||r.started||r.assisted||r.spend?.cents)
+    // Spend is always the whole store's, so under a product scope these sales are a slice and
+    // the ratio of the two is not a return. Dropped here, which covers the Return column, the
+    // total and the prose findings at once; the KPI and the AI summary withhold it too.
+    .map(r=>report.scoped?{...r,roas:null,shared_roas:null}:r),items=findings(report,rows,analysis,money),paths=analysis?pathRevenue(report,analysis.paths):[];
   const share=multiChannelShare(report),pct=share.total?Math.round(share.multi/share.total*100):0;
   const priorByChannel=new Map((priorReport?.channels||[]).map(c=>[c.channel,c]));
   // "Where spend comes from" was a five-column table inside the explainer. Its one column that
@@ -78,7 +82,7 @@ export function mountOverview(root,journeysRoot,{report,records=null,journeyErro
     const showPrior=!!priorReport;
     return `<table class="bcn-table attr-scorecard"><thead><tr><th>Channel</th><th>Spend</th><th>${credit==='shared'?'Shared sales':'Last-click sales'}</th><th>Return</th>${showPrior?'<th>vs prior</th>':''}<th>Share of sales</th><th>Started</th><th>Helped</th><th>Closed</th></tr></thead><tbody>
     ${rows.map(r=>{const v=sales(r);return `<tr class="${GAPS.includes(r.channel)?'attr-row-gap':''}"><td><button class="bcn-btn bcn-btn--ghost" data-channel="${esc(r.channel)}" data-role="any">${platformMark(r.channel)} ${esc(r.channel)}</button></td><td class="bcn-mono">${spendCell(r)}</td><td class="bcn-mono">${money(v)}</td><td class="bcn-mono">${ratio(back(r))}</td>${showPrior?`<td class="bcn-mono">${GAPS.includes(r.channel)?'':salesDelta(r.channel,v)}</td>`:''}<td class="attr-share-cell"><span class="attr-share"><span class="attr-bar-track"><span style="width:${Math.abs(v)/cap*100}%" class="${v<0?'attr-bar-negative':''}${GAPS.includes(r.channel)?' attr-bar-gap':''}"></span></span><span class="bcn-mono attr-share-pct">${report.net?Math.round(v/report.net*100):0}%</span></span></td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.started.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.assisted.toLocaleString()}</td><td class="bcn-mono">${GAPS.includes(r.channel)?'—':r.closed.toLocaleString()}</td></tr>`;}).join('')}
-    </tbody><tfoot><tr><th>Total</th><td class="bcn-mono">${!spend?'—':total.complete?money(total.cents):total.anyKnown?`${money(total.cents)} so far`:'Unknown'}</td><td class="bcn-mono">${money(report.net)}</td><td class="bcn-mono">${ratio(total.complete&&total.cents>0?report.net/total.cents:null)}</td>${showPrior?'<td></td>':''}<td colspan="4"></td></tr></tfoot></table>`;
+    </tbody><tfoot><tr><th>Total</th><td class="bcn-mono">${!spend?'—':total.complete?money(total.cents):total.anyKnown?`${money(total.cents)} so far`:'Unknown'}</td><td class="bcn-mono">${money(report.net)}</td><td class="bcn-mono">${ratio(!report.scoped&&total.complete&&total.cents>0?report.net/total.cents:null)}</td>${showPrior?'<td></td>':''}<td colspan="4"></td></tr></tfoot></table>`;
   }
   const sharedReady=!!analysis;
   root.innerHTML=`<section class="bcn-card attr-channels"><div class="bcn-card-body">

@@ -291,4 +291,16 @@ jobs:
           run mobilenthchild v2/silo-attribution.css \
             's@table.bcn-table.attr-order-table th.attr-assists,table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th.attr-open@table.bcn-table.attr-order-table th:nth-child(5),table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th:nth-child(6)@' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # ---- A scoped net over store-wide spend is not a return (2026-12-11) ---------------
+          # #1648 told the model this ratio is not meaningful under a product scope while the
+          # page went on showing it, in the KPI, in the table's Return column and in the total.
+          run scopedkpiroas v2/silo-attribution-report.js \
+            's@    const roas=!scoped&&t.complete@    const roas=t.complete@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run scopedrowroas v2/silo-attribution-overview-ui.js \
+            's@    .map(r=>report.scoped?{...r,roas:null,shared_roas:null}:r)@    .map(r=>r)@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run scopedtotalroas v2/silo-attribution-overview-ui.js \
+            's@ratio(!report.scoped&&total.complete@ratio(total.complete@' \
+            v2/tests/browser/silo-attribution-overview.test.js
           exit $fail

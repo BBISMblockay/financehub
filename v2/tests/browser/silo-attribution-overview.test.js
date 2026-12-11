@@ -545,6 +545,33 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     `a phone hides the same columns in the head and the body (headers ${narrowCols.heads} vs cells ${narrowCols.cells})`);
   await page.setViewportSize({width:1440,height:1050});await page.waitForTimeout(150);
 
-  assert.deepEqual(errors,[]);console.log('Attribution browser: four tabs, the Overview journey map, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states, the discovery probe off the paint path, a refusal that outlives its load and conditional columns that steal no rules passed');
+  // ---- A product-scoped report shows no return on spend (2026-12-11) ----------------------
+  // Spend is always the whole store's. Under a scope the sales are a slice, so sales / spend
+  // is not a return -- the figure is withheld in the KPI, in the table's Return column, in the
+  // total and in the prose, the same thing buildSummaryPrompt tells the model.
+  await page.locator('#channels-tab').click();
+  await page.waitForSelector('.attr-scorecard');
+  assert.match(await page.locator('#tieout').innerText(),/Product scope/,'the report on screen is scoped');
+  assert.equal(await page.locator('#roas').innerText(),'—','no return on spend under product scope');
+  assert.match(await page.locator('#roasdelta').innerText(),/Not available under product scope/);
+  const returns=await page.evaluate(()=>{
+   const t=document.querySelector('.attr-scorecard');
+   const col=[...t.querySelectorAll('thead th')].findIndex(th=>th.textContent.trim()==='Return');
+   const cell=tr=>tr.children[col]?.textContent.trim();
+   return {col,rows:[...t.querySelectorAll('tbody tr')].map(cell),total:cell(t.querySelector('tfoot tr')),
+    prose:t.closest('.attr-view')?.innerText||''};
+  });
+  assert.ok(returns.col>0,'the Return column is still there');
+  assert.ok(returns.rows.length>0,'and the table has rows');
+  for(const v of returns.rows)assert.equal(v,'—','every Return cell is withheld under scope');
+  assert.equal(returns.total,'—','including the total');
+  assert.equal(/return \d/i.test(returns.prose),false,'and no finding narrates one either');
+  // It comes back when the scope comes off.
+  await page.evaluate(()=>{const p=document.querySelector('#product');p.value='';p.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForFunction(()=>/Matches Shopify/.test(document.querySelector('#tieout')?.innerText||''),null,{timeout:20000});
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
+  assert.match(await page.locator('#roas').innerText(),/x$/,'an unscoped report shows it again');
+
+  assert.deepEqual(errors,[]);console.log('Attribution browser: four tabs, the Overview journey map, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states, the discovery probe off the paint path, a refusal that outlives its load, conditional columns that steal no rules and no return on spend under product scope passed');
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
