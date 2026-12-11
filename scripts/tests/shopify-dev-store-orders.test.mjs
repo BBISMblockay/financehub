@@ -204,6 +204,45 @@ await test('an unread plan never makes a real store look like a development one'
   eq(includesTestOrders(conn), false, 'and test orders stay out');
 });
 
+await test('an unreadable probe says which answer is actually in force', async () => {
+  // The whole 2.1.4 failure was a log that did not say what happened. A
+  // warning that names the wrong outcome is the same fault: this one fired
+  // "treated as a real one" while a stored development-store flag was still
+  // in force, i.e. while test orders WERE being imported.
+  const dead = { graphql: async () => { throw new Error('nope'); }, fetchJson: async () => { throw new Error('nope'); } };
+  const stale = (partner_development) => ({
+    ...baseConn,
+    meta: { shop_plan: { partner_development, read_at: new Date(Date.now() - 48 * 3600 * 1000).toISOString() } },
+  });
+
+  for (const [label, lib] of [['node', { ensureShopPlan }], ['edge', edge]]) {
+    const said = [];
+    const warn = console.warn;
+    console.warn = (m) => said.push(String(m));
+    try {
+      const devConn = stale(true);
+      await lib.ensureShopPlan(createFakeSupabase(), devConn, dead);
+      eq(includesTestOrders(devConn), true, `${label}: a stored development flag stays in force`);
+      const devSaid = said.join(' | ');
+      ok(/development store/.test(devSaid), `${label}: did not name the outcome: ${devSaid}`);
+      ok(!/treated as a real/.test(devSaid), `${label}: claimed a real store while importing test orders: ${devSaid}`);
+      ok(/out of date/.test(devSaid), `${label}: did not say the reading is stale: ${devSaid}`);
+
+      said.length = 0;
+      const realConn = stale(false);
+      await lib.ensureShopPlan(createFakeSupabase(), realConn, dead);
+      eq(includesTestOrders(realConn), false, `${label}: a stored real-store flag stays in force`);
+      ok(/treated as a real store/.test(said.join(' | ')), `${label}: did not name the outcome: ${said.join(' | ')}`);
+
+      said.length = 0;
+      await lib.ensureShopPlan(createFakeSupabase(), { ...baseConn, meta: {} }, dead);
+      ok(/no stored answer/.test(said.join(' | ')), `${label}: did not say there was nothing stored: ${said.join(' | ')}`);
+    } finally {
+      console.warn = warn;
+    }
+  }
+});
+
 await test('the plan is stored on the connection and re-read once a day', async () => {
   const supabase = createFakeSupabase();
   let reads = 0;
