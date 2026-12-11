@@ -141,26 +141,25 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // Additive (2026-12-07). It opens first, and it took nothing off the tabs behind it.
   assert.equal(await page.locator('#v-overview').isVisible(),true,'Overview is the tab a visit lands on');
   assert.equal(await page.locator('#v-channels').isVisible(),false);
-  assert.equal(await page.locator('.attr-map-card').count(),4,'what to check next, flow, matrix, depth -- the time-to-order lanes were dropped 2026-12-07');
-  // "What to check next" (2026-12-08) is the tab's answer and sits above the pictures that
-  // support it. This fixture holds 8 orders, which is far below the volume any recommendation
-  // needs, so the honest card here is the tracking gap and one step -- never advice.
+  assert.equal(await page.locator('.attr-map-card').count(),4,'handoffs, what to check next, flow, depth -- the time-to-order lanes were dropped 2026-12-07');
+  // Heatmap is first after the journey KPI strip; "What to check next" is folded shut.
+  assert.ok((await page.locator('.attr-map-card').first().innerText()).includes('Channel handoffs'),'heatmap is the first card after KPIs');
   const checks=page.locator('.attr-checks');
   assert.equal(await checks.count(),1);
-  assert.ok((await page.locator('.attr-map-card').first().getAttribute('class')).includes('attr-checks'),'it is the first card on the tab');
-  assert.match(await checks.innerText(),/What to check next/);
+  assert.equal(await page.evaluate(()=>document.getElementById('checksfold')?.open),false,'what to check next opens shut');
+  assert.match(await checks.locator('summary').innerText(),/What to check next/);
+  await checks.locator('summary').click();
+  await page.waitForTimeout(40);
   assert.match(await checks.innerText(),/7 of 8 orders have a full visit history/);
   assert.match(await checks.innerText(),/Pending journey \(1\)/);
   assert.equal(await checks.locator('[data-check]').count(),0,'no drill-down, because there is no recommendation');
   assert.equal(/more orders than it/.test(await checks.innerText()),false,'and no channel is named either way');
-  assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.attr-checks>.bcn-card-body>.attr-view-head')).justifyContent),'center','its title is centred like the others');
   assert.equal(await page.locator('.attr-lanes').count(),0,'the lanes card is gone, its medians stay in the callouts');
-  // The flow is folded away, so the tab opens on the handoff matrix. It is in the DOM shut.
+  // The flow is folded away behind the heatmap + checks.
   const fold=page.locator('#flowfold');
-  assert.equal(await fold.count(),1,'the flow is the first card, folded');
+  assert.equal(await fold.count(),1,'the flow is present, folded');
   assert.equal(await page.evaluate(()=>document.getElementById('flowfold').open),false,'and it opens shut');
   assert.equal(await page.locator('.attr-flowmap').isVisible(),false,'nothing of the flow is on screen until it is opened');
-  assert.ok((await page.locator('.attr-map-card').nth(2).innerText()).includes('Channel handoffs'),'and the matrix is the first PICTURE you can read, behind the checks card and the shut fold');
   await fold.locator('summary').click();
   await page.waitForTimeout(80);
   assert.equal(await page.locator('.attr-flowmap').isVisible(),true,'pressing the summary opens it');
@@ -173,7 +172,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.match(await ribbon.first().getAttribute('data-close'),/^Google Ads$/);
   assert.deepEqual(await page.locator('.attr-flowmap .attr-node-label').allTextContents(),['Meta Ads','Google Ads'],'one node a side');
   assert.deepEqual(await page.locator('.attr-flowmap .attr-node-count').allTextContents(),['7','7']);
-  assert.match(await page.locator('.attr-map-card').first().innerText(),/7 of 8 orders have a full visit history/);
+  assert.match(await fold.innerText(),/7 of 8 orders have a full visit history/);
   assert.ok(!(await page.locator('.attr-map-card').first().innerText()).includes('Straight bands'),'the explainer sentence is gone');
   // The picture is drawn at the size it asks for. `.attr-node` already belonged to the journey
   // dialog's 44px round step markers, and CSS width/height beat an SVG element's own
@@ -324,9 +323,18 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.locator('#role').selectOption('credited');assert.match(await page.locator('#count').innerText(),/^0 orders/);
   await page.locator('#role').selectOption('started');assert.match(await page.locator('#count').innerText(),/^7 orders where Meta Ads started/);
   await page.locator('#channels-tab').click();
+  // Scroll the Channels body so sticky chrome engages, then open the Shopify
+  // tie-out — tabs alone used to stick over #tieout (cycle-1 P2).
+  await page.locator('#overview .attr-scorecard').evaluate(el=>el.scrollIntoView({block:'end'}));
+  await page.waitForTimeout(40);
+  assert.equal(await page.evaluate(()=>{
+    const tie=document.getElementById('tieout').getBoundingClientRect();
+    const tabs=document.querySelector('.attr-view-tabs').getBoundingClientRect();
+    return tie.bottom<=tabs.top+1;
+  }),true,'sticky chrome keeps #tieout above the tab bar after scroll');
   // The day-by-day tie-out is behind the pill, asked for rather than carried; and the two columns
   // that were always exactly zero are gone with it.
-  await page.locator('#tieout').click();await page.waitForSelector('#tieout-detail[open]');
+  await page.locator('#tieout').click({force:false});await page.waitForSelector('#tieout-detail[open]');
   assert.equal(await page.locator('#tieout-detail thead th').count(),3);
   assert.match(await page.locator('#daily').innerText(),/2026-09-30/);
   await page.locator('#tieout-detail [data-close]').click();
@@ -407,6 +415,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.locator('#load').click();
   await page.locator('#overview-tab').click();
   await page.waitForFunction(()=>/0 of 8 orders/.test(document.querySelector('#journeymap')?.textContent||''),null,{timeout:20000});
+  // "What to check next" opens shut; open it before reading visible copy.
+  assert.equal(await page.evaluate(()=>document.getElementById('checksfold')?.open),false,'pending-only checks card opens shut');
+  await page.locator('.attr-checks summary').click();
+  await page.waitForTimeout(40);
   const pending=await page.locator('#journeymap').innerText();
   assert.match(pending,/What to check next/);
   assert.match(pending,/0 of 8 orders have a full visit history/);

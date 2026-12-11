@@ -292,10 +292,21 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
   // Nothing is derived here that is not already on screen.
   function summaryData(result,overview,spendSummary,args){
     const total=spendTotal(spendSummary);
+    const title=sanitizeTitleQuery(args.product||'');
+    const category=sanitizeCategory(args.category||'');
     return {
       store:$('store').selectedOptions[0]?.textContent||'',
       start:args.start,end:args.end,windowDays:args.windowDays,days:result.days,
       currency:result.currency,netCents:result.net,totalCents:result.total,orderCount:result.orders.length,
+      // Product scope is a cool breakout of the same period — not a different spend story.
+      // The model must know the nets are product-scoped so it does not narrate full-store spend.
+      productScope:result.scoped?{
+        active:true,
+        title:title||null,
+        category:category||null,
+        scopedOrders:result.orders.length,
+        periodOrders:(fullReport?.orders||result.orders).length,
+      }:{active:false},
       spend:spendSummary?{cents:total.anyKnown?total.cents:null,complete:total.complete,gaps:(total.gaps||[]).map(g=>g.channel)}:{cents:null,complete:false,gaps:[]},
       multiChannel:overview?.share||null,
       journeys:overview?.analysis?{eligible:overview.analysis.eligible,total:overview.analysis.total}:null,
