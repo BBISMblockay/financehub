@@ -101,10 +101,13 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
   const ownClientId = typeof body?.client_id === 'string' ? body.client_id.trim() : '';
   const ownClientSecret = typeof body?.client_secret === 'string' ? body.client_secret.trim() : '';
   const wantShared = body?.shared === true;
+  // "Let everyone here sign in with this application": the person pasting a
+  // client id is offering it to the workspace, not just using it once.
+  const shareClient = body?.share_client === true;
 
   try {
     const plan = await planSignIn({
-      caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, userId: user.id,
+      caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, shareClient, userId: user.id,
     });
 
     const nonce = crypto.randomUUID();
@@ -128,6 +131,7 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
       connection_id: plan.connectionId,
       is_shared: plan.isShared,
       is_actions_only: plan.isActionsOnly,
+      share_client: plan.offerToWorkspace === true,
       expires_at: new Date(now().getTime() + 10 * 60 * 1000).toISOString(),
     });
     if (stateError) return json({ error: 'The sign-in could not be started.', code: 'state_failed' }, 500, corsHeaders);
@@ -180,7 +184,7 @@ export async function assertMayShare(caller, label) {
 
 /** Where SILO is about to send this person, and under whose name. Split out so
  *  it can be tested without a request. */
-export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, userId }) {
+export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, shareClient, userId }) {
   let label = '';
   let serverUrl = '';
   let catalogSlug = null;
@@ -363,6 +367,48 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
   // request bare and refuse it scoped.
   const scope = scopeFor(metadata);
 
+  // A NEW connection to a vendor this workspace has ALREADY registered an
+  // application for. Without this, the second person to connect that vendor
+  // had to be handed its client id and secret by hand -- the block above only
+  // reads a stored client back when signing in AGAIN to one connection. An
+  // OAuth client identifies the application, not an account: each person still
+  // consents for themselves and gets their own token, so sharing the
+  // application shares no access to anybody's mailbox.
+  //
+  // Bound exactly as a reconnect is: the issuer, because a client id belongs
+  // to the authorization server it was registered against, and the redirect,
+  // because a vendor refuses one it never accepted. A stored client that fails
+  // either test is ignored rather than presented, so the person is asked for a
+  // current one instead of being sent to a page that can only say no.
+  //
+  // Asked on a RECONNECT too, but only when the connection's own stored client
+  // did not survive the checks above: a connection signed in with an
+  // application that has since been rotated or revoked at the vendor would
+  // otherwise present the dead one for ever, with Remove as the only way out.
+  let usedWorkspaceClient = false;
+  if (!storedClientId && catalogSlug) {
+    // Anything that goes wrong here means "the workspace has none", never a
+    // failed sign-in: this table arrives with a migration, and a deployed
+    // function that queried a table not yet applied would break every
+    // sign-in, including the ones that never needed it.
+    let saved = null;
+    try {
+      ({ data: saved } = await admin
+        .from('silo_mcp_workspace_clients')
+        .select('client_id,client_secret,issuer,redirect_uri')
+        .eq('company_entity_id', companyId)
+        .eq('catalog_slug', catalogSlug)
+        .maybeSingle());
+    } catch { saved = null; }
+    if (saved?.client_id
+        && saved.issuer === metadata.issuer
+        && saved.redirect_uri === CALLBACK_URL) {
+      storedClientId = saved.client_id;
+      storedClientSecret = saved.client_secret || null;
+      usedWorkspaceClient = true;
+    }
+  }
+
   const client = await resolveClient({
     fetchImpl,
     metadata,
@@ -371,6 +417,25 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     label,
     scope,
   });
+
+  // The person pasted an application AND offered it to the workspace. NOTHING
+  // IS STORED HERE. resolveClient asked the vendor's authorize endpoint about
+  // the client id; the SECRET is first used at the token endpoint, so a
+  // mistyped one passes that probe. Saving now would make a dead application
+  // the workspace default, fail the admin's own sign-in, and hand every
+  // colleague the same bad pair. The offer rides on the single-use state row
+  // and the callback stores it once the exchange has proved it. Found in
+  // review, cycle 1.
+  //
+  // The authority is still asked HERE, where there is a session, because a
+  // member must be told before they are sent to the vendor rather than after.
+  // The callback asks again, as it does for a shared connection, since minutes
+  // pass and the redirect carries no session.
+  let offerToWorkspace = false;
+  if (shareClient && ownClientId && catalogSlug && client.route === 'own_client') {
+    await assertMayShare(caller, label);
+    offerToWorkspace = true;
+  }
 
   return {
     companyId,
@@ -384,6 +449,8 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     client,
     scope,
     authorizeParams,
+    usedWorkspaceClient,
+    offerToWorkspace,
   };
 }
 

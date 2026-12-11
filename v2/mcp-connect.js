@@ -112,6 +112,11 @@
 
     let rows = [];
     let catalog = [];
+    // The workspace's own registered applications, by vendor slug.
+    let wsClients = {};
+    // Whether this person may set one up for everybody. UI only -- the save
+    // RPC asks the database the same question, and that is the boundary.
+    let mayShare = false;
     let enabled = false;
     // Which tile is waiting on the vendor, so a second press cannot start a
     // second sign-in and the first one looks like it is doing something.
@@ -152,10 +157,36 @@
       rows = data || [];
     }
 
+    /** The applications this workspace has registered itself, by vendor slug.
+     *  Which application the workspace signs in with is not a secret and not
+     *  per person: a member has to be able to see one is set before pressing
+     *  Sign in, and an admin has to be able to rotate or remove it. The secret
+     *  itself is not in this view and cannot be read back. */
+    async function loadWorkspaceClients() {
+      const { data, error } = await db
+        .from('silo_mcp_workspace_clients_v')
+        .select('catalog_slug,client_id,has_secret,issuer,redirect_uri,updated_at');
+      // A workspace that has never saved one, or a database without the
+      // migration yet, is not an error the page should shout about: it just
+      // means nothing is shared, which is what the forms already assume.
+      if (error) { wsClients = {}; return; }
+      wsClients = Object.fromEntries((data || []).map((r) => [r.catalog_slug, r]));
+    }
+
+    /** Whether this person may set an application up for everybody. A failure
+     *  here means the box is not offered, never that it is: the save RPC asks
+     *  the database the same question and is the boundary. */
+    async function loadMayShare() {
+      try {
+        const { data } = await db.rpc('is_admin_user', {});
+        mayShare = data === true;
+      } catch { mayShare = false; }
+    }
+
     async function loadCatalog() {
       const { data, error } = await db
         .from('silo_mcp_catalog_v')
-        .select('slug,name,category,server_url,sign_in_route,mark_path,mark_hex,icon_file,docs_url,sort')
+        .select('slug,name,category,server_url,sign_in_route,mark_path,mark_hex,icon_file,docs_url,quota_note,sort')
         .order('sort');
       if (error) throw error;
       catalog = data || [];
@@ -291,7 +322,10 @@
           // does, and it carries no data-mcp-pick at all.
           const soon = c.sign_in_route === 'not_available';
           const note = soon ? 'No sign-in yet'
-            : c.sign_in_route === 'own_client' ? 'Your IT sets it up'
+            // Once the workspace has registered the application, nobody else
+            // has to set anything up or be handed a secret: the tile is an
+            // ordinary sign-in.
+            : c.sign_in_route === 'own_client' ? (wsClients[c.slug] ? 'Workspace app' : 'Your IT sets it up')
             : c.sign_in_route === 'paste_key' ? 'Your own key'
             : '';
           return `
@@ -300,6 +334,18 @@
             <span class="mcp-tile-t"><b>${esc(c.name)}</b>${note ? `<span>${esc(note)}</span>` : ''}</span>
           </button>`;
         }).join('')}</div>`).join('');
+      // A vendor whose application the workspace has registered signs in with
+      // one press, so its tile is no longer the way to the form that holds it.
+      // One link per saved application is, which is also how a second vendor
+      // gets one without a line of its own in this file.
+      const apps = host.querySelector('[data-mcp-apps]');
+      if (apps) {
+        const held = Object.keys(wsClients)
+          .map((slug) => catalog.find((c) => c.slug === slug))
+          .filter(Boolean);
+        apps.innerHTML = held.map((c) =>
+          `<button class="mcp-link" type="button" data-mcp-own-manage="${esc(c.slug)}">${esc(c.name)} application</button>`).join('');
+      }
     }
 
     // ---- panels -----------------------------------------------------------
@@ -336,6 +382,7 @@
     }
 
     let _pendingBody = null;
+    let _pendingLabel = '';
     // The directory row the key form was opened from, if any.
     let _pasteVendor = null;
     // Whether the sign-in now in flight was started from the key form itself.
@@ -345,6 +392,8 @@
 
     function openOwnClient(body, message) {
       _pendingBody = body;
+      const entry = catalog.find((c) => c.slug === (body && body.slug)) || null;
+      _pendingLabel = entry ? entry.name : '';
       if (!openPanel('own-client')) {
         setStatus(message || 'That one needs a client id from your own account. Open Connect AI to set it up.', 'neg', 8000);
         return;
@@ -355,6 +404,60 @@
       if (idInput) { idInput.value = ''; idInput.focus(); }
       const secret = host.querySelector('[data-mcp-own-secret]');
       if (secret) secret.value = '';
+      // Offered only to somebody who may do it. A member pasting an
+      // application their own IT gave them is unchanged by this feature, and
+      // must not be stopped by a box they cannot tick.
+      const share = host.querySelector('[data-mcp-own-share]');
+      if (share) {
+        share.checked = mayShare;
+        const label = share.closest('.mcp-check');
+        if (label) label.hidden = !mayShare;
+      }
+      // What the VENDOR limits per application, in their words, from the
+      // catalog row -- because everyone who signs in with this one application
+      // shares that allowance, which is the thing worth knowing before sharing
+      // it. Data, so no vendor is named in this file.
+      const quota = host.querySelector('[data-mcp-own-quota]');
+      if (quota) {
+        const q = entry && entry.quota_note ? String(entry.quota_note) : '';
+        quota.textContent = q;
+        quota.hidden = !q;
+      }
+      const saved = host.querySelector('[data-mcp-own-saved]');
+      if (saved) {
+        const held = entry ? wsClients[entry.slug] : null;
+        saved.innerHTML = held
+          ? `<span class="mcp-dim">Saved for this workspace: <span class="bcn-mono">${esc(tail(held.client_id))}</span></span>
+             <button class="mcp-link" type="button" data-mcp-own-forget="${esc(entry.slug)}">Remove it</button>`
+          : '';
+        saved.hidden = !held;
+      }
+    }
+
+    /** The last of a client id, which is enough to tell two apart without
+     *  putting the whole thing on screen. */
+    function tail(value) {
+      const v = String(value || '');
+      return v.length > 14 ? `…${v.slice(-10)}` : v;
+    }
+
+    /** Remove the workspace's application for one vendor. Connections already
+     *  signed in keep their own stored client and go on working, so this is
+     *  not a disconnect -- it only stops the NEXT person inheriting it. */
+    async function forgetWorkspaceClient(slug) {
+      const entry = catalog.find((c) => c.slug === slug);
+      const { data, error } = await db.rpc('silo_mcp_workspace_client_forget', { p_slug: slug });
+      if (error) {
+        setStatus(/not_permitted/.test(String(error.message || ''))
+          ? 'Only an admin can remove the workspace application.'
+          : 'SILO could not remove that application.', 'neg', 8000);
+        return;
+      }
+      await loadWorkspaceClients();
+      renderDirectory(host.querySelector('[data-mcp-search]')?.value || '');
+      openOwnClient({ slug }, data === true
+        ? `${entry ? entry.name : 'That application'} is no longer set up for the workspace.`
+        : 'There was nothing saved for the workspace.');
     }
 
     /** The key form. `vendor` is the directory row this was opened from, when
@@ -645,7 +748,7 @@
     }
 
     function onClick(event) {
-      const t = event.target.closest('[data-mcp-pick],[data-mcp-signin],[data-mcp-tools],[data-mcp-toggle],[data-mcp-remove],[data-mcp-save],[data-mcp-derive],[data-mcp-close-tools],[data-mcp-open],[data-mcp-paste],[data-mcp-close],[data-mcp-own-go],[data-mcp-paste-go]');
+      const t = event.target.closest('[data-mcp-pick],[data-mcp-signin],[data-mcp-tools],[data-mcp-toggle],[data-mcp-remove],[data-mcp-save],[data-mcp-derive],[data-mcp-close-tools],[data-mcp-open],[data-mcp-paste],[data-mcp-close],[data-mcp-own-go],[data-mcp-own-forget],[data-mcp-own-manage],[data-mcp-paste-go]');
       if (!t || !host.contains(t)) return;
       const d = t.dataset;
       if (d.mcpOpen !== undefined) { openDirectory(); return; }
@@ -658,7 +761,13 @@
           say(`${entry.name} has no server to sign in to yet.`, 'neg', 6000);
           return;
         }
-        if (entry.sign_in_route === 'own_client') { openOwnClient({ slug: entry.slug }, null); return; }
+        if (entry.sign_in_route === 'own_client') {
+          // The application is the workspace's, the consent is yours: with one
+          // saved there is nothing to paste, so the press signs you in.
+          if (wsClients[entry.slug]) { press(t, entry.slug, () => startSignIn({ slug: entry.slug }, entry.name)); return; }
+          openOwnClient({ slug: entry.slug }, null);
+          return;
+        }
         // A vendor that will not sign SILO in. Nothing is opened at the
         // vendor at all -- the press goes straight to the key form, because
         // a sign-in started here could only end at their refusal.
@@ -672,13 +781,22 @@
       if (d.mcpOwnGo !== undefined) {
         const clientId = host.querySelector('[data-mcp-own-id]').value.trim();
         if (!clientId) { setStatus('Paste the client id first.', 'neg'); return; }
+        const share = host.querySelector('[data-mcp-own-share]');
         startSignIn({
           ...(_pendingBody || {}),
           client_id: clientId,
           client_secret: host.querySelector('[data-mcp-own-secret]').value.trim() || undefined,
-        });
+          share_client: Boolean(share && share.checked),
+        }, _pendingLabel);
         return;
       }
+      if (d.mcpOwnManage) {
+        const entry = catalog.find((c) => c.slug === d.mcpOwnManage);
+        openOwnClient({ slug: d.mcpOwnManage },
+          `${entry ? entry.name : 'This vendor'} signs in with the application this workspace registered. Paste a new one to replace it.`);
+        return;
+      }
+      if (d.mcpOwnForget) { forgetWorkspaceClient(d.mcpOwnForget); return; }
       if (d.mcpPasteGo !== undefined) { addByUrl(); return; }
       if (d.mcpSignin) {
         const row = rows.find((r) => r.id === d.mcpSignin);
@@ -732,7 +850,7 @@
         enabled = await isEnabled();
         if (!enabled) { host.hidden = true; return false; }
         host.hidden = false;
-        await Promise.all([loadRows(), loadCatalog()]);
+        await Promise.all([loadRows(), loadCatalog(), loadWorkspaceClients(), loadMayShare()]);
         renderList();
         renderDirectory('');
         host.addEventListener('click', onClick);

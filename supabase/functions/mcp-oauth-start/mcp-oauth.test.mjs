@@ -541,8 +541,10 @@ test('the page a vendor returns to forwards the code and adds nothing', async ()
 // ---- what a slug may point at ----------------------------------------------
 
 function fakeCaller({ catalog = null, connection = null, profile = { active_company_id: 'co-1' },
-  listedAtAddress = null, isAdmin = true, adminError = null } = {}) {
+  listedAtAddress = null, isAdmin = true, adminError = null, workspaceClient = null,
+  saveError = null, saved = [] } = {}) {
   return {
+    saved,
     rpc: async (name, args) => {
       if (name === 'silo_mcp_catalog_entry') {
         return { data: catalog && catalog.slug === args.p_slug ? catalog : null };
@@ -550,19 +552,24 @@ function fakeCaller({ catalog = null, connection = null, profile = { active_comp
       // Who may connect a server for the WHOLE workspace. The default is an
       // admin, so every other test reads as it did before this gate existed.
       if (name === 'is_admin_user') return { data: isAdmin, error: adminError };
+      if (name === 'silo_mcp_workspace_client_save') {
+        if (saveError) return { data: null, error: saveError };
+        saved.push(args);
+        return { data: 'ws-1', error: null };
+      }
       return { data: null };
     },
-    from: (table) => ({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => ({
-            data: table === 'profiles' ? profile
-              : table === 'silo_mcp_catalog_v' ? listedAtAddress
-                : connection,
-          }),
-        }),
-      }),
-    }),
+    from: (table) => {
+      const row = table === 'profiles' ? profile
+        : table === 'silo_mcp_catalog_v' ? listedAtAddress
+          : table === 'silo_mcp_workspace_clients' ? workspaceClient
+            : connection;
+      // eq() chains: the workspace-application lookup filters on company AND
+      // slug, which is two of them.
+      const leaf = { maybeSingle: async () => ({ data: row }) };
+      const chain = { ...leaf, eq: () => chain };
+      return { select: () => chain };
+    },
   };
 }
 
@@ -1748,4 +1755,207 @@ test('a mark that did not land is reported to its caller', async () => {
   assert.equal(await markNeedsReauth({
     admin: ok, connection: { id: 'c', auth_token: 'tok' }, reason: '401', now: AT,
   }), true);
+});
+
+
+// ---- the workspace's own registered application ----------------------------
+//
+// A vendor whose sign-in is open to no client but one registered in the
+// customer's own account (Gmail) used to mean every person connecting their
+// own mailbox had to be handed that application's client id and secret by
+// hand. The application identifies the APP, not an account, so it is saved
+// once for the workspace and each person still consents for themselves.
+
+const OWN_CLIENT_CATALOG = { ...CATALOG_ROW, slug: 'gmail', name: 'Gmail', sign_in_route: 'own_client' };
+
+const OWN_ONLY_DISCOVERY = {
+  ...DISCOVERY,
+  // Neither a client document nor registration: the own_client rung.
+  'https://auth.example.com/.well-known/oauth-authorization-server': {
+    issuer: 'https://auth.example.com',
+    authorization_endpoint: 'https://auth.example.com/authorize',
+    token_endpoint: 'https://auth.example.com/token',
+  },
+};
+
+const savedClient = (extra) => ({
+  client_id: 'workspace-app', client_secret: 'workspace-secret',
+  issuer: 'https://auth.example.com', redirect_uri: CALLBACK_URL, ...extra,
+});
+
+test('a new connection signs in with the application the workspace saved', async () => {
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG }),
+    admin: fakeCaller({ workspaceClient: savedClient() }),
+    fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+    slug: 'gmail',
+    userId: 'user-2',
+  });
+  assert.equal(plan.client.clientId, 'workspace-app');
+  assert.equal(plan.client.clientSecret, 'workspace-secret');
+  assert.equal(plan.client.route, 'own_client');
+  assert.equal(plan.usedWorkspaceClient, true);
+});
+
+test('a saved application at an issuer the vendor has moved from is NOT used', async () => {
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG }),
+      admin: fakeCaller({ workspaceClient: savedClient({ issuer: 'https://old-auth.example.com' }) }),
+      fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+      slug: 'gmail',
+      userId: 'user-2',
+    }),
+    (e) => e.code === 'needs_own_client',
+    'a client id is bound to its authorization server, so a moved issuer means ask again',
+  );
+});
+
+test('a saved application registered with another redirect is NOT used', async () => {
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG }),
+      admin: fakeCaller({ workspaceClient: savedClient({ redirect_uri: 'https://elsewhere.example/cb' }) }),
+      fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+      slug: 'gmail',
+      userId: 'user-2',
+    }),
+    (e) => e.code === 'needs_own_client',
+    'presenting a redirect the vendor never accepted is refused before a login',
+  );
+});
+
+test('with nothing saved, anybody is still asked for an application', async () => {
+  // Deliberately the SAME refusal for a member as for an admin. Blocking a
+  // member here would take away something that works today -- somebody whose
+  // IT handed them an application of their own -- to prevent a handoff the
+  // share box is what removes.
+  for (const isAdminUser of [true, false]) {
+    await assert.rejects(
+      () => planSignIn({
+        caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG, isAdmin: isAdminUser }),
+        admin: fakeCaller({ workspaceClient: null }),
+        fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+        slug: 'gmail',
+        userId: 'user-2',
+      }),
+      (e) => e.code === 'needs_own_client',
+    );
+  }
+});
+
+test('an offered application is carried on the state row, and NOT stored yet', async () => {
+  // The secret is first used at the token endpoint, so the authorize probe
+  // cannot prove it. Saving here would make a mistyped one the workspace
+  // default and fail for everybody. Found in review, cycle 1.
+  const caller = fakeCaller({ catalog: OWN_CLIENT_CATALOG, saved: [] });
+  const plan = await planSignIn({
+    caller,
+    admin: fakeCaller({ workspaceClient: null }),
+    fetchImpl: fakeFetch({
+      ...OWN_ONLY_DISCOVERY,
+      'https://auth.example.com/authorize': () => ({ ok: true, status: 302, text: async () => '' }),
+    }),
+    slug: 'gmail',
+    ownClientId: 'pasted-app',
+    ownClientSecret: 'pasted-secret',
+    shareClient: true,
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'pasted-app');
+  assert.equal(plan.offerToWorkspace, true);
+  assert.deepEqual(caller.saved, [], 'nothing is written before the exchange proves the secret');
+});
+
+test('an offer is not carried unless the person made one', async () => {
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG }),
+    admin: fakeCaller({ workspaceClient: null }),
+    fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+    slug: 'gmail',
+    ownClientId: 'pasted-app',
+    userId: 'user-1',
+  });
+  assert.equal(plan.offerToWorkspace, false);
+});
+
+test('an offer on a client SILO registered itself is not carried', async () => {
+  // Only an application the customer registered is theirs to share. A client
+  // SILO's own document or registration produced is not.
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: { ...OWN_CLIENT_CATALOG, sign_in_route: 'discover' } }),
+    admin: fakeCaller({ workspaceClient: null }),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'gmail',
+    shareClient: true,
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.route, 'cimd');
+  assert.equal(plan.offerToWorkspace, false);
+});
+
+test('a member who ticks the box is stopped before they are sent to the vendor', async () => {
+  await assert.rejects(
+    () => planSignIn({
+      caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG, isAdmin: false }),
+      admin: fakeCaller({ workspaceClient: null }),
+      fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+      slug: 'gmail',
+      ownClientId: 'pasted-app',
+      shareClient: true,
+      userId: 'user-2',
+    }),
+    (e) => e.code === 'not_permitted' && e.status === 403,
+  );
+});
+
+test('a lookup that fails means "none saved", never a failed sign-in', async () => {
+  // The table arrives with a migration. A deployed function that queried one
+  // not yet applied would break every sign-in, including those that never
+  // needed it.
+  const broken = {
+    rpc: async (name) => (name === 'is_admin_user' ? { data: true } : { data: null }),
+    from: () => ({ select: () => ({ eq: () => { throw new Error('relation does not exist'); } }) }),
+  };
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: CATALOG_ROW }),
+    admin: broken,
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'example',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.route, 'cimd', 'the ordinary path is untouched');
+  assert.equal(plan.usedWorkspaceClient, false);
+});
+
+test('a reconnect whose own client is stale falls back to the workspace one', async () => {
+  // Rotating the workspace application heals these rather than stranding
+  // them: the connection's own client was registered against another redirect
+  // and is not presentable, so the saved one is tried before giving up.
+  const stale = reconnecting({ oauth_redirect_uri: 'https://elsewhere.example/cb', registration_route: 'own_client' });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: stale }),
+    admin: fakeCaller({ connection: stale, workspaceClient: savedClient() }),
+    fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'workspace-app');
+  assert.equal(plan.usedWorkspaceClient, true);
+});
+
+test('a RECONNECT still reads its own stored client, not the workspace one', async () => {
+  // The connection's own client is what that connection was signed in with,
+  // and replacing it from under a working connection is not this feature's
+  // job.
+  const existing = reconnecting({ oauth_redirect_uri: CALLBACK_URL, registration_route: 'own_client', oauth_client_id: 'its-own-app' });
+  const plan = await planSignIn({
+    caller: fakeCaller({ connection: existing }),
+    admin: fakeCaller({ connection: existing, workspaceClient: savedClient() }),
+    fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
+    reconnectId: 'conn-1',
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.clientId, 'its-own-app');
+  assert.equal(plan.usedWorkspaceClient, false);
 });

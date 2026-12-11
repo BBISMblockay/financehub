@@ -38,7 +38,7 @@ const r = createReporter('ask-silo-mcp-directory');
 const CATALOG = [
   { slug: 'resend', name: 'Resend', category: 'Email', server_url: 'https://mcp.resend.com/mcp', sign_in_route: 'discover', mark_path: 'M2 4h20v16H2z', mark_hex: '000000', icon_file: 'resend.svg', docs_url: null, sort: 10 },
   { slug: 'linear', name: 'Linear', category: 'Work', server_url: 'https://mcp.linear.app/mcp', sign_in_route: 'discover', mark_path: 'M3 12l9 9', mark_hex: '5E6AD2', icon_file: '../mcp-connect.js', docs_url: null, sort: 20 },
-  { slug: 'gmail', name: 'Gmail', category: 'Email', server_url: 'https://mcp.example.com/gmail', sign_in_route: 'own_client', mark_path: '<script>x</script>', mark_hex: 'zzzz', icon_file: 'https://evil.example/x.svg', docs_url: null, sort: 30 },
+  { slug: 'gmail', name: 'Gmail', category: 'Email', server_url: 'https://mcp.example.com/gmail', sign_in_route: 'own_client', mark_path: '<script>x</script>', mark_hex: 'zzzz', icon_file: 'https://evil.example/x.svg', docs_url: null, quota_note: '5,000 requests a day for the whole application.', sort: 30 },
   // A vendor whose sign-in is closed to SILO: real server, its own key.
   { slug: 'apparelmagic', name: 'ApparelMagic', category: 'Work', server_url: 'https://api.apparelmagic.com/mcp', sign_in_route: 'paste_key', mark_path: null, mark_hex: '0072EE', icon_file: 'apparelmagic.png', docs_url: 'https://apparelmagic.example/keys', sort: 35 },
   // Listed so a brand can see SILO knows it, with no server to sign in to.
@@ -81,14 +81,36 @@ const CONNECTIONS = [
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: 'https://vendor.example/authorize?state=nonce1' }) });
   });
 
-  const open = (gate, rows) => suite.open('/v2/silo-chat.html', {
+  // The applications the WORKSPACE registered, by vendor. Empty in most
+  // checks: that is the state every one of them was written against.
+  const WS_CLIENT = {
+    catalog_slug: 'gmail', client_id: 'workspace-app.apps.googleusercontent.com',
+    has_secret: true, issuer: 'https://accounts.google.com',
+    redirect_uri: 'https://get-silo.com/oauth/mcp-callback.html', updated_at: '2026-12-11T00:00:00Z',
+  };
+
+  const open = (gate, rows, wsClients = [], admin = true) => suite.open('/v2/silo-chat.html', {
     silo_mcp_catalog_v: CATALOG,
     silo_mcp_connections_v: rows === undefined ? CONNECTIONS : rows,
+    silo_mcp_workspace_clients_v: wsClients,
   }, {
     rpc: gate
       ? {
         silo_actions_enabled: () => true,
+        // Who may set an application up for everybody. UI only: the save RPC
+        // asks the database the same thing.
+        // Chosen in Node, so the function the page gets closes over nothing:
+        // the fixture injects these by source, and a closure variable would
+        // be a ReferenceError in the page.
+        is_admin_user: admin ? (() => true) : (() => false),
         silo_mcp_connection_save: (args) => { (window.__saves = window.__saves || []).push(args); return 'new-id'; },
+        silo_mcp_workspace_client_forget: (args) => {
+          (window.__forgets = window.__forgets || []).push(args);
+          const t = window.__FIXTURE_TABLES__.silo_mcp_workspace_clients_v || [];
+          const i = t.findIndex((r) => r.catalog_slug === args.p_slug);
+          if (i >= 0) t.splice(i, 1);
+          return i >= 0;
+        },
       }
       : { silo_actions_enabled: () => false },
     ready: () => !!document.getElementById('input'),
@@ -258,6 +280,19 @@ const CONNECTIONS = [
   // the customer's own application, so the form opens without a round trip.
   r.test('and no sign-in was started for it', () => r.eq(starts.length, 0));
 
+  // ── 5b. the workspace's own registered application ────────────────────
+  //
+  // Blake, 2026-12-11, about a second person connecting their own mailbox:
+  // "can Elias use that same client id and secret". He can -- an OAuth client
+  // is the application, not an account -- but he must never be HANDED it. So
+  // an admin saves it once and everybody else just signs in.
+  r.ok('the form offers the application to the workspace by default', await fb.evaluate(() => {
+    const box = document.querySelector('[data-mcp-own-share]');
+    return !!box && box.checked;
+  }));
+  r.ok('...and says what the vendor limits per application',
+    /5,000 requests a day/.test(await fb.textContent('[data-mcp-own-quota]')));
+
   await fb.click('[data-mcp-view="own-client"] [data-mcp-close]');
   await fb.click('[data-mcp-open]');
   await fb.waitForTimeout(250);
@@ -300,6 +335,102 @@ const CONNECTIONS = [
   r.ok('...says so on the tile', /No sign-in yet/i.test(soon.says));
   r.ok('...and is dimmed', soon.soonClass);
   r.test('no sign-in was started for it', () => r.eq(starts.length, 0));
+
+  // ── 6b. saving an application, and signing in with one already saved ──
+  starts.length = 0;
+  const off2 = await open(true, undefined, []);
+  await off2.waitForTimeout(700);
+  await off2.click('#btnTools');
+  await off2.click('[data-mcp-open]');
+  await off2.waitForTimeout(250);
+  await off2.click('[data-mcp-pick="gmail"]');
+  await off2.waitForTimeout(300);
+  await off2.fill('[data-mcp-own-id]', 'pasted-app.apps.googleusercontent.com');
+  await off2.fill('[data-mcp-own-secret]', 'pasted-secret');
+  await off2.click('[data-mcp-own-go]');
+  await off2.waitForTimeout(600);
+  r.test('pressing Sign in sends the application and the offer', () => {
+    r.eq(starts.length, 1);
+    r.eq(starts[0].slug, 'gmail');
+    r.eq(starts[0].client_id, 'pasted-app.apps.googleusercontent.com');
+    r.eq(starts[0].share_client, true);
+  });
+  await off2.close();
+
+  // A member pasting an application of their own is unchanged: no box they
+  // cannot tick, and nothing offered to the workspace on their behalf.
+  starts.length = 0;
+  const mem = await open(true, undefined, [], false);
+  await mem.waitForTimeout(700);
+  await mem.click('#btnTools');
+  await mem.click('[data-mcp-open]');
+  await mem.waitForTimeout(250);
+  await mem.click('[data-mcp-pick="gmail"]');
+  await mem.waitForTimeout(300);
+  r.ok('a member is not offered the box at all', await mem.evaluate(() => {
+    const box = document.querySelector('[data-mcp-own-share]');
+    return box.closest('.mcp-check').hidden && !box.checked;
+  }));
+  await mem.fill('[data-mcp-own-id]', 'their-own-app');
+  await mem.click('[data-mcp-own-go]');
+  await mem.waitForTimeout(600);
+  r.test('...and their sign-in offers nothing to the workspace', () => {
+    r.eq(starts.length, 1);
+    r.eq(starts[0].client_id, 'their-own-app');
+    r.eq(starts[0].share_client, false);
+  });
+  await mem.close();
+
+  // With one saved, nobody is asked for anything: the tile is an ordinary
+  // sign-in rather than a form asking for somebody else's secret.
+  starts.length = 0;
+  const ws = await open(true, undefined, [{ ...WS_CLIENT }]);
+  await ws.waitForTimeout(700);
+  await ws.click('#btnTools');
+  await ws.click('[data-mcp-open]');
+  await ws.waitForTimeout(250);
+  r.ok('a vendor with a saved application says so on its tile',
+    /workspace app/i.test(await ws.textContent('[data-mcp-pick="gmail"]')));
+  r.ok('...and the form is not what the tile opens', await ws.evaluate(() =>
+    document.querySelector('[data-mcp-view="own-client"]').hidden));
+  await ws.click('[data-mcp-pick="gmail"]');
+  await ws.waitForTimeout(600);
+  r.test('...pressing it starts a sign-in with no client id of its own', () => {
+    r.eq(starts.length, 1);
+    r.eq(starts[0].slug, 'gmail');
+    r.eq(starts[0].client_id, undefined);
+  });
+  await ws.close();
+
+  // Replacing or removing it: reached by its own link, because the tile now
+  // signs in.
+  const mg = await open(true, undefined, [{ ...WS_CLIENT }]);
+  await mg.waitForTimeout(700);
+  await mg.click('#btnTools');
+  await mg.click('[data-mcp-open]');
+  await mg.waitForTimeout(250);
+  r.ok('the saved application has a link of its own', await mg.isVisible('[data-mcp-own-manage="gmail"]'));
+  await mg.click('[data-mcp-own-manage="gmail"]');
+  await mg.waitForTimeout(300);
+  r.ok('...which opens the form that holds it', await mg.evaluate(() =>
+    !document.querySelector('[data-mcp-view="own-client"]').hidden));
+  r.ok('...showing only the end of the client id, and no secret', await mg.evaluate(() => {
+    const line = document.querySelector('[data-mcp-own-saved]');
+    return !line.hidden
+      && /\u2026/.test(line.textContent)
+      && !/workspace-app/.test(line.textContent)
+      && !/secret/i.test(line.textContent);
+  }));
+  await mg.click('[data-mcp-own-forget="gmail"]');
+  await mg.waitForTimeout(600);
+  r.test('removing it asks the database, by slug', async () =>
+    r.eq(await mg.evaluate(() => JSON.stringify(window.__forgets || [])), '[{"p_slug":"gmail"}]'));
+  await mg.click('[data-mcp-view="own-client"] [data-mcp-close]');
+  await mg.click('[data-mcp-open]');
+  await mg.waitForTimeout(300);
+  r.ok('...and the tile goes back to asking for one',
+    /your it sets it up/i.test(await mg.textContent('[data-mcp-pick="gmail"]')));
+  await mg.close();
 
   // ── 7. the press says something while it waits ─────────────────────────
   //
