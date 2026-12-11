@@ -252,21 +252,13 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
           // refuses the request (20261210220000). Said here so the portal
           // does not draw an offer that can only come back as an error.
           seedable: Boolean(i.product_path),
-          // A launch the rep has put their hand up for, and what it asks
-          // them to push. Absent on everything else.
-          ...(i.kind === 'launch' ? {
-            claimed: i.claimed === true,
-            push: (Array.isArray(i.push) ? i.push : []).map((p) => ({
-              id: p.id ?? null,
-              title: p.title,
-              image_url: IMAGE_RE.test(String(p.image_url || '')) ? p.image_url : null,
-              link: p.product_path ? affiliateLink(store, code, p.product_path) : null,
-              // Never: a launch asks the rep to PUSH these, it does not hand
-              // them out (20261210220000). Said on the row rather than left to
-              // the renderer, so a future caller fails closed.
-              seedable: false,
-            })),
-          } : {}),
+          // A launch the rep has put their hand up for. Its products are NOT
+          // sent (Blake, 2026-12-11): a launch's attached products are a plan,
+          // often not in the store yet and never carrying a store path, so the
+          // rep had names they could neither open nor ask for. Everything a rep
+          // can act on is a shared product in the feed below. Absent on
+          // everything else.
+          ...(i.kind === 'launch' ? { claimed: i.claimed === true } : {}),
         })),
       };
     } catch { return null; }

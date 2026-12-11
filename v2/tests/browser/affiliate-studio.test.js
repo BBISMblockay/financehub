@@ -43,7 +43,6 @@
  *   AFFILIATE_UI_MUTATION=sandboxlabel a sandbox send is presented as a real payment
  *   AFFILIATE_UI_MUTATION=logoignored the join and portal pages ignore the company logo
  *   AFFILIATE_UI_MUTATION=logoanyurl  the pages show a logo from any address
- *   AFFILIATE_UI_MUTATION=seedpush    a launch's products are never offered at the seeding price
  *   AFFILIATE_UI_MUTATION=seednopathui a product with no store page is never offered at the seeding price
  *   AFFILIATE_UI_MUTATION=seedstick   a product asked for keeps offering the button
  *   AFFILIATE_UI_MUTATION=feedhtml    a shared item's title is rendered as HTML in the portal
@@ -63,7 +62,7 @@
  *   AFFILIATE_UI_MUTATION=affownphoto an affiliate's card ignores the photo the rep set in the portal
  *   AFFILIATE_UI_MUTATION=sillodraft  a new draft ignores the program's own outreach message
  *   AFFILIATE_UI_MUTATION=claimany   claiming one drop marks a different one
- *   AFFILIATE_UI_MUTATION=pushalways a drop says what to push before anyone claimed it
+ *   AFFILIATE_UI_MUTATION=launchpushui a launch card lists its products again
  *   AFFILIATE_UI_MUTATION=ordersrestart Show more asks for the first page again
  *   AFFILIATE_UI_MUTATION=ordersshut   Show more closes an order the rep had opened
  *   AFFILIATE_UI_MUTATION=ordersgid    an order with no shop number shows its raw store id
@@ -370,12 +369,11 @@ const MUTATIONS = {
   connflag: ['/affiliates/studio.js', '  return Boolean(conn && conn.is_active !== false && conn.credentials_set);', '  return Boolean(conn && conn.connected);'],
   // Claims and the order list (20261113070000).
   seednopathui: ['/affiliates/portal.html', "  if (i.seedable === false) return '';\n", ''],
-  seedpush: ['/affiliates/portal.html', "${esc(p.title)}${seedState(p.id)}</span>", "${esc(p.title)}${seedBtn({ kind: 'product', id: p.id })}</span>"],
   seedstick: ['/affiliates/portal.html', "    document.querySelectorAll('[data-seed]').forEach((x) => { if (seedFor(x.dataset.seed)) x.outerHTML = seedBtn({ kind: 'product', id: x.dataset.seed }); });\n", ''],
   seedqall: ['/affiliates/studio.js', "    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested').map((x) => x.id);", "    const ids = (S.d.seeds || []).map((x) => x.id);"],
   seedloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }\n", ''],
   claimany: ['/affiliates/portal.html', '    const item = (FEED?.items || []).find((x) => x.id === id);', '    const item = (FEED?.items || [])[0];'],
-  pushalways: ['/affiliates/portal.html', '    const push = i.claimed && (i.push || []).length', '    const push = (i.push || []).length'],
+  launchpushui: ['/affiliates/portal.html', "${copyBtn(i.link, 'Copy my link', 'ghost')}</div></div>`;", "${copyBtn(i.link, 'Copy my link', 'ghost')}</div>${(i.push || []).map((p) => esc(p.title)).join(', ')}</div>`;"],
   ordersshut: ['/affiliates/portal.html', "${ORD.open.has(o.order_id) ? ' open' : ''}", ''],
   // The raw Shopify id, shown to the rep as it is stored.
   ordersgid: ['/affiliates/portal.html', '${esc(orderLabel(o))}', '${esc(o.order_number || o.order_id)}'],
@@ -2183,19 +2181,22 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.eq(cal, ['2026-11-12', '2099-03-01'], 'the calendar lists upcoming drops soonest first, past ones left off (company day)');
     R.ok('a drop within a week is marked', !!(await portal.$('#calendar [data-cal-date="2026-11-12"].is-soon')) && !(await portal.$('#calendar [data-cal-date="2099-03-01"].is-soon')));
     R.ok('drops sit in the calendar, not the tile grid', !(await portal.$('#feed [data-kind="launch"]')));
-    // Claiming a drop: a hand up, which the brand sees, and which tells the
-    // rep what to push. Nothing about it is paid or exclusive.
+    // Claiming a drop: a hand up, which the brand sees. Nothing about it is
+    // paid or exclusive, and it hands over NO product list (Blake,
+    // 2026-12-11): a launch's attached products are a plan, often not in the
+    // store, so the rep got names they could neither open nor ask for.
+    // Everything actionable is a shared product in Share and earn below.
     R.ok('each upcoming drop can be claimed', (await portal.$$('#calendar [data-claim]')).length === 2);
-    R.ok('nothing says what to push before it is claimed', !(await portal.$('#calendar .af-push')));
     await portal.click('#calendar [data-cal-item="f3"] [data-claim]');
-    await portal.waitForFunction(() => !!document.querySelector('#calendar [data-cal-item="f3"] .af-push'), null, { timeout: 5000 });
+    await portal.waitForFunction(() => /Claimed/.test(document.querySelector('#calendar [data-cal-item="f3"] [data-claim]')?.textContent || ''), null, { timeout: 5000 });
     const claimCall = calls.filter((c) => c.action === 'claim').pop();
     R.eq([claimCall?.item_id, claimCall?.claim], ['f3', true], 'the claim names the drop and is sent as a claim');
-    R.has(await text(portal, '#calendar [data-cal-item="f3"]'), 'Wool cap', 'a claimed drop lists the products to push');
     R.has(await text(portal, '#calendar [data-cal-item="f3"] [data-claim]'), 'Claimed', 'and the button says so');
-    R.ok('an unclaimed drop is unchanged', !(await portal.$('#calendar [data-cal-item="f1"] .af-push')));
+    const claimedRow = await text(portal, '#calendar [data-cal-item="f3"]');
+    R.ok('a claimed drop lists no products', !claimedRow.includes('Wool cap') && !claimedRow.includes('Knit beanie'));
+    R.ok('and the row the list used to sit in is gone', !(await portal.$('#calendar .af-push')));
     await portal.click('#calendar [data-cal-item="f3"] [data-claim]');
-    await portal.waitForFunction(() => !document.querySelector('#calendar [data-cal-item="f3"] .af-push'), null, { timeout: 5000 });
+    await portal.waitForFunction(() => /in$/.test((document.querySelector('#calendar [data-cal-item="f3"] [data-claim]')?.textContent || '').trim()), null, { timeout: 5000 });
     R.eq(calls.filter((c) => c.action === 'claim').pop()?.claim, false, 'pressing it again takes the hand down');
     // The rep's own orders: their side of each one, never the customer's.
     await portal.waitForFunction(() => (document.getElementById('ordersCard')?.textContent || '').includes('#1002'), null, { timeout: 5000 });
@@ -2220,7 +2221,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // The shot is taken with a drop claimed, which is what the calendar looks like in use.
     await tab(portal, 'home');
     await portal.click('#calendar [data-cal-item="f3"] [data-claim]');
-    await portal.waitForFunction(() => !!document.querySelector('#calendar [data-cal-item="f3"] .af-push'), null, { timeout: 5000 });
+    await portal.waitForFunction(() => /Claimed/.test(document.querySelector('#calendar [data-cal-item="f3"] [data-claim]')?.textContent || ''), null, { timeout: 5000 });
     if (process.env.PORTAL_SHOT) { await portal.setViewportSize({ width: 1280, height: 900 }); await portal.screenshot({ path: process.env.PORTAL_SHOT, fullPage: true }); await portal.setViewportSize({ width: 390, height: 844 }); await portal.screenshot({ path: process.env.PORTAL_SHOT.replace('.png', '-phone.png'), fullPage: true }); }
     R.ok('an ad\'s caption can be copied to repost', copies.includes('Grip that holds.'));
     R.has(fb, 'Ads to repost', 'shared ads have their own section');
@@ -2249,11 +2250,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     seedPage.on('pageerror', (e) => errors.push(e.message));
     R.has(await text(seedPage, '#feed'), 'Get it 50% off', 'a shared product can be asked for at the seeding price');
     // 20261210220000. Blake: seeding "should only come from the 'shared side'
-    // of products, not products in a launch container". A launch's products
-    // are what it asks the rep to push -- often not in the store yet -- so the
-    // seeding price is never offered on one.
+    // of products, not products in a launch container". Since 2026-12-11 a
+    // launch card carries no products at all, so there is nothing under one to
+    // offer and nothing to name.
     R.ok('a launch product is not offered at the seeding price', !(await seedPage.$('#calendar [data-cal-item="f3"] [data-seed]')));
-    R.ok('and nothing under a launch carries the offer', !(await text(seedPage, '#calendar')).includes('Get it 50% off'));
+    const seedCal = await text(seedPage, '#calendar');
+    R.ok('and nothing under a launch carries the offer', !seedCal.includes('Get it 50% off'));
+    R.ok('nor a product name', !seedCal.includes('Wool cap') && !seedCal.includes('Knit beanie'));
     // Nor a shared product with no store page behind it: the database refuses
     // such a request, so offering it would only return an error.
     R.ok('a shared product with no store page is not offered either', !(await seedPage.$('#feed [data-seed="f5"]')));
