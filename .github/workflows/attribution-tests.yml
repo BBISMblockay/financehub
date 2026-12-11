@@ -320,4 +320,9 @@ jobs:
           run widenotsurfaced v2/silo-attribution-report.js \
             's@            if(matched.tooWide){@            if(false){@' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # Store-wide spend headlined as "no sales" for a product slice: the one finding that
+          # judges spend, under the same mismatched scope Return withholds (cycle 1 on #1649).
+          run scopedidlefinding v2/silo-attribution-together.js \
+            's@  const idle=report.scoped?null:named.find@  const idle=named.find@' \
+            scripts/tests/silo-attribution-overview.test.mjs
           exit $fail

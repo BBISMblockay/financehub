@@ -26,6 +26,20 @@ test('synthetic repeated touches, medians, overlapping roles and signed cent con
   assert.equal(rows.find(r=>r.channel==='Meta Ads').shared_cents,3334);assert.equal(pathRevenue(report,a.paths)[0].net_cents,10001);
   assert.ok(findings(report,rows,a,n=>String(n)).some(f=>f.key==='path'&&f.text.includes('1 order,')));assert.throws(()=>analyzeJourneys({...report,orders:[row,row]},[record]),/unique orders/);
 });
+test('a product scope never turns store-wide spend into "no sales"',()=>{
+  // Spend is always the whole store's. Under a scope a channel can have its full spend and no
+  // sales OF THE FILTERED PRODUCT, and "spent $X with no sales -- check its tracking links"
+  // would blame the UTMs for a filter the person set (review cycle 1 on #1649).
+  const {report}=fixture();
+  const spender={channel:'Amazon Ads',orders:0,net_cents:0,total_cents:0,introduced_orders:0,assisted_orders:0,
+    started:0,assisted:0,closed:0,touched:0,closed_after_other:0,shared_cents:0,spend:{cents:250000,status:'complete'}};
+  const rows=[spender];
+  const idleOf=r=>findings(r,rows,null,n=>String(n)).find(f=>f.key==='idle');
+  const unscoped=idleOf(report);
+  assert.ok(unscoped,'unscoped, a channel that spent and sold nothing is still worth saying');
+  assert.match(unscoped.title,/Amazon Ads spent 250000 with no sales/);
+  assert.equal(idleOf({...report,scoped:true}),undefined,'but never under a product scope');
+});
 test('stale, tenant, pending, unknown, incomplete and future evidence fail honestly',()=>{
   const {row,record,report}=fixture();
   assert.throws(()=>observedJourney(row,{...record,company_entity_id:'other'}),/identity/);

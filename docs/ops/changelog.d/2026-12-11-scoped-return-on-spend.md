@@ -10,3 +10,8 @@ the Return on spend KPI, in the scorecard's Return column, in its total and in t
 findings. #1648 taught `buildSummaryPrompt` to say the figure is not meaningful under scope
 while leaving all four on screen. They are withheld now ("Not available under product
 scope") and come back when the filter comes off. Three mutations pin it.
+
+The one finding that judges spend went the same way (review cycle 1): "Meta Ads spent $X
+with no sales · check its tracking links" used store-wide spend against a scoped net, so a
+channel selling other products but not the filtered one was blamed for its UTMs. Suppressed
+under scope, with its own regression case and mutation.
