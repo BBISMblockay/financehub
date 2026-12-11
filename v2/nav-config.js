@@ -399,6 +399,19 @@
     // link (no expand step) so it stands out (Blake, 2026-10-08). Styling
     // only -- the same visibility filter applies.
     { roles: EXEC_ROLES, grantTable: 'silo_chat_managers', id: 'reports/silo-chat', section: 'Ask SILO', label: 'Ask SILO', href: '/v2/silo-chat.html', profiles: ['grandfathered', 'standard'], featured: true, phoneTab: { key: 'ask', label: 'Ask', order: 2 } },
+    // Today (20261211090000): the suite's board -- what SILO already looked at
+    // before anyone opened a page, composed from silo_board_blocks and read
+    // under the viewer's own RLS. It is a SECOND DOOR, never a replacement:
+    // every row on it names and opens the page that owns the work.
+    //
+    // NOT DRAWN IN THE SIDEBAR. Blake, 2026-12-11: "Don't want in nav." So this
+    // is a `tabOf` row, exactly as Routines is: the menu is UNCHANGED, and the
+    // row exists only so the page is not orphaned -- "Jump to" can find it by
+    // name and the active marker works when it is open. tabOf Home rather than
+    // Ask SILO because Home carries no gate: the board is for everyone who can
+    // read rows, and Ask SILO's row is exec/owner or a silo_chat_managers
+    // grant. No phoneTab either.
+    { id: 'start/today', section: 'Start', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'], tabOf: 'finance/menu' },
     // Routines (20261208230000): the cards somebody keeps, and the log of what
     // the clock did with them. A `tabOf` row, so the sidebar is UNCHANGED --
     // Ask SILO stays the single accented link it was asked to be (featured
