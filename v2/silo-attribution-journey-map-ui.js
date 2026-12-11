@@ -126,12 +126,16 @@ function depth(map,money){
 // asserted without a browser -- the same reason flowLayout is exported below.
 export function checksMarkup(checks,period=''){
   if(!checks)return '';
-  const head=`<div class="attr-view-head"><div class="attr-lead"><span class="attr-lead-text"><strong>What to check next</strong>${period?` ${esc(period)}`:''}</span></div></div>`;
+  // Folded shut by default — same disclosure pattern as Sales-by-day / the flow map.
+  // The handoff heatmap sits above this so the tab opens on the picture, not the prose.
+  const summary=`<summary class="attr-fold-head"><span class="attr-lead-text"><strong>What to check next</strong>${period?` ${esc(period)}`:''}</span></summary>`;
   if(checks.blocked){
     const {reason,count,step}=checks.blocked;
-    return `<section class="bcn-card attr-map-card attr-checks"><div class="bcn-card-body">${head}
+    return `<section class="bcn-card attr-map-card attr-checks"><div class="bcn-card-body"><details class="attr-fold" id="checksfold">${summary}
+     <div class="attr-fold-body">
      <p class="attr-check-gap"><span class="bcn-pill">${num(checks.coverage.eligible)} of ${num(checks.coverage.total)} orders have a full visit history</span>${reason?` <span class="attr-context">Biggest gap: ${esc(reason)} (${num(count)})</span>`:''}</p>
-     <p class="attr-check-step">${esc(step)}</p></div></section>`;
+     <p class="attr-check-step">${esc(step)}</p>
+     </div></details></div></section>`;
   }
   if(!checks.items.length)return '';
   const suggestion=item=>{
@@ -146,9 +150,11 @@ export function checksMarkup(checks,period=''){
      ${where}<p class="attr-check-step">${esc(item.step)}</p>${domains}
      <p><button class="bcn-btn attr-check-open" data-check="${esc(String(item.kind))}" data-channel="${esc(item.channel)}">Open these orders</button></p></li>`;
   };
-  return `<section class="bcn-card attr-map-card attr-checks"><div class="bcn-card-body">${head}
+  return `<section class="bcn-card attr-map-card attr-checks"><div class="bcn-card-body"><details class="attr-fold" id="checksfold">${summary}
+   <div class="attr-fold-body">
    <ul class="attr-check-list">${checks.items.map(suggestion).join('')}</ul>
-   <p class="attr-context attr-check-foot">An observed handoff is not proof that a channel caused the sale.</p></div></section>`;
+   <p class="attr-context attr-check-foot">An observed handoff is not proof that a channel caused the sale.</p>
+   </div></details></div></section>`;
 }
 
 export function mountJourneyMap(root,{report,analysis=null,journeyError=null,openOrders=null}){
@@ -186,9 +192,8 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
    <details class="attr-fold" id="flowfold"${flowOpen?' open':''}><summary class="attr-fold-head"><span class="attr-lead-text"><strong>${title}</strong> ${lead}</span></summary>
    <div class="attr-fold-body"><div class="attr-view-head">${extra}</div>${body}</div></details></div></section>`;
 
-  // "What to check next": the tab's answer, above the pictures that support it. Deterministic --
-  // see silo-attribution-next-checks.js for the rules and the minimums. A period with too little
-  // visit history shows the gap and one step instead of advice, never both.
+  // "What to check next": folded shut by default (Blake). Deterministic — see
+  // silo-attribution-next-checks.js. Heatmap sits directly under the KPI strip.
   const checksCard=()=>checksMarkup(checks,period);
 
   // The drawing width is the card's own inner width, in CSS pixels, so the picture is the
@@ -196,12 +201,13 @@ export function mountJourneyMap(root,{report,analysis=null,journeyError=null,ope
   const flowWidth=()=>Math.max(560,Math.min(1100,(root.clientWidth||900)-44));
   let lastWidth=flowWidth();
   function draw(){
-    root.innerHTML=strip+checksCard()
+    root.innerHTML=strip
+     +card('Channel handoffs','',matrix(map,money))
+     +checksCard()
      +foldedCard('Where orders start and close',
         `${num(map.eligible)} of ${num(map.total)} orders have a full visit history.`,
         `<div id="flowbox">${flowSvg(map,color,money,crossOnly,flowWidth())}</div>`,
         `<div class="bcn-tabs attr-credit" id="flowmode" role="group" aria-label="Which journeys to show"><button class="bcn-tab${crossOnly?'':' bcn-tab--active'}" data-mode="all" aria-pressed="${!crossOnly}">All journeys</button><button class="bcn-tab${crossOnly?' bcn-tab--active':''}" data-mode="cross" aria-pressed="${crossOnly}">Handoffs only</button></div>`)
-     +card('Channel handoffs','',matrix(map,money))
      +card('Channels per order','',depth(map,money));
 
     const mode=root.querySelector('#flowmode');

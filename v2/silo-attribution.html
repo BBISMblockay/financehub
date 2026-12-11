@@ -5,7 +5,7 @@
 <!-- Answer rendering only. Same pair, same versions, as v2/silo-chat.html. -->
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script><script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 </head><body><div class="silo-app" id="silo-app"><main class="silo-main" id="attribution">
-<header class="bcn-header"><div class="bcn-header-title"><h1>Attribution</h1><button class="attr-tieout bcn-mono" id="tieout" type="button" hidden></button></div><div class="attr-header-side"><span class="attr-coverage bcn-mono" id="coverage">Checking how far back your data goes…</span></div></header>
+<header class="bcn-header"><div class="bcn-header-title"><h1>Attribution</h1></div><div class="attr-header-side"><span class="attr-coverage bcn-mono" id="coverage">Checking how far back your data goes…</span></div></header>
 <section class="attr-controls bcn-filter-bar">
   <label class="attr-ctl" id="storectl">Store<select class="bcn-field" id="store" aria-label="Store"></select></label>
   <div class="attr-ctl attr-ctl--range"><span class="attr-ctl-label">Dates</span><div id="rangeCtl"></div></div>
@@ -16,7 +16,11 @@
   <label class="attr-ctl">Category<select class="bcn-field" id="category" aria-label="Category"><option value="all">All categories</option></select></label>
   <button class="bcn-btn bcn-btn--ghost attr-reload" id="load" title="Run the report again">Reload</button>
 </section>
-<div class="attr-scope-chips" id="scopechips" hidden></div>
+<!-- Shopify / product-scope verification sits with the filters, not the page title. -->
+<div class="attr-filter-meta" id="filtermeta">
+  <button class="attr-tieout bcn-mono" id="tieout" type="button" hidden></button>
+  <div class="attr-scope-chips" id="scopechips" hidden></div>
+</div>
 <div class="bcn-status" id="status" hidden></div>
 <section class="attr-loading" id="loading" hidden aria-live="polite"><div class="attr-loading-head"><span class="attr-spinner" aria-hidden="true"></span><strong id="loadingwhat">Loading your report…</strong><span class="bcn-mono attr-loading-count" id="loadingcount"></span></div><div class="attr-loading-bar"><span id="loadingbar"></span></div><div class="attr-skeleton"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></section>
 <div id="results" hidden>
@@ -30,7 +34,7 @@
   <div class="bcn-kpi"><div class="bcn-kpi-label">Orders</div><div class="bcn-kpi-value" id="ordercount"></div><div class="attr-kpi-note" id="orderdelta"></div></div>
 </section>
 <section class="attr-view" id="v-overview"><div id="journeymap"></div></section>
-<section class="attr-view" id="v-channels" hidden><div id="aisummary"></div><div id="overview"></div><details class="bcn-card attr-trendbox" id="trendbox"><summary class="bcn-card-header">Sales by day</summary><div class="bcn-card-body"><div id="trend"></div></div></details></section>
+<section class="attr-view" id="v-channels" hidden><div id="overview"></div><div id="aisummary"></div><details class="bcn-card attr-trendbox" id="trendbox"><summary class="bcn-card-header">Sales by day</summary><div class="bcn-card-body"><div id="trend"></div></div></details></section>
 <section class="attr-view" id="v-journeys" hidden><div id="journeys"></div></section>
 <section class="attr-view" id="v-orders" hidden><div class="bcn-card"><div class="bcn-card-body"><div class="attr-search"><input class="bcn-field" id="search" aria-label="Search orders" placeholder="Search order or campaign"><select class="bcn-field" id="channel" aria-label="Channel"></select><select class="bcn-field" id="role" aria-label="Channel role"><option value="any">Anywhere in the journey</option><option value="credited">Was the last click</option><option value="started">Started the journey</option></select></div><div id="orders"></div><div class="attr-pager"><span id="count" class="attr-context"></span><div><button class="bcn-btn" id="previous">Previous</button> <button class="bcn-btn" id="next">Next</button></div></div></div></div></section>
 </div>

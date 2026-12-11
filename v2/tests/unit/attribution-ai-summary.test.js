@@ -57,6 +57,17 @@ const assert = require('assert/strict');
   assert.ok(partial.includes('Return on spend: not available'));
   assert.ok(!partial.includes('4.0x'));
 
+  // Product scope is named so the model cannot narrate store-wide spend as product ROAS.
+  const scoped = buildSummaryPrompt({
+    ...base,
+    productScope: { active: true, title: 'Vintage Cap', category: 'Headwear', scopedOrders: 40, periodOrders: 820 },
+  });
+  assert.ok(scoped.includes('Product scope: title contains "Vintage Cap" · category "Headwear"'));
+  assert.ok(scoped.includes('40 of 820 period orders'));
+  assert.ok(scoped.includes('FOR THIS PRODUCT SLICE ONLY'));
+  assert.ok(scoped.includes('not meaningful under product scope'));
+  assert.ok(scoped.includes('product-scoped'));
+
   // No spend source at all is "not tracked", never $0.
   const noSpend = buildSummaryPrompt({ ...base, spend: { cents: null, complete: false, gaps: [] } });
   assert.ok(noSpend.includes('Marketing spend: not tracked'));

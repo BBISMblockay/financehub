@@ -24,6 +24,50 @@ r.test('Attribution chrome: compare + product filters + tabs above KPIs inside #
   if (!(resultsAt > 0 && resultsAt < tabsAt && tabsAt < resultsClose)) {
     throw new Error('view tabs must sit inside #results (Blake #8)');
   }
+  // Tie-out / product-scope verification sits with filters, not the page title.
+  const titleAt = html.indexOf('<h1>Attribution</h1>');
+  const titleBlockEnd = html.indexOf('</header>', titleAt);
+  const tieoutAt = html.indexOf('id="tieout"');
+  const filterBarAt = html.indexOf('attr-controls');
+  if (/bcn-header-title[\s\S]*id="tieout"/.test(html.slice(titleAt, titleBlockEnd + 1))) {
+    throw new Error('tieout must not sit in the page headline');
+  }
+  if (!(filterBarAt > 0 && tieoutAt > filterBarAt)) {
+    throw new Error('tieout must sit after the filter bar');
+  }
+  if (!html.includes('attr-filter-meta')) throw new Error('filter-meta row missing for tieout + scope chips');
+  // Channels: scorecard / cool breakout above AI summary (not peer-level above it).
+  const overviewAt = html.indexOf('id="overview"');
+  const aiAt = html.indexOf('id="aisummary"');
+  if (!(overviewAt > 0 && aiAt > overviewAt)) {
+    throw new Error('AI summary must sit below the Channels scorecard');
+  }
+});
+
+r.test('Overview drops the false LIVE pill and compares by platform', () => {
+  const html = read('marketing-overview.html');
+  if (html.includes('id="dataModePill"') || html.includes("'LIVE'") || html.includes('"LIVE"')) {
+    throw new Error('dataModePill / LIVE pill must be removed');
+  }
+  if (!html.includes('renderPlatformTable(rows, priorRows)')) {
+    throw new Error('platform table must receive prior rows for compare');
+  }
+  if (!html.includes('cellDelta')) {
+    throw new Error('platform table must render vs-prior deltas');
+  }
+});
+
+r.test('Overview heatmap precedes folded what-to-check-next', () => {
+  const src = read('silo-attribution-journey-map-ui.js');
+  const handoffs = src.indexOf("card('Channel handoffs'");
+  const checks = src.indexOf('+checksCard()');
+  const flow = src.indexOf("foldedCard('Where orders start and close'");
+  if (!(handoffs > 0 && checks > handoffs && flow > checks)) {
+    throw new Error('draw order must be handoffs → checks → flow');
+  }
+  if (!src.includes('id="checksfold"')) {
+    throw new Error('what to check next must use a folded details');
+  }
 });
 
 r.test('Marketing Overview: compare defaults off + sticky tabs above KPIs', () => {
