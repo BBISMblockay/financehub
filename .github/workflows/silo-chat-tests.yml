@@ -100,6 +100,12 @@ on:
       - 'oauth/mcp-callback.html'
       - 'v2/mcp-connect.js'
       - 'scripts/tests/mcp-directory-database.test.mjs'
+      # The workspace's own registered application (20261211220000): saved once
+      # by an admin so a colleague connecting their own mailbox is never handed
+      # a client secret.
+      - 'supabase/migrations/20261211220000_mcp_workspace_clients.sql'
+      - 'supabase/verify_v2_schema.d/mcp_workspace_clients.sql'
+      - 'scripts/tests/mcp-workspace-clients-database.test.mjs'
       - 'scripts/tests/mcp-catalog-authorize-params-database.test.mjs'
       - 'supabase/migrations/20261208220000_silo_mcp_catalog_authorize_params.sql'
       - 'supabase/verify_v2_schema.d/silo_mcp_catalog_authorize_params.sql'
@@ -313,6 +319,23 @@ jobs:
           set -u
           for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # The workspace's own registered application (20261211220000): the one
+      # place SILO deliberately shares a client secret between people, so what
+      # this proves is what is NOT shared.
+      - name: Run the workspace-application database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node --test scripts/tests/mcp-workspace-clients-database.test.mjs
+      - name: The workspace-application guards, removed, must break it
+        run: |
+          set -u
+          for m in secretgrant nogrant nopolicy noviewcompany anyonesaves anyoneforgets nobinding emptyclears forgetblind browserwrites twoapps; do
+            if MCP_WS_CLIENT_MUTATION="$m" node --test scripts/tests/mcp-workspace-clients-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

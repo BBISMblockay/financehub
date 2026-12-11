@@ -643,15 +643,19 @@
         <div class="mcp-foot">
           <button class="mcp-link" type="button" data-mcp-paste>Add a server by URL</button>
           <span class="mcp-dim">for your own internal server</span>
+          <span data-mcp-apps></span>
         </div>
       </div>
 
       <div data-mcp-view="own-client" hidden>
         <p class="mcp-note" data-mcp-own-note></p>
+        <p class="mcp-note mcp-dim" data-mcp-own-saved hidden></p>
         <label class="bcn-label" for="mcpOwnId">Client ID</label>
         <input class="bcn-field bcn-mono" id="mcpOwnId" data-mcp-own-id autocomplete="off" spellcheck="false" />
         <label class="bcn-label" for="mcpOwnSecret">Client secret <span class="mcp-dim">if it has one</span></label>
         <input class="bcn-field bcn-mono" id="mcpOwnSecret" type="password" data-mcp-own-secret autocomplete="off" />
+        <label class="mcp-check"><input type="checkbox" data-mcp-own-share checked /> Everyone here signs in with this application</label>
+        <p class="mcp-note mcp-dim" data-mcp-own-quota hidden></p>
         <div class="mcp-do">
           <button class="bcn-btn bcn-btn--primary" type="button" data-mcp-own-go>Sign in</button>
           <button class="bcn-btn" type="button" data-mcp-close>Back</button>

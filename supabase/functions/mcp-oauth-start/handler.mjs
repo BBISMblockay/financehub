@@ -101,10 +101,13 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
   const ownClientId = typeof body?.client_id === 'string' ? body.client_id.trim() : '';
   const ownClientSecret = typeof body?.client_secret === 'string' ? body.client_secret.trim() : '';
   const wantShared = body?.shared === true;
+  // "Let everyone here sign in with this application": the person pasting a
+  // client id is offering it to the workspace, not just using it once.
+  const shareClient = body?.share_client === true;
 
   try {
     const plan = await planSignIn({
-      caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, userId: user.id,
+      caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, shareClient, userId: user.id,
     });
 
     const nonce = crypto.randomUUID();
@@ -180,7 +183,7 @@ export async function assertMayShare(caller, label) {
 
 /** Where SILO is about to send this person, and under whose name. Split out so
  *  it can be tested without a request. */
-export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, userId }) {
+export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, reconnectId, ownClientId, ownClientSecret, wantShared, shareClient, userId }) {
   let label = '';
   let serverUrl = '';
   let catalogSlug = null;
@@ -363,6 +366,48 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
   // request bare and refuse it scoped.
   const scope = scopeFor(metadata);
 
+  // A NEW connection to a vendor this workspace has ALREADY registered an
+  // application for. Without this, the second person to connect that vendor
+  // had to be handed its client id and secret by hand -- the block above only
+  // reads a stored client back when signing in AGAIN to one connection. An
+  // OAuth client identifies the application, not an account: each person still
+  // consents for themselves and gets their own token, so sharing the
+  // application shares no access to anybody's mailbox.
+  //
+  // Bound exactly as a reconnect is: the issuer, because a client id belongs
+  // to the authorization server it was registered against, and the redirect,
+  // because a vendor refuses one it never accepted. A stored client that fails
+  // either test is ignored rather than presented, so the person is asked for a
+  // current one instead of being sent to a page that can only say no.
+  //
+  // Asked on a RECONNECT too, but only when the connection's own stored client
+  // did not survive the checks above: a connection signed in with an
+  // application that has since been rotated or revoked at the vendor would
+  // otherwise present the dead one for ever, with Remove as the only way out.
+  let usedWorkspaceClient = false;
+  if (!storedClientId && catalogSlug) {
+    // Anything that goes wrong here means "the workspace has none", never a
+    // failed sign-in: this table arrives with a migration, and a deployed
+    // function that queried a table not yet applied would break every
+    // sign-in, including the ones that never needed it.
+    let saved = null;
+    try {
+      ({ data: saved } = await admin
+        .from('silo_mcp_workspace_clients')
+        .select('client_id,client_secret,issuer,redirect_uri')
+        .eq('company_entity_id', companyId)
+        .eq('catalog_slug', catalogSlug)
+        .maybeSingle());
+    } catch { saved = null; }
+    if (saved?.client_id
+        && saved.issuer === metadata.issuer
+        && saved.redirect_uri === CALLBACK_URL) {
+      storedClientId = saved.client_id;
+      storedClientSecret = saved.client_secret || null;
+      usedWorkspaceClient = true;
+    }
+  }
+
   const client = await resolveClient({
     fetchImpl,
     metadata,
@@ -371,6 +416,32 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     label,
     scope,
   });
+
+  // The person pasted an application AND offered it to the workspace. Saved
+  // through the CALLER's own session, so the admin gate is the database's
+  // is_admin_user() and not a check this file could forget. Saved only after
+  // resolveClient has put it to the vendor's authorize endpoint, because a
+  // client the vendor refuses is not an application worth keeping for anybody
+  // (REGISTERING IS NOT PERMISSION -- Canva, 2026-12-05).
+  if (shareClient && ownClientId && catalogSlug && client.route === 'own_client') {
+    const { error } = await caller.rpc('silo_mcp_workspace_client_save', {
+      p_slug: catalogSlug,
+      p_client_id: client.clientId,
+      p_client_secret: client.clientSecret,
+      p_issuer: metadata.issuer,
+      p_redirect_uri: CALLBACK_URL,
+    });
+    if (error) {
+      const refused = /not_permitted/.test(String(error.message || ''));
+      throw new Refusal(
+        refused
+          ? `Only an admin can set ${label} up for everyone here. Leave that unticked to sign in for yourself.`
+          : `SILO could not save that ${label} application for the workspace.`,
+        refused ? 403 : 500,
+        refused ? 'not_permitted' : 'share_client_failed',
+      );
+    }
+  }
 
   return {
     companyId,
@@ -384,6 +455,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     client,
     scope,
     authorizeParams,
+    usedWorkspaceClient,
   };
 }
 
