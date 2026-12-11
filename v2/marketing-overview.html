@@ -38,6 +38,10 @@
     .mo-tbl tbody tr:hover td { background:var(--bcn-sunken); }
     .mo-tbl tbody tr.mo-total td { background:var(--bcn-band); color:var(--bcn-band-ink); font-weight:700; border-bottom:none; }
     .mo-platform-pill { font-size:9.5px; padding:1px 7px; }
+    .mo-kpi-delta--pos { color: var(--bcn-pos); font-family: var(--bcn-mono); font-size: 10.5px; }
+    .mo-kpi-delta--neg { color: var(--bcn-neg); font-family: var(--bcn-mono); font-size: 10.5px; }
+    .mo-kpi-delta--flat { color: var(--bcn-ink-3); font-family: var(--bcn-mono); font-size: 10.5px; }
+    .mo-cell-delta { display:block; margin-top:2px; }
     /* Real brand marks (simple-icons) — static/JS-rebuilt-wholesale markup
        only, never patched in place, so an inline <svg> here is safe. */
     .mo-brand-icon { width:12px; height:12px; vertical-align:-2px; margin-right:5px; }
@@ -126,7 +130,6 @@
             <option value="yoy">Same period last year</option>
           </select>
         </label>
-        <span id="dataModePill" class="bcn-pill bcn-pill--accent" style="font-family:var(--bcn-mono);font-size:10.5px">—</span>
         <button id="btnRefresh" class="bcn-btn bcn-btn--ghost">Refresh</button>
       </div>
     </header>
@@ -790,15 +793,29 @@
   }
 
   // ── Overview: platform table ───────────────────────────────────
-  function renderPlatformTable(rows){
+  function aggregatePlatforms(rows){
     const byPlatform = new Map();
-    for (const r of rows){
+    for (const r of rows||[]){
       if (!byPlatform.has(r.platform)) byPlatform.set(r.platform, { platform:r.platform, account:r.account_name, impr:0, clicks:0, spend:0, conv:0, value:0 });
       const agg = byPlatform.get(r.platform);
       agg.impr += Number(r.impressions||0); agg.clicks += Number(r.clicks||0);
       agg.spend += Number(r.spend||0); agg.conv += Number(r.conversions||0);
       agg.value += Number(r.conversion_value||0);
     }
+    return byPlatform;
+  }
+  function renderPlatformTable(rows, priorRows = null){
+    const byPlatform = aggregatePlatforms(rows);
+    const priorBy = aggregatePlatforms(priorRows);
+    const Compare = window.SiloPeriodCompare;
+    const showPrior = !!(priorRows && priorRows.length && Compare);
+    const cellDelta = (current, priorVal) => {
+      if (!showPrior) return '';
+      const label = Compare.formatDelta(current, priorVal, { digits: 0, empty: 'no prior' });
+      const pct = Compare.deltaPct(current, priorVal);
+      const cls = pct == null ? 'mo-kpi-delta--flat' : pct >= 0 ? 'mo-kpi-delta--pos' : 'mo-kpi-delta--neg';
+      return `<span class="mo-cell-delta ${cls}">${esc(label)}</span>`;
+    };
     const order = ['google_ads','meta_ads','tiktok_ads','amazon_ads','ga4'];
     const list = [...byPlatform.values()].sort((a,b)=>order.indexOf(a.platform)-order.indexOf(b.platform));
     if (!list.length){
@@ -808,25 +825,35 @@
     const rowsHtml = list.map(p => {
       const ctr = p.impr ? p.clicks/p.impr : null;
       const roas = p.spend ? p.value/p.spend : null;
+      const prior = priorBy.get(p.platform);
+      const priorRoas = prior && prior.spend ? prior.value/prior.spend : null;
       return `<tr>
         <td><span class="bcn-pill bcn-pill--accent mo-platform-pill">${PLATFORM_ICON[p.platform]||''}${esc(PLATFORM_LABEL[p.platform]||p.platform)}</span>${p.platform==='ga4' ? '' : ` <a class="mo-next" href="${esc(drillHref({ platform:p.platform }))}" title="Drill into this platform's campaigns">Campaigns →</a>`}</td>
-        <td>${esc(p.account||'—')}</td><td>${money(p.spend)}</td><td>${numFmt(p.impr)}</td>
+        <td>${esc(p.account||'—')}</td>
+        <td>${money(p.spend)}${cellDelta(p.spend, prior?.spend)}</td>
+        <td>${numFmt(p.impr)}</td>
         <td>${numFmt(p.clicks)}</td><td>${pctFmt(ctr)}</td><td>${numFmt(p.conv)}</td>
-        <td>${money(p.value)}</td><td>${p.platform==='ga4' ? '—' : ratioFmt(roas)}</td>
+        <td>${money(p.value)}${cellDelta(p.value, prior?.value)}</td>
+        <td>${p.platform==='ga4' ? '—' : `${ratioFmt(roas)}${cellDelta(roas, priorRoas)}`}</td>
       </tr>`;
     }).join('');
     const paidList = list.filter(p => p.platform !== 'ga4');
     const totalSpend = paidList.reduce((a,p)=>a+p.spend,0);
     const totalValue = paidList.reduce((a,p)=>a+p.value,0);
+    const priorPaid = [...priorBy.values()].filter(p => p.platform !== 'ga4');
+    const priorSpend = priorPaid.reduce((a,p)=>a+p.spend,0);
+    const priorValue = priorPaid.reduce((a,p)=>a+p.value,0);
+    const totalRoas = totalSpend ? totalValue/totalSpend : null;
+    const priorRoas = priorSpend ? priorValue/priorSpend : null;
     el('platformBody').innerHTML = rowsHtml + `<tr class="mo-total">
       <td colspan="2">Total (paid platforms)</td>
-      <td>${money(totalSpend)}</td>
+      <td>${money(totalSpend)}${cellDelta(totalSpend, showPrior ? priorSpend : null)}</td>
       <td>${numFmt(paidList.reduce((a,p)=>a+p.impr,0))}</td>
       <td>${numFmt(paidList.reduce((a,p)=>a+p.clicks,0))}</td>
       <td>—</td>
       <td>${numFmt(paidList.reduce((a,p)=>a+p.conv,0))}</td>
-      <td>${money(totalValue)}</td>
-      <td>${ratioFmt(totalSpend ? totalValue/totalSpend : null)}</td>
+      <td>${money(totalValue)}${cellDelta(totalValue, showPrior ? priorValue : null)}</td>
+      <td>${ratioFmt(totalRoas)}${cellDelta(totalRoas, showPrior ? priorRoas : null)}</td>
     </tr>`;
   }
 
@@ -1468,12 +1495,9 @@
         if (pm.status === 'fulfilled') priorMer = pm.value;
       }
       _adPerf = adPerf; _creatives = creatives; _redo = redo; _klaviyo = klaviyo; _campaignRows = rows;
-      const hasAny = rows.length > 0 || (merRows||[]).some(m => Number(m.online_net_sales||0) > 0);
-      el('dataModePill').textContent = hasAny ? 'LIVE' : 'NOT CONNECTED';
-      el('dataModePill').className = `bcn-pill ${hasAny ? 'bcn-pill--pos' : 'bcn-pill--accent'}`;
       const prior = priorRows ? kpiBundle(priorRows, priorMer || []) : null;
       renderKpis(rows, merRows, prior);
-      renderPlatformTable(rows);
+      renderPlatformTable(rows, priorRows);
       renderDailyTable(rows, merRows);
       renderCreatives();
       renderRedo();

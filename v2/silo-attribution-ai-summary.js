@@ -53,13 +53,23 @@ export function buildSummaryPrompt(data) {
   say('Store', data.store || 'not named');
   say('Period', `${data.start} through ${data.end} (${data.days} day${data.days === 1 ? '' : 's'}, reconciled against the store's own sales)`);
   say('Look-back window for giving credit', `${data.windowDays} days`);
+  const scope = data.productScope || {};
+  if (scope.active) {
+    const bits = [];
+    if (scope.title) bits.push(`title contains "${scope.title}"`);
+    if (scope.category) bits.push(`category "${scope.category}"`);
+    say('Product scope', `${bits.join(' · ') || 'active'} — ${Number(scope.scopedOrders || data.orderCount).toLocaleString()} of ${Number(scope.periodOrders || data.orderCount).toLocaleString()} period orders. Net sales and channel credit below are FOR THIS PRODUCT SLICE ONLY, not the whole store.`);
+  } else {
+    say('Product scope', 'none — figures are the full period');
+  }
   say('Net sales', cash(data.netCents));
   say('Orders', Number(data.orderCount).toLocaleString());
   const spend = data.spend || {};
   say('Marketing spend', spend.cents == null ? 'not tracked'
-    : spend.complete ? `${cash(spend.cents)} (complete for the whole period)`
+    : spend.complete ? `${cash(spend.cents)} (complete for the whole period${scope.active ? '; spend is still store-wide, not product-scoped' : ''})`
     : `${cash(spend.cents)} so far, INCOMPLETE -- still missing ${(spend.gaps || []).join(', ') || 'at least one source'}`);
-  say('Return on spend', spend.complete && Number(spend.cents) > 0 ? `${(Number(data.netCents) / Number(spend.cents)).toFixed(1)}x` : 'not available, because spend is not complete for the whole period');
+  say('Return on spend', scope.active ? 'not meaningful under product scope (spend is store-wide; sales are scoped) — do not compute one'
+    : spend.complete && Number(spend.cents) > 0 ? `${(Number(data.netCents) / Number(spend.cents)).toFixed(1)}x` : 'not available, because spend is not complete for the whole period');
   if (data.multiChannel) {
     const m = data.multiChannel;
     say('Orders that touched more than one channel', m.total ? `${m.multi.toLocaleString()} of ${m.total.toLocaleString()}` : 'none identified');
@@ -95,7 +105,8 @@ export function buildSummaryPrompt(data) {
     '- One opening sentence that says what the period looks like overall, then three to five short bullets. Under 200 words.',
     '- Name specific channels and amounts from the figures. No headings, no tables.',
     '- Last-click and shared credit are two ways of splitting the SAME sales total. Never add them together, and never present either as extra sales.',
-    '- Only use return on spend where spend is complete for the whole period; where it is not, say so instead of computing one.',
+    '- Only use return on spend where spend is complete for the whole period and product scope is off; where spend is incomplete or the report is product-scoped, say so instead of computing one.',
+    '- When product scope is on, treat the channel breakout as a product story first (who starts / helps / closes these orders). Do not pretend marketing spend is for that product alone.',
     '- This shows the path customers took, not proof a channel caused a sale. Do not say a channel caused, drove or added sales, and do not call anything incremental.',
     '- A missing figure means not tracked or not synced, never zero. Say which.',
     '- Finish with at most two specific things worth checking next. No promises and no actions you cannot see in these figures.',
