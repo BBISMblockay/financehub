@@ -1,155 +1,254 @@
-/* Today -- one job, a decision, and evidence you can open. Beacon tokens
- * only; no new CSS variables.
+/* Today -- one job, a decision, and evidence you can open.
  *
- * The decision is the one piece of editorial typography on the page: a
- * sentence, not a card of numbers. Everything under it sits on hairlines,
- * because a board of cards reads as a dashboard and this is meant to read as
- * what SILO already found. Numbers, records and query text are IBM Plex Mono,
- * per Beacon.
+ * THIS FILE IS THE MOCKUP. Blake signed off cut 5 of the v4 page
+ * (artifact Qmzt1rTT1pacQ9A69HMgbu) and then, on the first build of it:
+ * "mock up from artifact looks more sound than our current today page. we need
+ * it to look more aligned to artifact and have the agentic-ness". So the
+ * geometry here is the mockup's -- an editorial decision line, evidence on
+ * hairlines with the number in the margin, a connected trace strip whose dots
+ * carry state, a bordered band for what moved -- translated into Beacon tokens.
+ * No new CSS variables: every colour below is a --bcn-* token, so the page
+ * follows light and dark with the rest of SILO.
+ *
+ * Two rules worth keeping when editing:
+ *  - .tb-wrap carries the page's own horizontal padding. .bcn-header has
+ *    padding of its own and this div is a sibling of it, so without padding
+ *    here the headline sat flush against the sidebar while the page title was
+ *    indented -- which is what Blake saw in his screenshot.
+ *  - Beacon styles table.bcn-table with element+class, so an override of the
+ *    dock table needs the element selector too.
  */
 
-.tb-wrap { display: flex; flex-direction: column; gap: 20px; }
+.tb-wrap {
+  position: relative;
+  padding: 30px clamp(18px, 3.4vw, 46px) 90px;
+  max-width: 1180px;
+}
+
+/* The one piece of atmosphere on the page: the accent, very faint, behind the
+ * decision. Mockup has a radial glow; this is the same idea at Beacon weight. */
+.tb-wrap::before {
+  content: '';
+  position: absolute; inset: 0 0 auto 0; height: 340px;
+  pointer-events: none; z-index: 0;
+  background: radial-gradient(52% 70% at 12% 0%,
+    color-mix(in srgb, var(--bcn-accent) 9%, transparent), transparent 70%);
+}
+.tb-wrap > * { position: relative; z-index: 1; }
 
 /* -------------------------------------------------------- question + clock */
-.tb-tabs { margin: 0; }
+.tb-tabs { margin: 0 0 18px; }
 
 .tb-kick {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   font-family: var(--bcn-mono);
-  font-size: 11px; letter-spacing: .04em;
-  color: var(--bcn-ink-3);
+  font-size: 10px; letter-spacing: .2em; text-transform: uppercase;
 }
-.tb-kick-q {
-  color: var(--bcn-ink); font-weight: 700;
-  text-transform: uppercase; letter-spacing: .07em;
-}
-.tb-kick-read::before { content: '·'; margin-right: 10px; color: var(--bcn-ink-3); }
-.tb-kick-read--live { color: var(--bcn-accent); }
+.tb-kick-q { color: var(--bcn-accent); font-weight: 500; }
 .tb-again {
   margin-left: auto;
-  background: none; border: 1px solid var(--bcn-border); border-radius: 6px;
-  color: var(--bcn-ink-2); font-family: var(--bcn-mono);
-  font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
-  padding: 5px 10px; cursor: pointer;
+  background: none; border: 1px solid var(--bcn-border); border-radius: 999px;
+  color: var(--bcn-ink-3); font-family: var(--bcn-mono);
+  font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase;
+  padding: 7px 12px; cursor: pointer;
 }
 .tb-again:hover { color: var(--bcn-ink); border-color: var(--bcn-accent); }
 .tb-again[disabled] { opacity: .5; cursor: default; }
 
 /* ------------------------------------------------------------ trace strip */
-.tb-trace { display: flex; flex-wrap: wrap; gap: 6px; }
-.tb-pill {
-  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .07em;
-  text-transform: uppercase; white-space: nowrap;
-  padding: 4px 9px; border-radius: 999px;
-  border: 1px solid var(--bcn-border); color: var(--bcn-ink-3);
-  background: var(--bcn-sunken);
+/* One connected row of what it looked at, before a word of what it concluded.
+ * A dot carries the state: amber where that check has MOVED since this browser
+ * last read it, accent and pulsing while it is running, flat otherwise. */
+ /* One row, as in the mockup: a strip that wraps loses the connected shape,
+  * because only the first and last pill in the whole strip are rounded. On a
+  * narrow desktop window it scrolls instead. */
+.tb-trace {
+  display: flex; flex-wrap: nowrap; margin: 14px 0 0;
+  overflow-x: auto; scrollbar-width: none; padding-bottom: 2px;
+  /* Fades at the right where there is more strip than window, so a cut pill
+   * reads as "there is more" rather than as a broken edge. */
+  mask-image: linear-gradient(to right, #000 calc(100% - 42px), transparent);
 }
-.tb-pill--ok { color: var(--bcn-ink-2); }
-.tb-pill--live { color: var(--bcn-accent); border-color: var(--bcn-accent); }
+.tb-trace::-webkit-scrollbar { display: none; }
+.tb-pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .12em;
+  text-transform: uppercase; white-space: nowrap;
+  padding: 8px 12px; margin: 0 -1px 0 0;
+  border: 1px solid var(--bcn-border); color: var(--bcn-ink-3);
+  background: var(--bcn-surface);
+}
+.tb-pill:first-child { border-radius: 999px 0 0 999px; }
+.tb-pill:last-child { border-radius: 0 999px 999px 0; margin-right: 0; }
+.tb-pill-dot {
+  width: 5px; height: 5px; border-radius: 50%; flex: 0 0 auto;
+  background: var(--bcn-ink-4);
+}
+.tb-pill--moved { color: var(--bcn-ink); background: var(--bcn-sunken); border-color: var(--bcn-border-strong); }
+.tb-pill--moved .tb-pill-dot { background: var(--bcn-warn); box-shadow: 0 0 9px var(--bcn-warn); }
+.tb-pill--live { color: var(--bcn-ink-2); }
+.tb-pill--live .tb-pill-dot { background: var(--bcn-accent); animation: tb-pulse 2.2s infinite; }
 .tb-pill--bad { color: var(--bcn-neg); border-color: var(--bcn-neg); }
+.tb-pill--bad .tb-pill-dot { background: var(--bcn-neg); }
+.tb-pill--clock .tb-pill-dot { background: var(--bcn-pos); animation: tb-pulse 2.2s infinite; }
+.tb-pill--sum { display: none; }
+
+@keyframes tb-pulse {
+  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bcn-pos) 55%, transparent); }
+  70%  { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tb-pill-dot { animation: none !important; }
+}
 
 /* ---------------------------------------------------------------- decision */
-.tb-decision { border-top: 1px solid var(--bcn-border); padding-top: 18px; }
+.tb-decision { padding-top: 34px; }
 .tb-decision-head {
   margin: 0;
-  font-size: clamp(26px, 3.6vw, 46px);
-  line-height: 1.08; font-weight: 700; letter-spacing: -.025em;
-  color: var(--bcn-ink); max-width: 32ch;
+  font-size: clamp(27px, 3.4vw, 48px);
+  line-height: 1.07; font-weight: 800; letter-spacing: -.04em;
+  color: var(--bcn-ink); max-width: 27ch;
 }
 .tb-decision-trade {
-  margin-top: 12px;
-  font-size: 13.5px; line-height: 1.65;
-  color: var(--bcn-ink-2); max-width: 74ch;
+  margin-top: 20px; max-width: 66ch;
+  padding-left: 16px; border-left: 2px solid var(--bcn-warn);
+  font-size: 15.5px; line-height: 1.62; color: var(--bcn-ink-2);
 }
 
-/* ---------------------------------------------------------------- evidence */
-.tb-ev {
-  display: grid; grid-template-columns: 2.4ch minmax(0, 1fr);
-  gap: 14px; align-items: start;
-  padding: 15px 0; border-top: 1px solid var(--bcn-border);
+/* ------------------------------------------------- section rule + heading */
+.tb-sec { display: flex; align-items: center; gap: 12px; margin: 42px 0 2px; }
+.tb-sec-label {
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .2em;
+  text-transform: uppercase; color: var(--bcn-ink-3); white-space: nowrap;
 }
-.tb-ev-num { font-size: 11px; color: var(--bcn-ink-3); padding-top: 3px; }
+.tb-sec-rule { flex: 1; height: 1px; background: var(--bcn-border); }
+
+/* ---------------------------------------------------------------- evidence */
+.tb-ev { border-bottom: 1px solid var(--bcn-border); }
+.tb-ev-row {
+  display: grid; grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 16px; align-items: start; padding: 17px 0;
+}
+.tb-ev-num { font-size: 11px; line-height: 1.6; color: var(--bcn-ink-4); }
 .tb-ev-main { min-width: 0; }
 .tb-ev-label {
-  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .09em;
-  text-transform: uppercase; color: var(--bcn-ink-3); margin-bottom: 5px;
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--bcn-ink-4); margin-bottom: 6px;
 }
-.tb-ev-claim { font-size: 15px; line-height: 1.5; color: var(--bcn-ink); overflow-wrap: anywhere; }
+.tb-ev-claim { font-size: 15.5px; line-height: 1.55; color: var(--bcn-ink); overflow-wrap: anywhere; }
 .tb-ev-detail {
-  margin-top: 5px;
-  font-family: var(--bcn-mono); font-size: 11px; line-height: 1.6;
+  margin-top: 7px;
+  font-family: var(--bcn-mono); font-size: 12px; line-height: 1.6;
   color: var(--bcn-ink-3); overflow-wrap: anywhere;
+}
+.tb-ev-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+/* The one thing on a row that says it is not what it was this morning. */
+.tb-moved-tag {
+  font-family: var(--bcn-mono); font-size: 9px; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--bcn-warn);
+  border: 1px solid var(--bcn-warn); border-radius: 999px; padding: 4px 8px;
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------------------- source dock */
 .tb-chip {
-  margin-top: 9px;
-  background: none; border: 1px dashed var(--bcn-border); border-radius: 5px;
+  background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: 999px;
   color: var(--bcn-ink-3); font-family: var(--bcn-mono);
-  font-size: 9.5px; letter-spacing: .07em; text-transform: uppercase;
-  padding: 4px 8px; cursor: pointer;
+  font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase;
+  padding: 7px 11px; cursor: pointer; white-space: nowrap;
 }
-.tb-chip:hover, .tb-chip--open { color: var(--bcn-accent); border-color: var(--bcn-accent); border-style: solid; }
+.tb-chip:hover, .tb-chip--open { color: var(--bcn-ink); border-color: var(--bcn-accent); }
 
-.tb-dock {
-  margin-top: 10px; padding: 12px 14px;
-  background: var(--bcn-sunken); border: 1px solid var(--bcn-border); border-radius: 8px;
-  overflow-x: auto;
-}
-.tb-dock-head {
-  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .09em;
-  text-transform: uppercase; color: var(--bcn-ink-3); margin-bottom: 7px;
-}
-.tb-dock-head + .tb-dock-head,
-.tb-dock-sql + .tb-dock-head { margin-top: 14px; }
+.tb-dock { padding: 0 0 18px 44px; }
 .tb-dock-sql {
-  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
-  font-size: 10.5px; line-height: 1.55; color: var(--bcn-ink-2);
+  margin: 0; padding: 14px 16px;
+  border: 1px solid var(--bcn-border-strong); border-radius: 8px 8px 0 0;
+  background: var(--bcn-sunken);
+  white-space: pre; overflow-x: auto;
+  font-size: 11.5px; line-height: 1.65; color: var(--bcn-ink-2);
 }
-.tb-dock-empty { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); }
-table.tb-dock-table { width: 100%; font-size: 11px; }
+.tb-dock-empty {
+  font-family: var(--bcn-mono); font-size: 11.5px; color: var(--bcn-ink-3);
+  border: 1px solid var(--bcn-border-strong); border-top: 0;
+  border-radius: 0 0 8px 8px; padding: 12px 16px;
+}
+table.tb-dock-table {
+  width: 100%; margin: 0; font-size: 12px;
+  border: 1px solid var(--bcn-border-strong); border-top: 0; border-radius: 0 0 8px 8px;
+}
 table.tb-dock-table th {
-  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .06em;
-  text-transform: uppercase; color: var(--bcn-ink-3);
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--bcn-ink-4); background: var(--bcn-sunken);
+  text-align: left;
 }
 table.tb-dock-table td { vertical-align: top; overflow-wrap: anywhere; }
+/* Where the rows come from, and what they are not. */
+.tb-dock-note {
+  font-family: var(--bcn-mono); font-size: 11px; line-height: 1.65;
+  color: var(--bcn-ink-4); padding: 10px 2px 0; max-width: 90ch;
+}
 
 /* ------------------------------------------------------------- what moved */
-.tb-moved { border-top: 1px solid var(--bcn-border); padding-top: 15px; }
-.tb-moved-head {
-  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .09em;
-  text-transform: uppercase; color: var(--bcn-ink-3);
-}
+.tb-moved { margin-top: 14px; }
 .tb-moved-band {
-  margin-top: 10px;
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
-  gap: 14px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  border: 1px solid var(--bcn-border); border-radius: 12px; overflow: hidden;
 }
-.tb-moved-cell { min-width: 0; }
-.tb-moved-label { font-size: 11px; color: var(--bcn-ink-3); }
-.tb-moved-value { margin-top: 4px; font-size: 24px; font-weight: 600; color: var(--bcn-ink); overflow-wrap: anywhere; }
-.tb-moved-note { margin-top: 3px; font-family: var(--bcn-mono); font-size: 10.5px; color: var(--bcn-ink-3); overflow-wrap: anywhere; }
+.tb-moved-cell { min-width: 0; padding: 17px 19px; border-right: 1px solid var(--bcn-border); }
+.tb-moved-cell:last-child { border-right: 0; }
+.tb-moved-label {
+  font-family: var(--bcn-mono); font-size: 9.5px; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--bcn-ink-4);
+}
+.tb-moved-value { margin-top: 9px; font-size: 21px; font-weight: 500; color: var(--bcn-ink); overflow-wrap: anywhere; }
+.tb-moved-note { margin-top: 7px; font-size: 12.5px; color: var(--bcn-ink-3); overflow-wrap: anywhere; }
+.tb-decision-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tb-decision .tb-decision-acts { margin-top: 20px; }
+.tb-moved-acts { margin-top: 12px; }
+/* The way into the page that owns the work, shaped like the chip beside it. */
+.tb-open { border-radius: 999px; padding: 7px 13px; font-size: 12px; }
 
-/* ------------------------------------------------------------ quiet + foot */
+/* ------------------------------------------------------- follow-ups + foot */
+.tb-follow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.tb-follow-chip {
+  font-size: 12.5px; line-height: 1; color: var(--bcn-ink-2); text-decoration: none;
+  border: 1px solid var(--bcn-border); border-radius: 999px;
+  padding: 10px 14px; background: var(--bcn-surface);
+}
+.tb-follow-chip:hover { color: var(--bcn-ink); border-color: var(--bcn-accent); }
+
 .tb-quiet {
-  border-top: 1px solid var(--bcn-border); padding-top: 14px;
-  font-family: var(--bcn-mono); font-size: 11px; line-height: 1.7;
-  color: var(--bcn-ink-3); max-width: 80ch;
+  margin-top: 36px; padding: 20px 22px;
+  border: 1px dashed var(--bcn-border-strong); border-radius: 12px;
+  font-size: 13.5px; line-height: 1.68; color: var(--bcn-ink-3); max-width: 86ch;
 }
-.tb-empty { font-family: var(--bcn-mono); font-size: 12px; color: var(--bcn-ink-3); padding: 10px 0; }
+.tb-empty { font-family: var(--bcn-mono); font-size: 12px; color: var(--bcn-ink-3); padding: 14px 0; }
 .tb-foot {
-  font-family: var(--bcn-mono); font-size: 10px; letter-spacing: .03em;
-  color: var(--bcn-ink-3); padding-top: 4px; max-width: 80ch;
+  margin-top: 14px;
+  font-family: var(--bcn-mono); font-size: 10.5px; line-height: 1.7;
+  color: var(--bcn-ink-4); max-width: 86ch;
 }
 
+@media (max-width: 820px) {
+  /* The strip is a desktop affordance: on a phone it becomes the clock and one
+   * summary pill, which is the part a phone reader can act on. */
+  .tb-pill { display: none; }
+  .tb-pill--clock { display: inline-flex; border-radius: 999px; margin-right: 0; }
+  .tb-pill--sum { display: inline-flex; border-radius: 999px; }
+  .tb-trace {
+    overflow-x: visible; mask-image: none;
+    flex-wrap: wrap; gap: 6px;
+  }
+  .tb-trace .tb-pill { margin: 0; }
+}
 @media (max-width: 680px) {
-  .tb-ev { grid-template-columns: 2ch minmax(0, 1fr); gap: 10px; }
+  .tb-wrap { padding-top: 20px; }
+  .tb-ev-row { grid-template-columns: 20px minmax(0, 1fr); gap: 11px; }
+  .tb-ev-acts { grid-column: 2; justify-content: flex-start; }
+  .tb-dock { padding-left: 0; }
   .tb-again { margin-left: 0; }
-  .tb-dock { padding: 10px; }
+  .tb-moved-cell { border-right: 0; border-bottom: 1px solid var(--bcn-border); }
+  .tb-moved-cell:last-child { border-bottom: 0; }
+  .tb-decision { padding-top: 24px; }
 }
-
-/* The chip and the way into the page that owns the work, side by side. */
-.tb-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tb-decision .tb-acts { margin-top: 14px; }
-.tb-open { white-space: nowrap; }
-.tb-acts .tb-chip { margin-top: 0; }

@@ -91,7 +91,9 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   // PR 2, the job board.
   'jobwritegrant', 'jobanycompany', 'nextlaunchdefiner', 'emptydecision',
   'suitestillon', 'offsitehref', 'mirrorsubtract', 'pickanylaunch',
-  'poolshared', 'creditiscash', 'nullcash', 'nullamount'];
+  'poolshared', 'creditiscash', 'nullcash', 'nullamount',
+  // PR 3, the follow-up strip and the dock note.
+  'followoffsite', 'followunlinked', 'nodocknote'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -379,6 +381,11 @@ const MIGRATION2 = new URL('../../supabase/migrations/20261211120000_silo_board_
 // switched OFF by this file, and the nine job blocks are what a person reads.
 const MIGRATION3 = new URL('../../supabase/migrations/20261211200000_silo_board_jobs.sql',
   import.meta.url);
+// PR 3: the page gets the mockup's layout and motion. Two pieces of that are
+// DATA -- the follow-up strip, and the line under an opened query saying what
+// the rows are not -- so they are here.
+const MIGRATION4 = new URL('../../supabase/migrations/20261211230000_silo_board_followups.sql',
+  import.meta.url);
 
 function mutate(sql) {
   if (!MUT) return sql;
@@ -595,6 +602,24 @@ $q$),
     swap("where a.company_entity_id = {{company}} and a.type = 'depository')",
       'where a.company_entity_id = {{company}})');
   }
+  if (MUT === 'followoffsite') {
+    // A chip is a link built from a table row. One that leaves SILO is a chip
+    // the page must refuse, and the page's own guard is asserted against
+    // these very rows.
+    swap("       '/v2/launch-calendar.html' as open_href", "       'https://example.com/launches' as open_href");
+  }
+  if (MUT === 'followunlinked') {
+    // The chip and the quiet line count the same thing. A chip that counts
+    // every launch in the window reads like a disaster that is not there.
+    swap(`           and not exists (select 1 from public.launch_product_readiness r
+                            where r.launch_id = c.id and r.company_entity_id = c.company_entity_id))
+       || ' launches in the window with nothing linked' as label`,
+      "           )\n       || ' launches in the window with nothing linked' as label");
+  }
+  if (MUT === 'nodocknote') {
+    swap(`update public.silo_board_blocks set subtitle = 'Counted across every location the snapshot holds, not the web store alone.'
+ where block_key = 'job.launch.ev.stock';`, '');
+  }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
       "when false then ''");
@@ -606,7 +631,8 @@ $q$),
 // both. Where only one file carries the pattern, mutate() asserts it found it.
 const migrationSql = mutate(
   `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`
-  + `\n${await readFile(MIGRATION3, 'utf8')}`);
+  + `\n${await readFile(MIGRATION3, 'utf8')}`
+  + `\n${await readFile(MIGRATION4, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -680,9 +706,10 @@ test('C  the shape CHECK refuses anything but one self-scoping SELECT', async ()
 test('D  every shipped block satisfies its own rule', async () => {
   await db.exec('reset role;');
   const all = await rows('select * from public.silo_board_blocks order by coalesce(suite, job_key), slot');
-  assert.equal(all.length, 22, 'thirteen suite blocks and nine job blocks');
+  assert.equal(all.length, 23, 'thirteen suite blocks and ten job blocks');
   const suites = new Set(['owner', 'marketing', 'finance', 'purchasing']);
-  const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet', 'decision', 'evidence', 'moved']);
+  const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet', 'decision', 'evidence',
+    'moved', 'followup']);
   for (const b of all) {
     assert.ok(b.suite !== null || b.job_key !== null, `${b.block_key} belongs to neither a suite nor a job`);
     if (b.suite !== null) assert.ok(suites.has(b.suite), `${b.block_key} has an unknown suite`);
@@ -722,8 +749,8 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     const m = line.match(/^\s*(\w+):\s*\[(.*)\]/);
     if (m) contracts[m[1]] = (m[2].match(/'[a-z_]+'/g) || []).map((s) => s.replace(/'/g, ''));
   }
-  assert.ok(Object.keys(contracts).length === 4,
-    'four kinds are declared in v2/today-board.js: decision, evidence, moved, quiet');
+  assert.ok(Object.keys(contracts).length === 5,
+    'five kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup');
 
   // The list is read as the owner, because the suite blocks ship switched off
   // and the read policy only returns an active one. Every query is then RUN as
@@ -963,11 +990,11 @@ test('G  another workspace reaches none of it', async () => {
   assert.deepEqual(theirs.map((r) => r.product_title), ['Other Tee'],
     'workspace B sees only its own launch');
 
-  // Nine, not twenty-two: a block with no company ships to every workspace,
-  // and the read policy returns the ACTIVE ones -- which is the job's nine,
+  // Ten, not twenty-three: a block with no company ships to every workspace,
+  // and the read policy returns the ACTIVE ones -- which is the job's ten,
   // because the thirteen department blocks ship switched off.
   const blocks = await rows('select block_key from public.silo_board_blocks');
-  assert.equal(blocks.length, 9, 'the job blocks ship to every workspace');
+  assert.equal(blocks.length, 10, 'the job blocks ship to every workspace');
   assert.ok(blocks.every((b) => b.block_key.startsWith('job.')),
     'and a client role is served the job, never a department list');
 
@@ -992,7 +1019,7 @@ test('G  another workspace reaches none of it', async () => {
   // reads nothing rather than reading everything.
   await as(UA, '');
   assert.equal((await rows('select 1 from public.launch_stock_readiness_v')).length, 0);
-  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 9,
+  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 10,
     'the blocks themselves are not company data; their ROWS are');
 });
 
@@ -1047,9 +1074,18 @@ test('I  the verify fragment runs and answers ok', async () => {
   assert.doesNotMatch(jobText, /\bb\.job_key\b/,
     'nor name the column its own migration adds -- that resolves at plan time');
 
+  // The follow-up fragment, same rule again: it reads the kind and job_key
+  // COLUMNS through to_jsonb(b), never by name.
+  const followText = await readFile(
+    new URL('../../supabase/verify_v2_schema.d/silo_board_followups.sql', import.meta.url), 'utf8');
+  assert.ok(readSharedText('verify').includes('silo_board_followups'),
+    'the follow-up fragment has to be reachable through the composed verify text');
+  assert.doesNotMatch(followText, /\bb\.kind\b/,
+    'the follow-up fragment must not name a column by hand -- that resolves at plan time');
+
   const statements = [...splitSqlStatements(text), ...splitSqlStatements(dateText),
-    ...splitSqlStatements(jobText)];
-  assert.ok(statements.length >= 4, 'the fragments have to contain every check');
+    ...splitSqlStatements(jobText), ...splitSqlStatements(followText)];
+  assert.ok(statements.length >= 5, 'the fragments have to contain every check');
   for (const statement of statements) {
     const answer = await rows(statement.text);
     assert.equal(answer.length, 1, 'each check answers with one row');
@@ -1068,7 +1104,7 @@ test('J  the page and the blocks agree on every kind', async () => {
   const order = page.match(/var ORDER = \[([^\]]*)\]/);
   assert.ok(order, 'the page declares the order it draws a job in');
   assert.equal((order[1].match(/'[a-z]+'/g) || []).join(',').replace(/'/g, ''),
-    'decision,evidence,moved,quiet');
+    'decision,evidence,moved,quiet,followup');
 
   await as(UA, A);
   const kinds = (await rows(
@@ -1263,7 +1299,9 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     await as(UA, A);
     const blocks = await rows(`select block_key, kind, slot, title from public.silo_board_blocks
       where job_key = 'job.launch' order by slot`);
-    assert.equal(blocks.length, 9);
+    assert.equal(blocks.length, 10);
+    assert.equal(blocks.filter((b) => b.kind === 'followup').length, 1,
+      'one strip of follow-ups, each row a count and the page that owns it');
     assert.equal(blocks.filter((b) => b.kind === 'decision').length, 1,
       'exactly one decision -- two decisions is a list of options, which is what this replaced');
     assert.equal(blocks.filter((b) => b.kind === 'evidence').length, 6);
@@ -1516,6 +1554,69 @@ test('S  the money evidence refuses what it cannot stand behind', async () => {
   // and a plain NOT IN is NULL for that last one, which EXCLUDES it.
   assert.match(ap.claim, /^\$4,800 is waiting to be paid across 6 requests, 4 of them past their due date\.$/);
   assert.equal(ap.open_href, '/v2/request_manager.html', 'and it opens the page that owns them');
+});
+
+test('U  the follow-up strip is a live count and the page that owns it', async () => {
+  // In the mockup these are questions. There is no model on this page, so a
+  // question that only navigates is a promise it cannot keep: a follow-up is
+  // a number this workspace can read right now, and the page that owns the
+  // work behind it.
+  const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
+  const guard = page.match(/var HREF_OK = (\/.*\/);/);
+  assert.ok(guard, 'the page must keep its open_href guard');
+  const re = new RegExp(guard[1].slice(1, -1));
+  assert.match(page, /followup: \['label', 'open_href'\]/,
+    'the page draws a chip only from a row carrying both');
+
+  await as(UA, A);
+  const chips = await jobRows('job.launch.followup');
+  assert.equal(chips.length, 4, 'four ways on, and every one of them drawn');
+  for (const chip of chips) {
+    assert.ok(re.test(String(chip.open_href)),
+      `a chip to ${chip.open_href} is one the page will refuse to draw`);
+    assert.match(String(chip.label), /^\d/, 'a chip leads with the count it read');
+    assert.ok(String(chip.label).length >= 12, 'and says what the count is of');
+  }
+  // Ordered by the query, not by the planner: the first chip is the one the
+  // decision is about.
+  assert.match(chips[0].label, /launches in the window with nothing linked$/);
+  assert.equal(chips[0].open_href, '/v2/launch-calendar.html');
+
+  // The chip and the quiet line count the SAME thing. Two numbers for one
+  // fact on one page is how a board stops being believed.
+  const quiet = (await jobRows('job.launch.quiet'))[0].label;
+  const inQuiet = quiet.match(/of which (\d+) have nothing linked/);
+  assert.ok(inQuiet, 'the quiet line still carries the count it is compared with');
+  assert.equal(chips[0].label.match(/^(\d+)/)[1], inQuiet[1],
+    'the chip and the quiet line disagree, so one of them is wrong');
+
+  // And each chip is read from this workspace's rows: another workspace gets
+  // its own counts, from the same declared query.
+  await as(UB, B);
+  const theirs = await rows((await one(
+    `select query from public.silo_board_blocks where block_key = 'job.launch.followup'`,
+  )).query.split('{{company}}').join(`'${B}'::uuid`));
+  assert.equal(theirs.length, 4);
+  assert.notDeepEqual(theirs.map((r) => r.label), chips.map((r) => r.label),
+    'two workspaces must not be handed the same numbers');
+  await as(UA, A);
+});
+
+test('V  every claim that opens carries the line saying what its rows are not', async () => {
+  await as(UA, A);
+  const evidence = await rows(`select block_key, subtitle from public.silo_board_blocks
+    where job_key = 'job.launch' and kind = 'evidence' order by slot`);
+  assert.equal(evidence.length, 6);
+  for (const b of evidence) {
+    assert.ok(b.subtitle && b.subtitle.trim().length >= 30,
+      `${b.block_key} opens a query with no line saying what those rows are not`);
+    assert.match(b.subtitle, /\.$/, `${b.block_key} note is not a sentence`);
+    assert.ok(b.subtitle.trim().length <= 80,
+      `${b.block_key} note is long enough to be the how-it-works copy the UI rule forbids`);
+  }
+  // The page draws it, or the column is decoration.
+  const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
+  assert.match(page, /entry\.block\.subtitle/, 'the dock must draw the note it is given');
 });
 
 test('T  CI runs every mutation, because it reads the list out of the suite', async () => {

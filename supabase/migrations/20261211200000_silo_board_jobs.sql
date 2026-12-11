@@ -86,13 +86,21 @@ alter table public.silo_board_blocks
                   --   decision  headline, tradeoff
                   --   evidence  claim                     (detail extra)
                   --   moved     label, value              (note extra)
-                  'decision', 'evidence', 'moved'));
+                  --   followup  label, open_href
+                  -- 'followup' is carried here as well as in 20261211230000,
+                  -- which is the file that introduces it. The composed rebuild
+                  -- replays every migration in version order in ONE
+                  -- transaction, so this ADD CONSTRAINT runs again while the
+                  -- follow-up block that later file inserted already exists --
+                  -- and a constraint this file re-adds without it would fail
+                  -- the whole rebuild. Same class as the cascade drops above.
+                  'decision', 'evidence', 'moved', 'followup'));
 
 -- A decision carries no heading either: it IS the heading.
 alter table public.silo_board_blocks drop constraint if exists silo_board_blocks_title_len;
 alter table public.silo_board_blocks
   add constraint silo_board_blocks_title_len
-  check (kind in ('quiet', 'decision')
+  check (kind in ('quiet', 'decision', 'followup')
          or (title is not null and length(btrim(title)) between 2 and 80));
 
 create index if not exists silo_board_blocks_job_idx

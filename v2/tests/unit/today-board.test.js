@@ -8,7 +8,16 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const window = {};
+// A localStorage the page can actually use: "what moved since you last
+// looked" is remembered per browser, so the test needs a store to remember in.
+const store = new Map();
+const window = {
+  localStorage: {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  },
+};
 vm.runInNewContext(
   fs.readFileSync(path.resolve(__dirname, '../../today-board.js'), 'utf8'),
   { window, document: { createElement: () => ({ style: {}, classList: { add() {} }, appendChild() {}, addEventListener() {}, setAttribute() {} }) } });
@@ -22,11 +31,11 @@ const { REQUIRED, ORDER, HREF_OK, keeps, fill, shown, blocksOf, state } = api._i
 // The four suites are gone from this file entirely -- not relabelled, not
 // hidden behind a flag -- and the page draws a job's four kinds instead.
 assert.equal(api._internals.SUITES, undefined, 'there are no suites left to switch between');
-assert.equal(ORDER.join(','), 'decision,evidence,moved,quiet',
-  'the decision leads, its evidence follows, then what moved, then the quiet line');
+assert.equal(ORDER.join(','), 'decision,evidence,moved,quiet,followup',
+  'the decision leads, its evidence follows, then what moved, the quiet line, then where to go next');
 
 // --------------------------------------------------------- the kind contract
-assert.equal(Object.keys(REQUIRED).sort().join(','), 'decision,evidence,moved,quiet');
+assert.equal(Object.keys(REQUIRED).sort().join(','), 'decision,evidence,followup,moved,quiet');
 // A block is drawn only when the first row carries every column its kind
 // promises. A half-drawn block is how a board starts lying, so the test for
 // this is "it is counted as broken", not "it renders blanks".
@@ -41,6 +50,9 @@ assert.equal(keeps('evidence', [{ claim: 'a', detail: 'b', open_label: 'Open', o
 assert.equal(keeps('moved', [{ label: 'a', value: '1' }]), true);
 assert.equal(keeps('moved', [{ label: 'a' }]), false, 'what moved needs the number it moved by');
 assert.equal(keeps('quiet', [{ label: 'a' }]), true);
+assert.equal(keeps('followup', [{ label: 'a', open_href: '/v2/x.html' }]), true);
+assert.equal(keeps('followup', [{ label: 'a' }]), false,
+  'a follow-up with nowhere to go is not a follow-up');
 // A null in a promised column is still an answer; a MISSING column is not.
 assert.equal(keeps('decision', [{ headline: null, tradeoff: null }]), true);
 
@@ -96,14 +108,96 @@ state.blocks = [
   { block_key: 'e1', job_key: 'j', slot: 20, kind: 'evidence' },
   { block_key: 'm', job_key: 'j', slot: 10, kind: 'moved' },
   { block_key: 'old', job_key: 'j', slot: 5, kind: 'queue' },
+  { block_key: 'f', job_key: 'j', slot: 1, kind: 'followup' },
   { block_key: 'other', job_key: 'other', slot: 10, kind: 'evidence' },
 ];
-assert.equal(blocksOf('j').map((b) => b.block_key).join(','), 'd,e1,e2,m,q',
-  'decision, evidence in slot order, what moved, then the quiet line');
+assert.equal(blocksOf('j').map((b) => b.block_key).join(','), 'd,e1,e2,m,q,f',
+  'decision, evidence in slot order, what moved, the quiet line, then the follow-ups');
 assert.ok(!blocksOf('j').some((b) => b.kind === 'queue'),
   'a kind this page does not draw is never read');
 assert.equal(blocksOf('other').map((b) => b.block_key).join(','), 'other',
   'and a block belongs to exactly one job');
 state.blocks = null;
+
+// ------------------------------------------------- what moved since you last
+// The page remembers the ANSWER each check gave, per workspace, and lights a
+// check whose answer is no longer the same. This is the end of the thing v4
+// exists to kill: a board that reads identically every morning.
+const { rowSig, noteAnswer, clockText, SEEN_KEY, RELOOK_MS } = api._internals;
+store.clear();
+state.moved = {};
+state.lastLook = {};
+const entry = (rows, key) => ({ block: { block_key: key || 'b1' }, rows, moved: false });
+
+// An older shape of this file wrote the ANSWERS here. They are cleared, not
+// left behind, the first time this one reads the store.
+store.set('silo.today.seen.v1', '{"x|y":{"sig":"[{\\"claim\\":\\"$52,710.85 at 2588\\"}]"}}');
+
+const first = entry([{ claim: 'two of eight cannot sell' }]);
+noteAnswer(first);
+assert.equal(first.moved, false, 'the first time this browser reads a check, nothing has moved');
+assert.equal(store.has('silo.today.seen.v1'), false,
+  'and anything an older shape of this file left in storage is cleared');
+
+// WHAT IS REMEMBERED IS A DIGEST, NEVER THE ANSWER. localStorage outlives a
+// sign-out and belongs to the browser, not the session, and these blocks
+// answer with bank balances and the last four of an account -- which the next
+// person at a shared machine could read, where RLS would refuse the live
+// query. The comparison only needs equality.
+const money = entry([{ claim: 'Account 2588 reads $52,710.85', detail: 'across 17 pending rows' }], 'cash');
+noteAnswer(money);
+const held = store.get(SEEN_KEY);
+for (const leak of ['2588', '52,710.85', 'claim', 'pending', 'two of eight']) {
+  assert.ok(!held.includes(leak), `the store must not hold ${leak} -- that is the answer, not a digest`);
+}
+assert.match(SEEN_KEY, /v2$/, 'and the key is versioned, so an old raw entry is never read as one');
+assert.match(rowSig([{ a: 1 }]), /^[0-9a-f]{16}$/, 'a digest, of fixed length');
+
+const same = entry([{ claim: 'two of eight cannot sell' }]);
+noteAnswer(same);
+assert.equal(same.moved, false, 'the same answer is not a change');
+
+const changed = entry([{ claim: 'three of eight cannot sell' }]);
+noteAnswer(changed);
+assert.equal(changed.moved, true, 'a different answer is a check that moved');
+
+// And it stays lit while you are reading, including through a later look that
+// finds it unchanged -- otherwise a 5-minute auto re-look erases what you came
+// back to see.
+const later = entry([{ claim: 'three of eight cannot sell' }]);
+noteAnswer(later);
+assert.equal(later.moved, true, 'a check that moved stays lit for the session');
+
+// The memory is per workspace: switching company must not read another
+// workspace's answers as a change in this one.
+state.company = { id: '22222222-2222-2222-2222-222222222222' };
+state.moved = {};
+const otherCo = entry([{ claim: 'something else entirely' }]);
+noteAnswer(otherCo);
+assert.equal(otherCo.moved, false, 'another workspace is a first look, not a change');
+state.company = { id: '11111111-1111-1111-1111-111111111111' };
+
+assert.equal(rowSig([{ a: 1 }]), rowSig([{ a: 1 }]), 'the signature is stable');
+assert.notEqual(rowSig([{ a: 1 }]), rowSig([{ a: 2 }]));
+assert.notEqual(rowSig([{ a: '1' }]), rowSig([{ a: 1 }]), 'and it is of the rows, not of their shape');
+
+// ------------------------------------------------------------- the read clock
+state.job = 'j';
+state.loading = { j: true };
+assert.equal(clockText('j'), 'looking now');
+state.loading = {};
+state.readAt = {};
+assert.equal(clockText('j'), 'not looked yet',
+  'a board that has not looked never says it has');
+state.readAt = { j: new Date(Date.now() - 1000) };
+assert.equal(clockText('j'), 'looked just now');
+state.readAt = { j: new Date(Date.now() - 61 * 1000) };
+assert.equal(clockText('j'), 'looked 1 min ago');
+state.readAt = { j: new Date(Date.now() - 7 * 60 * 1000) };
+assert.equal(clockText('j'), 'looked 7 min ago');
+state.readAt = { j: new Date(Date.now() - 90 * 60 * 1000) };
+assert.equal(clockText('j'), 'looked 1 hour ago');
+assert.ok(RELOOK_MS >= 60 * 1000 && RELOOK_MS <= 30 * 60 * 1000,
+  'it looks again on a human interval, not a hammering one');
 
 console.log('today-board unit checks passed');

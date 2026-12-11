@@ -21,7 +21,11 @@
  *      fetch and passes in CI while failing locally
  *   8. the trace strip names only what was actually drawn
  *   9. every query reaches the database scoped to the active company
- *  10. no horizontal overflow at 390px
+ *  10. no horizontal overflow at 390px, and the page is indented like the rest
+ *      of the shell (the clipped left edge Blake photographed)
+ *  11. the read clock says when it last looked and how much of it ran
+ *  12. a check whose answer CHANGED since this browser last read it is lit, and
+ *      nothing is lit on a first read -- it remembers, per workspace
  *
  * Mutations (CI runs each and requires the suite to FAIL):
  *   TODAY_BOARD_MUTATION=drawanyway     a block is drawn whatever its query returned
@@ -36,6 +40,11 @@
  *   TODAY_BOARD_MUTATION=fullpage       a truncated 1000-row answer is drawn as an answer
  *   TODAY_BOARD_MUTATION=tracealways    the trace strip lights a block that was never drawn
  *   TODAY_BOARD_MUTATION=looseev        an evidence block may be drawn with no claim
+ *   TODAY_BOARD_MUTATION=nomemory       a check whose answer changed is not noticed
+ *   TODAY_BOARD_MUTATION=movedforever   every check claims to have moved on a first read
+ *   TODAY_BOARD_MUTATION=followloose    a follow-up chip may point anywhere
+ *   TODAY_BOARD_MUTATION=flushleft      the page loses the shell's own indent
+ *   TODAY_BOARD_MUTATION=storeraw       the answers themselves are left in browser storage
  */
 'use strict';
 
@@ -45,21 +54,21 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-board');
 
 const MUTATIONS = {
-  drawanyway: ['/today-board.js', 'if (!keeps(res.block.kind, res.rows)) {', 'if (false) {'],
+  drawanyway: ['/today-board.js', 'if (!keeps(entry.block.kind, rows)) {', 'if (false) {'],
   // A block that broke its own contract must be COUNTED, or a malfunction is
   // indistinguishable from "there was nothing to say".
-  silentcontract: ['/today-board.js', '          res.broken = true;\n', ''],
+  silentcontract: ['/today-board.js', '          entry.broken = true;\n', ''],
   noscope: ['/today-board.js', "return String(query).split('{{company}}').join(companyLiteral());",
     'companyLiteral(); return String(query);'],
   // The dock is the page's claim to be checkable. It must show the query as
   // the migration declared it, not the viewer's own uuid pasted in.
   dockleak: ['/today-board.js', "return String(query).split('{{company}}').join('$company').trim();",
     'return fill(query).trim();'],
-  nodock: ['/today-board.js', '    if (S.open[entry.block.block_key]) main.appendChild(drawDock(entry));', ''],
+  nodock: ['/today-board.js', '    if (S.open[entry.block.block_key]) sec.appendChild(drawDock(entry));', ''],
   innerhtml: ['/today-board.js', "    main.appendChild(el('div', 'tb-ev-claim', row.claim));",
     "    var c = el('div', 'tb-ev-claim'); c.innerHTML = row.claim; main.appendChild(c);"],
   blockkills: ['/today-board.js',
-    'function (err) { return { block: b, rows: [], failed: true, broken: false, message: err.message }; }',
+    'function (err) { settle(entry, [], err); }',
     'function (err) { throw err; }'],
   falseallclear: ['/today-board.js', '      if (entry.failed || entry.broken) { broke += 1; return; }',
     '      if (entry.failed || entry.broken) { return; }'],
@@ -68,8 +77,24 @@ const MUTATIONS = {
   fullpage: ['/today-board.js', "    if (r.data.length >= 1000) throw new Error('Block returned a full page');", ''],
   // The trace strip says what the page looked at. A pill for a block the page
   // could not draw is the page claiming a check it never showed.
-  tracealways: ['/today-board.js', "      var state = loading ? 'live' : (entry.failed || entry.broken ? 'bad' : 'ok');",
+  tracealways: ['/today-board.js', "      var state = entry.pending ? 'live'\n        : (entry.failed || entry.broken) ? 'bad'\n        : entry.moved ? 'moved' : 'ok';",
     "      var state = 'ok';"],
+  // "What moved since you last looked" is the end of the thing v4 exists to
+  // kill: a board that reads identically every morning. A page that cannot
+  // notice a change, and one that claims everything changed, are both lies.
+  nomemory: ['/today-board.js', '      if (slot.sig !== sig) S.moved[key] = true;', ''],
+  movedforever: ['/today-board.js', '    entry.moved = !!S.moved[key];', '    entry.moved = true;'],
+  // What it remembers is a DIGEST. localStorage outlives a sign-out, and these
+  // blocks answer with bank balances and the last four of an account.
+  storeraw: ['/today-board.js', "    return ('0000000' + a.toString(16)).slice(-8) + ('0000000' + b.toString(16)).slice(-8);",
+    '    return text;'],
+  // A chip with nowhere to go says nothing, so an href this page will not
+  // follow must not become one.
+  followloose: ['/today-board.js', '      if (!href || !HREF_OK.test(href)) return;', ''],
+  // The bug Blake photographed: .tb-wrap is a sibling of .bcn-header, which
+  // has padding of its own, so without padding here the headline sits flush
+  // against the sidebar while the page title is indented.
+  flushleft: ['/today-board.css', '  padding: 30px clamp(18px, 3.4vw, 46px) 90px;', '  padding: 30px 0 90px;'],
   looseev: ['/today-board.js', "    evidence: ['claim'],", '    evidence: [],'],
 };
 const MUT = process.env.TODAY_BOARD_MUTATION || '';
@@ -115,7 +140,8 @@ const JOBS = [
 const BLOCKS = [
   { block_key: 'job.decision', job_key: 'job.launch', slot: 10, kind: 'decision', title: null, subtitle: null,
     query: "select 'DECIDE' as marker where company_entity_id = {{company}}" },
-  { block_key: 'job.ev.one', job_key: 'job.launch', slot: 20, kind: 'evidence', title: 'Launch record', subtitle: null,
+  { block_key: 'job.ev.one', job_key: 'job.launch', slot: 20, kind: 'evidence', title: 'Launch record',
+    subtitle: 'A launch with nothing linked is a container nobody carried through.',
     query: "select 'EV1' as marker where company_entity_id = {{company}}" },
   { block_key: 'job.ev.two', job_key: 'job.launch', slot: 30, kind: 'evidence', title: 'Stock on it', subtitle: null,
     query: "select 'EV2' as marker where company_entity_id = {{company}}" },
@@ -137,6 +163,10 @@ const BLOCKS = [
     query: "select 'MOVED' as marker where company_entity_id = {{company}}" },
   { block_key: 'job.quiet', job_key: 'job.launch', slot: 90, kind: 'quiet', title: null, subtitle: null,
     query: "select 'QUIET' as marker where company_entity_id = {{company}}" },
+  // Follow-ups: a count it can read now, and the page that owns the work. One
+  // of the two rows points somewhere this page will not follow.
+  { block_key: 'job.follow', job_key: 'job.launch', slot: 95, kind: 'followup', title: null, subtitle: null,
+    query: "select 'FOLLOW' as marker where company_entity_id = {{company}}" },
 ];
 
 // One router, keyed on the marker each declared query carries. The ARGUMENTS
@@ -177,6 +207,40 @@ const ANSWERS = (args) => {
       { label: 'Orders yesterday', value: '1,499', note: '$93,909' }];
   }
   if (q.includes('QUIET')) return [{ label: 'Also checked and not raised here: 292 purchase orders.' }];
+  if (q.includes('FOLLOW')) {
+    return [{ label: '14 launches in the window with nothing linked', open_href: '/v2/launch-calendar.html' },
+      { label: 'somewhere else entirely', open_href: 'https://example.com/v2/x.html' }];
+  }
+  return [];
+};
+
+// The same board on a later visit, with ONE check answering differently. Used
+// to prove the page notices, and says so.
+const ANSWERS_LATER = (args) => {
+  const ID = '11111111-1111-1111-1111-111111111111';
+  const q = String((args && args.query) || '');
+  if (!q.includes("'" + ID + "'::uuid")) return { __error: { message: 'the query was not scoped' } };
+  if (q.includes('DECIDE')) {
+    return [{ headline: 'Nothing on Tech Travel Collection can sell.',
+      tradeoff: 'Pull those products off the launch, or run it short. Stock is read from the snapshot, not from the purchase order status.' }];
+  }
+  if (q.includes('EV1')) {
+    return [{ claim: 'The record reads planned and carries 11 products.',
+      detail: 'Tech Travel Collection · Dec 10' }];
+  }
+  if (q.includes('EV2')) return [{ claim: 'Snapshot unchanged', detail: 'Snapshot taken Dec 11 00:10' }];
+  if (q.includes('SHORT')) return [{ headline: 'a claim by another name' }];
+  if (q.includes('ERROR')) return { __error: { message: 'canceling statement due to statement timeout' } };
+  if (q.includes('HUGE')) {
+    const rows = [];
+    for (let i = 0; i < 1000; i++) rows.push({ claim: 'row ' + i });
+    return rows;
+  }
+  if (q.includes('MOVED')) return [{ label: 'Requests raised', value: '16', note: '$167,096 in 24 hours' }];
+  if (q.includes('QUIET')) return [{ label: 'Also checked and not raised here: 292 purchase orders.' }];
+  if (q.includes('FOLLOW')) {
+    return [{ label: '14 launches in the window with nothing linked', open_href: '/v2/launch-calendar.html' }];
+  }
   return [];
 };
 
@@ -222,7 +286,8 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     // ── 3: numbered evidence that opens its own query ───────────────────
     R.test('evidence is numbered, and each row opens its query and its rows', async () => {});
     const nums = await page.$$eval('.tb-ev .tb-ev-num', (ns) => ns.map((n) => n.textContent.trim()));
-    R.eq(nums.join(','), '1,2', 'the two readable evidence rows are numbered in order');
+    R.eq(nums.join(','), '01,02',
+      'the two readable evidence rows are numbered in order, in the margin, as the mockup numbers them');
     R.eq(await page.locator('.tb-dock').count(), 0, 'nothing is open until it is asked for');
     await page.click('.tb-ev[data-block="job.ev.one"] .tb-chip');
     await page.waitForFunction(() => !!document.querySelector('.tb-dock'));
@@ -233,6 +298,8 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       !sql.includes('11111111-1111-1111-1111-111111111111'));
     R.has(await text(page, '.tb-dock-table'), 'The record reads planned',
       'and the rows it returned, so the claim can be checked rather than trusted');
+    R.has(await text(page, '.tb-dock-note'), 'container nobody carried through',
+      'and what those rows are not, which is the half the rows cannot tell you');
     R.eq(await page.$eval('.tb-ev[data-block="job.ev.one"] .tb-chip',
       (b) => b.getAttribute('aria-expanded')), 'true');
 
@@ -243,8 +310,8 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.ok('the failing block is not on the page', !drawn.includes('job.ev.angry'));
     R.ok('the truncated answer is not on the page', !drawn.includes('job.ev.huge'));
     R.ok('a kind this page does not draw never reaches it', !drawn.includes('job.stray'));
-    R.eq(drawn.join(','), 'job.decision,job.ev.one,job.ev.two,job.moved',
-      'decision, then evidence, then what moved -- in that order whatever order they arrived in');
+    R.eq(drawn.join(','), 'job.decision,job.ev.one,job.ev.two,job.moved,job.follow',
+      'decision, evidence, what moved, then where to go next -- in that order whatever order they arrived in');
     R.ok('the quiet line is drawn, without a heading', !!(await page.locator('.tb-quiet').count()));
     R.has(await text(page, '#tb-root .tb-empty'), '3 checks could not be read',
       'and a partly-read answer says what is missing from it');
@@ -254,8 +321,56 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     const pillClasses = await page.$$eval('.tb-trace .tb-pill', (ns) => ns.map((n) => n.className));
     R.eq(pillClasses.filter((c) => c.includes('tb-pill--bad')).length, 3,
       'the three that could not be read are marked as such, not lit');
-    R.eq(pillClasses.filter((c) => c.includes('tb-pill--ok')).length, 5,
-      'and the five that answered are the five the page drew');
+    R.eq(pillClasses.filter((c) => c.includes('tb-pill--ok')).length, 6,
+      'and the six that answered are the six the page drew');
+    R.eq(pillClasses.filter((c) => c.includes('tb-pill--moved')).length, 0,
+      'nothing is lit as moved on the first read, because nothing was there to compare with');
+
+    // ── the read clock ─────────────────────────────────────────────────
+    R.test('the strip opens with when it last looked and how much of it ran', async () => {});
+    const clock = await text(page, '.tb-pill--clock');
+    R.has(clock, 'looked just now', 'the clock is live, not a static line');
+    R.has(clock, '6 of 9 checks', 'and it says how many of its checks answered');
+    R.eq(await text(page, '.tb-pill--sum'), '0 of 9 moved',
+      'and on a first read nothing has moved');
+    R.eq(await page.locator('.tb-moved-tag').count(), 0,
+      'so no row claims to have changed');
+    // What it remembers has to be a DIGEST: localStorage outlives a sign-out
+    // and belongs to the browser, so an answer left there is readable by the
+    // next person at a shared machine, where RLS would refuse the live query.
+    const kept = await page.evaluate(() => {
+      const out = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        out[k] = localStorage.getItem(k);
+      }
+      return JSON.stringify(out);
+    });
+    R.ok('nothing a block answered is left in browser storage',
+      !kept.includes('planned') && !kept.includes('Requests raised')
+      && !kept.includes('167,096') && !kept.includes('claim'));
+
+    // ── where to go next ───────────────────────────────────────────────
+    R.test('a follow-up is a count it can read and the page that owns it', async () => {});
+    R.eq(await page.locator('.tb-follow-chip').count(), 1,
+      'the row pointing off SILO is not drawn: a chip with nowhere to go says nothing');
+    R.has(await text(page, '.tb-follow-chip'), '14 launches in the window',
+      'and the chip carries the live count, not a question the page cannot answer');
+    R.eq(await page.$eval('.tb-follow-chip', (a) => a.getAttribute('href')), '/v2/launch-calendar.html');
+
+    // ── the left edge Blake photographed ───────────────────────────────
+    R.test('the page is indented like the rest of the shell', async () => {});
+    const edges = await page.evaluate(() => {
+      const wrap = document.querySelector('.tb-wrap');
+      const head = document.querySelector('.bcn-header h1');
+      const dec = document.querySelector('.tb-decision-head');
+      return { pad: parseFloat(getComputedStyle(wrap).paddingLeft),
+        title: head.getBoundingClientRect().left,
+        decision: dec.getBoundingClientRect().left };
+    });
+    R.ok('.tb-wrap carries its own horizontal padding', edges.pad >= 12);
+    R.ok('and the decision starts no further left than the page title',
+      edges.decision >= edges.title - 1);
 
     // ── 7: a claim is data, never markup ───────────────────────────────
     R.test('a hostile claim renders as text', async () => {});
@@ -280,7 +395,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       .filter((q) => q.table === 'rpc:chat_run_readonly_query')
       .map((q) => q.args.query));
     R.test('every query reaches the database scoped to the active company', async () => {});
-    R.eq(asked.length, 8, 'the eight blocks this page can draw, and not the ninth');
+    R.eq(asked.length, 9, 'the nine blocks this page can draw, and not the kind it cannot');
     R.ok('no query reached the database with its placeholder unfilled',
       asked.every((q) => !q.includes('{{company}}')));
     R.ok('and every one carried the company as a uuid literal',
@@ -290,7 +405,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.test('looking again re-reads the whole job', async () => {});
     await page.click('#tb-again');
     await page.waitForFunction(() => (window.__QUERIES__ || [])
-      .filter((q) => q.table === 'rpc:chat_run_readonly_query').length >= 16);
+      .filter((q) => q.table === 'rpc:chat_run_readonly_query').length >= 18);
     R.has(await text(page, '.tb-decision-head'), 'can sell', 'the decision is still there after a re-read');
 
     // ── 10: a phone ────────────────────────────────────────────────────
@@ -305,6 +420,26 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.ok('and the decision is still the first thing on it',
       !!(await page.locator('.tb-decision-head').count()));
     await page.close();
+
+    // ── what moved since you last looked ───────────────────────────────
+    // The same board, read again by the same browser, with one check
+    // answering differently. This is the whole point of the page: a board
+    // that reads identically every morning is the staleness v4 exists to end.
+    R.test('a check whose answer changed since this browser last read it is lit', async () => {});
+    const again = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS_LATER } });
+    await again.waitForFunction(() => !!document.querySelector('.tb-moved-tag'));
+    const movedRows = await again.$$eval('.tb-ev .tb-moved-tag',
+      (ns) => ns.map((n) => n.closest('.tb-ev').dataset.block));
+    R.eq(movedRows.join(','), 'job.ev.one,job.ev.two',
+      'the two checks that answer differently are the two marked, and only those');
+    R.eq(await again.$$eval('.tb-trace .tb-pill--moved', (ns) => ns.length), 5,
+      'their pills are lit too -- those two, what moved, where to go next, and the summary');
+    R.has(await text(again, '.tb-pill--sum'), 'of 9 moved',
+      'and the strip counts them for a phone, where the pills do not fit');
+    R.eq(await again.locator('.tb-ev[data-block="job.decision"] .tb-moved-tag').count(), 0,
+      'a check that answered the same is not marked');
+    await again.close();
 
     // ── 5 again: a job whose every block failed ────────────────────────
     R.test('a job whose every block failed says so, instead of a false answer', async () => {});
