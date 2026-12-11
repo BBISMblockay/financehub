@@ -2449,7 +2449,7 @@ function renderAllHome() {
       { h: 'Sales', num: true, f: (r) => esc(formatMoney(r.sales, r.p.currency)) },
       { h: 'Earned', num: true, f: (r) => esc(formatMoney(r.earned, r.p.currency)) },
       { h: 'Owed', num: true, f: (r) => esc(formatMoney(r.owed, r.p.currency)) },
-      { h: '', f: (r) => btn('Setup', 'pick-program', { id: r.p.id, t: 'program' }, 'surface') },
+      { h: '', f: (r) => btn('Open', 'pick-program', { id: r.p.id, t: 'overview' }, 'surface') },
     ], progRows, 'No programs yet.'), 'All time'),
   ].join('');
 }
@@ -2488,7 +2488,7 @@ function byProgramCard() {
     { h: 'Orders', num: true, f: (r) => num(r.orders) },
     { h: 'Sales', num: true, f: (r) => esc(formatMoney(r.sales, r.p.currency)) },
     { h: 'Owed', num: true, f: (r) => (SEES_MONEY ? esc(formatMoney(r.owed, r.p.currency)) : '—') },
-    { h: '', f: (r) => (r.total ? '' : btn('Setup', 'pick-program', { id: r.p.id, t: 'program' }, 'surface')) },
+    { h: '', f: (r) => (r.total ? '' : btn('Open', 'pick-program', { id: r.p.id, t: 'overview' }, 'surface')) },
   ], [...rows, ...all], 'No programs yet.'), 'All time');
 }
 
