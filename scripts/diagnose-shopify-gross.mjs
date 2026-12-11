@@ -8,7 +8,7 @@
 // .github/workflows/diagnose-shopify-gross.yml.
 
 import { createClient } from '@supabase/supabase-js';
-import { DEFAULT_API_VERSION, fetchOrdersInWindow } from './lib/shopify-sync-core.mjs';
+import { DEFAULT_API_VERSION, fetchOrdersInWindow, includesTestOrders } from './lib/shopify-sync-core.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -64,8 +64,14 @@ async function main() {
   let rawGross = 0;          // no exclusions, no line filtering at all
   let shopMoneyGross = 0;    // excl test, excl gift card — uses li.price_set.shop_money.amount instead of li.price
 
+  // The sync excludes test orders EXCEPT on a Shopify development store,
+  // whose orders are all test orders. A diagnostic that excludes them
+  // unconditionally would report a variance equal to such a store's whole
+  // revenue (see includesTestOrders in the core).
+  const keepTestOrders = includesTestOrders(connection);
+
   for (const order of orders) {
-    const isTest = !!order.test;
+    const isTest = !!order.test && !keepTestOrders;
     if (isTest) testOrders += 1;
     if (order.cancelled_at) cancelledOrders += 1;
 

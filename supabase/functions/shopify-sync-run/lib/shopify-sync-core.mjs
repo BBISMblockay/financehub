@@ -886,18 +886,31 @@ export async function ensureShopPlan(supabase, connection, opts = {}) {
   if (stored && Number.isFinite(readAt) && Date.now() - readAt < SHOP_PLAN_TTL_MS) return stored;
 
   const plan = await readShopPlan(connection, opts);
-  if (!plan) return stored || null;
+  if (!plan) {
+    console.warn(`[warn] ${connection.shop_domain}: Shopify would not say which kind of store this is`
+      + `${stored ? ', keeping the stored answer' : ''}; treated as a real store.`);
+    return stored || null;
+  }
+  if (stored?.partner_development === true && plan.partner_development === false) {
+    console.warn(`[warn] ${connection.shop_domain} is no longer a Shopify development store. Orders`
+      + ' imported while it was one were its test orders and are still in SILO; start a fresh'
+      + ' history import for this store to replace them.');
+  }
 
-  // This run uses it whether or not the row could be written, and the write
-  // MERGES into the row's current meta rather than this process's snapshot --
-  // history_backfill lives in the same column and a Cancel or a newer Start
-  // may have changed it. Mirrors scripts/lib/shopify-sync-core.mjs.
-  if (connection.id && supabase) {
+  // This run uses it whether or not the row can be written. While a backfill
+  // is RUNNING nothing is written at all: `meta` also carries
+  // history_backfill, and writing the whole column back is the stomp
+  // history-chunk-persist.mjs exists to prevent -- the answer is held in
+  // memory for this import instead. Mirrors scripts/lib/shopify-sync-core.mjs.
+  const backfillRunning = connection?.meta?.history_backfill?.status === 'running';
+  if (connection.id && supabase && !backfillRunning) {
     const { data: fresh } = await supabase
       .from('shopify_connections').select('meta').eq('id', connection.id).maybeSingle();
     const base = fresh?.meta && typeof fresh.meta === 'object' ? fresh.meta : (connection.meta || {});
-    await supabase.from('shopify_connections')
-      .update({ meta: { ...base, shop_plan: plan } }).eq('id', connection.id);
+    const merged = { ...base, shop_plan: plan };
+    await supabase.from('shopify_connections').update({ meta: merged }).eq('id', connection.id);
+    connection.meta = merged;
+    return plan;
   }
   connection.meta = { ...(connection.meta || {}), shop_plan: plan };
   return plan;
@@ -916,7 +929,7 @@ export async function ordersToSalesRows({
   const refundRows = [];
   let newestOrderStamp = null;
   let newestUpdatedStamp = null;
-  const skipped = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0 };
+  const skipped = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
   const keepTestOrders = includesTestOrders(connection);
 
   for (const order of orders) {
@@ -928,7 +941,9 @@ export async function ordersToSalesRows({
     // cancelled TikTok-Shop "Seller discount" orders on 2026-06-07 alone —
     // the bulk of the BI-vs-Shopify report variance. Only test orders are
     // excluded. cancelled_orders is still counted for observability.
-    if (order.test && !keepTestOrders) continue;
+    if (order.test) {
+      if (!keepTestOrders) { skipped.test_orders += 1; continue; }
+    }
     if (order.cancelled_at) skipped.cancelled_orders += 1;
 
     newestOrderStamp = maxIso(newestOrderStamp, order.created_at);
@@ -1606,19 +1621,24 @@ export async function runPayoutsSync(supabase, connection, { batchId } = {}) {
       `${base}/shopify_payments/payouts.json?limit=250&date_min=${since}`,
     );
   } catch (err) {
-    // 404/402: the store has no Shopify Payments, so there is nothing to read.
-    // 403: Shopify refused -- which can equally mean the live token lacks the
-    // scope SILO's stored copy says it has, so it is reported as a refusal and
-    // never as "nothing to read". The decision is the STATUS, never the
-    // message, which now carries Shopify's response body. Mirrors
-    // scripts/lib/shopify-sync-core.mjs.
+    // Three different facts, and only 404 is "this store has nothing here":
+    // 404 the endpoint is absent (no Shopify Payments, the standing state of a
+    // development store); 403 Shopify refused, which can mean the live token's
+    // scopes no longer match SILO's stored copy; 402 the SHOP IS FROZEN over
+    // an unpaid Shopify bill -- a real store whose payouts are merely
+    // unreadable today. The decision is the STATUS, never the message, which
+    // now carries Shopify's response body. Mirrors
+    // scripts/lib/shopify-sync-core.mjs, which carries the full note.
     const status = err?.status;
     const text = String(err?.message || err);
-    if (status === 402 || status === 404) {
+    if (status === 404) {
       return { skipped: true, reason: 'no_shopify_payments', detail: text.slice(0, 200) };
     }
     if (status === 403) {
       return { skipped: true, reason: 'payouts_refused_by_shopify', detail: text.slice(0, 200) };
+    }
+    if (status === 402) {
+      return { skipped: true, reason: 'shop_frozen_unpaid_shopify_bill', detail: text.slice(0, 200) };
     }
     throw err;
   }

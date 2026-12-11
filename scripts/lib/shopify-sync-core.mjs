@@ -1045,34 +1045,57 @@ export const SHOP_PLAN_TTL_MS = 24 * 60 * 60 * 1000;
 /** Put `meta.shop_plan` on the connection before orders are read, so the
  *  filter below knows which kind of store it is. Best effort by design: a
  *  store that will not answer keeps whatever is stored (or nothing, which
- *  means "a real store"), and the sync carries on. Re-read once a day,
- *  because a development store becomes a paying one the day it is bought. */
+ *  means "a real store"), and the sync carries on -- but it SAYS so, because
+ *  an unread plan on a development store reproduces the original symptom
+ *  exactly (orders fetched, no rows written) and a silent cause is one nobody
+ *  can diagnose. Re-read once a day, because a development store becomes a
+ *  paying one the day it is bought. */
 export async function ensureShopPlan(supabase, connection, opts = {}) {
   const stored = connection?.meta?.shop_plan;
   const readAt = stored?.read_at ? Date.parse(stored.read_at) : NaN;
   if (stored && Number.isFinite(readAt) && Date.now() - readAt < SHOP_PLAN_TTL_MS) return stored;
 
   const plan = await readShopPlan(connection, opts);
-  if (!plan) return stored || null;
+  if (!plan) {
+    console.warn(`[warn] ${connection.shop_domain}: Shopify would not say which kind of store this is`
+      + `${stored ? ', keeping the stored answer' : ''}. A development store\'s test orders are`
+      + ' only imported when Shopify confirms it is one, so this store is treated as a real one.');
+    return stored || null;
+  }
 
-  // THIS run uses it whether or not the row could be written: the caller reads
+  // THIS run uses it whether or not the row can be written: the caller reads
   // includesTestOrders(connection), not the return value, so returning early
   // on a failed write left the run that had just learned this is a development
   // store treating it as a real one -- writing 0 rows and reporting success,
   // the exact fault being fixed.
   //
-  // The write MERGES into the row's current meta rather than the snapshot this
-  // process loaded: meta also carries history_backfill, which a Cancel or a
-  // newer Start may have changed since. A blind read-modify-write of the whole
-  // column is what shopify-sync-run/lib/history-chunk-persist.mjs exists to
-  // avoid.
-  if (connection.id && supabase) {
+  // A development store that got BOUGHT keeps whatever was imported while it
+  // was one: later syncs merely stop importing those orders, they are not
+  // deleted. Say so once, loudly, naming the fix (a fresh history import,
+  // which purges the windows it re-imports).
+  if (stored?.partner_development === true && plan.partner_development === false) {
+    console.warn(`::warning title=Development store converted::${connection.shop_domain} is no longer a`
+      + ' Shopify development store. Orders imported while it was one were its test orders and are'
+      + ' still in SILO; start a fresh history import for this store to replace them.');
+  }
+
+  // `meta` also carries `history_backfill`, which a Cancel or a newer Start
+  // may change at any moment, and writing this whole column back is exactly
+  // the stomp shopify-sync-run/lib/history-chunk-persist.mjs exists to
+  // prevent. So while a backfill is RUNNING the answer is kept in memory only:
+  // one process holds it for the whole import (the TTL check above hits the
+  // in-memory copy), and the next run reads it again. One cheap call, no race.
+  const backfillRunning = connection?.meta?.history_backfill?.status === 'running';
+  if (connection.id && supabase && !backfillRunning) {
     const { data: fresh } = await supabase
       .from('shopify_connections').select('meta').eq('id', connection.id).maybeSingle();
     const base = fresh?.meta && typeof fresh.meta === 'object' ? fresh.meta : (connection.meta || {});
-    await supabase.from('shopify_connections')
-      .update({ meta: { ...base, shop_plan: plan } }).eq('id', connection.id);
-    connection.meta = { ...(connection.meta || {}), shop_plan: plan };
+    const merged = { ...base, shop_plan: plan };
+    await supabase.from('shopify_connections').update({ meta: merged }).eq('id', connection.id);
+    // From the row as it stands, not this process's older snapshot: the next
+    // write off connection.meta would otherwise push the stale
+    // history_backfill back over the row this call just preserved.
+    connection.meta = merged;
     return plan;
   }
   connection.meta = { ...(connection.meta || {}), shop_plan: plan };
@@ -1092,11 +1115,13 @@ export function ordersToSalesRows({
   const refundRows = [];
   let newestOrderStamp = null;
   let newestUpdatedStamp = null;
-  const skipped = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0 };
+  const skipped = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
 
   // A development store's only orders are test orders -- see
-  // includesTestOrders() above.
+  // includesTestOrders() above. Both counts are reported: "fetched 6, wrote 0"
+  // says nothing about why, and "dropped 6 test orders" says all of it.
   const keepTestOrders = includesTestOrders(connection);
+  let testOrdersKept = 0;
 
   for (const order of orders) {
     newestUpdatedStamp = maxIso(newestUpdatedStamp, order.updated_at || order.created_at);
@@ -1107,7 +1132,10 @@ export function ordersToSalesRows({
     // cancelled TikTok-Shop "Seller discount" orders on 2026-06-07 alone —
     // the bulk of the BI-vs-Shopify report variance. Only test orders are
     // excluded. cancelled_orders is still counted for observability.
-    if (order.test && !keepTestOrders) continue;
+    if (order.test) {
+      if (!keepTestOrders) { skipped.test_orders += 1; continue; }
+      testOrdersKept += 1;
+    }
     if (order.cancelled_at) skipped.cancelled_orders += 1;
 
     newestOrderStamp = maxIso(newestOrderStamp, order.created_at);
@@ -1376,6 +1404,7 @@ export function ordersToSalesRows({
     newestOrderStamp,
     newestUpdatedStamp,
     skipped,
+    testOrdersKept,
   };
 }
 
@@ -1939,7 +1968,7 @@ export async function runHistoryChunk(supabase, connection, {
   // upsert) the complete aggregate written by this one.
   const fetchStart = isoDateOnly(addDays(new Date(`${win.window_start}T00:00:00Z`), -1));
   const orders = await fetchOrdersInWindow(headers, base, fetchStart, win.window_end);
-  const { salesRows, newestOrderStamp } = ordersToSalesRows({
+  const { salesRows, newestOrderStamp, skipped } = ordersToSalesRows({
     orders,
     connection,
     locationMap: locationContext.dbLocationMap,
@@ -1991,6 +2020,10 @@ export async function runHistoryChunk(supabase, connection, {
     );
   }
 
+  if (skipped?.test_orders) {
+    console.log(`[shopify-sync] ${connection.shop_domain}: ${skipped.test_orders} test order(s) not imported`
+      + ' (not a Shopify development store)');
+  }
   const upserted = await upsertInChunks(supabase, 'sales_by_day', keepRows, 'row_hash');
   const orderFacts = await upsertOrderFacts(supabase, connection, { orders, skuMeta, syncedAt, batchId, shopify: { headers, base } });
 
@@ -2018,6 +2051,9 @@ export async function runHistoryChunk(supabase, connection, {
       window_end: win.window_end,
       orders_fetched: orders.length,
       sales_rows_upserted: upserted,
+      // A stored record that says what the filter did: 6 fetched and 0 written
+      // was the whole report in the Shopify review failure.
+      ...(skipped?.test_orders ? { test_orders_skipped: skipped.test_orders } : {}),
       ...(purgedWindow ? { purged_range: purgedWindow } : {}),
       ...(readable ? {} : { not_purged: 'window beyond what this token can read' }),
       orders_upserted: orderFacts.orders_upserted,
@@ -2077,30 +2113,37 @@ export async function runPayoutsSync(supabase, connection, { batchId } = {}) {
       `${base}/shopify_payments/payouts.json?limit=250&date_min=${since}`,
     );
   } catch (err) {
-    // A store that has no Shopify Payments has no payouts to read, and says
-    // so as 404 (endpoint absent) or 402 (a store that cannot take payments
-    // at all, which is every development store). Neither is a failure of this
-    // sync, and treating them as one failed the WHOLE storefront stage, so
-    // the catalog, customers and collections after it never ran -- what
-    // Shopify's reviewer hit on 2026-12-11 (requirement 2.1.4).
+    // None of these is a failure of this sync, and raising on them failed the
+    // WHOLE storefront stage, so the catalog, customers and collections after
+    // it never ran -- what Shopify's reviewer hit on 2026-12-11 (requirement
+    // 2.1.4). They are three DIFFERENT facts, though, and only one of them is
+    // the claim "this store has nothing here":
     //
-    // 403 is NOT the same claim. Shopify also answers 403 when the token
-    // lacks read_shopify_payments_payouts, and the precheck above reads
-    // SILO's STORED scopes, which can disagree with the live token after a
-    // reinstall. So a 403 is reported as a refusal, with Shopify's own words
-    // -- a skip, so the rest of the run proceeds, but never asserting that
-    // there was nothing to read.
+    //   404  the endpoint is absent: the store has no Shopify Payments, which
+    //        is the standing state of a development store. Nothing to read.
+    //   403  Shopify refused. It answers this when the token lacks
+    //        read_shopify_payments_payouts, and the precheck above reads
+    //        SILO's STORED scopes, which can disagree with the live token
+    //        after a reinstall -- so this must stay visible.
+    //   402  the SHOP IS FROZEN over an unpaid Shopify bill (Shopify's own
+    //        documented meaning). A real store using Shopify Payments, whose
+    //        payouts are merely unreadable today. Recording "no Shopify
+    //        Payments" for it would be a durable false claim about a feed
+    //        nothing else watches.
     //
     // The decision is the STATUS, never the message: the message now carries
     // up to 300 characters of Shopify's response body, and an unrelated 5xx
     // whose body happens to contain "403" must not read as benign.
     const status = err?.status;
     const text = String(err?.message || err);
-    if (status === 402 || status === 404) {
+    if (status === 404) {
       return { skipped: true, reason: 'no_shopify_payments', detail: text.slice(0, 200) };
     }
     if (status === 403) {
       return { skipped: true, reason: 'payouts_refused_by_shopify', detail: text.slice(0, 200) };
+    }
+    if (status === 402) {
+      return { skipped: true, reason: 'shop_frozen_unpaid_shopify_bill', detail: text.slice(0, 200) };
     }
     throw err;
   }
@@ -2877,7 +2920,7 @@ export async function runIncrementalSales(supabase, connection, {
   let paymentTermsSkipped = null;
   let paidDates = null;
   let paidDatesSkipped = null;
-  const skippedTotals = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0 };
+  const skippedTotals = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
 
   // Rebuild every affected order-date in full: day aggregates can't be patched
   // incrementally (a refund or edit changes an existing row), so re-fetch all

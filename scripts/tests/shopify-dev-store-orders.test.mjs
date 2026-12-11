@@ -155,14 +155,42 @@ await test('the stored plan is merged into the row as it stands, not over it', a
   // have changed since this process loaded the row.
   const supabase = createFakeSupabase();
   supabase.from('shopify_connections').insert({
-    id: 'c-1', meta: { history_backfill: { status: 'cancelled' } },
+    id: 'c-1', meta: { last_order_sync_at: '2026-12-10T00:00:00Z' },
   });
-  const conn = { ...baseConn, meta: { history_backfill: { status: 'running' } } };
+  const conn = { ...baseConn, meta: { last_order_sync_at: '2026-01-01T00:00:00Z' } };
   await ensureShopPlan(supabase, conn, { graphql: async () => ({ shop: { plan: { partnerDevelopment: false } } }) });
   const written = supabase.calls.updates.filter((u) => u.table === 'shopify_connections').pop();
-  eq(written.patch.meta.history_backfill.status, 'cancelled',
-    'the write put back the state this process had loaded, overwriting a newer one');
+  eq(written.patch.meta.last_order_sync_at, '2026-12-10T00:00:00Z',
+    'the write put back the value this process had loaded, overwriting a newer one');
   eq(written.patch.meta.shop_plan.partner_development, false, 'and still stored the plan');
+  eq(conn.meta.last_order_sync_at, '2026-12-10T00:00:00Z',
+    'and the in-memory copy kept the stale value, which the next write pushes back');
+});
+
+// A running backfill owns `meta`: writing the whole column back is the stomp
+// shopify-sync-run/lib/history-chunk-persist.mjs exists to prevent, and a
+// Cancel landing mid-probe would be reverted to `running`.
+await test('nothing is written while a history backfill is running', async () => {
+  const supabase = createFakeSupabase();
+  supabase.from('shopify_connections').insert({ id: 'c-1', meta: { history_backfill: { status: 'running' } } });
+  const conn = { ...baseConn, meta: { history_backfill: { status: 'running' } } };
+  await ensureShopPlan(supabase, conn, { graphql: async () => ({ shop: { plan: { partnerDevelopment: true } } }) });
+  eq(supabase.calls.updates.filter((u) => u.table === 'shopify_connections').length, 0, 'no write');
+  eq(includesTestOrders(conn), true, 'but this import still knows what kind of store it is');
+});
+
+// 6 fetched and 0 written was the whole report. Say which filter did it.
+await test('the dropped test orders are counted and reported', async () => {
+  const r = await ordersToSalesRows({
+    orders: [testOrder, { ...testOrder, id: 9002 }], connection: realStore,
+    locationMap: new Map(), skuMeta: new Map(), syncedAt: '2026-12-11T00:00:00Z', batchId: 'b1',
+  });
+  eq(r.skipped.test_orders, 2, 'the count a log and a stored record can name');
+  const kept = await ordersToSalesRows({
+    orders: [testOrder], connection: devStore,
+    locationMap: new Map(), skuMeta: new Map(), syncedAt: '2026-12-11T00:00:00Z', batchId: 'b1',
+  });
+  eq([kept.skipped.test_orders, kept.testOrdersKept], [0, 1], 'and the count on a development store');
 });
 
 await test('an unread plan never makes a real store look like a development one', async () => {
@@ -220,12 +248,14 @@ function stubFetch(status, body = '') {
 }
 
 for (const [label, lib] of [['node', { runPayoutsSync }], ['edge', edge]]) {
-  // 402 and 404 mean the store has no Shopify Payments: nothing to read, for
-  // ever. 403 does NOT -- Shopify answers it when the live token lacks the
-  // scope SILO's stored copy says it has -- so it is a refusal, kept visible,
-  // and never the claim that there was nothing there.
-  for (const [status, reason] of [[402, 'no_shopify_payments'], [404, 'no_shopify_payments'],
-    [403, 'payouts_refused_by_shopify']]) {
+  // Only 404 means the store has no Shopify Payments: nothing to read, for
+  // ever. 403 is Shopify refusing (which can be a live token whose scopes no
+  // longer match SILO's stored copy) and 402 is Shopify's documented "the shop
+  // is frozen over an unpaid bill" -- a real store using Shopify Payments
+  // whose payouts are unreadable today. Neither may be stored as the durable
+  // claim that there was nothing there.
+  for (const [status, reason] of [[404, 'no_shopify_payments'],
+    [403, 'payouts_refused_by_shopify'], [402, 'shop_frozen_unpaid_shopify_bill']]) {
     await test(`${label}: payouts answers ${status} -> skip, reason ${reason}`, async () => {
       const supabase = createFakeSupabase();
       const restore = stubFetch(status);

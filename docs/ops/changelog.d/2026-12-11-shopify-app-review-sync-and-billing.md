@@ -14,10 +14,13 @@ conservative, and the probe takes one attempt rather than the default retry ladd
 Two faults underneath it, found in the same run:
 
 - `payouts_sync` failed on a store with no Shopify Payments and that **abandoned the rest of the
-  run** — collections, draft orders, customers, inventory and the catalog never imported. 402, 403
-  and 404 on the payouts endpoint are now a skip (the store has nothing there), a payouts failure is
-  recorded rather than raised, and a non-scope skip no longer stores "missing Shopify scope" as its
-  reason.
+  run** — collections, draft orders, customers, inventory and the catalog never imported. A payouts
+  failure is now recorded rather than raised (the run still ends non-zero), and the three refusals
+  are told apart rather than lumped together: 404 is "no Shopify Payments, nothing to read" and
+  completes the step; 403 is Shopify refusing, which can mean the live token's scopes no longer
+  match SILO's stored copy; 402 is Shopify's documented "the shop is frozen over an unpaid bill",
+  a real store whose payouts are merely unreadable today. Only the first is allowed to store the
+  durable claim that there was nothing there.
 - a refused Shopify call with an empty body produced an `Error` with no message, which printed as
   the bare word `Error`. Every refusal now carries its status, path and body.
 
@@ -26,4 +29,9 @@ Shopify rail, but "Secure checkout with Stripe." and "Card details stay with Str
 page's MARKUP — on screen from first paint for every workspace, including a Shopify-billed one,
 until two round trips later JS hid the card. The reviewer quoted both back at us. No payment
 processor is named anywhere in the markup now: the plans card ships hidden, and the footnote and
-disclosure are written by whichever rail answered.
+disclosure are written by whichever rail answered. `_rail` also starts as *unknown* rather than
+'stripe', so a workspace whose rail could not be read is not offered a Stripe refresh either.
+
+**Known limit, said out loud.** A development store that is later bought keeps whatever was
+imported while it was one: later syncs stop importing those orders but do not delete them. The sync
+warns, naming the fix — a fresh history import, which purges the windows it re-imports.
