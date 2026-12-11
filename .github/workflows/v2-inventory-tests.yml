@@ -598,7 +598,7 @@ jobs:
           set -u
           for m in never-force always-force keep-param stripe-word unread-is-no-plan \
                    swallow-detail credit-on-shopify markup-names-stripe plan-card-paints \
-                   shopify-rail-keeps-stripe-words; do
+                   shopify-rail-keeps-stripe-words unknown-rail-asks-stripe; do
             out="$(SHOPIFY_RETURN_MUTATION="$m" node v2/tests/browser/shopify-plan-return.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

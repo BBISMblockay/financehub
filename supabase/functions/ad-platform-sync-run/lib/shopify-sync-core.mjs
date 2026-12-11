@@ -1055,12 +1055,27 @@ export async function ensureShopPlan(supabase, connection, opts = {}) {
   const plan = await readShopPlan(connection, opts);
   if (!plan) return stored || null;
 
-  const meta = { ...(connection.meta || {}), shop_plan: plan };
+  // THIS run uses it whether or not the row could be written: the caller reads
+  // includesTestOrders(connection), not the return value, so returning early
+  // on a failed write left the run that had just learned this is a development
+  // store treating it as a real one -- writing 0 rows and reporting success,
+  // the exact fault being fixed.
+  //
+  // The write MERGES into the row's current meta rather than the snapshot this
+  // process loaded: meta also carries history_backfill, which a Cancel or a
+  // newer Start may have changed since. A blind read-modify-write of the whole
+  // column is what shopify-sync-run/lib/history-chunk-persist.mjs exists to
+  // avoid.
   if (connection.id && supabase) {
-    const { error } = await supabase.from('shopify_connections').update({ meta }).eq('id', connection.id);
-    if (error) return plan;   // the sync still uses it; the next run re-reads
+    const { data: fresh } = await supabase
+      .from('shopify_connections').select('meta').eq('id', connection.id).maybeSingle();
+    const base = fresh?.meta && typeof fresh.meta === 'object' ? fresh.meta : (connection.meta || {});
+    await supabase.from('shopify_connections')
+      .update({ meta: { ...base, shop_plan: plan } }).eq('id', connection.id);
+    connection.meta = { ...(connection.meta || {}), shop_plan: plan };
+    return plan;
   }
-  connection.meta = meta;
+  connection.meta = { ...(connection.meta || {}), shop_plan: plan };
   return plan;
 }
 
@@ -1889,16 +1904,17 @@ export async function runHistoryChunk(supabase, connection, {
     return { skipped: true, missing };
   }
 
-  // Which kind of store this is decides whether its test orders are its only
-  // orders (includesTestOrders). Read before the first window is fetched, so
-  // a first import is never the run that gets it wrong.
-  await ensureShopPlan(supabase, connection);
-
   const meta = readMeta(connection);
   const state = meta.history_backfill;
   if (!state || state.status !== 'running') {
     throw new Error('No active history backfill on this connection');
   }
+
+  // Which kind of store this is decides whether its test orders are its only
+  // orders (includesTestOrders). Read before the first window is fetched, so
+  // a first import is never the run that gets it wrong -- but after the check
+  // above, so a call with no backfill to run costs no Shopify calls.
+  await ensureShopPlan(supabase, connection);
 
   const win = nextHistoryWindow(state);
   if (!win) {
@@ -2061,19 +2077,30 @@ export async function runPayoutsSync(supabase, connection, { batchId } = {}) {
       `${base}/shopify_payments/payouts.json?limit=250&date_min=${since}`,
     );
   } catch (err) {
-    // A store that has no Shopify Payments has no payouts to read, and says so
-    // in several ways: 404 (endpoint absent), 403 (the store is not enabled
-    // for payouts even though the scope was granted) and 402 (a store that
-    // cannot take payments at all, which is every development store). None of
-    // those is a failure of this sync -- the store simply has nothing here --
-    // and treating them as one failed the WHOLE storefront stage, so the
-    // catalog, customers and collections after it never ran. That is what
+    // A store that has no Shopify Payments has no payouts to read, and says
+    // so as 404 (endpoint absent) or 402 (a store that cannot take payments
+    // at all, which is every development store). Neither is a failure of this
+    // sync, and treating them as one failed the WHOLE storefront stage, so
+    // the catalog, customers and collections after it never ran -- what
     // Shopify's reviewer hit on 2026-12-11 (requirement 2.1.4).
+    //
+    // 403 is NOT the same claim. Shopify also answers 403 when the token
+    // lacks read_shopify_payments_payouts, and the precheck above reads
+    // SILO's STORED scopes, which can disagree with the live token after a
+    // reinstall. So a 403 is reported as a refusal, with Shopify's own words
+    // -- a skip, so the rest of the run proceeds, but never asserting that
+    // there was nothing to read.
+    //
+    // The decision is the STATUS, never the message: the message now carries
+    // up to 300 characters of Shopify's response body, and an unrelated 5xx
+    // whose body happens to contain "403" must not read as benign.
     const status = err?.status;
     const text = String(err?.message || err);
-    if (status === 402 || status === 403 || status === 404
-      || /\b40[234]\b|Not Found|Forbidden/i.test(text)) {
+    if (status === 402 || status === 404) {
       return { skipped: true, reason: 'no_shopify_payments', detail: text.slice(0, 200) };
+    }
+    if (status === 403) {
+      return { skipped: true, reason: 'payouts_refused_by_shopify', detail: text.slice(0, 200) };
     }
     throw err;
   }

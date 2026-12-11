@@ -25,6 +25,7 @@ import {
 } from '../lib/shopify-sync-core.mjs';
 import * as edge from '../../supabase/functions/shopify-sync-run/lib/shopify-sync-core.mjs';
 import { createFakeSupabase } from './lib/fake-supabase.mjs';
+import { runOutcomeReport, STAGE_STATES } from '../lib/sync-plan.mjs';
 
 let failures = 0;
 let count = 0;
@@ -133,6 +134,37 @@ await test('the plan is read from GraphQL first, REST second', async () => {
   ok(DEV_STORE_PLAN_NAMES.has('partner_test'), 'partner_test is a development plan');
 });
 
+await test('the plan reaches THIS run even when the row cannot be written', async () => {
+  // The caller reads connection.meta, not the return value, so a failed write
+  // used to leave the run that had just learned this is a development store
+  // treating it as a real one -- writing 0 rows and reporting success.
+  // A Supabase whose writes all fail.
+  const broken = {
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'down' } }) }) }),
+      update: () => ({ eq: async () => ({ data: null, error: { message: 'down' } }) }),
+    }),
+  };
+  const conn = { ...baseConn, meta: {} };
+  await ensureShopPlan(broken, conn, { graphql: async () => ({ shop: { plan: { partnerDevelopment: true } } }) });
+  eq(includesTestOrders(conn), true, 'this run must still import the store it just identified');
+});
+
+await test('the stored plan is merged into the row as it stands, not over it', async () => {
+  // meta also carries history_backfill, which a Cancel or a newer Start may
+  // have changed since this process loaded the row.
+  const supabase = createFakeSupabase();
+  supabase.from('shopify_connections').insert({
+    id: 'c-1', meta: { history_backfill: { status: 'cancelled' } },
+  });
+  const conn = { ...baseConn, meta: { history_backfill: { status: 'running' } } };
+  await ensureShopPlan(supabase, conn, { graphql: async () => ({ shop: { plan: { partnerDevelopment: false } } }) });
+  const written = supabase.calls.updates.filter((u) => u.table === 'shopify_connections').pop();
+  eq(written.patch.meta.history_backfill.status, 'cancelled',
+    'the write put back the state this process had loaded, overwriting a newer one');
+  eq(written.patch.meta.shop_plan.partner_development, false, 'and still stored the plan');
+});
+
 await test('an unread plan never makes a real store look like a development one', async () => {
   const supabase = createFakeSupabase();
   const conn = { ...baseConn, meta: {} };
@@ -188,19 +220,38 @@ function stubFetch(status, body = '') {
 }
 
 for (const [label, lib] of [['node', { runPayoutsSync }], ['edge', edge]]) {
-  for (const status of [402, 403, 404]) {
-    await test(`${label}: payouts on a store with no Shopify Payments is a skip (${status})`, async () => {
+  // 402 and 404 mean the store has no Shopify Payments: nothing to read, for
+  // ever. 403 does NOT -- Shopify answers it when the live token lacks the
+  // scope SILO's stored copy says it has -- so it is a refusal, kept visible,
+  // and never the claim that there was nothing there.
+  for (const [status, reason] of [[402, 'no_shopify_payments'], [404, 'no_shopify_payments'],
+    [403, 'payouts_refused_by_shopify']]) {
+    await test(`${label}: payouts answers ${status} -> skip, reason ${reason}`, async () => {
       const supabase = createFakeSupabase();
       const restore = stubFetch(status);
       try {
         const res = await lib.runPayoutsSync(supabase, {
           ...baseConn, meta: DEV_META, scopes_granted: ['read_shopify_payments_payouts'],
         }, { batchId: 'b1' });
-        eq([res.skipped, res.reason], [true, 'no_shopify_payments'], 'skip');
+        eq([res.skipped, res.reason], [true, reason], 'skip');
         eq(res.missing, undefined, 'not reported as a missing scope');
       } finally { restore(); }
     });
   }
+
+  await test(`${label}: a 5xx whose BODY mentions 403 is not a benign skip`, async () => {
+    const supabase = createFakeSupabase();
+    const restore = stubFetch(503, 'upstream said 403 Not Found while proxying');
+    try {
+      let threw = null;
+      try {
+        await lib.runPayoutsSync(supabase, {
+          ...baseConn, meta: DEV_META, scopes_granted: ['read_shopify_payments_payouts'],
+        }, { batchId: 'b1' });
+      } catch (err) { threw = err; }
+      ok(threw, 'a 503 was read as "the store has no Shopify Payments"');
+    } finally { restore(); }
+  });
 
   await test(`${label}: a real refusal is still an error`, async () => {
     const supabase = createFakeSupabase();
@@ -217,6 +268,21 @@ for (const [label, lib] of [['node', { runPayoutsSync }], ['edge', edge]]) {
     } finally { restore(); }
   });
 }
+
+// The verdict a first import gets. The bootstrap dispatches a MANUAL run, so a
+// step judged "did not do what was asked" fails it -- which is what kept the
+// storefront stage red and retrying for a store that simply has no Shopify
+// Payments.
+await test('"nothing to read" completes a manual run; a missing scope still fails it', () => {
+  const one = (state) => runOutcomeReport({
+    manual: true,
+    outcomes: [{ shopDomain: 's', jobType: 'payouts_sync', state, requested: true, detail: null }],
+  });
+  eq(one('nothing_to_read').exitCode, 0, 'a store with no payouts must not fail its first import');
+  eq(one('scope_skipped').exitCode, 1, 'a missing scope still has a fix to point at');
+  eq(one('error').exitCode, 1, 'and a refusal is still a failure');
+  ok(STAGE_STATES.includes('nothing_to_read'), 'the state must be a declared one');
+});
 
 console.log(`\n${count - failures}/${count} passed`);
 if (failures) process.exit(1);

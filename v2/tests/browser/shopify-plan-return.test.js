@@ -57,6 +57,10 @@ const MUTATIONS = {
     '<div class="bcn-card bil-card" id="planCard">'],
   // The Shopify rail must SAY Shopify where the Stripe rail says Stripe; the
   // reviewer read this very line.
+  // An unknown rail is not a Stripe one. The page drew no Stripe surfaces for
+  // it, but Refresh still said "Asking Stripe…" and called the Stripe
+  // function -- at a merchant whose rail we had simply failed to read.
+  'unknown-rail-asks-stripe': ['  let _rail = null;', "  let _rail = 'stripe';"],
   'shopify-rail-keeps-stripe-words': [
     "      foot.innerHTML = '<span data-pay-icon=\"lock\"></span> Payment is handled by Shopify, on your Shopify bill.';",
     "      foot.innerHTML = '<span data-pay-icon=\"lock\"></span> Card details stay with Stripe.';"],
@@ -270,6 +274,33 @@ const rpc = {
       assert.match(page, /Card details stay with Stripe/);
       const disc = (await stripePage.locator('.pay-disclosure').textContent()).replace(/\s+/g, ' ');
       assert.match(disc, /Manage cards, plan changes and cancellation in Stripe/);
+    });
+
+    // ── A rail nobody could read names nobody ───────────────────────────────
+    const railDown = await suite.open('/v2/billing.html', { profiles: [{ id: 'test-user', role: 'owner' }] }, {
+      rpc: {
+        billing_source_for_company: () => ({ __error: { message: 'boom', code: '42883' } }),
+        billing_entitlement: () => ({ __error: { message: 'boom', code: '42883' } }),
+      },
+      // Stubbed so that a call would be RECORDED rather than escaping to the
+      // network -- the assertion below is that neither is called at all.
+      edge: { 'stripe-billing': { status: 200, body: {} },
+        'shopify-app-billing': { status: 200, body: SHOPIFY_STATUS } },
+      ready: () => !!document.getElementById('btnRailRetry'),
+    });
+    await check('Refresh on an unreadable rail names nobody and calls nobody', async () => {
+      await railDown.evaluate(() => {
+        window.__SEEN__ = [];
+        new MutationObserver(() => window.__SEEN__.push(document.getElementById('status').textContent))
+          .observe(document.getElementById('status'), { childList: true, characterData: true, subtree: true });
+      });
+      await railDown.locator('#btnSync').click();
+      await railDown.waitForFunction(() => (window.__SEEN__ || []).length > 0);
+      const seen = (await railDown.evaluate(() => window.__SEEN__)).join(' | ');
+      assert.doesNotMatch(seen, /Stripe/i, `Refresh said: ${seen}`);
+      assert.match(seen, /could not be read/, `Refresh said: ${seen}`);
+      const calls = await railDown.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.name));
+      assert.deepEqual(calls, [], 'it asked a billing system we have no reason to think bills them');
     });
 
     console.log(`\n${passed} passed`);

@@ -29,6 +29,7 @@ import {
   upsertOrderFacts,
   addPaymentTermsTally,
   addPaidDatesTally,
+  ensureShopPlan,
 } from './lib/shopify-sync-core.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -140,6 +141,10 @@ async function backfillConnection(connection) {
     'Content-Type': 'application/json',
   };
   const syncedAt = new Date().toISOString();
+  // Which kind of store this is decides whether its test orders are its only
+  // orders (includesTestOrders in the core). Without this a development
+  // store's backfill fetches every order, writes none, and finishes success.
+  await ensureShopPlan(supabase, connection);
   const skuMeta = await loadSkuMeta(headers, base);
 
   const jobId = await startJob(connection);

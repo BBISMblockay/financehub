@@ -296,7 +296,12 @@
   // billing_source_for_company() is the one definition; this page never infers
   // a rail from a Shopify connection, because a connection is not a billing
   // fact -- a web signup that connects its store is still a Stripe workspace.
-  let _rail = 'stripe';
+  // null until readRail() answers, and it STAYS null when neither read did.
+  // It used to start at 'stripe', which is the 1.2.1 exposure in miniature:
+  // the page drew no Stripe surfaces for an unknown rail, but Refresh still
+  // said "Asking Stripe…" and called the Stripe function, at a merchant whose
+  // rail we had simply failed to read.
+  let _rail = null;
   let _shopify = null;      // the shopify-app-billing `status` answer, or null
 
   async function callEdge(fn, payload) {
@@ -665,7 +670,9 @@
     // No top-ups on the Shopify rail: buying credit with a card would be the
     // off-platform charge requirement 1.2.1 refuses, and it is not needed --
     // usage is added to the Shopify bill as it happens.
-    const canTop = !!_credit.can_top_up && _rail !== 'shopify';
+    // Only on the rail that can actually take a card payment: an unknown rail
+    // is not a Stripe one (see _rail above).
+    const canTop = !!_credit.can_top_up && _rail === 'stripe';
     const packsReady = _credit.packs_configured && _packs.length;
     const topUp = _rail === 'shopify'
       ? '<span class="bil-fact-note">AI usage is added to your Shopify bill as it is used.</span>'
@@ -1211,6 +1218,13 @@
 
     el('btnSync').addEventListener('click', async () => {
       try {
+        // Nobody knows who bills this workspace, so there is nothing to ask
+        // and no one to name. Reloading is the way out, and it is the same
+        // button renderRailUnknown() offers.
+        if (_rail === null) {
+          setStatus('Billing could not be read. Reload the page to try again.', 'info', 8000);
+          return;
+        }
         // The rail decides the WORD, not just the call. A Shopify App Store
         // reviewer must never see Stripe named anywhere in SILO -- that is
         // what the app was paused over -- and this line used to say it to

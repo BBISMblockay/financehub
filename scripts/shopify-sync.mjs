@@ -87,6 +87,12 @@ const stageEnabled = (jobType) => STAGES.get(jobType)?.enabled === true;
 
 // Every stage outcome across every connection, for the exit-code decision.
 const OUTCOMES = [];
+// A step that failed WITHOUT abandoning the rest of the run. It used to reach
+// the per-connection catch, which failed the run whatever kind it was; keeping
+// that is the point -- a payouts endpoint failing every night with 5xx must
+// not leave a green nightly over stale payout rows, and no freshness check
+// covers payouts.
+let STEP_ERROR = false;
 const record = (connection, jobType, state, detail = null) => {
   OUTCOMES.push({
     shopDomain: connection?.shop_domain ?? null,
@@ -149,20 +155,41 @@ async function finishJob(jobId, status, payload) {
  * nothing and said why in a field nobody reads. A stage that returns no data
  * is not a stage that succeeded.
  */
-async function finishScopeSkipped(jobId, connection, jobType, result) {
-  // A step can be skipped for two different reasons, and calling both of them
-  // "missing scope" put a false reason in the stored record: a store with no
-  // Shopify Payments has every scope it needs and simply has no payouts.
+/** A step that did not run, and WHY -- which is three different things, not
+ *  one. Calling all of them "missing scope" put a false reason in the stored
+ *  record, and judging all of them `scope_skipped` made the third one fail the
+ *  run:
+ *
+ *   - a scope SILO needs and does not have: `scope_skipped`, which fails a
+ *     MANUAL run (NOT_DONE in sync-plan.mjs) because a backfill asked for by
+ *     hand did not happen. Any skip not named below keeps this verdict, so a
+ *     missing migration or a refusal still shows up;
+ *   - the store has NOTHING THERE -- no Shopify Payments, so no payouts:
+ *     `nothing_to_read`, a completed step with an empty answer. The
+ *     bootstrap's first import is a MANUAL run, so judging this one a failure
+ *     is what kept the storefront stage red and retrying for a development
+ *     store -- the fault this change is about. Named reasons only, because
+ *     "the store has nothing" is a claim, and a claim made wrongly hides a
+ *     feed that should be flowing;
+ *   - Shopify refused the call: still a failure, because a refusal can mean
+ *     the live token's scopes no longer match SILO's stored copy.
+ */
+const NOTHING_TO_READ = new Set(['no_shopify_payments']);
+
+async function finishStepSkipped(jobId, connection, jobType, result) {
   const scopeMissing = result.missing?.length ? result.missing.join(', ') : null;
+  const nothingThere = !scopeMissing && NOTHING_TO_READ.has(result.reason);
   const why = scopeMissing
     ? `missing Shopify scope(s): ${scopeMissing}`
-    : `nothing to read: ${result.reason || 'unknown'}`;
+    : `${nothingThere ? 'nothing to read' : 'did not run'}: ${result.reason || 'unknown'}`
+      + (result.detail ? ` -- ${result.detail}` : '');
   await finishJob(jobId, 'skipped', {
     ...result,
     reason: why,
     scope_skipped: !!scopeMissing,
+    nothing_to_read: nothingThere,
   });
-  record(connection, jobType, 'scope_skipped', why);
+  record(connection, jobType, nothingThere ? 'nothing_to_read' : 'scope_skipped', why);
   console.log(`[skip] ${connection.shop_domain} ${jobType}: ${why}`);
 }
 
@@ -326,7 +353,7 @@ async function syncConnection(connection) {
       const result = await runPayoutsSync(supabase, connection, { batchId: BATCH_ID });
       results.jobs.push(result);
       if (result.skipped) {
-        await finishScopeSkipped(jobId, connection, 'payouts_sync', result);
+        await finishStepSkipped(jobId, connection, 'payouts_sync', result);
       } else {
         await finishJob(jobId, 'success', result);
         record(connection, 'payouts_sync', 'success');
@@ -337,10 +364,10 @@ async function syncConnection(connection) {
       // raising here abandoned the rest of the run -- collections, draft
       // orders, customers, inventory and the catalog all went unimported
       // because a store could not answer one financial endpoint. The run
-      // run still ends non-zero on a manual run (runOutcomeReport reads the
-      // recorded outcome), so the failure is not hidden.
+      // run still ends non-zero (STEP_ERROR), so the failure is not hidden.
       await finishJob(jobId, 'error', { error: err.message || String(err) });
       record(connection, 'payouts_sync', 'error', err.message || String(err));
+      STEP_ERROR = true;
       console.error(`[error] ${connection.shop_domain} payouts_sync: ${err.message || err}`);
     }
   }
@@ -357,7 +384,7 @@ async function syncConnection(connection) {
       });
       results.jobs.push(result);
       if (result.skipped) {
-        await finishScopeSkipped(jobId, connection, 'sessions_sync', result);
+        await finishStepSkipped(jobId, connection, 'sessions_sync', result);
       } else {
         await finishJob(jobId, 'success', result);
         record(connection, 'sessions_sync', 'success');
@@ -509,7 +536,7 @@ async function syncConnection(connection) {
       }
       results.jobs.push(result);
       if (result.skipped) {
-        await finishScopeSkipped(jobId, connection, 'draft_orders_sync', result);
+        await finishStepSkipped(jobId, connection, 'draft_orders_sync', result);
       } else {
         await finishJob(jobId, 'success', result);
         record(connection, 'draft_orders_sync', 'success');
@@ -550,7 +577,7 @@ async function syncConnection(connection) {
         const result = await runCustomersSync(supabase, connection, { batchId: BATCH_ID });
         results.jobs.push(result);
         if (result.skipped) {
-          await finishScopeSkipped(jobId, connection, 'customers_sync', result);
+          await finishStepSkipped(jobId, connection, 'customers_sync', result);
         } else {
           // Two keys, written together: the continuation of an unfinished
           // walk, and the incremental window, which only moves when a walk
@@ -602,7 +629,7 @@ async function syncConnection(connection) {
       const result = await runCatalogSync(supabase, connection, { batchId: BATCH_ID });
       results.jobs.push(result);
       if (result.skipped) {
-        await finishScopeSkipped(jobId, connection, 'catalog_sync', result);
+        await finishStepSkipped(jobId, connection, 'catalog_sync', result);
       } else {
         await finishJob(jobId, 'success', result);
         record(connection, 'catalog_sync', 'success');
@@ -894,7 +921,7 @@ async function main() {
   if (outcome.summary) {
     console.warn(`[shopify-sync] ${outcome.summary}`);
   }
-  if (hadError || outcome.exitCode) process.exit(1);
+  if (hadError || STEP_ERROR || outcome.exitCode) process.exit(1);
 }
 
 main().catch((err) => {
