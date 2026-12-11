@@ -334,7 +334,7 @@ jobs:
       - name: The workspace-application guards, removed, must break it
         run: |
           set -u
-          for m in secretgrant nogrant nopolicy noviewcompany anyonesaves anyoneforgets nobinding emptyclears forgetblind browserwrites twoapps; do
+          for m in secretgrant nogrant nopolicy noviewcompany anyonesaves anyoneforgets nobinding emptyclears keepsecret putforanyone forgetblind browserwrites twoapps; do
             if MCP_WS_CLIENT_MUTATION="$m" node --test scripts/tests/mcp-workspace-clients-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

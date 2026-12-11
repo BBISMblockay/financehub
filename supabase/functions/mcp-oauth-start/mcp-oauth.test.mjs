@@ -1844,7 +1844,10 @@ test('with nothing saved, anybody is still asked for an application', async () =
   }
 });
 
-test('an application offered to the workspace is saved with its issuer and redirect', async () => {
+test('an offered application is carried on the state row, and NOT stored yet', async () => {
+  // The secret is first used at the token endpoint, so the authorize probe
+  // cannot prove it. Saving here would make a mistyped one the workspace
+  // default and fail for everybody. Found in review, cycle 1.
   const caller = fakeCaller({ catalog: OWN_CLIENT_CATALOG, saved: [] });
   const plan = await planSignIn({
     caller,
@@ -1860,35 +1863,41 @@ test('an application offered to the workspace is saved with its issuer and redir
     userId: 'user-1',
   });
   assert.equal(plan.client.clientId, 'pasted-app');
-  assert.deepEqual(caller.saved, [{
-    p_slug: 'gmail',
-    p_client_id: 'pasted-app',
-    p_client_secret: 'pasted-secret',
-    p_issuer: 'https://auth.example.com',
-    p_redirect_uri: CALLBACK_URL,
-  }]);
+  assert.equal(plan.offerToWorkspace, true);
+  assert.deepEqual(caller.saved, [], 'nothing is written before the exchange proves the secret');
 });
 
-test('nothing is saved for the workspace unless the person offered it', async () => {
-  const caller = fakeCaller({ catalog: OWN_CLIENT_CATALOG, saved: [] });
-  await planSignIn({
-    caller,
+test('an offer is not carried unless the person made one', async () => {
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG }),
     admin: fakeCaller({ workspaceClient: null }),
     fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
     slug: 'gmail',
     ownClientId: 'pasted-app',
     userId: 'user-1',
   });
-  assert.deepEqual(caller.saved, []);
+  assert.equal(plan.offerToWorkspace, false);
 });
 
-test('a member who ticks the box is refused by the database gate, and told so', async () => {
+test('an offer on a client SILO registered itself is not carried', async () => {
+  // Only an application the customer registered is theirs to share. A client
+  // SILO's own document or registration produced is not.
+  const plan = await planSignIn({
+    caller: fakeCaller({ catalog: { ...OWN_CLIENT_CATALOG, sign_in_route: 'discover' } }),
+    admin: fakeCaller({ workspaceClient: null }),
+    fetchImpl: fakeFetch(DISCOVERY),
+    slug: 'gmail',
+    shareClient: true,
+    userId: 'user-1',
+  });
+  assert.equal(plan.client.route, 'cimd');
+  assert.equal(plan.offerToWorkspace, false);
+});
+
+test('a member who ticks the box is stopped before they are sent to the vendor', async () => {
   await assert.rejects(
     () => planSignIn({
-      caller: fakeCaller({
-        catalog: OWN_CLIENT_CATALOG,
-        saveError: { message: 'not_permitted: only an admin can save the workspace application' },
-      }),
+      caller: fakeCaller({ catalog: OWN_CLIENT_CATALOG, isAdmin: false }),
       admin: fakeCaller({ workspaceClient: null }),
       fetchImpl: fakeFetch(OWN_ONLY_DISCOVERY),
       slug: 'gmail',

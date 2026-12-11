@@ -29,8 +29,15 @@ select
       then 'MISSING: silo_mcp_workspace_client_save is not there'
     when pg_get_functiondef(to_regprocedure('public.silo_mcp_workspace_client_save(text,text,text,text,text)')) not ilike '%is_admin_user()%'
       then 'BROKEN: anyone may save the application the whole workspace signs in with'
-    when pg_get_functiondef(to_regprocedure('public.silo_mcp_workspace_client_save(text,text,text,text,text)')) not ilike '%no_binding%'
+    when to_regprocedure('public.silo_mcp_workspace_client_apply(uuid,uuid,text,text,text,text,text)') is null
+      then 'MISSING: the shared rotation rule silo_mcp_workspace_client_apply is not there'
+    when pg_get_functiondef(to_regprocedure('public.silo_mcp_workspace_client_apply(uuid,uuid,text,text,text,text,text)')) not ilike '%no_binding%'
       then 'BROKEN: an application may be saved without the authorization server and redirect it was registered against'
+    when has_function_privilege('authenticated', to_regprocedure('public.silo_mcp_workspace_client_apply(uuid,uuid,text,text,text,text,text)'), 'execute')
+      or has_function_privilege('authenticated', to_regprocedure('public.silo_mcp_workspace_client_put(uuid,uuid,text,text,text,text,text)'), 'execute')
+      then 'BROKEN: a browser may store an application for any workspace it names'
+    when pg_get_functiondef(to_regprocedure('public.silo_mcp_workspace_client_apply(uuid,uuid,text,text,text,text,text)')) not ilike '%client_id = excluded.client_id%'
+      then 'BROKEN: a rotated client id may inherit the previous application''s secret'
     when to_regprocedure('public.silo_mcp_workspace_client_forget(text)') is null
       then 'MISSING: silo_mcp_workspace_client_forget is not there'
     when pg_get_functiondef(to_regprocedure('public.silo_mcp_workspace_client_forget(text)')) not ilike '%row_count%'

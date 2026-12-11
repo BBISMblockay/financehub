@@ -131,6 +131,7 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
       connection_id: plan.connectionId,
       is_shared: plan.isShared,
       is_actions_only: plan.isActionsOnly,
+      share_client: plan.offerToWorkspace === true,
       expires_at: new Date(now().getTime() + 10 * 60 * 1000).toISOString(),
     });
     if (stateError) return json({ error: 'The sign-in could not be started.', code: 'state_failed' }, 500, corsHeaders);
@@ -417,30 +418,23 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     scope,
   });
 
-  // The person pasted an application AND offered it to the workspace. Saved
-  // through the CALLER's own session, so the admin gate is the database's
-  // is_admin_user() and not a check this file could forget. Saved only after
-  // resolveClient has put it to the vendor's authorize endpoint, because a
-  // client the vendor refuses is not an application worth keeping for anybody
-  // (REGISTERING IS NOT PERMISSION -- Canva, 2026-12-05).
+  // The person pasted an application AND offered it to the workspace. NOTHING
+  // IS STORED HERE. resolveClient asked the vendor's authorize endpoint about
+  // the client id; the SECRET is first used at the token endpoint, so a
+  // mistyped one passes that probe. Saving now would make a dead application
+  // the workspace default, fail the admin's own sign-in, and hand every
+  // colleague the same bad pair. The offer rides on the single-use state row
+  // and the callback stores it once the exchange has proved it. Found in
+  // review, cycle 1.
+  //
+  // The authority is still asked HERE, where there is a session, because a
+  // member must be told before they are sent to the vendor rather than after.
+  // The callback asks again, as it does for a shared connection, since minutes
+  // pass and the redirect carries no session.
+  let offerToWorkspace = false;
   if (shareClient && ownClientId && catalogSlug && client.route === 'own_client') {
-    const { error } = await caller.rpc('silo_mcp_workspace_client_save', {
-      p_slug: catalogSlug,
-      p_client_id: client.clientId,
-      p_client_secret: client.clientSecret,
-      p_issuer: metadata.issuer,
-      p_redirect_uri: CALLBACK_URL,
-    });
-    if (error) {
-      const refused = /not_permitted/.test(String(error.message || ''));
-      throw new Refusal(
-        refused
-          ? `Only an admin can set ${label} up for everyone here. Leave that unticked to sign in for yourself.`
-          : `SILO could not save that ${label} application for the workspace.`,
-        refused ? 403 : 500,
-        refused ? 'not_permitted' : 'share_client_failed',
-      );
-    }
+    await assertMayShare(caller, label);
+    offerToWorkspace = true;
   }
 
   return {
@@ -456,6 +450,7 @@ export async function planSignIn({ caller, admin, fetchImpl, slug, rawUrl, recon
     scope,
     authorizeParams,
     usedWorkspaceClient,
+    offerToWorkspace,
   };
 }
 

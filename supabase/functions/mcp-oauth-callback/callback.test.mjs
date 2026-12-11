@@ -351,3 +351,63 @@ test('a save that failed for ANY OTHER reason is still a save failure', async ()
     'only the unique index means "the same vendor, already connected"');
   assert.equal(admin.writes.filter((w) => w.table === 'silo_mcp_connections' && w.op === 'update').length, 0);
 });
+
+// ---- the workspace's own registered application ----------------------------
+//
+// Found in review of #1654, cycle 1: the start function used to store the
+// application before anybody reached the vendor. resolveClient asks the
+// authorize endpoint about the client ID only -- the SECRET is first used at
+// the token endpoint -- so a mistyped secret became the workspace default and
+// every later sign-in inherited it. It is stored here instead, after the
+// exchange.
+
+const OFFERED = {
+  ...STATE,
+  is_shared: false,
+  share_client: true,
+  catalog_slug: 'gmail',
+  registration_route: 'own_client',
+  client_id: 'their-app.apps.googleusercontent.com',
+  client_secret: 'their-secret',
+};
+
+test('an offered application is stored only after the exchange, with the state row’s own values', async () => {
+  const admin = fakeAdmin({ state: OFFERED });
+  const res = await run(admin);
+  assert.equal(res.status, 302);
+  const put = admin.rpcs.find((c) => c.name === 'silo_mcp_workspace_client_put');
+  assert.ok(put, 'the application is saved at the callback');
+  assert.deepEqual(put.args, {
+    p_company: 'co-1',
+    p_user: 'user-2',
+    p_slug: 'gmail',
+    p_client_id: 'their-app.apps.googleusercontent.com',
+    p_client_secret: 'their-secret',
+    p_issuer: 'https://auth.example.com',
+    p_redirect_uri: CALLBACK_URL,
+  });
+  // And the authority is asked again here, where the service role is writing.
+  assert.ok(admin.rpcs.some((c) => c.name === 'silo_mcp_user_may_share'));
+});
+
+test('the offer is dropped when the person is no longer an admin, and their own connection still lands', async () => {
+  const admin = fakeAdmin({ state: OFFERED, mayShare: false });
+  const res = await run(admin);
+  assert.equal(res.status, 302);
+  assert.ok(!admin.rpcs.some((c) => c.name === 'silo_mcp_workspace_client_put'));
+  assert.ok(admin.writes.some((w) => w.table === 'silo_mcp_connections' && w.op === 'insert'),
+    'the sign-in they came back for is not thrown away with the offer');
+});
+
+test('a sign-in with no offer stores no application', async () => {
+  const admin = fakeAdmin({ state: { ...OFFERED, share_client: false } });
+  await run(admin);
+  assert.ok(!admin.rpcs.some((c) => c.name === 'silo_mcp_workspace_client_put'));
+});
+
+test('an offer on a client SILO registered itself stores nothing', async () => {
+  // Only an application the customer registered is theirs to share.
+  const admin = fakeAdmin({ state: { ...OFFERED, registration_route: 'dcr' } });
+  await run(admin);
+  assert.ok(!admin.rpcs.some((c) => c.name === 'silo_mcp_workspace_client_put'));
+});

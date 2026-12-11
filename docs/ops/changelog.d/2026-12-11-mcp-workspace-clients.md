@@ -17,6 +17,14 @@ handed a client secret by hand.
 - A member pasting an application their own IT gave them is unchanged: the sign-in refuses nobody
   it accepted before. The offer box is simply not shown to anyone who cannot use it, and the save
   RPC asks the database for an admin whatever the page sends.
+- The application is stored by the **callback**, after the token exchange has proved the secret —
+  the authorize probe sees the client id alone, so a mistyped secret would otherwise have become
+  the workspace default and failed for everybody. The offer rides on the single-use state row
+  (`silo_mcp_oauth_states.share_client`) and the authority is re-asked at the callback, as it
+  already is for a shared connection.
+- Rotation: an empty secret keeps the stored one only while the client id is **unchanged**. A
+  changed id with no secret clears it, because a new id paired with the old application's secret
+  fails at the token endpoint after consent.
 - `silo_mcp_catalog.quota_note` carries what a vendor limits per application, as data. Gmail's
   says 5,000 requests a day for the whole application, shared by everyone who signs in with it,
   and that SILO cannot read Google's counter.

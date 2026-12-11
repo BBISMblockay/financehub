@@ -222,6 +222,46 @@ export async function handleCallback({ req, env, fetchImpl, createClient, now = 
     if (shareError || mayShare !== true) return fail('not_permitted');
   }
 
+  // The application this sign-in was started with, offered to the whole
+  // workspace. Stored HERE and not by the start function, because only the
+  // exchange above proves the secret: the authorize probe sees the client id
+  // alone, so a mistyped secret would otherwise have become the workspace
+  // default and failed for everybody afterwards (found in review, cycle 1).
+  //
+  // The authority is re-asked for the same reason a shared connection's is:
+  // minutes have passed, the redirect carries no session, and the write is the
+  // service role's. A refusal here does not throw the credential away -- the
+  // person's own connection is still saved below; only the offer is dropped.
+  if (state.share_client === true && state.catalog_slug && state.registration_route === 'own_client') {
+    const { data: mayShare } = await admin
+      .rpc('silo_mcp_user_may_share', { p_user: state.user_id, p_company: state.company_entity_id });
+    if (mayShare === true) {
+      const { error: putError } = await admin.rpc('silo_mcp_workspace_client_put', {
+        p_company: state.company_entity_id,
+        p_user: state.user_id,
+        p_slug: state.catalog_slug,
+        p_client_id: state.client_id,
+        p_client_secret: state.client_secret,
+        p_issuer: state.issuer,
+        p_redirect_uri: CALLBACK_URL,
+      });
+      // Not a dead end: the person signed in, and that is what they came back
+      // for. The offer is what failed, and it is recorded rather than shown,
+      // because there is no page here to show it on.
+      if (putError) {
+        console.error('[mcp-oauth-callback] the workspace application was not saved', {
+          company: state.company_entity_id,
+          slug: state.catalog_slug,
+          message: String(putError.message || putError).slice(0, 200),
+        });
+      }
+    } else {
+      console.error('[mcp-oauth-callback] the offer was dropped: not an admin at the callback', {
+        company: state.company_entity_id, slug: state.catalog_slug,
+      });
+    }
+  }
+
   let connectionId = state.connection_id || null;
   if (connectionId) {
     // Signing in again. The allowlist, the enabled flag and the owner are the

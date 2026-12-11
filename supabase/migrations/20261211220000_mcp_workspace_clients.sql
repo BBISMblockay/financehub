@@ -179,13 +179,89 @@ comment on view public.silo_mcp_workspace_clients_v is
 
 grant select on public.silo_mcp_workspace_clients_v to authenticated;
 
--- -- 3. Saving and forgetting one ---------------------------------------------
+-- -- 3. Saving one, and forgetting it ----------------------------------------
 --
--- An admin's authority, the same gate as connecting a server for the whole
--- workspace (`is_admin_user()`, as mcp-oauth-start's assertMayShare asks it).
--- This is connector policy -- which application the workspace signs in with --
--- and not access to anybody's mailbox: the token a sign-in produces is still
--- the signer's own.
+-- Three functions rather than one, because two very different callers need
+-- the same rule:
+--
+--   _apply  the rule itself. Internal: nobody is granted it.
+--   _save   a signed-in admin, judged by is_admin_user() on their own session.
+--   _put    the OAuth callback, which runs as the service role minutes after
+--           the person left SILO and has no session to ask. It passes the
+--           company and the person from the single-use state row, and the
+--           callback re-asks silo_mcp_user_may_share() first -- the same
+--           stance 20261205073000 takes for a SHARED connection.
+--
+-- The rotation rule lives in _apply, so it cannot be right in one caller and
+-- wrong in the other: an empty secret keeps the stored one ONLY while the
+-- client id is unchanged (the page can never read a secret back to re-send
+-- it). A CHANGED client id with no secret clears it, because keeping the old
+-- application's secret would pair it with the new id and every sign-in would
+-- then fail at the token endpoint, after consent, carrying a secret that
+-- belongs to another application. Found in review, cycle 1.
+create or replace function public.silo_mcp_workspace_client_apply(
+  p_company      uuid,
+  p_user         uuid,
+  p_slug         text,
+  p_client_id    text,
+  p_client_secret text,
+  p_issuer       text,
+  p_redirect_uri text)
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_slug text := btrim(coalesce(p_slug, ''));
+  v_id   uuid;
+begin
+  if p_company is null or p_user is null then
+    raise exception 'no_company: an application belongs to a workspace and a person' using errcode = 'check_violation';
+  end if;
+  if v_slug = '' or not exists (select 1 from public.silo_mcp_catalog c where c.slug = v_slug) then
+    raise exception 'unknown_slug: SILO does not list that server' using errcode = 'check_violation';
+  end if;
+  if btrim(coalesce(p_client_id, '')) = '' then
+    raise exception 'no_client_id: paste the client id' using errcode = 'check_violation';
+  end if;
+  -- The issuer and the redirect are what make the stored client usable again,
+  -- so a save that cannot state them is refused rather than stored half-blind.
+  if btrim(coalesce(p_issuer, '')) = '' or btrim(coalesce(p_redirect_uri, '')) = '' then
+    raise exception 'no_binding: the application must be saved with the authorization server and redirect it was registered against' using errcode = 'check_violation';
+  end if;
+
+  insert into public.silo_mcp_workspace_clients
+    (company_entity_id, catalog_slug, issuer, redirect_uri, client_id, client_secret, created_by)
+  values
+    (p_company, v_slug, btrim(p_issuer), btrim(p_redirect_uri), btrim(p_client_id),
+     nullif(btrim(coalesce(p_client_secret, '')), ''), p_user)
+  on conflict (company_entity_id, catalog_slug) do update
+    set issuer       = excluded.issuer,
+        redirect_uri = excluded.redirect_uri,
+        client_id    = excluded.client_id,
+        client_secret = case
+          when excluded.client_secret is not null then excluded.client_secret
+          when public.silo_mcp_workspace_clients.client_id = excluded.client_id
+            then public.silo_mcp_workspace_clients.client_secret
+          else null
+        end,
+        updated_at   = now(),
+        created_by   = p_user
+    returning id into v_id;
+
+  return v_id;
+end;
+$$;
+
+revoke all on function public.silo_mcp_workspace_client_apply(uuid, uuid, text, text, text, text, text)
+  from public, anon, authenticated, service_role;
+
+comment on function public.silo_mcp_workspace_client_apply(uuid, uuid, text, text, text, text, text) is
+  'The rule for storing a workspace application, in one place for both callers. An empty secret keeps the stored one only while the client id is unchanged; a changed id with no secret clears it, because a new id paired with the old secret fails at the token endpoint after consent. Granted to nobody: reached through _save or _put. 20261211220000.';
+
+-- A signed-in admin, saving one without a sign-in.
 create or replace function public.silo_mcp_workspace_client_save(
   p_slug        text,
   p_client_id   text,
@@ -201,8 +277,6 @@ as $$
 declare
   v_company uuid := public.active_company_id();
   v_user    uuid := auth.uid();
-  v_slug    text := btrim(coalesce(p_slug, ''));
-  v_id      uuid;
 begin
   if v_company is null or v_user is null then
     raise exception 'no_active_company: sign in and pick a workspace first' using errcode = 'check_violation';
@@ -210,46 +284,42 @@ begin
   if not public.is_admin_user() then
     raise exception 'not_permitted: only an admin can save the workspace application' using errcode = 'insufficient_privilege';
   end if;
-  if v_slug = '' or not exists (select 1 from public.silo_mcp_catalog c where c.slug = v_slug) then
-    raise exception 'unknown_slug: SILO does not list that server' using errcode = 'check_violation';
-  end if;
-  if btrim(coalesce(p_client_id, '')) = '' then
-    raise exception 'no_client_id: paste the client id' using errcode = 'check_violation';
-  end if;
-  -- The issuer and the redirect are what make the stored client usable again,
-  -- so a save that cannot state them is refused rather than stored half-blind:
-  -- the caller is the sign-in path, which has just discovered both.
-  if btrim(coalesce(p_issuer, '')) = '' or btrim(coalesce(p_redirect_uri, '')) = '' then
-    raise exception 'no_binding: the application must be saved with the authorization server and redirect it was registered against' using errcode = 'check_violation';
-  end if;
-
-  insert into public.silo_mcp_workspace_clients
-    (company_entity_id, catalog_slug, issuer, redirect_uri, client_id, client_secret, created_by)
-  values
-    (v_company, v_slug, btrim(p_issuer), btrim(p_redirect_uri), btrim(p_client_id),
-     nullif(btrim(coalesce(p_client_secret, '')), ''), v_user)
-  on conflict (company_entity_id, catalog_slug) do update
-    set issuer       = excluded.issuer,
-        redirect_uri = excluded.redirect_uri,
-        client_id    = excluded.client_id,
-        -- A re-save with the secret box left empty KEEPS the stored secret:
-        -- the page cannot read it back to re-submit it, so treating empty as
-        -- "clear it" would silently break every later sign-in.
-        client_secret = coalesce(nullif(btrim(coalesce(p_client_secret, '')), ''),
-                                 public.silo_mcp_workspace_clients.client_secret),
-        updated_at   = now(),
-        created_by   = v_user
-    returning id into v_id;
-
-  return v_id;
+  return public.silo_mcp_workspace_client_apply(
+    v_company, v_user, p_slug, p_client_id, p_client_secret, p_issuer, p_redirect_uri);
 end;
 $$;
 
-revoke all on function public.silo_mcp_workspace_client_save(text, text, text, text, text) from public;
+revoke all on function public.silo_mcp_workspace_client_save(text, text, text, text, text) from public, anon;
 grant execute on function public.silo_mcp_workspace_client_save(text, text, text, text, text) to authenticated;
 
 comment on function public.silo_mcp_workspace_client_save(text, text, text, text, text) is
-  'Saves the application a workspace signs in to one vendor with, for every member. Admin only. Re-saving replaces the client id and keeps the stored secret when the secret argument is empty, because the page can never read a secret back to re-send it. 20261211220000.';
+  'Saves the application a workspace signs in to one vendor with, for every member. Admin only, judged on the caller''s own session. 20261211220000.';
+
+-- The OAuth callback, after a token exchange that proved the secret.
+create or replace function public.silo_mcp_workspace_client_put(
+  p_company      uuid,
+  p_user         uuid,
+  p_slug         text,
+  p_client_id    text,
+  p_client_secret text,
+  p_issuer       text,
+  p_redirect_uri text)
+returns uuid
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  select public.silo_mcp_workspace_client_apply(
+    p_company, p_user, p_slug, p_client_id, p_client_secret, p_issuer, p_redirect_uri);
+$$;
+
+revoke all on function public.silo_mcp_workspace_client_put(uuid, uuid, text, text, text, text, text)
+  from public, anon, authenticated, silo_revoked, silo_integration;
+grant execute on function public.silo_mcp_workspace_client_put(uuid, uuid, text, text, text, text, text) to service_role;
+
+comment on function public.silo_mcp_workspace_client_put(uuid, uuid, text, text, text, text, text) is
+  'The same save for the OAuth callback, which has no session: the company and the person come from the single-use state row, and the callback re-asks silo_mcp_user_may_share() before calling it. service_role only, so a browser cannot store an application for anybody. 20261211220000.';
 
 create or replace function public.silo_mcp_workspace_client_forget(p_slug text)
 returns boolean
@@ -284,6 +354,21 @@ grant execute on function public.silo_mcp_workspace_client_forget(text) to authe
 
 comment on function public.silo_mcp_workspace_client_forget(text) is
   'Removes the workspace application for one vendor. Admin only. Returns whether a row was removed, since a delete that matched nothing raises nothing. Connections already signed in keep their own stored client and go on working. 20261211220000.';
+
+-- -- 4. The offer travels on the single-use state row ------------------------
+--
+-- Found in review, cycle 1: the start function used to save the application
+-- BEFORE sending anybody to the vendor. resolveClient only asks the
+-- authorization endpoint about the client ID -- the secret is first used at
+-- the token endpoint -- so a mistyped secret became the workspace's default,
+-- the admin's own sign-in then failed, and every colleague inherited it. The
+-- intent rides along here instead, and the callback stores the application
+-- only once the exchange has proved the secret works.
+alter table public.silo_mcp_oauth_states
+  add column if not exists share_client boolean not null default false;
+
+comment on column public.silo_mcp_oauth_states.share_client is
+  'This sign-in was started with the application offered to the whole workspace. Stored for the callback, which re-asks the authority and only then saves it -- a secret is proved by the token exchange, never by the authorize probe. 20261211220000.';
 
 -- Public tables and views changed, so Ask SILO's map of the schema is rebuilt.
 do $$

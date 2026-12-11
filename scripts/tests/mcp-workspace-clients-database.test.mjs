@@ -47,7 +47,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const MUT = process.env.MCP_WS_CLIENT_MUTATION || '';
 const MUTS = ['secretgrant', 'nogrant', 'nopolicy', 'noviewcompany', 'anyonesaves', 'anyoneforgets',
-  'nobinding', 'emptyclears', 'forgetblind', 'browserwrites', 'twoapps'];
+  'nobinding', 'emptyclears', 'keepsecret', 'putforanyone', 'forgetblind', 'browserwrites', 'twoapps'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -81,6 +81,8 @@ await db.exec(`
 create role anon;
 create role authenticated;
 create role service_role bypassrls;
+create role silo_revoked;
+create role silo_integration;
 alter default privileges in schema public grant execute on functions to anon, authenticated;
 create schema auth;
 create table auth.users (id uuid primary key);
@@ -97,6 +99,9 @@ create function public.attach_stamp_company_entity_id_triggers() returns void la
 create function public.refresh_chat_schema_catalog() returns void language plpgsql as $$ begin return; end $$;
 
 create table public.entities (id uuid primary key);
+-- The in-flight sign-in the offer now rides on. Only the column the
+-- migration adds matters here.
+create table public.silo_mcp_oauth_states (nonce text primary key, company_entity_id uuid, user_id uuid);
 insert into public.entities (id) values ('${A}'), ('${B}');
 
 -- The directory, with the columns the view this migration rebuilds selects.
@@ -157,9 +162,25 @@ if (MUT === 'nobinding') {
   end if;`, '', MUT);
 }
 if (MUT === 'emptyclears') {
-  mutate(`        client_secret = coalesce(nullif(btrim(coalesce(p_client_secret, '')), ''),
-                                 public.silo_mcp_workspace_clients.client_secret),`,
-  `        client_secret = nullif(btrim(coalesce(p_client_secret, '')), ''),`, MUT);
+  mutate(`        client_secret = case
+          when excluded.client_secret is not null then excluded.client_secret
+          when public.silo_mcp_workspace_clients.client_id = excluded.client_id
+            then public.silo_mcp_workspace_clients.client_secret
+          else null
+        end,`, '        client_secret = excluded.client_secret,', MUT);
+}
+if (MUT === 'keepsecret') {
+  // The defect review cycle 1 found: a new client id paired with the old
+  // application's secret fails at the token endpoint, after consent.
+  mutate(`          when public.silo_mcp_workspace_clients.client_id = excluded.client_id
+            then public.silo_mcp_workspace_clients.client_secret
+          else null`,
+  '          else public.silo_mcp_workspace_clients.client_secret', MUT);
+}
+if (MUT === 'putforanyone') {
+  mutate(`revoke all on function public.silo_mcp_workspace_client_put(uuid, uuid, text, text, text, text, text)
+  from public, anon, authenticated, silo_revoked, silo_integration;`,
+  'grant execute on function public.silo_mcp_workspace_client_put(uuid, uuid, text, text, text, text, text) to authenticated;', MUT);
 }
 if (MUT === 'forgetblind') {
   mutate('  return v_rows > 0;', '  return true;', MUT);
@@ -241,14 +262,55 @@ test('a vendor SILO does not list, and an empty client id, are both refused', as
 
 // ---- F: re-saving ---------------------------------------------------------
 
-test('re-saving with the secret box empty keeps the stored secret', async () => {
+test('re-saving the SAME client id with the secret box empty keeps the stored secret', async () => {
+  // The page can never read a secret back to re-send it, so an empty box on
+  // an unchanged application has to mean "leave it".
+  await as(UA, A);
+  await db.query('select public.silo_mcp_workspace_client_save($1,$2,$3,$4,$5)',
+    ['gmail', 'google-app.apps.googleusercontent.com', null, ISSUER, CALLBACK]);
+  await db.exec('reset role;');
+  const row = await one('select client_id, client_secret from public.silo_mcp_workspace_clients where catalog_slug = $1', ['gmail']);
+  assert.equal(row.client_secret, 'google-secret');
+});
+
+test('a NEW client id with no secret clears the old one rather than pairing them', async () => {
+  // Found in review, cycle 1. A new id with the previous application's secret
+  // is sent as Basic authentication at the token endpoint and fails AFTER
+  // consent -- and it would fail that way for everybody, not just the person
+  // who rotated it.
   await as(UA, A);
   await db.query('select public.silo_mcp_workspace_client_save($1,$2,$3,$4,$5)',
     ['gmail', 'rotated-app', null, ISSUER, CALLBACK]);
   await db.exec('reset role;');
-  const row = await one('select client_id, client_secret from public.silo_mcp_workspace_clients where catalog_slug = $1', ['gmail']);
-  assert.equal(row.client_id, 'rotated-app', 'the client id is replaced');
-  assert.equal(row.client_secret, 'google-secret', 'and the secret the page could not read back survives');
+  const row = await one('select client_id, client_secret, has_secret from public.silo_mcp_workspace_clients where catalog_slug = $1', ['gmail']);
+  assert.equal(row.client_id, 'rotated-app');
+  assert.equal(row.client_secret, null);
+  assert.equal(row.has_secret, false, 'and the page can see that one is now needed');
+  // Put it back for the checks that follow.
+  await as(UA, A);
+  await db.query('select public.silo_mcp_workspace_client_save($1,$2,$3,$4,$5)',
+    ['gmail', 'rotated-app', 'rotated-secret', ISSUER, CALLBACK]);
+});
+
+test('the callback saves through a service-role door, and the browser has none', async () => {
+  // The callback has no session: the company and the person come from the
+  // single-use state row, so its door must not be open to a browser that
+  // could pass any company it liked.
+  await as(UA, A);
+  const said = await fails('select public.silo_mcp_workspace_client_put($1,$2,$3,$4,$5,$6,$7)',
+    [B, UA, 'gmail', 'planted-app', 'planted-secret', ISSUER, CALLBACK]);
+  assert.match(String(said), /permission denied/i);
+  const internal = await fails('select public.silo_mcp_workspace_client_apply($1,$2,$3,$4,$5,$6,$7)',
+    [A, UA, 'gmail', 'planted-app', null, ISSUER, CALLBACK]);
+  assert.match(String(internal), /permission denied/i, 'and the shared rule is granted to nobody');
+
+  await db.exec('reset role;'); await db.exec('set role service_role;');
+  const put = await one('select public.silo_mcp_workspace_client_put($1,$2,$3,$4,$5,$6,$7) as id',
+    [A, UA, 'gmail', 'rotated-app', null, ISSUER, CALLBACK]);
+  assert.ok(put.id, 'the callback may');
+  await db.exec('reset role;');
+  const row = await one('select client_secret from public.silo_mcp_workspace_clients where catalog_slug = $1', ['gmail']);
+  assert.equal(row.client_secret, 'rotated-secret', 'and the same rotation rule applies to it');
 });
 
 test('one application per vendor per workspace, so a sign-in cannot pick a stale half', async () => {
