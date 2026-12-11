@@ -887,8 +887,13 @@ export async function ensureShopPlan(supabase, connection, opts = {}) {
 
   const plan = await readShopPlan(connection, opts);
   if (!plan) {
+    const keeping = stored
+      ? (stored.partner_development === true
+        ? ', keeping the stored answer: it is still treated as a development store, from a reading that is now out of date'
+        : ', keeping the stored answer: it is still treated as a real store, from a reading that is now out of date')
+      : '. With no stored answer it is treated as a real store, so test orders are not imported';
     console.warn(`[warn] ${connection.shop_domain}: Shopify would not say which kind of store this is`
-      + `${stored ? ', keeping the stored answer' : ''}; treated as a real store.`);
+      + `${keeping}.`);
     return stored || null;
   }
   if (stored?.partner_development === true && plan.partner_development === false) {
