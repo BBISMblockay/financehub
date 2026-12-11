@@ -396,7 +396,12 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
               title:args.product,category:args.category,
             });
             if(current!==sequence)return;
-            if(matched.tooMany){
+            if(matched.tooWide){
+              // The match costs one index probe per order in the range, so past ~80k orders it
+              // cannot finish inside the 8s statement timeout. The query measures the range and
+              // skips the join rather than timing out, and this says which knob fixes it.
+              scopeNotice=`Too many orders in these dates (${(matched.periodOrders||0).toLocaleString()}) to filter by product — showing the full period. Shorten the date range.`;
+            }else if(matched.tooMany){
               // Stay on the unscoped report; explain via chips (not #status — cleared below).
               scopeNotice='Matched too many orders — showing the full period. Narrow the search.';
             }else if(matched.active)drawn=scopeReport(result,matched.orderIds,matched.hits);

@@ -303,4 +303,21 @@ jobs:
           run scopedtotalroas v2/silo-attribution-overview-ui.js \
             's@ratio(!report.scoped&&total.complete@ratio(total.complete@' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # ---- A range too wide to match must not reach the 8s ceiling (2026-12-11) ---------
+          # The match costs one index probe per order in the range: 71k orders ran 1.3-3.9s on
+          # a live store, 336k took 40.5s, and `authenticated` is cut off at 8s. The range is
+          # measured in the same statement and gates the join; these restore the timeout, the
+          # silence, and the lie that a skipped join found nothing.
+          run nogate v2/silo-attribution-product-scope.js \
+            's@    and (select n from size) <= ${MAX_PERIOD_ORDERS}@@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          run unboundedcapture v2/silo-attribution-product-scope.js \
+            's@order by order_id limit ${MAX_SCOPED_ORDERS + 1}@order by order_id@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          run wideasnomatch v2/silo-attribution-product-scope.js \
+            's@  if (periodOrders > MAX_PERIOD_ORDERS) {@  if (false) {@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run widenotsurfaced v2/silo-attribution-report.js \
+            's@            if(matched.tooWide){@            if(false){@' \
+            v2/tests/browser/silo-attribution-overview.test.js
           exit $fail
