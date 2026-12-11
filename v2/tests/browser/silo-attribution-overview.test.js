@@ -38,18 +38,34 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
    window.callLog=[];const log=e=>window.callLog.push(e);
    // Every query this page sends to shopify_order_lines, verbatim: one probe that carries an
    // order id list is one that grows with the period (2026-12-11).
-   window.orderLineQueries=[];
+   window.orderLineQueries=[];window.productTypeQueries=[];
    // When the report FIRST becomes visible. A read that starts after this cannot have held up
    // the first paint, which is the only thing that makes a discovery probe safe.
    (()=>{const results=document.getElementById('results');if(!results)return;
     new MutationObserver(()=>{if(!results.hidden&&!window.callLog.includes('paint results'))log('paint results');}).observe(results,{attributes:true,attributeFilter:['hidden']});})();
-   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>{const tag=/shopify_order_lines/.test(args&&args.query||'')?'order-lines':/as days_collected/.test(args&&args.query||'')?'coverage':/jsonb_array_elements/.test(args&&args.query||'')?'ledger-day':/shopify_attribution_orders/.test(args&&args.query||'')?'journeys':name;log('start '+tag);await new Promise(r=>setTimeout(r,window.slowRpc||2));const out={data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
+   window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'synthetic-user',email:'fixture@example.test'}}}})},rpc:async(name,args)=>{const tag=/shopify_order_lines/.test(args&&args.query||'')?'order-lines':/products_master/.test(args&&args.query||'')?'product-types':/as days_collected/.test(args&&args.query||'')?'coverage':/jsonb_array_elements/.test(args&&args.query||'')?'ledger-day':/shopify_attribution_orders/.test(args&&args.query||'')?'journeys':name;log('start '+tag);await new Promise(r=>setTimeout(r,window.slowRpc||2));const out={data:name==='nav_badge_counts'?{}:name==='is_admin_user'?!window.nonAdmin
     // Both report reads go through the reporting engine: the ledger rows, and the journeys
     // projected to the fields the rollup classifies.
     :/as days_collected/.test(args&&args.query||'')?[{connection_id:fixture.store,first_day:'2026-08-01',last_day:'2026-09-30',days_collected:61,funded_days:61}]
     // The ledger read names the day's ledger array; it also mentions shopify_attribution_orders
     // (it looks the day's order ids up there by id, which is what makes it fast), so it has to be
     // recognised BEFORE the journey read. It answers in chunks of up to 2000 entries, not rows.
+    // Product scope (2026-12-11). The match query names the day ledger too -- it reads the
+    // period there instead of being handed order ids -- so it has to be recognised BEFORE the
+    // ledger read. One row: the count, and the ids only while the answer is worth carrying.
+    // lineFixture gives the store two matching orders; manyLines answers past the cap, which
+    // is the only way to reach the refusal.
+    :/shopify_order_lines/.test(args&&args.query||'')?(()=>{
+      window.orderLineQueries.push(String(args&&args.query||''));
+      if(!window.lineFixture)return [{matched_orders:0,order_ids:[],titles:[]}];
+      if(window.manyLines)return [{matched_orders:30000,order_ids:null,titles:null}];
+      return [{matched_orders:2,order_ids:['1','2'],titles:['Synthetic tee','Synthetic tee']}];
+    })()
+    // The category list: the company's own catalogue, read only when somebody opens the control.
+    :/products_master/.test(args&&args.query||'')?(()=>{
+      window.productTypeQueries.push(String(args&&args.query||''));
+      return window.lineFixture?[{product_type:'Hats'},{product_type:'Tees'}]:[];
+    })()
     :String(args&&args.query||'').includes('jsonb_array_elements(d.ledger)')?(window.emptyFixture?[]:[{chunk:0,rows:fixture.rows}])
     // The journey read answers with ONE row: the five fields classify() reads, once per distinct
     // combination, plus one compact entry per order referring to them by index.
@@ -72,17 +88,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
       const prefixed=fixture.records.every(r=>(((r.evidence.order.customerJourneySummary||{}).moments||{}).nodes||[]).every(v=>String(v.id).indexOf(PREFIX)===0));
       return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
     })()]
-    // Product title / category scope (2026-12-11): types dropdown and matching order ids.
-    // Off by default (the base fixture has no line items). lineFixture gives the store two
-    // categories and two matching orders; manyLines answers past the engine's 1000-row page,
-    // which is the only way to reach the refusal.
-    :/shopify_order_lines/.test(args&&args.query||'')?(()=>{
-      const q=String(args&&args.query||'');window.orderLineQueries.push(q);
-      if(!window.lineFixture)return [];
-      if(/select distinct/.test(q))return [{product_type:'Hats'},{product_type:'Tees'}];
-      if(window.manyLines)return Array.from({length:1000},(_,i)=>({order_id:String((i%8)+1),title:'Synthetic tee',product_type:'Tees'}));
-      return [{order_id:'1',title:'Synthetic tee',product_type:'Tees'},{order_id:'2',title:'Synthetic tee',product_type:'Tees'}];
-    })()
+
     :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()};log('end '+tag);return out;},from(table){log('start '+table);const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(settle){const resolve=v=>{setTimeout(()=>{log('end '+table);settle(v);},2);};
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});
@@ -445,24 +451,35 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // period. Nothing that only fills a control belongs in that path, and nothing in it may scale
   // with the number of rows. Both halves are pinned here because neither changes what the page
   // DRAWS, so no assertion about the drawing could have caught it.
-  await page.evaluate(()=>{window.callLog.length=0;window.orderLineQueries.length=0;});
+  await page.evaluate(()=>{window.callLog.length=0;window.orderLineQueries.length=0;window.productTypeQueries.length=0;});
   await page.locator('#load').click();
-  await page.waitForFunction(()=>window.callLog.includes('start order-lines'),null,{timeout:20000});
   await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
   const probeLog=await page.evaluate(()=>window.callLog.slice());
   assert.ok(probeLog.includes('paint results'),'the report became visible');
-  assert.ok(probeLog.indexOf('paint results')<probeLog.indexOf('start order-lines'),
-    'the category probe starts only after the report is on screen (saw '+JSON.stringify(probeLog)+')');
-  const probeQueries=await page.evaluate(()=>window.orderLineQueries.slice());
-  assert.equal(probeQueries.length,1,'one probe for the store, not one per chunk of order ids');
-  assert.ok(!/unnest\(array\[/.test(probeQueries[0]),
-    'the probe asks the store, not the period, so it cannot grow with the order count');
+  assert.deepEqual(await page.evaluate(()=>window.productTypeQueries.slice()),[],
+    'a whole load reads the category list zero times (saw '+JSON.stringify(probeLog)+')');
+  assert.deepEqual(await page.evaluate(()=>window.orderLineQueries.slice()),[],
+    'and an idle product filter asks nothing of the order lines');
+  // Opening the control is what reads its data, once, from the company's own catalogue.
+  const openCategory=()=>page.evaluate(()=>{
+   const sel=document.querySelector('#category');
+   sel.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+   sel.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+  });
+  await openCategory();
+  await page.waitForFunction(()=>window.productTypeQueries.length>0,null,{timeout:20000});
+  // Opening it again reads nothing: the list belongs to the store, not to this press.
+  await openCategory();await page.waitForTimeout(250);
+  const typeQueries=await page.evaluate(()=>window.productTypeQueries.slice());
+  assert.equal(typeQueries.length,1,'read once, not once per open');
+  assert.ok(!/unnest\(array\[/.test(typeQueries[0]),'the list carries no order id list');
+  assert.ok(!/shopify_order_lines/.test(typeQueries[0]),'and does not scan the order lines for it');
 
   // ---- A refusal outlives the load that produced it (2026-12-11) --------------------------
   // refresh() clears #status when it finishes, so a notice parked there is wiped by its own
   // load a few seconds later -- leaving a filter filled in and nothing saying why it did
   // nothing. The scope chip row sits beside the filters and survives the load.
-  await page.evaluate(()=>{window.amazonFixture=false;window.lineFixture=true;window.manyLines=true;});
+  await page.evaluate(()=>{window.amazonFixture=false;window.lineFixture=true;window.manyLines=true;window.orderLineQueries.length=0;});
   await page.evaluate(()=>{const p=document.querySelector('#product');p.value='tee';p.dispatchEvent(new Event('change',{bubbles:true}));});
   await page.waitForFunction(()=>/too many orders/i.test(document.querySelector('#scopechips')?.innerText||''),null,{timeout:20000});
   await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
@@ -470,6 +487,12 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.match(await page.locator('#scopechips').innerText(),/too many orders/i,
     'the refusal is still on screen after the load that raised it finished');
   assert.match(await page.locator('#scopechips').innerText(),/tee/,'next to the filter it refused');
+  // ONE query for the whole period, reading the period from the day ledger. Chunks of 400
+  // order ids were 172 round trips on a real 30-day window (measured 2026-12-11).
+  const matchQueries=await page.evaluate(()=>window.orderLineQueries.slice());
+  assert.equal(matchQueries.length,1,'one match query per search, whatever the order count');
+  assert.ok(/jsonb_array_elements\(d\.ledger\)/.test(matchQueries[0]),'the period is read in the query');
+  assert.ok(!/unnest\(array\[/.test(matchQueries[0]),'so the browser sends no order id list');
   // And the report it could not scope is the full one, not an empty screen.
   assert.equal(await page.locator('#tieout').innerText(),'✓ Matches Shopify · 1/1 days');
 

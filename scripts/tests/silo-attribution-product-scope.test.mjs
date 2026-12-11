@@ -1,32 +1,48 @@
 import assert from 'node:assert/strict';
 import {
   matchingOrdersQuery, productTypesQuery, scopeReport, sanitizeTitleQuery, sanitizeCategory,
+  MAX_SCOPED_ORDERS,
 } from '../../v2/silo-attribution-product-scope.js';
 
 const company = '00000000-0000-0000-0000-000000000001';
 const store = '00000000-0000-0000-0000-000000000002';
-const orders = ['1001', '1002', '1003'];
+const period = { start: '2026-11-10', end: '2026-12-09' };
 
-assert.equal(matchingOrdersQuery(company, store, orders, {}), null);
+assert.equal(matchingOrdersQuery(company, store, period), null);
 assert.equal(sanitizeCategory('all'), '');
 assert.equal(sanitizeTitleQuery('  Cap  '), 'Cap');
 assert.throws(() => sanitizeTitleQuery('x'.repeat(81)));
 
-const byTitle = matchingOrdersQuery(company, store, orders, { title: 'Cap' });
-assert.match(byTitle, /ids as materialized/);
+const byTitle = matchingOrdersQuery(company, store, { ...period, title: 'Cap' });
 assert.match(byTitle, /title ilike '%Cap%'/);
 assert.match(byTitle, /company_entity_id='00000000-0000-0000-0000-000000000001'/);
 assert.match(byTitle, /connection_id='00000000-0000-0000-0000-000000000002'/);
+// The period is read inside the query, from the same day ledger the report reads, so the
+// browser sends no order id list and one query covers the whole window (measured
+// 2026-12-11: 172 chunked round trips became 1).
+assert.match(byTitle, /jsonb_array_elements\(d\.ledger\)/);
+assert.match(byTitle, /d\.day between '2026-11-10'::date and '2026-12-09'::date/);
+assert.doesNotMatch(byTitle, /unnest/);
+// Above the cap the answer carries the COUNT and no ids, so a filter that keeps most of the
+// period refuses instead of shipping a megabyte of them.
+assert.match(byTitle, new RegExp(`count\\(\\*\\) <= ${MAX_SCOPED_ORDERS} then array_agg\\(order_id`));
+assert.match(byTitle, /count\(\*\)::int as matched_orders/);
+// A period is required once a filter is set: a window-less match would scan the store.
+assert.throws(() => matchingOrdersQuery(company, store, { title: 'Cap' }));
+assert.throws(() => matchingOrdersQuery(company, store, { start: '2026-11-10', end: 'yesterday', title: 'Cap' }));
 // LIKE metacharacters from the user cannot widen the match.
-assert.match(matchingOrdersQuery(company, store, orders, { title: '100%' }), /100\\%/);
+assert.match(matchingOrdersQuery(company, store, { ...period, title: '100%' }), /100\\%/);
 
-const byCat = matchingOrdersQuery(company, store, orders, { category: "Men's" });
+const byCat = matchingOrdersQuery(company, store, { ...period, category: "Men's" });
 assert.match(byCat, /product_type = 'Men''s'/);
 
-const types = productTypesQuery(company, store);
-assert.match(types, /distinct nullif\(trim\(l\.product_type\)/);
+// The category list comes from the company's own catalogue (21.6k rows on a live store), not
+// from a distinct over every order line (2.6M rows, 8.4s, measured 2026-12-11).
+const types = productTypesQuery(company);
+assert.match(types, /from public\.products_master/);
+assert.doesNotMatch(types, /shopify_order_lines/);
 assert.doesNotMatch(types, /unnest/);
-assert.throws(() => productTypesQuery('not-a-uuid', store));
+assert.throws(() => productTypesQuery('not-a-uuid'));
 
 const report = {
   currency: 'USD', timezone: 'UTC', days: 1, net: 300, total: 300,
@@ -51,6 +67,6 @@ assert.ok(scoped.channels.some((c) => c.channel === 'Google Ads' && c.introduced
 // Scoped net is the order sum, never the day-control total.
 assert.notEqual(scoped.net, report.net);
 
-assert.throws(() => matchingOrdersQuery('not-a-uuid', store, orders, { title: 'x' }));
-assert.throws(() => matchingOrdersQuery(company, store, ["O'Brien"], { title: 'x' }));
+assert.throws(() => matchingOrdersQuery('not-a-uuid', store, { ...period, title: 'x' }));
+assert.throws(() => matchingOrdersQuery(company, 'not-a-uuid', { ...period, title: 'x' }));
 console.log('Attribution product scope: query shape, LIKE escape, scopeReport passed');

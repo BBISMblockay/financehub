@@ -23,3 +23,21 @@ mutation that restores the shipped fault:
 
 The fixture gains `shopify_order_lines` answers (`window.lineFixture`, `window.manyLines`), so the
 product-scope path is exercised through the real page wiring for the first time.
+
+### The three faults themselves, fixed (same day)
+
+Measured on a live 2.6M-line store, which is what the guards above were written against:
+
+- **Category list: 8.4s → 188ms, and off every load.** It was `select distinct product_type` over
+  2.6M order lines for 90 values. It now reads the company's own `products_master` (21.6k rows) and
+  only when somebody opens the control. Trade-off stated plainly: the list is the catalogue's
+  categories, not the period's, and a deep-linked category the catalogue has not listed is still
+  preserved by `fillCategoryOptions`.
+- **Product search: 172 round trips → 1, and it no longer refuses ordinary searches.** It asked in
+  chunks of 400 order ids and refused above 1,000 matches — and "hoodie" matches 24,731 of a
+  30-day period's 69,898 orders, so in practice it refused. The period is now read inside the
+  query from the same day ledger the report reads (one round trip, 3.9s), and the cap
+  (`MAX_SCOPED_ORDERS`, 25,000) is about the size of the answer rather than about chunking: above
+  it the query returns the count without the ids and the chip says so.
+- `matchProducts` takes `{start, end}` instead of a list of order ids, so the prior-period scope
+  uses the prior window's own dates.

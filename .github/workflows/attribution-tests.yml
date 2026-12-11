@@ -257,22 +257,26 @@ jobs:
             v2/tests/browser/silo-attribution-overview.test.js
           # ---- What a diff cannot show (2026-12-11, review of #1646) --------------------------
           # Three faults shipped past both review cycles and every test in this repo, because
-          # none of them changes what the page says: a control's own data awaited before the
-          # first paint, a notice wiped by the load that raised it, and an optional column
-          # taking a rule written as nth-child. Each is pinned to the assertion that now catches
-          # it, and each mutation restores the shipped fault exactly.
+          # none of them changes what the page says: a control's own data read inside the load,
+          # a notice wiped by the load that raised it, and an optional column taking a rule
+          # written as nth-child. Each is pinned to the assertion that catches it, and each
+          # mutation restores the shipped fault.
           #
-          # The category list awaited before draw(): first paint waits on a control's data.
-          run probebeforepaint v2/silo-attribution-report.js \
-            "s@      loading('Matching journeys and ad spend…');@      loading('Matching journeys and ad spend…');if(listProductTypes){try{fillCategoryOptions(await listProductTypes({connectionId:args.connectionId})||[]);}catch{}}@" \
+          # The category list read during the load, which cost a 2.6M-row scan per load.
+          run probeinload v2/silo-attribution-report.js \
+            "s@      loading('Matching journeys and ad spend…');@      loading('Matching journeys and ad spend…');if(listProductTypes){try{fillCategoryOptions(await listProductTypes()||[]);}catch{}}@" \
             v2/tests/browser/silo-attribution-overview.test.js
-          # A probe scoped to the period's order ids instead of the store: one query becomes
-          # ~N/400, which is invisible in a fixture of eight orders and minutes on a real one.
-          run probecarriesorderids v2/silo-attribution-product-scope.js \
-            "s@  return \`select distinct@  return \`with ids as materialized (select unnest(array['1']::text[]) as order_id) select distinct@" \
+          # Read again on every open instead of once.
+          run probereadseverytime v2/silo-attribution-report.js \
+            's@if(!listProductTypes||typesLoaded)return;@if(!listProductTypes)return;@' \
             v2/tests/browser/silo-attribution-overview.test.js
-          run probeperchunk v2/silo-attribution-product-scope.js \
-            "s@^  const { data, error } = await db.rpc@  await db.rpc('chat_run_readonly_query', { query, p_offset: 0 });\n  const { data, error } = await db.rpc@" \
+          # The list taken from the order lines (2.6M rows, 8.4s) rather than the catalogue.
+          run typesfromorderlines v2/silo-attribution-product-scope.js \
+            's@from public.products_master@from public.shopify_order_lines@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # The match handed a list of order ids again: one query becomes one per 400 orders.
+          run matchbyorderidlist v2/silo-attribution-product-scope.js \
+            "s@  select distinct (jsonb_array_elements(d.ledger) ->> 'order_id') as order_id@  select unnest(array['1','2']::text[]) as order_id@" \
             v2/tests/browser/silo-attribution-overview.test.js
           # The refusal parked on #status, which refresh() clears when it finishes.
           run refusalonstatus v2/silo-attribution-report.js \
