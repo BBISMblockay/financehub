@@ -3004,7 +3004,15 @@ jobs:
     # itself breaks is worse than no gate.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45, raised from 30 on 2026-12-11. This shard takes 24 minutes on a fast
+    # runner (main, 0e67d762) and it was CANCELLED at the cap twice on a slower
+    # one -- once on main itself (0d2a8711) and twice on #1652, both times
+    # part-way through a buy-plan test that neither diff touched. A cancelled
+    # shard reads as a failure of whatever happened to be running last, which
+    # is the worst way for a gate to go quiet, and the thing it was quiet about
+    # was never the diff. The cap is there to stop a hang, not to race a
+    # suite that legitimately takes this long; nothing is skipped to fit it.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
