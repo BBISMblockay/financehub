@@ -101,15 +101,8 @@
     .af-cal-note { color: var(--bcn-ink-3); font-size: 13px; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     @media (max-width: 560px) { .af-cal-row { grid-template-columns: 54px minmax(0, 1fr); } .af-cal-thumb, .af-cal-thumb-none { grid-column: 2; width: 100%; height: auto; aspect-ratio: 4 / 3; } .af-cal-text, .af-cal-row .bcn-btn { grid-column: 2; } .af-cal-row .bcn-btn { justify-self: start; } .af-cal-date { align-self: start; } }
 
-    /* What a claimed launch asks this rep to push. */
-    .af-push { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-    .af-push-item { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--bcn-border); border-radius: 999px; padding: 4px 10px 4px 4px; font-size: 12px; color: var(--bcn-ink-2); background: var(--bcn-surface); }
-    .af-push-item img { width: 24px; height: 24px; border-radius: 999px; object-fit: cover; display: block; }
-    .af-push-item .bcn-btn, .af-push-item .bcn-pill { padding: 2px 8px; font-size: 11px; min-height: 0; }
-    .af-push-none { width: 24px; height: 24px; border-radius: 999px; background: var(--bcn-sunken); }
-    .af-push-lab { align-self: center; font-family: var(--bcn-mono); font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--bcn-ink-3); }
     .af-cal-acts { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
-    @media (max-width: 560px) { .af-cal-acts { grid-column: 2; align-items: flex-start; } .af-push { grid-column: 2; } }
+    @media (max-width: 560px) { .af-cal-acts { grid-column: 2; align-items: flex-start; } }
 
     /* Orders: one row an order, opening onto the entries behind it. */
     .af-ord { display: flex; flex-direction: column; }
@@ -641,19 +634,18 @@ function calendarCard(feed, today) {
     const head = `${y}-${mo}` !== month ? `<div class="af-cal-month">${esc(MONTH_NAMES[Number(mo) - 1])} ${esc(y)}</div>` : '';
     month = `${y}-${mo}`;
     // Claiming is a hand up, not a lock: anyone may claim the same drop, and
-    // it changes nothing about what is paid. It gets the rep the product
-    // list, and puts them on the brand's own launch page.
+    // it changes nothing about what is paid. It tells the brand the rep is on
+    // it, and puts them on the brand's own launch page. It hands over no
+    // product list: a launch's own products are a plan, so what a rep can
+    // post or ask for is in Share and earn below (Blake, 2026-12-11).
     const claim = i.id
       ? `<button class="bcn-btn ${i.claimed ? 'bcn-btn--ghost' : 'bcn-btn--primary'}" type="button" data-claim="${esc(i.id)}" data-on="${i.claimed ? '1' : ''}">${i.claimed ? '✓ Claimed' : "I'm in"}</button>`
-      : '';
-    const push = i.claimed && (i.push || []).length
-      ? `<div class="af-push"><span class="af-push-lab">Push</span>${i.push.map((p) => `<span class="af-push-item">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : '<span class="af-push-none"></span>'}${esc(p.title)}${seedState(p.id)}</span>`).join('')}</div>`
       : '';
     return `${head}<div class="af-cal-row${soon(d) ? ' is-soon' : ''}" data-cal-date="${esc(d)}" data-cal-item="${esc(i.id || '')}">
       <div class="af-cal-date"><span>${esc(MONTHS[Number(mo) - 1])}</span><span class="af-cal-day">${esc(String(Number(dd)))}</span></div>
       ${i.image_url ? `<img class="af-cal-thumb" src="${esc(i.image_url)}" alt="">` : '<div class="af-cal-thumb-none"></div>'}
       <div class="af-cal-text"><div class="af-cal-title">${esc(i.title)}</div>${i.note ? `<div class="af-cal-note">${esc(i.note)}</div>` : ''}</div>
-      <div class="af-cal-acts">${claim}${copyBtn(i.link, 'Copy my link', 'ghost')}</div>${push}</div>`;
+      <div class="af-cal-acts">${claim}${copyBtn(i.link, 'Copy my link', 'ghost')}</div></div>`;
   }).join('');
   return `<div id="calendarCard">${card('Coming up', `<div class="af-cal" id="calendar">${rows}</div>`)}</div>`;
 }
@@ -712,17 +704,11 @@ function seedBtn(i) {
   if (i.seedable === false) return '';
   return `<button class="bcn-btn bcn-btn--ghost" type="button" data-seed="${esc(i.id)}">Get it ${esc(SEEDS.offer.percent)}% off</button>`;
 }
-// A launch's products are what it asks the rep to PUSH, not stock to claim
-// (Blake 2026-12-10). They are a plan -- often not in the store yet -- so a
-// one-product discount cannot be made for one, and the portal never offers
-// the seeding price on them. A request already made still shows its state.
-function seedState(id) {
-  const c = id ? seedFor(id) : null;
-  return c ? seedPill(c) : '';
-}
 // Products are asked for only from what the brand shared ("Get it N% off" on
 // a product the brand put in the feed), never typed in (Blake, 2026-11-13)
-// and never from a launch's push list (Blake, 2026-12-10).
+// and never from a launch, which carries no product list at all since
+// 2026-12-11. THIS card is where a code already asked for lives, whatever it
+// was asked for against, so removing the launch list hides no live code.
 function seedCard() {
   const o = SEEDS.offer || {};
   if (!o.enabled && !SEEDS.claims.length) return '';

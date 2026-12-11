@@ -49,6 +49,7 @@
 //   AFFILIATE_EDGE_MUTATION=handbackmailed a mailed portal link is also returned to the manager
 //   AFFILIATE_EDGE_MUTATION=unboundmail   the emailed portal link is minted unbound
 //   AFFILIATE_EDGE_MUTATION=noseedable    the feed stops saying which products can be asked for at the seeding price
+//   AFFILIATE_EDGE_MUTATION=launchpush    a launch card carries its product list again
 //   AFFILIATE_EDGE_MUTATION=photobodyid   a photo is saved on the affiliate the request names, not the link's
 //   AFFILIATE_EDGE_MUTATION=photosignup   a signup link (not yet joined) may set a photo
 //   AFFILIATE_EDGE_MUTATION=photonotjpeg  any bytes are stored as the rep's photo
@@ -154,6 +155,8 @@ async function load(fn, file) {
     payoutaskkind: ['affiliate-invite', "          kind: 'payout_details_request', to: r.contact_email,", "          kind: 'portal_link', to: r.contact_email,"],
     unboundmail: ['affiliate-invite', "            const sent = await mintMailed({ company, program: a.program_id, affiliateId: a.id, mailedTo: a.contact_email, days: PORTAL_LINK_DAYS });", "            const sent = await mint({ company, program: a.program_id, purpose: 'portal', affiliateId: a.id, days: PORTAL_LINK_DAYS, createdBy: actor });"],
     noseedable: ['affiliate-portal', '          seedable: Boolean(i.product_path),\n', ''],
+    // The launch card hands its products back to the renderer.
+    launchpush: ['affiliate-portal', "...(i.kind === 'launch' ? { claimed: i.claimed === true } : {}),", "...(i.kind === 'launch' ? { claimed: i.claimed === true, push: i.push } : {}),"],
   };
   const m = muts[MUT];
   if (!MUT || !m || m[0] !== fn) return import(new URL(file, dir));
@@ -168,7 +171,7 @@ async function load(fn, file) {
   await writeFile(path, code.split(m[1]).join(m[2]));
   return import(pathToFileURL(join(tmp, file)).href);
 }
-if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread', 'nostatusmail', 'statusanyone', 'statusnocode', 'statusstale', 'statusrejoin', 'statusnoback', 'endedportal', 'noautoapprove', 'autoapprovesaid', 'autoapprovehard', 'autoapproveany', 'nopayoutask', 'payoutaskkind', 'noseedable'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread', 'nostatusmail', 'statusanyone', 'statusnocode', 'statusstale', 'statusrejoin', 'statusnoback', 'endedportal', 'noautoapprove', 'autoapprovesaid', 'autoapprovehard', 'autoapproveany', 'nopayoutask', 'payoutaskkind', 'noseedable', 'launchpush'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const { createPortalHandler, affiliateLink, PLATFORM_TERMS_VERSION } = await load('affiliate-portal', 'handler.mjs');
 const { createInviteHandler } = await load('affiliate-invite', 'handler.mjs');
@@ -329,11 +332,13 @@ await test('portal: the feed gives each shared item a link on the brand\'s store
   } });
   const h = createPortalHandler({ service: svc, siteUrl: 'https://app.test', resendKey: '' });
   const out = await (await h(post({ action: 'statement', token: TOKEN }))).json();
-  // A launch's product keeps its id so the portal can show a request already
-  // made against it; it is NOT claimable at the seeding price (20261210220000).
-  assert.equal(out.feed.items.find((i) => i.title === 'Drop').push[0].id, AFF2);
-  assert.equal(out.feed.items.find((i) => i.title === 'Drop').push[0].seedable, false,
-    'a launch asks the rep to push its products, it does not hand them out');
+  // A launch carries NO product list (Blake, 2026-12-11): its attached
+  // products are a plan, so the rep had names they could neither open nor ask
+  // for. Everything actionable is a shared product in the feed. The payload
+  // must not carry them either, or a renderer puts the list straight back.
+  const drop = out.feed.items.find((i) => i.title === 'Drop');
+  assert.ok(!('push' in drop), 'a launch hands over no product list');
+  assert.equal(drop.claimed, false, 'a launch still says whether the rep is on it');
   const hat = out.feed.items.find((i) => i.title === 'Hat');
   // Whether the seeding price may be offered at all: a seed code is restricted
   // to ONE product, so a row with no store path is refused by the database and
