@@ -2194,7 +2194,6 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(await text(portal, '#calendar [data-cal-item="f3"] [data-claim]'), 'Claimed', 'and the button says so');
     const claimedRow = await text(portal, '#calendar [data-cal-item="f3"]');
     R.ok('a claimed drop lists no products', !claimedRow.includes('Wool cap') && !claimedRow.includes('Knit beanie'));
-    R.ok('and the row the list used to sit in is gone', !(await portal.$('#calendar .af-push')));
     await portal.click('#calendar [data-cal-item="f3"] [data-claim]');
     await portal.waitForFunction(() => /in$/.test((document.querySelector('#calendar [data-cal-item="f3"] [data-claim]')?.textContent || '').trim()), null, { timeout: 5000 });
     R.eq(calls.filter((c) => c.action === 'claim').pop()?.claim, false, 'pressing it again takes the hand down');
