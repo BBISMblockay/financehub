@@ -71,6 +71,10 @@
     db: null,
     company: null,
     person: '',
+    // Null until loadBlocks() has answered. Nothing may be read, cached or
+    // offered as a press before then: a suite loaded with no blocks caches an
+    // empty result, and the board then says "Nothing in … needs you" about a
+    // suite it never read -- the false all-clear by another route.
     blocks: null,          // every block row this workspace can read
     suite: 'owner',
     data: {},              // suite -> [{ block, rows }]
@@ -130,6 +134,7 @@
   }
 
   async function loadSuite(suite, force) {
+    if (!S.blocks) return;
     if (S.loading[suite]) return;
     if (S.data[suite] && !force) return;
     S.loading[suite] = true;
@@ -156,7 +161,18 @@
           if (window.console) window.console.warn('Board block failed: ' + res.block.block_key, res.message);
           return;
         }
-        if (!keeps(res.block.kind, res.rows)) return;
+        if (!keeps(res.block.kind, res.rows)) {
+          // Not an absence: the query ran and answered with something this
+          // kind cannot draw, which is a column renamed under the block. It
+          // is counted and logged like a failure, or a malfunction becomes
+          // indistinguishable from "there was nothing to say".
+          failed += 1;
+          if (window.console) {
+            window.console.warn('Board block broke its own column contract: '
+              + res.block.block_key + ' (' + res.block.kind + ')');
+          }
+          return;
+        }
         out.push(res);
       });
       S.data[suite] = out;
@@ -306,7 +322,9 @@
       var b = el('button', 'bcn-tab' + (s.key === S.suite ? ' bcn-tab--active' : ''), s.label);
       b.type = 'button';
       b.setAttribute('data-suite', s.key);
+      if (!S.blocks) b.disabled = true;
       b.addEventListener('click', function () {
+        if (!S.blocks) return;
         if (S.suite === s.key) return;
         S.suite = s.key;
         render();
@@ -325,6 +343,7 @@
     var again = el('button', 'tb-again', 'Read again');
     again.type = 'button';
     again.id = 'tb-again';
+    if (!S.blocks) again.disabled = true;
     again.addEventListener('click', function () { loadSuite(S.suite, true); });
     kick.appendChild(again);
     root.appendChild(kick);

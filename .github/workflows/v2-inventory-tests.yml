@@ -527,7 +527,7 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in drawanyway minealways trusthref innerhtml noscope blockkills nofoot; do
+          for m in drawanyway minealways trusthref innerhtml noscope blockkills nofoot falseallclear looseq earlycache silentcontract; do
             out="$(TODAY_BOARD_MUTATION="$m" node v2/tests/browser/today-board.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

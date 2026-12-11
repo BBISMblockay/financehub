@@ -55,6 +55,17 @@
 -- the planner walks the whole wrapper; inside the lateral it is an index
 -- lookup on the key below, skipped entirely for a launch with no products.
 
+-- WHAT on_hand_units COUNTS, decided deliberately: every location the
+-- snapshot holds for that title, added up. It is NOT the web store's own
+-- pool. A product with units only in a retail or wholesale location therefore
+-- reads as sellable, which is the opposite of the mistake this view was built
+-- to catch -- so it is stated on the board (the owner's quiet line says stock
+-- is counted across every location) rather than decided here. Splitting it
+-- would mean naming a location tag, and a tag is a workspace's own word: the
+-- buy plan settled the same question the same way (20261210100000), and
+-- Blake's rule on a workspace's wrong per-location stock is that right-sizing
+-- it is the user's job, not SILO's.
+--
 -- The index that makes that lookup a lookup. Without it every lateral
 -- iteration filters the whole company partition, which on a 68,600-row
 -- workspace is the realistic route to chat_run_readonly_query's statement
@@ -249,7 +260,8 @@ values
  'Before Friday', null,
 $q$
 with x as (
-  select r.launch_id, max(r.launch_title) as launch_title,
+  select r.launch_id,
+         coalesce(nullif(btrim(max(r.launch_title)), ''), 'An untitled launch') as launch_title,
          max(r.launch_date) as launch_date, max(r.days_to_launch) as days_to_launch,
          count(*) as products,
          count(*) filter (where not r.is_sellable) as blocked,
@@ -290,7 +302,7 @@ select 'Requests waiting to be paid' as label,
        case when count(*) > 0 then 'warn' else 'ok' end as tone
   from public.payment_requests
  where company_entity_id = {{company}}
-   and workflow_status not in ('paid', 'rejected', 'cancelled')
+   and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled')
 union all
 select 'Products on a launch that cannot sell',
        count(*)::text,
@@ -304,9 +316,14 @@ select 'Orders still owed past their arrival date',
        count(*)::text,
        case when count(*) > 0 then 'warn' else 'ok' end
   from public.po_headers p
-  left join public.po_status_options o
-    on o.company_entity_id = p.company_entity_id
-   and lower(btrim(o.name)) = lower(btrim(p.status))
+  left join lateral (
+    select o.is_open, o.needs_receipt
+      from public.po_status_options o
+     where o.company_entity_id = p.company_entity_id
+       and lower(btrim(o.name)) = lower(btrim(p.status))
+     order by o.is_active desc, o.sort_order
+     limit 1
+  ) o on true
  where p.company_entity_id = {{company}}
    and p.expected_arrival_date < current_date
    and coalesce(o.is_open, true)
@@ -315,7 +332,7 @@ $q$),
 ('owner.queue.launches', null, 'owner', 30, 'queue',
  'Launches that cannot sell what they name', null,
 $q$
-select launch_title as title,
+select coalesce(nullif(btrim(launch_title), ''), 'Untitled launch') as title,
        case when count(*) = 1 then 'Its one product has no stock'
             when count(*) filter (where not is_sellable) = 1
             then 'One of ' || count(*) || ' products has no stock'
@@ -343,9 +360,9 @@ $q$),
  null, null,
 $q$
 select 'Looked at ' || (select count(*) from public.launch_stock_readiness_v where company_entity_id = {{company}} and launch_date between current_date - 14 and current_date + 45)
-       || ' launch products, ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled'))
+       || ' launch products, ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled'))
        || ' open requests and ' || (select count(*) from public.po_headers where company_entity_id = {{company}})
-       || ' purchase orders. Margin is not quoted here: unit cost is set on too few products to stand behind.' as label
+       || ' purchase orders. Stock is counted across every location the snapshot holds, not the web store alone, and margin is not quoted here at all: unit cost is set on too few products to stand behind.' as label
 $q$),
 
 -- ===== marketing =========================================================
@@ -353,7 +370,8 @@ $q$),
  'The next thing you ship', null,
 $q$
 with x as (
-  select l.id, l.title, l.launch_date, (l.launch_date - current_date) as days_away,
+  select l.id, coalesce(nullif(btrim(l.title), ''), 'An untitled launch') as title,
+         l.launch_date, (l.launch_date - current_date) as days_away,
          (select count(*) from public.launch_product_readiness r
            where r.launch_id = l.id and r.company_entity_id = l.company_entity_id) as products,
          (select count(*) from public.launch_channel_items i
@@ -377,13 +395,13 @@ $q$),
 ('mktg.queue.channel_items', null, 'marketing', 20, 'queue',
  'Scheduled and not finished', null,
 $q$
-select i.item_title as title,
+select coalesce(nullif(btrim(i.item_title), ''), 'Untitled item') as title,
        coalesce(i.channel, 'no channel') || ' · ' || coalesce(i.status, 'no status')
        || case when i.scheduled_date is null then ''
                when i.scheduled_date < current_date then ' · scheduled ' || public.silo_day_count(current_date - i.scheduled_date) || ' ago'
                when i.scheduled_date = current_date then ' · scheduled today'
                else ' · scheduled in ' || public.silo_day_count(i.scheduled_date - current_date) end as detail,
-       coalesce(l.title, 'no launch') as record,
+       coalesce(nullif(btrim(l.title), ''), 'no launch') as record,
        case when i.scheduled_date <= current_date then 'warn' else 'ok' end as tone,
        'Open in Launch Calendar' as open_label,
        '/v2/launch-calendar.html' as open_href,
@@ -415,19 +433,19 @@ select 'Waiting to be paid' as label,
        count(*)::text as value,
        case when count(*) > 0 then 'warn' else 'ok' end as tone
   from public.payment_requests
- where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled')
+ where company_entity_id = {{company}} and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled')
 union all
 select 'Past their due date',
        count(*)::text,
        case when count(*) > 0 then 'neg' else 'ok' end
   from public.payment_requests
- where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled') and due_date < current_date
+ where company_entity_id = {{company}} and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled') and due_date < current_date
 union all
 select 'Open amount',
        '$' || to_char(coalesce(sum(amount_due), 0), 'FM999,999,999'),
        'ok'
   from public.payment_requests
- where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled')
+ where company_entity_id = {{company}} and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled')
 $q$),
 
 ('fin.queue.oldest', null, 'finance', 20, 'queue',
@@ -446,7 +464,7 @@ select coalesce(nullif(btrim(coalesce(vendor_name_manual, vendor_name)), ''), 'n
        (assigned_to = auth.uid() or (assigned_to is null and created_by = auth.uid())) as is_mine
   from public.payment_requests
  where company_entity_id = {{company}}
-   and workflow_status not in ('paid', 'rejected', 'cancelled')
+   and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled')
  order by coalesce(due_date, created_at::date), coalesce(amount_due, 0) desc
  limit 12
 $q$),
@@ -454,7 +472,7 @@ $q$),
 ('fin.quiet.checked', null, 'finance', 90, 'quiet',
  null, null,
 $q$
-select 'Looked at ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and workflow_status not in ('paid', 'rejected', 'cancelled'))
+select 'Looked at ' || (select count(*) from public.payment_requests where company_entity_id = {{company}} and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled'))
        || ' open requests. A request marked paid can still sit past its due date, so this counts only what is still open, and nothing here moves money.' as label
 $q$),
 
@@ -467,9 +485,14 @@ with x as (
          count(*) filter (where coalesce(o.needs_receipt, false)) as awaiting_receipt,
          min(p.expected_arrival_date) as oldest
     from public.po_headers p
-    left join public.po_status_options o
-      on o.company_entity_id = p.company_entity_id
-     and lower(btrim(o.name)) = lower(btrim(p.status))
+    left join lateral (
+      select o.is_open, o.needs_receipt
+        from public.po_status_options o
+       where o.company_entity_id = p.company_entity_id
+         and lower(btrim(o.name)) = lower(btrim(p.status))
+       order by o.is_active desc, o.sort_order
+       limit 1
+    ) o on true
    where p.company_entity_id = {{company}}
      and p.expected_arrival_date < current_date
      and coalesce(o.is_open, true)
@@ -492,7 +515,7 @@ $q$),
 ('buy.queue.late_orders', null, 'purchasing', 20, 'queue',
  'Past the arrival date', null,
 $q$
-select p.po_name as title,
+select coalesce(nullif(btrim(p.po_name), ''), 'Unnamed order') as title,
        coalesce(p.status, 'no status') || ' · due ' || to_char(p.expected_arrival_date, 'Mon FMDD YYYY')
        || ' · ' || public.silo_day_count(current_date - p.expected_arrival_date) || ' ago' as detail,
        coalesce(f.factory_name, 'no factory') as record,
@@ -501,9 +524,14 @@ select p.po_name as title,
        '/v2/po-report.html' as open_href,
        (p.created_by = auth.uid()) as is_mine
   from public.po_headers p
-  left join public.po_status_options o
-    on o.company_entity_id = p.company_entity_id
-   and lower(btrim(o.name)) = lower(btrim(p.status))
+  left join lateral (
+    select o.is_open
+      from public.po_status_options o
+     where o.company_entity_id = p.company_entity_id
+       and lower(btrim(o.name)) = lower(btrim(p.status))
+     order by o.is_active desc, o.sort_order
+     limit 1
+  ) o on true
   left join public.factories f
     on f.id = p.factory_id
    and f.company_entity_id = p.company_entity_id

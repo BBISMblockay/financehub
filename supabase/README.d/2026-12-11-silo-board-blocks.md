@@ -52,7 +52,7 @@ before it becomes a link, because it arrives from a table row.
 
 **Replay.** `apply_all_post_merge.sql` reaches it through
 `supabase/post_merge.d/20261211090000_silo_board.sql`. Re-runnable: the view is
-`drop view if exists ... cascade` then rebuilt, the function is
+`drop view if exists ...` (deliberately WITHOUT `cascade`) then rebuilt, the function is
 `create or replace`, the table is `create table if not exists`, and the blocks
 upsert on `block_key` (so a later migration corrects a sentence by shipping the
 same key again).

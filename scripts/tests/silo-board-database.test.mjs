@@ -69,7 +69,8 @@ const MUT = process.env.SILO_BOARD_MUTATION || '';
 const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanytoken',
   'blockanycompany', 'sellablestatus', 'unknowniszero', 'definerview', 'readmatview',
   'daysplural', 'apnewonly', 'rawtitle', 'exactstatus', 'closedunlessopen',
-  'leadbytitle', 'shortwindow', 'noplural'];
+  'leadbytitle', 'shortwindow', 'noplural',
+  'nulltitle', 'nullstatus', 'optionfanout'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -176,6 +177,12 @@ insert into public.po_status_options (company_entity_id, name, sort_order, is_op
   ('${A}', 'Sent to Factory', 2, true, false, false, true),
   ('${A}', 'Partially Received', 3, true, true, false, true),
   ('${A}', 'Received', 4, false, true, true, true),
+  -- The SAME step again, differing only in case and a trailing space. The
+  -- table's uniqueness is case-sensitive, so this is a row a workspace can
+  -- really hold; matched on lower(btrim(...)) it would join twice and the
+  -- count above the list would disagree with the list.
+  ('${A}', 'received ', 5, false, true, true, true),
+  ('${A}', 'sent to factory', 6, true, false, false, false),
   ('${B}', 'Sent to Factory', 2, true, false, false, true);
 
 insert into public.factories (id, company_entity_id, factory_name) values
@@ -206,6 +213,9 @@ insert into public.launch_calendar (id, company_entity_id, title, launch_date, s
   -- 40 days out: inside the 45-day window every launch block now uses, and
   -- outside the 30-day one the lead and the tile used to use on their own.
   ('eeeeeeee-0000-4000-8000-000000000004', '${A}', 'Far Drop', current_date + 40, 'planned', null),
+  -- No title. launch_calendar.title is nullable, and a null concatenates to
+  -- null: the board's one big sentence then renders as an empty element.
+  ('eeeeeeee-0000-4000-8000-000000000005', '${A}', null, current_date + 3, 'planned', null),
   ('eeeeeeee-0000-4000-8000-000000000002', '${A}', 'Gone Drop', current_date - 2, 'planned', now()),
   ('eeeeeeee-0000-4000-8000-000000000009', '${B}', 'Other Drop', current_date + 1, 'planned', null);
 
@@ -218,6 +228,7 @@ insert into public.launch_product_readiness (company_entity_id, launch_id, produ
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000001', ' Case Tee ', 'PO-1', 'approved', 'live', 100),
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000003', 'Twin Tee', 'PO-1', 'approved', 'live', 10),
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000004', 'Far Tee', 'PO-4', 'not_reviewed', 'not_started', 10),
+  ('${A}', 'eeeeeeee-0000-4000-8000-000000000005', 'Nameless Tee', null, 'not_reviewed', 'not_started', 10),
   ('${A}', 'eeeeeeee-0000-4000-8000-000000000002', 'Archived Tee', 'PO-1', 'approved', 'live', 10),
   ('${B}', 'eeeeeeee-0000-4000-8000-000000000009', 'Other Tee', 'PO-B1', 'approved', 'live', 10);
 
@@ -244,6 +255,10 @@ insert into public.payment_requests (company_entity_id, vendor_name, vendor_name
   -- overdue; filtering on 'new' makes them vanish from the board.
   ('${A}', 'Info Vendor', null, 'INV-3', 300, current_date - 10, 'needs_info', null, '${UB}', now() - interval '12 days'),
   ('${A}', 'Approved Vendor', null, 'INV-4', 400, current_date - 2, 'approved', null, '${UB}', now() - interval '5 days'),
+  -- No status at all. A plain NOT IN is NULL for this row, i.e. EXCLUDED, so
+  -- an unpaid request with no status would vanish from every AP count -- the
+  -- same disappearance the allowlist fix was about, by another route.
+  ('${A}', 'Status Free Vendor', null, 'INV-5', 600, current_date - 20, null, null, '${UB}', now() - interval '21 days'),
   ('${A}', 'Paid Vendor', null, 'INV-9', 9999, current_date - 90, 'paid', null, '${UB}', now() - interval '99 days'),
   ('${B}', 'Other Vendor', null, 'INV-B', 777, current_date - 1, 'new', null, '${UB}', now());
 `);
@@ -295,8 +310,9 @@ function mutate(sql) {
   if (MUT === 'daysplural') swap("case when abs(coalesce(n, 0)) = 1 then ' day' else ' days' end", "' days'");
   // Review cycle 1's findings, each as a mutation, so the fix is pinned.
   if (MUT === 'apnewonly') {
-    sql = sql.split("workflow_status not in ('paid', 'rejected', 'cancelled')")
+    sql = sql.split("coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled')")
       .join("workflow_status = 'new'");
+    assert.ok(!sql.includes('not in (\'paid\''), 'the apnewonly mutation found nothing to change');
   }
   if (MUT === 'rawtitle') {
     swap('where lower(btrim(i.product_title)) = lower(btrim(r.product_title))',
@@ -314,6 +330,30 @@ function mutate(sql) {
   if (MUT === 'shortwindow') {
     swap('   and not is_sellable\n   and launch_date between current_date - 14 and current_date + 45',
       '   and not is_sellable\n   and launch_date between current_date - 14 and current_date + 30');
+  }
+  // Review cycle 2.
+  if (MUT === 'nulltitle') {
+    swap("coalesce(nullif(btrim(max(r.launch_title)), ''), 'An untitled launch') as launch_title",
+      'max(r.launch_title) as launch_title');
+    swap("select coalesce(nullif(btrim(launch_title), ''), 'Untitled launch') as title",
+      'select launch_title as title');
+  }
+  if (MUT === 'nullstatus') {
+    sql = sql.split("coalesce(workflow_status, '') not in").join('workflow_status not in');
+  }
+  if (MUT === 'optionfanout') {
+    // Back to a plain join, so two option rows for one status count the order
+    // twice.
+    sql = sql.split(`left join lateral (
+    select o.is_open, o.needs_receipt
+      from public.po_status_options o
+     where o.company_entity_id = p.company_entity_id
+       and lower(btrim(o.name)) = lower(btrim(p.status))
+     order by o.is_active desc, o.sort_order
+     limit 1
+  ) o on true`).join(`left join public.po_status_options o
+    on o.company_entity_id = p.company_entity_id
+   and lower(btrim(o.name)) = lower(btrim(p.status))`);
   }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
@@ -462,10 +502,10 @@ test('E  every shipped query runs and returns what its kind promises', async () 
   const nums = seen['owner.numbers.three'];
   // Drop One's two, plus Far Tee 40 days out. The tile and the list below it
   // read the SAME window, so a reader cannot see "2" over a list of three.
-  assert.equal(nums.find((r) => /cannot sell/.test(r.label)).value, '3');
+  assert.equal(nums.find((r) => /cannot sell/.test(r.label)).value, '4');
   const queueTotal = seen['owner.queue.launches']
     .reduce((t, r) => t + Number(String(r.detail).match(/^(?:One|Its one|(\d+))/)[1] || 1), 0);
-  assert.equal(queueTotal, 3, 'the number above the list is the list');
+  assert.equal(queueTotal, 4, 'the number above the list is the list');
   // FOUR orders are still owed past their arrival date: PO-1 and PO-3, plus
   // PO-5 whose status is the same step typed in another case with a trailing
   // space, plus PO-6 whose status this workspace no longer offers at all.
@@ -475,7 +515,7 @@ test('E  every shipped query runs and returns what its kind promises', async () 
   assert.equal(nums.find((r) => /arrival date/.test(r.label)).value, '4');
   // Open AP: the 'new' rows plus needs_info plus approved. All five are
   // unpaid; three of them are past their due date.
-  assert.equal(nums.find((r) => /waiting to be paid/i.test(r.label)).value, '$4,200');
+  assert.equal(nums.find((r) => /waiting to be paid/i.test(r.label)).value, '$4,800');
 
   const buyLead = seen['buy.lead.late_orders'][0];
   assert.equal(buyLead.headline, '4 open orders are past the date they were due to arrive.');
@@ -485,7 +525,9 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     'The oldest was due 100 days ago · one is waiting on a receipt being recorded');
 
   const finQueue = seen['fin.queue.oldest'];
-  assert.equal(finQueue.length, 5, 'every unpaid request, not only the new ones');
+  assert.equal(finQueue.length, 6, 'every unpaid request, not only the new ones');
+  assert.ok(finQueue.some((r) => r.title === 'Status Free Vendor'),
+    'a request with no status at all is still owed, and NOT IN would have dropped it');
   assert.ok(finQueue.some((r) => r.title === 'Info Vendor'),
     'a request somebody asked a question about is still owed');
   assert.ok(finQueue.some((r) => r.title === 'Approved Vendor'),
@@ -508,6 +550,10 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     'an item assigned to somebody else is not yours');
 
   const buyQueue = seen['buy.queue.late_orders'];
+  // FOUR, not six: this workspace holds 'Received' and 'received ' as two
+  // option rows, and 'Sent to Factory' twice as well. Matching on
+  // lower(btrim(...)) with a plain join counts those orders twice, so the
+  // number above this list would disagree with the list.
   assert.equal(buyQueue.length, 4);
   assert.equal(buyQueue[0].title, 'PO-3', 'the oldest first');
   assert.equal(buyQueue[0].tone, 'neg');
@@ -519,12 +565,16 @@ test('E  every shipped query runs and returns what its kind promises', async () 
   assert.equal(buyQueue.find((r) => r.title === 'PO-1').is_mine, true);
 
   const ownerQueue = seen['owner.queue.launches'];
-  assert.equal(ownerQueue.length, 2, 'the archived launch is not on the board; the far one is');
+  assert.equal(ownerQueue.length, 3, 'the archived launch is not on the board; the far one is');
+  // launch_calendar.title is nullable, and a null concatenates to null: the
+  // headline would render as an empty element rather than as a sentence.
+  assert.ok(ownerQueue.some((r) => r.title === 'Untitled launch'),
+    'a launch with no title still has a row that says so');
   assert.equal(ownerQueue[0].title, 'Drop One', 'soonest first');
   assert.match(ownerQueue[0].detail, /2 of 4 products have no stock/);
   assert.match(ownerQueue[0].detail, /one never reached the stock snapshot/);
-  assert.equal(ownerQueue[1].title, 'Far Drop');
-  assert.equal(ownerQueue[1].detail,
+  assert.equal(ownerQueue[2].title, 'Far Drop');
+  assert.equal(ownerQueue[2].detail,
     'Its one product has no stock · one never reached the stock snapshot',
     'never "1 of 1 products have no stock", and never "1 never reached"');
   assert.match(ownerQueue[0].open_href, /^\/v2\/[a-z-]+\.html$/);
@@ -534,7 +584,7 @@ test('F  a received purchase order is not sellable stock', async () => {
   await as(UA, A);
   const r = await rows(`select product_title, po_status, on_hand_units, is_sellable, unknown_to_stock
     from public.launch_stock_readiness_v order by product_title`);
-  assert.equal(r.length, 6, 'every product on the three live launches, and none from the archived one');
+  assert.equal(r.length, 7, 'every product on the four live launches, and none from the archived one');
 
   // The title is matched on lower(btrim(...)). This row is typed with spaces
   // around it and held in stock under another case; an exact match reports it
@@ -594,6 +644,12 @@ test('F2 the launch blocks all measure the same window, and the lead names one l
     .query.split('{{company}}').join(`'${A}'::uuid`)))[0];
   assert.equal(lead.headline, '2 of 4 products on Drop One cannot sell.',
     'the twin launch of the same name is not folded in');
+  // And a launch with no title at all is named, not left blank.
+  const nameless = (await rows((await one(
+    `select query from public.silo_board_blocks where block_key = 'owner.queue.launches'`))
+    .query.split('{{company}}').join(`'${A}'::uuid`)))
+    .find((x) => x.title === 'Untitled launch');
+  assert.ok(nameless, 'a launch with no title is still named on the board');
   const twin = await rows(`select count(*) as c from public.launch_stock_readiness_v
     where launch_title = 'Drop One'`);
   assert.equal(n(twin[0].c), 5, 'both launches of that name are in the view; only the grouping separates them');

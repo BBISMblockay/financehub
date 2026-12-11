@@ -32,6 +32,8 @@
  *   TODAY_BOARD_MUTATION=nofoot       the board stops saying the suite shares it
  *   TODAY_BOARD_MUTATION=falseallclear a board that could not be read reads as "nothing needs you"
  *   TODAY_BOARD_MUTATION=looseq       a queue row may be drawn with no way into its record
+ *   TODAY_BOARD_MUTATION=earlycache   a suite pressed before the blocks land caches its empty answer
+ *   TODAY_BOARD_MUTATION=silentcontract a block that broke its contract vanishes without being counted
  */
 'use strict';
 
@@ -41,7 +43,7 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-board');
 
 const MUTATIONS = {
-  drawanyway: ['/today-board.js', 'if (!keeps(res.block.kind, res.rows)) return;', ''],
+  drawanyway: ['/today-board.js', 'if (!keeps(res.block.kind, res.rows)) {', 'if (false) {'],
   minealways: ['/today-board.js', 'var tag = row.is_mine === true', 'var tag = true'],
   trusthref: ['/today-board.js', 'if (href && HREF_OK.test(href)) {', 'if (href) {'],
   innerhtml: ['/today-board.js', "main.appendChild(el('div', 'tb-row-title', row.title));",
@@ -54,6 +56,17 @@ const MUTATIONS = {
   // Review cycle 1: a board that could not be read must not read as a board
   // with nothing on it.
   falseallclear: ['/today-board.js', 'var failed = S.failed[S.suite] || 0;', 'var failed = 0;'],
+  // Review cycle 2: a suite read before the blocks have landed must not cache
+  // its empty answer, or that suite says "Nothing needs you" about a board it
+  // never read.
+  // All three guards go together: the disabled tab, the handler's own check,
+  // and the one inside loadSuite.
+  earlycache: ['/today-board.js',
+    '    if (!S.blocks) return;\n    if (S.loading[suite]) return;', '    if (S.loading[suite]) return;',
+    '      if (!S.blocks) b.disabled = true;', '',
+    '        if (!S.blocks) return;\n        if (S.suite === s.key) return;', '        if (S.suite === s.key) return;'],
+  // And a block that broke its own contract is counted, not silently dropped.
+  silentcontract: ['/today-board.js', "          failed += 1;\n          if (window.console) {\n            window.console.warn('Board block broke its own column contract: '", "          if (window.console) {\n            window.console.warn('Board block broke its own column contract: '"],
   // And a queue row must be able to open its own record.
   looseq: ['/today-board.js', "queue:   ['title', 'detail', 'record', 'open_label', 'open_href'],",
     "queue:   ['title', 'detail'],"],
@@ -64,17 +77,30 @@ const stale = (name, rel) => {
   console.error(`mutation ${name}: pattern missing in ${rel} -- the mutation is stale, not caught`);
   process.exit(3);
 };
+// A mutation is [file, from, to, from, to, ...]: some guards only stage
+// anything when they all go at once, and removing one of three while the
+// other two still block the press is a mutation that reads as caught while
+// testing nothing.
+const pairs = (spec) => {
+  const out = [];
+  for (let i = 1; i < spec.length; i += 2) out.push([spec[i], spec[i + 1]]);
+  return out;
+};
 const transform = (rel, source) => {
   if (!MUT) {
-    for (const [name, [file, from]] of Object.entries(MUTATIONS)) {
-      if (rel.endsWith(file) && !source.includes(from)) stale(name, rel);
+    for (const [name, spec] of Object.entries(MUTATIONS)) {
+      if (!rel.endsWith(spec[0])) continue;
+      for (const [from] of pairs(spec)) if (!source.includes(from)) stale(name, rel);
     }
     return source;
   }
   if (!rel.endsWith(MUTATIONS[MUT][0])) return source;
-  const [, from, to] = MUTATIONS[MUT];
-  if (!source.includes(from)) stale(MUT, rel);
-  return source.split(from).join(to);
+  let out = source;
+  for (const [from, to] of pairs(MUTATIONS[MUT])) {
+    if (!out.includes(from)) stale(MUT, rel);
+    out = out.split(from).join(to);
+  }
+  return out;
 };
 
 const USER = 'test-user';
@@ -207,6 +233,11 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       'and everything else is still there, in slot order');
     R.ok('the quiet line is drawn, without a heading',
       !!(await page.locator('.tb-quiet').count()));
+    // Two of this suite's blocks could not be used -- one errored, one broke
+    // its own column contract -- so the board says something is missing from
+    // it. A malfunction must not be indistinguishable from an absence.
+    R.has(await text(page, '#tb-root .tb-empty'), '2 blocks of this board could not be read',
+      'a partly-read board says so');
 
     // ── 6 and 7: a row is data, never markup ───────────────────────────
     R.test('a hostile open_href never becomes a link', async () => {});
@@ -254,6 +285,40 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.has(said, 'could not be read', 'the page says what actually happened');
     R.ok('and never tells the person their work is clear', !/needs you/.test(said));
     R.eq((await keys(page)).length, 0, 'nothing was drawn, because nothing could be');
+
+    // ── pressed before the blocks have landed ──────────────────────────
+    // The board's own read is held in flight, which is what a slow first load
+    // looks like. A suite pressed in that window must not cache an empty
+    // answer and then tell the person their work is clear.
+    R.test('a suite pressed before the board has loaded still reads itself', async () => {});
+    const slow = await suite.open('/v2/today.html', TABLES, {
+      cachedCompany: CO, rpc: { chat_run_readonly_query: ANSWERS },
+      gateTables: ['silo_board_blocks'],
+      ready: () => !!document.querySelector('#tb-root .tb-tabs'),
+    });
+    if (MUT !== 'earlycache') {
+      R.eq(await slow.$eval('.tb-tabs [data-suite="finance"]', (b) => b.disabled), true,
+        'a suite cannot be pressed before there is a board to read');
+    }
+    // Pressed anyway, as a mouse on a slow connection would. With the guards
+    // gone this caches an empty answer for the suite.
+    await slow.$eval('.tb-tabs [data-suite="finance"]', (b) => b.click());
+    await slow.evaluate(() => window.__RELEASE_TABLE__('silo_board_blocks'));
+    await slow.waitForFunction(() => !!document.querySelector('#tb-root .tb-foot'));
+    // Whichever suite is showing, it must not be a suite that was never read.
+    await slow.waitForFunction(() => {
+      const b = document.querySelector('.tb-tabs [data-suite=\"finance\"]');
+      return b && !b.disabled;
+    });
+    await slow.click('.tb-tabs [data-suite="finance"]').catch(() => {});
+    await slow.waitForFunction(() => document.querySelector('.tb-kick-suite')
+      && document.querySelector('.tb-kick-suite').textContent.trim() === 'Accounts payable');
+    await slow.waitForTimeout(150);
+    const after = await slow.$eval('#tb-root', (e) => e.textContent);
+    R.ok('the suite pressed too early is not left saying nothing needs you',
+      !/needs you/.test(after));
+    R.has(after, 'Late Vendor', 'it reads itself once there is a board to read');
+    await slow.close();
 
     // ── 10: a phone ────────────────────────────────────────────────────
     await page.click('.tb-tabs [data-suite="owner"]');
