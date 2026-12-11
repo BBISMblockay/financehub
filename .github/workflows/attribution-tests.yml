@@ -291,4 +291,38 @@ jobs:
           run mobilenthchild v2/silo-attribution.css \
             's@table.bcn-table.attr-order-table th.attr-assists,table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th.attr-open@table.bcn-table.attr-order-table th:nth-child(5),table.bcn-table.attr-order-table td.attr-open,table.bcn-table.attr-order-table th:nth-child(6)@' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # ---- A scoped net over store-wide spend is not a return (2026-12-11) ---------------
+          # #1648 told the model this ratio is not meaningful under a product scope while the
+          # page went on showing it, in the KPI, in the table's Return column and in the total.
+          run scopedkpiroas v2/silo-attribution-report.js \
+            's@    const roas=!scoped&&t.complete@    const roas=t.complete@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run scopedrowroas v2/silo-attribution-overview-ui.js \
+            's@    .map(r=>report.scoped?{...r,roas:null,shared_roas:null}:r)@    .map(r=>r)@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run scopedtotalroas v2/silo-attribution-overview-ui.js \
+            's@ratio(!report.scoped&&total.complete@ratio(total.complete@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # ---- A range too wide to match must not reach the 8s ceiling (2026-12-11) ---------
+          # The match costs one index probe per order in the range: 71k orders ran 1.3-3.9s on
+          # a live store, 336k took 40.5s, and `authenticated` is cut off at 8s. The range is
+          # measured in the same statement and gates the join; these restore the timeout, the
+          # silence, and the lie that a skipped join found nothing.
+          run nogate v2/silo-attribution-product-scope.js \
+            's@    and (select n from size) <= ${MAX_PERIOD_ORDERS}@@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          run unboundedcapture v2/silo-attribution-product-scope.js \
+            's@order by order_id limit ${MAX_SCOPED_ORDERS + 1}@order by order_id@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          run wideasnomatch v2/silo-attribution-product-scope.js \
+            's@  if (periodOrders > MAX_PERIOD_ORDERS) {@  if (false) {@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          run widenotsurfaced v2/silo-attribution-report.js \
+            's@            if(matched.tooWide){@            if(false){@' \
+            v2/tests/browser/silo-attribution-overview.test.js
+          # Store-wide spend headlined as "no sales" for a product slice: the one finding that
+          # judges spend, under the same mismatched scope Return withholds (cycle 1 on #1649).
+          run scopedidlefinding v2/silo-attribution-together.js \
+            's@  const idle=report.scoped?null:named.find@  const idle=named.find@' \
+            scripts/tests/silo-attribution-overview.test.mjs
           exit $fail

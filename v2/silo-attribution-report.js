@@ -229,7 +229,7 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
         : `\u2713 Matches Shopify \u00b7 ${report.days}/${report.days} days`;
     }
     $('spend').textContent='Loading…';$('spendnote').textContent='';$('roas').textContent='—';
-    if($('roasdelta'))$('roasdelta').textContent='Sales ÷ spend';
+    if($('roasdelta'))$('roasdelta').textContent=report.scoped?'Not available under product scope':'Sales ÷ spend';
     const selected=$('channel').value,names=new Set(report.channels.map(c=>c.channel));
     for(const o of report.orders)for(const c of [o.allocation?.introduced_channel,...(o.allocation?.assisting_channels||[])])if(c)names.add(c);
     $('channel').innerHTML='<option value="">All channels</option>'+[...names].sort().map(c=>`<option>${escapeHtml(c)}</option>`).join('');$('channel').value=names.has(selected)?selected:'';
@@ -245,7 +245,11 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     // Only a complete-period total is "marketing spend" and a valid return denominator.
     const t=spendTotal(summary);
     $('spend').textContent=t.complete?money(t.cents):t.anyKnown?`${money(t.cents)} so far`:'Unknown';
-    const roas=t.complete&&t.cents>0?report.net/t.cents:null;
+    // Spend is always the whole store's; a product-scoped net is a slice of the sales. The
+    // ratio of the two is not a return on spend, so under scope the figure is withheld rather
+    // than shown small. buildSummaryPrompt tells the model the same thing.
+    const scoped=!!report.scoped;
+    const roas=!scoped&&t.complete&&t.cents>0?report.net/t.cents:null;
     $('roas').textContent=roas==null?'—':`${roas.toFixed(1)}x`;
     $('spendnote').textContent=t.complete?'All ads + Redo sending costs':`Still missing: ${t.gaps.map(g=>g.channel).join(', ')||'no spend source'}. Return hidden until complete.`;
     const priorT=priorSpendSummary?spendTotal(priorSpendSummary):null;
@@ -253,7 +257,8 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     const priorRoas=priorSpend&&priorReport?priorReport.net/priorSpend:null;
     if(priorSpend!=null)setDelta('spendnote',t.complete?t.cents:null,priorSpend,t.complete?'All ads + Redo sending costs':$('spendnote').textContent);
     if($('roasdelta')){
-      if(priorRoas==null||roas==null){$('roasdelta').textContent='Sales ÷ spend';$('roasdelta').className='attr-kpi-note';}
+      if(scoped){$('roasdelta').textContent='Not available under product scope';$('roasdelta').className='attr-kpi-note';}
+      else if(priorRoas==null||roas==null){$('roasdelta').textContent='Sales ÷ spend';$('roasdelta').className='attr-kpi-note';}
       else{
         const pct=deltaPct(roas,priorRoas);
         $('roasdelta').innerHTML=`<span class="${deltaClass(pct)}">${escapeHtml(formatDelta(roas,priorRoas))}</span> · Sales ÷ spend`;
@@ -391,7 +396,12 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
               title:args.product,category:args.category,
             });
             if(current!==sequence)return;
-            if(matched.tooMany){
+            if(matched.tooWide){
+              // The match costs one index probe per order in the range, so past ~80k orders it
+              // cannot finish inside the 8s statement timeout. The query measures the range and
+              // skips the join rather than timing out, and this says which knob fixes it.
+              scopeNotice=`Too many orders in these dates (${(matched.periodOrders||0).toLocaleString()}) to filter by product — showing the full period. Shorten the date range.`;
+            }else if(matched.tooMany){
               // Stay on the unscoped report; explain via chips (not #status — cleared below).
               scopeNotice='Matched too many orders — showing the full period. Narrow the search.';
             }else if(matched.active)drawn=scopeReport(result,matched.orderIds,matched.hits);

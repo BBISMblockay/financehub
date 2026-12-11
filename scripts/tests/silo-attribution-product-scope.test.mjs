@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   matchingOrdersQuery, productTypesQuery, scopeReport, sanitizeTitleQuery, sanitizeCategory,
-  MAX_SCOPED_ORDERS,
+  MAX_SCOPED_ORDERS, MAX_PERIOD_ORDERS,
 } from '../../v2/silo-attribution-product-scope.js';
 
 const company = '00000000-0000-0000-0000-000000000001';
@@ -25,8 +25,21 @@ assert.match(byTitle, /d\.day between '2026-11-10'::date and '2026-12-09'::date/
 assert.doesNotMatch(byTitle, /unnest/);
 // Above the cap the answer carries the COUNT and no ids, so a filter that keeps most of the
 // period refuses instead of shipping a megabyte of them.
-assert.match(byTitle, new RegExp(`count\\(\\*\\) <= ${MAX_SCOPED_ORDERS} then array_agg\\(order_id`));
-assert.match(byTitle, /count\(\*\)::int as matched_orders/);
+assert.match(byTitle, new RegExp(`\\(select n from stats\\) <= ${MAX_SCOPED_ORDERS}`));
+assert.match(byTitle, new RegExp(`from matched order by order_id limit ${MAX_SCOPED_ORDERS + 1}`));
+assert.match(byTitle, /\(select n from stats\) as matched_orders/);
+// The match costs one index probe per order in the range, so a long range cannot finish
+// inside the 8s statement timeout (measured 2026-12-11: 71k orders 1.3-3.9s, 336k 40.5s).
+// The range's size is measured in the same statement, from the day rows alone, and gates the
+// join through an uncorrelated scalar subquery -- which Postgres turns into a one-time filter,
+// so an over-size range skips the join entirely (38ms) instead of hitting the ceiling.
+assert.match(byTitle, /sum\(jsonb_array_length\(d\.ledger\)\)/);
+assert.match(byTitle, new RegExp(`and \\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
+assert.match(byTitle, /\(select n from size\) as period_orders/);
+assert.ok(MAX_PERIOD_ORDERS > 71025, 'a month on a live store must still be filterable');
+// The gate sits on the period CTE, which is what the lines join feeds from: anywhere else and
+// the scan it is meant to skip has already run.
+assert.match(byTitle, /as order_id\n[\s\S]*?and \(select n from size\)[\s\S]*?\), matched as materialized/);
 // A period is required once a filter is set: a window-less match would scan the store.
 assert.throws(() => matchingOrdersQuery(company, store, { title: 'Cap' }));
 assert.throws(() => matchingOrdersQuery(company, store, { start: '2026-11-10', end: 'yesterday', title: 'Cap' }));
@@ -69,4 +82,4 @@ assert.notEqual(scoped.net, report.net);
 
 assert.throws(() => matchingOrdersQuery('not-a-uuid', store, { ...period, title: 'x' }));
 assert.throws(() => matchingOrdersQuery(company, 'not-a-uuid', { ...period, title: 'x' }));
-console.log('Attribution product scope: query shape, LIKE escape, scopeReport passed');
+console.log('Attribution product scope: query shape, the period-size gate, LIKE escape, scopeReport passed');

@@ -49,7 +49,11 @@ export function findings(report,rows,analysis,money){
   }
   const path=analysis?pathRevenue(report,analysis.paths).find(p=>p.path.length>1):null;
   if(path)out.push({key:'path',title:`Most common path: ${path.path.join(' → ')}`,text:`${n(path.count,'order')}, ${money(path.net_cents)} in sales, about ${days(path.medianMs)} from first visit to purchase.`,orderIds:path.orderIds});
-  const idle=named.find(r=>r.spend?.cents>0&&r.net_cents<=0&&!(r.shared_cents>0));
+  // Spend is always the whole store's. Under a product scope a channel with no sales of the
+  // FILTERED product still has its full spend here, and "spent $X with no sales · check its
+  // tracking links" would be a wrong diagnosis of a filter the person set themselves. Same
+  // mismatch the Return column withholds (review cycle 1 on #1649).
+  const idle=report.scoped?null:named.find(r=>r.spend?.cents>0&&r.net_cents<=0&&!(r.shared_cents>0));
   if(idle)out.push({key:'idle',title:`${idle.channel} spent ${money(idle.spend.cents)} with no sales`,text:'No sales were credited to it this period. Check its tracking links (UTMs) before judging the spend.',orderIds:[]});
   return out.slice(0,3);
 }

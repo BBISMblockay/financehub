@@ -57,9 +57,12 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     // is the only way to reach the refusal.
     :/shopify_order_lines/.test(args&&args.query||'')?(()=>{
       window.orderLineQueries.push(String(args&&args.query||''));
-      if(!window.lineFixture)return [{matched_orders:0,order_ids:[],titles:[]}];
-      if(window.manyLines)return [{matched_orders:30000,order_ids:null,titles:null}];
-      return [{matched_orders:2,order_ids:['1','2'],titles:['Synthetic tee','Synthetic tee']}];
+      if(!window.lineFixture)return [{period_orders:8,matched_orders:0,order_ids:[],titles:[]}];
+      // A range too wide to match: the query measures the range, skips the join and reports
+      // the size, so matched_orders is 0 and that is NOT "no matches".
+      if(window.widePeriod)return [{period_orders:400000,matched_orders:0,order_ids:null,titles:null}];
+      if(window.manyLines)return [{period_orders:8,matched_orders:30000,order_ids:null,titles:null}];
+      return [{period_orders:8,matched_orders:2,order_ids:['1','2'],titles:['Synthetic tee','Synthetic tee']}];
     })()
     // The category list: the company's own catalogue, read only when somebody opens the control.
     :/products_master/.test(args&&args.query||'')?(()=>{
@@ -508,6 +511,24 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   // And the report it could not scope is the full one, not an empty screen.
   assert.equal(await page.locator('#tieout').innerText(),'✓ Matches Shopify · 1/1 days');
 
+  // ---- A range too wide to match says so instead of timing out (2026-12-11) ---------------
+  // The match costs one index probe per order in the range: 71k orders ran 1.3-3.9s on a live
+  // store, 336k took 40.5s, and `authenticated` is cut off at 8s. The query measures the range
+  // from the day rows alone and gates the join on it, so this comes back at once -- with the
+  // size, and with the one thing that fixes it.
+  await page.evaluate(()=>{window.manyLines=false;window.widePeriod=true;window.orderLineQueries.length=0;});
+  await page.evaluate(()=>{const p=document.querySelector('#product');p.value='tee wide';p.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForFunction(()=>/shorten the date range/i.test(document.querySelector('#scopechips')?.innerText||''),null,{timeout:20000});
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
+  const wide=await page.locator('#scopechips').innerText();
+  assert.match(wide,/400,000/,'it names how many orders are in the range');
+  assert.equal(/no matches|0 matches|matched too many/i.test(wide),false,
+    'a skipped join is not reported as a filter that matched nothing');
+  assert.equal(await page.locator('#tieout').innerText(),'✓ Matches Shopify · 1/1 days',
+    'and the full report stays on screen');
+  assert.equal((await page.evaluate(()=>window.orderLineQueries.slice())).length,1,'one query, not a retry loop');
+  await page.evaluate(()=>{window.widePeriod=false;});
+
   // ---- An optional column never steals another column's rule (2026-12-11) -----------------
   // Both of this page's conditional columns -- "vs prior" when compare is on, "Product" when a
   // scope matches -- were inserted in front of rules written as nth-child, so turning either on
@@ -545,6 +566,33 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     `a phone hides the same columns in the head and the body (headers ${narrowCols.heads} vs cells ${narrowCols.cells})`);
   await page.setViewportSize({width:1440,height:1050});await page.waitForTimeout(150);
 
-  assert.deepEqual(errors,[]);console.log('Attribution browser: four tabs, the Overview journey map, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states, the discovery probe off the paint path, a refusal that outlives its load and conditional columns that steal no rules passed');
+  // ---- A product-scoped report shows no return on spend (2026-12-11) ----------------------
+  // Spend is always the whole store's. Under a scope the sales are a slice, so sales / spend
+  // is not a return -- the figure is withheld in the KPI, in the table's Return column, in the
+  // total and in the prose, the same thing buildSummaryPrompt tells the model.
+  await page.locator('#channels-tab').click();
+  await page.waitForSelector('.attr-scorecard');
+  assert.match(await page.locator('#tieout').innerText(),/Product scope/,'the report on screen is scoped');
+  assert.equal(await page.locator('#roas').innerText(),'—','no return on spend under product scope');
+  assert.match(await page.locator('#roasdelta').innerText(),/Not available under product scope/);
+  const returns=await page.evaluate(()=>{
+   const t=document.querySelector('.attr-scorecard');
+   const col=[...t.querySelectorAll('thead th')].findIndex(th=>th.textContent.trim()==='Return');
+   const cell=tr=>tr.children[col]?.textContent.trim();
+   return {col,rows:[...t.querySelectorAll('tbody tr')].map(cell),total:cell(t.querySelector('tfoot tr')),
+    prose:t.closest('.attr-view')?.innerText||''};
+  });
+  assert.ok(returns.col>0,'the Return column is still there');
+  assert.ok(returns.rows.length>0,'and the table has rows');
+  for(const v of returns.rows)assert.equal(v,'—','every Return cell is withheld under scope');
+  assert.equal(returns.total,'—','including the total');
+  assert.equal(/return \d/i.test(returns.prose),false,'and no finding narrates one either');
+  // It comes back when the scope comes off.
+  await page.evaluate(()=>{const p=document.querySelector('#product');p.value='';p.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForFunction(()=>/Matches Shopify/.test(document.querySelector('#tieout')?.innerText||''),null,{timeout:20000});
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
+  assert.match(await page.locator('#roas').innerText(),/x$/,'an unscoped report shows it again');
+
+  assert.deepEqual(errors,[]);console.log('Attribution browser: four tabs, the Overview journey map, one channel table + credit toggle, path list, tie-out dialog, role filter, desktop/mobile, light/dark, stale/spend-failure/empty states, the discovery probe off the paint path, a refusal that outlives its load, a range too wide to match, conditional columns that steal no rules and no return on spend under product scope passed');
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
