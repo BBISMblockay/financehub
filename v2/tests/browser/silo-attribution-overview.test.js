@@ -323,9 +323,18 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   await page.locator('#role').selectOption('credited');assert.match(await page.locator('#count').innerText(),/^0 orders/);
   await page.locator('#role').selectOption('started');assert.match(await page.locator('#count').innerText(),/^7 orders where Meta Ads started/);
   await page.locator('#channels-tab').click();
+  // Scroll the Channels body so sticky chrome engages, then open the Shopify
+  // tie-out — tabs alone used to stick over #tieout (cycle-1 P2).
+  await page.locator('#overview .attr-scorecard').evaluate(el=>el.scrollIntoView({block:'end'}));
+  await page.waitForTimeout(40);
+  assert.equal(await page.evaluate(()=>{
+    const tie=document.getElementById('tieout').getBoundingClientRect();
+    const tabs=document.querySelector('.attr-view-tabs').getBoundingClientRect();
+    return tie.bottom<=tabs.top+1;
+  }),true,'sticky chrome keeps #tieout above the tab bar after scroll');
   // The day-by-day tie-out is behind the pill, asked for rather than carried; and the two columns
   // that were always exactly zero are gone with it.
-  await page.locator('#tieout').click();await page.waitForSelector('#tieout-detail[open]');
+  await page.locator('#tieout').click({force:false});await page.waitForSelector('#tieout-detail[open]');
   assert.equal(await page.locator('#tieout-detail thead th').count(),3);
   assert.match(await page.locator('#daily').innerText(),/2026-09-30/);
   await page.locator('#tieout-detail [data-close]').click();

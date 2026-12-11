@@ -24,11 +24,13 @@ r.test('Attribution chrome: compare + product filters + tabs above KPIs inside #
   if (!(resultsAt > 0 && resultsAt < tabsAt && tabsAt < resultsClose)) {
     throw new Error('view tabs must sit inside #results (Blake #8)');
   }
-  // Tie-out / product-scope verification sits with filters, not the page title.
+  // Tie-out / product-scope verification sits with report chrome, not the page title.
   const titleAt = html.indexOf('<h1>Attribution</h1>');
   const titleBlockEnd = html.indexOf('</header>', titleAt);
   const tieoutAt = html.indexOf('id="tieout"');
   const filterBarAt = html.indexOf('attr-controls');
+  const stickyAt = html.indexOf('class="attr-sticky-chrome"');
+  const tabsAtInSticky = html.indexOf('attr-view-tabs', stickyAt);
   if (/bcn-header-title[\s\S]*id="tieout"/.test(html.slice(titleAt, titleBlockEnd + 1))) {
     throw new Error('tieout must not sit in the page headline');
   }
@@ -36,6 +38,18 @@ r.test('Attribution chrome: compare + product filters + tabs above KPIs inside #
     throw new Error('tieout must sit after the filter bar');
   }
   if (!html.includes('attr-filter-meta')) throw new Error('filter-meta row missing for tieout + scope chips');
+  if (!(stickyAt > 0 && stickyAt < tieoutAt && tieoutAt < tabsAtInSticky)) {
+    throw new Error('tieout must stick with the view tabs (above them) so scroll cannot cover it');
+  }
+  {
+    const css = read('silo-attribution.css');
+    if (!/\.attr-sticky-chrome\{[^}]*position:\s*sticky/.test(css)) {
+      throw new Error('attr-sticky-chrome must be position:sticky');
+    }
+    if (/\.attr-view-tabs\.bcn-tabs\{[^}]*position:\s*sticky/.test(css)) {
+      throw new Error('view tabs must not stick alone (covers #tieout)');
+    }
+  }
   // Channels: scorecard / cool breakout above AI summary (not peer-level above it).
   const overviewAt = html.indexOf('id="overview"');
   const aiAt = html.indexOf('id="aisummary"');
