@@ -5950,29 +5950,14 @@ CREATE POLICY "payment_requests_internal_update" ON public.payment_requests
   USING      (company_entity_id = active_company_id() AND current_user_can_manage_payment_requests())
   WITH CHECK (company_entity_id = active_company_id() AND current_user_can_manage_payment_requests());
 
-DROP POLICY IF EXISTS "payroll_import_batches_active_all" ON public.payroll_import_batches;
-CREATE POLICY "payroll_import_batches_active_all" ON public.payroll_import_batches
-  FOR ALL
-  USING      (company_entity_id = active_company_id() AND (is_admin_user() OR EXISTS (
-                SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active AND p.department = 'finance')))
-  WITH CHECK (company_entity_id = active_company_id() AND (is_admin_user() OR EXISTS (
-                SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active AND p.department = 'finance')));
-
-DROP POLICY IF EXISTS "payroll_register_lines_active_all" ON public.payroll_register_lines;
-CREATE POLICY "payroll_register_lines_active_all" ON public.payroll_register_lines
-  FOR ALL
-  USING      (company_entity_id = active_company_id() AND (is_admin_user() OR EXISTS (
-                SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active AND p.department = 'finance')))
-  WITH CHECK (company_entity_id = active_company_id() AND (is_admin_user() OR EXISTS (
-                SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active AND p.department = 'finance')));
-
-DROP POLICY IF EXISTS "payroll_time_lines_active_all" ON public.payroll_time_lines;
-CREATE POLICY "payroll_time_lines_active_all" ON public.payroll_time_lines
-  FOR ALL
-  USING      (company_entity_id = active_company_id() AND (is_admin_user() OR EXISTS (
-                SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active AND p.department = 'finance')))
-  WITH CHECK (company_entity_id = active_company_id() AND (is_admin_user() OR EXISTS (
-                SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_active AND p.department = 'finance')));
+-- CORRECTION 2026-12-12 (20261212110000): the three payroll_* policies that
+-- stood here were removed with the tables they protected. This file is re-run
+-- against a LIVE database to settle a drift-check failure, and CREATE POLICY
+-- on a relation that no longer exists aborts the whole rebuild here, ~134,000
+-- lines before the drop that removed them. Deleted rather than commented out
+-- for that reason; their text is in
+-- supabase/migrations/20260714210000_per_company_roles.sql, which still
+-- carries it as history.
 
 -- ── 3. Stop invite/role grants from bleeding across orgs ──────
 
@@ -8109,9 +8094,8 @@ create index if not exists po_headers_company_arrival_idx
 create index if not exists payment_requests_company_due_idx
   on public.payment_requests (company_entity_id, due_date)
   where due_date is not null;
-create index if not exists payroll_import_batches_company_check_idx
-  on public.payroll_import_batches (company_entity_id, check_date)
-  where check_date is not null;
+-- CORRECTION 2026-12-12: the payday index went with its table
+-- (20261212110000); `create index` on a missing relation aborts the rebuild.
 create index if not exists mail_items_company_due_idx
   on public.mail_items (company_entity_id, due_date)
   where due_date is not null;
@@ -8333,29 +8317,12 @@ where pr.due_date is not null
 
 union all
 
--- Paydays (RLS: admins + finance department only) ---------------------------
-select
-  'payroll:' || pb.id::text,
-  'payroll_batch',
-  pb.id,
-  'payroll_payday',
-  'finance',
-  'Payroll payday',
-  nullif(pb.batch_name, ''),
-  pb.check_date,
-  null::date,
-  null::time,
-  true,
-  'scheduled',
-  null::numeric,
-  null::uuid,
-  '/payroll.html',
-  'Payroll',
-  pb.company_entity_id
-from public.payroll_import_batches pb
-where pb.check_date is not null
-
-union all
+-- CORRECTION 2026-12-12: the PAYDAY branch stood here. It projected
+-- payroll_import_batches.check_date and deep-linked /payroll.html, a page
+-- retired 2026-08-17; 20261212110000 dropped the table and took the branch off
+-- the live view. So this rebuild now builds the same NINE branches production
+-- has, and that migration's surgery is a no-op on a database rebuilt from this
+-- file -- which is what its early return is for.
 
 -- Claimed TikTok Live slots (timed; slot_start is UTC → shown in Pacific) ---
 select
