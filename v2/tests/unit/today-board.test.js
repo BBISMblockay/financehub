@@ -31,11 +31,11 @@ const { REQUIRED, ORDER, HREF_OK, hrefOk, keeps, fill, shown, blocksOf, state } 
 // The four suites are gone from this file entirely -- not relabelled, not
 // hidden behind a flag -- and the page draws a job's four kinds instead.
 assert.equal(api._internals.SUITES, undefined, 'there are no suites left to switch between');
-assert.equal(ORDER.join(','), 'decision,evidence,moved,quiet,followup,link',
-  'the decision leads, its evidence follows, then what moved, the quiet line, where to go next, and last the hand-offs between them');
+assert.equal(ORDER.join(','), 'decision,match,evidence,moved,quiet,followup,link',
+  'the decision leads, the listings it asks you to confirm under it, its evidence follows, then what moved, the quiet line, where to go next, and last the hand-offs between them');
 
 // --------------------------------------------------------- the kind contract
-assert.equal(Object.keys(REQUIRED).sort().join(','), 'coverage,decision,evidence,followup,link,moved,quiet');
+assert.equal(Object.keys(REQUIRED).sort().join(','), 'coverage,decision,evidence,followup,link,match,moved,quiet');
 // Coverage is a contract like the others, and is NOT in the order a job is
 // drawn in: it belongs to no job, so a job can never draw it by accident.
 assert.equal(REQUIRED.coverage.join(','), 'area,checks,wired,asks,state');
@@ -257,5 +257,17 @@ assert.equal(askCount('220'), 220);
 assert.equal(askCount(null), 0);
 assert.equal(askCount('n/a'), 0);
 assert.equal(askCount('-4'), 0);
+
+// A match block with nothing to offer is the GOOD case -- nothing on the
+// launch is unlinked -- and is not counted as a check that could not be read.
+// Every other kind with no row still is.
+assert.equal(keeps('match', []), true);
+assert.equal(keeps('evidence', []), false);
+assert.equal(keeps('match', [{ readiness_id: 'r', product: 'p', listing: 'l', units: '1' }]), false,
+  'a match row without its reason broke the contract');
+const { confirmable } = api._internals;
+assert.equal(confirmable({ readiness_id: 'r', listing: 'l', others: 0 }), true);
+assert.equal(confirmable({ readiness_id: 'r', listing: 'l', others: 1 }), false, 'a tie is a question for a person');
+assert.equal(confirmable({ readiness_id: 'r', listing: '', others: 0 }), false);
 
 console.log('today-board unit checks passed');

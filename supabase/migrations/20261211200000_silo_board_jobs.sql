@@ -97,7 +97,7 @@ alter table public.silo_board_blocks
                   'decision', 'evidence', 'moved', 'followup', 'link',
                   -- coverage: 20261212080000. Listed here because the rebuild
                   -- replays this file after that one's rows exist.
-                  'coverage'));
+                  'coverage', 'match'));
 
 -- A decision carries no heading either: it IS the heading.
 alter table public.silo_board_blocks drop constraint if exists silo_board_blocks_title_len;
