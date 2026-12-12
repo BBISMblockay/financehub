@@ -249,6 +249,24 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       }
     }
 
+    // WHICH MAILBOX AN OUTREACH EMAIL WOULD LEAVE FROM, for Affiliate Studio
+    // to say on the card before anybody presses. Read-only, the caller's own
+    // connections only, nothing proposed.
+    if (String(body?.mode || '') === 'outreach_sender') {
+      try {
+        const sender = resolveWriteTool(await readConnections(caller), { shape: WRITE_SHAPES.message });
+        return reply({
+          ok: true,
+          via: sender.ok ? sender.connection.label : null,
+          choices: sender.ok ? null : sender.choices || null,
+          blocked: sender.ok ? null : sender.reason,
+        });
+      } catch (error) {
+        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        return reply({ error: 'SILO could not read your connected mailbox.' }, 500);
+      }
+    }
+
     // WORK WAITING IN SILO, with no model anywhere in the path. Ask SILO
     // offers it as a one-press card because SILO already knows what a person
     // queued: the queued row is the proposal's source, exactly as it is when
@@ -381,6 +399,11 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       if (action.capability === 'call_connected_tool') {
         return await reportIfFailed(await runRecordWrite({
           action, admin, fetchImpl, now, userId: identity.user.id, proofKind: 'reply',
+        }), { caller, actionId: action.id });
+      }
+      if (action.capability === 'send_affiliate_outreach') {
+        return await reportIfFailed(await sendOutreachEmail({
+          action, caller, admin, fetchImpl, now, userId: identity.user.id,
         }), { caller, actionId: action.id });
       }
       // A change to one of SILO's OWN records. No connected system, no
@@ -547,7 +570,7 @@ export function resolveWriteTool(connections, { label, shape = WRITE_SHAPES.send
     }
     return {
       ok: false,
-      reason: shape === WRITE_SHAPES.send
+      reason: shape.tool_noun === 'sending tool'
         ? `no connected mailbox in this workspace has a sending tool switched on${rejected.length ? ` (tried ${rejected.join(', ')})` : ''}`
         : `no connected system in this workspace has a tool switched on that SILO can use for that${rejected.length ? ` (tried ${rejected.join(', ')})` : ''}`,
     };
@@ -698,6 +721,7 @@ async function draftAction(options) {
   const capability = capabilityFor(options.capability || 'send_po_email');
   if (!capability) throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
   if (capability.capability === 'create_tracker_issue') return draftTrackerIssue({ ...options, capability });
+  if (capability.capability === 'send_affiliate_outreach') return draftOutreachEmail({ ...options, capability });
   if (capability.capability !== 'send_po_email') {
     throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
   }
@@ -748,7 +772,7 @@ async function redraftAction({ actionId, caller, admin, userId, now }) {
   });
 }
 
-const CODE_CAPABILITIES = new Set(['send_po_email', 'create_tracker_issue', 'file_invoice_as_payment_request']);
+const CODE_CAPABILITIES = new Set(['send_po_email', 'create_tracker_issue', 'file_invoice_as_payment_request', 'send_affiliate_outreach']);
 
 /** The capability row, read as the CALLER so a workspace that cannot see the
  *  contract gets nothing. Null where the name is not a capability at all. */
@@ -1517,6 +1541,124 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
     saved,
     not_saved: notSaved,
   });
+}
+
+// AN AFFILIATE OUTREACH EMAIL, FROM THE PERSON'S OWN MAILBOX.
+//
+// The message is the one a person wrote in Affiliate Studio; SILO adds
+// nothing to it but the person's own sign-up link, which is minted at SEND
+// time (silo_action_outreach_claim) so a card nobody presses spends no link.
+// The card carries the {signup_link} placeholder; the runner fills it.
+export const SIGNUP_LINK = '{signup_link}';
+
+async function draftOutreachEmail({ capability, targetRef, inputs, note, caller, userId }) {
+  if (!/^[0-9a-f-]{36}$/i.test(targetRef || '')) throw new Refusal('Say which outreach message.', 400);
+  const { data: msg, error } = await caller
+    .from('affiliate_outreach_drafts')
+    .select('id,company_entity_id,program_id,channel,state,recipient_email,subject,body,token_id')
+    .eq('id', targetRef)
+    .maybeSingle();
+  if (error || !msg) throw new Refusal('That message is not available in this workspace.', 404);
+  if (msg.channel !== 'email' || !String(msg.recipient_email || '').trim()) {
+    throw new Refusal('That message has no email address, so SILO cannot send it.', 409);
+  }
+  if (!['draft', 'approved'].includes(msg.state)) throw new Refusal(`That message is already ${msg.state}.`, 409);
+  if (msg.token_id) {
+    throw new Refusal('That message already carries a sign-up link that may be in their inbox, so SILO will not mint another. Copy it instead.', 409);
+  }
+
+  const unknownSend = await findUnknownAttempt({ caller, capability: capability.capability, targetId: msg.id });
+  if (unknownSend) return unknownAttemptReply(unknownSend, { what: msg.recipient_email });
+
+  const connections = await readConnections(caller);
+  const sending = resolveWriteTool(connections, { label: inputs?.connection, shape: WRITE_SHAPES.message });
+  if (!sending.ok) throw new Refusal(`${sending.reason}.`, 409, sending.choices);
+
+  const body = String(msg.body || '');
+  const draft = {
+    to: String(msg.recipient_email).trim().toLowerCase(),
+    subject: String(msg.subject || '').trim(),
+    // Their link always goes in, even where somebody edited the placeholder
+    // out of the message -- the same rule the copy path keeps.
+    body: body.includes(SIGNUP_LINK) ? body : `${body}${body ? '\n\n' : ''}${SIGNUP_LINK}`,
+    sender: String(sending.connection.sender_address || '').trim().toLowerCase(),
+  };
+  if (!draft.subject || !body.trim()) throw new Refusal('That message has no subject or wording yet.', 422);
+  if (toolTakesSender(sending.schema) && !draft.sender) {
+    throw new Refusal(`${sending.connection.label} needs a sending address. Set it in Ask SILO, then send again.`, 409);
+  }
+
+  const built = buildToolArguments({
+    schema: sending.schema,
+    draft,
+    shape: WRITE_SHAPES.message,
+    purpose: 'Sending an invitation to join an affiliate program, on behalf of the business that connected this account.',
+    defaults: (sending.connection.tool_defaults || {})[sending.tool] || null,
+  });
+  if (!built.ok) throw new Refusal(`${built.reason}.`, 422);
+  const check = checkRecipients(built.arguments, { to: draft.to, cc: [], body: draft.body });
+  if (!check.ok) throw new Refusal(`${check.reason}. Nothing was proposed.`, 422);
+  if (!carriesSignupLink(built.arguments)) {
+    throw new Refusal('SILO could not put their sign-up link into that send. Nothing was proposed.', 422);
+  }
+
+  await caller.rpc('silo_action_expire_stale');
+  const { data: proposed, error: proposeError } = await caller
+    .from('silo_action_requests')
+    .insert({
+      company_entity_id: msg.company_entity_id,
+      capability: capability.capability,
+      title: `Send outreach to ${draft.to}`,
+      detail: {
+        tool_name: sending.tool,
+        arguments: built.arguments,
+        to: draft.to,
+        subject: draft.subject,
+        connection_label: sending.connection.label,
+        note,
+        built_by: 'silo',
+      },
+      target_table: 'affiliate_outreach_drafts',
+      target_id: msg.id,
+      connection_id: sending.connection.id,
+      requested_by: userId,
+    })
+    .select('id,expires_at')
+    .maybeSingle();
+  if (proposeError || !proposed) {
+    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}. Nothing was proposed.`, 409);
+  }
+  return reply({
+    ok: true,
+    action: {
+      id: proposed.id,
+      capability: capability.capability,
+      title: `Send outreach to ${draft.to}`,
+      to: draft.to,
+      subject: draft.subject,
+      body: draft.body,
+      via: sending.connection.label,
+      expires_at: proposed.expires_at ?? null,
+    },
+  });
+}
+
+/** Does any string in the arguments carry the link placeholder? */
+export function carriesSignupLink(value) {
+  if (typeof value === 'string') return value.includes(SIGNUP_LINK);
+  if (Array.isArray(value)) return value.some(carriesSignupLink);
+  if (value && typeof value === 'object') return Object.values(value).some(carriesSignupLink);
+  return false;
+}
+
+/** The placeholder replaced by the real link, everywhere it appears. */
+export function fillSignupLink(value, url) {
+  if (typeof value === 'string') return value.split(SIGNUP_LINK).join(url);
+  if (Array.isArray(value)) return value.map(item => fillSignupLink(item, url));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillSignupLink(v, url)]));
+  }
+  return value;
 }
 
 // ONE SILO TASK, PUSHED INTO WHATEVER TRACKER THE WORKSPACE CONNECTED.
@@ -2754,4 +2896,119 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
     po_moved_to: marked?.po_moved_to || null,
     note: marked?.note || null,
   });
+}
+
+
+// SEND ONE AFFILIATE OUTREACH EMAIL, from the approver's own mailbox.
+//
+// The order is the point. The run is acquired FIRST, so a second press finds
+// the run taken and mints nothing; then the link is minted (once); then the
+// mailbox is called; then, only on its own message id, the message is marked
+// sent. A send that certainly did not happen hands the link back. One whose
+// outcome is unknown keeps it: the email may be in their inbox with that link.
+async function sendOutreachEmail({ action, caller, admin, fetchImpl, now, userId }) {
+  const detail = action.detail || {};
+  const toolName = String(detail.tool_name || '').trim();
+  const args = detail.arguments;
+  if (!toolName || !args || typeof args !== 'object') {
+    throw new Refusal('That action is missing the tool and arguments it was approved with.', 422);
+  }
+  const { connection, token: sendToken } = await loadWriteConnection({
+    action, admin, fetchImpl, now, userId, toolName,
+  });
+  const idempotencyKey = `action:${action.id}`;
+
+  const { data: started, error: runError } = await admin.rpc('silo_action_run_start', {
+    p_company: action.company_entity_id,
+    p_action_id: action.id,
+    p_connection_id: connection.id,
+    p_tool_name: toolName,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (runError || !started?.run_id) throw new Refusal('That action could not be started. Nothing was sent.', 500);
+  if (started.acquired === false) {
+    const settled = started.outcome && started.outcome !== 'running';
+    return reply({
+      ok: false,
+      status: settled ? 'done_elsewhere' : 'in_flight',
+      action_id: action.id,
+      outcome: settled ? started.outcome : 'in_flight',
+      message: settled
+        ? 'This email was already attempted. SILO did not send it again.'
+        : 'This email is already being sent, so SILO did not send a second one.',
+    }, 409);
+  }
+  const runId = started.run_id;
+  const settle = (outcome, extra = {}) => admin.rpc('silo_action_run_settle', {
+    p_run_id: runId, p_outcome: outcome, p_evidence: extra.evidence ?? null, p_error: extra.error ?? null,
+    p_result: extra.result ?? null, p_as_of: now().toISOString(),
+  });
+  const notSent = async (message, tokenId) => {
+    if (tokenId) {
+      try { await caller.rpc('silo_action_outreach_release', { p_action_id: action.id, p_token_id: tokenId }); } catch { /* the link simply stays */ }
+    }
+    await settle('error', { error: message });
+    return reply({ ok: false, status: 'failed', action_id: action.id, outcome: 'error', message: `Nothing was sent: ${message}.` }, 422);
+  };
+
+  // The claim is made as the PERSON: the database judges their own session.
+  const { data: claim, error: claimError } = await caller.rpc('silo_action_outreach_claim', { p_action_id: action.id });
+  if (claimError || !claim?.signup_url) {
+    return notSent(String(claimError?.message || 'the message is no longer waiting').replace(/^[a-z_]+: /, ''));
+  }
+  // What a person approved is checked against SILO's own record, not the card.
+  const check = checkRecipients(args, { to: claim.to, cc: [], body: String(claim.body || '') + SIGNUP_LINK });
+  if (!check.ok) return notSent(check.reason, claim.token_id);
+  if (!carriesSignupLink(args)) return notSent('the approved message has nowhere to put their sign-up link', claim.token_id);
+  const filled = fillSignupLink(args, claim.signup_url);
+
+  let outcome;
+  try {
+    outcome = await callTool({
+      admin, connectionId: connection.id, fetchImpl,
+      url: connection.server_url, token: credentialFor(connection, sendToken),
+      toolName, args: filled, requestId: idempotencyKey, timeoutMs: 25000,
+    });
+  } catch (error) {
+    const verdict = classifyCallFailure(error);
+    const message = error instanceof McpError ? error.message : `the send failed: ${String(error?.message || error)}`;
+    if (verdict.phase === 'connect' && (error?.status === 401 || error?.status === 403)) {
+      await markNeedsReauth({ admin, connection, reason: message, now });
+    }
+    if (verdict.certain) {
+      try { await caller.rpc('silo_action_outreach_release', { p_action_id: action.id, p_token_id: claim.token_id }); } catch { /* stays */ }
+    }
+    await settle(verdict.outcome, { error: verdict.certain ? message : `not confirmed either way: ${message}` });
+    return reply({
+      ok: false,
+      status: verdict.certain ? 'failed' : 'unknown',
+      action_id: action.id,
+      outcome: verdict.outcome,
+      message: verdict.certain
+        ? `Nothing was sent: ${message}.`
+        : `${connection.label} did not confirm, so SILO cannot say whether it went out. Check your sent mail before trying again.`,
+    }, 502);
+  }
+
+  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  if (!proof.ok) {
+    await settle('error', { error: `not confirmed as sent: ${proof.reason}`, result: { via: connection.label, tool: toolName } });
+    return reply({
+      ok: false, status: 'failed', action_id: action.id, outcome: 'unconfirmed',
+      message: `${connection.label} did not confirm a send. Check your sent mail before trying again.`,
+    }, 502);
+  }
+
+  const { data: marked, error: markError } = await caller.rpc('silo_action_outreach_mark_sent', {
+    p_action_id: action.id, p_evidence: proof.messageId, p_sent_via: connection.label,
+  });
+  if (markError) {
+    await settle('error', { evidence: proof.messageId, error: `sent, but SILO could not record it: ${markError.message}` });
+    return reply({
+      ok: false, status: 'failed', action_id: action.id, outcome: 'sent_not_recorded', evidence: proof.messageId,
+      message: `The email was sent (${proof.messageId}) but SILO could not mark it. Do not send it again; mark it sent by hand.`,
+    }, 502);
+  }
+  await settle('ok', { evidence: proof.messageId, result: { via: connection.label, tool: toolName, marked } });
+  return reply({ ok: true, status: 'done', action_id: action.id, evidence: proof.messageId, via: connection.label });
 }

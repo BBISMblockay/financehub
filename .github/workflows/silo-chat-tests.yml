@@ -49,6 +49,8 @@ on:
       - 'v2/integrations.html'
       - 'scripts/tests/ask-silo-actions.test.mjs'
       - 'scripts/tests/ask-silo-actions-database.test.mjs'
+      - 'scripts/tests/affiliate-outreach-send-database.test.mjs'
+      - 'supabase/migrations/20261212010000_affiliate_outreach_send_action.sql'
       - 'supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql'
       - 'supabase/migrations/20261205150000_silo_action_capability_contract.sql'
       - 'supabase/migrations/20261205160000_silo_action_records_revoke_browser_writes.sql'
@@ -319,6 +321,22 @@ jobs:
           set -u
           for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # Affiliate outreach sent from the person's own mailbox (20261212010000):
+      # who may approve, one link per send, proof before the record.
+      - name: Run the affiliate outreach send database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/affiliate-outreach-send-database.test.mjs
+      - name: The outreach send guards, removed, must break it
+        run: |
+          set -u
+          for m in routinesends anymanager nocase mintstwice anyapprover notrunning releaseused anoncalls noevidence; do
+            if AFFILIATE_SEND_MUTATION="$m" node scripts/tests/affiliate-outreach-send-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

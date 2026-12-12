@@ -167,6 +167,19 @@ export const WRITE_SHAPES = {
       sender: draft.sender || null,
     }),
   },
+  // A message with no document: an affiliate outreach email. The send shape
+  // without the attachment, so a mailbox whose send tool takes attachments
+  // still fits -- it is simply handed none.
+  message: {
+    tool_noun: 'sending tool',
+    require: ['to', 'subject', 'body'],
+    values: (draft) => ({
+      to: draft.to ? [draft.to] : null,
+      subject: draft.subject || null,
+      body: draft.body || null,
+      sender: draft.sender || null,
+    }),
+  },
   // A record created in somebody else's system: a name and a description, and
   // nothing else. No attachment, no recipient -- a tool that publishes an
   // attachment property is left alone rather than handed a document nobody
@@ -362,6 +375,20 @@ export const CAPABILITY_REGISTRY = {
         },
       },
     ],
+  },
+
+  // An affiliate outreach email, sent from the person's own mailbox. The same
+  // send path as the purchase order's with no document, and the one thing it
+  // carries that the record does not: the person's own sign-up link, minted
+  // at send time in place of {signup_link}.
+  send_affiliate_outreach: {
+    capability: 'send_affiliate_outreach',
+    noun: 'affiliate outreach email',
+    verb: 'Send',
+    needs_write_tool: true,
+    shape: WRITE_SHAPES.message,
+    target: { table: 'affiliate_outreach_drafts' },
+    inputs: [],
   },
 
   // The second kind of write, and the test of whether any of this is generic:
