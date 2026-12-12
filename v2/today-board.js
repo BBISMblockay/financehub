@@ -593,7 +593,9 @@
     var acts = el('div', 'tb-decision-acts');
     if (ready.length) {
       var all = el('button', 'bcn-btn' + (primary ? ' bcn-btn--primary tb-move' : '') + ' tb-match-all',
-        ready.length === 1 ? 'Confirm this listing' : 'Confirm all ' + ready.length);
+        ready.length === 1 ? 'Confirm this listing'
+          : ready.length > MATCH_CAP ? 'Confirm the first ' + MATCH_CAP
+          : 'Confirm all ' + ready.length);
       all.type = 'button';
       all.id = 'tb-match-all';
       all.disabled = !!S.linking;

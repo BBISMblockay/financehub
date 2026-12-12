@@ -55,6 +55,7 @@ const R = createReporter('today-board');
 
 const MUTATIONS = {
   // The gap closer.
+  capsaysall: ['/today-board.js', "          : ready.length > MATCH_CAP ? 'Confirm the first ' + MATCH_CAP\n", ''],
   tieconfirmed: ['/today-board.js', "    return !(Number(row.others) > 0) && !!row.readiness_id && !!row.listing;",
     "    return !!row.readiness_id && !!row.listing;"],
   matchfolded: ['/today-board.js', "        node = entry.rows.length ? drawMatch(entry, jobKey, !decisionHasMove(entries)) : null;\n        into = root;",
@@ -507,6 +508,28 @@ const ANSWERS3_BOTH = (args) => {
       listing: 'Game Day Comfort Hoodie - Washed Black', units: '114', reason: 'Same hoodie', others: 0 }];
   }
   if (q.includes('GSTOCK')) return [{ claim: '1 of its 4 products has no units in the snapshot.' }];
+  return [];
+};
+// More confirmable products than one call may link: the press must say it
+// links the first 50, not "all 51". Serialised into the page, so the rows are
+// built inside and close over nothing.
+const ANSWERS3_MANY = (args) => {
+  const q = String((args && args.query) || '');
+  if (q.includes('GDEC')) {
+    return window.__LINKED__ ? [{ headline: 'One of 51 products on Big Drop is not linked to the listing it sells under.',
+      tradeoff: 'Until then this is a naming gap.', open_label: null, open_href: null }]
+      : [{ headline: 'None of the 51 products on Big Drop is linked to the listing it sells under.',
+        tradeoff: 'Until then this is a naming gap.', open_label: null, open_href: null }];
+  }
+  if (q.includes('GMATCH')) {
+    const n = window.__LINKED__ ? 1 : 51;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      out.push({ readiness_id: 'm-' + i, product: 'Tee ' + i + ' - Navy', listing: 'Shop Tee ' + i + ' - Navy',
+        units: '1', reason: 'Same tee, Navy in its SKU', others: 0 });
+    }
+    return out;
+  }
   return [];
 };
 const CONFIRM_OK = (args) => {
@@ -1072,6 +1095,22 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       && !!document.querySelector('.tb-decision .bcn-btn--primary')));
     R.eq(await text(both, '#tb-match-all'), 'Confirm this listing');
     await both.close();
+
+    R.test('more than one call can link says so, and links exactly that many', async () => {});
+    const many = await suite.open('/v2/today.html', TABLES3,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3_MANY, silo_confirm_launch_listings: CONFIRM_OK } });
+    await many.waitForFunction(() => !!document.querySelector('.tb-match'));
+    R.eq(await text(many, '#tb-match-all'), 'Confirm the first 50',
+      'a press that links 50 of 51 never says "all"');
+    await many.click('#tb-match-all');
+    await many.waitForFunction(() => /Linked/.test((document.querySelector('#status') || {}).textContent || '')
+      && document.querySelectorAll('.tb-match tr[data-readiness]').length === 1);
+    const sent = await many.evaluate(() => (window.__QUERIES__ || [])
+      .filter((q) => q.table === 'rpc:silo_confirm_launch_listings').map((q) => q.args.p_pairs.length));
+    R.eq(JSON.stringify(sent), '[50]', 'one call, the 50 the press named');
+    R.has(await text(many, '#status'), 'Linked 50 products');
+    R.eq(await text(many, '#tb-match-all'), 'Confirm this listing', 'and the one left over is offered again, by itself');
+    await many.close();
 
     R.test('a refused link says nothing was linked and leaves the offers up', async () => {});
     const refused = await suite.open('/v2/today.html', TABLES3,
