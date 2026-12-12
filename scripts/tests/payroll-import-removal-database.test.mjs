@@ -1,4 +1,4 @@
-// 20261212080000_drop_payroll_import_surface.sql on real PostgreSQL (PGlite),
+// 20261212110000_drop_payroll_import_surface.sql on real PostgreSQL (PGlite),
 // applied and then applied AGAIN, the way apply_all_post_merge.sql re-runs
 // every file.
 //
@@ -74,7 +74,7 @@ const MUTS = ['loosematch', 'nosurgery', 'definerview', 'keepcatalog', 'keepview
   'parentfirst', 'viewalpha', 'noidempotence', 'nobranchcount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
-const MIGRATION = '20261212080000_drop_payroll_import_surface.sql';
+const MIGRATION = '20261212110000_drop_payroll_import_surface.sql';
 const FRAGMENT = 'payroll_import_surface_gone.sql';
 const root = new URL('../../', import.meta.url);
 

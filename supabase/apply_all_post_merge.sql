@@ -5950,7 +5950,7 @@ CREATE POLICY "payment_requests_internal_update" ON public.payment_requests
   USING      (company_entity_id = active_company_id() AND current_user_can_manage_payment_requests())
   WITH CHECK (company_entity_id = active_company_id() AND current_user_can_manage_payment_requests());
 
--- CORRECTION 2026-12-12 (20261212080000): the three payroll_* policies that
+-- CORRECTION 2026-12-12 (20261212110000): the three payroll_* policies that
 -- stood here were removed with the tables they protected. This file is re-run
 -- against a LIVE database to settle a drift-check failure, and CREATE POLICY
 -- on a relation that no longer exists aborts the whole rebuild here, ~134,000
@@ -8095,7 +8095,7 @@ create index if not exists payment_requests_company_due_idx
   on public.payment_requests (company_entity_id, due_date)
   where due_date is not null;
 -- CORRECTION 2026-12-12: the payday index went with its table
--- (20261212080000); `create index` on a missing relation aborts the rebuild.
+-- (20261212110000); `create index` on a missing relation aborts the rebuild.
 create index if not exists mail_items_company_due_idx
   on public.mail_items (company_entity_id, due_date)
   where due_date is not null;
@@ -8319,7 +8319,7 @@ union all
 
 -- CORRECTION 2026-12-12: the PAYDAY branch stood here. It projected
 -- payroll_import_batches.check_date and deep-linked /payroll.html, a page
--- retired 2026-08-17; 20261212080000 dropped the table and took the branch off
+-- retired 2026-08-17; 20261212110000 dropped the table and took the branch off
 -- the live view. So this rebuild now builds the same NINE branches production
 -- has, and that migration's surgery is a no-op on a database rebuilt from this
 -- file -- which is what its early return is for.

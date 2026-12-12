@@ -1,4 +1,4 @@
--- ── The by-hand payroll import surface is gone (20261212080000) ────────────
+-- ── The by-hand payroll import surface is gone (20261212110000) ────────────
 -- Three tables and seven views landed a MANUAL upload that was retired
 -- 2026-08-17; nothing wrote to them after that and nothing in the books reads
 -- them. What this watches is the two ways a removal half-lands: the drop
@@ -21,7 +21,7 @@ select 'payroll import surface removed' as check_name,
                'payroll_department_cost_v', 'payroll_employee_cost_v',
                'payroll_pay_type_summary_v', 'payroll_register_bucket_v',
                'payroll_register_monthly_v', 'payroll_time_daily_summary_v')) is not null
-      then 'MISSING: a payroll import relation is still here -- run 20261212080000_drop_payroll_import_surface.sql'
+      then 'MISSING: a payroll import relation is still here -- run 20261212110000_drop_payroll_import_surface.sql'
     when to_regclass('public.silo_chat_schema_catalog') is not null
       and exists (select 1 from public.silo_chat_schema_catalog
                    where relname in (

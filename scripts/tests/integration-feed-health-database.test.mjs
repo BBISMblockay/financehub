@@ -251,7 +251,7 @@ for (const relname of SEEDED) {
 
 check('the descriptions that had a staleness verdict now say where to check instead');
 // The two payroll assertions that stood here went with the relations
-// themselves (20261212080000, 2026-12-12): neither migration seeds or
+// themselves (20261212110000, 2026-12-12): neither migration seeds or
 // rewrites a payroll description any more. ar_invoices and product_tags still
 // carry the same shape of note, so the rule is still measured.
 assert.match((await cat('ar_invoices')).description, /max\(last_seen_at\)/);

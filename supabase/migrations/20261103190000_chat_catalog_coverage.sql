@@ -148,7 +148,7 @@ with seed (relname, description, keywords) as (values
 
 -- Payroll -------------------------------------------------------------------
 -- The four payroll rows seeded here were REMOVED FROM THIS FILE on 2026-12-12,
--- when 20261212080000 dropped the relations they described. A seed row for a
+-- when 20261212110000 dropped the relations they described. A seed row for a
 -- relation that does not exist is worse than nothing: this file is re-run by
 -- apply_all_post_merge.sql, and it would put a payroll surface back in front of
 -- Ask SILO that no longer answers a query.

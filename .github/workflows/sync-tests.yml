@@ -4171,7 +4171,7 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
-      # Dropping the by-hand payroll import surface (20261212080000). The drop
+      # Dropping the by-hand payroll import surface (20261212110000). The drop
       # itself is ordinary; the SURGERY ON A LIVE VIEW DEFINITION is not, and
       # nothing else in this repo sees it: calendar_events_v is read with
       # pg_get_viewdef, split on the deparser's own UNION ALL separator and put

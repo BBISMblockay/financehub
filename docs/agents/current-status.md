@@ -245,7 +245,7 @@ Not bugs to fix blind — context so you don't mistake leftovers for live code:
   loaded for anyone, `buyer.html` and `checkwriter.html`, were deleted 2026-10-06 (keepsakes saved
   privately). A v2 wrapper's auth gate never covers its target's own URL
 - **Payroll BI was retired 2026-08-17** (`payroll.html` + `v2/hidden/payroll.html`) — a bad flow, per
-  Blake. **The payroll TABLES came out 2026-12-12** (`20261212080000`), because nothing had imported a
+  Blake. **The payroll TABLES came out 2026-12-12** (`20261212110000`), because nothing had imported a
   pay period since: `payroll_import_batches`, `payroll_register_lines`, `payroll_time_lines`, their
   seven read views, their Ask SILO catalog rows, and the `calendar_events_v` payday branch that still
   deep-linked the dead `/payroll.html`. What is still live and still spelled "payroll":

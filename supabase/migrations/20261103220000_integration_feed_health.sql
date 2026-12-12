@@ -193,7 +193,7 @@ update public.silo_chat_schema_catalog set
 where relname = 'instagram_account_insights_daily';
 
 -- The four payroll descriptions this block rewrote were REMOVED FROM THIS FILE
--- on 2026-12-12: 20261212080000 dropped the relations, and 20261103190000 no
+-- on 2026-12-12: 20261212110000 dropped the relations, and 20261103190000 no
 -- longer seeds them, so these updates matched nothing and only described a
 -- surface that is gone.
 

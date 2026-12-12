@@ -1,4 +1,4 @@
-## The payroll import surface was dropped (20261212080000)
+## The payroll import surface was dropped (20261212110000)
 
 `payroll_import_batches`, `payroll_register_lines`, `payroll_time_lines` and
 their seven `payroll_*_v` read views are gone, with their policies, grants,

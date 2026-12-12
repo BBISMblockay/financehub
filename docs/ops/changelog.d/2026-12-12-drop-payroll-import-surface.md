@@ -3,7 +3,7 @@
 Blake: "Payroll tables in database probably need to be deleted we are not
 importing payrolls by hand anymore or at all."
 
-Checked first, then removed in one migration (`20261212080000`):
+Checked first, then removed in one migration (`20261212110000`):
 
 - **Three tables gone** — `payroll_import_batches`, `payroll_register_lines`,
   `payroll_time_lines`. They landed a manual upload (a register file and a time

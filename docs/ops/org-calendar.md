@@ -46,7 +46,7 @@ This doc is the audit + architecture record for the org-wide calendar layer.
   **No deep link support.**
 - Payroll: **gone (2026-12-12).** The payday branch projected
   `payroll_import_batches.check_date`, and that table was dropped with the rest
-  of the by-hand payroll import surface (`20261212080000`) — nothing had
+  of the by-hand payroll import surface (`20261212110000`) — nothing had
   written to it since the upload page was retired 2026-08-17. The calendar is
   nine branches now, and payroll reaches the books from QuickBooks, which has
   no payday date to project.
@@ -152,7 +152,7 @@ Rejected:
   manual events ∪ launches ∪ campaign sends ∪ open task due dates ∪ active-PO
   ship/arrival dates ∪ open payment-request due dates ∪ live slots ∪ open
   mail due dates. `security_invoker = true`. (Payroll paydays were a tenth
-  branch until `20261212080000` dropped the table behind them.)
+  branch until `20261212110000` dropped the table behind them.)
 - Supporting indexes on `calendar_events(company_entity_id, start_on)` and on
   the source date columns the view scans.
 
@@ -202,7 +202,7 @@ live-schedule accept no row params yet — page-level links for now; adding
 **Dead link, fixed 2026-12-12 by removal.** `/payroll.html` was retired
 2026-08-17 and the payday branch went on hardcoding it, so the "OPEN PAYROLL"
 button 404'd. The branch, the three payroll import tables and their seven views
-are gone (`20261212080000`); `payroll_payday` and `payroll_batch` are no longer
+are gone (`20261212110000`); `payroll_payday` and `payroll_batch` are no longer
 part of the event contract, and `v2/calendar.html` no longer carries their
 labels.
 
