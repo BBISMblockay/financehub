@@ -546,7 +546,8 @@ count(c.block_key) filter (where c.wired) as wired,
 coalesce(max(d.asks), 0) as asks
 from ar left join c on c.area_key = ar.area_key left join d on d.area_key = ar.area_key
 group by ar.label, ar.slot, ar.open_href),
-u as (select count(*) as loose from c where area_key is null)
+u as (select count(*) as loose from c
+where area_key is null or area_key not in (select area_key from ar))
 select z.area, z.checks, z.wired, z.asks, z.state, z.open_href, z.note from (
 select case when checks = 0 then 0 when wired = 0 then 1 else 2 end as rk,
 asks as ask_n, area,
@@ -562,7 +563,7 @@ from t
 union all
 select 3, 0, 'Checks filed under no area',
 to_char(loose, 'FM999,999,999'), '0', '0', 'in none of the figures above',
-null::text, 'a check with no area is counted here and nowhere else'
+null::text, 'a check with no area, or one this board does not list, is counted here and nowhere else'
 from u where loose > 0) z
 order by z.rk, z.ask_n desc, z.area
 limit 200

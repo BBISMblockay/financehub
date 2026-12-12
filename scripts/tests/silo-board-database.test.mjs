@@ -101,7 +101,7 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'areawritegrant', 'areaanycompany', 'areaoffsitehref', 'oneaudience',
   'coverageblind', 'coverageloose', 'coverageaskanycompany', 'coverageaskforever',
   'moneyalwaysflow', 'moneynoamountok', 'coveragewiredalways', 'coveragewiredprefix',
-  'coveragecountssummary',
+  'coveragecountssummary', 'coverageunknownarea',
   'moneyquotesmirror', 'moneydollarminus', 'coveragecountspastes'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
@@ -747,6 +747,11 @@ $q$),
     // Every area reads watched, so an area nothing is watching looks covered.
     swap("case when checks = 0 then 'nothing is watching it'\nwhen wired = 0 then 'watched, not on a loop'\nelse 'watched' end as state",
       "'watched' as state");
+  }
+  if (MUT === 'coverageunknownarea') {
+    // Only a NULL area counts as unfiled, so a typo'd or switched-off area's
+    // checks are in no figure at all.
+    swap('where area_key is null or area_key not in (select area_key from ar))', 'where area_key is null)');
   }
   if (MUT === 'coverageloose') {
     // The checks filed under no area stop being counted anywhere.
@@ -2180,6 +2185,22 @@ test('Z  the lens says what nothing is watching, and counts only what you can re
     const loose = (await covRows()).find((x) => String(x.state) === 'in none of the figures above');
     assert.ok(loose, 'a check filed under no area vanished from the lens');
     assert.equal(String(loose.checks), '1', 'the uncounted checks are counted');
+    // area_key is free text with no foreign key: a check filed under a key the
+    // board does not list (a typo, a renamed area) or under an area switched
+    // off joins no row above, so it must land here too (review cycle 2).
+    await db.exec('reset role;');
+    await db.exec(`update public.silo_board_blocks set area_key = 'inventory'
+                    where block_key = 'job.launch.ev.giveaway'`);
+    await db.exec(`update public.silo_board_areas set active = false where area_key = 'cost'`);
+    await as(UA, A);
+    const after = await covRows();
+    const loose2 = after.find((x) => String(x.state) === 'in none of the figures above');
+    const costEv = Number((await one(`select count(*)::int as n from public.silo_board_blocks
+       where active and kind = 'evidence' and area_key = 'cost'`)).n);
+    assert.ok(costEv > 0, 'no cost evidence to switch off');
+    assert.equal(String(loose2.checks), String(2 + costEv),
+      'a check under an unknown or switched-off area vanished from the lens');
+    assert.ok(!after.find((x) => String(x.area) === 'Product cost and margin'), 'a switched-off area still drew');
   } finally {
     await db.exec('reset role;');
     await db.exec('rollback');
