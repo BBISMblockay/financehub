@@ -3017,6 +3017,36 @@ jobs:
           mutate "att.inline_error = got.error + ' Download it from the link instead.';" "return rpcResult(id, toolErr(got.error));" "a PDF that cannot be carried loses the email too"
           cp /tmp/handler.bak "$H"
 
+      # Dropping the by-hand payroll import surface (20261212110000). The drop
+      # itself is ordinary; the SURGERY ON A LIVE VIEW DEFINITION is not, and
+      # nothing else in this repo sees it: calendar_events_v is read with
+      # pg_get_viewdef, split on the deparser's own UNION ALL separator and put
+      # back one branch shorter. The AP branch's text says 'payroll_payment' --
+      # the live W-2 route -- so a substring match would take two branches and
+      # the calendar would lose its payment-due events. The verify fragment is
+      # EXECUTED here too, before and after, because nothing else runs one
+      # before production does.
+      - name: Execute the payroll-removal regressions
+        run: |
+          node --test scripts/tests/payroll-import-removal-database.test.mjs
+          # The names are READ OUT OF THE SUITE, never listed here: a copy of
+          # the list is a copy that goes stale the next time one is added.
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/payroll-import-removal-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(PAYROLL_REMOVAL_MUTATION="$m" node --test scripts/tests/payroll-import-removal-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
   finance-database-3:
     name: Finance database regressions (3/4)
     needs: scope
@@ -4175,36 +4205,6 @@ jobs:
           for m in latededucted anyforecast notstockedbuys plannedbuys negativeotb pastorderby leadsilent mixsilent anycompany projtwice overallocate oversum noracelock unscaledoverride; do
             if BUY_PLAN_MUTATION="$m" node scripts/tests/buy-plan-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
-      # Dropping the by-hand payroll import surface (20261212110000). The drop
-      # itself is ordinary; the SURGERY ON A LIVE VIEW DEFINITION is not, and
-      # nothing else in this repo sees it: calendar_events_v is read with
-      # pg_get_viewdef, split on the deparser's own UNION ALL separator and put
-      # back one branch shorter. The AP branch's text says 'payroll_payment' --
-      # the live W-2 route -- so a substring match would take two branches and
-      # the calendar would lose its payment-due events. The verify fragment is
-      # EXECUTED here too, before and after, because nothing else runs one
-      # before production does.
-      - name: Execute the payroll-removal regressions
-        run: |
-          node --test scripts/tests/payroll-import-removal-database.test.mjs
-          # The names are READ OUT OF THE SUITE, never listed here: a copy of
-          # the list is a copy that goes stale the next time one is added.
-          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/payroll-import-removal-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
-          echo "mutations: $names"
-          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
-          for m in $names; do
-            out="$(PAYROLL_REMOVAL_MUTATION="$m" node --test scripts/tests/payroll-import-removal-database.test.mjs 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'could not find its target'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
               exit 1
             fi
             echo "$m failed the suite, as it must"
