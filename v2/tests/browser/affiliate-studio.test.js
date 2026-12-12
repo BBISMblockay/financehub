@@ -73,6 +73,8 @@
  *   AFFILIATE_UI_MUTATION=lanesendundo  an email SILO sent offers an Undo that cannot call it back
  *   AFFILIATE_UI_MUTATION=lanesendmsg   a refused send hides the runner's reason behind a status code
  *   AFFILIATE_UI_MUTATION=laneconnectoff Connect Gmail is offered where the workspace has actions off
+ *   AFFILIATE_UI_MUTATION=lanesendaihides a connected AI app hides Send and next from a person with a mailbox
+ *   AFFILIATE_UI_MUTATION=lanesendqundo the Queue offers Undo for an email SILO sent
  *   AFFILIATE_UI_MUTATION=lanesendvia   with two mailboxes, the one pressed is not the one asked for
  *   AFFILIATE_UI_MUTATION=claimany   claiming one drop marks a different one
  *   AFFILIATE_UI_MUTATION=launchpushui a launch card lists its products again
@@ -497,6 +499,14 @@ const MUTATIONS = {
     "        acts: (snd && !snd.off ? '<a class=",
     "        acts: (snd ? '<a class="],
   // Two mailboxes: the button pressed names the one SILO must send from.
+  // Review of #1663: an AI app must not hide the mailbox send, and the Queue
+  // must not offer Undo for a real send either.
+  lanesendaihides: ['/affiliates/studio.js',
+    "    if (canSend && !(S.sender?.via || S.sender?.choices)) return { k: 'ai'",
+    "    if (canSend) return { k: 'ai'"],
+  lanesendqundo: ['/affiliates/studio.js',
+    "    if (st.k === 'done') return S.justSent[x.id]?.via ? '' : `",
+    "    if (st.k === 'done') return `"],
   lanesendvia: ['/affiliates/studio.js',
     "target: id, inputs: via ? { connection: via } : {} });",
     "target: id, inputs: {} });"],
@@ -3676,7 +3686,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // says SILO sends and marks it, and one press sends and moves on.
     {
       const lnPr = (id, name, extra) => ({ id, company_entity_id: CO, program_id: PROG, display_name: name, platform: 'instagram', collected_at: now, evidence: {}, ...extra });
+      // An AI app that may send outreach is connected too: a mailbox SILO can
+      // send from still wins for a message no app has claimed (review of #1663).
       const sendTables = { ...ctTables,
+        silo_api_grants: [{ id: 'g-ai', user_id: 'test-user', company_entity_id: CO, client_id: 'c-claude', scopes: ['outreach:send'], expires_at: '2099-01-01T00:00:00Z', revoked_at: null }],
         affiliate_prospects: [
           lnPr('p-ada', 'Ada Email', { handle: '@adaemail', contact_email: 'ada@creator.invalid', source: 'serp', status: 'approved' }),
           lnPr('p-bea', 'Bea Social', { handle: '@beasocial', profile_url: 'https://www.instagram.com/beasocial', contact_email: null, source: 'serp', status: 'approved' })],
@@ -3684,8 +3697,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
           { id: 'L1', company_entity_id: CO, program_id: PROG, prospect_id: 'p-ada', state: 'approved', channel: 'email', recipient_email: 'ada@creator.invalid', subject: 'Partner with us?', body: 'Hi Ada, join here: {signup_link}', created_at: '2026-12-01T00:00:00Z' },
           { id: 'L2', company_entity_id: CO, program_id: PROG, prospect_id: 'p-bea', state: 'approved', channel: 'dm', recipient_email: null, recipient_handle: '@beasocial', subject: 'Hi', body: 'Hey Bea, join here: {signup_link}', created_at: '2026-12-02T00:00:00Z' }] };
       const CARD = '00000000-0000-4000-8000-0000000000a1';
-      const openWith = async (answers) => {
-        const pg = await suite.open('/v2/affiliates/index.html', sendTables, { ready, rpc: ctRpc,
+      // Without the AI app, for the cases where the copy path must show: with
+      // one that may send, an unclaimed email is the app's to send.
+      const noAiTables = { ...sendTables, silo_api_grants: [] };
+      const openWith = async (answers, tbl = sendTables) => {
+        const pg = await suite.open('/v2/affiliates/index.html', tbl, { ready, rpc: ctRpc,
           edge: { 'silo-action-run': answers, 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=x', expires_at: '2026-12-31T00:00:00Z' } } } });
         pg.on('pageerror', (e) => errors.push(e.message));
         await closeDialog(pg);
@@ -3719,6 +3735,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(await text(sd, '#outreachBody .af-lane-sent'), 'sent from Gmail', 'the send is one line naming the mailbox');
       R.ok('with no Undo, because an email cannot be called back', !(await sd.$('#outreachBody .af-lane-sent [data-act="draft-sent-undo"]')));
       R.has(await text(sd, '#status'), 'Sent from Gmail to ada@creator.invalid', 'and the status says where it went');
+      // The Queue shows the same send for its minute, also without an Undo
+      // that could only fail (review of #1663).
+      await toQueue(sd);
+      await sd.waitForFunction(() => /Sent just now/.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('the Queue offers no Undo for an email SILO sent', !(await sd.$('#outreachBody [data-act="draft-sent-undo"][data-id="L1"]')));
       await sd.close();
 
       // A refused send says why, leaves the person in front of you, and
@@ -3731,13 +3752,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await rf.close();
 
       // No mailbox: the copy path stays, with Connect Gmail beside it.
-      const nm = await openWith([{ status: 200, body: { ok: true, via: null, choices: null, blocked: 'no connected system can send email' } }]);
+      const nm = await openWith([{ status: 200, body: { ok: true, via: null, choices: null, blocked: 'no connected system can send email' } }], noAiTables);
       R.ok('with no mailbox the card still copies', !!(await nm.$('#outreachBody .af-lane .bcn-btn--primary[data-act="draft-copy-send"]')));
       R.ok('and offers Connect Gmail, which opens the connectors', !!(await nm.$('#outreachBody .af-lane a[href="../silo-chat.html?tools=1"]')));
       await nm.close();
 
       // Actions switched off for the workspace: no door to nowhere.
-      const off = await openWith([{ status: 403, body: { error: 'Ask SILO actions are not enabled for this workspace.', code: 'actions_disabled' } }]);
+      const off = await openWith([{ status: 403, body: { error: 'Ask SILO actions are not enabled for this workspace.', code: 'actions_disabled' } }], noAiTables);
       R.ok('actions off: the copy path, and no Connect Gmail', !!(await off.$('#outreachBody .af-lane [data-act="draft-copy-send"]')) && !(await off.$('#outreachBody .af-lane a[href*="tools=1"]')));
       await off.close();
 

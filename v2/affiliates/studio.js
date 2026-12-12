@@ -3372,7 +3372,9 @@ function renderOutreach() {
     if (x.state === 'exported' && app) return { k: 'ai', line: `${app} is sending this` };
     if (x.state === 'exported') return { k: 'hand', line: `Exported ${fmtDate(x.exported_at)}, not marked sent` };
     if (isDm(x)) return { k: 'dm', line: `Message them on ${dmInfo(x).name}` };
-    if (canSend) return { k: 'ai', line: 'Your AI will send this' };
+    // A mailbox SILO can send from wins over an AI app for a message no app
+    // has claimed yet: the person is right here with one press to send it.
+    if (canSend && !(S.sender?.via || S.sender?.choices)) return { k: 'ai', line: 'Your AI will send this' };
     return { k: 'hand', line: 'Ready to send from your own email' };
   };
   // One primary button per row (Blake's Studio rule), and none at all on a
@@ -3381,7 +3383,8 @@ function renderOutreach() {
     if (!MANAGE) return '';
     const st = stage(x);
     if (st.k === 'ai') return '';
-    if (st.k === 'done') return `<div class="af-rowacts">${btn('Undo', 'draft-sent-undo', { id: x.id }, 'ghost')}</div>`;
+    // An email SILO sent has left the building: nothing to undo.
+    if (st.k === 'done') return S.justSent[x.id]?.via ? '' : `<div class="af-rowacts">${btn('Undo', 'draft-sent-undo', { id: x.id }, 'ghost')}</div>`;
     if (st.k === 'dm') {
       const { url, name } = dmInfo(x);
       return `<div class="af-rowacts">${btn('Copy & open', 'dm-send-open', { id: x.id }, 'primary', { title: `Copies the message, opens ${name}, and marks it sent` })}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
