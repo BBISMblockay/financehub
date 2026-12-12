@@ -32,12 +32,12 @@ alter table public.silo_board_blocks
                   --   evidence  claim                     (detail extra)
                   --   moved     label, value              (note extra)
                   --   followup  label, open_href
-                  'decision', 'evidence', 'moved', 'followup'));
+                  'decision', 'evidence', 'moved', 'followup', 'link'));
 
 alter table public.silo_board_blocks drop constraint if exists silo_board_blocks_title_len;
 alter table public.silo_board_blocks
   add constraint silo_board_blocks_title_len
-  check (kind in ('quiet', 'decision', 'followup')
+  check (kind in ('quiet', 'decision', 'followup', 'link')
          or (title is not null and length(btrim(title)) between 2 and 80));
 
 -- The follow-up strip. Four rows, ordered, each a live count and the page that

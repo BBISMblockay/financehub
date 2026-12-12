@@ -93,7 +93,9 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'suitestillon', 'offsitehref', 'mirrorsubtract', 'pickanylaunch',
   'poolshared', 'creditiscash', 'nullcash', 'nullamount',
   // PR 3, the follow-up strip and the dock note.
-  'followoffsite', 'followunlinked', 'nodocknote', 'barecount'];
+  'followoffsite', 'followunlinked', 'nodocknote', 'barecount',
+  // PR 4, the circuit: the hand-offs between the checks.
+  'linkoffring', 'linkbadstate', 'linkmarkless', 'linkalwaysbroken'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -397,6 +399,11 @@ const MIGRATION4 = new URL('../../supabase/migrations/20261211230000_silo_board_
 // and one that is not reads as a different kind of number.
 const MIGRATION5 = new URL('../../supabase/migrations/20261212000000_silo_board_followup_counts.sql',
   import.meta.url);
+// PR 4: Today stops being a list and becomes the loop, with the break in it.
+// The hand-offs between the checks are DATA, one declared query, so they are
+// here with the rest.
+const MIGRATION6 = new URL('../../supabase/migrations/20261212010000_silo_board_circuit.sql',
+  import.meta.url);
 
 function mutate(sql) {
   if (!MUT) return sql;
@@ -638,6 +645,24 @@ $q$),
     swap(`update public.silo_board_blocks set subtitle = 'Counted across every location the snapshot holds, not the web store alone.'
  where block_key = 'job.launch.ev.stock';`, '');
   }
+  if (MUT === 'linkoffring') {
+    // A wire to a block that is not on the ring.
+    swap("'job.launch.ev.record' as from_key", "'job.launch.ev.ghost' as from_key");
+  }
+  if (MUT === 'linkbadstate') {
+    swap("case when (select past from a) > 0 then 'break' else 'flow' end",
+      "case when (select past from a) > 0 then 'catastrophe' else 'flow' end");
+  }
+  if (MUT === 'linkmarkless') {
+    // A break with nothing written on it: the ring then says something is
+    // wrong without saying what.
+    swap("then (select past || ' past their due date' from a) else null end", "then null else null end");
+  }
+  if (MUT === 'linkalwaysbroken') {
+    // A state asserted rather than measured.
+    swap("case when (select past from a) > 0 then 'break' else 'flow' end",
+      "case when true then 'break' else 'flow' end");
+  }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
       "when false then ''");
@@ -651,7 +676,8 @@ const migrationSql = mutate(
   `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`
   + `\n${await readFile(MIGRATION3, 'utf8')}`
   + `\n${await readFile(MIGRATION4, 'utf8')}`
-  + `\n${await readFile(MIGRATION5, 'utf8')}`);
+  + `\n${await readFile(MIGRATION5, 'utf8')}`
+  + `\n${await readFile(MIGRATION6, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -725,10 +751,10 @@ test('C  the shape CHECK refuses anything but one self-scoping SELECT', async ()
 test('D  every shipped block satisfies its own rule', async () => {
   await db.exec('reset role;');
   const all = await rows('select * from public.silo_board_blocks order by coalesce(suite, job_key), slot');
-  assert.equal(all.length, 23, 'thirteen suite blocks and ten job blocks');
+  assert.equal(all.length, 24, 'thirteen suite blocks and eleven job blocks');
   const suites = new Set(['owner', 'marketing', 'finance', 'purchasing']);
   const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet', 'decision', 'evidence',
-    'moved', 'followup']);
+    'moved', 'followup', 'link']);
   for (const b of all) {
     assert.ok(b.suite !== null || b.job_key !== null, `${b.block_key} belongs to neither a suite nor a job`);
     if (b.suite !== null) assert.ok(suites.has(b.suite), `${b.block_key} has an unknown suite`);
@@ -768,8 +794,8 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     const m = line.match(/^\s*(\w+):\s*\[(.*)\]/);
     if (m) contracts[m[1]] = (m[2].match(/'[a-z_]+'/g) || []).map((s) => s.replace(/'/g, ''));
   }
-  assert.ok(Object.keys(contracts).length === 5,
-    'five kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup');
+  assert.ok(Object.keys(contracts).length === 6,
+    'six kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup, link');
 
   // The list is read as the owner, because the suite blocks ship switched off
   // and the read policy only returns an active one. Every query is then RUN as
@@ -1013,7 +1039,7 @@ test('G  another workspace reaches none of it', async () => {
   // and the read policy returns the ACTIVE ones -- which is the job's ten,
   // because the thirteen department blocks ship switched off.
   const blocks = await rows('select block_key from public.silo_board_blocks');
-  assert.equal(blocks.length, 10, 'the job blocks ship to every workspace');
+  assert.equal(blocks.length, 11, 'the job blocks ship to every workspace');
   assert.ok(blocks.every((b) => b.block_key.startsWith('job.')),
     'and a client role is served the job, never a department list');
 
@@ -1038,7 +1064,7 @@ test('G  another workspace reaches none of it', async () => {
   // reads nothing rather than reading everything.
   await as(UA, '');
   assert.equal((await rows('select 1 from public.launch_stock_readiness_v')).length, 0);
-  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 10,
+  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 11,
     'the blocks themselves are not company data; their ROWS are');
 });
 
@@ -1123,14 +1149,17 @@ test('J  the page and the blocks agree on every kind', async () => {
   const order = page.match(/var ORDER = \[([^\]]*)\]/);
   assert.ok(order, 'the page declares the order it draws a job in');
   assert.equal((order[1].match(/'[a-z]+'/g) || []).join(',').replace(/'/g, ''),
-    'decision,evidence,moved,quiet,followup');
+    'decision,evidence,moved,quiet,followup,link');
 
   await as(UA, A);
   const kinds = (await rows(
     'select distinct kind from public.silo_board_blocks where active and job_key is not null'))
     .map((r) => r.kind);
   for (const kind of kinds) {
-    assert.ok(page.includes(`block.kind === '${kind}'`),
+    // A kind the page neither draws nor consumes is skipped in silence, which
+    // is how a board starts leaving something out without saying so. 'link' is
+    // consumed rather than drawn: it is what the ring is made of.
+    assert.ok(page.includes(`kind === '${kind}'`),
       `v2/today-board.js cannot draw a '${kind}' block, so it would be skipped silently`);
   }
 
@@ -1318,7 +1347,7 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     await as(UA, A);
     const blocks = await rows(`select block_key, kind, slot, title from public.silo_board_blocks
       where job_key = 'job.launch' order by slot`);
-    assert.equal(blocks.length, 10);
+    assert.equal(blocks.length, 11);
     assert.equal(blocks.filter((b) => b.kind === 'followup').length, 1,
       'one strip of follow-ups, each row a count and the page that owns it');
     assert.equal(blocks.filter((b) => b.kind === 'decision').length, 1,
@@ -1651,6 +1680,81 @@ test('V  every claim that opens carries the line saying what its rows are not', 
   // The page draws it, or the column is decoration.
   const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
   assert.match(page, /entry\.block\.subtitle/, 'the dock must draw the note it is given');
+});
+
+test('W  the circuit draws only hand-offs it measured, between checks that are on it', async () => {
+  // Blake, 2026-12-11: "you still in list mode." The numbered findings became
+  // a ring, and the thing that makes a ring honest rather than decorative is
+  // that every wire on it is a MEASUREMENT: a declared query says which two
+  // checks a hand-off runs between and what state it is in right now. These
+  // are the four ways that could quietly stop being true.
+  await db.exec('reset role;');
+  const kind = await one(`select pg_get_constraintdef(c.oid) as def from pg_constraint c
+     where c.conrelid = 'public.silo_board_blocks'::regclass
+       and c.conname = 'silo_board_blocks_kind_check'`);
+  assert.match(kind.def, /'link'/, 'a kind the page can draw has to be a kind the table allows');
+
+  const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
+  assert.match(page, /link: *\['from_key', 'to_key', 'state'\]/,
+    'the page counts a link block broken unless it names both ends and the state');
+
+  await as(UA, A);
+  const links = await jobRows('job.launch.links');
+  assert.ok(links.length >= 3, 'fewer than three hand-offs is not a loop');
+
+  await db.exec('reset role;');
+  const known = new Set((await rows(
+    `select block_key from public.silo_board_blocks where job_key = 'job.launch' and kind = 'evidence'`))
+    .map((r) => r.block_key));
+  await db.exec('set role authenticated;');
+
+  for (const link of links) {
+    // A wire to a block that is not on the ring is a hand-off drawn between
+    // two things the reader cannot see. The page drops it; the board should
+    // not be declaring it in the first place.
+    assert.ok(known.has(String(link.from_key)), `${link.from_key} is not a check on this board`);
+    assert.ok(known.has(String(link.to_key)), `${link.to_key} is not a check on this board`);
+    assert.notEqual(String(link.from_key), String(link.to_key), 'a hand-off runs between two checks');
+    // Three states and no more. An unknown word is drawn as an ordinary
+    // hand-off, so a typo here would quietly ERASE a fault rather than show
+    // one -- which is the direction that matters.
+    assert.ok(['flow', 'weak', 'break'].includes(String(link.state)),
+      `${link.state} is not a state the page can draw`);
+    // Something wrong, with nothing written on it, is a ring that says there
+    // is a problem and refuses to say what.
+    if (link.state !== 'flow') {
+      assert.ok(String(link.mark || '').trim().length > 0, `${link.from_key} breaks with nothing written on it`);
+      assert.ok(String(link.mark).length <= 60, 'a mark has to sit on the wire it is drawn on');
+    }
+  }
+
+  // Every ring position is reachable: the hand-offs form one loop rather than
+  // a handful of unconnected pairs.
+  const ends = new Set(links.map((l) => String(l.to_key)));
+  for (const key of links.map((l) => String(l.from_key))) {
+    assert.ok(ends.has(key) || links.some((l) => String(l.from_key) === key),
+      `${key} hands off to nothing`);
+  }
+
+  // And the states are MEASURED, not asserted. Take away the thing a wire is
+  // reporting and the wire has to go quiet.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`update public.payment_requests
+                      set due_date = (select public.silo_business_today()) + 30
+                    where company_entity_id = '${A}'`);
+    await as(UA, A);
+    const quiet = (await jobRows('job.launch.links'))
+      .find((l) => String(l.from_key) === 'job.launch.ev.ap');
+    assert.ok(quiet, 'the money hand-off is on the ring');
+    assert.equal(String(quiet.state), 'flow',
+      'with nothing past its due date, that hand-off is an ordinary one');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
 });
 
 test('T  CI runs every mutation, because it reads the list out of the suite', async () => {

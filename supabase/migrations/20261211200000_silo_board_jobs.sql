@@ -94,13 +94,13 @@ alter table public.silo_board_blocks
                   -- follow-up block that later file inserted already exists --
                   -- and a constraint this file re-adds without it would fail
                   -- the whole rebuild. Same class as the cascade drops above.
-                  'decision', 'evidence', 'moved', 'followup'));
+                  'decision', 'evidence', 'moved', 'followup', 'link'));
 
 -- A decision carries no heading either: it IS the heading.
 alter table public.silo_board_blocks drop constraint if exists silo_board_blocks_title_len;
 alter table public.silo_board_blocks
   add constraint silo_board_blocks_title_len
-  check (kind in ('quiet', 'decision', 'followup')
+  check (kind in ('quiet', 'decision', 'followup', 'link')
          or (title is not null and length(btrim(title)) between 2 and 80));
 
 create index if not exists silo_board_blocks_job_idx

@@ -70,14 +70,15 @@
     evidence: ['claim'],
     moved:    ['label', 'value'],
     quiet:    ['label'],
-    followup: ['label', 'open_href']
+    followup: ['label', 'open_href'],
+    link:     ['from_key', 'to_key', 'state']
   };
 
   /* The order the page draws, whatever order the rows arrive in. A kind this
    * page does not know (the four PR 1 suite kinds, or one added later by a
    * migration this file has not caught up with) is not drawn at all -- and
    * because it is never drawn it is never counted as read either. */
-  var ORDER = ['decision', 'evidence', 'moved', 'quiet', 'followup'];
+  var ORDER = ['decision', 'evidence', 'moved', 'quiet', 'followup', 'link'];
 
   /* How long before it looks again by itself, and how often it checks whether
    * it is time. Nothing fires while the tab is hidden. */
@@ -102,6 +103,7 @@
     lastLook: {},          // block_key -> Date this browser last read that block
     moved: {},             // block_key -> true, this check is not what it was
     open: {},              // block_key -> true  (its dock is open)
+    pick: null,            // block_key of the node open on the circuit
     timer: null
   };
 
@@ -310,8 +312,8 @@
     return n;
   }
 
-  function section(label) {
-    var sec = el('div', 'tb-sec');
+  function section(label, cls) {
+    var sec = el('div', 'tb-sec' + (cls ? ' ' + cls : ''));
     sec.appendChild(el('div', 'tb-sec-label', label));
     sec.appendChild(el('div', 'tb-sec-rule'));
     return sec;
@@ -474,7 +476,8 @@
       var label = entry.block.title
         || (entry.block.kind === 'decision' ? 'the decision'
             : entry.block.kind === 'quiet' ? 'everything else'
-            : entry.block.kind === 'followup' ? 'where to go next' : entry.block.kind);
+            : entry.block.kind === 'followup' ? 'where to go next'
+            : entry.block.kind === 'link' ? 'the hand-offs' : entry.block.kind);
       var pill = el('span', 'tb-pill tb-pill--' + state);
       pill.setAttribute('data-pill', entry.block.block_key);
       pill.appendChild(el('b', 'tb-pill-dot'));
@@ -517,6 +520,101 @@
     var jobs = S.jobs || [];
     for (var i = 0; i < jobs.length; i++) if (jobs[i].job_key === S.job) return jobs[i];
     return jobs[0] || null;
+  }
+
+
+  /* ------------------------------------------------------------ circuit */
+
+  /* The evidence blocks, as nodes, in the order their slots put them around
+   * the ring. A check still running is a node too: a ring that appears only
+   * once everything has answered cannot show you what it is doing. */
+  function circuitNodes(entries) {
+    return entries
+      .filter(function (e) { return e.block.kind === 'evidence' && !e.failed && !e.broken; })
+      .map(function (e) {
+        return {
+          key: e.block.block_key,
+          label: e.block.title || 'check',
+          pending: !!e.pending,
+          moved: !!e.moved
+        };
+      });
+  }
+
+  function linkEntryOf(entries) {
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (e.block.kind === 'link' && !e.pending && !e.failed && !e.broken) return e;
+    }
+    return null;
+  }
+
+  function entryByKey(entries, key) {
+    for (var i = 0; i < entries.length; i++) if (entries[i].block.block_key === key) return entries[i];
+    return null;
+  }
+
+  /** Which node the ring opens on: the first one a measured break touches, so
+   *  the page opens on the thing that is wrong rather than on whatever sorts
+   *  first. With nothing broken it opens on nothing. */
+  function firstBroken(nodes, rows) {
+    var worst = null;
+    (rows || []).forEach(function (r) {
+      if (String(r.state || '').toLowerCase() !== 'break' || worst) return;
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].key === String(r.from_key)) { worst = nodes[i].key; return; }
+      }
+    });
+    return worst;
+  }
+
+  /* The claim behind whichever node is open, under the ring, with its query.
+   * The ring says WHERE; this says what the check actually read. */
+  function drawCaption(entry) {
+    var wrap = el('div', 'tc-caption');
+    wrap.setAttribute('data-caption', entry.block.block_key);
+    var row = entry.rows[0] || {};
+    wrap.appendChild(el('div', 'tc-caption-claim', row.claim));
+    if (row.detail) wrap.appendChild(el('div', 'tc-caption-detail', row.detail));
+    var acts = el('div', 'tb-decision-acts');
+    if (entry.moved) acts.appendChild(el('span', 'tb-moved-tag', 'moved'));
+    acts.appendChild(sourceChip(entry));
+    var link = openLink(row);
+    if (link) acts.appendChild(link);
+    wrap.appendChild(acts);
+    if (S.open[entry.block.block_key]) wrap.appendChild(drawDock(entry));
+    return wrap;
+  }
+
+  /** The ring, or null when this page cannot honestly draw one: no link block
+   *  answered, too few nodes, or the drawing module did not load. */
+  function drawCircuit(entries) {
+    if (!window.SiloTodayCircuit || !window.SiloTodayCircuit.draw) return null;
+    var linkEntry = linkEntryOf(entries);
+    if (!linkEntry) return null;
+    var nodes = circuitNodes(entries);
+    if (!nodes.length) return null;
+
+    if (S.pick && !entryByKey(entries, S.pick)) S.pick = null;
+    if (!S.pick) S.pick = firstBroken(nodes, linkEntry.rows);
+
+    var svg = window.SiloTodayCircuit.draw({
+      nodes: nodes,
+      links: linkEntry.rows,
+      selected: S.pick,
+      onPick: function (key) {
+        if (S.pick === key) { delete S.open[key]; S.pick = null; }
+        else { S.pick = key; S.open[key] = true; }
+        render();
+      }
+    });
+    if (!svg) return null;
+
+    var wrap = el('div', 'tc-wrap');
+    wrap.appendChild(svg);
+    var picked = S.pick ? entryByKey(entries, S.pick) : null;
+    if (picked && !picked.pending && !picked.failed && !picked.broken) wrap.appendChild(drawCaption(picked));
+    return wrap;
   }
 
   function render() {
@@ -584,6 +682,13 @@
     root.appendChild(drawTrace(entries));
 
     var drawn = 0;
+    // The ring, when a link block answered. The numbered evidence below is
+    // the same blocks in the shape a phone can read, and the shape this page
+    // falls back to when no link block ships -- it is never removed, only
+    // folded away by today-circuit.css on a screen wide enough for the ring.
+    var ring = drawCircuit(entries);
+    var ringPlaced = false;
+    root.className = ring ? 'tb-wrap tb-wrap--ring' : 'tb-wrap';
     var broke = 0;
     var evidence = 0;
     var follow = [];
@@ -594,7 +699,7 @@
       var node = null;
       if (entry.block.kind === 'decision') node = drawDecision(entry);
       else if (entry.block.kind === 'evidence') {
-        if (!openedWhy) { root.appendChild(section('Why')); openedWhy = true; }
+        if (!openedWhy) { root.appendChild(section('Why', 'tb-sec--why')); openedWhy = true; }
         evidence += 1;
         node = drawEvidence(entry, evidence);
       } else if (entry.block.kind === 'moved') {
@@ -608,7 +713,14 @@
         node = null;
       }
       if (node) { root.appendChild(node); drawn += 1; }
+      // The decision leads, then the loop it was read off. The ring goes under
+      // the sentence it explains, never above it.
+      if (ring && !ringPlaced && entry.block.kind === 'decision') {
+        root.appendChild(ring); ringPlaced = true; drawn += 1;
+      }
     });
+
+    if (ring && !ringPlaced) { root.appendChild(ring); ringPlaced = true; drawn += 1; }
 
     if (follow.length) {
       root.appendChild(section('Where to go next'));
@@ -677,6 +789,8 @@
     _internals: {
       REQUIRED: REQUIRED, ORDER: ORDER, HREF_OK: HREF_OK, keeps: keeps, fill: fill, shown: shown,
       blocksOf: blocksOf, rowSig: rowSig, noteAnswer: noteAnswer, clockText: clockText,
+      circuitNodes: circuitNodes, linkEntryOf: linkEntryOf, firstBroken: firstBroken,
+      drawCircuit: drawCircuit,
       SEEN_KEY: SEEN_KEY, RELOOK_MS: RELOOK_MS, tick: tick, state: S
     }
   };
