@@ -196,7 +196,7 @@ jobs:
           area margin       '^(v2/product-margin\.html|v2/tests/browser/product-margin)'
           area underwriting '^v2/underwriting/'
           area demand       '^(v2/(inventory|demand-plan|buy-plan)\.(html|js|css)|v2/tests/(browser/inventory-(demand|buy)-plan|unit/(demand|buy)-plan)\.)'
-          area board        '^(v2/today(-board)?\.(html|js|css)|v2/tests/(browser|unit)/today-board\.)'
+          area board        '^(v2/today(-board|-circuit)?\.(html|js|css)|v2/tests/(browser|unit)/today-(board|circuit)\.)'
 
   unit:
     name: Unit
@@ -531,6 +531,8 @@ jobs:
       # database.
       - name: Board contracts (no browser)
         run: node v2/tests/unit/today-board.test.js
+      - name: The circuit's own contracts
+        run: node v2/tests/unit/today-circuit.test.js
       - name: The job board
         run: node v2/tests/browser/today-board.test.js
       - name: Those guards, removed, must break it

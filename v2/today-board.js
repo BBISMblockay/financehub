@@ -26,7 +26,8 @@
  *
  * WHERE EVERY WORD COMES FROM. public.silo_board_jobs (the question) and
  * public.silo_board_blocks (the decision, the evidence, what moved, the
- * follow-ups), migrations 20261211200000 and 20261211230000. One declared
+ * follow-ups), migrations 20261211200000, 20261211230000 and 20261212020000
+ * (the `link` rows the ring is drawn from). One declared
  * SELECT per block, written only by a migration, run here through
  * `chat_run_readonly_query` (SECURITY INVOKER, SELECT-only), so RLS is the
  * tenant boundary exactly as on every other page and the page costs no model
@@ -48,6 +49,7 @@
  *   moved     label, value                 (note extra)
  *   quiet     label
  *   followup  label, open_href
+ *   link      from_key, to_key, state      (mark extra)
  * A block whose first row is missing a required column is counted as broken,
  * not drawn with blanks -- a half-drawn block is how a board starts lying.
  *
@@ -70,14 +72,15 @@
     evidence: ['claim'],
     moved:    ['label', 'value'],
     quiet:    ['label'],
-    followup: ['label', 'open_href']
+    followup: ['label', 'open_href'],
+    link:     ['from_key', 'to_key', 'state']
   };
 
   /* The order the page draws, whatever order the rows arrive in. A kind this
    * page does not know (the four PR 1 suite kinds, or one added later by a
    * migration this file has not caught up with) is not drawn at all -- and
    * because it is never drawn it is never counted as read either. */
-  var ORDER = ['decision', 'evidence', 'moved', 'quiet', 'followup'];
+  var ORDER = ['decision', 'evidence', 'moved', 'quiet', 'followup', 'link'];
 
   /* How long before it looks again by itself, and how often it checks whether
    * it is time. Nothing fires while the tab is hidden. */
@@ -102,6 +105,8 @@
     lastLook: {},          // block_key -> Date this browser last read that block
     moved: {},             // block_key -> true, this check is not what it was
     open: {},              // block_key -> true  (its dock is open)
+    pick: null,            // block_key of the node open on the circuit
+    why: false,            // the checks behind the decision are showing
     timer: null
   };
 
@@ -310,8 +315,8 @@
     return n;
   }
 
-  function section(label) {
-    var sec = el('div', 'tb-sec');
+  function section(label, cls) {
+    var sec = el('div', 'tb-sec' + (cls ? ' ' + cls : ''));
     sec.appendChild(el('div', 'tb-sec-label', label));
     sec.appendChild(el('div', 'tb-sec-rule'));
     return sec;
@@ -357,6 +362,11 @@
     return dock;
   }
 
+  /* The decision, the why, and ONE next move. Blake, 2026-12-12: "The main
+   * view on both should show one decision, why, and one next move." So the
+   * trade-off is the why and the decision's own link is the move -- one
+   * button, drawn as the primary thing on the page, with everything that
+   * stands behind it folded away under it. */
   function drawDecision(entry) {
     var row = entry.rows[0];
     var box = el('section', 'tb-decision');
@@ -364,9 +374,9 @@
     box.appendChild(el('h2', 'tb-decision-head', row.headline));
     box.appendChild(el('div', 'tb-decision-trade', row.tradeoff));
     var acts = el('div', 'tb-decision-acts');
-    acts.appendChild(sourceChip(entry));
     var link = openLink(row);
-    if (link) acts.appendChild(link);
+    if (link) { link.className = 'bcn-btn bcn-btn--primary tb-move'; acts.appendChild(link); }
+    acts.appendChild(sourceChip(entry));
     box.appendChild(acts);
     if (S.open[entry.block.block_key]) box.appendChild(drawDock(entry));
     return box;
@@ -474,7 +484,8 @@
       var label = entry.block.title
         || (entry.block.kind === 'decision' ? 'the decision'
             : entry.block.kind === 'quiet' ? 'everything else'
-            : entry.block.kind === 'followup' ? 'where to go next' : entry.block.kind);
+            : entry.block.kind === 'followup' ? 'where to go next'
+            : entry.block.kind === 'link' ? 'the hand-offs' : entry.block.kind);
       var pill = el('span', 'tb-pill tb-pill--' + state);
       pill.setAttribute('data-pill', entry.block.block_key);
       pill.appendChild(el('b', 'tb-pill-dot'));
@@ -517,6 +528,146 @@
     var jobs = S.jobs || [];
     for (var i = 0; i < jobs.length; i++) if (jobs[i].job_key === S.job) return jobs[i];
     return jobs[0] || null;
+  }
+
+
+  /* ------------------------------------------------------------ circuit */
+
+  /* The evidence blocks, as nodes, in the order their slots put them around
+   * the ring. A check still running is a node too: a ring that appears only
+   * once everything has answered cannot show you what it is doing. */
+  function circuitNodes(entries, links) {
+    // Only a check a HAND-OFF NAMES is a node. Blake, 2026-12-12: "Keep
+    // workspace-wide AP and cash warnings out of the launch verdict unless
+    // they actually affect it." Those checks are still on the page; they are
+    // simply not part of this loop, and a ring that drew every check would be
+    // claiming they were.
+    var named = {};
+    (links || []).forEach(function (r) { named[String(r.from_key)] = 1; named[String(r.to_key)] = 1; });
+    return entries
+      .filter(function (e) { return e.block.kind === 'evidence' && !e.failed && !e.broken; })
+      .filter(function (e) { return named[e.block.block_key] === 1; })
+      .map(function (e) {
+        return {
+          key: e.block.block_key,
+          label: e.block.title || 'check',
+          pending: !!e.pending,
+          moved: !!e.moved
+        };
+      });
+  }
+
+  function linkEntryOf(entries) {
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (e.block.kind === 'link' && !e.pending && !e.failed && !e.broken) return e;
+    }
+    return null;
+  }
+
+  function entryByKey(entries, key) {
+    for (var i = 0; i < entries.length; i++) if (entries[i].block.block_key === key) return entries[i];
+    return null;
+  }
+
+  /** Which node the ring opens on: the first one a measured break touches, so
+   *  the page opens on the thing that is wrong rather than on whatever sorts
+   *  first. With nothing broken it opens on nothing. */
+  function firstBroken(nodes, rows) {
+    /* Read the wires the ring will actually DRAW, not the raw rows: a break
+     * whose other end names a check that failed or was renamed is dropped by
+     * the drawing, and selecting its node would open the page on a node with
+     * a green light and no visible fault. */
+    var ic = window.SiloTodayCircuit && window.SiloTodayCircuit._internals;
+    var ws = ic && ic.wires ? ic.wires(nodes, rows) : [];
+    for (var i = 0; i < ws.length; i++) {
+      if (ws[i].state === 'break') return nodes[ws[i].a].key;
+    }
+    return null;
+  }
+
+  /* The claim behind whichever node is open, under the ring, with its query.
+   * The ring says WHERE; this says what the check actually read. */
+  function drawCaption(entry) {
+    var wrap = el('div', 'tc-caption');
+    wrap.setAttribute('data-caption', entry.block.block_key);
+    var row = entry.rows[0] || {};
+    wrap.appendChild(el('div', 'tc-caption-claim', row.claim));
+    if (row.detail) wrap.appendChild(el('div', 'tc-caption-detail', row.detail));
+    var acts = el('div', 'tb-decision-acts');
+    if (entry.moved) acts.appendChild(el('span', 'tb-moved-tag', 'moved'));
+    acts.appendChild(sourceChip(entry));
+    var link = openLink(row);
+    if (link) acts.appendChild(link);
+    wrap.appendChild(acts);
+    if (S.open[entry.block.block_key]) wrap.appendChild(drawDock(entry));
+    return wrap;
+  }
+
+  /** The ring, or null when this page cannot honestly draw one: no link block
+   *  answered, too few nodes, or the drawing module did not load. */
+  /* Which checks the ring answered for, so the numbered list can keep the
+   * ones it did NOT. Null when no ring was drawn. */
+  var ringKeys = null;
+
+  function drawCircuit(entries) {
+    ringKeys = null;
+    if (!window.SiloTodayCircuit || !window.SiloTodayCircuit.draw) return null;
+    var linkEntry = linkEntryOf(entries);
+    if (!linkEntry) return null;
+    var nodes = circuitNodes(entries, linkEntry.rows);
+    if (!nodes.length) return null;
+
+    if (S.pick && !entryByKey(entries, S.pick)) S.pick = null;
+    if (!S.pick) S.pick = firstBroken(nodes, linkEntry.rows);
+
+    var svg = window.SiloTodayCircuit.draw({
+      nodes: nodes,
+      links: linkEntry.rows,
+      selected: S.pick,
+      onPick: function (key) {
+        /* The ring OPENS on the break, so the break node is the most likely
+         * first press. Treating a press on the selected node as a deselect
+         * made that press do nothing at all -- the next draw re-selected the
+         * same node. A press on the selected node toggles its query instead. */
+        if (S.pick === key) {
+          if (S.open[key]) delete S.open[key]; else S.open[key] = true;
+        } else {
+          S.pick = key;
+          S.open[key] = true;
+        }
+        render();
+      }
+    });
+    if (!svg) return null;
+
+    ringKeys = {};
+    nodes.forEach(function (nd) { ringKeys[nd.key] = 1; });
+
+    var wrap = el('div', 'tc-wrap');
+    wrap.appendChild(svg);
+    var picked = S.pick ? entryByKey(entries, S.pick) : null;
+    if (picked && !picked.pending && !picked.failed && !picked.broken) wrap.appendChild(drawCaption(picked));
+    return wrap;
+  }
+
+  /* The one control on the main view: everything the decision was read off,
+   * folded away. The label is a count, not a sentence -- it says how much is
+   * behind the decision before you decide whether to look. */
+  function whyToggle(entries, evidenceCount) {
+    /* Counted over the SAME checks the label counts. Counting every entry put
+     * "6 checks · 7 moved" on the button, which reads as 7 of 6. */
+    var moved = movedCount((entries || []).filter(function (e) { return e.block.kind === 'evidence'; }));
+    var btn = el('button', 'tb-whybtn' + (S.why ? ' tb-whybtn--open' : ''));
+    btn.type = 'button';
+    btn.id = 'tb-why';
+    btn.setAttribute('aria-expanded', S.why ? 'true' : 'false');
+    btn.appendChild(el('span', 'tb-whybtn-k', S.why ? 'Hide the checks' : 'Show the checks'));
+    btn.appendChild(el('span', 'tb-whybtn-n bcn-mono',
+      evidenceCount + (evidenceCount === 1 ? ' check' : ' checks')
+      + (moved ? ' · ' + moved + ' moved' : '')));
+    btn.addEventListener('click', function () { S.why = !S.why; render(); });
+    return btn;
   }
 
   function render() {
@@ -583,22 +734,43 @@
 
     root.appendChild(drawTrace(entries));
 
+    // Everything that stands BEHIND the decision goes in here, folded away
+    // until it is asked for. Blake, 2026-12-12: "The main view on both should
+    // show one decision, why, and one next move." The checks are still the
+    // whole argument -- they are just not the first thing you read.
+    var det = el('div', 'tb-detail');
     var drawn = 0;
+    // The ring, when a link block answered. The numbered evidence below is
+    // the same blocks in the shape a phone can read, and the shape this page
+    // falls back to when no link block ships -- it is never removed, only
+    // folded away by today-circuit.css on a screen wide enough for the ring.
+    var ring = drawCircuit(entries);
+    var ringPlaced = false;
+    root.className = ring ? 'tb-wrap tb-wrap--ring' : 'tb-wrap';
     var broke = 0;
+    var decisionDrawn = false;
     var evidence = 0;
     var follow = [];
     var openedWhy = false;
+    var whySec = null;
+    var offRing = 0;
     entries.forEach(function (entry) {
       if (entry.pending) return;
       if (entry.failed || entry.broken) { broke += 1; return; }
       var node = null;
-      if (entry.block.kind === 'decision') node = drawDecision(entry);
+      var into = det;
+      if (entry.block.kind === 'decision') { node = drawDecision(entry); into = root; decisionDrawn = true; }
       else if (entry.block.kind === 'evidence') {
-        if (!openedWhy) { root.appendChild(section('Why')); openedWhy = true; }
+        if (!openedWhy) { whySec = section('Why', 'tb-sec--why'); det.appendChild(whySec); openedWhy = true; }
         evidence += 1;
         node = drawEvidence(entry, evidence);
+        // A check the ring answered for is folded away beside it; a check NO
+        // hand-off names has no node, so its claim, its detail and its query
+        // have to stay reachable or they are on the page in name only.
+        if (ring && ringKeys && ringKeys[entry.block.block_key]) node.className += ' tb-ev--onring';
+        else offRing += 1;
       } else if (entry.block.kind === 'moved') {
-        root.appendChild(section(entry.block.title || 'What moved'));
+        det.appendChild(section(entry.block.title || 'What moved'));
         node = drawMoved(entry);
       } else if (entry.block.kind === 'quiet') {
         node = el('div', 'tb-quiet', entry.rows[0].label);
@@ -607,12 +779,36 @@
         if (strip) { follow.push(strip); drawn += 1; }
         node = null;
       }
-      if (node) { root.appendChild(node); drawn += 1; }
+      if (node) { into.appendChild(node); drawn += 1; }
+      // The decision leads; the loop it was read off is the first thing inside
+      // the fold, above the checks it is drawn from.
+      if (ring && !ringPlaced && entry.block.kind === 'decision') {
+        det.appendChild(ring); ringPlaced = true; drawn += 1;
+      }
     });
 
+    if (ring && !ringPlaced) { det.appendChild(ring); ringPlaced = true; drawn += 1; }
+
     if (follow.length) {
-      root.appendChild(section('Where to go next'));
-      follow.forEach(function (n) { root.appendChild(n); });
+      det.appendChild(section('Where to go next'));
+      follow.forEach(function (n) { det.appendChild(n); });
+    }
+
+    // With every check on the ring there is nothing under this heading once
+    // the ring is up, and a heading over nothing reads as a block that failed.
+    if (ring && whySec && !offRing) whySec.className += ' tb-sec--empty';
+
+    // The decision is the whole main view. If the decision itself could not be
+    // read, leaving the fold shut would leave the reader with a question, a
+    // button and nothing else; the checks are then the answer. Only once the
+    // job has finished answering: the page draws each block AS it answers, and
+    // every job is decisionless for the first paint.
+    if (!decisionDrawn && !S.loading[jobKey] && det.childNodes.length) S.why = true;
+
+    if (det.childNodes.length) {
+      root.appendChild(whyToggle(entries, evidence));
+      det.hidden = !S.why;
+      root.appendChild(det);
     }
 
     if (!drawn && !S.loading[jobKey]) {
@@ -677,6 +873,8 @@
     _internals: {
       REQUIRED: REQUIRED, ORDER: ORDER, HREF_OK: HREF_OK, keeps: keeps, fill: fill, shown: shown,
       blocksOf: blocksOf, rowSig: rowSig, noteAnswer: noteAnswer, clockText: clockText,
+      circuitNodes: circuitNodes, linkEntryOf: linkEntryOf, firstBroken: firstBroken,
+      drawCircuit: drawCircuit,
       SEEN_KEY: SEEN_KEY, RELOOK_MS: RELOOK_MS, tick: tick, state: S
     }
   };

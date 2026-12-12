@@ -31,11 +31,15 @@ const { REQUIRED, ORDER, HREF_OK, keeps, fill, shown, blocksOf, state } = api._i
 // The four suites are gone from this file entirely -- not relabelled, not
 // hidden behind a flag -- and the page draws a job's four kinds instead.
 assert.equal(api._internals.SUITES, undefined, 'there are no suites left to switch between');
-assert.equal(ORDER.join(','), 'decision,evidence,moved,quiet,followup',
-  'the decision leads, its evidence follows, then what moved, the quiet line, then where to go next');
+assert.equal(ORDER.join(','), 'decision,evidence,moved,quiet,followup,link',
+  'the decision leads, its evidence follows, then what moved, the quiet line, where to go next, and last the hand-offs between them');
 
 // --------------------------------------------------------- the kind contract
-assert.equal(Object.keys(REQUIRED).sort().join(','), 'decision,evidence,followup,moved,quiet');
+assert.equal(Object.keys(REQUIRED).sort().join(','), 'decision,evidence,followup,link,moved,quiet');
+// A hand-off names the two checks it runs between and the state measured on
+// it. A link row missing any of the three is a wire drawn between things the
+// reader cannot see, so the block is counted broken rather than half-drawn.
+assert.equal(REQUIRED.link.join(','), 'from_key,to_key,state');
 // A block is drawn only when the first row carries every column its kind
 // promises. A half-drawn block is how a board starts lying, so the test for
 // this is "it is counted as broken", not "it renders blanks".

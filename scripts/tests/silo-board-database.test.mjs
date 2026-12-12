@@ -93,7 +93,10 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'suitestillon', 'offsitehref', 'mirrorsubtract', 'pickanylaunch',
   'poolshared', 'creditiscash', 'nullcash', 'nullamount',
   // PR 3, the follow-up strip and the dock note.
-  'followoffsite', 'followunlinked', 'nodocknote', 'barecount'];
+  'followoffsite', 'followunlinked', 'nodocknote', 'barecount',
+  // PR 4, the circuit: the hand-offs between the checks.
+  'linkoffring', 'linkbadstate', 'linkmarkless', 'linkalwaysbroken',
+  'costanywhere', 'giveawayanywhere'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -345,6 +348,9 @@ insert into public.card_transactions (company_entity_id, plaid_account_id, amoun
 insert into public.products_master (company_entity_id, product_title, unit_cost) values
   ('${A}', 'Sellable Tee', 10), ('${A}', 'Received Tee', null),
   ('${A}', 'Never Made Tee', 0), ('${A}', 'Twin Tee', null),
+  -- In the catalogue and on no launch: the launch's own hand-offs must not
+  -- answer for it, and the workspace-wide evidence block still must.
+  ('${A}', 'Catalogue Only Tee', null),
   ('${B}', 'Other Tee', 5);
 
 -- Anchored to the COMPANY's day, never to now(). An order stamped now() is
@@ -396,6 +402,11 @@ const MIGRATION4 = new URL('../../supabase/migrations/20261211230000_silo_board_
 // A chip reads 21,596, not 21596: every other number on this board is grouped,
 // and one that is not reads as a different kind of number.
 const MIGRATION5 = new URL('../../supabase/migrations/20261212000000_silo_board_followup_counts.sql',
+  import.meta.url);
+// PR 4: Today stops being a list and becomes the loop, with the break in it.
+// The hand-offs between the checks are DATA, one declared query, so they are
+// here with the rest.
+const MIGRATION6 = new URL('../../supabase/migrations/20261212020000_silo_board_circuit.sql',
   import.meta.url);
 
 function mutate(sql) {
@@ -638,6 +649,37 @@ $q$),
     swap(`update public.silo_board_blocks set subtitle = 'Counted across every location the snapshot holds, not the web store alone.'
  where block_key = 'job.launch.ev.stock';`, '');
   }
+  if (MUT === 'linkoffring') {
+    // A wire to a block that is not on the ring.
+    swap("'job.launch.ev.record' as from_key", "'job.launch.ev.ghost' as from_key");
+  }
+  if (MUT === 'linkbadstate') {
+    swap("when (select priced from m) < (select total from m) then 'weak' else 'flow' end",
+      "when (select priced from m) < (select total from m) then 'catastrophe' else 'flow' end");
+  }
+  if (MUT === 'linkmarkless') {
+    // A break with nothing written on it: the ring then says something is
+    // wrong without saying what.
+    swap("then (select 'cost on ' || to_char(priced, 'FM999,999,999') || ' of '\n|| to_char(total, 'FM999,999,999') || ' of its products' from m) else null end",
+      "then null else null end");
+  }
+  if (MUT === 'costanywhere') {
+    // The cost hand-off measuring the WHOLE catalogue again: one unpriced
+    // product anywhere in the workspace then pins this launch's wire to weak.
+    swap("from public.products_master pm where pm.company_entity_id = {{company}}\nand lower(btrim(pm.product_title)) in (select title from p))",
+      'from public.products_master pm where pm.company_entity_id = {{company}})');
+  }
+  if (MUT === 'giveawayanywhere') {
+    // The giveaway hand-off measuring every SKU in the workspace, so a promo
+    // on something this launch does not name lights a wire on its ring.
+    swap("where free_title is not null and sold_title is not null and units > 0\nand lower(btrim(sold_title)) in (select title from p)),",
+      'where free_title is not null and sold_title is not null and units > 0),');
+  }
+  if (MUT === 'linkalwaysbroken') {
+    // A state asserted rather than measured.
+    swap("case when (select total from m) = 0 then 'weak'\nwhen (select priced from m) < (select total from m) then 'weak' else 'flow' end",
+      "case when true then 'weak' else 'flow' end");
+  }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
       "when false then ''");
@@ -651,7 +693,8 @@ const migrationSql = mutate(
   `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`
   + `\n${await readFile(MIGRATION3, 'utf8')}`
   + `\n${await readFile(MIGRATION4, 'utf8')}`
-  + `\n${await readFile(MIGRATION5, 'utf8')}`);
+  + `\n${await readFile(MIGRATION5, 'utf8')}`
+  + `\n${await readFile(MIGRATION6, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -725,10 +768,10 @@ test('C  the shape CHECK refuses anything but one self-scoping SELECT', async ()
 test('D  every shipped block satisfies its own rule', async () => {
   await db.exec('reset role;');
   const all = await rows('select * from public.silo_board_blocks order by coalesce(suite, job_key), slot');
-  assert.equal(all.length, 23, 'thirteen suite blocks and ten job blocks');
+  assert.equal(all.length, 24, 'thirteen suite blocks and eleven job blocks');
   const suites = new Set(['owner', 'marketing', 'finance', 'purchasing']);
   const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet', 'decision', 'evidence',
-    'moved', 'followup']);
+    'moved', 'followup', 'link']);
   for (const b of all) {
     assert.ok(b.suite !== null || b.job_key !== null, `${b.block_key} belongs to neither a suite nor a job`);
     if (b.suite !== null) assert.ok(suites.has(b.suite), `${b.block_key} has an unknown suite`);
@@ -768,8 +811,8 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     const m = line.match(/^\s*(\w+):\s*\[(.*)\]/);
     if (m) contracts[m[1]] = (m[2].match(/'[a-z_]+'/g) || []).map((s) => s.replace(/'/g, ''));
   }
-  assert.ok(Object.keys(contracts).length === 5,
-    'five kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup');
+  assert.ok(Object.keys(contracts).length === 6,
+    'six kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup, link');
 
   // The list is read as the owner, because the suite blocks ship switched off
   // and the read policy only returns an active one. Every query is then RUN as
@@ -1013,7 +1056,7 @@ test('G  another workspace reaches none of it', async () => {
   // and the read policy returns the ACTIVE ones -- which is the job's ten,
   // because the thirteen department blocks ship switched off.
   const blocks = await rows('select block_key from public.silo_board_blocks');
-  assert.equal(blocks.length, 10, 'the job blocks ship to every workspace');
+  assert.equal(blocks.length, 11, 'the job blocks ship to every workspace');
   assert.ok(blocks.every((b) => b.block_key.startsWith('job.')),
     'and a client role is served the job, never a department list');
 
@@ -1038,7 +1081,7 @@ test('G  another workspace reaches none of it', async () => {
   // reads nothing rather than reading everything.
   await as(UA, '');
   assert.equal((await rows('select 1 from public.launch_stock_readiness_v')).length, 0);
-  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 10,
+  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 11,
     'the blocks themselves are not company data; their ROWS are');
 });
 
@@ -1123,14 +1166,17 @@ test('J  the page and the blocks agree on every kind', async () => {
   const order = page.match(/var ORDER = \[([^\]]*)\]/);
   assert.ok(order, 'the page declares the order it draws a job in');
   assert.equal((order[1].match(/'[a-z]+'/g) || []).join(',').replace(/'/g, ''),
-    'decision,evidence,moved,quiet,followup');
+    'decision,evidence,moved,quiet,followup,link');
 
   await as(UA, A);
   const kinds = (await rows(
     'select distinct kind from public.silo_board_blocks where active and job_key is not null'))
     .map((r) => r.kind);
   for (const kind of kinds) {
-    assert.ok(page.includes(`block.kind === '${kind}'`),
+    // A kind the page neither draws nor consumes is skipped in silence, which
+    // is how a board starts leaving something out without saying so. 'link' is
+    // consumed rather than drawn: it is what the ring is made of.
+    assert.ok(page.includes(`kind === '${kind}'`),
       `v2/today-board.js cannot draw a '${kind}' block, so it would be skipped silently`);
   }
 
@@ -1318,7 +1364,7 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     await as(UA, A);
     const blocks = await rows(`select block_key, kind, slot, title from public.silo_board_blocks
       where job_key = 'job.launch' order by slot`);
-    assert.equal(blocks.length, 10);
+    assert.equal(blocks.length, 11);
     assert.equal(blocks.filter((b) => b.kind === 'followup').length, 1,
       'one strip of follow-ups, each row a count and the page that owns it');
     assert.equal(blocks.filter((b) => b.kind === 'decision').length, 1,
@@ -1525,7 +1571,7 @@ test('S  the money evidence refuses what it cannot stand behind', async () => {
   // board says so instead of quoting a margin it cannot source. On production
   // it is 2 of 21,598.
   const cost = (await jobRows('job.launch.ev.cost'))[0];
-  assert.equal(cost.claim, 'Unit cost is set on 1 of 4 products, so margin is not quoted here.');
+  assert.equal(cost.claim, 'Unit cost is set on 1 of 5 products, so margin is not quoted here.');
   assert.match(cost.detail, /SILO says what it cannot stand behind/);
 
   // AN AMOUNT NOBODY FILLED IN IS NOT ZERO EITHER. Staged rather than left in
@@ -1651,6 +1697,151 @@ test('V  every claim that opens carries the line saying what its rows are not', 
   // The page draws it, or the column is decoration.
   const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
   assert.match(page, /entry\.block\.subtitle/, 'the dock must draw the note it is given');
+});
+
+test('W  the circuit draws only hand-offs it measured, between checks that are on it', async () => {
+  // Blake, 2026-12-11: "you still in list mode." The numbered findings became
+  // a ring, and the thing that makes a ring honest rather than decorative is
+  // that every wire on it is a MEASUREMENT: a declared query says which two
+  // checks a hand-off runs between and what state it is in right now. These
+  // are the four ways that could quietly stop being true.
+  await db.exec('reset role;');
+  const kind = await one(`select pg_get_constraintdef(c.oid) as def from pg_constraint c
+     where c.conrelid = 'public.silo_board_blocks'::regclass
+       and c.conname = 'silo_board_blocks_kind_check'`);
+  assert.match(kind.def, /'link'/, 'a kind the page can draw has to be a kind the table allows');
+
+  const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
+  assert.match(page, /link: *\['from_key', 'to_key', 'state'\]/,
+    'the page counts a link block broken unless it names both ends and the state');
+
+  await as(UA, A);
+  const links = await jobRows('job.launch.links');
+  assert.ok(links.length >= 3, 'fewer than three hand-offs is not a loop');
+
+  await db.exec('reset role;');
+  const known = new Set((await rows(
+    `select block_key from public.silo_board_blocks where job_key = 'job.launch' and kind = 'evidence'`))
+    .map((r) => r.block_key));
+  await db.exec('set role authenticated;');
+
+  for (const link of links) {
+    // A wire to a block that is not on the ring is a hand-off drawn between
+    // two things the reader cannot see. The page drops it; the board should
+    // not be declaring it in the first place.
+    assert.ok(known.has(String(link.from_key)), `${link.from_key} is not a check on this board`);
+    assert.ok(known.has(String(link.to_key)), `${link.to_key} is not a check on this board`);
+    assert.notEqual(String(link.from_key), String(link.to_key), 'a hand-off runs between two checks');
+    // Three states and no more. An unknown word is drawn as an ordinary
+    // hand-off, so a typo here would quietly ERASE a fault rather than show
+    // one -- which is the direction that matters.
+    assert.ok(['flow', 'weak', 'break'].includes(String(link.state)),
+      `${link.state} is not a state the page can draw`);
+    // Something wrong, with nothing written on it, is a ring that says there
+    // is a problem and refuses to say what.
+    if (link.state !== 'flow') {
+      assert.ok(String(link.mark || '').trim().length > 0, `${link.from_key} breaks with nothing written on it`);
+      assert.ok(String(link.mark).length <= 60, 'a mark has to sit on the wire it is drawn on');
+    }
+  }
+
+  // Every ring position is reachable: the hand-offs form ONE loop rather than
+  // a handful of unconnected pairs. Walked, not asserted -- the first version
+  // of this check compared a key against the list it came from, so it could
+  // never fail.
+  const adj = new Map();
+  const edge = (a, b) => { if (!adj.has(a)) adj.set(a, new Set()); adj.get(a).add(b); };
+  for (const l of links) { edge(String(l.from_key), String(l.to_key)); edge(String(l.to_key), String(l.from_key)); }
+  const seen = new Set([String(links[0].from_key)]);
+  const queue = [String(links[0].from_key)];
+  while (queue.length) {
+    for (const next of adj.get(queue.pop()) || []) if (!seen.has(next)) { seen.add(next); queue.push(next); }
+  }
+  assert.equal(seen.size, adj.size, 'the hand-offs are one loop, not unconnected pairs');
+
+  // LAUNCH-SCOPED. Blake, 2026-12-12: "Keep workspace-wide AP and cash
+  // warnings out of the launch verdict unless they actually affect it." Money
+  // owed across the workspace and a bank feed that cannot state cash are both
+  // true, and both stay on the page as evidence -- but neither is a hand-off
+  // in THIS launch, so neither may be a node on its ring.
+  const named = new Set(links.flatMap((l) => [String(l.from_key), String(l.to_key)]));
+  for (const wide of ['job.launch.ev.ap', 'job.launch.ev.cash']) {
+    assert.ok(!named.has(wide), `${wide} is workspace-wide and must not be on the launch ring`);
+  }
+
+  // The same rule inside a wire, not only in which blocks are nodes. The
+  // workspace holds a giveaway listing sharing a SKU with something sold
+  // (Flag Socks), and this launch names none of them -- so the giveaway
+  // hand-off on ITS ring is an ordinary one, while the evidence block still
+  // reports the pair. A warning that does not touch the launch is not a
+  // warning about the launch.
+  const giveWire = links.find((l) => String(l.from_key) === 'job.launch.ev.giveaway');
+  assert.ok(giveWire, 'the giveaway hand-off is on the ring');
+  assert.equal(String(giveWire.state), 'flow',
+    'a promo on something this launch does not name is not a fault on its ring');
+  const givenAnyway = (await jobRows('job.launch.ev.giveaway'))[0];
+  assert.match(String(givenAnyway.claim), /shares its SKU/,
+    'and the workspace-wide pair is still reported as evidence');
+
+  // A mark says what was MEASURED. A product that is not in the stock snapshot
+  // is a product whose stock could not be verified, which is a different claim
+  // from "it cannot sell" -- the two were being used interchangeably, and that
+  // is what Blake caught.
+  const stockWire = links.find((l) => String(l.to_key) === 'job.launch.ev.giveaway');
+  if (stockWire && stockWire.mark) {
+    assert.doesNotMatch(String(stockWire.mark), /cannot sell/i,
+      'the stock hand-off reports what it measured, not a verdict it did not');
+  }
+
+  // And the states are MEASURED, not asserted. Take away the thing a wire is
+  // reporting and the wire has to go quiet.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    // Only the products THIS LAUNCH names: 'Catalogue Only Tee' stays
+    // unpriced, and the wire has to go quiet anyway.
+    await db.exec(`update public.products_master set unit_cost = 1
+                    where company_entity_id = '${A}'
+                      and product_title <> 'Catalogue Only Tee'`);
+    await as(UA, A);
+    const quiet = (await jobRows('job.launch.links'))
+      .find((l) => String(l.from_key) === 'job.launch.ev.cost');
+    assert.ok(quiet, 'the cost hand-off is on the ring');
+    assert.equal(String(quiet.state), 'flow',
+      'with every product priced, that hand-off is an ordinary one');
+    assert.ok(!quiet.mark, 'and it carries nothing written on it');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+});
+
+test('T2 CI runs this suite when a board file changes, every board file', async () => {
+  // Three board migrations shipped before anyone noticed the path filter
+  // still named only the first. A suite that does not RUN on the file it
+  // guards is a suite that has stopped guarding it.
+  const yml = await readFile(new URL('../../.github/workflows/sync-tests.yml', import.meta.url), 'utf8');
+  // The BOARD's own filter block alone: every other suite's patterns are in
+  // the same file, and one of them is broad enough to make any check against
+  // the whole file pass whatever this one says.
+  const from = yml.indexOf("- 'scripts/tests/silo-board-database.test.mjs'");
+  assert.ok(from > 0, 'the board suite is not in the path filter at all');
+  const block = yml.slice(from).split(/\n\s+# /)[0];
+  const globs = [...block.matchAll(/- '([^']+)'/g)].map((m) => m[1]);
+  const covers = (path) => globs.some((g) => new RegExp('^' + g.split('*').map((x) =>
+    x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*') + '$').test(path));
+  const { readdir } = await import('node:fs/promises');
+  const owed = [];
+  for (const [dir, pick] of [['../../supabase/migrations', (f) => f.includes('silo_board')],
+    ['../../supabase/verify_v2_schema.d', (f) => f.startsWith('silo_board')]]) {
+    const here = dir.split('../../')[1];
+    for (const f of await readdir(new URL(dir, import.meta.url))) {
+      if (pick(f) && !covers(`${here}/${f}`)) owed.push(`${here}/${f}`);
+    }
+  }
+  for (const f of ['v2/today-board.js', 'v2/today-circuit.js']) if (!covers(f)) owed.push(f);
+  assert.deepEqual(owed, [], 'these board files change without running the board suite');
 });
 
 test('T  CI runs every mutation, because it reads the list out of the suite', async () => {

@@ -1,0 +1,67 @@
+/* The circuit, on Beacon tokens only -- no new CSS variables, by project rule.
+ * break = --bcn-neg, thin = --bcn-warn, an ordinary hand-off = --bcn-accent,
+ * and every label is IBM Plex Mono because they are readings, not prose. */
+
+.tc-wrap { margin: 18px 0 6px; }
+
+.tc-cv { display: block; width: 100%; height: auto; overflow: visible; }
+
+.tc-arc { fill: none; stroke-width: 1.6; stroke-linecap: round; }
+.tc-arc--flow { stroke: color-mix(in srgb, var(--bcn-accent) 55%, var(--bcn-border-strong));
+  stroke-dasharray: 3 9; animation: tc-march 1.6s linear infinite; }
+.tc-arc--weak { stroke: var(--bcn-warn); stroke-dasharray: 5 7; }
+.tc-arc--break { stroke: var(--bcn-neg); stroke-dasharray: 5 7; stroke-width: 1.8; }
+@keyframes tc-march { to { stroke-dashoffset: -24; } }
+
+.tc-mark text { font-family: var(--bcn-mono); font-size: 10px; letter-spacing: .06em;
+  text-transform: uppercase; fill: var(--bcn-neg); }
+.tc-mark rect { fill: var(--bcn-bg); stroke: none; }
+.tc-mark--weak text { fill: var(--bcn-warn); }
+
+.tc-hub-k { fill: var(--bcn-ink-3); font-family: var(--bcn-mono); font-size: 10px;
+  letter-spacing: .14em; text-transform: uppercase; }
+.tc-hub-n { fill: var(--bcn-ink); font-size: 25px; font-weight: 800; letter-spacing: -.03em; }
+.tc-hub-s { fill: var(--bcn-ink-3); font-size: 11.5px; font-family: var(--bcn-mono); }
+
+.tc-node { cursor: pointer; }
+.tc-node rect { fill: var(--bcn-surface); stroke: var(--bcn-border); stroke-width: 1; }
+.tc-node:hover rect, .tc-node:focus rect { stroke: var(--bcn-border-strong); }
+.tc-node:focus { outline: none; }
+.tc-node--sel rect { stroke: var(--bcn-accent); }
+.tc-node--weak rect { stroke: color-mix(in srgb, var(--bcn-warn) 60%, var(--bcn-border)); }
+.tc-node--break rect { stroke: color-mix(in srgb, var(--bcn-neg) 60%, var(--bcn-border)); }
+.tc-node .tc-led { fill: var(--bcn-pos); }
+.tc-node--weak .tc-led { fill: var(--bcn-warn); }
+.tc-node--break .tc-led { fill: var(--bcn-neg); }
+.tc-node--live .tc-led { animation: tc-pulse 2.2s infinite; }
+@keyframes tc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+
+.tc-node-nm { fill: var(--bcn-ink); font-size: 12.5px; font-weight: 700; letter-spacing: -.01em; }
+.tc-node-moved { fill: var(--bcn-warn); font-size: 9.5px; font-family: var(--bcn-mono);
+  letter-spacing: .04em; }
+
+/* The claim behind whichever node is open, in full, under the ring. */
+.tc-caption { margin: 2px 0 0; padding-left: 15px; border-left: 2px solid var(--bcn-border-strong);
+  color: var(--bcn-ink-2); font-size: 15px; line-height: 1.55; max-width: 72ch; }
+.tc-caption--none { color: var(--bcn-ink-3); font-family: var(--bcn-mono); font-size: 11.5px;
+  letter-spacing: .04em; border-left-color: var(--bcn-border); }
+
+/* Under 860px the ring is unreadable, so the page draws the numbered evidence
+ * it has always drawn. Nothing is hidden on a phone: it is a different shape
+ * of the same blocks. */
+@media (max-width: 860px) { .tc-wrap { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .tc-arc--flow, .tc-node--live .tc-led { animation: none; }
+}
+
+/* With the ring drawn, the numbered evidence is the same blocks in the shape
+ * a narrow screen can read. It stays in the DOM -- it is what a phone draws,
+ * and what every screen draws when no link block ships. */
+@media (min-width: 861px) {
+  /* Only the checks the ring ANSWERED FOR. A check no hand-off names has no
+     node, so hiding its row would take it off the page entirely. */
+  .tb-wrap--ring .tb-sec--empty,
+  .tb-wrap--ring .tb-ev--onring { display: none; }
+}
+.tc-caption-detail { margin-top: 6px; color: var(--bcn-ink-3); font-size: 13px; }
+.tc-caption .tb-decision-acts { margin-top: 10px; }

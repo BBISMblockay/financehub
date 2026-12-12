@@ -252,3 +252,22 @@ table.tb-dock-table td { vertical-align: top; overflow-wrap: anywhere; }
   .tb-moved-cell:last-child { border-bottom: 0; }
   .tb-decision { padding-top: 24px; }
 }
+
+/* The decision's one next move, and the fold under it. Blake, 2026-12-12:
+   "The main view on both should show one decision, why, and one next move."
+   Same on every width -- the fold is not a phone affordance. */
+.tb-move { font-weight: 700; }
+
+.tb-whybtn {
+  display: inline-flex; align-items: center; gap: 10px;
+  margin: 10px 0 0 44px;
+  padding: 8px 14px; border: 1px solid var(--bcn-border); border-radius: 999px;
+  background: transparent; color: var(--bcn-ink-2);
+  font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.tb-whybtn:hover { border-color: var(--bcn-border-strong); color: var(--bcn-ink); }
+.tb-whybtn--open { border-color: var(--bcn-border-strong); color: var(--bcn-ink); }
+.tb-whybtn-k { font-weight: 600; }
+.tb-whybtn-n { font-size: 11px; color: var(--bcn-ink-3); letter-spacing: .04em; }
+.tb-detail { margin-top: 6px; }
+@media (max-width: 760px) { .tb-whybtn { margin-left: 0; } }

@@ -283,12 +283,15 @@ on:
       # made of are declared SQL nobody but a migration can write, and the
       # launch -> purchase order -> stock join must keep saying that a
       # purchase order marked received is not sellable stock.
+      # GLOBBED, not listed one by one: the jobs, follow-up and circuit
+      # migrations were each added without being added here, so a PR that
+      # changed only a board migration ran none of the guards that migration
+      # is the reason for. Check T fails if a board file falls outside these.
       - 'scripts/tests/silo-board-database.test.mjs'
-      - 'supabase/migrations/*silo_board_blocks.sql'
-      - 'supabase/migrations/*silo_board_business_date.sql'
-      - 'supabase/verify_v2_schema.d/silo_board_blocks.sql'
-      - 'supabase/verify_v2_schema.d/silo_board_business_date.sql'
+      - 'supabase/migrations/*silo_board*.sql'
+      - 'supabase/verify_v2_schema.d/silo_board*.sql'
       - 'v2/today-board.js'
+      - 'v2/today-circuit.js'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
