@@ -40,6 +40,8 @@ select
       then 'BROKEN: a rotated client id may inherit the previous application''s secret'
     when to_regprocedure('public.silo_mcp_workspace_client_forget(text)') is null
       then 'MISSING: silo_mcp_workspace_client_forget is not there'
+    when has_function_privilege('anon', to_regprocedure('public.silo_mcp_workspace_client_forget(text)'), 'execute')
+      then 'BROKEN: anon may call silo_mcp_workspace_client_forget (20261212004500 not applied)'
     when pg_get_functiondef(to_regprocedure('public.silo_mcp_workspace_client_forget(text)')) not ilike '%row_count%'
       then 'BROKEN: forgetting an application does not report whether anything went'
     else 'ok: the workspace application is shared without its secret'

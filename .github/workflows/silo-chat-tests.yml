@@ -107,6 +107,7 @@ on:
       # a client secret.
       - 'supabase/migrations/20261211220000_mcp_workspace_clients.sql'
       - 'supabase/verify_v2_schema.d/mcp_workspace_clients.sql'
+      - 'supabase/migrations/20261212004500_mcp_workspace_client_forget_anon.sql'
       - 'scripts/tests/mcp-workspace-clients-database.test.mjs'
       - 'scripts/tests/mcp-catalog-authorize-params-database.test.mjs'
       - 'supabase/migrations/20261208220000_silo_mcp_catalog_authorize_params.sql'
@@ -352,7 +353,7 @@ jobs:
       - name: The workspace-application guards, removed, must break it
         run: |
           set -u
-          for m in secretgrant nogrant nopolicy noviewcompany anyonesaves anyoneforgets nobinding emptyclears keepsecret putforanyone forgetblind browserwrites twoapps; do
+          for m in secretgrant nogrant nopolicy noviewcompany anyonesaves anyoneforgets nobinding emptyclears keepsecret putforanyone forgetblind browserwrites twoapps anonforgets; do
             if MCP_WS_CLIENT_MUTATION="$m" node --test scripts/tests/mcp-workspace-clients-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

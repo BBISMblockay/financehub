@@ -12078,7 +12078,11 @@ with withheld(table_name, column_name) as (
     -- copied from the directory row by the save RPC rather than typed, and
     -- the page draws a row from silo_mcp_connections_v, which does not carry
     -- it. Granting it would widen the table for nothing.
-    ('silo_mcp_connections','auth_header')
+    ('silo_mcp_connections','auth_header'),
+    -- The workspace's own registered application (20261211220000): its client
+    -- secret is the service role's alone, withheld from the browser by column
+    -- grant; the page reads has_secret through silo_mcp_workspace_clients_v.
+    ('silo_mcp_workspace_clients','client_secret')
 ), granted as (
   select p.table_name, p.column_name
     from information_schema.column_privileges p
